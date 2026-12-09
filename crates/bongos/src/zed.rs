@@ -5912,6 +5912,7 @@ mod tests {
                 "settings",
                 "settings_editor",
                 "settings_profile_selector",
+                "setup",
                 "skill_creator",
                 "snippets",
                 "stash_picker",
