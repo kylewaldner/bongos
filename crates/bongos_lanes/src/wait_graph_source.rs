@@ -80,7 +80,7 @@ pub(crate) fn reason_edges(task: &TaskId, reason: &WaitReason, ctx: &WaitContext
     let one = |to: Target, kind: EdgeKind| vec![edge(task, to, kind, &why)];
     match reason {
         WaitReason::Dependency { on, .. } => one(Target::Item(task_ref(on)), EdgeKind::Dependency),
-        WaitReason::Area { with, .. } => {
+        WaitReason::Area { tag, with, .. } => {
             let unit = owner_key(ctx, task);
             let exempt = area_conflict(
                 ctx.table,
@@ -93,7 +93,14 @@ pub(crate) fn reason_edges(task: &TaskId, reason: &WaitReason, ctx: &WaitContext
             if exempt {
                 Vec::new()
             } else {
-                one(Target::Item(task_ref(with)), EdgeKind::Area)
+                // The edge's `why` is the area tag alone, so a chain reads "waits for area
+                // `editor`, held by ...".
+                vec![edge(
+                    task,
+                    Target::Item(task_ref(with)),
+                    EdgeKind::Area,
+                    tag,
+                )]
             }
         }
         WaitReason::Pool { name, .. } => {

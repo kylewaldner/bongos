@@ -1056,10 +1056,37 @@ Commands under `C-c f S`, in the Emacs keymap:
 | `C-c f S y` | Accept a decision (`decision::Accept`) |
 | `C-c f S Y` | Overturn a decision (`decision::Overturn`) |
 | `C-c f S i` | Run the progress report (`supervision::ProgressReport`) |
+| `C-c f S b` | Explain why an item waits (`wait::Explain`) |
 
 Keys in the Ledger view: `tab` and `shift-tab` move between tabs, `enter` opens a row (expands a job),
 `e` probes the wait now, `a` answers the question the run waits on, `y` accepts a decision, `Y`
 overturns it, and `g` refreshes.
+
+## Wait graph and starvation
+
+The wait graph records what every waiting thing waits on: tasks, runs, lanes, pool holds and requests,
+and queue items. It reads the lane picker, the pools and the runs, and says for each waiting item
+whether what it waits for will arrive:
+
+- **will arrive**: it waits for running work, a timer or a run that can still finish.
+- **needs you**: the chain ends at a person, such as a gate, a question or a halted task.
+- **cannot arrive**: nothing can finish it, for example a cycle of waits, a pin to a lane that is not in
+  the lane table, or a task no dispatch rule gives a workflow. The row says why and names the chain.
+
+The verdict shows beside the wait text in the Blockers buffer, the Lanes view, the Runs panel and
+`bongos lanes status`. `C-c f S b` (`wait: explain`) opens the full chain of one item in a read-only
+buffer, and `bongos wait explain <item>` prints the same (`--json` for data). In the Blockers buffer it
+explains the blocker at point. A cycle lists the commands that break it, such as `task: drop` on the
+holder, an `[[exempt]]` entry in the lane table, or `pool: release`; bongos only names them and never
+runs one.
+
+The `starved` watcher (see "Watchers") raises one alert for a cycle, and one for an item that cannot
+arrive for over `supervision.watch.starved_minutes` (60 by default) or that needs you for longer than
+its run should. The alert names the item, its chain and its age, and comes again after
+`supervision.watch.repeat_minutes` while it holds. An item that will arrive never raises it.
+
+`wait_graph.enabled` turns the graph on. It is on by default; with `"wait_graph": { "enabled": false }`
+nothing is collected, the rows keep their plain wait text and `wait: explain` says the graph is off.
 
 ## Supervision
 

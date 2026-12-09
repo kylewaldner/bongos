@@ -480,6 +480,7 @@
       "ctrl-c f S y": "decision::Accept",
       "ctrl-c f S Y": "decision::Overturn",
       "ctrl-c f S i": "supervision::ProgressReport",
+      "ctrl-c f S b": "wait::Explain",
       // Supervision (C-c f S): healing, watchers, rolling changes and overruns, beside the
       // unattended-runs keys above. `C-c f S` alone is bound to nothing.
       "ctrl-c f S S": "supervision::Show",
