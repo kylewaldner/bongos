@@ -133,6 +133,7 @@ fn the_status_text_says_what_a_waiting_run_waits_on_the_environment_for() {
             session_id: None,
             confinement_refusals: Vec::new(),
             tokens: None,
+            stop: Default::default(),
         },
         Event::EnvWaitStarted {
             key: Some(key),

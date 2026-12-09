@@ -142,6 +142,7 @@ fn judge_reads_the_final_result_of_the_last_node_with_one() {
         session_id: None,
         confinement_refusals: Vec::new(),
         tokens: None,
+        stop: Default::default(),
     };
     let started = |key: &NodeKey| Event::NodeStarted {
         key: key.clone(),

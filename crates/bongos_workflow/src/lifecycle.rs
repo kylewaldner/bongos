@@ -27,13 +27,14 @@ use bongos_work_model::{TodoState, new_id, now};
 use bongos_workflow_model::definition::{AgentKind, Node, NodeKind};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{
-    Attempt, EndState, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy, TodoRef, is_uuid_v7,
+    Attempt, EndState, NodeTier, PassLimit, RUN_SCHEMA, RecordedInput, RepoTree, StartedBy,
+    TodoRef, is_uuid_v7,
 };
 use bongos_workflow_model::{
-    Attention, ClearedBy, Definition, EnvEdit, EnvWait, Failure, InputValue, LaneRef, Layer,
-    LayerDirs, NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord, UnattendedChoice,
-    ValidationContext, WaitAction, WaitKey, check_fresh_retry, parse, project_subject_problems,
-    retry_set, schema,
+    Attention, ClearedBy, Definition, EnvEdit, EnvWait, Failure, FailureReason, InputValue,
+    LaneRef, Layer, LayerDirs, NodeKey, RunOrigin, RunState, RunSubject, RunToml, RunTreeRecord,
+    StopOptions, UnattendedChoice, ValidationContext, WaitAction, WaitKey, check_fresh_retry,
+    parse, project_subject_problems, retry_set, schema,
 };
 use serde_json::Value;
 
@@ -119,6 +120,10 @@ pub enum RunTree {
     /// `path`, its programs may write only their scratch, and there is no run branch or merge.
     /// Only a project run may have one.
     Snapshot { path: PathBuf },
+    /// An existing directory the run works in as it is, which its programs may write: no run
+    /// branch is made, nothing is merged and the directory is left in place when the run ends.
+    /// Only a project run may have one.
+    Existing { path: PathBuf },
 }
 
 impl Default for RunTree {
@@ -170,6 +175,15 @@ pub struct StartRequest {
     /// a run of that workflow ends) instead of refusing. Only a hand start may queue; a lane's or
     /// a landing check's start at the limit is always refused.
     pub queue: bool,
+    /// Start a test-mode run ([`RunToml::test_mode`]): nothing it does leaves the machine.
+    pub test_mode: bool,
+    /// Limits on routes of the workflow, for this run only. A limit can only lower the bound
+    /// the definition declares (a higher one leaves the declared bound), and one naming a route
+    /// the definition does not have refuses the start.
+    pub pass_limits: Vec<PassLimit>,
+    /// Tiers that replace the declared `tier` of nodes, for this run only, before model routing
+    /// reads them. One naming a node the definition does not have refuses the start.
+    pub node_tiers: Vec<NodeTier>,
 }
 
 impl StartRequest {
@@ -205,6 +219,9 @@ impl StartRequest {
             origin: None,
             definition_commit: None,
             queue: false,
+            test_mode: false,
+            pass_limits: Vec::new(),
+            node_tiers: Vec::new(),
         }
     }
 
@@ -1005,6 +1022,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
         facts: crate::runtime::RunFacts {
             unattended: record.unattended.is_some_and(|choice| choice.value),
             started_by: Some(record.started_by),
+            test_mode: record.test_mode,
         },
         trees: record
             .current_attempt()
@@ -1805,6 +1823,23 @@ impl<R: Runner> Lifecycle<R> {
             .collect()
     }
 
+    /// Whether `run` is a test-mode run, by its record (a run this process drives, or one it
+    /// shows for another); `false` for a run it does not know.
+    pub fn is_test_run(&self, run: &str) -> bool {
+        self.record(run)
+            .or_else(|| self.shown_record(run))
+            .is_some_and(RunToml::is_test_mode)
+    }
+
+    /// The active runs a lane may see, pick or count, in start order: every active run but a
+    /// test-mode one, which no lane ever picks up.
+    pub fn lane_runs(&self) -> Vec<RunId> {
+        self.active_runs()
+            .into_iter()
+            .filter(|run| !self.is_test_run(run))
+            .collect()
+    }
+
     /// Every run that moves on by itself (see [`RunStatus::progresses_alone`]), in start order.
     pub fn progressing_runs(&self) -> Vec<RunId> {
         self.runs
@@ -2270,12 +2305,13 @@ impl<R: Runner> Lifecycle<R> {
                     "Set its `workflow`, or name one when starting.",
                 )
             })?;
-        let (resolved, definition) = load_definition(
+        let (resolved, mut definition) = load_definition(
             dirs,
             &name,
             context.checks.validation(),
             Some(context.checks),
         )?;
+        self.apply_start_overrides(&mut definition, &request)?;
         refuse_dispatcher(&name, &definition)?;
         if is_rebalancer(&definition) {
             return Err(Refusal::new(
@@ -2391,6 +2427,9 @@ impl<R: Runner> Lifecycle<R> {
                 })
                 .collect(),
             attempts: Vec::new(),
+            test_mode: request.test_mode,
+            pass_limits: request.pass_limits.clone(),
+            node_tiers: request.node_tiers.clone(),
         };
         let mut setup = setup_of(&record, tree, &task.dir);
         setup.trees = trees;
@@ -2771,6 +2810,44 @@ impl<R: Runner> Lifecycle<R> {
         released
     }
 
+    /// Applies the overrides a run's record kept to a definition read again (a relaunch or a
+    /// reload), which the run's start already checked against the same workflow.
+    fn reapply_start_overrides(&self, definition: &mut Definition, record: &RunToml) {
+        if let Err(message) = crate::start_overrides::apply(
+            definition,
+            &record.pass_limits,
+            &record.node_tiers,
+            self.settings.limits.loop_bound,
+        ) {
+            log::warn!(
+                "workflows: run {} keeps an override its definition no longer has: {message}",
+                record.id
+            );
+        }
+    }
+
+    /// Applies the request's pass limits and node tiers to the loaded `definition`, refusing a
+    /// start that names a route or node the workflow does not have.
+    fn apply_start_overrides(
+        &self,
+        definition: &mut Definition,
+        request: &StartRequest,
+    ) -> Result<(), Refusal> {
+        crate::start_overrides::apply(
+            definition,
+            &request.pass_limits,
+            &request.node_tiers,
+            self.settings.limits.loop_bound,
+        )
+        .map_err(|message| {
+            Refusal::new(
+                RefusalKind::BadRequest,
+                message,
+                "Name only routes and nodes of the workflow.",
+            )
+        })
+    }
+
     /// The checks of a request's own fields, before anything is read: a tree this version cannot
     /// make yet (a lane's tree for a run with no task or with a second tree, start or merge
     /// target; a snapshot or a named repository for a task run), a lane's tree or lane
@@ -2781,6 +2858,34 @@ impl<R: Runner> Lifecycle<R> {
         request: &StartRequest,
         context: &StartContext<'_>,
     ) -> Result<(), Refusal> {
+        if request.test_mode {
+            let merges = matches!(
+                &request.tree,
+                RunTree::Fresh {
+                    merge_into: Some(_),
+                    ..
+                } | RunTree::Lane {
+                    merge_into: Some(_),
+                    ..
+                }
+            );
+            if request.lane.is_some() || matches!(request.tree, RunTree::Lane { .. }) || merges {
+                return Err(Refusal::new(
+                    RefusalKind::BadRequest,
+                    "A test run belongs to no lane and merges into no branch.",
+                    "Start it with no lane and no branch to merge into.",
+                ));
+            }
+            // Test mode fails closed: with no test-mode rules its agents and command waits
+            // would be refused nothing.
+            if self.runtime.test_mode_rules().is_empty() {
+                return Err(Refusal::new(
+                    RefusalKind::BadRequest,
+                    "No test-mode rules are loaded, so a test run cannot be kept on this machine.",
+                    "Turn supervision on so its test-mode rules load, then start the test run again.",
+                ));
+            }
+        }
         match (&request.tree, &request.subject) {
             (
                 RunTree::Fresh {
@@ -2791,7 +2896,8 @@ impl<R: Runner> Lifecycle<R> {
                 _,
             )
             | (RunTree::Fresh { repo: Some(_), .. }, StartSubject::Project { .. })
-            | (RunTree::Snapshot { .. }, StartSubject::Project { .. }) => {}
+            | (RunTree::Snapshot { .. }, StartSubject::Project { .. })
+            | (RunTree::Existing { .. }, StartSubject::Project { .. }) => {}
             (RunTree::Fresh { repo: None, .. }, StartSubject::Project { .. }) => {
                 return Err(Refusal::new(
                     RefusalKind::BadRequest,
@@ -2830,6 +2936,11 @@ impl<R: Runner> Lifecycle<R> {
             (RunTree::Snapshot { .. }, StartSubject::Task { .. }) => {
                 return Err(unsupported(
                     "A task run works in its own run worktree, not on a snapshot.",
+                ));
+            }
+            (RunTree::Existing { .. }, StartSubject::Task { .. }) => {
+                return Err(unsupported(
+                    "A task run works in its own run worktree, not in an existing directory.",
                 ));
             }
         }
@@ -2878,6 +2989,21 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Refuses to go on with the test-mode run `run` (a resume, retry or restart) while no
+    /// test-mode rules are loaded, as [`Self::check_request`] refuses to start one: its agents
+    /// would be refused nothing. A run that is not in test mode passes.
+    fn check_test_mode_rules(&self, run: &str) -> Result<(), Refusal> {
+        let test_mode = self.runtime.is_test_mode(run) || self.is_test_run(run);
+        if test_mode && self.runtime.test_mode_rules().is_empty() {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "No test-mode rules are loaded, so a test run cannot be kept on this machine.",
+                "Turn supervision on so its test-mode rules load, then try again.",
+            ));
+        }
+        Ok(())
+    }
+
     /// A start with a project subject: the project must be loaded, the workflow named, and every
     /// input given in `overrides` or `literal:`; a workflow with a `task.*` or `todo.*` input is
     /// refused naming it. Then the workflow's `instances`, and the tree:
@@ -2921,12 +3047,13 @@ impl<R: Runner> Lifecycle<R> {
                 "Name the workflow when starting.",
             )
         })?;
-        let (resolved, definition) = load_definition(
+        let (resolved, mut definition) = load_definition(
             dirs,
             &name,
             context.checks.validation(),
             Some(context.checks),
         )?;
+        self.apply_start_overrides(&mut definition, &request)?;
         // A dispatcher is refused on a task but starts on a project: the lanes' dispatcher run
         // is a project run.
         if let Some(problem) = project_subject_problems(&definition).into_iter().next() {
@@ -3089,6 +3216,28 @@ impl<R: Runner> Lifecycle<R> {
                 };
                 (checkout, worktree, RunTreeRecord::Work)
             }
+            RunTree::Existing { path } => {
+                if !path.is_dir() {
+                    return Err(Refusal::new(
+                        RefusalKind::BadRequest,
+                        format!("The directory {} does not exist.", path.display()),
+                        "Name a directory the run is to work in.",
+                    ));
+                }
+                let checkout = TaskCheckout {
+                    slug: slug.clone(),
+                    worktree: None,
+                    branch: None,
+                };
+                let worktree = RunWorktree {
+                    run_dir: project_work_dir(&project_dir, &id),
+                    path: path.clone(),
+                    branch: String::new(),
+                    git_dir: PathBuf::new(),
+                };
+                let record = RunTreeRecord::Existing { path: path.clone() };
+                (checkout, worktree, record)
+            }
             RunTree::Fresh { repo: None, .. } | RunTree::Lane { .. } => {
                 return Err(unsupported(
                     "A run with no task cannot be made in this tree.",
@@ -3097,12 +3246,13 @@ impl<R: Runner> Lifecycle<R> {
         };
         let definitions = match &record_tree {
             RunTreeRecord::Snapshot { path } => path.clone(),
-            RunTreeRecord::Repository { .. } | RunTreeRecord::Work | RunTreeRecord::Lane { .. } => {
-                context
-                    .definitions
-                    .clone()
-                    .unwrap_or_else(|| project_dir.clone())
-            }
+            RunTreeRecord::Repository { .. }
+            | RunTreeRecord::Work
+            | RunTreeRecord::Existing { .. }
+            | RunTreeRecord::Lane { .. } => context
+                .definitions
+                .clone()
+                .unwrap_or_else(|| project_dir.clone()),
         };
         let dir = project_dir.join(RUNS_DIR).join(&id);
         let created = now().to_string();
@@ -3137,6 +3287,9 @@ impl<R: Runner> Lifecycle<R> {
                 })
                 .collect(),
             attempts: Vec::new(),
+            test_mode: request.test_mode,
+            pass_limits: request.pass_limits.clone(),
+            node_tiers: request.node_tiers.clone(),
         };
         let setup = setup_of(&record, tree, &project_dir);
         let mut entry = RunEntry {
@@ -3460,14 +3613,22 @@ impl<R: Runner> Lifecycle<R> {
             bongos_workflow_model::record::parse_log(&bytes).map_err(|error| error.to_string())?;
         let state = bongos_workflow_model::record::replay(&parsed.events);
         let rev = state.definition_rev.unwrap_or(0);
-        let definition = read_definition(&definition_copy_dir(&attempt_dir, rev))?;
+        let mut definition = read_definition(&definition_copy_dir(&attempt_dir, rev))?;
+        self.reapply_start_overrides(&mut definition, &record);
         let checkout = match (&record.tree, &task.file) {
             (Some(RunTreeRecord::Repository { repo, base, .. }), _) => TaskCheckout {
                 slug: task.slug.clone(),
                 worktree: Some(repo.clone()),
                 branch: Some(base.clone()),
             },
-            (Some(RunTreeRecord::Snapshot { .. } | RunTreeRecord::Work), _)
+            (
+                Some(
+                    RunTreeRecord::Snapshot { .. }
+                    | RunTreeRecord::Work
+                    | RunTreeRecord::Existing { .. },
+                ),
+                _,
+            )
             | (None | Some(RunTreeRecord::Lane { .. }), None) => TaskCheckout {
                 slug: task.slug.clone(),
                 worktree: None,
@@ -3484,6 +3645,13 @@ impl<R: Runner> Lifecycle<R> {
                 run_dir: project_work_dir(&task.dir, &record.id),
                 path: PathBuf::from(&attempt.worktree),
                 branch: attempt.branch.clone(),
+                git_dir: PathBuf::new(),
+            },
+            Some(RunTreeRecord::Existing { path }) => RunWorktree {
+                // The directory is the caller's, and no repository of the run's.
+                run_dir: project_work_dir(&task.dir, &record.id),
+                path: path.clone(),
+                branch: String::new(),
                 git_dir: PathBuf::new(),
             },
             Some(RunTreeRecord::Work) => {
@@ -3786,6 +3954,27 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Stops the try of `key` of `run` and finishes it as failed with `reason` (see
+    /// [`Runtime::stop_try`]); the node's own `retries` follow as `stop` says. The rest of the
+    /// run goes on.
+    pub fn stop_try(
+        &mut self,
+        run: &str,
+        key: &NodeKey,
+        reason: FailureReason,
+        stop: StopOptions,
+    ) -> Result<(), Refusal> {
+        let status = self.status_of(run)?;
+        if !matches!(status, RunStatus::Running) {
+            return Err(wrong_state(status, "stop a try of"));
+        }
+        self.runtime
+            .stop_try(run, key, reason, stop)
+            .map_err(Refusal::runtime)?;
+        self.note(run);
+        Ok(())
+    }
+
     /// The run worktree of `run` and its fan-out branch worktrees (`b-*` in the attempt's
     /// directory), for editing a halted run by hand; none for a run on a snapshot.
     pub fn halt_worktrees(&self, run: &str) -> Option<HaltWorktrees> {
@@ -3836,6 +4025,7 @@ impl<R: Runner> Lifecycle<R> {
     /// end goes on after its checks before the advance with neither them nor the judge run again.
     pub fn resume_as(&mut self, run: &str, person: Option<&str>) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        self.check_test_mode_rules(run)?;
         let judge_halted = state.judge_halt().is_some();
         if judge_halted && person.is_none() {
             return Err(Refusal::new(
@@ -3908,6 +4098,7 @@ impl<R: Runner> Lifecycle<R> {
         commit: Option<String>,
     ) -> Result<(), Refusal> {
         let state = self.entry(run).and_then(|_| self.state_of(run))?;
+        self.check_test_mode_rules(run)?;
         let status = RunStatus::of(&state);
         // A blocked step is retried from its start, in a new session.
         if !state.blocked.is_empty() && !state.is_over() {
@@ -3980,6 +4171,25 @@ impl<R: Runner> Lifecycle<R> {
         Ok(())
     }
 
+    /// Reruns the failed `key` of `run` on the definition read fresh from `dirs`, whose project
+    /// layer was read at `commit`: a [`Self::retry`] with `fresh_definition` and an explicit
+    /// commit, which the attempt records as its `definition_commit`. Every other result is kept.
+    /// Only a run that is still Failed is rerun; one whose new graph drops a completed node is
+    /// refused with the reason and the restart offer (`workflow: restart`).
+    pub fn retry_fresh_at(
+        &mut self,
+        run: &str,
+        key: NodeKey,
+        dirs: &LayerDirs,
+        commit: Option<String>,
+    ) -> Result<(), Refusal> {
+        let status = self.status_of(run)?;
+        if status != RunStatus::Failed {
+            return Err(wrong_state(status, "rerun a step of"));
+        }
+        self.retry(run, Some(key), true, dirs, commit)
+    }
+
     /// Starts `run` over as a new attempt: the latest definition, a fresh run worktree and
     /// branch, the same todo and inputs, and no earlier results. An attempt still active is
     /// cancelled first; earlier attempts stay on disk. The run keeps its id and its one record.
@@ -3993,6 +4203,7 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<RunId, Refusal> {
         let index = self.index(run)?;
         self.refuse_moving(&self.runs[index].dir)?;
+        self.check_test_mode_rules(run)?;
         let status = self.status_of(run)?;
         if status == RunStatus::Succeeded {
             return Err(wrong_state(status, "restart"));
@@ -4380,7 +4591,13 @@ impl<R: Runner> Lifecycle<R> {
             fs::remove_dir_all(&copy).map_err(Refusal::io)?;
         }
         copy_dir(&resolved.dir, &copy).map_err(Refusal::io)?;
-        let fresh = read_definition(&copy).map_err(Refusal::io);
+        let record = self.runs[index].record.clone();
+        let fresh = read_definition(&copy)
+            .map_err(Refusal::io)
+            .map(|mut fresh| {
+                self.reapply_start_overrides(&mut fresh, &record);
+                fresh
+            });
         let checked = fresh.and_then(|fresh| {
             check_fresh_retry(current, &fresh, state)
                 .map(|()| fresh)
@@ -4734,7 +4951,7 @@ fn load_definition(
     Ok((resolved, definition))
 }
 
-fn read_definition(dir: &Path) -> Result<Definition, String> {
+pub(crate) fn read_definition(dir: &Path) -> Result<Definition, String> {
     let file = dir.join(DEFINITION_FILE);
     let text = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let mut definition = parse(&text).map_err(|error| error.to_string())?;

@@ -905,7 +905,8 @@ impl<'a> Walk<'a> {
         failure: &Failure,
     ) -> Status {
         let floor = self.state.retry_floors.get(key).copied().unwrap_or(0);
-        // A failure an environment wait answered is not counted against `retries`.
+        // A failure an environment wait answered, or a try stopped as uncounted, is not counted
+        // against `retries`.
         let failures: Vec<&Failure> = indices
             .iter()
             .filter_map(|index| {
@@ -914,14 +915,17 @@ impl<'a> Walk<'a> {
             })
             .skip(floor)
             .filter(|(index, _)| !self.state.env_waited_finishes.contains(index))
+            .filter(|(index, _)| !self.state.finished[*index].stop.uncounted)
             .map(|(_, failure)| failure)
             .collect();
+        let last = *indices.last().unwrap_or(&0);
+        // A stop that holds the retry fails the branch whatever the budget says.
+        let held = self.state.finished[last].stop.hold_retry;
         let retries = retries_of(self.definition, node, self.limits);
-        if is_retried(failure.reason) && failures.len() <= retries {
+        if !held && is_retried(failure.reason) && failures.len() <= retries {
             return Status::Ready;
         }
         let every_try_hit = failures.iter().all(|each| each.reason == failure.reason);
-        let last = *indices.last().unwrap_or(&0);
         Status::Failed(
             last,
             Failure::after_retries(

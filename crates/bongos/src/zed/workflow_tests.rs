@@ -125,6 +125,8 @@ enum Answer {
     Item,
     /// The Runs panel takes focus.
     Panel,
+    /// A supervision toast, which has its own notification id: only the handler is checked.
+    SupervisionToast,
 }
 
 /// Every `workflow::*` action with its answer. A new action fails
@@ -152,6 +154,9 @@ const ANSWERS: &[(&str, Answer)] = &[
     ("workflow::DumpRunView", Answer::Toast),
     // Hidden from the palette until unattended runs are on; with no run it says so.
     ("workflow::ToolPolicy", Answer::Toast),
+    // Hidden from the palette while supervision is off; with it off they say so.
+    ("workflow::Roll", Answer::SupervisionToast),
+    ("workflow::RunTests", Answer::SupervisionToast),
     // No run view open.
     ("workflow::ToggleGraph", Answer::Toast),
     // "No finished runs to clear".
@@ -241,8 +246,20 @@ async fn every_workflow_action_is_covered(cx: &mut TestAppContext) {
         registered, listed,
         "the workflow actions and ANSWERS differ"
     );
+    // `workflow::Roll` and `workflow::RunTests` belong to supervision and are in its palette list.
+    let supervision_workflow_actions = [
+        std::any::TypeId::of::<bongos_supervision::roll_command::workflow::Roll>(),
+        std::any::TypeId::of::<bongos_supervision::roll_command::workflow::RunTests>(),
+    ];
+    assert!(
+        supervision_workflow_actions
+            .iter()
+            .all(|id| bongos_supervision::roll_command::action_types().contains(id))
+    );
     assert_eq!(
-        bongos_workflow::action_types().len() + bongos_workflow::unattended_action_types().len(),
+        bongos_workflow::action_types().len()
+            + bongos_workflow::unattended_action_types().len()
+            + supervision_workflow_actions.len(),
         ANSWERS.len(),
         "the palette lists and ANSWERS differ"
     );
@@ -305,6 +322,7 @@ async fn every_workflow_action_answers_with_no_task_and_no_run(cx: &mut TestAppC
                 item.is_some_and(|title| title != "a"),
                 "{name} opens an item"
             ),
+            Answer::SupervisionToast => {}
             Answer::Panel => assert_eq!(panel, Some(true), "{name} focuses the Runs panel"),
         }
     }

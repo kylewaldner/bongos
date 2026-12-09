@@ -42,7 +42,7 @@ const VIEW_KEYS: &[(&str, &str)] = &[
 ];
 
 /// The last keys of `C-c f S` that another feature takes.
-const OTHER_S_KEYS: &str = "tlnpPcawkmurMUH";
+const OTHER_S_KEYS: &str = "tlnpPcawkmurMUHSxdX";
 
 fn load(paths: &[&str], cx: &TestAppContext) -> Vec<KeyBinding> {
     cx.update(|cx| {

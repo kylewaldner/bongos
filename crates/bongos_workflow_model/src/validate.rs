@@ -23,11 +23,14 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     CHECKS_PROGRAM,
     REBALANCE_ANALYZE,
     REBALANCE_VERIFY,
+    HEAL_CHECK,
 ];
 
 /// The built-in that analyzes a project's task graph for its rebalancer and writes the agent's
 /// brief.
 pub const REBALANCE_ANALYZE: &str = "rebalance-analyze";
+/// The program of the shipped `heal` workflow that checks a change in its working copy.
+pub const HEAL_CHECK: &str = "heal-check";
 /// The built-in that checks a rebalancer's proposal against its bounds.
 pub const REBALANCE_VERIFY: &str = "rebalance-verify";
 
@@ -376,6 +379,21 @@ impl<'a> Validator<'a> {
                 definition.instances_line.unwrap_or(1),
                 "instances must be at least 1",
             );
+        }
+
+        if let Some(heal) = &definition.heal {
+            let review = heal.review.as_ref().map(|review| &review.value);
+            for (name, bound) in [
+                ("max_per_job", heal.max_per_job.as_ref()),
+                ("same_key_limit", heal.same_key_limit.as_ref()),
+                ("fix_rounds", heal.fix_rounds.as_ref()),
+                ("timeout_minutes", heal.timeout_minutes.as_ref()),
+                ("review.rounds", review.and_then(|r| r.rounds.as_ref())),
+            ] {
+                if let Some(bound) = bound.filter(|bound| bound.value == 0) {
+                    self.error(None, bound.line, format!("heal {name} must be at least 1"));
+                }
+            }
         }
 
         if definition.dispatcher {

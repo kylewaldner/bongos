@@ -66,6 +66,19 @@ fn the_summary_counts_jobs_in_the_window_and_groups_failures_by_class_and_key() 
 }
 
 #[test]
+fn the_summary_leaves_test_mode_jobs_out_of_its_job_counts() {
+    let mut test_job = job("r2", "ship", 2, "failed", None);
+    test_job.test_mode = true;
+    let jobs = vec![job("r1", "ship", 1, "succeeded", None), test_job];
+    let text = summary(&input_of(&jobs, &[], &[], &[], now() - Duration::hours(12)));
+    assert!(
+        text.contains("Jobs: 1 started, 1 succeeded, 0 failed"),
+        "{text}"
+    );
+    assert!(!text.contains("goal of r2"), "{text}");
+}
+
+#[test]
 fn the_summary_lists_waits_with_age_pending_decisions_and_the_latest_lane_state() {
     let waiting = vec![WaitingRow {
         run: "r1".to_string(),

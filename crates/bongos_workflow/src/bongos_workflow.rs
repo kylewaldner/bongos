@@ -49,12 +49,14 @@ mod sandbox_switch;
 mod settings;
 pub mod shipped;
 pub mod sources;
+mod start_overrides;
 mod start_preflight;
 pub mod start_refusal;
 pub mod status_item;
 pub mod summary;
 pub mod task_link;
 pub mod tool_policy;
+pub mod workflow_tests;
 pub mod worktrees;
 
 use ::settings::Settings as _;
@@ -164,6 +166,8 @@ mod drain_tests;
 #[cfg(test)]
 mod env_waits_tests;
 #[cfg(test)]
+mod extra_policy_tests;
+#[cfg(test)]
 mod graph_edits_tests;
 #[cfg(test)]
 mod handover_tests;
@@ -201,6 +205,8 @@ mod settings_tests;
 mod shipped_review_tests;
 #[cfg(test)]
 mod shipped_tests;
+#[cfg(test)]
+mod test_mode_tests;
 #[cfg(test)]
 mod verify_runtime_tests;
 #[cfg(test)]

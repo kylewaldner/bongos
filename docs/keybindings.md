@@ -51,6 +51,17 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `graph::Rebalance` (`f shift-l b`) | `ctrl-c f shift-l b` / `ctrl-c f shift-l b` | `ctrl-k b f shift-l b`, `space f shift-l b` / `cmd-k b f shift-l b`, `space f shift-l b` | `ctrl-k b f shift-l b` / `cmd-k b f shift-l b` |
 | `graph::ShowEdits` (`f shift-l e`) | `ctrl-c f shift-l e` / `ctrl-c f shift-l e` | `ctrl-k b f shift-l e`, `space f shift-l e` / `cmd-k b f shift-l e`, `space f shift-l e` | `ctrl-k b f shift-l e` / `cmd-k b f shift-l e` |
 
+## heal
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `heal::Now` (`f shift-s n`) | `ctrl-c f shift-s n` / `ctrl-c f shift-s n` | `ctrl-k b f shift-s n`, `space f shift-s n` / `cmd-k b f shift-s n`, `space f shift-s n` | `ctrl-k b f shift-s n` / `cmd-k b f shift-s n` |
+| `heal::Pause` (`f shift-s p`) | `ctrl-c f shift-s p` / `ctrl-c f shift-s p` | `ctrl-k b f shift-s p`, `space f shift-s p` / `cmd-k b f shift-s p`, `space f shift-s p` | `ctrl-k b f shift-s p` / `cmd-k b f shift-s p` |
+| `heal::Promote` (`f shift-s c`) | `ctrl-c f shift-s c` / `ctrl-c f shift-s c` | `ctrl-k b f shift-s c`, `space f shift-s c` / `cmd-k b f shift-s c`, `space f shift-s c` | `ctrl-k b f shift-s c` / `cmd-k b f shift-s c` |
+| `heal::Resume` (`f shift-s shift-p`) | `ctrl-c f shift-s shift-p` / `ctrl-c f shift-s shift-p` | `ctrl-k b f shift-s shift-p`, `space f shift-s shift-p` / `cmd-k b f shift-s shift-p`, `space f shift-s shift-p` | `ctrl-k b f shift-s shift-p` / `cmd-k b f shift-s shift-p` |
+| `heal::ShowLog` (`f shift-s l`) | `ctrl-c f shift-s l` / `ctrl-c f shift-s l` | `ctrl-k b f shift-s l`, `space f shift-s l` / `cmd-k b f shift-s l`, `space f shift-s l` | `ctrl-k b f shift-s l` / `cmd-k b f shift-s l` |
+| `heal::Toggle` (`f shift-s t`) | `ctrl-c f shift-s t` / `ctrl-c f shift-s t` | `ctrl-k b f shift-s t`, `space f shift-s t` / `cmd-k b f shift-s t`, `space f shift-s t` | `ctrl-k b f shift-s t` / `cmd-k b f shift-s t` |
+
 ## hook
 
 | Command | Emacs | Vim | VS Code |
@@ -104,6 +115,14 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `notes::New` (`n n`) | `ctrl-c n n` / `ctrl-c n n` | `ctrl-k b n n`, `space n n` / `cmd-k b n n`, `space n n` | `ctrl-k b n n` / `cmd-k b n n` |
 | `notes::OpenDefault` (`n o`) | `ctrl-c n o` / `ctrl-c n o` | `ctrl-k b n o`, `space n o` / `cmd-k b n o`, `space n o` | `ctrl-k b n o` / `cmd-k b n o` |
 | `notes::SetDefault` (`n d`) | `ctrl-c n d` / `ctrl-c n d` | `ctrl-k b n d`, `space n d` / `cmd-k b n d`, `space n d` | `ctrl-k b n d` / `cmd-k b n d` |
+
+## overrun
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `overrun::Dismiss` (`f shift-s d`) | `ctrl-c f shift-s d` / `ctrl-c f shift-s d` | `ctrl-k b f shift-s d`, `space f shift-s d` / `cmd-k b f shift-s d`, `space f shift-s d` | `ctrl-k b f shift-s d` / `cmd-k b f shift-s d` |
+| `overrun::Explain` (`f shift-s x`) | `ctrl-c f shift-s x` / `ctrl-c f shift-s x` | `ctrl-k b f shift-s x`, `space f shift-s x` / `cmd-k b f shift-s x`, `space f shift-s x` | `ctrl-k b f shift-s x` / `cmd-k b f shift-s x` |
+| `overrun::Status` (`f shift-s shift-x`) | `ctrl-c f shift-s shift-x` / `ctrl-c f shift-s shift-x` | `ctrl-k b f shift-s shift-x`, `space f shift-s shift-x` / `cmd-k b f shift-s shift-x`, `space f shift-s shift-x` | `ctrl-k b f shift-s shift-x` / `cmd-k b f shift-s shift-x` |
 
 ## pool
 
@@ -225,6 +244,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `review::ToggleLayout` (`r l`) | `ctrl-c r l` / `ctrl-c r l` | `ctrl-k b r l`, `space r l` / `cmd-k b r l`, `space r l` | `ctrl-k b r l` / `cmd-k b r l` |
 | `review::UnresolveThread` (`r u`) | `ctrl-c r u` / `ctrl-c r u` | `ctrl-k b r u`, `space r u` / `cmd-k b r u`, `space r u` | `ctrl-k b r u` / `cmd-k b r u` |
 
+## roll
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `roll::Apply` (`f shift-s shift-u`) | `ctrl-c f shift-s shift-u` / `ctrl-c f shift-s shift-u` | `ctrl-k b f shift-s shift-u`, `space f shift-s shift-u` / `cmd-k b f shift-s shift-u`, `space f shift-s shift-u` | `ctrl-k b f shift-s shift-u` / `cmd-k b f shift-s shift-u` |
+| `roll::MarkSafe` (`f shift-s shift-m`) | `ctrl-c f shift-s shift-m` / `ctrl-c f shift-s shift-m` | `ctrl-k b f shift-s shift-m`, `space f shift-s shift-m` / `cmd-k b f shift-s shift-m`, `space f shift-s shift-m` | `ctrl-k b f shift-s shift-m` / `cmd-k b f shift-s shift-m` |
+
 ## scratch
 
 | Command | Emacs | Vim | VS Code |
@@ -237,7 +263,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
+| `supervision::HandOff` (`f shift-s shift-h`) | `ctrl-c f shift-s shift-h` / `ctrl-c f shift-s shift-h` | `ctrl-k b f shift-s shift-h`, `space f shift-s shift-h` / `cmd-k b f shift-s shift-h`, `space f shift-s shift-h` | `ctrl-k b f shift-s shift-h` / `cmd-k b f shift-s shift-h` |
 | `supervision::ProgressReport` (`f shift-s i`) | `ctrl-c f shift-s i` / `ctrl-c f shift-s i` | `ctrl-k b f shift-s i`, `space f shift-s i` / `cmd-k b f shift-s i`, `space f shift-s i` | `ctrl-k b f shift-s i` / `cmd-k b f shift-s i` |
+| `supervision::Show` (`f shift-s shift-s`) | `ctrl-c f shift-s shift-s` / `ctrl-c f shift-s shift-s` | `ctrl-k b f shift-s shift-s`, `space f shift-s shift-s` / `cmd-k b f shift-s shift-s`, `space f shift-s shift-s` | `ctrl-k b f shift-s shift-s` / `cmd-k b f shift-s shift-s` |
 
 ## task
 
@@ -304,6 +332,16 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | --- | --- | --- | --- |
 | `wait::ProbeNow` (`f shift-s e`) | `ctrl-c f shift-s e` / `ctrl-c f shift-s e` | `ctrl-k b f shift-s e`, `space f shift-s e` / `cmd-k b f shift-s e`, `space f shift-s e` | `ctrl-k b f shift-s e` / `cmd-k b f shift-s e` |
 
+## watch
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `watch::Add` (`f shift-s a`) | `ctrl-c f shift-s a` / `ctrl-c f shift-s a` | `ctrl-k b f shift-s a`, `space f shift-s a` / `cmd-k b f shift-s a`, `space f shift-s a` | `ctrl-k b f shift-s a` / `cmd-k b f shift-s a` |
+| `watch::List` (`f shift-s w`) | `ctrl-c f shift-s w` / `ctrl-c f shift-s w` | `ctrl-k b f shift-s w`, `space f shift-s w` / `cmd-k b f shift-s w`, `space f shift-s w` | `ctrl-k b f shift-s w` / `cmd-k b f shift-s w` |
+| `watch::Stop` (`f shift-s k`) | `ctrl-c f shift-s k` / `ctrl-c f shift-s k` | `ctrl-k b f shift-s k`, `space f shift-s k` / `cmd-k b f shift-s k`, `space f shift-s k` | `ctrl-k b f shift-s k` / `cmd-k b f shift-s k` |
+| `watch::ToggleMute` (`f shift-s u`) | `ctrl-c f shift-s u` / `ctrl-c f shift-s u` | `ctrl-k b f shift-s u`, `space f shift-s u` / `cmd-k b f shift-s u`, `space f shift-s u` | `ctrl-k b f shift-s u` / `cmd-k b f shift-s u` |
+| `watch::WakeMode` (`f shift-s m`) | `ctrl-c f shift-s m` / `ctrl-c f shift-s m` | `ctrl-k b f shift-s m`, `space f shift-s m` / `cmd-k b f shift-s m`, `space f shift-s m` | `ctrl-k b f shift-s m` / `cmd-k b f shift-s m` |
+
 ## window
 
 | Command | Emacs | Vim | VS Code |
@@ -334,6 +372,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `workflow::Resume` (`f c`) | `ctrl-c f c` / `ctrl-c f c` | `ctrl-k b f c`, `space f c` / `cmd-k b f c`, `space f c` | `ctrl-k b f c` / `cmd-k b f c` |
 | `workflow::RetryStep` (`f t`) | `ctrl-c f t` / `ctrl-c f t` | `ctrl-k b f t`, `space f t` / `cmd-k b f t`, `space f t` | `ctrl-k b f t` / `cmd-k b f t` |
 | `workflow::Revise` (`f v`) | `ctrl-c f v` / `ctrl-c f v` | `ctrl-k b f v`, `space f v` / `cmd-k b f v`, `space f v` | `ctrl-k b f v` / `cmd-k b f v` |
+| `workflow::Roll` (`f shift-s r`) | `ctrl-c f shift-s r` / `ctrl-c f shift-s r` | `ctrl-k b f shift-s r`, `space f shift-s r` / `cmd-k b f shift-s r`, `space f shift-s r` | `ctrl-k b f shift-s r` / `cmd-k b f shift-s r` |
 | `workflow::Run` (`f r`) | `ctrl-c f r` / `ctrl-c f r` | `ctrl-k b f r`, `space f r` / `cmd-k b f r`, `space f r` | `ctrl-k b f r` / `cmd-k b f r` |
 | `workflow::ShowRun` (`f s`) | `ctrl-c f s` / `ctrl-c f s` | `ctrl-k b f s`, `space f s` / `cmd-k b f s`, `space f s` | `ctrl-k b f s` / `cmd-k b f s` |
 | `workflow::ShowRunDiff` (`f d`) | `ctrl-c f d` / `ctrl-c f d` | `ctrl-k b f d`, `space f d` / `cmd-k b f d`, `space f d` | `ctrl-k b f d` / `cmd-k b f d` |
@@ -424,6 +463,10 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ScratchList` | `q` | `scratch_list::Close` |
 | `ScratchList` | `s` | `scratch::Sort` |
 | `ScratchList` | `up` | `menu::SelectPrevious` |
+| `SupervisionView` | `enter` | `supervision_view::Open` |
+| `SupervisionView` | `g` | `supervision_view::Refresh` |
+| `SupervisionView` | `tab` | `supervision_view::NextSection` |
+| `SupervisionView` | `y` | `supervision_view::StopAndRestart` |
 | `TaskDetailView` | `c` | `task::Complete` |
 | `TaskDetailView` | `g` | `task_detail::Refresh` |
 | `TaskDetailView` | `k` | `task::CancelChecks` |

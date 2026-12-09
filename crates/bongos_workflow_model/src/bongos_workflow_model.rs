@@ -36,11 +36,12 @@ pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
 pub use prereq::{CannotArrive, PrereqCleared, PrereqPoint, PrereqReport, PrereqWait};
 pub use record::{
     Attention, ClearedBy, ConsentAnswer, ConsentPending, DecisionEntry, DeferredStart, EnvWait,
-    Event, JudgeVerdict, Judgment, LaneRef, NodeKey, ParsedLog, PolicyCounts, Question,
-    RecordedDecision, Reply, ResumeWhy, Route, RoutedTry, RunOrigin, RunState, RunSubject, RunToml,
-    RunTreeRecord, StopItem, Tokens, UnattendedChoice, UnattendedSource, UsageLimitStop,
-    VERIFY_PRE_NODE, VerifyOutcome, VerifyPhase, WaitAction, WaitKey, append, decision_resume_text,
-    parse_log, repair, replay, seconds_between,
+    Event, JudgeVerdict, Judgment, LaneRef, NodeKey, NodeTier, ParsedLog, PassLimit, PolicyCounts,
+    Question, RecordedDecision, Reply, ResumeWhy, Route, RoutedTry, RunOrigin, RunState,
+    RunSubject, RunToml, RunTreeRecord, StopItem, StopOptions, TestModeRefusal, Tokens,
+    UnattendedChoice, UnattendedSource, UsageLimitStop, VERIFY_PRE_NODE, VerifyOutcome,
+    VerifyPhase, WaitAction, WaitKey, append, decision_resume_text, parse_log, repair, replay,
+    seconds_between,
 };
 pub use scheduler::{
     Command, FreshRetryRefusal, Limits, Plan, check_fresh_retry, plan, resume_set, retry_set, step,

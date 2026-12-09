@@ -346,6 +346,17 @@
       "g": "ledger_view::Refresh",
     },
   },
+  // The Supervision view, on the row at point. `y` on an ask runs "Stop and restart".
+  {
+    "context": "SupervisionView",
+    "bindings": {
+      "enter": "supervision_view::Open",
+      "g": "supervision_view::Refresh",
+      "tab": "supervision_view::NextSection",
+      "shift-tab": "supervision_view::PreviousSection",
+      "y": "supervision_view::StopAndRestart",
+    },
+  },
   // The scratch notes list, on the row at point. `s` and `d` act through the same prompts as
   // `scratch: sort` and `scratch: delete`.
   {

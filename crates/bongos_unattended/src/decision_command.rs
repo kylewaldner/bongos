@@ -207,7 +207,7 @@ pub fn send(
 }
 
 /// The person at the keyboard of `window`, as the context of a command.
-pub(crate) fn keyboard_context(window: &Window, cx: &App) -> WorkContext {
+pub fn keyboard_context(window: &Window, cx: &App) -> WorkContext {
     WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx))
 }
 

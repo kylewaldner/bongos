@@ -291,8 +291,8 @@ fn use_naming_no_shipped_program() {
         &text,
         Some("merge"),
         "use = ",
-        "'mrege' is not a shipped program node (shipped: checks, merge, rebalance-analyze, \
-         rebalance-verify, wait)",
+        "'mrege' is not a shipped program node (shipped: checks, heal-check, merge, \
+         rebalance-analyze, rebalance-verify, wait)",
     );
 }
 
@@ -1421,5 +1421,38 @@ fn a_declared_engine_field_in_a_result_is_an_error() {
         Some("fix"),
         "bongos_x",
         "names starting with `bongos_` belong to the engine",
+    );
+}
+
+#[test]
+fn zero_heal_bounds_are_errors_with_lines() {
+    let text = format!(
+        "{VALID}\n[heal]\nmax_per_job = 0\nsame_key_limit = 1\nfix_rounds = 0\ntimeout_minutes = 0\n\n[heal.review]\nrounds = 0\ntier = \"nothing\"\n"
+    );
+    let found = diagnostics(&text)
+        .into_iter()
+        .filter(|d| d.is_error())
+        .map(|d| (d.line, d.message))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (
+                line_of(&text, "max_per_job"),
+                "heal max_per_job must be at least 1".to_string()
+            ),
+            (
+                line_of(&text, "fix_rounds"),
+                "heal fix_rounds must be at least 1".to_string()
+            ),
+            (
+                line_of(&text, "timeout_minutes"),
+                "heal timeout_minutes must be at least 1".to_string()
+            ),
+            (
+                text.lines().position(|line| line == "rounds = 0").unwrap() + 1,
+                "heal review.rounds must be at least 1".to_string()
+            ),
+        ]
     );
 }

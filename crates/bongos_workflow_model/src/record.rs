@@ -191,6 +191,26 @@ pub enum EndState {
     Failed,
 }
 
+/// How a try stopped from outside (`stop_try`) counts, recorded on its finishing event so replay
+/// agrees with what the stop asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StopOptions {
+    /// The stopped try uses none of the node's retries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncounted: bool,
+    /// The node's own retry does not follow: its branch fails, so the run ends `Failed` and
+    /// waits for a retry step (on a fresh definition, for example).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_retry: bool,
+}
+
+impl StopOptions {
+    /// Neither option: the stop counts as any failed try and the node's retries follow.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// One checkpoint in `events.jsonl`, tagged by `event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event")]
@@ -229,6 +249,9 @@ pub enum Event {
         /// that reported none (a program, a start that never ran).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens: Option<Tokens>,
+        /// How a try stopped from outside counts: absent for every other finish.
+        #[serde(default, skip_serializing_if = "StopOptions::is_default")]
+        stop: StopOptions,
     },
     GateOpened {
         key: NodeKey,
@@ -560,6 +583,17 @@ pub enum Event {
     /// the same made no progress. Written once per attempt, at its start.
     StartFingerprint {
         digest: String,
+    },
+    /// A test-mode run refused something that would have left the machine (a merge, a wait on
+    /// the forge, a network connection, a tool call under a test-mode policy rule, graph edits)
+    /// at `key`: `what` names it (`merge`, `wait:<condition>`, `network`, `graph-edits` or the
+    /// policy rule's id) and `detail` says what was refused. Evidence only: the try goes on as
+    /// the refusal says (a refused merge or wait succeeds, a network denial still fails).
+    TestModeRefused {
+        key: NodeKey,
+        what: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
     },
 }
 
@@ -1034,10 +1068,10 @@ pub enum StartedBy {
 }
 
 impl StartedBy {
-    /// Whether the run counts toward `workflows.max_concurrent_runs`: every run but a lane's or a
-    /// landing check's, which start whatever the hand-started runs hold.
+    /// Whether the run counts toward `workflows.max_concurrent_runs`: every run but a lane's, a
+    /// landing check's or the healer's, which start whatever the hand-started runs hold.
     pub fn counts_toward_run_limit(self) -> bool {
-        !matches!(self, Self::Lane | Self::Landing)
+        !matches!(self, Self::Lane | Self::Landing | Self::Healer)
     }
 }
 
@@ -1209,6 +1243,35 @@ pub struct RunToml {
     pub inputs: Vec<RecordedInput>,
     #[serde(default)]
     pub attempts: Vec<Attempt>,
+    /// The run is a test-mode run: nothing it does leaves the machine (merges, waits on the forge,
+    /// network, pushes and graph edits are refused and recorded), it sends no notification, no
+    /// lane picks it up and it is never healed. Records older than the field read as `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub test_mode: bool,
+    /// Limits the start put on routes of the definition, each only lowering a declared bound.
+    /// Records older than the field read as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass_limits: Vec<PassLimit>,
+    /// Tiers the start put on nodes in place of their declared `tier`. Records older than the
+    /// field read as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_tiers: Vec<NodeTier>,
+}
+
+/// A limit on the passes of the route from node `from` to node `to`, for one run: it can only
+/// lower the bound the definition declares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PassLimit {
+    pub from: String,
+    pub to: String,
+    pub max: u32,
+}
+
+/// The tier a node runs on in one run, in place of the tier its definition declares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NodeTier {
+    pub node: String,
+    pub tier: String,
 }
 
 /// The tree a run works in, as `run.toml` keeps it when it is not the task's own run worktree.
@@ -1228,6 +1291,9 @@ pub enum RunTreeRecord {
     /// The run's own work directory in its project's files folder, `work/<run id>`: no
     /// repository, no branch, nothing merged.
     Work,
+    /// An existing directory at `path` the run works in as it is: no run branch, nothing merged,
+    /// and the directory is left in place when the run ends.
+    Existing { path: PathBuf },
     /// A lane's persistent tree at `path`, which the lane put on the run branch of the first
     /// attempt before the start; `run_dir` holds that attempt's fan-out worktrees and scratch. A
     /// later attempt runs in a fresh run worktree, as any task run does.
@@ -1271,6 +1337,12 @@ struct RunTomlFile {
     inputs: Vec<RecordedInput>,
     #[serde(default)]
     attempts: Vec<Attempt>,
+    #[serde(default)]
+    test_mode: bool,
+    #[serde(default)]
+    pass_limits: Vec<PassLimit>,
+    #[serde(default)]
+    node_tiers: Vec<NodeTier>,
 }
 
 impl From<RunTomlFile> for RunToml {
@@ -1299,6 +1371,9 @@ impl From<RunTomlFile> for RunToml {
             repos: file.repos,
             inputs: file.inputs,
             attempts: file.attempts,
+            test_mode: file.test_mode,
+            pass_limits: file.pass_limits,
+            node_tiers: file.node_tiers,
         }
     }
 }
@@ -1338,6 +1413,11 @@ impl RunToml {
 
     pub fn to_toml(&self) -> String {
         toml::to_string(self).expect("run.toml always serializes")
+    }
+
+    /// Whether the run is a test-mode run ([`RunToml::test_mode`]).
+    pub fn is_test_mode(&self) -> bool {
+        self.test_mode
     }
 
     /// The newest attempt.
@@ -1390,6 +1470,8 @@ pub struct FinishedNode {
     pub session_id: Option<String>,
     /// The tokens the try used, when its runner reported them.
     pub tokens: Option<Tokens>,
+    /// How the try counts when it was stopped from outside; the default for any other finish.
+    pub stop: StopOptions,
     /// Whether the log had a `NodeStarted` for this try. A finish without one is still recorded:
     /// replay never invents or discards what the log says. The one finish replay makes itself is
     /// a stopped `ConsentAnswered`'s `SandboxRefused`, try 0, for each key held on the ask.
@@ -1625,6 +1707,16 @@ pub struct RunState {
     pub prereq_cannot_arrive: BTreeMap<NodeKey, CannotArrive>,
     /// The indices in `finished` of the finishes whose prerequisite report a wait answered.
     pub prereq_finishes: BTreeSet<usize>,
+    /// What a test-mode run refused, in log order (`TestModeRefused`).
+    pub test_mode_refusals: Vec<TestModeRefusal>,
+}
+
+/// One refusal of a test-mode run (`TestModeRefused`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestModeRefusal {
+    pub key: NodeKey,
+    pub what: String,
+    pub detail: String,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -2026,6 +2118,7 @@ fn apply(state: &mut RunState, event: &Event) {
             session_id,
             confinement_refusals: _,
             tokens,
+            stop,
         } => {
             let had_start = match state.running.get(key) {
                 Some(running) if running.try_number == *try_number => {
@@ -2051,6 +2144,7 @@ fn apply(state: &mut RunState, event: &Event) {
                 elapsed_ms: *elapsed_ms,
                 session_id: session_id.clone(),
                 tokens: *tokens,
+                stop: *stop,
                 had_start,
             });
         }
@@ -2164,6 +2258,13 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         Event::Advancing { todo_id } => state.advancing = Some(todo_id.clone()),
         Event::StartFingerprint { digest } => state.start_fingerprint = Some(digest.clone()),
+        Event::TestModeRefused { key, what, detail } => {
+            state.test_mode_refusals.push(TestModeRefusal {
+                key: key.clone(),
+                what: what.clone(),
+                detail: detail.clone(),
+            });
+        }
         Event::GraphEditsStaged {
             key,
             try_number,
@@ -2545,6 +2646,7 @@ fn apply(state: &mut RunState, event: &Event) {
                         elapsed_ms: 0,
                         session_id: None,
                         tokens: None,
+                        stop: StopOptions::default(),
                         had_start: false,
                     });
                 }

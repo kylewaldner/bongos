@@ -31,6 +31,7 @@ fn finished(key: &NodeKey, try_number: u32, result: serde_json::Value, cost: f64
         session_id: Some("session-1".to_string()),
         confinement_refusals: Vec::new(),
         tokens: None,
+        stop: Default::default(),
     }
 }
 
@@ -46,6 +47,7 @@ fn failed(key: &NodeKey, try_number: u32, reason: FailureReason) -> Event {
         session_id: None,
         confinement_refusals: Vec::new(),
         tokens: None,
+        stop: Default::default(),
     }
 }
 
@@ -831,6 +833,9 @@ fn run_toml() -> RunToml {
                 trees: Vec::new(),
             },
         ],
+        test_mode: false,
+        pass_limits: Vec::new(),
+        node_tiers: Vec::new(),
     }
 }
 
@@ -1556,4 +1561,75 @@ fn class_and_key_survive_a_log_round_trip() {
     let back: Event = serde_json::from_str(&text).unwrap();
     let state = replay(&[back]);
     assert_eq!(state.ended.unwrap().1, Some(failure));
+}
+
+const MINIMAL_RUN: &str = r#"
+schema = 1
+id = "0190a0a0-0000-7000-8000-000000000001"
+workflow = "single"
+layer = "project"
+task_id = ""
+created = "2026-01-01T00:00:00Z"
+started_by = "person"
+"#;
+
+#[test]
+fn a_run_toml_without_test_mode_reads_as_a_run_that_is_not_in_test_mode() {
+    let run = RunToml::parse(MINIMAL_RUN).unwrap();
+    assert!(!run.test_mode);
+    assert!(!run.is_test_mode());
+    // An ordinary run writes no `test_mode`, so older readers see the file they always did.
+    assert!(!run.to_toml().contains("test_mode"));
+}
+
+#[test]
+fn a_test_mode_run_toml_keeps_its_test_mode_through_a_write_and_a_read() {
+    let mut run = RunToml::parse(MINIMAL_RUN).unwrap();
+    run.test_mode = true;
+    let text = run.to_toml();
+    assert!(text.contains("test_mode = true"), "{text}");
+    assert!(RunToml::parse(&text).unwrap().is_test_mode());
+}
+
+#[test]
+fn a_test_mode_refusal_replays_into_the_run_state_and_survives_the_log() {
+    let merge = key("merge");
+    let refused = Event::TestModeRefused {
+        key: merge.clone(),
+        what: "merge".to_string(),
+        detail: "the run branch was not merged".to_string(),
+    };
+    let line = refused.to_line();
+    let parsed = parse_log(format!("{line}\n")).unwrap();
+    assert_eq!(parsed.events, vec![refused.clone()]);
+    let events = vec![
+        Event::Created,
+        started(&merge, 1),
+        refused,
+        finished(
+            &merge,
+            1,
+            json!({ "result": "merged", "bongos_test_mode": true }),
+            0.0,
+        ),
+    ];
+    let state = replay(&events);
+    assert_eq!(
+        state.test_mode_refusals,
+        vec![TestModeRefusal {
+            key: merge,
+            what: "merge".to_string(),
+            detail: "the run branch was not merged".to_string(),
+        }]
+    );
+    assert_eq!(replay(&[Event::Created]).test_mode_refusals, Vec::new());
+}
+
+#[test]
+fn a_healer_run_is_outside_the_run_limit_and_a_persons_run_is_under_it() {
+    assert!(!StartedBy::Healer.counts_toward_run_limit());
+    assert!(!StartedBy::Lane.counts_toward_run_limit());
+    assert!(!StartedBy::Landing.counts_toward_run_limit());
+    assert!(StartedBy::Person.counts_toward_run_limit());
+    assert!(StartedBy::Host.counts_toward_run_limit());
 }

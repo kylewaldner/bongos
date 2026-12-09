@@ -1061,6 +1061,115 @@ Keys in the Ledger view: `tab` and `shift-tab` move between tabs, `enter` opens 
 `e` probes the wait now, `a` answers the question the run waits on, `y` accepts a decision, `Y`
 overturns it, and `g` refreshes.
 
+## Supervision
+
+`supervision.enabled` is on by default. It enables the supervision commands, settings and checks,
+including the roll marks. It does not start the watchers by itself (see "Watchers"). Healing has its own
+switch, `supervision.heal.enabled`, and it is off. While `supervision.enabled` is false, the supervision
+commands are hidden from the command palette and nothing is healed or rolled.
+
+### Watchers
+
+A watcher is a short rule that looks at a snapshot of the lanes and raises an alert. Ten ship with the
+app: `stall`, `dead-process`, `heartbeat`, `halt`, `low-disk`, `missing-drive`, `overrun`,
+`queue-exhausted`, `stuck-holder` and `waiting-too-long`. They cover jobs that stall, processes that
+died, runs that go silent or overrun, and disks and drives. A project adds or replaces one with
+`definitions/watchers/<name>.toml`; `enabled = false` turns one off. `watch.*` holds the thresholds
+(`stall_minutes`, `overrun_silence_minutes`, `disk_floor` and the rest).
+
+The watcher host is a process with no window that runs the watchers of one project, so they keep
+running when every window is closed. It is a separate process (`bongos --watcher-host <project id>`,
+a hidden flag). The process that writes a project's snapshot (a window, or the engine host once the
+windows are closed) adopts a live watcher host, and starts one only while a run or lane of the project
+is live. A host that dies while work is live is restarted at most `watch.host_restarts_per_hour` times
+an hour; each restart adds a `watcher-host:restarted` alert, and past the bound one alert says so and
+the host stays down until a restart of the last hour ages out. The host only reads the project; it
+never writes run state. Its files are in `<project folder>/state/watchers/`, and its
+log is `<logs dir>/watcher-host-<project 12 hex>.log`.
+
+### Healing
+
+A heal looks into a failed run and, when the cause is the definition's text, fixes the definition.
+Healing is off until `supervision.heal.enabled` is true. A workflow definition opts in or out with
+`[heal] enabled`, and `heal: toggle` flips it for a definition, or for one run.
+
+- **Classes.** Healing starts on a `definition` failure (see Failure classes). A person can allow edits
+  for another class with `heal: now`, and the heal log records who.
+- **Tries.** A job gets at most `heal.max_per_job` (3) heals, at most `heal.same_key_limit` (2) for the
+  same failure key. A fix gets `heal.fix_rounds` (2) rounds, a heal `heal.timeout_minutes` (60) minutes,
+  and it may fill `heal.context_limit_percent` (60) of the context window before it hands off to a new
+  healer. After a fix lands, `heal.rerun` (true) runs the failed job again.
+- **Test mode.** A fix is checked in test mode: the healed workflow's tests run on the fix with live
+  cases skipped, and a test run pushes nothing, opens and merges no pull request, makes no release and
+  writes nothing through the GitHub API. A project adds rules in `policy/test-mode.toml`.
+- **Review.** A fix is reviewed for up to `heal.review.rounds` (2) rounds, by the tier
+  `heal.review.tier`; a change that needs more care is reviewed one tier up.
+- **Landing.** A reviewed fix lands as a healer change, and only the review hook approves it. A fix
+  that cannot land, is refused, conflicts or runs out of rounds ends as a proposal: its working copy is
+  kept for a person and the failed run stays failed.
+- **Overruns.** `heal.overrun_cancel` (false) lets the coordinator stop a try that overran; off, an
+  overrun is only reported and healed.
+
+### The protected section
+
+A heal may not change what bounds it. These stay with a person, and a change that touches one goes to a
+proposal instead of review: a workflow's node bounds, gates, permissions, routes' pass limits, instances,
+dispatcher, `defaults`, `verify`, `judge`, `failure_reasons`, `heal`, `graph_edits` and the variables
+a wait receives (`nodes.*.with.env`); a route that
+skips a gate or the merge node; `runs.unsandboxed`, the `heal`, `watch`, `roll`, `runs`, `unattended`,
+`approval` and `landing.checks` tables and the model ceiling and escalation of `project.toml` and
+`routing/`; everything under `policy/` and `supervision/`; and the healer's own `workflows/heal/`. Keys
+are compared as parsed values, so reformatting does not count. A project adds rules in
+`supervision/protected.toml`.
+
+### The notes file
+
+Each healed workflow has a notes file, `healing/<workflow>.md` (`heal.notes_path`), kept to
+`heal.notes_max_lines` (200) lines. A heal appends an entry when it ends, and no model writes the file.
+It has these sections: `State of the running instance`, `Keys` (how often each failure key came back),
+`Entries` (what was seen, tried and worked, and suspicions) and `Lessons` (the oldest entries, one line
+each, after compaction). Text a person adds is kept. The next heal reads the file from the main branch,
+so a person's edit is what it sees.
+
+A healer keeps a line per workflow with a generation number. When a heal fills `heal.context_limit_percent`
+of its context window it files its notes so far and hands off, and the next healer is the next
+generation.
+
+### The compatibility declaration
+
+A landed change can reach lanes that are running. Every changed file has a class: outside the roll,
+live (read at a lane's next job boundary), stop-first (applies only once the lane has stopped), or never
+safe (lane, queue and pool files, the dispatcher's workflow and the paths the project shares). A file
+nobody declared is stop-first. A project declares its own in `supervision/compatibility.toml`, with
+`live` and `stop_first` lists of path globs. `roll: mark safe` marks a change as safe to run beside the
+old version, and then it rolls without stopping the lanes; a never-safe file is not made safe by the
+mark. `roll.canary_jobs` (1) jobs run on the new version before the rest follow, and `roll.automatic`
+(true) rolls an update without asking.
+
+### Formats
+
+- **`watch-snapshot 1`.** `state/watchers/snapshot.json` is one JSON object that the writer (a
+  window, or the engine host while the windows are closed) rewrites every `watch.interval_seconds`
+  for the host to read, atomically, so a reader never sees a torn one. Its first field is `"schema": "watch-snapshot 1"`, then `at` (Unix
+  milliseconds), `writer`, `live`, `runs`, `lanes`, `waits`, `locations`, `drives` and more. Unknown
+  fields are ignored and a missing field takes its default. A snapshot with another schema is
+  rejected. The full field list is in `crates/bongos_supervision/README.md`.
+- **`watch-alert 1`.** `state/watchers/alerts.jsonl` has one JSON object per line, appended by the
+  host: `schema` (`"watch-alert 1"`), `seq`, `at`, `watcher`, `kind` (`report` or `alert`), `key`,
+  `target` (`"project"`, `{ "run": id }`, `{ "lane": id }` or `{ "location": name }`), `severity`, `to`,
+  `text`, `late` and `again`. Alerts are kept `watch.alert_retention_days` (30) days.
+- **`notices.md`.** `<project folder>/state/supervision/notices.md` is rewritten as alerts arrive. It
+  starts with the line `# bongos notices`, then a blank line, then the newest 200 alerts that woke a
+  person, newest first, one per line: `- YYYY-MM-DD HH:MM <report|alert>: <text> (<key>)`, in UTC.
+  Heartbeats, repeats and muted alerts are not listed.
+- **The heal log export.** A state snapshot holds the heal log in `heal/log-<YYYY-MM>.tsv`, one file per
+  month of the row's time (UTC), and the healer lines in `heal/lines.tsv`. Both are tab-separated with a
+  header line; backslash, tab, newline and carriage return in a field are written `\\`, `\t`, `\n` and
+  `\r`. The log header is `key at run workflow failure_key action class cause cost_usd outcome
+  change_id commit untested fix_rounds review_rounds recurring`; the lines header is `workflow
+  generation assigned_at notes_lines context_peak last_heal`. Nothing is exported while
+  `supervision.enabled` is false, and an import restores what a snapshot holds.
+
 ## Project profiles
 
 A project profile says what one machine needs for a project: where its drives are mounted, where its

@@ -93,6 +93,8 @@ pub struct FakeRunner {
     failures: BTreeMap<String, u32>,
     /// The reason each node's scripted failures fail with.
     failure_reasons: BTreeMap<String, FailureReason>,
+    /// The detail each node's scripted failures fail with; `scripted failure` when unset.
+    failure_details: BTreeMap<String, String>,
     /// The session id each node's tries report.
     sessions: BTreeMap<String, String>,
     running: Vec<Try>,
@@ -141,6 +143,19 @@ impl FakeRunner {
     pub fn fail_as(&mut self, node: &str, times: u32, reason: FailureReason) -> &mut Self {
         self.failure_reasons.insert(node.to_string(), reason);
         self.fail(node, times)
+    }
+
+    /// The next `times` tries of `node` fail with `reason` and `detail`.
+    pub fn fail_with(
+        &mut self,
+        node: &str,
+        times: u32,
+        reason: FailureReason,
+        detail: &str,
+    ) -> &mut Self {
+        self.failure_details
+            .insert(node.to_string(), detail.to_string());
+        self.fail_as(node, times, reason)
     }
 
     /// The next `times` tries of `node` stop at the usage limit, which resets at `resets_at`.
@@ -382,7 +397,11 @@ impl Runner for FakeRunner {
                         .get(&done.key.node)
                         .copied()
                         .unwrap_or(FailureReason::AgentExitedNonzero);
-                    let failure = Failure::new(reason, Some(done.key.clone()), "scripted failure");
+                    let detail = self
+                        .failure_details
+                        .get(&done.key.node)
+                        .map_or("scripted failure", String::as_str);
+                    let failure = Failure::new(reason, Some(done.key.clone()), detail);
                     let limit = (reason == FailureReason::UsageLimit).then(|| LimitStop {
                         runner: "claude".to_string(),
                         resets_at: self.resets.get(&done.key.node).cloned().flatten(),

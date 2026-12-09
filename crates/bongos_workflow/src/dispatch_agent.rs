@@ -170,8 +170,13 @@ impl NodeKind for AgentNodes {
         } else {
             None
         };
-        let policy =
-            crate::tool_policy::step_policy(node, binding, &inputs.policy, Some(&cli.command))?;
+        let policy = crate::tool_policy::step_policy_with(
+            node,
+            binding,
+            &inputs.policy,
+            &inputs.extra_policy,
+            Some(&cli.command),
+        )?;
         let claude_node = ClaudeNode {
             caps,
             output: definition_node.output.clone(),

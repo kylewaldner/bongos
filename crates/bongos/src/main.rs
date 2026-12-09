@@ -4,6 +4,7 @@
 mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
+mod watcher_host;
 mod zed;
 
 #[cfg(test)]
@@ -322,6 +323,11 @@ fn main() {
             None => engine_host::Mode::Host,
         };
         engine_host::run(project_id, mode);
+    }
+
+    // The watcher host never opens a window either, and runs beside the app.
+    if let Some(project_id) = args.watcher_host.clone() {
+        watcher_host::run(project_id);
     }
 
     if args.system_specs {
@@ -676,6 +682,8 @@ fn main() {
         bongos_pools::init(cx);
         bongos_project_profile::init(cx);
         bongos_unattended::init(cx);
+        bongos_supervision::init(cx);
+        bongos_supervision::init_writer(true, cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -786,6 +794,7 @@ fn main() {
         bongos_pools::init_palette(cx);
         bongos_project_profile::init_palette(cx);
         bongos_unattended::init_palette(cx);
+        bongos_supervision::init_heal_palette(cx);
         bongos_emacs::init_palette(cx);
         bongos_review::init_palette(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
@@ -1793,6 +1802,15 @@ struct Args {
     /// Runs a headless host of the workflow engine for one project, with no window.
     #[arg(long, hide = true, value_name = "PROJECT_ID")]
     engine_host: Option<String>,
+
+    /// Runs the watchers of one project over its writer's snapshot, with no window.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PROJECT_ID",
+        conflicts_with = "engine_host"
+    )]
+    watcher_host: Option<String>,
 
     /// With `--engine-host`, exits 0 once the engine is initialized and its settings are on.
     #[arg(long, hide = true, requires = "engine_host")]

@@ -597,14 +597,18 @@ pub fn definition_path(dirs: &LayerDirs, name: Option<&str>) -> Result<PathBuf, 
     find_definition(dirs, name).map(|resolved| resolved.dir.join(DEFINITION_FILE))
 }
 
-/// The minimal template: one agent node that reads the task's goal. `name` is a TOML string
-/// literal, already quoted.
+/// The minimal template: one agent node that reads the task's goal, with healing on (`[heal]`; it
+/// takes effect only while `supervision.enabled` is). `name` is a TOML string literal, already
+/// quoted.
 fn minimal_template(quoted_name: &str) -> String {
     format!(
         "schema = 1\n\
          name = {quoted_name}\n\
          description = \"Describe what this workflow does\"\n\
          start = \"work\"\n\
+         \n\
+         [heal]\n\
+         enabled = true\n\
          \n\
          [inputs]\n\
          goal = {{ type = \"text\", from = \"task.goal\" }}\n\

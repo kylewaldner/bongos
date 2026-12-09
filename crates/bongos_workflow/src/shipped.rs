@@ -93,6 +93,9 @@ pub const INVESTIGATE_THROUGHPUT: &str = "investigate throughput";
 /// The name of the shipped workflow that says where the unattended runs stand.
 pub const PROGRESS_REPORT: &str = "progress report";
 
+/// The name of the shipped workflow that heals a failed run in a working copy.
+pub const HEAL: &str = "heal";
+
 /// The shipped definitions a person starts on the project itself, as a project run. They are in
 /// the shipped layer like the others, but are not templates: `workflow: new` never copies one,
 /// and none starts on a task.
@@ -106,6 +109,11 @@ pub const PROJECT_WORKFLOWS: &[Template] = &[
         name: PROGRESS_REPORT,
         dir: "progress-report",
         description: "Say in ten lines where the unattended runs stand, from a summary of the ledger",
+    },
+    Template {
+        name: HEAL,
+        dir: "heal",
+        description: "Find why a run failed, fix its cause in a working copy, check the fix and review it",
     },
 ];
 
@@ -162,6 +170,10 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("investigate-throughput", "investigate.md"),
     shipped_file!("progress-report", "workflow.toml"),
     shipped_file!("progress-report", "report.md"),
+    shipped_file!("heal", "workflow.toml"),
+    shipped_file!("heal", "triage.md"),
+    shipped_file!("heal", "fix.md"),
+    shipped_file!("heal", "review.md"),
 ];
 
 /// The template whose workflow name or directory is `key`.

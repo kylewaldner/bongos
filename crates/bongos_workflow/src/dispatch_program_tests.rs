@@ -107,6 +107,7 @@ fn bound(root: &Path, repo: &Path) -> RunBinding {
     binding.setup.facts = RunFacts {
         unattended: false,
         started_by: Some(StartedBy::Person),
+        test_mode: false,
     };
     let definition = binding.attempt_dir.join("definition/0");
     fs::create_dir_all(&definition).unwrap();
@@ -427,6 +428,7 @@ fn a_program_of_a_lane_run_gets_its_variables_and_may_write_its_named_directorie
         facts: RunFacts {
             unattended: false,
             started_by: Some(StartedBy::Person),
+            test_mode: false,
         },
         ..RunSetup::default()
     };
@@ -475,6 +477,7 @@ fn unattended_and_heal_runs_refuse_whatever_the_mode() {
     let by = |unattended, started_by| RunFacts {
         unattended,
         started_by: Some(started_by),
+        test_mode: false,
     };
     let grant = Grant {
         at: "2026-01-02T03:04:05Z".to_string(),
@@ -530,6 +533,7 @@ fn a_project_sandbox_switch_refuse_wins_over_the_allow_setting() {
     let person = RunFacts {
         unattended: false,
         started_by: Some(StartedBy::Person),
+        test_mode: false,
     };
     // Allowed by the setting alone, the start gets past the decision to the spawn.
     let failure = start_with_facts(person, Mode::Allow).unwrap_err();
@@ -549,6 +553,7 @@ fn an_attended_run_asks() {
     let person = RunFacts {
         unattended: false,
         started_by: Some(StartedBy::Person),
+        test_mode: false,
     };
     let failure = start_with_facts(person, Mode::Ask).unwrap_err();
     assert_eq!(failure.reason, FailureReason::SandboxRequired);

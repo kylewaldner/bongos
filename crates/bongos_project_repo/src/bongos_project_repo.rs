@@ -100,9 +100,10 @@ pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HIS
 pub use host_boundary::HostBoundary;
 pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
 pub use landing::{
-    ALREADY_LANDING, DEFAULT_SECRET_PATTERNS, LANDING_ABANDONED, LandMode, LandOptions,
-    LandRequest, LandingEvent, LandingResult, MAIN_REF, MASTER_IS_SPLIT, RepoEvent, UNSAVED_EDITS,
-    WAITING_MASTER_SPLIT,
+    ALREADY_LANDING, COMPATIBILITY_SAFE_LINE, COMPATIBILITY_STOP_LINE, DEFAULT_SECRET_PATTERNS,
+    LANDING_ABANDONED, LandMode, LandOptions, LandRequest, LandingEvent, LandingResult, MAIN_REF,
+    MASTER_IS_SPLIT, RepoEvent, UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line,
+    take_compatibility_line,
 };
 pub use landing_checks::{
     AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,

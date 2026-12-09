@@ -91,6 +91,10 @@ mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
 #[cfg(test)]
+mod supervision_keymap_tests;
+#[cfg(test)]
+mod supervision_view_keymap_tests;
+#[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
 mod undo_tree_keymap_tests;
@@ -831,6 +835,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_pools::register(workspace);
         bongos_project_profile::register(workspace);
         bongos_unattended::register(workspace);
+        bongos_supervision::heal_command::register(workspace);
+        bongos_supervision::supervision_commands::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -5864,6 +5870,7 @@ mod tests {
                 "git_picker",
                 "go_to_line",
                 "graph",
+                "heal",
                 "highlights_tree_view",
                 "hook",
                 "icon_theme_selector",
@@ -5896,6 +5903,7 @@ mod tests {
                 "notes",
                 "outline",
                 "outline_panel",
+                "overrun",
                 "pane",
                 "panel",
                 "picker",
@@ -5918,6 +5926,7 @@ mod tests {
                 "repl",
                 "repository",
                 "review",
+                "roll",
                 "routing",
                 "scratch",
                 "scratch_list",
@@ -5929,6 +5938,7 @@ mod tests {
                 "snippets",
                 "stash_picker",
                 "supervision",
+                "supervision_view",
                 "svg",
                 "syntax_tree_view",
                 "tab_switcher",
@@ -5947,6 +5957,7 @@ mod tests {
                 "variable_list",
                 "vim",
                 "wait",
+                "watch",
                 "window",
                 "work",
                 "workflow",

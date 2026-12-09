@@ -28,8 +28,8 @@ use bongos_approvals_model::{LandedApproval, LandedEvidence, SignedGrant, traile
 use bongos_project_repo_model::checks::{CheckPhase, SizeLimits, strip_move_meta};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, LANDING_LOCK_FILE};
 use bongos_project_repo_model::{
-    Author, AuthorKind, ChangeMeta, DefinitionTree, LandingFacts, Problem, commit_message,
-    strip_trailers, summarize,
+    Author, AuthorKind, ChangeMeta, CompatibilityMark, DefinitionTree, LandingFacts, Problem,
+    commit_message, strip_trailers, summarize,
 };
 use chrono::{DateTime, Utc};
 use futures::channel::mpsc;
@@ -342,7 +342,70 @@ fn landing_meta(
     if strip_trailers(&meta.subject).trim().is_empty() {
         meta.subject = summary.generated_subject();
     }
+    take_compatibility_line(&mut meta);
     meta
+}
+
+/// How a description line marks a change safe to run beside the old version.
+pub const COMPATIBILITY_SAFE_LINE: &str = "Compatibility: safe to run beside the old version, ";
+/// How a description line marks a change as needing every lane stopped.
+pub const COMPATIBILITY_STOP_LINE: &str = "Compatibility: needs every lane stopped, ";
+
+/// The mark a description line states: `Compatibility: safe to run beside the old version,
+/// <reason>` or `Compatibility: needs every lane stopped, <reason>`, written in that case, with a
+/// reason of one sentence. `None` for any other line.
+pub fn parse_compatibility_line(line: &str) -> Option<CompatibilityMark> {
+    let line = line.trim();
+    let (safe, reason) = if let Some(reason) = line.strip_prefix(COMPATIBILITY_SAFE_LINE) {
+        (true, reason)
+    } else if let Some(reason) = line.strip_prefix(COMPATIBILITY_STOP_LINE) {
+        (false, reason)
+    } else {
+        return None;
+    };
+    let reason = reason.trim();
+    if reason.is_empty() || !one_sentence(reason) {
+        return None;
+    }
+    Some(CompatibilityMark {
+        safe,
+        reason: reason.to_string(),
+    })
+}
+
+/// Whether `text` is one sentence: no sentence end (`.`, `!` or `?` before a space) inside it.
+fn one_sentence(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    !chars
+        .windows(2)
+        .any(|pair| matches!(pair[0], '.' | '!' | '?') && pair[1].is_whitespace())
+}
+
+/// When `meta` carries no mark, the last line of its body that states one (see
+/// [`parse_compatibility_line`]) becomes the mark and leaves the body. A line that states no
+/// valid mark stays in the body, and the change stays unmarked.
+pub fn take_compatibility_line(meta: &mut ChangeMeta) {
+    if meta.compatibility.is_some() {
+        return;
+    }
+    let lines: Vec<&str> = meta.body.lines().collect();
+    let Some((index, mark)) = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, line)| Some((index, parse_compatibility_line(line)?)))
+    else {
+        return;
+    };
+    let body = lines
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| *at != index)
+        .map(|(_, line)| *line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    meta.body = body.trim_end().to_string();
+    meta.compatibility = Some(mark);
 }
 
 /// Lane runs, workflows, agents and the healer wait while master is split; a person's landing

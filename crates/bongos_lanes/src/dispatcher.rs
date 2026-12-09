@@ -44,7 +44,7 @@ use bongos_workflow_model::record::{EndState, StartedBy};
 use bongos_workflow_model::{EnvEdit, UnattendedChoice, UnattendedSource};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, Task};
+use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::adopt::LeftWork;
@@ -421,7 +421,7 @@ impl JobEngine for WorkflowEngine {
     fn active_runs_of(&self, workflow: &str) -> Vec<RunId> {
         let lifecycle = self.lifecycle();
         lifecycle
-            .active_runs()
+            .lane_runs()
             .into_iter()
             .filter(|run| {
                 lifecycle
@@ -445,7 +445,7 @@ impl JobEngine for WorkflowEngine {
 
     fn active_run_of_task(&self, task: &str) -> Option<RunId> {
         let lifecycle = self.lifecycle();
-        lifecycle.active_runs().into_iter().find(|run| {
+        lifecycle.lane_runs().into_iter().find(|run| {
             lifecycle
                 .record(run)
                 .is_some_and(|record| record.subject.task_id() == Some(task))
@@ -540,6 +540,54 @@ pub trait JobDefinitionPolicy {
 pub struct VerifiedCommitPolicy;
 
 impl JobDefinitionPolicy for VerifiedCommitPolicy {}
+
+#[derive(Clone)]
+struct PolicyGlobal(Rc<dyn JobDefinitionPolicy>);
+
+impl Global for PolicyGlobal {}
+
+/// The definition policy the app's lanes are made with.
+pub struct JobDefinitionPolicies;
+
+impl JobDefinitionPolicies {
+    /// Replaces the policy of the lanes made from now on; the default is
+    /// [`VerifiedCommitPolicy`].
+    pub fn set(policy: Rc<dyn JobDefinitionPolicy>, cx: &mut App) {
+        cx.set_global(PolicyGlobal(policy));
+    }
+
+    /// The policy set, or [`VerifiedCommitPolicy`].
+    pub fn current(cx: &App) -> Rc<dyn JobDefinitionPolicy> {
+        match cx.try_global::<PolicyGlobal>() {
+            Some(policy) => policy.0.clone(),
+            None => Rc::new(VerifiedCommitPolicy),
+        }
+    }
+
+    /// Makes the policy of each project's lanes made from now on with `factory`, which wins over
+    /// [`Self::set`]. The policy it makes may look up its project's rollout at each answer, so a
+    /// rollout installed after the lanes were made still answers them.
+    pub fn set_factory(factory: PolicyFactory, cx: &mut App) {
+        cx.set_global(PolicyFactoryGlobal(factory));
+    }
+
+    /// The policy of the lanes of `project`: the factory's when one is set, else
+    /// [`Self::current`].
+    pub fn current_for(project: &str, cx: &App) -> Rc<dyn JobDefinitionPolicy> {
+        match cx.try_global::<PolicyFactoryGlobal>() {
+            Some(factory) => (factory.0)(project),
+            None => Self::current(cx),
+        }
+    }
+}
+
+/// Makes the definition policy of the lanes of a project.
+pub type PolicyFactory = Rc<dyn Fn(&str) -> Rc<dyn JobDefinitionPolicy>>;
+
+#[derive(Clone)]
+struct PolicyFactoryGlobal(PolicyFactory);
+
+impl Global for PolicyFactoryGlobal {}
 
 /// Everything a dispatcher runs over.
 #[derive(Clone)]
@@ -652,7 +700,9 @@ impl Lanes {
                 let loading = cx.update(|cx| host.load_commit(&commit, cx));
                 loading.await;
             }
-            let result = cx.update(|cx| start_verified(parts, events, project, request, cx));
+            let previous = started.borrow().upgrade().map(Dispatcher);
+            let result =
+                cx.update(|cx| start_verified(parts, events, project, request, previous, cx));
             if let Ok(LanesStarted {
                 dispatcher: Some(dispatcher),
                 ..
@@ -670,6 +720,7 @@ fn start_verified(
     events: LaneEvents,
     project: String,
     request: StartLanes,
+    previous: Option<Dispatcher>,
     cx: &mut App,
 ) -> Result<LanesStarted, StartRefusal> {
     let host = parts.host.clone();
@@ -781,6 +832,10 @@ fn start_verified(
         stamp,
         events,
     });
+    // The jobs a halted or paused lane kept through the end of the last dispatcher's run.
+    if let Some(previous) = previous {
+        dispatcher.take_over_hooked(&previous);
+    }
     dispatcher.run(cx);
     dispatcher.resume_ahead_landings(cx);
     dispatcher.close_failed_extension_runs(cx);
@@ -1060,11 +1115,14 @@ pub(crate) struct Inner {
     triggers: RefCell<Vec<Task<()>>>,
     subscriptions: RefCell<Vec<gpui::Subscription>>,
     /// The jobs that passed the job hooks, by lane, until their `after_job` resolved. A lane
-    /// listed here is not evaluated, and the dispatcher's run does not end while any is listed.
+    /// listed here is not evaluated, and the dispatcher's run does not end while any is listed,
+    /// except on a stop of every lane when each one listed is a started run its halted or paused
+    /// lane keeps ([`Dispatcher::hooked_jobs_at_rest`]); the next dispatcher the lanes handle
+    /// starts takes those over.
     ///
     /// Dropping the dispatcher drops these as they are: a pending `before_job` future is dropped
     /// and no hook gets its `after_job`. Whoever holds the dispatcher keeps it until its run
-    /// ended, which is after every job here was settled.
+    /// ended, which is after every job here was settled or kept by a lane at rest.
     pub(crate) hooked: RefCell<BTreeMap<LaneId, HookedJob>>,
     /// The ahead jobs whose run succeeded, by run, waiting for the landings it asked for.
     /// Dropping the dispatcher drops the waits; the next one waits again on its start.

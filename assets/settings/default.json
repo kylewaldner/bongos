@@ -3271,6 +3271,105 @@
       "samplers": [],
     },
   },
+  // Supervision: healing failed runs, watching the lanes and rolling out an update.
+  "supervision": {
+    // Whether supervision is on. It is on by default: it enables the supervision commands,
+    // settings and checks, writes the watch snapshot of each project this process holds the
+    // writer of, routes its alerts, and starts the project's watcher host (a separate process,
+    // `bongos --watcher-host <project id>`) while a run or lane is live. Healing stays off until
+    // `heal.enabled` is set. While this is false, nothing is healed, watched or rolled.
+    "enabled": true,
+    "heal": {
+      // Whether failed runs are healed.
+      "enabled": false,
+      // Most heals of one job.
+      "max_per_job": 3,
+      // Most heals of one job for the same failure key.
+      "same_key_limit": 2,
+      // Rounds a fix may take.
+      "fix_rounds": 2,
+      // Minutes a heal may take.
+      "timeout_minutes": 60,
+      // Whether the job is run again after a fix.
+      "rerun": true,
+      // Percent of the context window a heal may fill.
+      "context_limit_percent": 60,
+      // The notes file of a workflow, relative to the project.
+      "notes_path": "healing/{workflow}.md",
+      // Most lines of a notes file.
+      "notes_max_lines": 200,
+      // Runs, within `recurrence_days`, in which a failure key counts as recurring.
+      "recurrence_runs": 3,
+      "recurrence_days": 7,
+      // The routing tiers that triage and fix a failure.
+      "triage_tier": "light",
+      "fix_tier": "standard",
+      // Whether the heal coordinator may stop a try that overran by a wait or by silence
+      // (off: an overrun is only reported and healed).
+      "overrun_cancel": false,
+      "review": {
+        // Rounds of review and the routing tier that reviews.
+        "rounds": 2,
+        "tier": "standard",
+      },
+    },
+    "watch": {
+      // Seconds between looks at the lanes.
+      "interval_seconds": 60,
+      // Minutes without progress before a job counts as stalled.
+      "stall_minutes": 30,
+      // Minutes between heartbeats.
+      "heartbeat_minutes": 60,
+      // The free space below which a disk raises an alert.
+      "disk_floor": { "min_bytes": 5368709120, "min_percent": 5 },
+      // Percent of free space a disk must regain before its alert is raised again.
+      "disk_rearm_percent": 10,
+      // Minutes before an unanswered alert is repeated.
+      "repeat_minutes": 30,
+      // Which alerts wake a person: "alerts", "jobs" (once per finished job) or "never".
+      "wake": "alerts",
+      // Seconds an alert waits for more to join it.
+      "debounce_seconds": 30,
+      // Minutes the watch stays after the last lane ends.
+      "linger_minutes": 5,
+      // Seconds a watch script may run.
+      "script_seconds": 20,
+      // Most restarts of a host in an hour.
+      "host_restarts_per_hour": 3,
+      // Days an alert is kept.
+      "alert_retention_days": 30,
+      // Hours a stuck owner with no estimate keeps something others wait for before it is
+      // reported.
+      "stuck_hold_hours": 4,
+      // Earlier finished jobs an estimated duration is taken from.
+      "estimate_history": 20,
+      // Fewest earlier jobs that give an estimate; with fewer there is none.
+      "estimate_min_jobs": 3,
+      // Percent of the median an estimate's margin is at least.
+      "estimate_margin_percent": 50,
+      // Minutes added to a run's overrun limit while none of its checks or builds has passed.
+      "overrun_cold_minutes": 10,
+      // The factor of the limit a run's overrun deadline never moves past, however much progress
+      // the run makes.
+      "overrun_extend_factor": 2,
+      // Times past its stated bound that a wait that does not count as progress is taken before
+      // the run is reported.
+      "overrun_wait_extra": 2,
+      // Minutes of silence from a running node, its agent and its ledger before the run is
+      // reported as overrunning.
+      "overrun_silence_minutes": 45,
+      // Minutes after which a snapshot is too old to judge silence from.
+      "overrun_stale_minutes": 15,
+      // Minutes before a job's declared time limit within which silence is not reported.
+      "overrun_limit_guard_minutes": 30,
+    },
+    "roll": {
+      // Jobs the new version runs alone before the rest follow.
+      "canary_jobs": 1,
+      // Whether an update rolls out without asking.
+      "automatic": true,
+    },
+  },
   "task_checks": {
     // Whether task checks are on. It is on by default; set it to false and no check runs,
     // no record is written and every task check command is hidden and only says "Task

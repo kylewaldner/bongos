@@ -50,6 +50,7 @@ fn failed(node: &str, try_number: u32, reason: FailureReason) -> Event {
         session_id: None,
         confinement_refusals: Vec::new(),
         tokens: None,
+        stop: Default::default(),
     }
 }
 

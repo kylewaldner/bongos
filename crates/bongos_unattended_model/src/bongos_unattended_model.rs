@@ -2,6 +2,7 @@
 //! person. This crate is plain Rust and does not depend on gpui.
 
 pub mod decisions;
+pub mod edit_match;
 pub mod enforcement;
 pub mod env;
 pub mod history;
@@ -22,6 +23,8 @@ pub mod waits;
 
 #[cfg(test)]
 mod decisions_tests;
+#[cfg(test)]
+mod edit_match_tests;
 #[cfg(test)]
 mod enforcement_tests;
 #[cfg(test)]

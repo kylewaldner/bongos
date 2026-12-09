@@ -38,7 +38,7 @@ use bongos_workflow_model::definition::{AgentKind, Outcome};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{Attempt, RunSubject, RunToml, StartedBy, TodoRef};
 use bongos_workflow_model::{
-    Definition, Event, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState,
+    Definition, Event, Failure, FailureReason, Layer, LayerDirs, NodeKey, RunState, StopOptions,
     ValidationContext,
 };
 use futures::StreamExt as _;
@@ -520,6 +520,53 @@ impl WorkflowEngine {
         &self.inputs
     }
 
+    /// A bench for workflow test cases ([`crate::workflow_tests::CaseBench`]) started by
+    /// `started_by`, whose agent nodes are `agent_nodes`: the app's runner over a copy of this
+    /// engine's runner inputs, the settings, built-ins and test-mode rules of now, the app's start
+    /// checks and work tree, and this engine's runs for the cap. `None` while the work tree is not
+    /// loaded.
+    pub fn case_bench(
+        &self,
+        started_by: StartedBy,
+        agent_nodes: &[String],
+        cx: &mut App,
+    ) -> Option<crate::workflow_tests::CaseBench> {
+        let tree = self.writes.tree(cx)?;
+        self.refresh_runner_inputs(cx);
+        let extra = crate::tool_policy::ExtraPolicyRules::of_run(
+            &crate::tool_policy::PolicyRun {
+                id: String::new(),
+                started_by: Some(started_by),
+                working_copy: None,
+                test_mode: true,
+            },
+            agent_nodes,
+            cx,
+        );
+        let inputs = RunnerInputs::new(self.inputs.snapshot());
+        let runner = crate::workflow_tests::BenchRunner {
+            inner: Box::new(AppRunner::new(inputs.clone())),
+            inputs,
+            extra,
+        };
+        let mut lifecycle = Lifecycle::new(
+            Box::new(runner) as EngineRunner,
+            Box::new(GitWorktrees::system()),
+            WorkflowsSettings::get_global(cx).clone(),
+        );
+        let builtins = BuiltinNodes::global(cx);
+        lifecycle.runtime_mut().set_builtins(builtins);
+        lifecycle
+            .runtime_mut()
+            .set_test_mode_rules(crate::tool_policy::TestModeRules::rules(cx));
+        Some(crate::workflow_tests::CaseBench {
+            lifecycle,
+            checks: Box::new(AppChecks::read(&self.mcp.cache, cx)),
+            tree,
+            engine_runs: Some(self.runs.clone()),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn ticker(&self) -> &Ticker {
         &self.ticker
@@ -554,6 +601,16 @@ impl WorkflowEngine {
         }
         next.routing = self.routing_of_runs(cx);
         next.policy = self.policy_inputs(cx);
+        next.extra_policy = self.extra_policy(cx);
+        // The runtime records the refusals of these rules in test-mode runs, and refuses a
+        // `command` wait they refuse.
+        let test_rules = crate::tool_policy::TestModeRules::rules(cx);
+        {
+            let mut lifecycle = self.lifecycle();
+            if lifecycle.runtime().test_mode_rules() != test_rules.as_slice() {
+                lifecycle.runtime_mut().set_test_mode_rules(test_rules);
+            }
+        }
         if next != previous {
             self.inputs.set(next);
         }
@@ -587,6 +644,68 @@ impl WorkflowEngine {
             secret_patterns: settings.policy_secret_patterns.clone(),
             definitions,
             hook_program: None,
+        }
+    }
+
+    /// What the registered [`crate::tool_policy::ExtraPolicyRules`] add to the steps of each run
+    /// that is not over, read at every refresh whatever `unattended_runs.enabled` says (a source
+    /// may force the policy on). Empty while no source is registered.
+    fn extra_policy(&self, cx: &App) -> crate::tool_policy::ExtraPolicies {
+        use crate::tool_policy::{ExtraPolicies, ExtraPolicyRules, PolicyRun};
+        if !ExtraPolicyRules::any(cx) {
+            return ExtraPolicies::default();
+        }
+        let runs: Vec<(PolicyRun, Vec<String>)> = {
+            let lifecycle = self.lifecycle();
+            lifecycle
+                .all_runs()
+                .into_iter()
+                .filter(|run| lifecycle.state(run).is_some_and(|state| !state.is_over()))
+                .filter_map(|run| {
+                    let definition = lifecycle.runtime().definition(&run)?;
+                    let nodes = definition
+                        .nodes
+                        .iter()
+                        .filter(|node| {
+                            node.kind.value == bongos_workflow_model::definition::NodeKind::Agent
+                        })
+                        .map(|node| node.name.clone())
+                        .collect();
+                    let binding = lifecycle.binding(&run);
+                    let started_by = binding
+                        .as_ref()
+                        .and_then(|binding| binding.setup.facts.started_by)
+                        .or_else(|| lifecycle.record(&run).map(|record| record.started_by));
+                    let test_mode = binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.setup.facts.test_mode)
+                        || lifecycle
+                            .record(&run)
+                            .is_some_and(|record| record.test_mode);
+                    let working_copy = binding
+                        .map(|binding| binding.worktree.path)
+                        .filter(|path| !path.as_os_str().is_empty());
+                    Some((
+                        PolicyRun {
+                            id: run,
+                            started_by,
+                            working_copy,
+                            test_mode,
+                        },
+                        nodes,
+                    ))
+                })
+                .collect()
+        };
+        ExtraPolicies {
+            sources: true,
+            runs: runs
+                .into_iter()
+                .map(|(run, nodes)| {
+                    let extra = ExtraPolicyRules::of_run(&run, &nodes, cx);
+                    (run.id, extra)
+                })
+                .collect(),
         }
     }
 
@@ -1369,6 +1488,13 @@ impl WorkflowEngine {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
             lifecycle.set_gating(StartPreflights::any(cx));
+            // A test run starts only under the rules loaded now (refused while there are none).
+            if request.test_mode {
+                let test_rules = crate::tool_policy::TestModeRules::rules(cx);
+                if lifecycle.runtime().test_mode_rules() != test_rules.as_slice() {
+                    lifecycle.runtime_mut().set_test_mode_rules(test_rules);
+                }
+            }
             let context = StartContext {
                 tree,
                 active_run,
@@ -1618,6 +1744,24 @@ impl WorkflowEngine {
         self.act(cx, |lifecycle, _| lifecycle.halt(run))
     }
 
+    /// Stops the try of `key` of `run` and finishes it as failed with `reason`, so the node's own
+    /// `retries` follow: a stalled try is stopped this way. `stop` says whether the try uses one
+    /// of those retries and whether the retry follows at all (with `hold_retry` the run ends
+    /// `Failed`, for a retry step); both are recorded on the try's finish, so replay agrees.
+    /// Refused when the run is not running or `key` has no try in flight.
+    pub fn stop_try(
+        &self,
+        run: &RunId,
+        key: &NodeKey,
+        reason: FailureReason,
+        stop: StopOptions,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.act(cx, |lifecycle, _| {
+            lifecycle.stop_try(run, key, reason, stop)
+        })
+    }
+
     /// Resumes `run` for someone who is not a person at a window: a run its judge halted is
     /// refused ([`crate::lifecycle::JUDGE_HALT_NEEDS_PERSON`]).
     pub fn resume(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {
@@ -1748,6 +1892,45 @@ impl WorkflowEngine {
         };
         self.act(cx, |lifecycle, _| {
             lifecycle.retry(run, node, fresh_definition, dirs, commit)
+        })
+    }
+
+    /// Reruns the failed `key` of `run` with its definition read fresh at `commit` (the project
+    /// layer of the run's task read from that commit, which the attempt records as its
+    /// `definition_commit`), keeping every other result. Refused for a run that is not Failed,
+    /// and, with the reason and the restart offer, when the new graph drops a completed node.
+    pub fn retry_fresh_at(
+        &self,
+        run: &RunId,
+        key: &NodeKey,
+        commit: &str,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.refuse_held_run(run)?;
+        let task_dirs = match self.run_task(run) {
+            Some((task_id, _, _)) => {
+                let tree = self.writes.tree(cx);
+                let task = tree.as_ref().and_then(|tree| tree.task_by_id(&task_id));
+                Some(self.dirs_at(task, Some(CommitId(commit.to_string())), cx)?)
+            }
+            None => None,
+        };
+        // Without a task the definition comes from `self.dirs`, not read at `commit`, so no
+        // commit is recorded for it.
+        let (dirs, commit) = match &task_dirs {
+            Some(task_dirs) => (
+                &task_dirs.dirs,
+                Some(
+                    task_dirs
+                        .commit
+                        .clone()
+                        .unwrap_or_else(|| commit.to_string()),
+                ),
+            ),
+            None => (&self.dirs, None),
+        };
+        self.act(cx, |lifecycle, _| {
+            lifecycle.retry_fresh_at(run, key.clone(), dirs, commit)
         })
     }
 

@@ -76,6 +76,9 @@ pub(crate) fn run_toml(id: &str, created: &str) -> RunToml {
         repos: Vec::new(),
         inputs: Vec::new(),
         attempts: Vec::new(),
+        test_mode: false,
+        pass_limits: Vec::new(),
+        node_tiers: Vec::new(),
     }
 }
 
@@ -127,6 +130,7 @@ pub(crate) fn limited_run() -> Vec<Event> {
                 cache_read: 0,
                 cache_write: 0,
             }),
+            stop: Default::default(),
         },
         Event::UsageLimited {
             key: key(),

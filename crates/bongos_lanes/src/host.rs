@@ -44,8 +44,8 @@ use crate::actions::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message
 use crate::adopt::{AdoptRequest, LeftWork};
 use crate::definitions::{LANES_FILE, LANES_FOLDER};
 use crate::dispatcher::{
-    AheadLanding, Dispatcher, JobEngine, JobSetup, Lanes, LanesHost, LanesParts, StartLanes,
-    VerifiedCommitPolicy,
+    AheadLanding, Dispatcher, JobDefinitionPolicies, JobEngine, JobSetup, Lanes, LanesHost,
+    LanesParts, StartLanes,
 };
 use crate::job_trees::{
     JobRepositories, JobRepository, LaneJobRequest, forbidden_for, prepare_lane_job,
@@ -545,6 +545,7 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     let repo = sole_writer_repo(cx).ok()?;
     let writer = repo.state()?.writer()?.clone();
     let engine = WorkflowEngine::ensure(cx)?;
+    let policy = JobDefinitionPolicies::current_for(&repo.location().id, cx);
     let mut project_host = ProjectLanesHost::new(repo);
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
@@ -554,7 +555,7 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     let lanes = Rc::new(Lanes::new(LanesParts {
         host,
         engine,
-        policy: Rc::new(VerifiedCommitPolicy),
+        policy,
         writer,
     }));
     cx.set_global(WindowLanes(Some(lanes.clone())));

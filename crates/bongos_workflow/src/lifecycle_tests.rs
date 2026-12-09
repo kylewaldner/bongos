@@ -883,6 +883,105 @@ fn retry_fresh_refuses_a_definition_that_drops_a_completed_node() {
     assert_eq!(started_nodes(&lifecycle), ["plan", "work", "work"]);
 }
 
+/// A world whose project layer holds `two` (or `definition`) with the prompt `prompt`.
+fn project_layer(world: &mut World, layer: &str, definition: &str, prompt: &str) {
+    let dir = world.root.join(layer);
+    write_definition(&dir, "two", definition);
+    fs::write(dir.join("two").join("work.md"), prompt).unwrap();
+    world.dirs.project = Some(dir);
+}
+
+/// A run of `two` whose `plan` completed and whose `work` failed.
+fn failed_at_work(world: &World, lifecycle: &mut Lifecycle<FakeRunner>) -> String {
+    lifecycle.runtime_mut().runner_mut().fail("work", 1);
+    let run = world.start(lifecycle, with_workflow("two")).unwrap();
+    settle(lifecycle);
+    finish_all(lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Failed));
+    run
+}
+
+#[test]
+fn retry_fresh_at_reruns_the_failed_node_on_the_commits_definition_and_keeps_results() {
+    let mut world = World::new();
+    project_layer(&mut world, "layer-1", TWO, "version 1\n");
+    let mut lifecycle = world.lifecycle();
+    let run = failed_at_work(&world, &mut lifecycle);
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);
+
+    project_layer(&mut world, "layer-2", TWO, "version 2\n");
+    let commit = "2".repeat(40);
+    let work: NodeKey = "work#1".parse().unwrap();
+    lifecycle
+        .retry_fresh_at(&run, work, &world.dirs, Some(commit.clone()))
+        .unwrap();
+
+    let attempt = attempt_dir(lifecycle.run_dir(&run).unwrap(), 1);
+    assert_eq!(
+        fs::read_to_string(definition_copy_dir(&attempt, 1).join("work.md")).unwrap(),
+        "version 2\n"
+    );
+    let record = lifecycle.record(&run).unwrap();
+    assert_eq!(
+        record.attempts[0].definition_commit.as_deref(),
+        Some(commit.as_str())
+    );
+    settle(&mut lifecycle);
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    // `plan`'s result is kept: only `work` ran again.
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work", "work"]);
+}
+
+#[test]
+fn retry_fresh_at_refuses_a_graph_that_drops_a_completed_node_and_offers_a_restart() {
+    let mut world = World::new();
+    project_layer(&mut world, "layer-1", TWO, "version 1\n");
+    let mut lifecycle = world.lifecycle();
+    let run = failed_at_work(&world, &mut lifecycle);
+
+    project_layer(&mut world, "layer-2", TWO_WITHOUT_PLAN, "version 2\n");
+    let refusal = lifecycle
+        .retry_fresh_at(
+            &run,
+            "work#1".parse().unwrap(),
+            &world.dirs,
+            Some("2".repeat(40)),
+        )
+        .unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::FreshDefinition);
+    let text = refusal.to_string();
+    assert!(text.contains("drops node 'plan'"), "{text}");
+    assert!(text.contains("workflow: restart"), "{text}");
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Failed));
+    assert_eq!(
+        lifecycle.record(&run).unwrap().attempts[0].definition_commit,
+        None
+    );
+}
+
+#[test]
+fn retry_fresh_at_refuses_a_run_that_is_not_failed() {
+    let mut world = World::new();
+    project_layer(&mut world, "layer-1", TWO, "version 1\n");
+    let mut lifecycle = world.lifecycle();
+    let run = world.start(&mut lifecycle, with_workflow("two")).unwrap();
+    settle(&mut lifecycle);
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+
+    let refusal = lifecycle
+        .retry_fresh_at(
+            &run,
+            "work#1".parse().unwrap(),
+            &world.dirs,
+            Some("2".repeat(40)),
+        )
+        .unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::WrongState);
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);
+}
+
 #[test]
 fn retry_fresh_replaces_a_stray_next_revision_directory() {
     let world = World::new();
@@ -2718,6 +2817,12 @@ mod landing_tests;
 
 #[path = "project_run_tests.rs"]
 mod project_run_tests;
+
+#[path = "start_overrides_tests.rs"]
+mod start_overrides_tests;
+
+#[path = "workflow_tests_tests.rs"]
+mod workflow_tests_tests;
 
 /// `SINGLE` with the inputs `inputs` (lines of the `[inputs]` table), named `name`.
 fn with_inputs(name: &str, inputs: &str) -> String {

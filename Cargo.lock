@@ -2080,6 +2080,7 @@ dependencies = [
  "bongos_query_replace",
  "bongos_review",
  "bongos_scratch",
+ "bongos_supervision",
  "bongos_terraform",
  "bongos_unattended",
  "bongos_unattended_model",
@@ -3526,6 +3527,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_supervision"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_confine",
+ "bongos_engine_host",
+ "bongos_inbox_model",
+ "bongos_lanes",
+ "bongos_lanes_model",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_supervision_model",
+ "bongos_unattended",
+ "bongos_unattended_model",
+ "bongos_work",
+ "bongos_work_model",
+ "bongos_workflow",
+ "bongos_workflow_model",
+ "chrono",
+ "command_palette_hooks",
+ "futures 0.3.32",
+ "globset",
+ "gpui",
+ "hex",
+ "libc",
+ "log",
+ "menu",
+ "paths",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2",
+ "tempfile",
+ "toml 0.8.23",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_supervision_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_project_profile_model",
+ "bongos_workflow_model",
+ "globset",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "bongos_terraform"
 version = "0.1.0"
 dependencies = [
@@ -3605,6 +3659,7 @@ dependencies = [
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
+ "globset",
  "regex",
  "serde",
  "serde_json",
@@ -15726,8 +15781,11 @@ dependencies = [
  "bongos_linear",
  "bongos_notion",
  "bongos_pools",
+ "bongos_supervision",
+ "bongos_supervision_model",
  "bongos_unattended_model",
  "bongos_work",
+ "bongos_workflow_model",
  "cloud_api_types",
  "codestral",
  "collections",

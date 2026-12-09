@@ -73,7 +73,7 @@ use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
     CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure,
     FailureReason, LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait, Reply,
-    ResumeWhy, RunState, Tokens, WaitAction, WaitKey, record, replay, scheduler,
+    ResumeWhy, RunState, StopOptions, Tokens, WaitAction, WaitKey, record, replay, scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -253,6 +253,9 @@ pub struct RunFacts {
     pub unattended: bool,
     /// `None` when the run's record was not read.
     pub started_by: Option<StartedBy>,
+    /// A test-mode run ([`bongos_workflow_model::RunToml::test_mode`]): it consents to nothing,
+    /// so a program of it never runs unsandboxed.
+    pub test_mode: bool,
 }
 
 /// Where the agents of a project-subject run take their context from.
@@ -622,6 +625,12 @@ struct LiveRun {
     /// Counted up each time a verification process of the run is stopped for good (a halt, a
     /// cancel, a quit): a check that ran one before then is not taken as the run's verdict.
     process_stops: u32,
+    /// Whether the run is a test-mode run when [`Runtime::set_test_mode`] said so; else its
+    /// binding's facts say.
+    test_mode: Option<bool>,
+    /// The scripted results of agent nodes, by node name, in the order their tries take them
+    /// ([`Runtime::set_script`]): such a node's tries finish with them and run no process.
+    scripts: BTreeMap<String, VecDeque<Value>>,
 }
 
 /// A verification process asked for by a check, with where its output is answered.
@@ -823,6 +832,8 @@ pub enum RuntimeError {
     NoQuestion(String, String),
     #[error("run {0} has no blocked step {1}")]
     NotBlocked(String, String),
+    #[error("run {0} has no try of {1} in flight")]
+    NoTryRunning(String, String),
 }
 
 /// Who a retry step of a blocked step is recorded as letting it go.
@@ -868,6 +879,8 @@ pub struct Runtime<R: Runner> {
     builtins: BuiltinNodes,
     /// Queued runs not admitted until let start ([`Runtime::hold_back`]).
     held_back: BTreeSet<String>,
+    /// Run slots taken by a person's test cases, which run in a bench's own runtime.
+    case_slots: usize,
     /// Set by [`Runtime::drain`], cleared by [`Runtime::undrain`]: no node starts.
     draining: bool,
     /// The drains waiting for no node process to run.
@@ -893,6 +906,10 @@ pub struct Runtime<R: Runner> {
     /// What the engine does with questions, decisions and stops while environment waits are on
     /// ([`Runtime::set_unattended_rules`]).
     rules: UnattendedRules,
+    /// The tool-call rules a test-mode run's agent steps get besides their own
+    /// ([`Runtime::set_test_mode_rules`]): their refusals are recorded as `TestModeRefused`, and
+    /// a `command` wait of a test-mode run that one refuses never runs.
+    test_mode_rules: Vec<bongos_unattended_model::policy::Rule>,
 }
 
 /// The most rounds one [`Runtime::tick`] runs; a round that changes nothing ends it sooner.
@@ -913,6 +930,7 @@ impl<R: Runner> Runtime<R> {
             settling: Vec::new(),
             builtins: BuiltinNodes::default(),
             held_back: BTreeSet::new(),
+            case_slots: 0,
             draining: false,
             drain_waiters: Vec::new(),
             consents: RunConsents::store(),
@@ -923,6 +941,7 @@ impl<R: Runner> Runtime<R> {
             gated: false,
             start_gates: StartGateQueue::default(),
             rules: UnattendedRules::default(),
+            test_mode_rules: Vec::new(),
         }
     }
 
@@ -989,10 +1008,13 @@ impl<R: Runner> Runtime<R> {
         self.consents = store;
     }
 
-    /// Run `id`'s grant to run without the OS sandbox. A heal run never has one, whatever the
-    /// store holds.
+    /// Run `id`'s grant to run without the OS sandbox. A heal run and a test-mode run never have
+    /// one, whatever the store holds.
     pub fn sandbox_grant(&self, id: &str) -> Option<Grant> {
-        if self.find(id).is_some_and(|index| self.is_heal(index)) {
+        if self
+            .find(id)
+            .is_some_and(|index| self.is_heal(index) || self.run_test_mode(index))
+        {
             return None;
         }
         self.consents.granted(id, &ConsentScope::Sandbox)
@@ -1034,8 +1056,8 @@ impl<R: Runner> Runtime<R> {
                 "could not record the answer for run {id}: {error}"
             )));
         }
-        // A heal run's answer is recorded but never granted.
-        if allowed && !self.is_heal(index) {
+        // A heal run's or a test-mode run's answer is recorded but never granted.
+        if allowed && !self.is_heal(index) && !self.run_test_mode(index) {
             self.consents.grant(
                 id,
                 ConsentScope::Sandbox,
@@ -1187,7 +1209,12 @@ impl<R: Runner> Runtime<R> {
             .keys()
             .filter(|key| holds_session(&run.definition, key))
             .count();
-        let free = self.limits.free_sessions(self.sessions_in_flight()) + waiting;
+        let mut free = self.limits.free_sessions(self.sessions_in_flight()) + waiting;
+        // A scripted key holds no session: the scheduler offers every ready key of a run with a
+        // script, and the step starts no more live ones than the free slots.
+        if !run.scripts.is_empty() {
+            free = usize::MAX / 2;
+        }
         let mut commands = scheduler::step(
             &self.runs[index].definition,
             state,
@@ -1308,6 +1335,34 @@ impl<R: Runner> Runtime<R> {
 
     pub fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// How many executing runs count toward `max_concurrent_runs`
+    /// ([`StartedBy::counts_toward_run_limit`]), with the slots test cases hold.
+    pub fn hand_started_executing(&self) -> usize {
+        self.case_slots
+            + self
+                .runs
+                .iter()
+                .filter(|run| {
+                    run.status == Status::Executing && run.started_by.counts_toward_run_limit()
+                })
+                .count()
+    }
+
+    /// Takes a run slot for a test case that runs in another runtime, until
+    /// [`Self::release_case_slot`].
+    pub fn take_case_slot(&mut self) {
+        self.case_slots += 1;
+    }
+
+    pub fn release_case_slot(&mut self) {
+        self.case_slots = self.case_slots.saturating_sub(1);
+    }
+
+    /// Whether a new hand-started run would be admitted now, under `max_concurrent_runs`.
+    pub fn admits_hand_started(&self) -> bool {
+        self.limits.admits_run(self.hand_started_executing())
     }
 
     /// The ids of the loaded runs, in start order.
@@ -1544,6 +1599,48 @@ impl<R: Runner> Runtime<R> {
             self.held_back.insert(id.to_string());
         }
         self.notify_drained();
+        Ok(())
+    }
+
+    /// Stops the try in flight of `key` of run `id` the way [`Self::halt`] stops every try, and
+    /// finishes it as failed with `reason`, so the node's own `retries` follow (unless `stop`
+    /// holds the retry; an uncounted stop uses none of them). `stop` is recorded on the finish.
+    /// Nothing else of the run stops. Refused when `key` has no try in flight.
+    pub fn stop_try(
+        &mut self,
+        id: &str,
+        key: &NodeKey,
+        reason: FailureReason,
+        stop: StopOptions,
+    ) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        let run = &mut self.runs[index];
+        if key.is_verify() || !run.in_flight.remove(key) {
+            return Err(RuntimeError::NoTryRunning(id.to_string(), key.to_string()));
+        }
+        let try_number = run.next_try(key).saturating_sub(1).max(1);
+        self.stop_tries(vec![(id.to_string(), key.clone())]);
+        self.runs[index].builtins.remove(key);
+        self.append_finish_with(
+            index,
+            Finish {
+                run: id.to_string(),
+                key: key.clone(),
+                try_number,
+                outcome: Err(Failure::new(
+                    reason,
+                    Some(key.clone()),
+                    format!("stopped: {}", reason.label()),
+                )),
+                cost_usd: 0.0,
+                turns: None,
+                elapsed_ms: 0,
+                session_id: None,
+                confinement_refusals: Vec::new(),
+                agent: AgentEnd::default(),
+            },
+            stop,
+        );
         Ok(())
     }
 
@@ -1958,7 +2055,7 @@ impl<R: Runner> Runtime<R> {
                 changed = true;
             }
         }
-        for mut finish in finishes {
+        for finish in finishes {
             let Some(index) = self.find(&finish.run) else {
                 log::warn!("workflows: a try of unknown run {} finished", finish.run);
                 continue;
@@ -1977,27 +2074,51 @@ impl<R: Runner> Runtime<R> {
             if let Some(admission) = self.admission.as_mut() {
                 admission.finished(&run.id, &finish.key);
             }
-            let fields = match &finish.outcome {
-                Ok(value) => graph_edit_fields(&run.definition, &finish.key, value),
-                Err(_) => Vec::new(),
-            };
-            if !fields.is_empty() {
-                changed = true;
-                if self.graph_edits {
-                    // Held before routing: the finish waits until every field landed.
-                    self.hold_for_graph_edits(index, finish, fields);
-                    continue;
-                }
+            self.finish_try(index, finish);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Records the end of a try of run `index` whose key is no longer in flight: a try whose
+    /// result holds `graph_edits` fields is held while they land (a test-mode run refuses them,
+    /// and without a sink they fail), any other is appended.
+    fn finish_try(&mut self, index: usize, mut finish: Finish) {
+        let run = &self.runs[index];
+        let fields = match &finish.outcome {
+            Ok(value) => graph_edit_fields(&run.definition, &finish.key, value),
+            Err(_) => Vec::new(),
+        };
+        if !fields.is_empty() {
+            if self.run_test_mode(index) {
+                let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+                let detail = format!(
+                    "graph edits of {} not landed: a test-mode run lands nothing",
+                    names.join(", ")
+                );
+                self.runs[index].append(Event::TestModeRefused {
+                    key: finish.key.clone(),
+                    what: test_mode::GRAPH_EDITS.to_string(),
+                    detail: detail.clone(),
+                });
+                finish.outcome = Err(Failure::new(
+                    FailureReason::GraphEditRefused,
+                    Some(finish.key.clone()),
+                    detail,
+                ));
+            } else if self.graph_edits {
+                // Held before routing: the finish waits until every field landed.
+                self.hold_for_graph_edits(index, finish, fields);
+                return;
+            } else {
                 finish.outcome = Err(Failure::new(
                     FailureReason::GraphEditRefused,
                     Some(finish.key.clone()),
                     GRAPH_EDITS_OFF,
                 ));
             }
-            self.append_finish(index, finish);
-            changed = true;
         }
-        changed
+        self.append_finish(index, finish);
     }
 
     /// Halts each run whose finished tries cost at or above the cap: stops its tries, appends
@@ -2106,13 +2227,7 @@ impl<R: Runner> Runtime<R> {
     /// run left waiting that does not have it yet.
     fn admit_queued(&mut self) -> bool {
         let mut changed = false;
-        let mut executing = self
-            .runs
-            .iter()
-            .filter(|run| {
-                run.status == Status::Executing && run.started_by.counts_toward_run_limit()
-            })
-            .count();
+        let mut executing = self.hand_started_executing();
         let mut position = 0;
         while position < self.queue.len() {
             let id = &self.queue[position];
@@ -2199,7 +2314,10 @@ impl<R: Runner> Runtime<R> {
             let Command::Start(key) = command else {
                 return true;
             };
-            if holds_session(&self.runs[index].definition, &key) && free == 0 {
+            if holds_session(&self.runs[index].definition, &key)
+                && !self.runs[index].scripts.contains_key(&key.node)
+                && free == 0
+            {
                 continue;
             }
             // A key whose start gates have not answered yet has nothing to do until they do.
@@ -2310,9 +2428,9 @@ impl<R: Runner> Runtime<R> {
                     }
                 }
                 let session = match &command {
-                    Command::Start(key) => {
-                        holds_session(&self.runs[index].definition, key).then(|| key.clone())
-                    }
+                    Command::Start(key) => (holds_session(&self.runs[index].definition, key)
+                        && !self.runs[index].scripts.contains_key(&key.node))
+                    .then(|| key.clone()),
                     _ => None,
                 };
                 if session.is_some() && free == 0 {
@@ -2393,6 +2511,7 @@ impl<R: Runner> Runtime<R> {
                             session_id: None,
                             confinement_refusals: Vec::new(),
                             tokens: None,
+                            stop: Default::default(),
                         });
                         return (false, true);
                     }
@@ -2485,6 +2604,9 @@ impl<R: Runner> Runtime<R> {
         match self.admit(index, &key) {
             Admission::Go => {
                 self.runs[index].pool_waiting.remove(&key);
+                if self.finish_without_process(index, &key) {
+                    return true;
+                }
             }
             Admission::Wait(wait) => {
                 let run = &mut self.runs[index];
@@ -2514,6 +2636,7 @@ impl<R: Runner> Runtime<R> {
                     session_id: None,
                     confinement_refusals: Vec::new(),
                     tokens: None,
+                    stop: Default::default(),
                 });
                 let id = run.id.clone();
                 self.admission_finished(&id, &key);
@@ -2680,6 +2803,7 @@ impl<R: Runner> Runtime<R> {
                     session_id: None,
                     confinement_refusals: Vec::new(),
                     tokens: None,
+                    stop: Default::default(),
                 });
             }
         }
@@ -2732,6 +2856,7 @@ impl<R: Runner> Runtime<R> {
                 session_id: None,
                 confinement_refusals: Vec::new(),
                 tokens: None,
+                stop: Default::default(),
             });
         }
     }
@@ -2972,7 +3097,13 @@ impl<R: Runner> Runtime<R> {
     /// Appends `NodeFinished` for `finish` of run `index`; then, for a try that stopped at its
     /// runner's usage limit, `UsageLimited` with the session it stopped in, and for a try whose
     /// resumed session was lost, `SessionLost`.
-    fn append_finish(&mut self, index: usize, mut finish: Finish) {
+    fn append_finish(&mut self, index: usize, finish: Finish) {
+        self.append_finish_with(index, finish, StopOptions::default());
+    }
+
+    /// [`Self::append_finish`] for a try stopped from outside: `stop` is recorded on its
+    /// `NodeFinished`.
+    fn append_finish_with(&mut self, index: usize, mut finish: Finish, stop: StopOptions) {
         let id = self.runs[index].id.clone();
         // Only an agent step runs under the tool-call policy (a program's try directory has a
         // `policy.json` of its own, the sandbox's).
@@ -3036,6 +3167,11 @@ impl<R: Runner> Runtime<R> {
         let limited = failure
             .as_ref()
             .is_some_and(|failure| failure.reason == FailureReason::UsageLimit);
+        let network_denial = if is_agent {
+            None
+        } else {
+            failure.as_ref().and_then(test_mode::network_denial)
+        };
         let key = finish.key;
         let session_id = finish.session_id;
         let AgentEnd {
@@ -3056,6 +3192,7 @@ impl<R: Runner> Runtime<R> {
             session_id: session_id.clone(),
             confinement_refusals: finish.confinement_refusals,
             tokens,
+            stop,
         });
         if limited {
             let limit = limit.unwrap_or_default();
@@ -3072,6 +3209,17 @@ impl<R: Runner> Runtime<R> {
                 why,
             });
         }
+        let refusals = if self.run_test_mode(index) {
+            test_mode::finish_refusals(
+                &key,
+                network_denial.as_ref(),
+                proof.as_ref().map(|proof| &proof.tally),
+                &self.test_mode_rules,
+            )
+        } else {
+            Vec::new()
+        };
+        let run = &mut self.runs[index];
         if let Some(proof) = proof {
             run.append(Event::PolicyTally {
                 key: key.clone(),
@@ -3080,6 +3228,9 @@ impl<R: Runner> Runtime<R> {
                 stopped: proof.tally.stopped,
                 asked: proof.tally.asked,
             });
+        }
+        for event in refusals {
+            run.append(event);
         }
         if self.env_waits {
             self.append_reports(index, &key);
@@ -3779,13 +3930,7 @@ impl<R: Runner> Runtime<R> {
         if self.quitting || self.draining {
             return false;
         }
-        let mut executing = self
-            .runs
-            .iter()
-            .filter(|run| {
-                run.status == Status::Executing && run.started_by.counts_toward_run_limit()
-            })
-            .count();
+        let mut executing = self.hand_started_executing();
         let mut changed = false;
         for index in 0..self.runs.len() {
             let Some(session) = self.runs[index]
@@ -3856,6 +4001,7 @@ impl<R: Runner> Runtime<R> {
             session_id: None,
             confinement_refusals: Vec::new(),
             tokens: None,
+            stop: Default::default(),
         });
         if run.status == Status::Executing {
             run.status = Status::Held;
@@ -4016,6 +4162,8 @@ fn open_run(spec: RunSpec) -> Result<LiveRun, RuntimeError> {
         process_pending: None,
         process_running: None,
         process_stops: 0,
+        test_mode: None,
+        scripts: BTreeMap::new(),
     })
 }
 
@@ -4027,6 +4175,9 @@ pub fn holds_session(definition: &Definition, key: &NodeKey) -> bool {
             .node(&key.node)
             .is_some_and(bongos_workflow_model::definition::Node::is_checks)
 }
+
+#[path = "runtime_test_mode.rs"]
+pub mod test_mode;
 
 /// The scripted runner of the tests, for other crates' tests too with the `test-support` feature.
 #[cfg(any(test, feature = "test-support"))]

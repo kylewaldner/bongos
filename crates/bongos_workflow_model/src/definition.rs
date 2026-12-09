@@ -33,7 +33,18 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "result",
     "verify",
     "judge",
+    "heal",
 ];
+const HEAL_KEYS: &[&str] = &[
+    "enabled",
+    "max_per_job",
+    "same_key_limit",
+    "fix_rounds",
+    "timeout_minutes",
+    "rerun",
+    "review",
+];
+const HEAL_REVIEW_KEYS: &[&str] = &["rounds", "tier"];
 const NODE_KEYS: &[&str] = &[
     "kind",
     "purpose",
@@ -139,6 +150,77 @@ pub struct Definition {
     /// `judge = true | false`: whether a judge reads an unattended run's success end after its
     /// checks passed; `None` when unset (the user setting `unattended_runs.judge` decides).
     pub judge: Option<bool>,
+    /// The `[heal]` table: bounds a definition sets for healing its runs; `None` when absent.
+    pub heal: Option<HealDecl>,
+}
+
+/// The `[heal]` table of a workflow: every key optional, none defaulted here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealDecl {
+    pub enabled: Option<Located<bool>>,
+    pub max_per_job: Option<Located<u32>>,
+    pub same_key_limit: Option<Located<u32>>,
+    pub fix_rounds: Option<Located<u32>>,
+    pub timeout_minutes: Option<Located<u32>>,
+    pub rerun: Option<Located<bool>>,
+    /// The `[heal.review]` table, located at its header.
+    pub review: Option<Located<HealReviewDecl>>,
+}
+
+/// The `[heal.review]` table: every key optional, none defaulted here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealReviewDecl {
+    pub rounds: Option<Located<u32>>,
+    pub tier: Option<Located<String>>,
+}
+
+#[derive(Deserialize)]
+struct RawHeal {
+    #[serde(default)]
+    enabled: Option<Spanned<bool>>,
+    #[serde(default)]
+    max_per_job: Option<Spanned<u32>>,
+    #[serde(default)]
+    same_key_limit: Option<Spanned<u32>>,
+    #[serde(default)]
+    fix_rounds: Option<Spanned<u32>>,
+    #[serde(default)]
+    timeout_minutes: Option<Spanned<u32>>,
+    #[serde(default)]
+    rerun: Option<Spanned<bool>>,
+    #[serde(default)]
+    review: Option<Spanned<RawHealReview>>,
+}
+
+#[derive(Deserialize)]
+struct RawHealReview {
+    #[serde(default)]
+    rounds: Option<Spanned<u32>>,
+    #[serde(default)]
+    tier: Option<Spanned<String>>,
+}
+
+fn convert_heal(decl: Spanned<RawHeal>, lines: &LineIndex) -> HealDecl {
+    let raw = decl.into_inner();
+    HealDecl {
+        enabled: raw.enabled.map(|value| located(value, lines)),
+        max_per_job: raw.max_per_job.map(|value| located(value, lines)),
+        same_key_limit: raw.same_key_limit.map(|value| located(value, lines)),
+        fix_rounds: raw.fix_rounds.map(|value| located(value, lines)),
+        timeout_minutes: raw.timeout_minutes.map(|value| located(value, lines)),
+        rerun: raw.rerun.map(|value| located(value, lines)),
+        review: raw.review.map(|review| {
+            let line = lines.line_of(&review);
+            let review = review.into_inner();
+            Located {
+                value: HealReviewDecl {
+                    rounds: review.rounds.map(|value| located(value, lines)),
+                    tier: review.tier.map(|value| located(value, lines)),
+                },
+                line,
+            }
+        }),
+    }
 }
 
 /// The `[verify]` table of a workflow.
@@ -627,6 +709,8 @@ struct RawDefinition {
     verify: Option<Spanned<RawVerify>>,
     #[serde(default)]
     judge: Option<bool>,
+    #[serde(default)]
+    heal: Option<Spanned<RawHeal>>,
 }
 
 #[derive(Deserialize)]
@@ -966,6 +1050,7 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         result,
         verify,
         judge: raw.judge,
+        heal: raw.heal.map(|decl| convert_heal(decl, &lines)),
     })
 }
 
@@ -1288,6 +1373,30 @@ fn unknown_keys(
                 known,
                 Some(name),
                 member_values,
+                lines,
+                &mut unknown,
+            );
+        }
+    }
+    if let Some(heal) = root.get("heal").and_then(toml_edit::Item::as_table_like) {
+        let heal_values = values.get("heal").and_then(toml::Value::as_table);
+        collect_unknown(
+            heal,
+            HEAL_KEYS,
+            Some("heal"),
+            heal_values,
+            lines,
+            &mut unknown,
+        );
+        if let Some(review) = heal.get("review").and_then(toml_edit::Item::as_table_like) {
+            let review_values = heal_values
+                .and_then(|heal| heal.get("review"))
+                .and_then(toml::Value::as_table);
+            collect_unknown(
+                review,
+                HEAL_REVIEW_KEYS,
+                Some("heal.review"),
+                review_values,
                 lines,
                 &mut unknown,
             );

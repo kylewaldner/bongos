@@ -82,7 +82,7 @@ impl Exit {
         }
     }
 
-    fn exit(self) -> ! {
+    pub(crate) fn exit(self) -> ! {
         eprintln!("{}", self.message);
         process::exit(self.code)
     }
@@ -103,7 +103,7 @@ pub(crate) enum Started {
 }
 
 /// Reads the user settings file once; a missing file counts as empty.
-fn load_user_settings(cx: &mut App) {
+pub(crate) fn load_user_settings(cx: &mut App) {
     let path = paths::settings_file();
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -183,6 +183,8 @@ pub fn run(project_id: String, mode: Mode) -> ! {
         bongos_pools::init(cx);
         bongos_project_profile::init(cx);
         bongos_unattended::init(cx);
+        bongos_supervision::init(cx);
+        bongos_supervision::init_writer(false, cx);
         bongos_engine_host::init(cx);
 
         match start(&project_id, mode, locations.as_deref(), cx) {
@@ -305,7 +307,7 @@ fn init_log(project_id: &str, cx: &App) {
 }
 
 /// The location of project `project_id` in the record of project repositories.
-fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location, Exit> {
+pub(crate) fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location, Exit> {
     let Some(path) = locations else {
         return Err(Exit::new(
             1,
