@@ -232,6 +232,30 @@ fn starved_a_line_repeats_after_the_repeat_minutes_and_a_return_inside_the_windo
 }
 
 #[test]
+fn starved_a_new_episode_long_after_recovery_is_not_marked_again() {
+    let th = Thresholds::default();
+    let mut state = WatcherState::default();
+    let arrivals = vec![arrival("task:t-b", "cannot-arrive", &["t-b"])];
+    let first = run_pass(&snap_at(61 * MIN, arrivals.clone()), &mut state);
+    let first = finalize(first, &mut state, &th, T0 + 61 * MIN);
+    assert!(!first[0].text.contains("(again)"), "{}", first[0].text);
+
+    // It recovers, and stays recovered past the repeat window.
+    assert!(run_pass(&snap_at(70 * MIN, vec![]), &mut state).is_empty());
+    assert!(run_pass(&snap_at(10 * HOUR, vec![]), &mut state).is_empty());
+    assert!(state.last_woke.is_empty(), "{:?}", state.last_woke);
+
+    // A new episode: starved again from a later `since`, with no "(again)".
+    let mut later = arrival("task:t-b", "cannot-arrive", &["t-b"]);
+    later.since = T0 + 11 * HOUR;
+    let back = run_pass(&snap_at(12 * HOUR + MIN, vec![later]), &mut state);
+    assert_eq!(back.len(), 1, "{back:?}");
+    let back = finalize(back, &mut state, &th, T0 + 12 * HOUR + MIN);
+    assert!(!back[0].again);
+    assert!(!back[0].text.contains("(again)"), "{}", back[0].text);
+}
+
+#[test]
 fn starved_a_will_arrive_item_never_raises() {
     let mut state = WatcherState::default();
     let snap = snap_at(

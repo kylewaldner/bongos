@@ -631,6 +631,14 @@ fn starved_items(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
     }
     let seen: Vec<String> = keys.into_iter().map(|key| format!("{key}@")).collect();
     debounce::sweep(&mut state.debounce, "starved:", &seen);
+    // An item no longer starved forgets its last wake once the repeat window is over, so a new
+    // episode long after it recovered is not marked "(again)"; inside the window it stays `again`.
+    let window = minutes(ctx.th.repeat_minutes);
+    state.last_woke.retain(|woke, last| {
+        !woke.starts_with("starved:")
+            || seen.iter().any(|key| woke.starts_with(key.as_str()))
+            || ctx.now - *last < window
+    });
     lines
 }
 
