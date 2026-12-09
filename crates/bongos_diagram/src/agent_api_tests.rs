@@ -13,9 +13,13 @@ use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext, Visua
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
+use project::Project;
+use workspace::{AppState, Workspace};
+
 use super::{AgentApi, AgentError, Author, TaskRef};
 use crate::DiagramSettings;
-use crate::store::DiagramStore;
+use crate::chat_send::{NO_CHAT_MESSAGE, NOT_SHARED_MESSAGE, send_with};
+use crate::store::{ActiveDiagram, DiagramStore};
 use crate::store::artifacts::{describe_with, toggle_human_only};
 use crate::store::disk::canvas_path;
 use crate::view::{DiagramView, ViewRow};
@@ -603,4 +607,271 @@ async fn a_box_naming_a_file_outside_the_notes_is_neither_read_nor_appended_to_b
     }
     assert_eq!(read(&task, "task.toml"), task_toml_before);
     assert_eq!(read(&task, "notes/other/x.md"), "# Other\n\nElsewhere.\n");
+}
+
+/// The diagram `flow()` with the boxes `named` added, each naming its note.
+fn flow_naming(named: &[(&str, &str)]) -> Diagram {
+    let mut diagram = flow();
+    for (index, (id, note)) in named.iter().enumerate() {
+        let mut node = boxed(id, id);
+        node.y = (400 + 100 * index as i64).into();
+        node.bongos = Some(NodeMeta {
+            note: Some(note.to_string()),
+            ..NodeMeta::default()
+        });
+        diagram.nodes.push(node);
+    }
+    diagram
+}
+
+/// Every annotation of `ids` by an agent is refused as a hidden note.
+async fn assert_annotations_refused(
+    cx: &mut TestAppContext,
+    work: &Entity<WorkStore>,
+    task: &TaskRef,
+    ids: &[&str],
+) {
+    for id in ids {
+        let refused = cx
+            .update(|cx| {
+                api(work, None).annotate_node(task, "flow", id, "a thought", Author::Agent, cx)
+            })
+            .await;
+        assert_eq!(
+            refused,
+            Err(AgentError::NoteHidden { id: id.to_string() }),
+            "{id}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_hidden_note_stays_hidden_whatever_the_spelling_of_its_path(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let diagram = flow_naming(&[
+        // A leading `./` never names a file (the box's note is then its id's); an inner one does.
+        ("dotted", "notes/./flow/x.md"),
+        ("doubled", "notes/flow//y.md"),
+        ("private", "notes/flow/.secret.md"),
+    ]);
+    write(&canvas_path(&task, "flow"), &render(&diagram));
+    let secrets = [
+        ("notes/flow/validate.md", "Secret validate."),
+        ("notes/flow/save.md", "Secret save."),
+        ("notes/flow/x.md", "Secret x."),
+        ("notes/flow/y.md", "Secret y."),
+        ("notes/flow/.secret.md", "Secret dot file."),
+    ];
+    for (path, text) in secrets {
+        write(&task.join(path), &format!("# Note\n\n{text}\n"));
+    }
+    // `validate` hidden under another spelling, `save` listed shared and then human-only, and the
+    // canvas spellings of x and y differ from their human-only entries. The dot file has no entry
+    // (it can never be an artifact) and the task's default is shared.
+    write(
+        &task.join("artifacts.toml"),
+        "schema = 1\n\n\
+         [[artifact]]\npath = \"./notes/flow/validate.md\"\ndescription = \"\"\nvisibility = \"human-only\"\n\n\
+         [[artifact]]\npath = \"notes/flow/save.md\"\ndescription = \"\"\nvisibility = \"shared\"\n\n\
+         [[artifact]]\npath = \"notes/flow/save.md\"\ndescription = \"\"\nvisibility = \"human-only\"\n\n\
+         [[artifact]]\npath = \"notes/flow/x.md\"\ndescription = \"\"\nvisibility = \"human-only\"\n\n\
+         [[artifact]]\npath = \"notes/flow/y.md\"\ndescription = \"\"\nvisibility = \"human-only\"\n",
+    );
+    let work = work_store(cx, &root).await;
+
+    let listing = cx
+        .update(|cx| api(&work, None).read_diagram(&task_of(&task), "flow", cx))
+        .await
+        .unwrap();
+    let text = listing::render(&listing);
+    assert!(listing.found, "{text}");
+    for (path, secret) in secrets {
+        assert!(!text.contains(secret), "{path} leaked:\n{text}");
+    }
+    assert_annotations_refused(
+        cx,
+        &work,
+        &task_of(&task),
+        &["validate", "save", "dotted", "doubled", "private"],
+    )
+    .await;
+    for (path, secret) in secrets {
+        assert_eq!(read(&task, path), format!("# Note\n\n{secret}\n"), "{path}");
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_note_that_is_a_symbolic_link_is_neither_read_nor_appended_to(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let outside = temp.path().join("outside.md");
+    write(&outside, "# Outside\n\nNot a note of the task.\n");
+    std::fs::create_dir_all(task.join("notes/flow")).unwrap();
+    std::os::unix::fs::symlink(&outside, task.join("notes/flow/validate.md")).unwrap();
+    let elsewhere = temp.path().join("elsewhere");
+    write(&elsewhere.join("save.md"), "# Save\n\nThrough a linked folder.\n");
+    std::os::unix::fs::symlink(&elsewhere, task.join("notes/flow/linked")).unwrap();
+    let diagram = flow_naming(&[("via", "notes/flow/linked/save.md")]);
+    write(&canvas_path(&task, "flow"), &render(&diagram));
+    let work = work_store(cx, &root).await;
+
+    let text = listing::render(
+        &cx.update(|cx| api(&work, None).read_diagram(&task_of(&task), "flow", cx))
+            .await
+            .unwrap(),
+    );
+    assert!(!text.contains("Not a note of the task."), "{text}");
+    assert!(!text.contains("Through a linked folder."), "{text}");
+    assert_annotations_refused(cx, &work, &task_of(&task), &["validate", "via"]).await;
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "# Outside\n\nNot a note of the task.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("save.md")).unwrap(),
+        "# Save\n\nThrough a linked folder.\n"
+    );
+}
+
+#[gpui::test]
+async fn a_box_naming_a_hidden_note_reads_and_annotates_as_without_a_shared_note(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let mut diagram = flow();
+    let save = diagram
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == "save")
+        .unwrap();
+    save.bongos = Some(NodeMeta {
+        note: Some("notes/flow/private.md".to_string()),
+        ..NodeMeta::default()
+    });
+    write(&canvas_path(&task, "flow"), &render(&diagram));
+    write(&task.join("notes/flow/private.md"), "# Save\n\nHidden.\n");
+    write(&task.join("notes/flow/save.md"), "# Save\n\nShared.\n");
+    write(
+        &task.join("artifacts.toml"),
+        "schema = 1\n\n[[artifact]]\npath = \"notes/flow/private.md\"\n\
+         description = \"\"\nvisibility = \"human-only\"\n",
+    );
+    let work = work_store(cx, &root).await;
+
+    let listing = cx
+        .update(|cx| api(&work, None).read_diagram(&task_of(&task), "flow", cx))
+        .await
+        .unwrap();
+    let text = listing::render(&listing);
+    assert!(!text.contains("Hidden."), "{text}");
+    assert!(!text.contains("Shared."), "the box has no shared note:\n{text}");
+    assert!(listing.without_notes().contains(&"save"), "{text}");
+    assert_annotations_refused(cx, &work, &task_of(&task), &["save"]).await;
+    assert_eq!(read(&task, "notes/flow/private.md"), "# Save\n\nHidden.\n");
+    assert_eq!(read(&task, "notes/flow/save.md"), "# Save\n\nShared.\n");
+}
+
+#[gpui::test]
+async fn an_agent_reaches_the_directory_of_the_task_its_id_names_not_the_one_it_gives(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    write(&task.join("notes/flow/validate.md"), "# Validate input\n\nReal.\n");
+    let decoy = temp.path().join("decoy");
+    write(&canvas_path(&decoy, "flow"), &render(&flow()));
+    write(&decoy.join("notes/flow/validate.md"), "# Validate input\n\nDecoy.\n");
+    let work = work_store(cx, &root).await;
+    let wrong = TaskRef {
+        id: "l1".to_string(),
+        dir: decoy.clone(),
+    };
+
+    let text = listing::render(
+        &cx.update(|cx| api(&work, None).read_diagram(&wrong, "flow", cx))
+            .await
+            .unwrap(),
+    );
+    assert!(text.contains("Real."), "{text}");
+    assert!(!text.contains("Decoy."), "{text}");
+    let annotated = cx
+        .update(|cx| {
+            api(&work, None).annotate_node(&wrong, "flow", "save", "a thought", Author::Agent, cx)
+        })
+        .await
+        .unwrap();
+    assert!(read(&task, &annotated.note).contains("a thought"));
+    assert!(!decoy.join(&annotated.note).exists());
+}
+
+#[gpui::test]
+async fn send_to_chat_refuses_a_diagram_any_entry_hides_until_it_is_shared(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    write(
+        &task.join("artifacts.toml"),
+        "schema = 1\n\n\
+         [[artifact]]\npath = \"diagrams/flow.canvas\"\ndescription = \"\"\nvisibility = \"shared\"\n\n\
+         [[artifact]]\npath = \"./diagrams/flow.canvas\"\ndescription = \"\"\nvisibility = \"human-only\"\n",
+    );
+    let work = work_store(cx, &root).await;
+    let hidden = cx
+        .update(|cx| api(&work, None).read_diagram(&task_of(&task), "flow", cx))
+        .await
+        .unwrap();
+    assert_eq!(
+        hidden,
+        listing::DiagramListing::none("flow"),
+        "a human-only entry under another spelling hides the diagram"
+    );
+
+    let fake = FakeFs::new(cx.executor());
+    let store = cx.new(|_| {
+        let mut store = DiagramStore::new(fake);
+        store.set_active(Some(ActiveDiagram {
+            task_id: "l1".to_string(),
+            task_dir: task.clone(),
+            slug: "flow".to_string(),
+        }));
+        store
+    });
+    let app_state = cx.update(AppState::test);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (workspace, vcx) = cx.add_window_view(|window, cx| {
+        Workspace::new(None, project.clone(), app_state, window, cx)
+    });
+    let send = |vcx: &mut VisualTestContext| {
+        workspace.update_in(vcx, |workspace, window, cx| {
+            send_with(workspace, Some(store.clone()), Some(work.clone()), window, cx)
+        })
+    };
+    assert_eq!(send(vcx), Some(NOT_SHARED_MESSAGE));
+
+    // Sharing it again rewrites every spelling, and then the diagram goes to a chat.
+    let shared = vcx
+        .update(|_, cx| toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx))
+        .await
+        .unwrap();
+    assert_eq!(shared, Visibility::Shared);
+    assert_eq!(send(vcx), Some(NO_CHAT_MESSAGE), "past the refusal");
+    let listing = vcx
+        .update(|_, cx| api(&work, None).read_diagram(&task_of(&task), "flow", cx))
+        .await
+        .unwrap();
+    assert!(listing.found);
 }

@@ -15,20 +15,21 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use bongos_diagram_model::listing::{self, DiagramListing, NoteFacts, build, format_time};
 use bongos_diagram_model::notes::{NoteHeader, new_note};
 use bongos_review_model::{Clock, SystemClock};
 use bongos_work::WorkStore;
-use bongos_work_model::Visibility;
+use bongos_work_model::artifacts::manifest_visibility;
 use bongos_work_model::commands::Context as WorkContext;
+use bongos_work_model::{ArtifactsFile, Visibility};
 use futures::lock::Mutex as AsyncMutex;
 use gpui::{App, AppContext as _, Entity, Task};
 
 use crate::notes::{self, Target};
-use crate::store::artifacts::{diagram_visibility, write_box_note};
+use crate::store::artifacts::{diagram_visibility, task_default, write_box_note};
 use crate::store::disk::{self, canvas_key};
 use crate::store::{DiagramEvent, DiagramStore};
 
@@ -153,26 +154,13 @@ impl AgentApi {
             Visibility::Shared => {}
             Visibility::HumanOnly => return Err(missing()),
         }
-        let mut explicit = HashMap::new();
-        for entry in found
-            .artifacts
-            .iter()
-            .flat_map(|manifest| manifest.artifacts.iter())
-        {
-            if let Some(visibility) = entry.visibility {
-                explicit.entry(entry.path.clone()).or_insert(visibility);
-            }
-        }
-        let default = found
-            .file
-            .as_ref()
-            .map_or(Visibility::HumanOnly, |file| file.default_visibility);
+        // The task's own directory, not the one the caller named: the rules are this task's.
         Ok(Access {
             dir: found.dir.clone(),
             rules: Some(NoteRules {
                 slug: slug.to_string(),
-                explicit,
-                default,
+                manifest: found.artifacts.clone(),
+                default: task_default(found),
             }),
         })
     }
@@ -232,8 +220,13 @@ impl AgentApi {
         cx.spawn(async move |cx| {
             let _turn = ANNOTATE_LOCK.lock().await;
             let step = {
-                let (slug, id, text, clock) =
-                    (slug.clone(), id.clone(), text.clone(), api.clock.clone());
+                let (access, slug, id, text, clock) = (
+                    access.clone(),
+                    slug.clone(),
+                    id.clone(),
+                    text.clone(),
+                    api.clock.clone(),
+                );
                 cx.background_executor()
                     .spawn(async move { first_step(&access, &slug, &id, &text, clock.as_ref()) })
                     .await?
@@ -255,16 +248,11 @@ impl AgentApi {
                         .map_err(|error| AgentError::Failed(error.to_string()))?;
                     // A note that was there when the write came is left as it is; the section is
                     // then appended to it.
-                    let (dir, made_key, clock, body) = (
-                        task.dir.clone(),
-                        made.clone(),
-                        api.clock.clone(),
-                        text.clone(),
-                    );
+                    let (made_key, clock, body) = (made.clone(), api.clock.clone(), text.clone());
                     cx.background_executor()
-                        .spawn(
-                            async move { ensure_section(&dir, &made_key, &body, clock.as_ref()) },
-                        )
+                        .spawn(async move {
+                            ensure_section(&access, &made_key, &body, clock.as_ref())
+                        })
                         .await?;
                     made
                 }
@@ -339,24 +327,34 @@ struct Access {
 }
 
 impl Access {
-    fn allows(&self, note: &str) -> bool {
-        self.rules.as_ref().is_none_or(|rules| rules.allows(note))
+    /// The file of the note `note` when this caller may reach it. For an agent the note must be
+    /// allowed by its rules and be a plain file (or a file still to be written) in the task's notes
+    /// folder, reached through no symbolic link.
+    fn reach(&self, note: &str) -> Option<PathBuf> {
+        match &self.rules {
+            None => notes::note_file(&self.dir, note),
+            Some(rules) if rules.allows(note) => notes::agent_note_file(&self.dir, note),
+            Some(_) => None,
+        }
     }
 }
 
-/// Which notes of a shared diagram an agent may reach: Markdown files under `notes/<slug>/`
-/// whose own manifest visibility (else the task's default) is shared.
+/// Which notes of a shared diagram an agent may reach: Markdown files under `notes/<slug>/`,
+/// written as their manifest key, that the task's manifest resolves as shared, the way the
+/// artifact list does ([`manifest_visibility`]: every spelling of the path counts and one
+/// human-only entry hides the note; a note it does not list takes the task's default).
 #[derive(Clone)]
 struct NoteRules {
     slug: String,
-    explicit: HashMap<String, Visibility>,
+    manifest: Option<ArtifactsFile>,
     default: Visibility,
 }
 
 impl NoteRules {
     fn allows(&self, note: &str) -> bool {
         notes::agent_note_path(&self.slug, note)
-            && self.explicit.get(note).copied().unwrap_or(self.default) == Visibility::Shared
+            && manifest_visibility(self.manifest.as_ref(), note, self.default)
+                == Visibility::Shared
     }
 }
 
@@ -378,15 +376,14 @@ fn first_step(
         .iter()
         .find(|node| node.id == id)
         .ok_or_else(|| AgentError::NoBox { id: id.to_string() })?;
+    // The same note `read_listing` shows for the box: a hidden one is neither read nor written.
     let target = notes::target_of(dir, slug, node);
     let (Target::Existing(key) | Target::New(key)) = &target;
-    if !access.allows(key) {
+    let Some(file) = access.reach(key) else {
         return Err(AgentError::NoteHidden { id: id.to_string() });
-    }
+    };
     match target {
         Target::Existing(key) => {
-            let file = notes::note_file(dir, &key)
-                .ok_or_else(|| AgentError::Failed(format!("{key} is not a path in the task")))?;
             notes::append_agent_section(&file, clock, body, &|| Ok(()))
                 .map_err(|error| AgentError::Failed(format!("{key}: {error}")))?;
             Ok(Step::Appended(key))
@@ -403,9 +400,15 @@ fn first_step(
 }
 
 /// Appends the section to the note `key` unless the note holds it already.
-fn ensure_section(dir: &Path, key: &str, body: &str, clock: &dyn Clock) -> Result<(), AgentError> {
-    let file = notes::note_file(dir, key)
-        .ok_or_else(|| AgentError::Failed(format!("{key} is not a path in the task")))?;
+fn ensure_section(
+    access: &Access,
+    key: &str,
+    body: &str,
+    clock: &dyn Clock,
+) -> Result<(), AgentError> {
+    let file = access
+        .reach(key)
+        .ok_or_else(|| AgentError::Failed(format!("{key} is not a note this caller may write")))?;
     let on_disk = std::fs::read_to_string(&file)
         .map_err(|error| AgentError::Failed(format!("{key}: {error}")))?;
     if on_disk.contains(body.trim_end()) {
@@ -423,13 +426,18 @@ fn read_listing(access: &Access, slug: &str) -> Result<DiagramListing, AgentErro
     else {
         return Ok(DiagramListing::none(slug));
     };
-    let found = notes::read_notes(dir, slug, &diagram);
     let mut facts = HashMap::new();
-    for group in &found.boxes {
-        let Some(row) = group.notes.iter().find(|row| access.allows(&row.path)) else {
+    for node in &diagram.nodes {
+        // The note an annotation of the box would append to, and only that one: when it is hidden
+        // the box reads as having no note, even when another note of the box is shared.
+        let Target::Existing(key) = notes::target_of(dir, slug, node) else {
             continue;
         };
-        let Some(file) = notes::note_file(dir, &row.path) else {
+        let named = node.bongos.as_ref().and_then(|meta| meta.note.as_deref()) == Some(key.as_str());
+        if !named && !notes::valid_box_id(&node.id) {
+            continue;
+        }
+        let Some(file) = access.reach(&key) else {
             continue;
         };
         let Ok(text) = std::fs::read_to_string(&file) else {
@@ -440,14 +448,11 @@ fn read_listing(access: &Access, slug: &str) -> Result<DiagramListing, AgentErro
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|since| format_time(since.as_secs()));
-        facts.insert(
-            group.box_id.clone(),
-            NoteFacts {
-                path: row.path.clone(),
-                modified,
-                text,
-            },
-        );
+        facts.entry(node.id.clone()).or_insert(NoteFacts {
+            path: key,
+            modified,
+            text,
+        });
     }
     Ok(build(slug, &diagram, &facts))
 }

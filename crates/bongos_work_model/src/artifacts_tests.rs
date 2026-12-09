@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use crate::artifacts::{
-    artifact_key, merge, note_description, read_task_artifacts, session_context,
+    artifact_key, manifest_visibility, merge, note_description, read_task_artifacts, session_context,
     session_context_in_tree, shared_artifacts,
 };
 use crate::commands::{
@@ -534,6 +534,29 @@ fn merge_keeps_the_strictest_duplicate_and_normalizes_paths() {
     assert_eq!(merged.artifacts[0].description, "first");
     assert_eq!(merged.artifacts[0].visibility, Some(Visibility::HumanOnly));
     assert_eq!(merged.artifacts[1].visibility, Some(Visibility::Shared));
+}
+
+#[test]
+fn manifest_visibility_resolves_a_path_as_merge_does() {
+    let manifest = parse_artifacts(
+        "schema = 1\n\
+         [[artifact]]\npath = \"notes/a.md\"\nvisibility = \"shared\"\n\
+         [[artifact]]\npath = \"./notes//a.md\"\nvisibility = \"human-only\"\n\
+         [[artifact]]\npath = \"./notes/b.md\"\nvisibility = \"shared\"\n\
+         [[artifact]]\npath = \"notes/c.md\"\n",
+    )
+    .unwrap();
+    let of = |path: &str, default| manifest_visibility(Some(&manifest), path, default);
+    for path in ["notes/a.md", "./notes/a.md", "notes//a.md"] {
+        assert_eq!(of(path, Visibility::Shared), Visibility::HumanOnly, "{path}");
+    }
+    assert_eq!(of("notes/b.md", Visibility::HumanOnly), Visibility::Shared);
+    assert_eq!(of("notes/c.md", Visibility::HumanOnly), Visibility::HumanOnly);
+    assert_eq!(of("notes/d.md", Visibility::Shared), Visibility::Shared);
+    assert_eq!(
+        manifest_visibility(None, "prompts.txt", Visibility::HumanOnly),
+        Visibility::Shared
+    );
 }
 
 #[test]
