@@ -183,7 +183,7 @@ fn start_call(
     })
 }
 
-fn result_of(reply: &CallReply) -> Result<Value, String> {
+pub(super) fn result_of(reply: &CallReply) -> Result<Value, String> {
     let line: Value = serde_json::from_str(&reply.line).unwrap();
     let result = &line["result"];
     if result["isError"] == true {

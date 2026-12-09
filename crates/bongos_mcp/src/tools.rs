@@ -137,6 +137,10 @@ pub fn writes() -> Vec<WriteToolHandler> {
             name: "report_outcome",
             run: outcome::report_outcome,
         },
+        WriteToolHandler {
+            name: "propose_tasks",
+            run: proposals::propose_tasks,
+        },
     ]
 }
 
@@ -336,6 +340,8 @@ fn timestamp(millis: i64) -> Timestamp {
 mod notes_tests;
 #[cfg(all(test, unix))]
 mod outcome_tests;
+#[cfg(all(test, unix))]
+mod proposals_tests;
 #[cfg(test)]
 mod tasks_read_tests;
 #[cfg(all(test, unix))]
