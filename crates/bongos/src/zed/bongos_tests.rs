@@ -1984,6 +1984,7 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::Open",
             "diagram::List",
             "diagram::RevealFiles",
+            "diagram::SendToChat",
             "diagram::DumpState",
             "diagram::Generate",
             "diagram::Regenerate",

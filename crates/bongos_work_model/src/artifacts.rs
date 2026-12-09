@@ -110,11 +110,38 @@ pub fn artifact_keys<'a>(files: impl IntoIterator<Item = &'a PathBuf>) -> Vec<St
 
 /// A manifest path as written by hand, normalized to a key: `./notes//a.md` is `notes/a.md`.
 /// Only `/` separates names, as in [`artifact_key`]: on disk `a\b.md` is one file name.
-pub(crate) fn normalize(path: &str) -> String {
+pub fn normalize(path: &str) -> String {
     path.split('/')
         .filter(|name| !name.is_empty() && *name != ".")
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// The visibility `manifest` gives the file `path`, as [`merge`] resolves it: every entry whose
+/// path normalizes to the same key counts, an entry without a visibility takes `default`, and the
+/// file is human-only if any entry is. A file no entry lists gets the visibility of a new file.
+/// Whether the file exists is not looked at, so a note about to be written is judged too.
+pub fn manifest_visibility(
+    manifest: Option<&ArtifactsFile>,
+    path: &str,
+    default: Visibility,
+) -> Visibility {
+    let key = normalize(path);
+    let mut found = None;
+    for entry in manifest
+        .iter()
+        .flat_map(|manifest| manifest.artifacts.iter())
+        .filter(|entry| normalize(&entry.path) == key)
+    {
+        let visibility = entry
+            .visibility
+            .unwrap_or_else(|| visibility_of_new(&key, default));
+        if visibility == Visibility::HumanOnly {
+            return Visibility::HumanOnly;
+        }
+        found = Some(visibility);
+    }
+    found.unwrap_or_else(|| visibility_of_new(&key, default))
 }
 
 /// The visibility of a file that is not in the manifest yet.

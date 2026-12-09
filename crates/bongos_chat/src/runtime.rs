@@ -726,7 +726,8 @@ impl ChatRuntime {
         }
     }
 
-    pub(crate) fn store(&self) -> &Entity<ChatStore> {
+    /// The store of the chat records this runtime runs.
+    pub fn store(&self) -> &Entity<ChatStore> {
         &self.store
     }
 

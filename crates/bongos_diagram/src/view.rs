@@ -435,7 +435,14 @@ impl DiagramView {
             // A diagram that is gone from the store leaves the view empty, but a load that
             // has not finished (or has failed) has nothing to clear.
             if diagram.is_some() || this.diagram.is_some() {
+                // The canvas can be the same while a note changed (an agent annotated a box),
+                // and the badges read the notes.
+                let same =
+                    diagram.as_ref().map(Arc::as_ptr) == this.diagram.as_ref().map(Arc::as_ptr);
                 this.show(diagram, cx);
+                if same {
+                    this.read_notes(cx);
+                }
             }
         });
         let theme_subscription = cx.observe_global::<theme::GlobalTheme>(|this, cx| {
