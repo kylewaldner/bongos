@@ -790,7 +790,7 @@ async fn server_seams_render_configs_and_attribute_writes(cx: &mut TestAppContex
         .service
         .read_with(cx, |service, _| service.tool_host().cloned())
         .unwrap();
-    let mut named = chat.clone();
+    let mut named = chat;
     named.label = "Fix the login".into();
     let (chat_author, step_author) = host.read_with(cx, |host, _| {
         (
