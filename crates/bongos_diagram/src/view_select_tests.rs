@@ -709,10 +709,130 @@ async fn an_outside_change_during_a_drag_waits_for_the_drop(cx: &mut TestAppCont
     assert_eq!(position(&written, "b"), (500.0, 0.0));
     assert_eq!(
         position(&written, "a"),
-        (60.0, 90.0),
-        "the nudge lands on the new file"
+        (60.0, 0.0),
+        "the box is written where it was dropped, not moved by the outside change"
     );
     assert!(pinned(&written, "a"));
+    assert_eq!(shown_at(&view, cx, "a"), (60.0, 0.0));
+}
+
+#[gpui::test]
+async fn a_failed_drop_writes_nothing_neither_the_position_nor_the_pin(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, store) = setup(cx, &temp, &fixture(false));
+    let (view, cx) =
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    ready(&view, cx);
+    let before = std::fs::read(canvas_path(&task, "flow")).unwrap();
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(|_| {
+            Err(std::io::Error::other("killed before the rename"))
+        })))
+    });
+
+    drag(&view, cx, "a", 30.0, 20.0);
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read(canvas_path(&task, "flow")).unwrap(),
+        before,
+        "the file is as it was"
+    );
+    let written = on_disk(&task);
+    assert_eq!(position(&written, "a"), (0.0, 0.0));
+    assert!(!pinned(&written, "a"), "no pin without the position");
+    store.read_with(cx, |store, _| {
+        let pending = store.pending(&task);
+        assert_eq!(pending.len(), 1, "the position and the pin are one write");
+        assert_eq!(
+            pending[0].edits,
+            vec![
+                DiagramEdit::MoveTo {
+                    id: "a".to_string(),
+                    x: 30,
+                    y: 20,
+                },
+                DiagramEdit::SetPinned {
+                    id: "a".to_string(),
+                    pinned: true,
+                },
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_retry_writes_the_box_where_it_was_shown_after_an_outside_change(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, store) = setup(cx, &temp, &fixture(false));
+    let (view, cx) =
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    ready(&view, cx);
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(|_| Err(std::io::Error::other("disk full")))))
+    });
+    drag(&view, cx, "a", 30.0, 20.0);
+    cx.run_until_parked();
+    assert_eq!(shown_at(&view, cx, "a"), (30.0, 20.0));
+
+    // Another writer moves a before the write is tried again.
+    let mut outside = on_disk(&task);
+    outside.nodes[0].x = 200.into();
+    outside.nodes[0].y = 90.into();
+    std::fs::write(canvas_path(&task, "flow"), render(&outside)).unwrap();
+    store.update(cx, |store, cx| store.reload(&task, cx)).await;
+    cx.run_until_parked();
+    assert_eq!(
+        shown_at(&view, cx, "a"),
+        (30.0, 20.0),
+        "the drop still shows"
+    );
+
+    store.update(cx, |store, _| store.set_before_compare(None));
+    drag(&view, cx, "b", 10.0, 0.0);
+    cx.run_until_parked();
+    assert_eq!(
+        position(&on_disk(&task), "a"),
+        (30.0, 20.0),
+        "the retry writes what the screen showed"
+    );
+    assert_eq!(shown_at(&view, cx, "a"), (30.0, 20.0));
+    view.read_with(cx, |view, _| assert!(view.placed.is_empty()));
+}
+
+#[gpui::test]
+async fn a_drop_on_a_box_deleted_outside_is_reported_once_and_dropped(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, store) = setup(cx, &temp, &fixture(false));
+    let (view, cx) =
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    ready(&view, cx);
+
+    // Another writer deletes a while it is dragged.
+    let start = inside(&view, cx, "a");
+    press(&view, cx, start);
+    move_to(&view, cx, start + point(px(40.0), px(0.0)));
+    let mut outside = on_disk(&task);
+    outside.nodes.retain(|node| node.id != "a");
+    outside.edges.retain(|edge| edge.from_node != "a");
+    std::fs::write(canvas_path(&task, "flow"), render(&outside)).unwrap();
+    release(&view, cx, start + point(px(40.0), px(0.0)));
+    cx.run_until_parked();
+
+    let error = view.read_with(cx, |view, _| view.error().map(str::to_string));
+    let error = error.expect("the failure is shown");
+    assert!(error.contains("no box a"), "{error}");
+    assert!(!error.contains("tried again"), "{error}");
+    store.read_with(cx, |store, _| assert!(store.pending(&task).is_empty()));
+    view.read_with(cx, |view, _| assert!(view.placed.is_empty()));
+
+    drag(&view, cx, "b", 10.0, 0.0);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert_eq!(view.error(), None));
+    let written = on_disk(&task);
+    assert_eq!(position(&written, "b"), (310.0, 0.0));
+    assert!(written.nodes.iter().all(|node| node.id != "a"));
 }
 
 #[gpui::test]

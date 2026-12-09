@@ -12,6 +12,9 @@ use serde_json::Number;
 pub enum DiagramEdit {
     /// Moves the box `id` by `dx` and `dy`.
     Nudge { id: String, dx: i64, dy: i64 },
+    /// Puts the box `id` at `x`, `y`, keeping its size: where it was dropped. Applying it again
+    /// changes nothing.
+    MoveTo { id: String, x: i64, y: i64 },
     /// Puts the box `id` at `x`, `y` with the size `width` by `height`, where a layout placed it.
     Place {
         id: String,
@@ -98,6 +101,11 @@ pub fn apply(diagram: &mut Diagram, edit: &DiagramEdit) -> Result<(), EditError>
             let node = node(diagram, id)?;
             node.x = shift(&node.x, *dx);
             node.y = shift(&node.y, *dy);
+        }
+        DiagramEdit::MoveTo { id, x, y } => {
+            let node = node(diagram, id)?;
+            node.x = (*x).into();
+            node.y = (*y).into();
         }
         DiagramEdit::Place {
             id,

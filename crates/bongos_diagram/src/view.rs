@@ -13,9 +13,10 @@
 //! [`crate::select`]) or by a click, which also shows a popover about the box without taking
 //! focus. The selected box has an outline. Expand and collapse, auto-layout and the direction are
 //! written to the diagram file through the store. A drag on a box moves it on screen and, on the
-//! drop, writes it there as a pin (one atomic write per nudge). A nudge whose write fails stays on
-//! screen with the error and is tried again with the next edit; a change of the file that arrives
-//! during a drag is shown after the drop.
+//! drop, writes its position there with a pin (one atomic write per drop). A drop whose write fails
+//! stays on screen with the error and is tried again with the next edit, unless its box is gone
+//! from the file, which is reported once and dropped; a change of the file that arrives during a
+//! drag is shown after the drop.
 //!
 //! A tab is saved as its task id and diagram slug, and restores from them while `diagram.enabled`
 //! is true. Nothing opens a tab while it is false.
@@ -55,7 +56,7 @@ use crate::paint::{self, CanvasScene, Decoration, Decorations, PaintPlan, Viewpo
 use crate::select::{self, BoxSummary, EdgeChoice, Follow, Move, Placed};
 use crate::store::disk::WriteFailure;
 use crate::store::edit::DiagramEdit;
-use crate::store::{ActiveDiagram, DiagramEvent, DiagramStore};
+use crate::store::{ActiveDiagram, DiagramEvent, DiagramStore, PendingEdit};
 use crate::text_cache::{TextCache, zoom_bucket};
 use crate::view_state::{self, SAVE_DEBOUNCE};
 
@@ -717,21 +718,22 @@ impl DiagramView {
         self.rebuild(cx);
     }
 
-    /// Writes a dropped box where it was dropped: a nudge and a pin, in one write. It is shown
-    /// there until the write goes through, and kept there when it fails.
+    /// Writes a dropped box where it was dropped: its position (not how far it moved, so a change
+    /// of the file meanwhile or a retry cannot put it anywhere else) and a pin, in one write. It is
+    /// shown there until the write goes through, and kept there when it fails.
     fn drop_box(&mut self, press: &BoxPress, cx: &mut Context<Self>) {
-        let dx = press.offset.0.round() as i64;
-        let dy = press.offset.1.round() as i64;
-        if dx == 0 && dy == 0 {
+        if press.offset.0.round() == 0.0 && press.offset.1.round() == 0.0 {
             return;
         }
+        let x = (press.origin.0 + press.offset.0).round() as i64;
+        let y = (press.origin.1 + press.offset.1).round() as i64;
         self.generation += 1;
         let generation = self.generation;
         self.placed.insert(
             press.id.clone(),
             PlacedBox {
-                x: press.origin.0 + dx as f64,
-                y: press.origin.1 + dy as f64,
+                x: x as f64,
+                y: y as f64,
                 generation,
                 failed: false,
             },
@@ -740,10 +742,10 @@ impl DiagramView {
         let id = press.id.clone();
         self.submit(
             vec![
-                DiagramEdit::Nudge {
+                DiagramEdit::MoveTo {
                     id: id.clone(),
-                    dx,
-                    dy,
+                    x,
+                    y,
                 },
                 DiagramEdit::SetPinned {
                     id: id.clone(),
@@ -756,8 +758,8 @@ impl DiagramView {
     }
 
     /// Writes `edits` through the store. Edits that failed before are tried again first, in
-    /// order. `nudge` is the box and generation of a nudge, taken off the screen overlay once
-    /// written.
+    /// order. `nudge` is the box and generation of a dropped box, taken off the screen overlay
+    /// once written.
     fn submit(
         &mut self,
         edits: Vec<DiagramEdit>,
@@ -772,13 +774,14 @@ impl DiagramView {
             .map(|(id, placed)| (id.clone(), placed.generation))
             .collect();
         let (retry, write) = self.store.update(cx, |store, cx| {
+            let pending = store.pending(&task_dir).to_vec();
             let retry =
-                (!store.pending(&task_dir).is_empty()).then(|| store.retry_pending(&task_dir, cx));
+                (!pending.is_empty()).then(|| (pending, store.retry_pending(&task_dir, cx)));
             (retry, store.edit(&task_dir, &slug, edits, cx))
         });
         cx.spawn(async move |this, cx| {
             let retried = match retry {
-                Some(retry) => Some(retry.await),
+                Some((pending, retry)) => Some((pending, retry.await)),
                 None => None,
             };
             let written = write.await;
@@ -793,27 +796,37 @@ impl DiagramView {
     fn finish_write(
         &mut self,
         retrying: Vec<(String, u64)>,
-        retried: Option<Vec<Result<Arc<Diagram>, WriteFailure>>>,
+        retried: Option<(Vec<PendingEdit>, Vec<Result<Arc<Diagram>, WriteFailure>>)>,
         written: Result<Arc<Diagram>, WriteFailure>,
         nudge: Option<(String, u64)>,
         cx: &mut Context<Self>,
     ) {
         let mut failure = None;
-        match retried.map(|results| results.into_iter().find_map(Result::err)) {
-            Some(Some(error)) => failure = Some(error),
-            // Every edit that failed before is written now.
-            Some(None) => {
-                for (id, generation) in retrying {
-                    if self
-                        .placed
-                        .get(&id)
-                        .is_some_and(|placed| placed.generation == generation)
-                    {
-                        self.placed.remove(&id);
+        if let Some((pending, results)) = retried {
+            // Whether the last retry of each dropped box settled it: written, or dropped by the
+            // store because the edit no longer fits the file. Either way its overlay goes.
+            let mut settled: HashMap<String, bool> = HashMap::new();
+            for (pending, result) in pending.iter().zip(&results) {
+                let done = !matches!(result, Err(error) if !matches!(error, WriteFailure::Edit(_)));
+                if pending.slug == self.row.slug {
+                    for edit in &pending.edits {
+                        if let DiagramEdit::MoveTo { id, .. } = edit {
+                            settled.insert(id.clone(), done);
+                        }
                     }
                 }
             }
-            None => {}
+            for (id, generation) in retrying {
+                if settled.get(&id) == Some(&true)
+                    && self
+                        .placed
+                        .get(&id)
+                        .is_some_and(|placed| placed.generation == generation)
+                {
+                    self.placed.remove(&id);
+                }
+            }
+            failure = results.into_iter().find_map(Result::err);
         }
         let ours = |placed: &PlacedBox| Some(placed.generation) == nudge.as_ref().map(|n| n.1);
         let nudged = nudge.as_ref().map(|(id, _)| id.as_str());
@@ -830,13 +843,21 @@ impl DiagramView {
                     && let Some(placed) = self.placed.get_mut(id)
                     && ours(placed)
                 {
-                    placed.failed = true;
+                    // An edit that does not fit the file is dropped, not tried again.
+                    if matches!(error, WriteFailure::Edit(_)) {
+                        self.placed.remove(id);
+                    } else {
+                        placed.failed = true;
+                    }
                 }
                 failure = Some(error);
             }
         }
-        self.error = failure.map(|error| {
-            format!("Could not save the diagram: {error}. The change stays and is tried again with the next edit")
+        self.error = failure.map(|error| match error {
+            WriteFailure::Edit(_) => format!("Could not save the diagram: {error}"),
+            _ => format!(
+                "Could not save the diagram: {error}. The change stays and is tried again with the next edit"
+            ),
         });
         self.rebuild(cx);
     }
