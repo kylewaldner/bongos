@@ -297,7 +297,7 @@ pub struct DiagramView {
     store: Entity<DiagramStore>,
     diagram: Option<Arc<Diagram>>,
     load_error: Option<String>,
-    scene: Rc<CanvasScene>,
+    pub(crate) scene: Rc<CanvasScene>,
     transform: ViewportTransform,
     decorations: Rc<Decorations>,
     text_cache: Rc<RefCell<TextCache<ShapedLine>>>,

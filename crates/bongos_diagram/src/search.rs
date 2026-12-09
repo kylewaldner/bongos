@@ -16,7 +16,7 @@ use bongos_diagram_model::{Diagram, nav};
 use bongos_isearch::engine::{Engine, InvalidPattern};
 use bongos_isearch_model::{AbortOutcome, Direction, Isearch, Request, SearchSpec, prompt};
 use bongos_minibuffer::{Session, Source};
-use gpui::{App, Context, Task, Window};
+use gpui::{App, AppContext as _, Context, Task, Window};
 use project::search::SearchQuery;
 use workspace::Workspace;
 
