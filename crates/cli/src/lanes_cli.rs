@@ -204,6 +204,14 @@ enum WaitWord {
         #[arg(num_args = 0..)]
         text: Vec<String>,
     },
+    /// Say why an item waits: its chain to where it ends, and how to break a cycle.
+    Explain {
+        /// The item: its key (task:<id>, run:<id>, lane:<name>), its label, or its bare id.
+        item: String,
+        /// Print the structured answer as JSON instead of the text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -864,6 +872,15 @@ fn command_of(word: &Word) -> Command {
             }
             extension("wait", "unblock", payload)
         }
+        Word::Wait {
+            verb: WaitWord::Explain { item, json },
+        } => {
+            let mut command = extension("wait", "explain", json!({ "item": item }));
+            if let Command::Extension { json: as_json, .. } = &mut command {
+                *as_json = *json;
+            }
+            command
+        }
         Word::Decision { verb } => match verb {
             DecisionWord::Accept { id } => extension("decision", "accept", json!({ "id": id })),
             DecisionWord::Overturn { id, option } => extension(
@@ -1085,9 +1102,18 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 env,
                 &writer,
                 json!({ "extension": { "namespace": namespace, "payload": payload } }),
-                |reply| match doc {
+                |reply| {
+                    match doc {
                     Some(doc) => render_document(doc, reply.get(doc.key()), as_json),
+                    // `wait explain --json` prints the structured answer the writer sends.
+                    None if as_json => match reply.get("explain") {
+                        Some(explain) => {
+                            serde_json::to_string_pretty(explain).map_err(|error| error.to_string())
+                        }
+                        None => Err("the engine host sent no explanation; use the same bongos version as the host".to_string()),
+                    },
                     None => message_of(&reply),
+                }
                 },
             )
         }

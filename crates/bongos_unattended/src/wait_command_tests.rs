@@ -161,3 +161,65 @@ async fn the_wait_command_is_refused_while_unattended_runs_are_off(cx: &mut Test
     assert_eq!(refused.to_string(), OFF_MESSAGE);
     assert!(log.borrow().is_empty());
 }
+
+// `explain` round-trips as the payload, and its reply carries the text as the message and the
+// structured answer, for `bongos wait explain --json`. The snapshot is built by hand and `now` is
+// fixed.
+#[test]
+fn explain_replies_with_the_text_and_the_structure() {
+    use bongos_wait_graph_model::{
+        Chain, ChainEnd, Classified, EdgeKind, GraphSnapshot, ItemRef, Link, WaitArrival,
+    };
+
+    let command = WaitCommand::Explain {
+        item: "task:t1".to_string(),
+    };
+    assert_eq!(
+        command.payload(),
+        json!({ "verb": "explain", "item": "task:t1" })
+    );
+    assert_eq!(
+        serde_json::from_value::<WaitCommand>(command.payload()).unwrap(),
+        command
+    );
+
+    let item = ItemRef::Task("t1".to_string());
+    let snapshot = GraphSnapshot {
+        at: 1_000,
+        items: vec![(
+            item.clone(),
+            Classified {
+                arrival: WaitArrival::NeedsYou {
+                    who: String::new(),
+                    what: "an answer".to_string(),
+                },
+                chain: Chain {
+                    links: vec![Link {
+                        item,
+                        kind: EdgeKind::Question,
+                        why: "which store".to_string(),
+                        label: "Task one".to_string(),
+                    }],
+                    end: ChainEnd::Person,
+                    more: 0,
+                },
+                since: 1_000,
+            },
+        )],
+        ..GraphSnapshot::default()
+    };
+    let reply = crate::wait_command::explain_reply(Some(&snapshot), "task:t1", 31_000);
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.starts_with("Task one\n"), "{message}");
+    assert!(message.contains("Ends at: a person"), "{message}");
+    let explain = &reply["explain"];
+    assert_eq!(explain["item"], "task:t1");
+    assert_eq!(explain["waiting"], true);
+    assert_eq!(explain["end"], json!("Person"));
+    assert_eq!(explain["age_ms"], 30_000);
+    assert_eq!(explain["chain"][0]["label"], "Task one");
+    assert_eq!(explain["cycle_breakers"], json!([]));
+
+    let off = crate::wait_command::explain_reply(None, "task:t1", 31_000);
+    assert_eq!(off["explain"]["off"], true);
+}
