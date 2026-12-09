@@ -47,12 +47,14 @@ use bongos_supervision_model::roll::{
 };
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended::{RoutingSource, RoutingSources, VerificationEvent, VerificationEvents};
+use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use bongos_workflow_model::FailureClass;
 use bongos_workflow_model::record::{EndState, Lifecycle};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, AppContext as _, Task};
+use gpui::{App, AppContext as _, Global, Task};
 
+use crate::heal_hub::{HealHub, HealHubGlobal};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit};
 use crate::heal_seams::RunFactsSource;
 use crate::heal_store::{HealOp, HealStore, json_of};
@@ -1414,25 +1416,120 @@ pub fn routing_table_path(cx: &App) -> String {
         .unwrap_or_else(|| "routing/routing.toml".to_string())
 }
 
-/// Installs the roll coordinator: the lanes' definition policy, the routing table's source, the
-/// canary's verification events and job hook, and the classification on every new verified
-/// commit of `events`. Call before the project's lanes are made.
-pub fn install_roll(
-    coordinator: Arc<RollCoordinator>,
-    events: Option<mpsc::UnboundedReceiver<RepoEvent>>,
-    cx: &mut App,
-) {
-    JobDefinitionPolicies::set(Rc::new(RollPolicy(coordinator.clone())), cx);
+/// The lanes' definition policy of one project: its roll coordinator in `hub` at each answer, or
+/// master while it has none (supervision off, or the writer not started here yet).
+pub struct HubRollPolicy {
+    pub hub: Arc<HealHub>,
+    pub project: String,
+}
+
+impl JobDefinitionPolicy for HubRollPolicy {
+    fn commit_for_job(&self, lane: Option<&LaneId>, master: &str) -> JobCommit {
+        match self.hub.roll(&self.project) {
+            Some(roll) => RollPolicy(roll).commit_for_job(lane, master),
+            None => JobCommit::Use(master.to_string()),
+        }
+    }
+}
+
+/// The routing table's commit through the roll coordinator in `hub` of the repository's project;
+/// a project with none reads its verified commit.
+pub struct HubRollRouting {
+    pub hub: Arc<HealHub>,
+    pub table: Rc<dyn Fn(&App) -> String>,
+}
+
+impl RoutingSource for HubRollRouting {
+    fn commit_for(&self, repo: &ProjectRepo, cx: &App) -> Option<String> {
+        match self.hub.roll(&repo.location().id) {
+            Some(coordinator) => RollRouting {
+                coordinator,
+                table: self.table.clone(),
+            }
+            .commit_for(repo, cx),
+            None => repo.verified_commit().ok().flatten().map(|commit| commit.0),
+        }
+    }
+}
+
+/// The job hook of every project's roll coordinator in `hub`: a job's end goes to the coordinator
+/// its start went to.
+pub struct HubRollJobHook {
+    pub hub: Arc<HealHub>,
+    /// The roll coordinator each started job's run was told to, by run id.
+    started: Mutex<BTreeMap<String, Arc<RollCoordinator>>>,
+}
+
+impl HubRollJobHook {
+    pub fn new(hub: Arc<HealHub>) -> Self {
+        Self {
+            hub,
+            started: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl JobHook for HubRollJobHook {
+    fn before_job(
+        &self,
+        lane: &LaneId,
+        job: &JobRecord,
+        hcx: JobHookCx,
+        cx: &mut App,
+    ) -> Task<BeforeJob> {
+        let Some(roll) = self.hub.roll(hcx.project()) else {
+            return Task::ready(BeforeJob::Go);
+        };
+        self.started
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(job.run_id.clone(), roll.clone());
+        RollJobHook(roll).before_job(lane, job, hcx, cx)
+    }
+
+    fn after_job(&self, lane: &LaneId, job: &JobRecord, end: &JobEnd, cx: &mut App) -> Task<()> {
+        let roll = self
+            .started
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&job.run_id);
+        match roll {
+            Some(roll) => RollJobHook(roll).after_job(lane, job, end, cx),
+            None => Task::ready(()),
+        }
+    }
+}
+
+/// Installs once per process what every project's roll coordinator in `hub` answers through: the
+/// lanes' definition policy of each project's lanes, the routing table's source, the canary's
+/// verification events, job hook and failed runs. Call before any lanes are made.
+pub fn install_roll_seams(hub: &Arc<HealHub>, cx: &mut App) {
+    struct Installed;
+    impl Global for Installed {}
+    if cx.has_global::<Installed>() {
+        return;
+    }
+    cx.set_global(Installed);
+    let policies = hub.clone();
+    JobDefinitionPolicies::set_factory(
+        Rc::new(move |project: &str| {
+            Rc::new(HubRollPolicy {
+                hub: policies.clone(),
+                project: project.to_string(),
+            }) as Rc<dyn JobDefinitionPolicy>
+        }),
+        cx,
+    );
     RoutingSources::set(
-        Rc::new(RollRouting {
-            coordinator: coordinator.clone(),
+        Rc::new(HubRollRouting {
+            hub: hub.clone(),
             table: Rc::new(routing_table_path),
         }),
         cx,
     );
-    let verified = coordinator.clone();
+    let verified = hub.clone();
     VerificationEvents::subscribe(
-        Rc::new(move |event: &VerificationEvent, _cx: &mut App| {
+        Rc::new(move |event: &VerificationEvent, cx: &mut App| {
             let VerificationEvent::Passed {
                 run,
                 lane: Some(lane),
@@ -1441,13 +1538,52 @@ pub fn install_roll(
             else {
                 return;
             };
-            if let Err(error) = verified.verification_passed(lane, definition_commit.as_deref()) {
+            let Some(roll) = roll_of_run(&verified, run, cx) else {
+                return;
+            };
+            if let Err(error) = roll.verification_passed(lane, definition_commit.as_deref()) {
                 log::error!("supervision: the canary's count of {run}: {error}");
             }
         }),
         cx,
     );
-    JobHooks::register(Arc::new(RollJobHook(coordinator.clone())), cx);
+    JobHooks::register(Arc::new(HubRollJobHook::new(hub.clone())), cx);
+    let failed = hub.clone();
+    WorkflowEngine::observe(cx, move |event, cx| {
+        let WorkflowEvent::Changed { run, state, .. } = event;
+        if *state != RunStatus::Failed {
+            return;
+        }
+        let (run, hub) = (run.clone(), failed.clone());
+        // After the engine's publish, like the other observers of run ends.
+        cx.defer(move |cx| {
+            if let Some(roll) = roll_of_run(&hub, &run, cx)
+                && let Err(error) = roll.run_failed(&run)
+            {
+                log::error!("supervision: the canary's failure of {run}: {error}");
+            }
+        });
+    });
+}
+
+/// The roll coordinator in `hub` of the project of run `run`.
+fn roll_of_run(hub: &HealHub, run: &str, cx: &App) -> Option<Arc<RollCoordinator>> {
+    let project = cx.try_global::<WorkflowEngine>()?.run_project_id(run)?;
+    hub.roll(&project)
+}
+
+/// Installs the roll coordinator of its project: it answers the project's lanes, routing table,
+/// canary events and `roll:` commands through the process's hub ([`install_roll_seams`]), it
+/// classifies what landed while no writer did, and classifies again on every new verified commit
+/// of `events`, until another coordinator replaces it or the writer moves away.
+pub fn install_roll(
+    coordinator: Arc<RollCoordinator>,
+    events: Option<mpsc::UnboundedReceiver<RepoEvent>>,
+    cx: &mut App,
+) {
+    let hub = HealHubGlobal::get(cx);
+    install_roll_seams(&hub, cx);
+    hub.attach_roll(coordinator.clone());
     let started = coordinator.clone();
     cx.background_spawn(async move {
         if let Err(error) = started.started() {
@@ -1461,6 +1597,12 @@ pub fn install_roll(
     if let Some(mut events) = events {
         cx.background_spawn(async move {
             while let Some(event) = events.next().await {
+                let installed = hub
+                    .roll(coordinator.project())
+                    .is_some_and(|roll| Arc::ptr_eq(&roll, &coordinator));
+                if !installed {
+                    break;
+                }
                 if matches!(event, RepoEvent::VerifiedCommitChanged { .. })
                     && let Err(error) = coordinator.verified_commit_changed()
                 {

@@ -670,3 +670,91 @@ async fn a_refused_rerun_keeps_its_row_for_the_next_rollout(cx: &mut TestAppCont
     );
     assert!(rerun_rows(&roll).is_empty());
 }
+
+#[gpui::test]
+async fn a_paused_lane_keeps_its_task_through_the_restart(cx: &mut TestAppContext) {
+    let counts = Counts::default();
+    let mut bench = Bench::new(cx);
+    bench.start(cx).await;
+    let _rollout = install(&bench.roll, counted(&bench.lanes, &counts), cx);
+    // A cancel of its job pauses build-3; it keeps its task.
+    let (run, task, _) = bench.job_of("build-3");
+    bench.end("build-3", RunStatus::Cancelled, cx);
+    assert_eq!(lane_state(&bench, "build-3"), LaneState::Paused);
+    assert_eq!(task_of(&bench, "build-3"), Some(task.clone()));
+
+    let c2 = bench.land(&[(LANE_TABLE, Some("a"), "b")], "", "", cx);
+    bench
+        .roll
+        .coordinator
+        .agree(2, Agreement::Keyboard(&mut keyboard()))
+        .unwrap();
+    cx.run_until_parked();
+    bench.end("build-1", RunStatus::Succeeded, cx);
+    bench.end("build-2", RunStatus::Succeeded, cx);
+
+    // The paused lane is at rest: it does not hold the rollout.
+    assert_eq!(only_stop(&bench.roll).state, StopState::Applied);
+    assert_eq!(counts.starts.get(), 1, "the dispatcher starts again once");
+    assert_eq!(
+        bench.lanes.status().unwrap().table_commit.as_deref(),
+        Some(c2.as_str())
+    );
+    // Through the restart it stays paused with its task, which no other lane took.
+    assert_eq!(lane_state(&bench, "build-3"), LaneState::Paused);
+    assert_eq!(task_of(&bench, "build-3"), Some(task.clone()));
+    assert!(
+        bench.jobs().iter().all(|(_, _, each, _)| *each != task),
+        "no lane took the paused lane's task: {:?}",
+        bench.jobs()
+    );
+    assert_eq!(bench.engine.run_status(&run), Some(RunStatus::Cancelled));
+    assert_eq!(
+        bench.engine.cancels.get(),
+        0,
+        "the rollout cancelled nothing"
+    );
+}
+
+#[gpui::test]
+async fn a_lane_at_a_gate_holds_the_rollout_until_its_answer(cx: &mut TestAppContext) {
+    let counts = Counts::default();
+    let mut bench = Bench::new(cx);
+    bench.start(cx).await;
+    let _rollout = install(&bench.roll, counted(&bench.lanes, &counts), cx);
+    let (run, ..) = bench.job_of("build-3");
+    cx.update(|cx| bench.engine.set(&run, RunStatus::WaitingOnYou, cx));
+    cx.run_until_parked();
+    assert_eq!(lane_state(&bench, "build-3"), LaneState::Running);
+
+    let c2 = bench.land(&[(LANE_TABLE, Some("a"), "b")], "", "", cx);
+    bench
+        .roll
+        .coordinator
+        .agree(2, Agreement::Keyboard(&mut keyboard()))
+        .unwrap();
+    cx.run_until_parked();
+    bench.end("build-1", RunStatus::Succeeded, cx);
+    bench.end("build-2", RunStatus::Succeeded, cx);
+
+    // The lane at the gate waits for its answer: nothing is applied or started, nothing killed.
+    assert!(
+        matches!(only_stop(&bench.roll).state, StopState::Agreed { .. }),
+        "{:?}",
+        only_stop(&bench.roll)
+    );
+    assert_eq!(counts.starts.get(), 0);
+    assert_eq!(lane_state(&bench, "build-3"), LaneState::Running);
+    assert_eq!(bench.job_of("build-3").0, run);
+    assert_eq!(bench.engine.run_status(&run), Some(RunStatus::WaitingOnYou));
+    assert_eq!(bench.engine.cancels.get(), 0);
+
+    // The person answers and the job finishes: then the rollout applies and restarts once.
+    cx.update(|cx| bench.engine.set(&run, RunStatus::Running, cx));
+    cx.run_until_parked();
+    bench.end("build-3", RunStatus::Succeeded, cx);
+    assert_eq!(only_stop(&bench.roll).state, StopState::Applied);
+    assert_eq!(bench.roll.coordinator.fleet().unwrap().unwrap().commit, c2);
+    assert_eq!(counts.starts.get(), 1);
+    assert_eq!(bench.engine.cancels.get(), 0);
+}

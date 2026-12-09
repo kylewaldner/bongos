@@ -2282,9 +2282,10 @@ pub struct UnattendedSamplerContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct SupervisionSettingsContent {
-    /// Whether supervision is on. While it is off, nothing is healed, watched or rolled.
+    /// Whether supervision is on. While it is off, nothing is healed, watched or rolled. Healing
+    /// stays off until `heal.enabled` is set.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// How a failed run is healed.
     pub heal: Option<SupervisionHealSettingsContent>,

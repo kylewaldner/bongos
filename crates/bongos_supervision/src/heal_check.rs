@@ -283,27 +283,6 @@ impl BuiltinNode for HealCheckNode {
     }
 }
 
-/// The work of a check before the app wires the project's: every try fails, naming why.
-pub struct UnwiredHealCheck;
-
-impl HealCheckWork for UnwiredHealCheck {
-    fn working_copy(&self, _run: &str) -> Option<PathBuf> {
-        None
-    }
-
-    fn context(&self, _run: &str, _copy: &Path) -> Result<CheckContext, String> {
-        Err("the heal check is not available in this build".into())
-    }
-
-    fn commit(&self, _run: &str, _copy: &Path) -> Result<CheckTrees, String> {
-        Err("the heal check is not available in this build".into())
-    }
-
-    fn tests(&self, _run: &str, _copy: &Path, _commit: &str, _dir: &str) -> TestsReport {
-        TestsReport::Untested
-    }
-}
-
 /// Registers `heal-check` with `work`.
 pub fn register_heal_check(work: Arc<dyn HealCheckWork>, cx: &mut App) {
     BuiltinNodes::register(HEAL_CHECK, Arc::new(HealCheckNode::new(work)), cx);

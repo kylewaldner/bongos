@@ -1,0 +1,408 @@
+//! The app's wiring of the writer side of supervision: the [`SupervisionParticipant`] over the
+//! projects open in this process ([`EngineSnapshotSource`]), with the alert router installed (its
+//! healer and healing policy the heal coordinators of [`crate::heal_wiring`]), and
+//! the workflow-run lifecycle events that feed the router (`on_run_failed`, `on_job_ended`).
+//!
+//! [`init_writer`] is called by the window app and by the engine host, never by the watcher host.
+//! The participant is registered whatever `supervision.enabled` says, so turning it on later
+//! starts the projects already held; while it is off every hook is inert (no snapshot, no watcher
+//! host, no alert routed).
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+
+use bongos_engine_host::WriterParticipant as _;
+use bongos_lanes::status_from_read;
+use bongos_lanes_model::LaneState as LanesLaneState;
+use bongos_project_repo::ProjectRepo;
+use bongos_supervision_model::router::AlertRow;
+use bongos_supervision_model::snapshot::{
+    Attention, Failure, Lane, LaneState, Lifecycle, Location, Timestamp, Wait,
+};
+use bongos_unattended::waiting::waiting_in;
+use bongos_unattended_model::waiting::WaitingKind;
+use bongos_work::OpenProjectRepos;
+use bongos_workflow::runtime::EVENTS_FILE;
+use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
+use bongos_workflow_model::record::{Attention as RunAttention, EndState};
+use gpui::{App, Global};
+
+use crate::alert_router::RouterSeams;
+use crate::heal_hub::HealHubGlobal;
+use crate::router_seams::{
+    ClientPresence, DesktopNotifier, EnvironmentSink, HealingOff, InboxAlert, InboxSink,
+    LoggingHealSink,
+};
+use crate::router_store::{RouterStore, StateWriterStore};
+use crate::snapshot_writer::{Observed, ObservedRun};
+use crate::supervision_participant::{
+    RouterWiring, SnapshotSource, SupervisionParticipant, system_clock,
+};
+
+/// The open project repository `project`, when this process has it open.
+fn repo_of(project: &str, cx: &App) -> Option<ProjectRepo> {
+    OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .find(|repo| repo.location().id == project)
+}
+
+/// The state folder of the open project `project`.
+pub fn state_dir_of(project: &str, cx: &App) -> Option<PathBuf> {
+    repo_of(project, cx).map(|repo| repo.location().state.clone())
+}
+
+/// What the participant reads of a project: its runs from the workflow engine, its lanes and
+/// waits from its state store, and its folders from its location record.
+pub struct EngineSnapshotSource;
+
+impl SnapshotSource for EngineSnapshotSource {
+    fn state_dir(&self, project: &str, cx: &App) -> Option<PathBuf> {
+        state_dir_of(project, cx)
+    }
+
+    fn observe(&self, project: &str, cx: &App) -> Observed {
+        let mut observed = Observed {
+            runs: observe_runs(project, cx),
+            ..Observed::default()
+        };
+        let Some(repo) = repo_of(project, cx) else {
+            return observed;
+        };
+        let location = repo.location();
+        observed.locations = vec![
+            folder_location("repository", &location.repository),
+            folder_location("state", &location.state),
+        ];
+        let Some(state) = repo.state() else {
+            return observed;
+        };
+        match state.read(status_from_read) {
+            Ok(status) => {
+                observed.stop_requested = status.lanes.iter().any(|lane| lane.stop_requested);
+                observed.lanes = status
+                    .lanes
+                    .iter()
+                    .map(|lane| Lane {
+                        id: lane.id.to_string(),
+                        state: lane_state(lane.state),
+                        halt_reason: matches!(lane.state, LanesLaneState::Halted)
+                            .then(|| lane.reason.as_ref().map(|reason| format!("{reason:?}")))
+                            .flatten(),
+                        stopped_by_request: lane.stop_requested,
+                        ..Lane::default()
+                    })
+                    .collect();
+            }
+            Err(error) => log::warn!("watchers: reading the lanes of {project}: {error:#}"),
+        }
+        match state.read(waiting_in) {
+            Ok(rows) => {
+                observed.waits = rows
+                    .iter()
+                    .filter_map(|row| {
+                        let reason = match row.kind {
+                            WaitingKind::Environment => "environment",
+                            WaitingKind::Prerequisite => "prerequisite",
+                            _ => return None,
+                        };
+                        Some(Wait {
+                            run: row.run.clone(),
+                            reason: reason.to_string(),
+                            since: rfc3339_ms(&row.since).unwrap_or(0),
+                            long: false,
+                        })
+                    })
+                    .collect();
+            }
+            Err(error) => log::warn!("watchers: reading the waits of {project}: {error:#}"),
+        }
+        observed
+    }
+}
+
+fn folder_location(name: &str, path: &std::path::Path) -> Location {
+    Location {
+        name: name.to_string(),
+        path: path.to_string_lossy().into_owned(),
+        floor: None,
+    }
+}
+
+fn rfc3339_ms(text: &str) -> Option<Timestamp> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+fn lane_state(state: LanesLaneState) -> LaneState {
+    match state {
+        LanesLaneState::Running => LaneState::Running,
+        LanesLaneState::Idle => LaneState::Idle,
+        LanesLaneState::Paused => LaneState::Paused,
+        LanesLaneState::Stopped => LaneState::Stopped,
+        LanesLaneState::Halted => LaneState::Halted,
+        LanesLaneState::Waiting => LaneState::Waiting,
+    }
+}
+
+/// The snapshot's lifecycle and attention of a run that shows `status`. A run waiting on a
+/// person or paused does not move by itself, so it counts as halted.
+pub fn lifecycle_of(status: RunStatus, attention: Option<&RunAttention>) -> (Lifecycle, Attention) {
+    let attention = match attention {
+        Some(RunAttention::WaitingOnWork(_)) => Attention::Prerequisite,
+        Some(RunAttention::WaitingOnYou(_) | RunAttention::WaitingOnEnvironment(_)) => {
+            Attention::Waiting
+        }
+        None => Attention::None,
+    };
+    match status {
+        RunStatus::Queued => (Lifecycle::Queued, attention),
+        RunStatus::Running | RunStatus::Pausing => (Lifecycle::Running, attention),
+        RunStatus::Paused | RunStatus::Halted | RunStatus::WaitingOnYou => {
+            (Lifecycle::Halted, attention)
+        }
+        RunStatus::Failed => (Lifecycle::Failed, Attention::Failure),
+        RunStatus::Succeeded | RunStatus::Cancelled => (Lifecycle::Done, Attention::None),
+    }
+}
+
+/// The active runs of `project` (a failed run stays active until it is closed).
+fn observe_runs(project: &str, cx: &App) -> Vec<ObservedRun> {
+    let Some(engine) = cx.try_global::<WorkflowEngine>() else {
+        return Vec::new();
+    };
+    let active = engine.lifecycle().active_runs();
+    let ids: Vec<String> = active
+        .into_iter()
+        .filter(|run| engine.run_project_id(run).as_deref() == Some(project))
+        .collect();
+    let lifecycle = engine.lifecycle();
+    ids.iter()
+        .filter_map(|run| {
+            let definition = lifecycle.record(run)?.clone();
+            let state = lifecycle.state(run)?;
+            let status = RunStatus::of(&state);
+            let (lifecycle_state, attention) = lifecycle_of(status, state.attention().as_ref());
+            let failure = match &state.ended {
+                Some((EndState::Failed, Some(failure))) => Some(Failure {
+                    class: failure.class.label().to_string(),
+                    reason: failure.reason.label().to_string(),
+                    key: failure.key.clone(),
+                }),
+                _ => None,
+            };
+            let failed_at = failure
+                .as_ref()
+                .and_then(|_| events_modified(lifecycle.current_attempt_dir(run)?));
+            Some(ObservedRun {
+                definition,
+                lifecycle: lifecycle_state,
+                attention,
+                failure,
+                failed_at,
+                attention_since: None,
+                started_at: None,
+                progress_at: None,
+                last_event_at: None,
+                checked: false,
+                time_limit_at: None,
+                overrun_dismissed: false,
+                nodes: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+/// When the run log of the attempt in `attempt_dir` was last written, in Unix milliseconds: the
+/// time of its last event, the same across reloads of the run.
+fn events_modified(attempt_dir: PathBuf) -> Option<Timestamp> {
+    let modified = std::fs::metadata(attempt_dir.join(EVENTS_FILE))
+        .ok()?
+        .modified()
+        .ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as Timestamp)
+}
+
+/// Takes the alerts about the environment: they wait for the environment and wake nobody, so
+/// they are only logged (the router keeps their rows and `notices.md`).
+pub struct LoggingEnvironmentSink;
+
+impl EnvironmentSink for LoggingEnvironmentSink {
+    fn alert(&self, project: &str, row: &AlertRow) {
+        log::info!(
+            "supervision: environment alert in {project}: {} ({})",
+            row.line.text,
+            row.line.key
+        );
+    }
+}
+
+/// Whether a client window shows toasts: a window process is its own client; an engine host
+/// shows a desktop notification instead.
+pub struct ProcessPresence {
+    pub window: bool,
+}
+
+impl ClientPresence for ProcessPresence {
+    fn client_attached(&self, _project: &str) -> bool {
+        self.window
+    }
+}
+
+/// The desktop's notifications.
+pub struct SystemDesktop;
+
+impl DesktopNotifier for SystemDesktop {
+    fn notify(&self, title: &str, body: &str) {
+        bongos_lanes::notify::desktop(title, body);
+    }
+}
+
+/// The inbox while no inbox bridge takes supervision alerts: the alert stays in the rows and
+/// `notices.md`, which the router writes anyway.
+pub struct NoInboxBridge;
+
+impl InboxSink for NoInboxBridge {
+    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), String> {
+        log::debug!(
+            "supervision: no inbox bridge in {project}; {} kept in notices.md",
+            item.summary
+        );
+        Ok(())
+    }
+}
+
+/// The router's base seams of this process, before the heal hub takes the healer and the healing
+/// policy. `window`: this process is a window (its own client).
+pub fn router_seams(window: bool) -> RouterSeams {
+    RouterSeams {
+        healing: Arc::new(HealingOff),
+        healer: Arc::new(LoggingHealSink),
+        environment: Arc::new(LoggingEnvironmentSink),
+        presence: Arc::new(ProcessPresence { window }),
+        desktop: Arc::new(SystemDesktop),
+        inbox: Arc::new(NoInboxBridge),
+    }
+}
+
+/// The state store of `project`'s writer, when this process holds it.
+fn store_of(project: &str, cx: &App) -> Option<Arc<dyn RouterStore>> {
+    let writer = repo_of(project, cx)?.state()?.writer()?.clone();
+    Some(Arc::new(StateWriterStore(writer)))
+}
+
+/// The participant this process registered.
+pub struct SupervisionWriter(pub Rc<SupervisionParticipant>);
+
+impl Global for SupervisionWriter {}
+
+impl SupervisionWriter {
+    pub fn get(cx: &App) -> Option<Rc<SupervisionParticipant>> {
+        cx.try_global::<Self>().map(|writer| writer.0.clone())
+    }
+}
+
+/// Registers the writer participant of supervision (snapshot, watcher host, alert router) over
+/// the projects open here, starts it for the projects whose writer this process already holds,
+/// and feeds the router from the workflow-run lifecycle events. Once per process; `window`: this
+/// process is a window rather than an engine host.
+pub fn init_writer(window: bool, cx: &mut App) {
+    if cx.has_global::<SupervisionWriter>() {
+        return;
+    }
+    // The heal coordinators of the held projects answer the router's healer and healing policy;
+    // their roll coordinators answer the lanes, `roll:` commands and heal reruns
+    // (`crate::roll_wiring`), installed before any lanes are made.
+    crate::heal_wiring::install(cx);
+    let wiring = HealHubGlobal::get(cx).router_wiring(RouterWiring {
+        seams: router_seams(window),
+        store_for: Rc::new(store_of),
+    });
+    let participant = SupervisionParticipant::new(Rc::new(EngineSnapshotSource))
+        .with_router(wiring)
+        .register(cx);
+    cx.set_global(SupervisionWriter(participant.clone()));
+    let writers: Vec<String> = OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .filter(|repo| repo.state().and_then(|state| state.writer()).is_some())
+        .map(|repo| repo.location().id.clone())
+        .collect();
+    for project in writers {
+        participant.started(&project, cx);
+    }
+    WorkflowEngine::observe(cx, |event, cx| {
+        let WorkflowEvent::Changed { run, state, .. } = event;
+        if !matches!(
+            state,
+            RunStatus::Failed | RunStatus::Succeeded | RunStatus::Cancelled
+        ) {
+            return;
+        }
+        let (run, state) = (run.clone(), *state);
+        // After the engine's publish, like the other observers of run ends.
+        cx.defer(move |cx| run_ended(&run, state, cx));
+    });
+}
+
+/// What the router hears of a run that ended as `state`: a halt alert when it failed, and a job
+/// notice in every case.
+pub fn run_ended(run: &str, state: RunStatus, cx: &mut App) {
+    let Some(participant) = SupervisionWriter::get(cx) else {
+        return;
+    };
+    let Some(ended) = ended_run(run, state, cx) else {
+        return;
+    };
+    if let Some((key, text, at)) = &ended.failure {
+        participant.on_run_failed(&ended.project, run, key, text, *at, cx);
+    }
+    participant.on_job_ended(&ended.project, run, &ended.text, cx);
+}
+
+struct EndedRun {
+    project: String,
+    text: String,
+    /// The failure's key, text and time when the run failed.
+    failure: Option<(String, String, Timestamp)>,
+}
+
+fn ended_run(run: &str, state: RunStatus, cx: &App) -> Option<EndedRun> {
+    let engine = cx.try_global::<WorkflowEngine>()?;
+    let project = engine.run_project_id(run)?;
+    let lifecycle = engine.lifecycle();
+    let workflow = lifecycle
+        .record(run)
+        .map(|record| record.workflow.clone())
+        .unwrap_or_default();
+    let text = format!("Run {run} of {workflow} {}", state.label());
+    let failure = if state == RunStatus::Failed {
+        let ended = lifecycle.state(run).and_then(|state| state.ended);
+        let (key, detail) = match ended {
+            Some((EndState::Failed, Some(failure))) => {
+                let detail = if failure.detail.is_empty() {
+                    failure.reason.label().to_string()
+                } else {
+                    format!("{}: {}", failure.reason.label(), failure.detail)
+                };
+                (failure.key, detail)
+            }
+            _ => (String::new(), "no failure recorded".to_string()),
+        };
+        let at = lifecycle
+            .current_attempt_dir(run)
+            .and_then(events_modified)
+            .unwrap_or_else(|| system_clock()());
+        Some((key, format!("{text}: {detail}"), at))
+    } else {
+        None
+    };
+    Some(EndedRun {
+        project,
+        text,
+        failure,
+    })
+}

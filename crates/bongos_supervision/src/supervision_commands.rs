@@ -454,4 +454,5 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(toggle_mute_action);
     crate::overrun_command::register(workspace);
     crate::roll_command::register(workspace);
+    crate::supervision_dump::register(workspace);
 }

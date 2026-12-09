@@ -3,7 +3,9 @@
 //! starts only what it needs (paths, settings, the file system, the program runner), never opens
 //! the project's store for writing and never writes run state. A second watcher host of the same
 //! project exits at once. It logs to `<logs>/watcher-host-<12 hex>.log` and exits when the snapshot
-//! says the work is over. Nothing starts it yet.
+//! says the work is over. The writer of the project starts it while a run or lane is live (the
+//! supervision participant `bongos_supervision::init_writer` registers, through
+//! `ProgramHostSpawner`), and only while `supervision.enabled` is on.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;

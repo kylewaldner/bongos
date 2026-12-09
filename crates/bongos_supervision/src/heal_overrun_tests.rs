@@ -2,6 +2,9 @@
 //! triage, the restart on a landed fix, the dismissal and `heal: now`. Fake seams, the fake
 //! state store and an injected clock; the heal run is driven by the scripted runner.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use bongos_project_repo::LandingEvent;
 use bongos_supervision_model::estimate::{
     DISMISSED_PREFIX, EstimateSource, HistoryJob, counts, dismissed_key, dismissed_runs,
@@ -18,14 +21,17 @@ use bongos_workflow::RunStatus;
 use bongos_workflow_model::{FailureClass, FailureReason, NodeKey, StopOptions, same_failure_key};
 
 use crate::heal_coordinator::Outcome;
-use crate::heal_coordinator_tests::{Fixture, INTERVAL_MS, NOW, alert, facts};
+use crate::heal_coordinator_tests::{Fixture, INTERVAL_MS, NOW, PROJECT, alert, facts};
+use crate::heal_hub::HealHub;
 use crate::heal_landing::HealEnd;
 use crate::heal_landing_tests::{HEAL_RUN, ended, event, shipping, told};
+use crate::heal_rerun::RerunCommit;
 use crate::heal_rerun_tests::{LANDED, LANE, job_commit, lane_record, reruns};
 use crate::heal_seams::RunFacts;
 use crate::heal_starter::pass_limits;
 use crate::heal_store::{HEAL_NAMESPACE, HealStore, json_of};
 use crate::heal_triage::TriageOutcome;
+use crate::router_seams::HealAlertSink;
 use crate::router_store::SUPERVISION_NAMESPACE;
 
 const MIN: i64 = 60_000;
@@ -719,4 +725,99 @@ fn the_brief_of_an_overrun_heal_carries_the_lines_snapshot_values() {
             ..Default::default()
         });
     assert!(text.contains("## Overrun") && text.contains("- nothing for 50 m"));
+}
+
+#[test]
+fn a_refused_rerun_commit_or_job_commit_leaves_the_try_running() {
+    // The roll answers that the lane may not take a commit now: nothing is stopped or rerun.
+    let (fixture, _) = overrun_fix_requested();
+    *fixture.firing.0.lock().unwrap() = true;
+    *fixture.roll.answer.lock().unwrap() =
+        Some(RerunCommit::Wait("the lane may not take it yet".into()));
+    let before = stops(&fixture).len();
+    let row = stop_row(&fixture, "t-r1");
+    let end = event(
+        &fixture,
+        LandingEvent::Landed {
+            commit: LANDED.into(),
+        },
+    );
+    assert_eq!(
+        end,
+        HealEnd::Landed {
+            commit: LANDED.into()
+        }
+    );
+    assert_eq!(stops(&fixture).len(), before, "the try keeps running");
+    assert!(reruns(&fixture).is_empty());
+    assert_eq!(job_commit(&fixture).as_deref(), Some("c0"));
+    assert_eq!(stop_row(&fixture, "t-r1"), row);
+
+    // The lanes' record refuses the job commit (the lane runs another run's job): the stop row
+    // and the roll row of the same transaction are not written, and nothing is stopped.
+    let (fixture, _) = overrun_fix_requested();
+    *fixture.firing.0.lock().unwrap() = true;
+    fixture.store.put_lane(&lane_record("r-other", "c0"));
+    let before = stops(&fixture).len();
+    let row = stop_row(&fixture, "t-r1");
+    let end = event(
+        &fixture,
+        LandingEvent::Landed {
+            commit: LANDED.into(),
+        },
+    );
+    assert_eq!(
+        end,
+        HealEnd::Landed {
+            commit: LANDED.into()
+        }
+    );
+    assert_eq!(stops(&fixture).len(), before, "the try keeps running");
+    assert!(reruns(&fixture).is_empty());
+    assert_eq!(stop_row(&fixture, "t-r1"), row);
+    assert_eq!(
+        fixture.store.lane(LANE).and_then(|lane| lane.job),
+        lane_record("r-other", "c0").job
+    );
+    assert!(log(&fixture).iter().any(|row| row.outcome == "landed"));
+}
+
+#[test]
+fn only_the_writers_coordinator_stops_a_try_during_a_handover() {
+    let fixture = cancelling();
+    let row = wait_line(1, "r1");
+    fixture.store.put_alert(&row);
+
+    // The old writer drains: its hub drops its coordinator and makes none while released.
+    let old = HealHub::new();
+    old.attach(Arc::new(fixture.another_coordinator()));
+    let made = Arc::new(AtomicUsize::new(0));
+    let counted = made.clone();
+    old.set_factory(Arc::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        None
+    }));
+    old.release(PROJECT);
+    HealAlertSink::alert(old.as_ref(), PROJECT, &row);
+    assert!(
+        stops(&fixture).is_empty(),
+        "the draining writer stops nothing"
+    );
+    assert!(old.coordinator(PROJECT).is_none());
+    assert_eq!(made.load(Ordering::SeqCst), 0, "no coordinator is made");
+
+    // The new writer's coordinator stops the try, once.
+    let new = HealHub::new();
+    new.attach(Arc::new(fixture.another_coordinator()));
+    HealAlertSink::alert(new.as_ref(), PROJECT, &row);
+    let stopped = stops(&fixture);
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    assert_eq!((stopped[0].0.as_str(), stopped[0].1.as_str()), ("r1", NODE));
+    HealAlertSink::alert(old.as_ref(), PROJECT, &row);
+    assert_eq!(stops(&fixture).len(), 1);
+
+    // A take-back makes the old process's coordinators again.
+    old.resume(PROJECT);
+    assert!(old.coordinator(PROJECT).is_none());
+    assert_eq!(made.load(Ordering::SeqCst), 1);
 }

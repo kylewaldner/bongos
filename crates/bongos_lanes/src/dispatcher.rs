@@ -563,7 +563,31 @@ impl JobDefinitionPolicies {
             None => Rc::new(VerifiedCommitPolicy),
         }
     }
+
+    /// Makes the policy of each project's lanes made from now on with `factory`, which wins over
+    /// [`Self::set`]. The policy it makes may look up its project's rollout at each answer, so a
+    /// rollout installed after the lanes were made still answers them.
+    pub fn set_factory(factory: PolicyFactory, cx: &mut App) {
+        cx.set_global(PolicyFactoryGlobal(factory));
+    }
+
+    /// The policy of the lanes of `project`: the factory's when one is set, else
+    /// [`Self::current`].
+    pub fn current_for(project: &str, cx: &App) -> Rc<dyn JobDefinitionPolicy> {
+        match cx.try_global::<PolicyFactoryGlobal>() {
+            Some(factory) => (factory.0)(project),
+            None => Self::current(cx),
+        }
+    }
 }
+
+/// Makes the definition policy of the lanes of a project.
+pub type PolicyFactory = Rc<dyn Fn(&str) -> Rc<dyn JobDefinitionPolicy>>;
+
+#[derive(Clone)]
+struct PolicyFactoryGlobal(PolicyFactory);
+
+impl Global for PolicyFactoryGlobal {}
 
 /// Everything a dispatcher runs over.
 #[derive(Clone)]

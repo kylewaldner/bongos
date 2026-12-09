@@ -10,7 +10,8 @@ use tempfile::TempDir;
 
 use crate::heal_promote::{PromoteChoice, PromoteOutcome};
 use crate::heal_promote_command::{
-    heal_in_front, parse_choice, promote_heal_of, read_tree, run_promote,
+    COPY_QUESTION, copy_diff, copy_diff_path, heal_in_front, parse_choice, parse_yes,
+    promote_heal_of, read_tree, run_promote,
 };
 
 fn landed(workflow: &str, commit: &str) -> HealLogRow {
@@ -97,6 +98,7 @@ fn copy_writes_the_project_files_under_the_user_level_folder() {
         &dirs,
         &dir.path().join("data"),
         PromoteChoice::Copy,
+        true,
     )
     .unwrap();
     assert!(matches!(outcome, PromoteOutcome::Copied(files) if files.len() == 2));
@@ -122,7 +124,7 @@ fn patch_writes_the_diff_against_the_shipped_default_and_opens_it() {
     let project = FileSet::new([("workflow.toml", "name = \"build\"\nhealed = true\n")]);
     let data = dir.path().join("data");
     let (outcome, opened) =
-        run_promote(&heal, project, &dirs, &data, PromoteChoice::Patch).unwrap();
+        run_promote(&heal, project, &dirs, &data, PromoteChoice::Patch, true).unwrap();
     let PromoteOutcome::Patched(file) = outcome else {
         panic!("expected a patch");
     };
@@ -146,7 +148,53 @@ fn a_project_workflow_is_not_offered() {
         &dirs,
         dir.path(),
         PromoteChoice::Copy,
+        true,
     )
     .unwrap();
     assert!(matches!(outcome, PromoteOutcome::NotOffered(_)));
+}
+
+#[test]
+fn a_copy_shows_its_diff_and_writes_nothing_unless_the_person_says_yes() {
+    let dir = TempDir::new().unwrap();
+    let shipped = dir.path().join("shipped");
+    let profile = dir.path().join("profile");
+    definition(&shipped, "build", "build", "");
+    let dirs = LayerDirs {
+        shipped: Some(shipped),
+        profile: Some(profile.clone()),
+        project: None,
+    };
+    let (heal, _) = promote_heal_of(&landed("build", "abcdef0123456"), &dirs);
+    let project = FileSet::new([("workflow.toml", "name = \"build\"\nhealed = true\n")]);
+
+    let shown = copy_diff(&heal, &project, &dirs).unwrap();
+    assert!(shown.contains("+healed = true"), "{shown}");
+    let data = dir.path().join("data");
+    let path = copy_diff_path(&data, &heal);
+    assert!(path.starts_with(&data));
+    assert!(path.to_string_lossy().ends_with("build-abcdef01.copy.diff"));
+    assert!(COPY_QUESTION.contains("yes or no"));
+    assert_eq!(parse_yes(" Yes "), Some(true));
+    assert_eq!(parse_yes("n"), Some(false));
+    assert_eq!(parse_yes("copy"), None);
+
+    let (outcome, _) = run_promote(
+        &heal,
+        project.clone(),
+        &dirs,
+        &data,
+        PromoteChoice::Copy,
+        false,
+    )
+    .unwrap();
+    assert_eq!(outcome, PromoteOutcome::Declined);
+    assert!(
+        !profile.join("build").exists(),
+        "a declined copy writes nothing"
+    );
+
+    let (outcome, _) =
+        run_promote(&heal, project, &dirs, &data, PromoteChoice::Copy, true).unwrap();
+    assert!(matches!(outcome, PromoteOutcome::Copied(files) if files.len() == 1));
 }

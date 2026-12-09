@@ -34,6 +34,7 @@ pub mod heal_starter;
 pub mod heal_store;
 mod heal_tiers;
 pub mod heal_triage;
+pub mod heal_wiring;
 pub mod notices;
 pub mod overrun_command;
 pub mod progress_input;
@@ -41,12 +42,15 @@ pub mod roll_command;
 pub mod roll_coordinator;
 pub mod roll_mark;
 pub mod roll_rollout;
+pub mod roll_wiring;
 pub mod router_seams;
 pub mod router_store;
+pub mod run_tests;
 pub mod sections;
 pub mod settings_rows;
 pub mod snapshot_writer;
 pub mod supervision_commands;
+pub mod supervision_dump;
 pub mod supervision_folders;
 pub mod supervision_participant;
 pub mod supervision_rows;
@@ -59,6 +63,7 @@ pub mod watcher_folder;
 pub mod watcher_host;
 pub mod watcher_reader;
 pub mod watcher_scripts;
+pub mod writer_wiring;
 
 #[cfg(test)]
 mod alert_router_tests;
@@ -105,6 +110,8 @@ mod heal_tiers_tests;
 #[cfg(test)]
 mod heal_triage_tests;
 #[cfg(test)]
+mod heal_wiring_tests;
+#[cfg(test)]
 mod notices_tests;
 #[cfg(test)]
 mod perf_tests;
@@ -119,6 +126,8 @@ mod roll_mark_tests;
 #[cfg(test)]
 mod roll_rollout_tests;
 #[cfg(test)]
+mod run_tests_tests;
+#[cfg(test)]
 mod sections_tests;
 #[cfg(test)]
 mod snapshot_writer_tests;
@@ -130,6 +139,8 @@ mod supervision_view_tests;
 mod test_mode_tests;
 #[cfg(test)]
 mod watcher_host_tests;
+#[cfg(test)]
+mod writer_wiring_tests;
 
 use std::sync::Arc;
 
@@ -183,6 +194,7 @@ pub use supervision_settings::{
 };
 pub use supervision_source::{StoreSupervision, SupervisionSource};
 pub use supervision_view::{SupervisionView, show_supervision_view};
+pub use writer_wiring::{SupervisionWriter, init_writer};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of
@@ -236,10 +248,13 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     );
     register_heal_guard(cx);
     HealExporter::register(&switch);
-    // The check's project side is wired by the app; until then a heal's check fails, naming why.
-    heal_check::register_heal_check(Arc::new(heal_check::UnwiredHealCheck), cx);
+    // The check works in the heal run's working copy of a project this process holds the writer
+    // of, read through the app's heal wiring.
+    let heal = heal_wiring::HealContext::global(cx);
+    heal_check::register_heal_check(Arc::new(heal_wiring::RepoHealCheck(heal)), cx);
     heal_command::install(cx);
     progress_input::register(cx);
+    test_mode::install(cx);
     (check, switch)
 }
 

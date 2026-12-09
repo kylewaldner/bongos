@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bongos_lanes::{
-    JobCommit, JobEngine, JobHooks, Lanes, LanesHost, LanesParts, LanesStarted, RunEnd, StartLanes,
+    JobCommit, JobDefinitionPolicies, JobEngine, JobHooks, Lanes, LanesHost, LanesParts,
+    LanesStarted, RunEnd, StartLanes,
 };
 use bongos_lanes_model::{
     Author, LaneId, LaneState, LaneTable, OpenTodo, PickGraph, PickTask, Problem, TaskState,
@@ -19,23 +20,27 @@ use bongos_project_repo_model::{DefinitionTree, RelPath};
 use bongos_supervision_model::FileSet;
 use bongos_supervision_model::compat::{Kind, Mark};
 use bongos_supervision_model::roll::{
-    CanaryState, JsonRow, MarkRow, RerunRow, SetBy, StopRow, lane_key, mark_key,
+    CanaryState, JsonRow, LaneCommit, MarkRow, RerunRow, SetBy, StopRow, lane_key, mark_key,
 };
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended::{VerificationEvent, VerificationEvents};
+use bongos_work_model::PersonAtKeyboard;
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_workflow::{Refusal, RunId, RunStatus, StartRequest, StartSubject, WorkflowEvent};
 use bongos_workflow_model::FailureClass;
 use gpui::{App, TestAppContext};
 use tempfile::TempDir;
 
+use crate::heal_hub::HealHubGlobal;
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_seams::{RunFacts, RunFactsSource};
 use crate::heal_store::{HealOp, HealStore, StateWriterHealStore};
 use crate::roll_coordinator::{
     HandStartedRuns, Landing, LandingDetails, PASSED_VERIFICATION_OFF, PASSED_VERIFIED, RollAlerts,
     RollCoordinator, RollJobHook, RollLanes, RollNotices, RollPolicy, RollRepo, RollSeams,
-    VerificationLog, WriterLanes,
+    VerificationLog, WriterLanes, install_roll, install_roll_seams,
 };
+use crate::roll_rollout::Agreement;
 use crate::supervision_settings::RollSettings;
 
 pub(crate) const PROJECT: &str = "project-1";
@@ -1083,4 +1088,157 @@ async fn a_stop_first_change_keeps_every_lane_on_the_commit_before_it(cx: &mut T
         assert_eq!(bench.commit_of(lane), "c1");
     }
     bench.assert_nothing_stopped();
+}
+
+/// Lanes that each hold a job: every lane asks for a commit it will not use now.
+struct BusyLanes;
+
+impl RollLanes for BusyLanes {
+    fn lane_count(&self) -> Result<usize, String> {
+        Ok(3)
+    }
+
+    fn table_commit(&self) -> Option<String> {
+        None
+    }
+
+    fn has_job(&self, _lane: &str) -> bool {
+        true
+    }
+}
+
+fn lane_row(roll: &Roll, lane: &str) -> LaneCommit {
+    let rows = roll.store.scan("roll", &lane_key(lane)).unwrap();
+    let json = rows
+        .first()
+        .and_then(|(_, value)| crate::heal_store::json_of(value))
+        .unwrap();
+    LaneCommit::from_json(json).unwrap()
+}
+
+#[test]
+fn a_lane_that_holds_its_job_is_answered_but_keeps_its_last_commit() {
+    let root = TempDir::new().unwrap();
+    let repo = Arc::new(FakeRepo::default());
+    repo.land(&[("plan.md", None, "plan")], "", "");
+    let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer(&root)));
+    let roll = roll_over(store, repo, Arc::new(BusyLanes), Arc::default());
+    roll.coordinator.started().unwrap();
+    roll.coordinator.job_started("build-1", "r1", "c1");
+    roll.repo
+        .land(&[(PROMPT, Some("a"), "b")], LIVE_PROMPTS, "");
+    roll.repo.land(&[(PROMPT, Some("b"), "c")], "", safe());
+    roll.coordinator.verified_commit_changed().unwrap();
+
+    // The lane asks while it holds its job: the answer is not its job's commit.
+    let answer = roll.coordinator.commit_for_job(Some("build-1"), "c3");
+    assert!(matches!(answer, JobCommit::Use(_)), "{answer:?}");
+    let row = lane_row(&roll, "build-1");
+    assert_eq!(
+        (row.commit.as_str(), row.run.as_str()),
+        ("c1", "r1"),
+        "the lane keeps the commit of the job it holds"
+    );
+    assert_eq!(
+        roll.coordinator.canary().unwrap(),
+        None,
+        "a lane that holds its job is not made the canary"
+    );
+    // Asking again changes nothing.
+    roll.coordinator.commit_for_job(Some("build-1"), "c3");
+    assert_eq!(lane_row(&roll, "build-1").commit, "c1");
+}
+
+#[gpui::test]
+async fn roll_apply_releases_a_held_canary(cx: &mut TestAppContext) {
+    let (bench, c2) = marked_prompt_change_reaches_the_canary(cx).await;
+    let (canary_run, ..) = bench.job_of("build-1");
+    bench.roll.runs.facts.lock().unwrap().insert(
+        canary_run,
+        RunFacts {
+            workflow: "w".into(),
+            failure_key: Some("definition:bad prompt".into()),
+            failure_class: Some(FailureClass::Definition),
+            lane: Some("build-1".into()),
+            ..RunFacts::default()
+        },
+    );
+    bench.end("build-1", RunStatus::Failed, cx);
+    assert_eq!(
+        bench.roll.coordinator.canary().unwrap().unwrap().state,
+        CanaryState::Held
+    );
+
+    let mut person = WorkContext::at_keyboard(PersonAtKeyboard::for_test());
+    let applied = bench
+        .roll
+        .coordinator
+        .apply(Agreement::Keyboard(&mut person))
+        .unwrap();
+    assert!(applied.released, "{applied:?}");
+    assert_eq!(applied.upto.map(|upto| upto.commit), Some(c2.clone()));
+    assert_eq!(bench.roll.coordinator.canary().unwrap(), None);
+
+    // The change probes again: the next lane to ask takes it as the canary.
+    bench.end("build-3", RunStatus::Succeeded, cx);
+    assert_eq!(bench.commit_of("build-3"), c2);
+    let canary = bench.roll.coordinator.canary().unwrap().unwrap();
+    assert_eq!(
+        (canary.lane.as_str(), canary.state),
+        ("build-3", CanaryState::Probing)
+    );
+    // Nothing is held now, so a second apply releases nothing.
+    let again = bench
+        .roll
+        .coordinator
+        .apply(Agreement::Keyboard(&mut WorkContext::at_keyboard(
+            PersonAtKeyboard::for_test(),
+        )))
+        .unwrap();
+    assert!(!again.released);
+    bench.assert_nothing_stopped();
+}
+
+#[gpui::test]
+fn an_installed_roll_answers_its_projects_lanes_and_the_hub_until_released(
+    cx: &mut TestAppContext,
+) {
+    let root = TempDir::new().unwrap();
+    let roll = bare_roll(&root, 1);
+    // An undeclared definition change is stop-first: the roll keeps the lane on `c1`.
+    roll.repo.land(&[(DEFINITION, Some("a"), "b")], "", "");
+    roll.coordinator.verified_commit_changed().unwrap();
+    let lane = LaneId::parse("build-1").unwrap();
+    let hub = cx.update(HealHubGlobal::get);
+    // The project's lanes are made before its roll is installed.
+    let policy = cx.update(|cx| {
+        install_roll_seams(&hub, cx);
+        JobDefinitionPolicies::current_for(PROJECT, cx)
+    });
+    assert_eq!(
+        policy.commit_for_job(Some(&lane), "c2"),
+        JobCommit::Use("c2".into()),
+        "with no roll yet, master"
+    );
+    assert!(hub.roll(PROJECT).is_none());
+
+    cx.update(|cx| install_roll(roll.coordinator.clone(), None, cx));
+    cx.run_until_parked();
+    let installed = hub
+        .roll(PROJECT)
+        .expect("the hub answers the installed roll");
+    assert!(Arc::ptr_eq(&installed, &roll.coordinator));
+    assert_eq!(
+        policy.commit_for_job(Some(&lane), "c2"),
+        JobCommit::Use("c1".into()),
+        "the lanes made before ask the installed roll"
+    );
+
+    // The writer moves away: the hub answers no roll and the lanes take master.
+    hub.release(PROJECT);
+    assert!(hub.roll(PROJECT).is_none());
+    assert_eq!(
+        policy.commit_for_job(Some(&lane), "c2"),
+        JobCommit::Use("c2".into())
+    );
 }

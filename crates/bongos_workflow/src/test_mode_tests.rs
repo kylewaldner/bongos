@@ -3,7 +3,7 @@
 //! `gh` call and no push (a fake `gh` and a bare remote prove it); a `command` wait runs unless a
 //! test-mode rule refuses it; graph edits are refused; a program's network denial is recorded and
 //! still fails it; a test run consents to nothing; scripted agent nodes hold no session while live
-//! ones count toward the cap. Runs use the scripted runner; git runs isolated from the real
+//! ones count toward the cap; a person's test run waits under the run cap while a heal's does not. Runs use the scripted runner; git runs isolated from the real
 //! configuration, in fresh temporary directories.
 
 use std::fs;
@@ -753,4 +753,47 @@ fn a_test_mode_refusal_is_appended_before_the_finish_of_its_try() {
         .position(|event| matches!(event, Event::NodeFinished { key, .. } if *key == merge))
         .unwrap();
     assert!(refusal < finish);
+}
+
+#[test]
+fn a_persons_test_run_stays_under_the_run_cap_and_a_heals_test_run_does_not() {
+    let temp = temp();
+    let limits = Limits {
+        max_concurrent_runs: 1,
+        ..Limits::default()
+    };
+    // A person's run holds the one run slot: its try stays in flight.
+    let mut runtime = Runtime::new(limits, FakeRunner::new());
+    add(&mut runtime, temp.path(), "person", SINGLE);
+    runtime.set_started_by("person", StartedBy::Person);
+    settle(&mut runtime);
+    assert_eq!(runtime.hand_started_executing(), 1);
+    assert!(!runtime.admits_hand_started());
+
+    // A person's test run (`workflow: run tests`) and a heal's test run, both scripted.
+    for (id, by) in [(RUN, StartedBy::Person), ("heal-test", StartedBy::Healer)] {
+        add(&mut runtime, temp.path(), id, SINGLE);
+        runtime.set_started_by(id, by);
+        runtime.set_test_mode(id, true);
+        runtime.set_script(id, "work", vec![json!({ "summary": "scripted" })]);
+    }
+    settle(&mut runtime);
+
+    // The person's test run waits for the slot; the heal's is outside the cap and ends.
+    let person_test = runtime.state(RUN).unwrap();
+    assert!(person_test.ended.is_none(), "{:?}", person_test.ended);
+    assert!(person_test.queued);
+    assert!(person_test.finished.is_empty());
+    let heal_test = runtime.state("heal-test").unwrap();
+    assert_eq!(
+        heal_test.ended.as_ref().map(|end| end.0),
+        Some(EndState::Succeeded),
+        "{:?}",
+        heal_test.ended
+    );
+    assert_eq!(runtime.hand_started_executing(), 1);
+    assert_eq!(
+        runtime.runner().started,
+        vec![("person".to_string(), NodeKey::new("work", 1))]
+    );
 }

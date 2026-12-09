@@ -520,6 +520,53 @@ impl WorkflowEngine {
         &self.inputs
     }
 
+    /// A bench for workflow test cases ([`crate::workflow_tests::CaseBench`]) started by
+    /// `started_by`, whose agent nodes are `agent_nodes`: the app's runner over a copy of this
+    /// engine's runner inputs, the settings, built-ins and test-mode rules of now, the app's start
+    /// checks and work tree, and this engine's runs for the cap. `None` while the work tree is not
+    /// loaded.
+    pub fn case_bench(
+        &self,
+        started_by: StartedBy,
+        agent_nodes: &[String],
+        cx: &mut App,
+    ) -> Option<crate::workflow_tests::CaseBench> {
+        let tree = self.writes.tree(cx)?;
+        self.refresh_runner_inputs(cx);
+        let extra = crate::tool_policy::ExtraPolicyRules::of_run(
+            &crate::tool_policy::PolicyRun {
+                id: String::new(),
+                started_by: Some(started_by),
+                working_copy: None,
+                test_mode: true,
+            },
+            agent_nodes,
+            cx,
+        );
+        let inputs = RunnerInputs::new(self.inputs.snapshot());
+        let runner = crate::workflow_tests::BenchRunner {
+            inner: Box::new(AppRunner::new(inputs.clone())),
+            inputs,
+            extra,
+        };
+        let mut lifecycle = Lifecycle::new(
+            Box::new(runner) as EngineRunner,
+            Box::new(GitWorktrees::system()),
+            WorkflowsSettings::get_global(cx).clone(),
+        );
+        let builtins = BuiltinNodes::global(cx);
+        lifecycle.runtime_mut().set_builtins(builtins);
+        lifecycle
+            .runtime_mut()
+            .set_test_mode_rules(crate::tool_policy::TestModeRules::rules(cx));
+        Some(crate::workflow_tests::CaseBench {
+            lifecycle,
+            checks: Box::new(AppChecks::read(&self.mcp.cache, cx)),
+            tree,
+            engine_runs: Some(self.runs.clone()),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn ticker(&self) -> &Ticker {
         &self.ticker

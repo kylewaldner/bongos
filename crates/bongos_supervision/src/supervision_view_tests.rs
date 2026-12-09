@@ -1024,3 +1024,51 @@ async fn workflow_roll_shows_each_lanes_commit_and_the_lanes_still_waiting(
         );
     });
 }
+
+#[gpui::test]
+async fn supervision_dump_view_writes_the_views_rows_and_the_settings_page(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (source, _) = FakeSource::new(input(rows()), temp.path().to_path_buf());
+    let (workspace, cx) = workspace_window(cx).await;
+    let dumps = temp.path().join("dumps");
+    cx.update(|_, cx| {
+        cx.set_global(crate::supervision_dump::DumpDir(dumps.clone()));
+    });
+    workspace.update(cx, |workspace, _| {
+        crate::supervision_dump::register(workspace)
+    });
+    let view = open(source, &workspace, cx);
+    let lines = view.read_with(cx, |view, _| view.line_texts());
+
+    cx.dispatch_action(crate::supervision_dump::DumpView);
+    cx.run_until_parked();
+    let text = std::fs::read_to_string(dumps.join(crate::supervision_dump::DUMP_VIEW_FILE))
+        .expect("the view dump was written");
+    assert_eq!(text.lines().next(), Some("view:"));
+    for line in &lines {
+        assert!(
+            text.lines().any(|out| out.get(2..) == Some(line.as_str())),
+            "{line} is in the dump:\n{text}"
+        );
+    }
+    assert_eq!(
+        text.lines().filter(|line| line.starts_with('>')).count(),
+        1,
+        "the row at point is marked:\n{text}"
+    );
+    assert!(text.contains("\nsettings (no project):\n"), "{text}");
+    assert!(text.contains("  heal.max_per_job: 3 (default)\n"), "{text}");
+
+    cx.dispatch_action(crate::supervision_dump::Dump);
+    cx.run_until_parked();
+    let text = std::fs::read_to_string(dumps.join(crate::supervision_dump::DUMP_FILE))
+        .expect("the dump was written");
+    assert!(
+        text.starts_with("supervision: on\nheal: off\noverrun_cancel: off\n"),
+        "{text}"
+    );
+    assert!(text.contains("writer: not registered\n"), "{text}");
+    assert!(text.contains("  heal.max_per_job: 3 (default)\n"), "{text}");
+}
