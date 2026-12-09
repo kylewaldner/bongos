@@ -25,8 +25,18 @@ use serde::{Deserialize, Serialize};
 use crate::grant::{
     Blockers, Hold, PoolState, PoolTable, Request, RequestId, Satisfied, blocking_holds, own_holds,
 };
-use crate::holder::{Holder, HolderLabel, HolderPath, HostRef};
+use crate::holder::{Holder, HolderLabel, HolderPath, HostRef, OwnerKey};
 use crate::needs::Need;
+
+/// An edge between owners outside the pools: owner `from` cannot progress until owner `to`
+/// does, through a wait that is not a pool (`through` names it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerEdge {
+    pub project: String,
+    pub from: OwnerKey,
+    pub to: OwnerKey,
+    pub through: String,
+}
 
 /// Why a request is refused before it is queued.
 #[derive(Debug, Clone, PartialEq)]

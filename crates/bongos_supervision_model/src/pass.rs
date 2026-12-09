@@ -26,6 +26,8 @@ pub struct Thresholds {
     pub long_hours: u64,
     /// `watch.stuck_hold_hours`.
     pub stuck_hold_hours: u64,
+    /// `watch.starved_minutes`.
+    pub starved_minutes: u64,
     /// `watch.overrun_cold_minutes`.
     pub overrun_cold_minutes: u64,
     /// `watch.overrun_extend_factor`.
@@ -58,6 +60,7 @@ impl Default for Thresholds {
             linger_minutes: 5,
             long_hours: 6,
             stuck_hold_hours: 4,
+            starved_minutes: 60,
             overrun_cold_minutes: 10,
             overrun_extend_factor: 2,
             overrun_wait_extra: 2,

@@ -3708,6 +3708,23 @@ name = "bongos_version"
 version = "0.1.0"
 
 [[package]]
+name = "bongos_wait_graph"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "settings",
+]
+
+[[package]]
+name = "bongos_wait_graph_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_pools_model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bongos_window"
 version = "0.1.0"
 dependencies = [
