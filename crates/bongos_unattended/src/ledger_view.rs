@@ -389,7 +389,7 @@ fn probe_target(row: &WaitingRow) -> Option<ProbeTarget> {
     }
 }
 
-fn wait_text(row: &WaitingRow, now: DateTime<Utc>) -> String {
+pub(crate) fn wait_text(row: &WaitingRow, now: DateTime<Utc>) -> String {
     let mut text = row.text.clone();
     if let Some(age) = row.age_minutes(now) {
         text.push_str(&format!("  (waiting {age} min)"));
@@ -403,6 +403,13 @@ fn wait_text(row: &WaitingRow, now: DateTime<Utc>) -> String {
         } else {
             text.push_str(&format!("  (next check in {minutes} min)"));
         }
+    }
+    // Only with the wait graph on: how it says the target arrives, and the chain of waits.
+    if let Some(chain) = &row.chain {
+        text.push_str(&format!(
+            "  ({}; {chain})",
+            row.arrival.as_deref().unwrap_or("arrival unknown")
+        ));
     }
     let hint = match row.kind {
         WaitingKind::Environment

@@ -165,7 +165,11 @@ impl PrereqWaits {
 
     /// How `run`'s wait at `key` (`state` being the run's) stands: as the last re-evaluation
     /// found, else as the run log last said (`PrereqCannotArrive`), else waiting on work.
-    pub fn arrival(&self, run: &str, key: &NodeKey, state: &RunState) -> Arrival {
+    ///
+    /// With the wait graph on, the log's `Other` latch is the graph's own past verdict and is
+    /// not read as truth: the wait's arrival comes from the graph's classifier instead (53's own
+    /// variants still count), so a broken cycle reads will arrive after a restart too.
+    pub fn arrival(&self, run: &str, key: &NodeKey, state: &RunState, cx: &App) -> Arrival {
         if let Some((_, arrival)) = self
             .0
             .arrivals
@@ -174,14 +178,25 @@ impl PrereqWaits {
         {
             return arrival.clone();
         }
-        state
-            .prereq_cannot_arrive
-            .get(key)
-            .map_or(Arrival::WillWait, |why| Arrival::CannotArrive(why.clone()))
+        let graph = crate::wait_graph_runs::enabled(cx);
+        match state.prereq_cannot_arrive.get(key) {
+            Some(why) if !(graph && matches!(why, CannotArrive::Other { .. })) => {
+                Arrival::CannotArrive(why.clone())
+            }
+            _ if graph => state
+                .prereq_waits
+                .get(key)
+                .and_then(|wait| {
+                    let info = PrereqWaitInfo::new(run, "", key, wait, Arrival::WillWait);
+                    ArrivalClassifiers::classify(&info, cx)
+                })
+                .unwrap_or(Arrival::WillWait),
+            _ => Arrival::WillWait,
+        }
     }
 
     /// The open waits of `facts`' run, with how each stands.
-    pub fn infos(&self, facts: &RunFacts) -> Vec<PrereqWaitInfo> {
+    pub fn infos(&self, facts: &RunFacts, cx: &App) -> Vec<PrereqWaitInfo> {
         facts
             .state
             .prereq_waits
@@ -192,7 +207,7 @@ impl PrereqWaits {
                     &facts.task,
                     key,
                     wait,
-                    self.arrival(&facts.run, key, &facts.state),
+                    self.arrival(&facts.run, key, &facts.state, cx),
                 )
             })
             .collect()
@@ -200,13 +215,13 @@ impl PrereqWaits {
 
     /// What `facts`' run waits on: a person first (and a wait whose prerequisite cannot arrive
     /// or that a classifier hands to a person waits on one), then the environment, then work.
-    pub fn attention(&self, facts: &RunFacts) -> Option<Attention> {
+    pub fn attention(&self, facts: &RunFacts, cx: &App) -> Option<Attention> {
         let base = facts.state.attention();
         if let Some(Attention::WaitingOnYou(_)) = base {
             return base;
         }
         let person = facts.state.prereq_waits.iter().find_map(|(key, wait)| {
-            let arrival = self.arrival(&facts.run, key, &facts.state);
+            let arrival = self.arrival(&facts.run, key, &facts.state, cx);
             arrival.needs_a_person().then(|| arrival.attention(wait))
         });
         person.or(base)
@@ -225,12 +240,18 @@ impl PrereqWaits {
     /// Resolves every open wait of `project`'s runs again; the task resolves once every clear it
     /// began is recorded.
     pub fn reevaluate_project(&self, project: &str, cx: &mut App) -> Task<()> {
-        self.reevaluate(project, |_, _| true, cx)
+        self.reevaluate(project, |_, _| true, true, cx)
+    }
+
+    /// Resolves every open wait of `project`'s runs again at a publish of the wait graph: as
+    /// [`Self::reevaluate_project`], but without poking the graph, which would publish again.
+    pub fn reevaluate_published(&self, project: &str, cx: &mut App) -> Task<()> {
+        self.reevaluate(project, |_, _| true, false, cx)
     }
 
     /// Resolves the open waits of `run` again.
     pub fn reevaluate_run(&self, project: &str, run: &str, cx: &mut App) -> Task<()> {
-        self.reevaluate(project, |facts, _| facts.run == run, cx)
+        self.reevaluate(project, |facts, _| facts.run == run, true, cx)
     }
 
     /// Resolves again the open waits of `project` whose target subtree holds one of `tasks`,
@@ -256,6 +277,7 @@ impl PrereqWaits {
                             .any(|task| tree.is_ancestor(&wait.target, task))
                     })
             },
+            true,
             cx,
         )
     }
@@ -264,9 +286,12 @@ impl PrereqWaits {
         &self,
         project: &str,
         pick: impl Fn(&RunFacts, &WorkTree) -> bool,
+        poke: bool,
         cx: &mut App,
     ) -> Task<()> {
-        crate::wait_graph_runs::poke(project, cx);
+        if poke {
+            crate::wait_graph_runs::poke(project, cx);
+        }
         let runs = self.0.sources.runs(project, cx);
         if !runs.iter().any(|run| !run.state.prereq_waits.is_empty()) {
             return Task::ready(());
@@ -623,7 +648,7 @@ impl UnattendedRuns {
                 target: wait.target_ref(),
                 point: wait.point,
                 since: wait.since.clone(),
-                arrival: self.0.arrival(&facts.run, key, &facts.state),
+                arrival: self.0.arrival(&facts.run, key, &facts.state, cx),
             });
         }
         facts.state.attention().map(WaitInfo::Other)
@@ -635,14 +660,14 @@ impl UnattendedRuns {
             .sources()
             .runs(project, cx)
             .iter()
-            .flat_map(|facts| self.0.infos(facts))
+            .flat_map(|facts| self.0.infos(facts, cx))
             .collect()
     }
 
     /// What `run` waits on, with how its prerequisite waits stand now (see
     /// [`PrereqWaits::attention`]).
     pub fn attention(&self, run: &str, cx: &App) -> Option<Attention> {
-        self.0.attention(&self.0.sources().run(run, cx)?)
+        self.0.attention(&self.0.sources().run(run, cx)?, cx)
     }
 }
 
