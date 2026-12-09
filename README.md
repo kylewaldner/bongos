@@ -201,6 +201,38 @@ launch.
   the archive and keeps it. Only `chat: delete` removes a record, and the CLIs' own transcripts are
   never touched.
 
+## IDE MCP server
+
+bongos runs an MCP server that lets agent sessions call back into the IDE: ten tools to read the
+session's context, list and create tasks, move a task's stage, add and read notes, list chats,
+read and annotate diagrams, and (workflow steps only) report a step's outcome. It is on by default;
+set `mcp.enabled` to `false` to turn it off (no socket is opened, and agent sessions get no IDE
+tools).
+
+- **Local only.** Each bongos process listens on one Unix socket and never on TCP:
+  `$XDG_RUNTIME_DIR/bongos/mcp-<pid>.sock`, else `<data dir>/run/mcp-<pid>.sock` (always the
+  latter with `--user-data-dir`). The directory is mode `0700` (refused if it is a symlink or open
+  to others), the socket is mode `0600`, a connection from another user is dropped, and every
+  connection must present a session token. Two instances never share a socket, a log or a token.
+- **Sessions get it for free.** A chat is launched with `--mcp-config` naming a `bongos-mcp.json`
+  in its launch directory, and a workflow agent node gets the same, each with its own token, so
+  writes are attributed to that chat or step.
+- **Attaching another client.** `mcp: show setup` prints the command, for example
+  `claude mcp add bongos -- <path to bongos> --mcp-bridge`. The bridge relays MCP over stdio to the
+  socket: it takes the single running instance's socket and the manual token from
+  `<data dir>/mcp/manual-token` (mode `0600`, made by the first `mcp: show setup`), or
+  `BONGOS_MCP_SOCKET` and `BONGOS_MCP_TOKEN` when set; with several instances running, set those
+  or add `--user-data-dir <dir>` before `--mcp-bridge`. A wrong token is refused and logged. A task
+  such a client creates in a project repository is a proposed change until you approve it with
+  `project: approve`.
+- **Call log and toggles.** Every call, refusal and refused connection is logged, in memory and in
+  `<data dir>/mcp/log.jsonl` (mode `0600`, the last 1000 entries). `C-c m l` (`mcp: show log`)
+  opens it, as does the `MCP <clients>` item in the status bar. `C-c m t`
+  (`mcp: toggle write tools`) refuses or allows the write tools until the next start. The other
+  commands are `mcp: show tools` (each tool, read or write, and what it does) and
+  `mcp: restart server`, which keeps the socket path so bridges reconnect. The `C-c m` keys are in
+  the Emacs keymap; other profiles have their own (see `docs/keybindings.md`).
+
 ## Prompt editor
 
 `prompts.txt`, the file beside a task or project that its chat reads prompts from, gets an editing
