@@ -80,6 +80,11 @@ impl<T> TextCache<T> {
         self.entries.is_empty()
     }
 
+    /// Drops every shaped title.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     /// Drops the titles of buckets far from `current` and of boxes `keep` refuses.
     pub fn prune(&mut self, current: ZoomBucket, keep: impl Fn(&SharedString) -> bool) {
         self.entries

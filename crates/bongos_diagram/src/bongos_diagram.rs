@@ -14,6 +14,7 @@ pub mod layout_run;
 pub mod minimap;
 pub mod nav_input;
 pub mod notes;
+pub mod open;
 pub mod paint;
 pub mod palette_cmds;
 pub mod proposals;
@@ -23,6 +24,7 @@ mod settings;
 pub mod store;
 pub mod text_cache;
 pub mod view;
+pub mod view_state;
 pub mod watcher;
 
 pub use actions::{DiagramToast, action_types, init_palette, register, review};
@@ -50,6 +52,7 @@ fn register_parts(cx: &mut App) {
     view::register(cx);
     canvas::register(cx);
     nav_input::register(cx);
+    open::register(cx);
     layout_run::register(cx);
     notes::register(cx);
     binding::register(cx);

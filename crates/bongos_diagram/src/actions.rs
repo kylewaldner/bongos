@@ -15,6 +15,7 @@ use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::{PersonAtKeyboard, Visibility};
 
 use crate::DiagramSettings;
+use crate::open;
 use crate::store::DiagramStore;
 use crate::store::artifacts::{self, box_notes};
 
@@ -96,6 +97,7 @@ define_actions!(
         Close,
         ToggleStrip,
         ExitFocus,
+        DumpState,
     ],
     reads: [Generate, AutoLayout, Rebind],
     counted: [
@@ -183,7 +185,8 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
 }
 
 /// Registers the handler of `A`: the off toast while `diagram.enabled` is false, else what the
-/// action does (nothing yet for most).
+/// action does (nothing yet for most). The pan, zoom and fit actions are handled by the diagram tab
+/// while it has focus.
 fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     workspace.register_action(
         |workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -191,6 +194,14 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             } else if TypeId::of::<A>() == TypeId::of::<ToggleHumanOnly>() {
                 toggle_human_only(workspace, window, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<Open>() {
+                open::choose(workspace, false, window, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<List>() {
+                open::choose(workspace, true, window, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<RevealFiles>() {
+                open::reveal_files(workspace, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<DumpState>() {
+                open::dump_state(workspace, cx);
             }
         },
     );

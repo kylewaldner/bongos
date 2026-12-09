@@ -1980,6 +1980,19 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             );
         }
         assert_eq!(all.len(), bongos_diagram::action_types().len());
+        for name in [
+            "diagram::Open",
+            "diagram::List",
+            "diagram::RevealFiles",
+            "diagram::DumpState",
+            "diagram::Fit",
+            "diagram::PanLeft",
+            "diagram::PanLargeDown",
+            "diagram::ZoomIn",
+            "diagram::ZoomOut",
+        ] {
+            assert!(all.contains(&name), "{name} is declared");
+        }
         for name in bongos_diagram::actions::COUNTED {
             let action = cx
                 .build_action(name, Some(serde_json::json!({ "count": 3 })))
@@ -2122,7 +2135,8 @@ async fn diagram_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut Tes
     workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
     multi_workspace
         .update(cx, |_, window, cx| {
-            window.dispatch_action(cx.build_action("diagram::Open", None).unwrap(), cx);
+            // Fit is the tab's: with no diagram tab in focus the workspace does nothing.
+            window.dispatch_action(cx.build_action("diagram::Fit", None).unwrap(), cx);
         })
         .unwrap();
     cx.run_until_parked();
