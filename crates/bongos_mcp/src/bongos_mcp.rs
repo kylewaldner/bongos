@@ -3,9 +3,13 @@
 #[cfg(unix)]
 pub mod listener;
 #[cfg(unix)]
+pub mod log;
+#[cfg(unix)]
 pub mod sessions;
 mod settings;
 
+#[cfg(unix)]
+pub use self::log::{McpLog, McpLogEvent, entry_is_truncated, is_truncated, refused_entry};
 pub use bongos_mcp_model as model;
 #[cfg(unix)]
 pub use listener::{

@@ -16,6 +16,7 @@ doctest = false
 bongos_mcp_model.workspace = true
 gpui.workspace = true
 log.workspace = true
+parking_lot.workspace = true
 rand.workspace = true
 serde_json.workspace = true
 settings.workspace = true

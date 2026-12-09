@@ -2964,6 +2964,7 @@ dependencies = [
  "gpui",
  "libc",
  "log",
+ "parking_lot",
  "rand 0.9.4",
  "serde_json",
  "settings",
