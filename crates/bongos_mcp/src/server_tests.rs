@@ -208,9 +208,10 @@ impl Env {
 
     /// Waits for the status to become `wanted`.
     async fn status_becomes(&self, cx: &mut TestAppContext, wanted: ServerStatus) {
+        let executor = cx.executor();
         while self.status(cx) != wanted {
             let event = smol::future::or(async { Some(self.statuses.recv().await) }, async {
-                smol::Timer::after(HANG_GUARD).await;
+                executor.timer(HANG_GUARD).await;
                 None
             })
             .await;
@@ -687,9 +688,10 @@ async fn server_logs_every_call_and_refusal(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(refused, "unknown token");
     // The refused connection is logged once the server has seen its event.
+    let executor = cx.executor();
     loop {
         let event = smol::future::or(async { Some(events.recv().await) }, async {
-            smol::Timer::after(HANG_GUARD).await;
+            executor.timer(HANG_GUARD).await;
             None
         })
         .await
