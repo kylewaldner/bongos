@@ -304,6 +304,7 @@ fn a_box_with_a_decoration_paints_its_badge_marker_or_dimming() {
             note: true,
             binding: Some(BindingState::Stale),
             dimmed: false,
+            selected: false,
         },
     );
     decorations.insert(

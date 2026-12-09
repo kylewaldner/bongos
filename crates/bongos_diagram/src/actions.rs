@@ -186,7 +186,8 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
 }
 
 /// Registers the handler of `A`: the off toast while `diagram.enabled` is false, else what the
-/// action does (nothing yet for most). The pan, zoom and fit actions are handled by the diagram tab
+/// action does (nothing yet for most). The canvas actions (`crate::view::CANVAS_ACTIONS`: pan, zoom,
+/// fit, selection, expand and collapse, layout, direction and close) are handled by the diagram tab
 /// while it has focus.
 fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     workspace.register_action(

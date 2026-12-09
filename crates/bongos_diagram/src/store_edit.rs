@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use bongos_diagram_model::{CodeBinding, Diagram, Edge, Node, NodeMeta};
+use bongos_diagram_model::{CodeBinding, Diagram, Direction, Edge, Node, NodeMeta};
 use serde_json::Number;
 
 /// One change to a diagram.
@@ -12,6 +12,17 @@ use serde_json::Number;
 pub enum DiagramEdit {
     /// Moves the box `id` by `dx` and `dy`.
     Nudge { id: String, dx: i64, dy: i64 },
+    /// Puts the box `id` at `x`, `y`, keeping its size: where it was dropped. Applying it again
+    /// changes nothing.
+    MoveTo { id: String, x: i64, y: i64 },
+    /// Puts the box `id` at `x`, `y` with the size `width` by `height`, where a layout placed it.
+    Place {
+        id: String,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+    },
     /// Collapses or expands the box `id`.
     SetCollapsed { id: String, collapsed: bool },
     /// Pins or unpins the box `id`, so the layout leaves it where it is or not.
@@ -23,6 +34,8 @@ pub enum DiagramEdit {
         id: String,
         code: Option<CodeBinding>,
     },
+    /// Sets or clears the direction the layout of the diagram flows in.
+    SetDirection { direction: Option<Direction> },
     /// Sets or clears the title of the diagram.
     SetTitle { title: Option<String> },
     /// Every box whose note is `old` gets `new` instead: the note was renamed or moved.
@@ -89,6 +102,24 @@ pub fn apply(diagram: &mut Diagram, edit: &DiagramEdit) -> Result<(), EditError>
             node.x = shift(&node.x, *dx);
             node.y = shift(&node.y, *dy);
         }
+        DiagramEdit::MoveTo { id, x, y } => {
+            let node = node(diagram, id)?;
+            node.x = (*x).into();
+            node.y = (*y).into();
+        }
+        DiagramEdit::Place {
+            id,
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let node = node(diagram, id)?;
+            node.x = (*x).into();
+            node.y = (*y).into();
+            node.width = (*width).into();
+            node.height = (*height).into();
+        }
         DiagramEdit::SetCollapsed { id, collapsed } => {
             meta(node(diagram, id)?).collapsed = Some(*collapsed);
         }
@@ -117,6 +148,19 @@ pub fn apply(diagram: &mut Diagram, edit: &DiagramEdit) -> Result<(), EditError>
                 }
             }
         }
+        DiagramEdit::SetDirection { direction } => match direction {
+            Some(direction) => {
+                diagram
+                    .bongos
+                    .get_or_insert_with(Default::default)
+                    .direction = Some(direction.clone())
+            }
+            None => {
+                if let Some(meta) = &mut diagram.bongos {
+                    meta.direction = None;
+                }
+            }
+        },
         DiagramEdit::SetTitle { title } => match title {
             Some(title) => {
                 diagram.bongos.get_or_insert_with(Default::default).title = Some(title.clone())

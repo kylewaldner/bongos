@@ -1992,9 +1992,40 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::PanLargeDown",
             "diagram::ZoomIn",
             "diagram::ZoomOut",
+            "diagram::SelectNextBox",
+            "diagram::SelectPreviousBox",
+            "diagram::SelectUp",
+            "diagram::SelectDown",
+            "diagram::SelectLeft",
+            "diagram::SelectRight",
+            "diagram::FollowEdgeOut",
+            "diagram::FollowEdgeIn",
+            "diagram::SelectParent",
+            "diagram::SelectFirstChild",
+            "diagram::Expand",
+            "diagram::Collapse",
+            "diagram::ExpandAll",
+            "diagram::CollapseAll",
+            "diagram::FitSelection",
+            "diagram::AutoLayout",
+            "diagram::ToggleDirection",
+            "diagram::ClearSelection",
+            "diagram::Close",
         ] {
             assert!(all.contains(&name), "{name} is declared");
         }
+        // Every action the diagram tab handles is declared, and dispatches by name.
+        for name in bongos_diagram::view::CANVAS_ACTIONS {
+            assert!(all.contains(name), "{name} is declared");
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} builds by name"));
+            assert_eq!(action.name(), *name);
+        }
+        assert!(
+            !bongos_diagram::view::CANVAS_ACTIONS.contains(&"diagram::Open"),
+            "opening is the workspace's"
+        );
         for name in bongos_diagram::actions::COUNTED {
             let action = cx
                 .build_action(name, Some(serde_json::json!({ "count": 3 })))
@@ -2137,8 +2168,11 @@ async fn diagram_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut Tes
     workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
     multi_workspace
         .update(cx, |_, window, cx| {
-            // Fit is the tab's: with no diagram tab in focus the workspace does nothing.
-            window.dispatch_action(cx.build_action("diagram::Fit", None).unwrap(), cx);
+            // The canvas actions are the tab's: with no diagram tab in focus the workspace does
+            // nothing.
+            for name in bongos_diagram::view::CANVAS_ACTIONS {
+                window.dispatch_action(cx.build_action(name, None).unwrap(), cx);
+            }
         })
         .unwrap();
     cx.run_until_parked();
