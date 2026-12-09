@@ -217,28 +217,20 @@ impl DiagramView {
                     Step::Create(key) => key,
                 };
                 let cursor = text.len();
-                let made = match work {
-                    Some(work) => {
-                        let (id, task_dir, slug, text) =
-                            (id.clone(), task_dir.clone(), slug.clone(), text.clone());
-                        let write = cx
-                            .update(|_, cx| {
-                                write_box_note(
-                                    &work, ctx, &task_id, &task_dir, &slug, &id, text, cx,
-                                )
-                            })
-                            .map_err(|error| error.to_string())?;
-                        write.await.map_err(|error| error.to_string())?
-                    }
-                    None => {
-                        let file = notes::note_file(&task_dir, &key)
-                            .ok_or_else(|| format!("{key} is not a path in the task"))?;
-                        let text = text.clone();
-                        cx.background_executor()
-                            .spawn(async move { create_if_absent(&file, &text) })
-                            .await?;
-                        key
-                    }
+                // Without the work store whether the diagram is human-only cannot be checked, so
+                // a new note is not written: it could end up shared with agents.
+                let work = work.ok_or_else(|| {
+                    format!("could not check whether the diagram is human-only for {key}")
+                })?;
+                let made = {
+                    let (id, task_dir, slug, text) =
+                        (id.clone(), task_dir.clone(), slug.clone(), text.clone());
+                    let write = cx
+                        .update(|_, cx| {
+                            write_box_note(&work, ctx, &task_id, &task_dir, &slug, &id, text, cx)
+                        })
+                        .map_err(|error| error.to_string())?;
+                    write.await.map_err(|error| error.to_string())?
                 };
                 // A note that was there when the write came is left as it is; read what it says.
                 let file = notes::note_file(&task_dir, &made)
