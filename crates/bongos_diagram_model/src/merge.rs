@@ -130,6 +130,7 @@ pub fn merge(old: &Diagram, new: &Diagram) -> (Diagram, Orphans) {
     }
     let finals = resolved;
 
+    let mut displaced: Vec<String> = Vec::new();
     for ((node, old_at), id) in result.nodes.iter_mut().zip(&matched).zip(finals) {
         node.id = id;
         if let Some(parent) = node.bongos.as_mut().and_then(|meta| meta.parent.as_mut()) {
@@ -147,6 +148,13 @@ pub fn merge(old: &Diagram, new: &Diagram) -> (Diagram, Orphans) {
         if old_meta.note.is_some() || old_meta.pinned.is_some() || old_meta.collapsed.is_some() {
             let meta = node.bongos.get_or_insert_with(NodeMeta::default);
             if old_meta.note.is_some() {
+                if let Some(replaced) = meta
+                    .note
+                    .as_ref()
+                    .filter(|n| Some(*n) != old_meta.note.as_ref())
+                {
+                    displaced.push(replaced.clone());
+                }
                 meta.note.clone_from(&old_meta.note);
             }
             if old_meta.pinned.is_some() {
@@ -182,17 +190,23 @@ pub fn merge(old: &Diagram, new: &Diagram) -> (Diagram, Orphans) {
         }
     }
 
+    let kept: HashSet<String> = result
+        .nodes
+        .iter()
+        .filter_map(|node| node.bongos.as_ref().and_then(|meta| meta.note.clone()))
+        .collect();
+    orphans.notes.retain(|path| !kept.contains(path));
     let mut unattached = previous_unattached(old.bongos.as_ref());
     unattached.extend(previous_unattached(new.bongos.as_ref()));
     unattached.extend(orphans.notes.iter().cloned());
-    let kept: HashSet<&str> = result
-        .nodes
-        .iter()
-        .filter_map(|node| node.bongos.as_ref().and_then(|meta| meta.note.as_deref()))
-        .collect();
+    unattached.extend(displaced);
     let mut seen = HashSet::new();
-    unattached.retain(|path| !kept.contains(path.as_str()) && seen.insert(path.clone()));
-    if !unattached.is_empty() {
+    unattached.retain(|path| !kept.contains(path) && seen.insert(path.clone()));
+    if unattached.is_empty() {
+        if let Some(meta) = result.bongos.as_mut() {
+            meta.extra.remove(UNATTACHED);
+        }
+    } else {
         let list = unattached.into_iter().map(Value::String).collect();
         result
             .bongos

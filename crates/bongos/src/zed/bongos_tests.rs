@@ -1985,6 +1985,8 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::List",
             "diagram::RevealFiles",
             "diagram::DumpState",
+            "diagram::Generate",
+            "diagram::Regenerate",
             "diagram::Fit",
             "diagram::PanLeft",
             "diagram::PanLargeDown",

@@ -15,6 +15,7 @@ use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::{PersonAtKeyboard, Visibility};
 
 use crate::DiagramSettings;
+use crate::generate;
 use crate::open;
 use crate::store::DiagramStore;
 use crate::store::artifacts::{self, box_notes};
@@ -200,6 +201,10 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
                 open::choose(workspace, true, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<RevealFiles>() {
                 open::reveal_files(workspace, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<Generate>() {
+                generate::generate(workspace, window, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<Regenerate>() {
+                generate::regenerate(workspace, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<DumpState>() {
                 open::dump_state(workspace, cx);
             }

@@ -99,7 +99,7 @@ pub fn listed(tasks: &[(String, PathBuf)], store: &DiagramStore) -> Vec<Listed> 
 }
 
 /// The task the commands act on: the one of the diagram open now, else the focused task.
-fn current_task(cx: &App) -> Option<(String, PathBuf)> {
+pub(crate) fn current_task(cx: &App) -> Option<(String, PathBuf)> {
     if let Some(active) =
         DiagramStore::global(cx).and_then(|store| store.read(cx).active().cloned())
     {
