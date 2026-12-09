@@ -275,6 +275,7 @@ pub fn watch_thresholds(
         linger_minutes: watch.linger_minutes,
         long_hours,
         stuck_hold_hours: watch.stuck_hold_hours,
+        starved_minutes: watch.starved_minutes,
         overrun_cold_minutes: watch.overrun_cold_minutes,
         overrun_extend_factor: watch.overrun_extend_factor,
         overrun_wait_extra: watch.overrun_wait_extra,

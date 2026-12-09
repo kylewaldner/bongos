@@ -116,7 +116,7 @@ const HEAL_KEYS: [(&str, bool, Pick); 16] = [
     ("review.tier", true, pick!(review_tier)),
 ];
 
-const WATCH_KEYS: [&str; 23] = [
+const WATCH_KEYS: [&str; 24] = [
     "interval_seconds",
     "stall_minutes",
     "heartbeat_minutes",
@@ -131,6 +131,7 @@ const WATCH_KEYS: [&str; 23] = [
     "host_restarts_per_hour",
     "alert_retention_days",
     "stuck_hold_hours",
+    "starved_minutes",
     "estimate_history",
     "estimate_min_jobs",
     "estimate_margin_percent",
