@@ -58,6 +58,7 @@ mod store;
 mod summary;
 mod surfaces;
 mod task_trees;
+mod wait_graph_source;
 mod wait_text;
 
 use std::rc::Rc;
@@ -178,6 +179,7 @@ pub use task_trees::{
     LaneLease, LaneTaskTrees, LaneTreeSetup, OwedTasks, ProcessEnv, SecondTreeLeases, TopLevelOf,
     TreeHold, no_top_level, open_projects_owed, process_env,
 };
+pub use wait_graph_source::{LanesEdgeSource, sync_wait_graph_source};
 pub use wait_text::{WaitTextFn, WaitTextFormatters};
 
 /// Registers the settings, the `lanes` definition folder and the prompt check, the `lanes` state
@@ -217,6 +219,7 @@ pub fn init(cx: &mut App) {
     read_modes::register(cx);
     observe_gates(notify::GateNotifier::system(), cx);
     WriterParticipants::register(Rc::new(recovery::LanesRecovery), cx);
+    wait_graph_source::init(cx);
 }
 
 #[cfg(test)]
@@ -271,3 +274,5 @@ mod store_tests;
 mod task_trees_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod wait_graph_source_tests;
