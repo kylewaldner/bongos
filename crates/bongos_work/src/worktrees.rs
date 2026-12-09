@@ -868,17 +868,25 @@ pub struct StartRecord {
     pub skipped: Vec<String>,
 }
 
+/// A start that was recorded: the record (its `after_start` still empty) and the start hooks,
+/// already running, which resolve with what a failed hook says.
+pub(crate) struct Recorded {
+    pub record: StartRecord,
+    pub hooks: gpui::Task<Option<String>>,
+}
+
 /// Makes (or finds, after a start that was not recorded) the worktree on the background
-/// executor, records it on the task through the store with `ctx`, then runs the start hooks on
-/// the background executor (a new branch only; a PR's head is one repository's). The setup
-/// command is the caller's. Needs no window: `cx` is the context of any entity. Resolves with the
+/// executor, records it on the task through the store with `ctx`, then starts the start hooks on
+/// the background executor (a new branch only; a PR's head is one repository's). Resolves as soon
+/// as the start is recorded, with the hooks as a second awaitable. The setup command is the
+/// caller's. Needs no window: `cx` is the context of any entity. Resolves with the
 /// record, or the message of why the start did not happen or was not recorded.
 pub(crate) fn start_planned<T: 'static>(
     request: Request,
     project: Option<ProjectRepo>,
     ctx: model::Context,
     cx: &mut Context<T>,
-) -> gpui::Task<Result<StartRecord, String>> {
+) -> gpui::Task<Result<Recorded, String>> {
     let Some(store) = WorkStore::global(cx) else {
         return gpui::Task::ready(Err(crate::WriteError::Off.to_string()));
     };
@@ -915,7 +923,7 @@ pub(crate) fn start_planned<T: 'static>(
                 started.worktree
             )
         })?;
-        let mut after_start = None;
+        let mut hooks_task = gpui::Task::ready(None);
         if matches!(request.branch, Branch::New { .. }) {
             let hooks = request.started(
                 &started.branch,
@@ -924,13 +932,16 @@ pub(crate) fn start_planned<T: 'static>(
                 Some(PathBuf::from(&started.worktree)),
                 project,
             );
-            after_start = cx.background_spawn(start_hooks.run(hooks)).await;
+            hooks_task = cx.background_spawn(start_hooks.run(hooks));
         }
-        Ok(StartRecord {
-            started,
-            after_start,
-            setup_command: request.repository.setup_command.clone(),
-            skipped: Vec::new(),
+        Ok(Recorded {
+            record: StartRecord {
+                started,
+                after_start: None,
+                setup_command: request.repository.setup_command.clone(),
+                skipped: Vec::new(),
+            },
+            hooks: hooks_task,
         })
     })
 }
@@ -992,7 +1003,8 @@ pub fn start_task_headless<T: 'static>(
     let project = project_of(&tree, id, cx);
     let started = start_planned(request, project, ctx, cx);
     cx.spawn(async move |_, _| {
-        let mut record = started.await?;
+        let Recorded { mut record, hooks } = started.await?;
+        record.after_start = hooks.await;
         if record.setup_command.is_some() {
             record.skipped.push("setup command not run".to_string());
         }
@@ -1012,8 +1024,8 @@ fn create(
     let ctx = crate::commands::keyboard_context(window, cx);
     let started = start_planned(request, project, ctx, cx);
     cx.spawn_in(window, async move |workspace, cx| {
-        let record = match started.await {
-            Ok(record) => record,
+        let Recorded { record, hooks } = match started.await {
+            Ok(recorded) => recorded,
             Err(message) => return toast(&workspace, message, cx),
         };
         let message = started_message(&record.started);
@@ -1025,7 +1037,7 @@ fn create(
                 )
             })
             .ok();
-        if let Some(message) = record.after_start {
+        if let Some(message) = hooks.await {
             toast(&workspace, message, cx);
         }
         if let Some(command) = record.setup_command {
