@@ -7,6 +7,7 @@
 mod chats;
 mod diagrams;
 mod notes;
+mod outcome;
 mod tasks_read;
 mod tasks_write;
 
@@ -24,6 +25,7 @@ use serde_json::Value;
 
 pub use chats::ChatLiveness;
 pub use diagrams::{DiagramSource, DiagramSourceGlobal, NO_DIAGRAMS_TEXT};
+pub use outcome::OutcomeReporter;
 pub use tasks_write::BatchHook;
 
 /// What a handler may read: the work store snapshot and the session that called.
@@ -129,6 +131,10 @@ pub fn writes() -> Vec<WriteToolHandler> {
             name: "annotate_diagram_node",
             run: diagrams::annotate_diagram_node,
         },
+        WriteToolHandler {
+            name: "report_outcome",
+            run: outcome::report_outcome,
+        },
     ]
 }
 
@@ -173,6 +179,8 @@ pub struct ToolHost {
     batch_hook: Option<BatchHook>,
     /// Tells `list_chats` which chats have a live process; none until the chat runtime sets one.
     liveness: Option<Arc<dyn ChatLiveness>>,
+    /// Where `report_outcome` records a report; the app's workflow engine when unset.
+    reporter: Option<std::rc::Rc<dyn OutcomeReporter>>,
 }
 
 impl ToolHost {
@@ -183,12 +191,22 @@ impl ToolHost {
             clock,
             batch_hook: None,
             liveness: None,
+            reporter: None,
         }
     }
 
     /// Sets where `list_chats` learns that a chat is running.
     pub fn set_chat_liveness(&mut self, liveness: Option<Arc<dyn ChatLiveness>>) {
         self.liveness = liveness;
+    }
+
+    /// Sets where `report_outcome` records reports, instead of the app's workflow engine.
+    pub fn set_outcome_reporter(&mut self, reporter: Option<std::rc::Rc<dyn OutcomeReporter>>) {
+        self.reporter = reporter;
+    }
+
+    pub(crate) fn outcome_reporter(&self) -> Option<std::rc::Rc<dyn OutcomeReporter>> {
+        self.reporter.clone()
     }
 
     /// Sets a hook the `update_task_stage` batch calls before each todo completion, so tests can
@@ -300,6 +318,8 @@ fn timestamp(millis: i64) -> Timestamp {
 
 #[cfg(all(test, unix))]
 mod notes_tests;
+#[cfg(all(test, unix))]
+mod outcome_tests;
 #[cfg(test)]
 mod tasks_read_tests;
 #[cfg(all(test, unix))]
