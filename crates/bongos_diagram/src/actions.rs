@@ -17,6 +17,7 @@ use bongos_work_model::{PersonAtKeyboard, Visibility};
 use crate::DiagramSettings;
 use crate::generate;
 use crate::open;
+use crate::stale;
 use crate::store::DiagramStore;
 use crate::store::artifacts::{self, box_notes};
 
@@ -210,6 +211,13 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
                 generate::regenerate(workspace, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<DumpState>() {
                 open::dump_state(workspace, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<ListStale>() {
+                stale::list_stale(workspace, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<Rebind>() {
+                let all = bongos_emacs::prefix_arg::take(window, cx).is_some();
+                stale::rebind(workspace, all, window, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<RebindAllMoved>() {
+                stale::rebind(workspace, true, window, cx);
             }
         },
     );

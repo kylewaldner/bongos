@@ -22,6 +22,8 @@
 //! `diagram: show notes` lists the diagram's notes beside the canvas; a box's badge shows its
 //! count.
 //!
+//! Bound code is watched and resolved live, and boxes are rebound, in [`stale`].
+//!
 //! Focus mode (RET on the selected box, or a double click on a box) shows the box's code and note
 //! beside the canvas, which narrows to a strip of the box and its neighbors; see [`crate::focus`].
 //!
@@ -334,6 +336,8 @@ pub struct DiagramView {
     /// In focus mode, whether the strip shows instead of the canvas; `None` outside it.
     focus_strip: Option<bool>,
     save: Option<Task<()>>,
+    /// The live state of the boxes' bindings and the watch of their files.
+    stale: stale::Tracker,
     _load: Task<()>,
     _restore: Task<()>,
     _store_subscription: Subscription,
@@ -466,6 +470,7 @@ impl DiagramView {
             unsaved: false,
             focus_strip: None,
             save: None,
+            stale: stale::Tracker::new(),
             _load: load,
             _restore: restore,
             _store_subscription: subscription,
@@ -1286,6 +1291,7 @@ impl DiagramView {
         self.load_error = None;
         self.rebuild(cx);
         self.read_notes(cx);
+        self.bindings_changed(cx);
         cx.emit(DiagramViewEvent::Updated);
     }
 
@@ -1768,6 +1774,9 @@ pub fn register(cx: &mut App) {
 mod notes_commands;
 
 pub use notes_commands::NoteCursor;
+
+#[path = "stale.rs"]
+pub mod stale;
 
 #[cfg(test)]
 #[path = "view_tests.rs"]

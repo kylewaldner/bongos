@@ -144,6 +144,11 @@ impl DiagramStore {
         store
     }
 
+    /// The file system the store watches with.
+    pub fn fs(&self) -> Arc<dyn Fs> {
+        self.fs.clone()
+    }
+
     /// The diagrams of the task in `task_dir`, by slug, as last read. Empty until
     /// [`Self::open_task`] read them.
     pub fn diagrams(&self, task_dir: &Path) -> &[DiagramSummary] {
