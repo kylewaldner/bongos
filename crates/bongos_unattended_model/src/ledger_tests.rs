@@ -159,6 +159,7 @@ fn build(
             policy_logs: logs,
             prior,
             refusal_retention_days: 90,
+            graph_cannot_arrive: None,
         },
     )
 }
@@ -235,6 +236,7 @@ fn a_test_mode_run_makes_a_test_mode_job_row_and_an_ordinary_run_does_not() {
                 policy_logs: &BTreeMap::new(),
                 prior: &[],
                 refusal_retention_days: 90,
+                graph_cannot_arrive: None,
             },
         )
     };
@@ -600,6 +602,68 @@ fn a_prerequisite_wait_is_a_wait_row_and_its_step_outcome_is_waiting() {
     );
 }
 
+fn parked_with_latch(why: bongos_workflow_model::CannotArrive) -> Vec<Event> {
+    vec![
+        Event::Created,
+        started("work", 1),
+        finished("work", 1, 0.0, 1, 1_000, None, None),
+        Event::PrereqWaitStarted {
+            key: key("work"),
+            wait: PrereqWait {
+                target: "t-2".to_string(),
+                todo: None,
+                point: PrereqPoint::Task(bongos_work_model::UnblockPoint::Merged),
+                needs: "the parser".to_string(),
+                why: "no parser yet".to_string(),
+                since: "2026-12-01T11:00:00Z".to_string(),
+                goal: "build the parser".to_string(),
+            },
+        },
+        Event::PrereqCannotArrive {
+            key: key("work"),
+            why,
+        },
+    ]
+}
+
+fn action_with(events: &[Event], graph: Option<&std::collections::BTreeSet<NodeKey>>) -> String {
+    let state = replay(events);
+    let tiers = Vec::new();
+    let rows = rows_for(
+        &run_toml(),
+        &state,
+        events,
+        &RowsContext {
+            now: now(),
+            patterns: &patterns(),
+            tier_order: &tiers,
+            policy_logs: &BTreeMap::new(),
+            prior: &[],
+            refusal_retention_days: 90,
+            graph_cannot_arrive: graph,
+        },
+    );
+    waits(&rows)[0].action.clone()
+}
+
+// With the graph on, an `Other` latch is the graph's own past verdict and is not read as truth;
+// the graph's answer and 53's own variants decide.
+#[test]
+fn with_the_graph_on_the_wait_row_takes_its_arrival_from_the_graph_and_not_an_other_latch() {
+    let other = bongos_workflow_model::CannotArrive::Other {
+        text: "a waits for b, which waits for a".to_string(),
+    };
+    let latched = parked_with_latch(other);
+    let none = std::collections::BTreeSet::new();
+    let cycle = std::collections::BTreeSet::from([key("work")]);
+    assert_eq!(action_with(&latched, None), "ask", "the graph off: the latch");
+    assert_eq!(action_with(&latched, Some(&none)), "wait", "a broken cycle");
+    assert_eq!(action_with(&latched, Some(&cycle)), "ask", "a cycle");
+
+    let own = parked_with_latch(bongos_workflow_model::CannotArrive::OwnTask);
+    assert_eq!(action_with(&own, Some(&none)), "ask", "53's own variants count");
+}
+
 #[test]
 fn a_resumed_try_and_a_lost_session_are_noted_on_their_steps() {
     let events = vec![
@@ -830,6 +894,7 @@ fn the_agent_step_of_a_progress_report_is_a_report_step() {
             policy_logs: &BTreeMap::new(),
             prior: &[],
             refusal_retention_days: 90,
+            graph_cannot_arrive: None,
         },
     );
     let steps = steps(&rows);

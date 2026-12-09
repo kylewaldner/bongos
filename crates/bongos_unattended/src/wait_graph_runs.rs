@@ -5,16 +5,23 @@
 //! [`facts_of`] is pure (plain [`RunWaits`] in, [`Facts`] out); [`RunsSource`] is the gpui glue.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_pools_model::{HostRef, RequestId};
+use bongos_unattended_model::prereq::{Arrival, PrereqWaitInfo};
 use bongos_wait_graph::{EdgeSource, WaitGraph, WaitGraphSettings};
-use bongos_wait_graph_model::{Edge, EdgeKind, Facts, ItemRef, Mode, Target};
+use bongos_wait_graph_model::{
+    Edge, EdgeKind, Facts, GraphSnapshot, ItemRef, Mode, Target, WaitArrival,
+};
+use bongos_workflow::WorkflowEngine;
 use bongos_workflow_model::CannotArrive;
 use gpui::{App, Task};
 use settings::{Settings as _, SettingsStore};
 
-use crate::prereq_waits::{PrereqSources as _, SystemPrereqSources};
+use crate::prereq_waits::{
+    ArrivalClassifier, ArrivalClassifiers, PrereqSources as _, SystemPrereqSources,
+};
 
 /// One open prerequisite wait of a run.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +138,80 @@ pub fn facts_of(runs: &[RunWaits]) -> Facts {
     facts
 }
 
+/// What the graph says of one prerequisite edge (`Run -> Task(target)`): the target's arrival and
+/// the chain through it, as text of item labels and link kinds only (no age, no time), so the
+/// same graph always gives the same text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeVerdict {
+    pub arrival: WaitArrival,
+    pub chain: String,
+}
+
+/// The verdict of `snapshot` on the prerequisite edge to `target`; `None` when it has no entry.
+pub fn edge_verdict(snapshot: &GraphSnapshot, target: &str) -> Option<EdgeVerdict> {
+    let classified = snapshot.get(&ItemRef::Task(target.to_string()))?;
+    Some(EdgeVerdict {
+        arrival: classified.arrival.clone(),
+        chain: classified.chain.text(),
+    })
+}
+
+impl EdgeVerdict {
+    /// How the prerequisite wait stands: only a graph `CannotArrive` is one 53 does not know
+    /// (`Other`, carrying the chain); anything else leaves the wait waiting.
+    pub fn arrival(&self) -> Arrival {
+        match self.arrival {
+            WaitArrival::CannotArrive { .. } => Arrival::CannotArrive(CannotArrive::Other {
+                text: self.chain.clone(),
+            }),
+            WaitArrival::WillArrive { .. } | WaitArrival::NeedsYou { .. } => Arrival::WillWait,
+        }
+    }
+
+    /// The arrival as the Waits tab shows it.
+    pub fn arrival_text(&self) -> String {
+        match &self.arrival {
+            WaitArrival::WillArrive { next } => format!("will arrive: next {next}"),
+            WaitArrival::NeedsYou { who, what } if who.is_empty() => format!("needs you: {what}"),
+            WaitArrival::NeedsYou { who, what } => format!("needs you: {what} for {who}"),
+            WaitArrival::CannotArrive { reason } => format!("cannot arrive: {reason}"),
+        }
+    }
+}
+
+/// Where the classifier finds the snapshot of the project a run belongs to.
+pub type SnapshotOf = Rc<dyn Fn(&str, &App) -> Option<Arc<GraphSnapshot>>>;
+
+/// 53's arrival classifier over the graph: it classifies the one prerequisite edge of a wait,
+/// never the run's worst value. `None` with the graph off or no entry, so 53's own `resolve`
+/// decides as it does today.
+pub struct GraphClassifier {
+    snapshot_of: SnapshotOf,
+}
+
+impl GraphClassifier {
+    pub fn new(snapshot_of: SnapshotOf) -> Self {
+        Self { snapshot_of }
+    }
+
+    /// Over the wait graph of this process (`None` while it is off).
+    pub fn system() -> Self {
+        Self::new(Rc::new(|run, cx| {
+            let project = cx
+                .try_global::<WorkflowEngine>()?
+                .run_project_id(run)?;
+            WaitGraph::snapshot(&project, cx)
+        }))
+    }
+}
+
+impl ArrivalClassifier for GraphClassifier {
+    fn classify(&self, wait: &PrereqWaitInfo, cx: &App) -> Option<Arrival> {
+        let snapshot = (self.snapshot_of)(&wait.run, cx)?;
+        edge_verdict(&snapshot, &wait.target).map(|verdict| verdict.arrival())
+    }
+}
+
 /// Whether `wait_graph.enabled` is on.
 pub fn enabled(cx: &App) -> bool {
     cx.has_global::<SettingsStore>() && WaitGraphSettings::get_global(cx).enabled
@@ -205,4 +286,27 @@ pub(crate) fn sync(registered: &mut bool, cx: &mut App) {
     }
     *registered = true;
     WaitGraph::register_source(Rc::new(RunsSource), cx);
+    ArrivalClassifiers::register(Rc::new(GraphClassifier::system()), cx);
+    if let Some(subscription) = WaitGraph::observe(cx, published) {
+        subscription.detach();
+    }
+}
+
+/// A publish of the graph: the prerequisite waits of every project this process runs the timers
+/// of are put to the classifier again (without poking the graph, which would publish again), and
+/// the ledger rows and waiting rows of those runs are rebuilt, so a broken cycle reads will
+/// arrive there too. One call per publish, on the foreground thread.
+fn published(cx: &mut App) {
+    if !enabled(cx) {
+        return;
+    }
+    let (Some(waits), Some(participant)) =
+        (crate::prereq_waits::prereq_waits(cx), crate::participant(cx))
+    else {
+        return;
+    };
+    for project in participant.running_projects() {
+        waits.reevaluate_published(&project, cx).detach();
+        crate::ledger::rebuild_parked_runs(&project, cx);
+    }
 }
