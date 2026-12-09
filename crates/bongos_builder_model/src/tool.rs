@@ -10,9 +10,12 @@ use bongos_mcp_model::propose::{
     ProposedUnblock,
 };
 use bongos_work_model::rules::EdgeKind;
+use bongos_work_model::store::WorkTree;
 use bongos_work_model::{Kind, TodoRole, UnblockPoint};
 
-use crate::grammar::{LABEL_HELP, Node, Parsed, is_label};
+use crate::grammar::{LABEL_HELP, Node, Parsed, Severity, is_label};
+use crate::parse::parse;
+use crate::validate::{Checks, validate};
 
 /// Who called `propose_tasks`, for the one comment line of the header. The file has no `by`
 /// line: the caller is recorded with the proposal, not read from the text.
@@ -99,6 +102,189 @@ pub fn render(
         text,
         lines: writer.paths,
     })
+}
+
+/// What checking a rendered proposal found. A proposal is rejected only when it has an error;
+/// warnings travel with the saved proposal and never reject.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Explained {
+    /// One sentence per error: `<field path> (task '<label>'): <what is wrong>. Fix: <hint>.`
+    pub errors: Vec<String>,
+    /// One sentence per warning, in the same form without a hint.
+    pub warnings: Vec<String>,
+}
+
+impl Explained {
+    pub fn rejected(&self) -> bool {
+        !self.errors.is_empty()
+    }
+
+    /// The whole refusal for the caller, or `None` when there is no error.
+    pub fn rejection(&self) -> Option<String> {
+        self.rejected()
+            .then(|| format!("{}\n{REJECTION_ENDING}", self.errors.join("\n")))
+    }
+}
+
+const REJECTION_ENDING: &str = "Nothing was saved; call propose_tasks again with the fix.";
+
+/// The hint for a message no table entry knows, or one that was reworded.
+pub(crate) const FALLBACK_HINT: &str = "change the named field so the proposal follows the format";
+
+/// Parses and validates `rendered` against `tree`, and says in tool-field terms what is wrong:
+/// each problem names the input field it came from (through `Rendered::lines`, never a line
+/// number) and the task, and each error carries a hint.
+pub fn explain(rendered: &Rendered, tree: &WorkTree, checks: &Checks) -> Explained {
+    let parsed = parse(&rendered.text);
+    let mut problems = parsed.problems.clone();
+    problems.extend(validate(&parsed, tree, checks));
+    let source: Vec<&str> = rendered.text.lines().collect();
+    let mut explained = Explained::default();
+    for problem in &problems {
+        let path = problem
+            .line
+            .checked_sub(1)
+            .and_then(|index| rendered.lines.get(index))
+            .filter(|path| !path.is_empty())
+            .map_or("proposal", String::as_str);
+        let label = task_label(&source, problem.line);
+        let place = match label {
+            Some(label) => format!("{path} (task '{label}')"),
+            None => path.to_string(),
+        };
+        let message = scrub_lines(&problem.message);
+        let message = message.trim_end_matches('.');
+        match problem.severity {
+            Severity::Error => {
+                let hint = hint(path, message).unwrap_or(FALLBACK_HINT);
+                explained
+                    .errors
+                    .push(scrub_lines(&format!("{place}: {message}. Fix: {hint}.")));
+            }
+            Severity::Warning => explained
+                .warnings
+                .push(scrub_lines(&format!("{place}: {message}."))),
+        }
+    }
+    explained
+}
+
+/// The label of the task a problem on `line` (1-based) belongs to: the nearest `task` line at or
+/// above it.
+fn task_label(source: &[&str], line: usize) -> Option<String> {
+    let upto = line.min(source.len());
+    source[..upto].iter().rev().find_map(|text| {
+        let rest = text.trim_start().strip_prefix("task ")?;
+        Some(rest.split(':').next()?.to_string())
+    })
+}
+
+/// How to fix an error, keyed by the start or a distinctive part of 26's message. The field
+/// path tells a group's result from a group's todo.
+pub(crate) fn hint(path: &str, message: &str) -> Option<&'static str> {
+    let has = |part: &str| message.contains(part);
+    Some(if has("cycle:") {
+        "remove one edge of the chain, so the tasks no longer wait for each other"
+    } else if has("cross-level")
+        || has("joins siblings only")
+        || has("are nested")
+        || has("a path names a task")
+    {
+        "edges join siblings under the same parent only; name a sibling's label, with no path"
+    } else if has("unknown task") {
+        "name a sibling's label, exactly as written in its own label field"
+    } else if has("a group cannot be stacked") {
+        "remove the stacked_on edge, or make both tasks leaves"
+    } else if has("is already stacked on") {
+        "keep one stacked_on edge per task and remove the other"
+    } else if has("stacked on needs both tasks stackable") {
+        "give both tasks a produces-branch todo and a ships todo, or use after instead"
+    } else if has("stacked on needs both tasks in one repository") {
+        "stack tasks of one repository, or use after instead"
+    } else if has("cannot have an edge to itself") {
+        "point the edge at a different sibling"
+    } else if has("already has an edge to") {
+        "list each target once per task"
+    } else if has("is a sibling; write") {
+        "name the sibling by its label alone"
+    } else if has("a group has no todos or result") {
+        if path.ends_with(".result") {
+            "remove the result from this task, or remove its children; a result belongs on a leaf"
+        } else {
+            "remove the todos from this task, or remove its children; todos belong on a leaf"
+        }
+    } else if has("two results") {
+        "keep one result, or split the task into two"
+    } else if has("duplicate label") {
+        "give every sibling its own label"
+    } else if has("duplicate id") {
+        "use each id once in the proposal"
+    } else if has("unknown id") {
+        "use the id of an existing task under the root, or leave id out for a new task"
+    } else if has("keeps work") {
+        "set keeps_work on one child of an existing leaf being split, and on no other task"
+    } else if has("unknown kind") {
+        "use one of the kinds the message lists"
+    } else if has("unknown workflow") {
+        "name a registered workflow, or leave workflow out"
+    } else if has("unknown check set") {
+        "name a known check set, or leave checks out"
+    } else if has("unknown role") {
+        "use one of the roles the message lists"
+    } else if has("already has a") && has("todo (") {
+        "give each role to one todo of the task only"
+    } else if has("the root task needs") || has("the root's id") {
+        "leave the root's id out; it is the task this proposal is for"
+    } else if has("does not match the file name") || has("is not the task this file belongs to") {
+        "leave task out, or give the task this proposal is for"
+    } else if has("bad label") {
+        "write the label as the message says"
+    } else if has("bad id") {
+        "write the id as one word with no spaces"
+    } else if has("has no goal") {
+        "write a goal for the task"
+    } else {
+        return None;
+    })
+}
+
+/// The caller never sees the proposal's text, so no message may point at a line of it. Clauses
+/// that name another line are dropped and a stray word `line` is reworded.
+fn scrub_lines(text: &str) -> String {
+    let mut text = text.to_string();
+    for (lead, replacement) in [
+        (": also on line ", ""),
+        (", marked on line ", ""),
+        ("new task on line ", "a new task"),
+    ] {
+        while let Some(start) = text.find(lead) {
+            let digits = text[start + lead.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .count();
+            if digits == 0 {
+                break;
+            }
+            text.replace_range(start..start + lead.len() + digits, replacement);
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    for character in text.chars().chain(std::iter::once('\n')) {
+        if character.is_alphanumeric() {
+            word.push(character);
+            continue;
+        }
+        out.push_str(match word.to_lowercase().as_str() {
+            "line" => "entry",
+            "lines" => "entries",
+            _ => &word,
+        });
+        word.clear();
+        out.push(character);
+    }
+    out.pop();
+    out
 }
 
 /// The tool's shape of a parsed proposal: `task` is the `for` line, `why` the `why` line, and the
