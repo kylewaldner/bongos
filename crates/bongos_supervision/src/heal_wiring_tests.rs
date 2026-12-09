@@ -358,3 +358,41 @@ fn the_project_heal_layer_is_read_from_the_heal_table() {
     assert_eq!(build.enabled, Some(true));
     assert_eq!(build.fix_rounds, Some(5));
 }
+
+#[test]
+fn the_watcher_host_is_silent_only_while_work_is_live_and_it_stopped_passing() {
+    use crate::supervision_source::host_silent_at;
+    use crate::watcher_host::HostRecord;
+
+    let record = |last_pass| HostRecord {
+        pid: 1,
+        start_time: 1,
+        last_pass,
+        bongos_version: "test".into(),
+    };
+    let interval = 10_000;
+    assert!(
+        !host_silent_at(false, None, 100_000, interval),
+        "no live work needs no host"
+    );
+    assert!(
+        host_silent_at(true, None, 100_000, interval),
+        "live work with no host"
+    );
+    assert!(
+        !host_silent_at(true, Some(&record(None)), 100_000, interval),
+        "a host starting"
+    );
+    assert!(!host_silent_at(
+        true,
+        Some(&record(Some(75_000))),
+        100_000,
+        interval
+    ));
+    assert!(host_silent_at(
+        true,
+        Some(&record(Some(60_000))),
+        100_000,
+        interval
+    ));
+}

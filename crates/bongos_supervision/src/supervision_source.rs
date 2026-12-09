@@ -218,6 +218,29 @@ pub fn project_heal_of(heal: Option<&toml::Value>) -> ProjectHeal {
     }
 }
 
+/// How many watch intervals a watcher host may go without a pass before the view calls it silent.
+pub const SILENT_INTERVALS: i64 = 3;
+
+/// Whether the watcher host is silent: work is live (the writer's last snapshot says so) and the
+/// host's record is missing or its last pass is more than [`SILENT_INTERVALS`] watch intervals
+/// old. A host that has not passed yet is starting, not silent; with no live work no host need run.
+pub fn host_silent_at(
+    live: bool,
+    record: Option<&crate::watcher_host::HostRecord>,
+    now: Timestamp,
+    interval_ms: i64,
+) -> bool {
+    if !live {
+        return false;
+    }
+    match record {
+        None => true,
+        Some(record) => record
+            .last_pass
+            .is_some_and(|at| now - at > SILENT_INTERVALS * interval_ms),
+    }
+}
+
 /// The source over an open project repository.
 pub struct StoreSupervision {
     repo: ProjectRepo,
@@ -242,6 +265,22 @@ impl StoreSupervision {
         )
         .map_err(|error| anyhow!("{error}"))?;
         Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+
+    /// Whether the project's watcher host is silent now ([`host_silent_at`]).
+    fn host_silent(&self, now: Timestamp, cx: &App) -> bool {
+        let paths = crate::watcher_host::HostPaths::new(&self.repo.location().state);
+        let live = std::fs::read_to_string(paths.snapshot())
+            .ok()
+            .and_then(|text| Snapshot::from_json(&text).ok())
+            .is_some_and(|snapshot| snapshot.live);
+        let record = std::fs::read_to_string(paths.host_json())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let interval_ms = SupervisionSettings::try_get(cx).map_or(60_000, |settings| {
+            settings.watch.interval.as_millis() as i64
+        });
+        host_silent_at(live, record.as_ref(), now, interval_ms)
     }
 
     fn verified_commit(&self) -> Option<String> {
@@ -335,7 +374,7 @@ impl SupervisionSource for StoreSupervision {
             declared,
             healing_on: SupervisionSettings::try_get(cx)
                 .is_some_and(|settings| settings.heal.enabled),
-            host_silent: false,
+            host_silent: self.host_silent(now, cx),
             notes,
             now,
             rows,

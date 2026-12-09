@@ -90,20 +90,45 @@ fn project_rule_text(cx: &App) -> Option<String> {
         })
 }
 
-/// Registers the test-mode rules now and again whenever the settings change, so a test run,
-/// which is refused while no rules are loaded, can start while supervision is on and not while it
-/// is off. A project file that
-/// does not parse is logged and the shipped rules alone are registered.
-pub fn install(cx: &mut App) {
-    fn register(cx: &mut App) {
-        let project = project_rule_text(cx);
-        if let Err(problem) = register_test_mode_rules(project.as_deref(), cx) {
-            log::warn!("supervision: the project's test-mode rules are not used: {problem}");
-            if let Err(problem) = register_test_mode_rules(None, cx) {
-                log::error!("supervision: the shipped test-mode rules do not load: {problem}");
-            }
+/// The project rule text and `supervision.enabled` the rules were last registered for.
+#[derive(Default)]
+struct RegisteredFor(Option<(Option<String>, bool)>);
+
+impl gpui::Global for RegisteredFor {}
+
+fn register(cx: &mut App) {
+    let project = project_rule_text(cx);
+    let enabled = SupervisionSettings::get_global(cx).enabled;
+    cx.set_global(RegisteredFor(Some((project.clone(), enabled))));
+    if let Err(problem) = register_test_mode_rules(project.as_deref(), cx) {
+        log::warn!("supervision: the project's test-mode rules are not used: {problem}");
+        if let Err(problem) = register_test_mode_rules(None, cx) {
+            log::error!("supervision: the shipped test-mode rules do not load: {problem}");
         }
     }
+}
+
+/// Registers the rules again when the project's `policy/test-mode.toml` changed (a landing, or a
+/// project opened) since they were last registered. Called on every look of the heal wiring.
+pub fn refresh(cx: &mut App) {
+    let Some(enabled) = SupervisionSettings::try_get(cx).map(|settings| settings.enabled) else {
+        return;
+    };
+    let project = project_rule_text(cx);
+    let same = cx
+        .try_global::<RegisteredFor>()
+        .and_then(|registered| registered.0.as_ref())
+        .is_some_and(|(text, on)| *text == project && *on == enabled);
+    if !same {
+        register(cx);
+    }
+}
+
+/// Registers the test-mode rules now, again whenever the settings change, and again when the
+/// project's rules file changes ([`refresh`]), so a test run, which is refused while no rules are
+/// loaded, can start while supervision is on and not while it is off. A project file that does
+/// not parse is logged and the shipped rules alone are registered.
+pub fn install(cx: &mut App) {
     register(cx);
     cx.observe_global::<settings::SettingsStore>(register)
         .detach();

@@ -559,6 +559,7 @@ impl HealContext {
     fn tick(self: &Arc<Self>, cx: &mut App) {
         self.refresh(cx);
         self.start_projects(cx);
+        crate::test_mode::refresh(cx);
         if !self.supervision_on() {
             return;
         }
