@@ -44,6 +44,8 @@ mod usage_waits_tests;
 #[cfg(test)]
 mod wait_command_tests;
 #[cfg(test)]
+mod wait_graph_runs_tests;
+#[cfg(test)]
 mod wait_keeping_tests;
 #[cfg(test)]
 mod wait_participant_tests;
@@ -88,6 +90,7 @@ pub mod trigger_waits;
 pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;
+pub mod wait_graph_runs;
 pub mod wait_keeping;
 pub mod waiting;
 
@@ -135,6 +138,8 @@ struct Registration {
     checks: bool,
     /// Whether the ledger's feed, exporter and writer participant are registered.
     ledger: bool,
+    /// Whether the wait graph's source of run facts is registered.
+    wait_graph: bool,
 }
 
 impl Global for Registration {}
@@ -172,6 +177,14 @@ pub fn init(cx: &mut App) {
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
+    sync_wait_graph(cx);
+    cx.observe_global::<SettingsStore>(sync_wait_graph).detach();
+}
+
+fn sync_wait_graph(cx: &mut App) {
+    let mut registered = cx.default_global::<Registration>().wait_graph;
+    wait_graph_runs::sync(&mut registered, cx);
+    cx.default_global::<Registration>().wait_graph = registered;
 }
 
 fn sync_registration(cx: &mut App) {
@@ -247,6 +260,12 @@ fn observe_run_waits(cx: &mut App) {
         let run = run.clone();
         // After the engine's publish: the pools see the finished node's holds first.
         cx.defer(move |cx| {
+            if wait_graph_runs::enabled(cx)
+                && let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>().cloned()
+                && let Some(project) = engine.run_project_id(&run)
+            {
+                wait_graph_runs::poke(&project, cx);
+            }
             if is_enabled(cx) {
                 ledger::run_changed(&run, cx);
                 engine_waits::keep_run(&run, cx);
