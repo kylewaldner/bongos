@@ -13,9 +13,14 @@ path = "src/bongos_wait_graph.rs"
 doctest = false
 
 [dependencies]
+anyhow.workspace = true
+bongos_wait_graph_model.workspace = true
 gpui.workspace = true
+log.workspace = true
 settings.workspace = true
 
 [dev-dependencies]
+bongos_pools_model.workspace = true
+futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
