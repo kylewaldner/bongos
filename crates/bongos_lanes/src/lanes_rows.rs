@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use bongos_lanes_model::{AreaExemption, DryRun, LaneId, LaneState, PickOutcome, TaskId};
 
-use crate::dry_run::idle_reasons;
+use crate::dry_run::{Arrivals, idle_reasons_with, no_arrivals};
 use crate::lane_control::{DispatcherPhase, LanesStatus};
 use crate::wait_text::WaitTextFormatters;
 
@@ -105,6 +105,18 @@ pub fn lanes_view_rows(
     dry: Option<&DryRun>,
     wait_text: &WaitTextFormatters,
 ) -> LanesViewRows {
+    lanes_view_rows_with(status, facts, dry, wait_text, &no_arrivals)
+}
+
+/// [`lanes_view_rows`] with `arrivals`: a lane's reason carries what the wait graph says of its
+/// task, and an idle lane's what it says of the first task it cannot take.
+pub fn lanes_view_rows_with(
+    status: &LanesStatus,
+    facts: &RowFacts,
+    dry: Option<&DryRun>,
+    wait_text: &WaitTextFormatters,
+    arrivals: Arrivals,
+) -> LanesViewRows {
     let busy = status
         .lanes
         .iter()
@@ -119,7 +131,7 @@ pub fn lanes_view_rows(
         ));
     }
     let idle: BTreeMap<LaneId, String> = dry
-        .map(|dry| idle_reasons(dry, wait_text))
+        .map(|dry| idle_reasons_with(dry, wait_text, arrivals))
         .unwrap_or_default();
     let rows = status
         .lanes
@@ -128,7 +140,13 @@ pub fn lanes_view_rows(
             let reason = match lane.state {
                 LaneState::Running => None,
                 LaneState::Idle => idle.get(&lane.id).cloned(),
-                _ => lane.reason.as_ref().map(|reason| wait_text.text(reason)),
+                _ => lane.reason.as_ref().map(|reason| {
+                    let text = wait_text.text(reason);
+                    match lane.task.as_ref().and_then(arrivals) {
+                        Some(arrival) => arrival.appended_to(&text),
+                        None => text,
+                    }
+                }),
             };
             LaneRow {
                 id: lane.id.clone(),
