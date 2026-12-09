@@ -443,7 +443,9 @@ pub fn enter_on(
         show_toast(workspace, NO_CANVAS.to_string(), cx);
         return;
     };
-    // RET in a review opens the box by the click mode; a double click still enters focus mode.
+    // RET in a review opens the box by the click mode. A double click (`clicked` is `Some`) does
+    // not come here: in a review its first click has already opened the box and the second one
+    // enters focus mode on it.
     if clicked_none && crate::review_clicks::in_review(&view.read(cx).row().task_id, cx) {
         view.update(cx, |view, cx| view.open_selected(None, window, cx));
         return;

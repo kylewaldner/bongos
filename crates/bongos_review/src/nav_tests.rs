@@ -557,15 +557,29 @@ async fn escape_clears_the_node_chip_and_the_hunk_moves_are_free_again(cx: &mut 
             cx,
         )
     });
-    cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(&rig.view, cx), cx));
+    // `reveal` focuses the diff editor, whose own `Esc` binding (`editor: cancel`) is tried first
+    // and lets the key through when it has nothing to cancel.
+    reveal(&rig, "a.rs", Some(1), cx);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     rig.view
         .read_with(cx, |view, _| assert_eq!(view.node_chip(), None));
 
-    reveal(&rig, "a.rs", Some(1), cx);
     step_hunk(&rig, 1, cx);
     assert_eq!(cursor(&rig, cx), ("b.rs".to_string(), 4));
+}
+
+#[gpui::test]
+async fn hunk_indexes_are_the_positions_in_the_hunks_of_the_file(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(cx).await;
+    reveal(&rig, "b.rs", Some(1), cx);
+    rig.view.read_with(cx, |view, cx| {
+        let hunks = view.hunks("b.rs", cx);
+        assert!(!hunks.is_empty());
+        for (position, hunk) in hunks.iter().enumerate() {
+            assert_eq!(hunk.index, position);
+        }
+    });
 }
 
 #[gpui::test]

@@ -886,7 +886,10 @@ impl ReviewView {
     }
 
     /// The place of the cursor in the diff: its file, its line of the head, the right side and the
-    /// hunk that holds the line, when one does. `None` before a file is shown.
+    /// hunk that holds the line, when one does. `None` before a file is shown. The hunk is the
+    /// position in `hunks(file)`, which is the `index` of its summary. The side is always the right
+    /// one: the cursor lives in the head editor, where a deleted line shows as a row with no head
+    /// line of its own, so it reports the line of the head it sits at.
     pub fn place_at_cursor(&self, cx: &App) -> Option<RevealTarget> {
         let diff = self.diff.as_ref()?.read(cx);
         let (file, point) = diff.cursor(cx)?;
