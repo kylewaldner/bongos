@@ -2931,6 +2931,9 @@
     "auto_apply": true,
     // The number of todos on a task after which the builder suggests splitting it.
     "todo_warning": 8,
+    // What to do with a proposal a chat wrote as a text file: "accept" reads it, shows it and
+    // waits for you to apply it; "refuse" rejects it with an error.
+    "chat_text_proposals": "accept",
   },
   "linear": {
     // Whether the Linear sync is on. It is on by default, and a task that is not linked to

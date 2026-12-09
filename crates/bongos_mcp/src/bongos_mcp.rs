@@ -32,7 +32,9 @@ pub use server::{
 #[cfg(unix)]
 pub use sessions::{Registration, SessionRegistry, SessionToken};
 pub use settings::McpSettings;
-pub use tools::{ChatLiveness, DiagramSource, DiagramSourceGlobal};
+pub use tools::{
+    ChatLiveness, DiagramSource, DiagramSourceGlobal, ProposalSink, ProposalSinkGlobal,
+};
 
 use ::settings::Settings as _;
 use gpui::App;

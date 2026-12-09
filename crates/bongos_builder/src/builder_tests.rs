@@ -96,6 +96,17 @@ async fn proposal_files_get_the_proposal_language_and_notes_txt_plain_text(
 }
 
 #[gpui::test]
+async fn chat_text_proposals_default_to_accept(cx: &mut TestAppContext) {
+    use_default_settings(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            TaskBuilderSettings::get_global(cx).chat_text_proposals,
+            settings::ChatTextProposals::Accept
+        );
+    });
+}
+
+#[gpui::test]
 async fn default_settings_parse(cx: &mut TestAppContext) {
     use_default_settings(cx);
     cx.update(|cx| {

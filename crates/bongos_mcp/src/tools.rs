@@ -8,6 +8,7 @@ mod chats;
 mod diagrams;
 mod notes;
 mod outcome;
+mod proposals;
 mod tasks_read;
 mod tasks_write;
 
@@ -26,6 +27,7 @@ use serde_json::Value;
 pub use chats::ChatLiveness;
 pub use diagrams::{DiagramSource, DiagramSourceGlobal, NO_DIAGRAMS_TEXT};
 pub use outcome::OutcomeReporter;
+pub use proposals::{ProposalSink, ProposalSinkGlobal};
 pub use tasks_write::BatchHook;
 
 /// What a handler may read: the work store snapshot and the session that called.
