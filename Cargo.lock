@@ -2516,6 +2516,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_diagram_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_isearch_model",
+ "bongos_review_model",
+ "dugong",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bongos_emacs"
 version = "0.1.0"
 dependencies = [
