@@ -82,7 +82,7 @@ pub(crate) fn input(rows: SupervisionRows) -> SectionsInput {
 }
 
 #[test]
-fn the_watch_list_shows_the_ten_shipped_watchers_with_their_last_report() {
+fn the_watch_list_shows_the_eleven_shipped_watchers_with_their_last_report() {
     let mut rows = SupervisionRows::default();
     rows.alerts
         .push(alert(1, "stall", "run r1 is stalled", AlertState::Woke));
@@ -90,7 +90,7 @@ fn the_watch_list_shows_the_ten_shipped_watchers_with_their_last_report() {
         .push(alert(2, "stall", "run r2 is stalled", AlertState::Woke));
     let sections = SupervisionSections::build(&input(rows));
 
-    assert_eq!(sections.watchers.len(), 10);
+    assert_eq!(sections.watchers.len(), 11);
     for info in &BUILTINS {
         let row = sections
             .watchers
@@ -167,7 +167,7 @@ fn watcher_states_cover_muted_silent_failed_and_scripts() {
     assert_eq!(state("mine").state, WatcherState::Failed("exit 2".into()));
     assert_eq!(state("mine").source, WatcherSource::Script);
     assert!(!state("stall").enabled);
-    assert_eq!(sections.watchers.len(), 11);
+    assert_eq!(sections.watchers.len(), 12);
 
     with.host_silent = true;
     let silent = SupervisionSections::build(&with);
