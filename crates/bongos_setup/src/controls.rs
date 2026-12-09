@@ -87,9 +87,8 @@ pub fn keymap_choices(current: KeymapChoice) -> Vec<ChoiceRow> {
 
 /// The prompt style rows: a modal dialog and the minibuffer.
 pub fn prompt_style_choices() -> Vec<ChoiceRow> {
-    let row = |choice, title, line| {
-        ChoiceRow::new(ChoiceValue::PromptStyle(choice), title, line, false)
-    };
+    let row =
+        |choice, title, line| ChoiceRow::new(ChoiceValue::PromptStyle(choice), title, line, false);
     vec![
         row(
             PromptStyleChoice::Modal,

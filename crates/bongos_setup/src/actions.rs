@@ -36,7 +36,7 @@ pub mod setup {
 pub const OFF_MESSAGE: &str = "First-run setup is off (setup.enabled)";
 
 /// The names of the actions this crate gates, for tests and docs.
-pub const ENABLED_ACTIONS: [&str; 2] = ["setup::RunFirstRunSetup", "zed_actions::settings::OpenGeneral"];
+pub const ENABLED_ACTIONS: [&str; 2] = ["setup::RunFirstRunSetup", "settings::OpenGeneral"];
 
 /// A toast of the setup actions.
 pub struct SetupToast;

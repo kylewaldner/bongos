@@ -134,8 +134,11 @@ async fn setup_dispatch_by_name_toasts_while_off_and_opens_a_page_while_on(
     set_enabled_in(cx, true);
     dispatch("setup::RunFirstRunSetup", cx);
     assert_eq!(page_titles(&workspace, cx), vec!["Setup"]);
-    dispatch("zed_actions::settings::OpenGeneral", cx);
-    assert_eq!(page_titles(&workspace, cx), vec!["Setup", "General settings"]);
+    dispatch("settings::OpenGeneral", cx);
+    assert_eq!(
+        page_titles(&workspace, cx),
+        vec!["Setup", "General settings"]
+    );
 }
 
 fn set_enabled_in(cx: &mut VisualTestContext, enabled: bool) {
@@ -150,11 +153,7 @@ fn set_enabled_in(cx: &mut VisualTestContext, enabled: bool) {
 
 #[test]
 fn keymap_rows_offer_none_only_when_it_is_current() {
-    for current in [
-        KeymapChoice::Emacs,
-        KeymapChoice::Vim,
-        KeymapChoice::VsCode,
-    ] {
+    for current in [KeymapChoice::Emacs, KeymapChoice::Vim, KeymapChoice::VsCode] {
         let rows = keymap_choices(current);
         let titles: Vec<_> = rows.iter().map(|row| row.title.to_string()).collect();
         assert_eq!(titles, ["Emacs", "Vim", "VS Code"]);
@@ -193,7 +192,9 @@ fn the_emacs_and_prompt_lines_carry_the_prd_words() {
     let emacs = rows[0].line.to_string();
     assert_eq!(emacs, EMACS_LINE);
     assert!(emacs.contains("C-c"));
-    assert!(emacs.contains("prefix and the bindings of features 06 to 17; modal prompts work with every keymap"));
+    assert!(emacs.contains(
+        "prefix and the bindings of features 06 to 17; modal prompts work with every keymap"
+    ));
 
     let prompts = prompt_style_choices();
     assert_eq!(prompts[0].title.as_ref(), "Modal dialog");
