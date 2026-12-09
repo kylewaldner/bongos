@@ -139,6 +139,8 @@ mod supervision_view_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
+mod wait_graph_starved_tests;
+#[cfg(test)]
 mod watcher_host_tests;
 #[cfg(test)]
 mod writer_wiring_tests;
@@ -275,6 +277,7 @@ pub fn watch_thresholds(
         linger_minutes: watch.linger_minutes,
         long_hours,
         stuck_hold_hours: watch.stuck_hold_hours,
+        starved_minutes: watch.starved_minutes,
         overrun_cold_minutes: watch.overrun_cold_minutes,
         overrun_extend_factor: watch.overrun_extend_factor,
         overrun_wait_extra: watch.overrun_wait_extra,

@@ -93,6 +93,7 @@ fn the_summary_lists_waits_with_age_pending_decisions_and_the_latest_lane_state(
         needs: None,
         arrival: None,
         count: None,
+        chain: None,
     }];
     let decisions = vec![
         Decision {

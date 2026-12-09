@@ -21,11 +21,13 @@ use bongos_project_repo::{
 };
 use bongos_unattended_model::decisions::{Decision, DecisionStatus, newest_first};
 use bongos_unattended_model::ledger::{LEDGER_NAMESPACE, Row, WAIT_PREFIX, WaitKind, WaitRow};
+use bongos_unattended_model::prereq::PrereqWaitInfo;
 use bongos_unattended_model::secrets::{self, SecretPatterns};
 use bongos_unattended_model::usage::rfc3339;
 use bongos_unattended_model::waiting::{
     GROUP_YOU, WAITING_PREFIX, WaitingKind, WaitingRow, run_rows,
 };
+use bongos_wait_graph_model::{GraphSnapshot, ItemRef};
 use chrono::{DateTime, Utc};
 use gpui::App;
 
@@ -416,6 +418,51 @@ fn decision_row(read: &StateRead) -> Result<Option<WaitingRow>> {
     Ok(Some(row))
 }
 
+/// With the wait graph on, the arrival and the chain of each row as the graph has them; see
+/// [`apply_graph`].
+fn graph_columns(project: &str, infos: &[PrereqWaitInfo], rows: &mut [WaitingRow], cx: &App) {
+    if let Some(snapshot) = bongos_wait_graph::WaitGraph::snapshot(project, cx) {
+        apply_graph(&snapshot, infos, rows);
+    }
+}
+
+/// The graph item a row stands for: a prerequisite row its target task (from `infos`), a run's
+/// attention row (a gate, a question, a stop) or judge halt row the run, a lane row the lane.
+/// `None` for rows the graph has no item for (environment waits, triggers, the dispatcher,
+/// changes, decisions).
+fn graph_item(row: &WaitingRow, infos: &[PrereqWaitInfo]) -> Option<ItemRef> {
+    match row.kind {
+        WaitingKind::Prerequisite => infos
+            .iter()
+            .find(|info| info.key.to_string() == row.key)
+            .map(|info| ItemRef::Task(info.target.clone())),
+        WaitingKind::Attention | WaitingKind::JudgeHalt => Some(ItemRef::Run(row.run.clone())),
+        WaitingKind::Lane => row
+            .run
+            .strip_prefix(LANE_OWNER)
+            .map(|lane| ItemRef::Lane(lane.to_string())),
+        _ => None,
+    }
+}
+
+/// The arrival and the chain of each row's graph item as `snapshot` has them; rows it has no
+/// entry for keep what they say.
+pub(crate) fn apply_graph(
+    snapshot: &GraphSnapshot,
+    infos: &[PrereqWaitInfo],
+    rows: &mut [WaitingRow],
+) {
+    for row in rows.iter_mut() {
+        let Some(item) = graph_item(row, infos) else {
+            continue;
+        };
+        if let Some(verdict) = crate::wait_graph_runs::item_verdict(snapshot, &item) {
+            row.arrival = Some(verdict.arrival_text());
+            row.chain = Some(verdict.chain);
+        }
+    }
+}
+
 impl UnattendedRuns {
     /// Everything of `project` that waits, listed once: every run whose attention is set, its
     /// environment and prerequisite waits, the environment waits of triggers, lanes and the
@@ -428,9 +475,11 @@ impl UnattendedRuns {
             .runs(project, cx)
             .iter()
             .flat_map(|facts| {
-                let infos = waits.infos(facts);
-                let attention = waits.attention(facts);
-                run_rows(&facts.run, &facts.state, &infos, attention.as_ref())
+                let infos = waits.infos(facts, cx);
+                let attention = waits.attention(facts, cx);
+                let mut rows = run_rows(&facts.run, &facts.state, &infos, attention.as_ref());
+                graph_columns(project, &infos, &mut rows, cx);
+                rows
             })
             .collect();
         if let Some(writer) = crate::env::repo_writer(project, cx) {
@@ -438,7 +487,10 @@ impl UnattendedRuns {
                 |read: &StateRead| Ok((environment_items(read, &patterns)?, decision_row(read)?));
             match writer.read(read) {
                 Ok((items, decisions)) => {
-                    rows.extend(items.into_iter().map(|item| item.row));
+                    let mut items: Vec<WaitingRow> =
+                        items.into_iter().map(|item| item.row).collect();
+                    graph_columns(project, &[], &mut items, cx);
+                    rows.extend(items);
                     rows.extend(decisions);
                 }
                 Err(error) => log::warn!("unattended: reading the waiting items: {error:#}"),

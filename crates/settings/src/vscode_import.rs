@@ -248,6 +248,7 @@ impl VsCodeSettings {
             project_profile: None,
             unattended_runs: None,
             supervision: None,
+            wait_graph: None,
             task_checks: None,
             review: None,
             confinement: None,

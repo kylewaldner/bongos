@@ -313,7 +313,7 @@ for key in enabled max_per_job same_key_limit fix_rounds timeout_minutes rerun c
 done
 for key in interval_seconds stall_minutes heartbeat_minutes disk_floor.min_bytes disk_floor.min_percent \
   disk_rearm_percent repeat_minutes wake debounce_seconds linger_minutes script_seconds \
-  host_restarts_per_hour alert_retention_days stuck_hold_hours estimate_history estimate_min_jobs \
+  host_restarts_per_hour alert_retention_days stuck_hold_hours starved_minutes estimate_history estimate_min_jobs \
   estimate_margin_percent overrun_cold_minutes overrun_extend_factor overrun_wait_extra \
   overrun_silence_minutes overrun_stale_minutes overrun_limit_guard_minutes; do
   settings_row "watch\.${key//./\\.}: .+ \((project|user|default)\)"

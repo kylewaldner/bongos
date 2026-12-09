@@ -32,7 +32,7 @@ routes = [{ to = "done" }]
 kind = "success"
 "#;
 
-fn world() -> World {
+pub(super) fn world() -> World {
     let world = World::new();
     write_definition(world.profile(), "gated", GATED);
     world
@@ -56,7 +56,7 @@ pub(super) fn engine_of(world: &World, cx: &mut TestAppContext) -> WorkflowEngin
     WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle)
 }
 
-fn start(
+pub(super) fn start(
     engine: &WorkflowEngine,
     world: &World,
     workflow: &str,

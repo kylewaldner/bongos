@@ -454,6 +454,11 @@ pub struct RowsContext<'a> {
     pub prior: &'a [Row],
     /// Days a refusal row is kept before it is only counted ([`fold_refusals`]).
     pub refusal_retention_days: u64,
+    /// With the wait graph on: the keys of the prerequisite waits that cannot arrive, as the
+    /// graph and the writer's last re-evaluation say. A latched `Other` verdict is then not read
+    /// as truth (the graph's own past answer); 53's own variants still count. `None` with the
+    /// graph off: the run's latch decides, as before.
+    pub graph_cannot_arrive: Option<&'a BTreeSet<NodeKey>>,
 }
 
 fn text(value: &str, patterns: &SecretPatterns) -> String {
@@ -827,7 +832,17 @@ pub fn rows_for(
             Some(Row::Wait(row)) => row.until.clone(),
             _ => None,
         };
-        let cannot_arrive = !open.closed && state.prereq_cannot_arrive.contains_key(&open.key);
+        let latched = state.prereq_cannot_arrive.get(&open.key);
+        let cannot_arrive = !open.closed
+            && match ctx.graph_cannot_arrive {
+                None => latched.is_some(),
+                Some(graph) => {
+                    graph.contains(&open.key)
+                        || latched.is_some_and(|why| {
+                            !matches!(why, bongos_workflow_model::CannotArrive::Other { .. })
+                        })
+                }
+            };
         wait_rows.push(WaitRow {
             run: run.id.clone(),
             n,

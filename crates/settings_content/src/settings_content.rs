@@ -329,6 +329,9 @@ pub struct SettingsContent {
     /// update.
     pub supervision: Option<SupervisionSettingsContent>,
 
+    /// Settings for the wait graph: what every waiting thing is waiting on.
+    pub wait_graph: Option<WaitGraphSettingsContent>,
+
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
 
@@ -2281,6 +2284,16 @@ pub struct UnattendedSamplerContent {
     pub run: String,
 }
 
+/// Settings for the wait graph.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct WaitGraphSettingsContent {
+    /// Whether the wait graph is on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
 /// Settings for supervision.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -2432,6 +2445,11 @@ pub struct SupervisionWatchSettingsContent {
     ///
     /// Default: 4
     pub stuck_hold_hours: Option<u64>,
+    /// Minutes something waits with nothing in front of it moving before it is reported as
+    /// starved.
+    ///
+    /// Default: 60
+    pub starved_minutes: Option<u64>,
     /// Earlier finished jobs an estimated duration is taken from.
     ///
     /// Default: 20

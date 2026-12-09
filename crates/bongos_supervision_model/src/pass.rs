@@ -26,6 +26,8 @@ pub struct Thresholds {
     pub long_hours: u64,
     /// `watch.stuck_hold_hours`.
     pub stuck_hold_hours: u64,
+    /// `watch.starved_minutes`.
+    pub starved_minutes: u64,
     /// `watch.overrun_cold_minutes`.
     pub overrun_cold_minutes: u64,
     /// `watch.overrun_extend_factor`.
@@ -58,6 +60,7 @@ impl Default for Thresholds {
             linger_minutes: 5,
             long_hours: 6,
             stuck_hold_hours: 4,
+            starved_minutes: 60,
             overrun_cold_minutes: 10,
             overrun_extend_factor: 2,
             overrun_wait_extra: 2,
@@ -139,6 +142,18 @@ pub struct WatcherState {
     pub last_heartbeat: Option<Timestamp>,
     pub disk_unarmed: BTreeSet<String>,
     pub queues_seen: BTreeSet<String>,
+    /// The cycles the starved watcher has seen, by key: when each was last seen and whether it
+    /// already raised. A cycle absent from a snapshot is forgotten.
+    #[serde(default)]
+    pub cycles_seen: BTreeMap<String, CycleSighting>,
+}
+
+/// One cycle of the wait graph the starved watcher is holding or has raised.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleSighting {
+    /// The `at` of the last snapshot that had the cycle.
+    pub at: Timestamp,
+    pub raised: bool,
 }
 
 /// The snapshot with the runs `filter` does not allow removed.
@@ -201,6 +216,7 @@ pub fn pass(
         Builtin::WaitingTooLong => waiting_too_long(&ctx),
         Builtin::StuckHolder => stuck_holder(&ctx, state),
         Builtin::Overrun => overrun_pass(&ctx, state),
+        Builtin::Starved => starved(&ctx, state),
     };
     state.last_pass.insert(builtin.name().into(), now);
     lines
@@ -513,6 +529,119 @@ fn queue_exhausted(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
     lines
 }
 
+/// Cycle lines of the starved watcher: a cycle seen in one snapshot is held and raises when the
+/// next snapshot (a later `at`) has it too; it raises once while it stays, and again only after
+/// a snapshot without it.
+fn starved(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
+    let at = ctx.snap.at;
+    let mut lines = Vec::new();
+    let mut present = BTreeSet::new();
+    for cycle in &ctx.snap.cycles {
+        let key = format!("cycle:{}", cycle.key);
+        if !present.insert(key.clone()) {
+            continue;
+        }
+        let sighting = state
+            .cycles_seen
+            .entry(key.clone())
+            .or_insert(CycleSighting { at, raised: false });
+        if sighting.raised || at <= sighting.at {
+            // Raised already, or the very snapshot that first held it again.
+            sighting.at = sighting.at.max(at);
+            continue;
+        }
+        sighting.at = at;
+        sighting.raised = true;
+        let mut text = format!("a cycle of waits: {}", cycle.chain.join(" -> "));
+        if !cycle.breakers.is_empty() {
+            text.push_str(&format!("; to break it: {}", cycle.breakers.join("; ")));
+        }
+        lines.push(ctx.line(Severity::Alert, key, Target::Project, To::Person, text));
+    }
+    state.cycles_seen.retain(|key, _| present.contains(key));
+    lines.extend(starved_items(ctx, state));
+    lines
+}
+
+/// Starved lines of the starved watcher: an item that cannot arrive for longer than
+/// `starved_minutes`, or needs you for longer than the limit of its run, raises one line and then
+/// one each `repeat_minutes` while it holds. A will-arrive item never raises. The line names the
+/// live `stuck:` entry of a task on its chain, if there is one.
+fn starved_items(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
+    let stuck_lines: Vec<stuck::StuckEntry> =
+        stuck::entries(ctx.snap, ctx.th.stuck_hold_hours, ctx.now)
+            .into_iter()
+            .filter(|entry| entry.over)
+            .collect();
+    let mut lines = Vec::new();
+    let mut keys = BTreeSet::new();
+    for arrival in &ctx.snap.arrivals {
+        let held_for = ctx.now - arrival.since;
+        let (limit, verdict) = match arrival.value.as_str() {
+            "cannot-arrive" => (minutes(ctx.th.starved_minutes), "cannot arrive"),
+            "needs-you" => {
+                let run = stuck::item_run(ctx.snap, &arrival.item);
+                (
+                    stuck::limit_ms(ctx.snap, run.as_deref(), ctx.th.stuck_hold_hours),
+                    "needs you",
+                )
+            }
+            _ => continue,
+        };
+        if held_for <= limit {
+            continue;
+        }
+        let key = format!("starved:{}", arrival.item);
+        if !keys.insert(key.clone()) {
+            continue;
+        }
+        // The silence itself is the debounce: the first sighting past the limit raises.
+        let state_key = format!("{key}@");
+        let due = state.debounce.get(&state_key).is_none_or(|seen| {
+            ctx.now - seen.fired_at.unwrap_or(seen.first) >= minutes(ctx.th.repeat_minutes)
+        });
+        if !due {
+            continue;
+        }
+        state.debounce.insert(
+            state_key,
+            debounce::Seen {
+                first: ctx.now,
+                fired_at: Some(ctx.now),
+            },
+        );
+        let mut text = format!(
+            "{} {verdict} since {} ago: {}",
+            arrival.label,
+            duration_text(held_for),
+            arrival.reason
+        );
+        if !arrival.chain.is_empty() {
+            text.push_str(&format!("; the chain: {}", arrival.chain.join(" -> ")));
+        }
+        let holders: Vec<String> = stuck_lines
+            .iter()
+            .filter(|entry| arrival.tasks.contains(&entry.task))
+            .map(|entry| entry.key())
+            .collect();
+        if !holders.is_empty() {
+            text.push_str(&format!("; held by {}", holders.join(", ")));
+        }
+        lines.push(ctx.line(Severity::Alert, key, Target::Project, To::Person, text));
+    }
+    let seen: Vec<String> = keys.into_iter().map(|key| format!("{key}@")).collect();
+    debounce::sweep(&mut state.debounce, "starved:", &seen);
+    // An item no longer starved forgets its last wake once the repeat window is over, so a new
+    // episode long after it recovered is not marked "(again)"; inside the window it stays `again`.
+    let window = minutes(ctx.th.repeat_minutes);
+    state.last_woke.retain(|woke, last| {
+        !woke.starts_with("starved:")
+            || seen.iter().any(|key| woke.starts_with(key.as_str()))
+            || ctx.now - *last < window
+    });
+    lines
+}
+
 fn waiting_too_long(ctx: &Ctx) -> Vec<Line> {
     let long = |since: Timestamp| ctx.now - since >= ctx.th.long_hours as i64 * 3_600_000;
     // A run that owns a live stuck-holder line is spoken for by that watcher.
@@ -614,10 +743,13 @@ pub fn finalize(
         .into_iter()
         .map(|line| {
             let woke_key = format!("{}@{}", line.key, line.target.id());
-            let again = state
-                .last_woke
-                .get(&woke_key)
-                .is_some_and(|last| now - last < minutes(th.repeat_minutes));
+            let previous = state.last_woke.get(&woke_key).copied();
+            let again = previous.is_some_and(|last| now - last < minutes(th.repeat_minutes));
+            let mut text = line.text;
+            // A starved alert delivered again after its window is marked as a repeat.
+            if previous.is_some() && !again && line.key.starts_with("starved:") {
+                text.push_str(" (again)");
+            }
             if !again {
                 state.last_woke.insert(woke_key, now);
             }
@@ -632,7 +764,7 @@ pub fn finalize(
                 target: line.target,
                 severity: line.severity,
                 to: line.to,
-                text: line.text,
+                text,
                 late: line.late,
                 again,
                 notified: false,

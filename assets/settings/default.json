@@ -3271,6 +3271,11 @@
       "samplers": [],
     },
   },
+  // The wait graph: what every waiting thing is waiting on.
+  "wait_graph": {
+    // Whether the wait graph is on.
+    "enabled": true,
+  },
   // Supervision: healing failed runs, watching the lanes and rolling out an update.
   "supervision": {
     // Whether supervision is on. It is on by default: it enables the supervision commands,
@@ -3341,6 +3346,9 @@
       // Hours a stuck owner with no estimate keeps something others wait for before it is
       // reported.
       "stuck_hold_hours": 4,
+      // Minutes something waits with nothing in front of it moving before it is reported as
+      // starved.
+      "starved_minutes": 60,
       // Earlier finished jobs an estimated duration is taken from.
       "estimate_history": 20,
       // Fewest earlier jobs that give an estimate; with fewer there is none.

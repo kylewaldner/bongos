@@ -330,6 +330,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
+| `wait::Explain` (`f shift-s b`) | `ctrl-c f shift-s b` / `ctrl-c f shift-s b` | `ctrl-k b f shift-s b`, `space f shift-s b` / `cmd-k b f shift-s b`, `space f shift-s b` | `ctrl-k b f shift-s b` / `cmd-k b f shift-s b` |
 | `wait::ProbeNow` (`f shift-s e`) | `ctrl-c f shift-s e` / `ctrl-c f shift-s e` | `ctrl-k b f shift-s e`, `space f shift-s e` / `cmd-k b f shift-s e`, `space f shift-s e` | `ctrl-k b f shift-s e` / `cmd-k b f shift-s e` |
 
 ## watch

@@ -56,6 +56,7 @@ pub mod status_item;
 pub mod summary;
 pub mod task_link;
 pub mod tool_policy;
+pub mod wait_arrival;
 pub mod workflow_tests;
 pub mod worktrees;
 
