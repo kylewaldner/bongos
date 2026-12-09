@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 bongos_mcp_model.workspace = true
+bongos_work_model.workspace = true
 gpui.workspace = true
 log.workspace = true
 parking_lot.workspace = true
