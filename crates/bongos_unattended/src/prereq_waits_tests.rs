@@ -41,10 +41,10 @@ use crate::wait_keeping_tests::{FakePools, hold, row};
 
 pub(crate) const SESSION: &str = "sess-prereq-0001";
 const TOP: &str = "00000000-0000-7000-8000-000000000001";
-const OWN: &str = "00000000-0000-7000-8000-000000000002";
-const TARGET: &str = "00000000-0000-7000-8000-000000000003";
+pub(crate) const OWN: &str = "00000000-0000-7000-8000-000000000002";
+pub(crate) const TARGET: &str = "00000000-0000-7000-8000-000000000003";
 const GROUP: &str = "00000000-0000-7000-8000-000000000004";
-const LEAF_A: &str = "00000000-0000-7000-8000-000000000005";
+pub(crate) const LEAF_A: &str = "00000000-0000-7000-8000-000000000005";
 const LEAF_B: &str = "00000000-0000-7000-8000-000000000006";
 const TODO: &str = "00000000-0000-7000-8000-000000000007";
 
@@ -933,7 +933,7 @@ fn after_a_restart_the_log_and_the_notice_row_keep_it_to_one(cx: &mut TestAppCon
 
     let restarted = PrereqWaits::new(world.fake.clone());
     assert_eq!(
-        restarted.arrival(&run_id(1), &work(), &replayed),
+        cx.update(|cx| restarted.arrival(&run_id(1), &work(), &replayed, cx)),
         Arrival::CannotArrive(why.clone())
     );
     let task = cx.update(|cx| restarted.reevaluate_project(PROJECT, cx));
