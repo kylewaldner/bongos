@@ -1,7 +1,9 @@
 //! What an agent can do with a diagram, at the model level: [`AgentApi::read_diagram`] reads a
 //! diagram and its notes as one listing, and [`AgentApi::annotate_node`] appends a section to the
-//! note of a box. Both refuse a human-only diagram when the caller is an agent: its canvas and
-//! notes are hidden from agents, and so is the fact that they exist.
+//! note of a box. For an agent a human-only diagram answers exactly as an unknown slug does (no
+//! diagrams), so its existence is hidden too. Of a shared diagram an agent reaches only the
+//! Markdown notes under `notes/<slug>/` that are themselves shared; a box whose note is human-only
+//! reads as having none and refuses an annotation.
 //!
 //! An annotation is one note write and nothing else: the canvas file is not written (a note a box
 //! does not name yet is still the box's note, by its file name). An existing note is appended to
@@ -53,14 +55,16 @@ pub enum Author {
 /// Why a call of the agent api did nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentError {
-    /// The diagram is human-only, or whether it is could not be checked.
-    Hidden {
-        slug: String,
-    },
+    /// The task has no such diagram for this caller: an agent gets this for a human-only diagram
+    /// too, so the two cannot be told apart.
     NoDiagram {
         slug: String,
     },
     NoBox {
+        id: String,
+    },
+    /// The note of the box is human-only, or is not a note an agent may write.
+    NoteHidden {
         id: String,
     },
     BadName {
@@ -73,9 +77,11 @@ pub enum AgentError {
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Hidden { slug } => write!(f, "The diagram {slug} is not shared with agents"),
             Self::NoDiagram { slug } => write!(f, "No diagrams: this task has no diagram {slug}"),
             Self::NoBox { id } => write!(f, "The diagram has no box {id}"),
+            Self::NoteHidden { id } => {
+                write!(f, "The note of the box {id} is not shared with agents")
+            }
             Self::BadName { name } => write!(f, "{name} cannot name a diagram or a box"),
             Self::EmptyText => write!(f, "Nothing to add to the note"),
             Self::Failed(reason) => write!(f, "Could not write the note: {reason}"),
@@ -118,31 +124,57 @@ impl AgentApi {
         )
     }
 
-    /// Whether the diagram `slug` of `task` may be shown to `author`. Agents see shared diagrams
-    /// only; when the work store cannot say, the diagram is not shared.
+    /// What `author` may reach of the diagram `slug` of `task`. Agents see shared diagrams only,
+    /// and of those only the shared notes; when the work store cannot say, the diagram is not
+    /// shared. A human-only diagram is answered like one that does not exist.
     fn check(
         &self,
         task: &TaskRef,
         slug: &str,
         author: Author,
         cx: &App,
-    ) -> Result<(), AgentError> {
+    ) -> Result<Access, AgentError> {
         if author == Author::Person {
-            return Ok(());
+            return Ok(Access {
+                dir: task.dir.clone(),
+                rules: None,
+            });
         }
-        let hidden = || AgentError::Hidden {
+        let missing = || AgentError::NoDiagram {
             slug: slug.to_string(),
         };
         let tree = self
             .work
             .as_ref()
             .and_then(|work| work.read(cx).snapshot())
-            .ok_or_else(hidden)?;
-        let found = tree.task_by_id(&task.id).ok_or_else(hidden)?;
+            .ok_or_else(missing)?;
+        let found = tree.task_by_id(&task.id).ok_or_else(missing)?;
         match diagram_visibility(found, slug) {
-            Visibility::Shared => Ok(()),
-            Visibility::HumanOnly => Err(hidden()),
+            Visibility::Shared => {}
+            Visibility::HumanOnly => return Err(missing()),
         }
+        let mut explicit = HashMap::new();
+        for entry in found
+            .artifacts
+            .iter()
+            .flat_map(|manifest| manifest.artifacts.iter())
+        {
+            if let Some(visibility) = entry.visibility {
+                explicit.entry(entry.path.clone()).or_insert(visibility);
+            }
+        }
+        let default = found
+            .file
+            .as_ref()
+            .map_or(Visibility::HumanOnly, |file| file.default_visibility);
+        Ok(Access {
+            dir: found.dir.clone(),
+            rules: Some(NoteRules {
+                slug: slug.to_string(),
+                explicit,
+                default,
+            }),
+        })
     }
 
     /// The diagram `slug` of `task` with its notes, for an agent. A task with no such diagram gives
@@ -153,13 +185,17 @@ impl AgentApi {
         slug: &str,
         cx: &mut App,
     ) -> Task<Result<DiagramListing, AgentError>> {
-        if let Err(error) =
-            check_name(slug).and_then(|()| self.check(task, slug, Author::Agent, cx))
+        let access = match check_name(slug).and_then(|()| self.check(task, slug, Author::Agent, cx))
         {
-            return Task::ready(Err(error));
-        }
-        let (dir, slug) = (task.dir.clone(), slug.to_string());
-        cx.background_spawn(async move { read_listing(&dir, &slug) })
+            Ok(access) => access,
+            // A human-only diagram answers as an unknown one does.
+            Err(AgentError::NoDiagram { slug }) => {
+                return Task::ready(Ok(DiagramListing::none(&slug)));
+            }
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let slug = slug.to_string();
+        cx.background_spawn(async move { read_listing(&access, &slug) })
     }
 
     /// Appends a `## <date> (agent)` section holding `text` to the note of the box `box_id` of the
@@ -176,35 +212,30 @@ impl AgentApi {
         let checked = check_name(slug)
             .and_then(|()| check_name(box_id))
             .and_then(|()| self.check(task, slug, author, cx))
-            .and_then(|()| {
+            .and_then(|access| {
                 if text.trim().is_empty() {
                     Err(AgentError::EmptyText)
                 } else {
-                    Ok(())
+                    Ok(access)
                 }
             });
-        if let Err(error) = checked {
-            return Task::ready(Err(error));
-        }
+        let access = match checked {
+            Ok(access) => access,
+            Err(error) => return Task::ready(Err(error)),
+        };
         let api = self.clone();
-        let (task, slug, id, text) = (
-            task.clone(),
-            slug.to_string(),
-            box_id.to_string(),
-            text.to_string(),
-        );
+        let task = TaskRef {
+            id: task.id.clone(),
+            dir: access.dir.clone(),
+        };
+        let (slug, id, text) = (slug.to_string(), box_id.to_string(), text.to_string());
         cx.spawn(async move |cx| {
             let _turn = ANNOTATE_LOCK.lock().await;
             let step = {
-                let (dir, slug, id, text, clock) = (
-                    task.dir.clone(),
-                    slug.clone(),
-                    id.clone(),
-                    text.clone(),
-                    api.clock.clone(),
-                );
+                let (slug, id, text, clock) =
+                    (slug.clone(), id.clone(), text.clone(), api.clock.clone());
                 cx.background_executor()
-                    .spawn(async move { first_step(&dir, &slug, &id, &text, clock.as_ref()) })
+                    .spawn(async move { first_step(&access, &slug, &id, &text, clock.as_ref()) })
                     .await?
             };
             let note = match step {
@@ -299,13 +330,44 @@ enum Step {
     Create { key: String, text: String },
 }
 
+/// What a caller may reach: the directory of its task, and for an agent the rules of its notes.
+#[derive(Clone)]
+struct Access {
+    dir: PathBuf,
+    /// `None` for the person at the keyboard, who may reach every note.
+    rules: Option<NoteRules>,
+}
+
+impl Access {
+    fn allows(&self, note: &str) -> bool {
+        self.rules.as_ref().is_none_or(|rules| rules.allows(note))
+    }
+}
+
+/// Which notes of a shared diagram an agent may reach: Markdown files under `notes/<slug>/`
+/// whose own manifest visibility (else the task's default) is shared.
+#[derive(Clone)]
+struct NoteRules {
+    slug: String,
+    explicit: HashMap<String, Visibility>,
+    default: Visibility,
+}
+
+impl NoteRules {
+    fn allows(&self, note: &str) -> bool {
+        notes::agent_note_path(&self.slug, note)
+            && self.explicit.get(note).copied().unwrap_or(self.default) == Visibility::Shared
+    }
+}
+
 fn first_step(
-    dir: &Path,
+    access: &Access,
     slug: &str,
     id: &str,
     body: &str,
     clock: &dyn Clock,
 ) -> Result<Step, AgentError> {
+    let dir = access.dir.as_path();
     let diagram = disk::load(&disk::canvas_path(dir, slug))
         .map_err(|error| AgentError::Failed(error.to_string()))?
         .ok_or_else(|| AgentError::NoDiagram {
@@ -316,7 +378,12 @@ fn first_step(
         .iter()
         .find(|node| node.id == id)
         .ok_or_else(|| AgentError::NoBox { id: id.to_string() })?;
-    match notes::target_of(dir, slug, node) {
+    let target = notes::target_of(dir, slug, node);
+    let (Target::Existing(key) | Target::New(key)) = &target;
+    if !access.allows(key) {
+        return Err(AgentError::NoteHidden { id: id.to_string() });
+    }
+    match target {
         Target::Existing(key) => {
             let file = notes::note_file(dir, &key)
                 .ok_or_else(|| AgentError::Failed(format!("{key} is not a path in the task")))?;
@@ -349,7 +416,8 @@ fn ensure_section(dir: &Path, key: &str, body: &str, clock: &dyn Clock) -> Resul
         .map_err(|error| AgentError::Failed(format!("{key}: {error}")))
 }
 
-fn read_listing(dir: &Path, slug: &str) -> Result<DiagramListing, AgentError> {
+fn read_listing(access: &Access, slug: &str) -> Result<DiagramListing, AgentError> {
+    let dir = access.dir.as_path();
     let Some(diagram) = disk::load(&disk::canvas_path(dir, slug))
         .map_err(|error| AgentError::Failed(error.to_string()))?
     else {
@@ -358,7 +426,7 @@ fn read_listing(dir: &Path, slug: &str) -> Result<DiagramListing, AgentError> {
     let found = notes::read_notes(dir, slug, &diagram);
     let mut facts = HashMap::new();
     for group in &found.boxes {
-        let Some(row) = group.notes.first() else {
+        let Some(row) = group.notes.iter().find(|row| access.allows(&row.path)) else {
             continue;
         };
         let Some(file) = notes::note_file(dir, &row.path) else {

@@ -119,6 +119,14 @@ pub fn note_file(task_dir: &Path, note: &str) -> Option<PathBuf> {
     (inside && !note.is_empty()).then(|| task_dir.join(relative))
 }
 
+/// Whether an agent may read or append to `note`: a Markdown file under `notes/<slug>/` of the
+/// task, whatever a canvas says its box's note is.
+pub fn agent_note_path(slug: &str, note: &str) -> bool {
+    note.starts_with(&format!("{NOTES_DIR}/{slug}/"))
+        && note.ends_with(".md")
+        && note_file(Path::new(""), note).is_some()
+}
+
 /// Whether the box id can be the name of a note file: one plain name, not hidden.
 pub fn valid_box_id(id: &str) -> bool {
     !id.is_empty()

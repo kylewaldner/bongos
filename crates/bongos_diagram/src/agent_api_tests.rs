@@ -415,12 +415,12 @@ async fn a_human_only_diagram_is_not_in_the_session_context_and_both_calls_refus
 
     let read = cx
         .update(|cx| api(&work, None).read_diagram(&task_of(&task), "flow", cx))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(
         read,
-        Err(AgentError::Hidden {
-            slug: "flow".to_string()
-        })
+        listing::DiagramListing::none("flow"),
+        "a human-only diagram reads like an unknown slug"
     );
     let notes_before = read_notes_dir(&task);
     let annotate = cx
@@ -435,7 +435,31 @@ async fn a_human_only_diagram_is_not_in_the_session_context_and_both_calls_refus
             )
         })
         .await;
-    assert!(matches!(annotate, Err(AgentError::Hidden { .. })));
+    assert_eq!(
+        annotate,
+        Err(AgentError::NoDiagram {
+            slug: "flow".to_string()
+        }),
+        "the same answer as for an unknown slug"
+    );
+    let unknown = cx
+        .update(|cx| {
+            api(&work, None).annotate_node(
+                &task_of(&task),
+                "nope",
+                "save",
+                "a thought",
+                Author::Agent,
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(
+        unknown,
+        Err(AgentError::NoDiagram {
+            slug: "nope".to_string()
+        })
+    );
     assert_eq!(read_notes_dir(&task), notes_before, "nothing was written");
     // The owner may still annotate their own diagram.
     let owner = cx
@@ -464,4 +488,119 @@ fn read_notes_dir(task: &Path) -> Vec<String> {
         .unwrap_or_default();
     names.sort();
     names
+}
+
+#[gpui::test]
+async fn a_human_only_note_of_a_shared_diagram_is_skipped_by_read_and_refused_by_annotate(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    write(
+        &task.join("notes/flow/validate.md"),
+        "# Validate input\n\nSecret thoughts.\n",
+    );
+    write(
+        &task.join("notes/flow/save.md"),
+        "# Save\n\nOpen thoughts.\n",
+    );
+    write(
+        &task.join("artifacts.toml"),
+        "schema = 1\n\n[[artifact]]\npath = \"notes/flow/validate.md\"\n\
+         description = \"\"\nvisibility = \"human-only\"\n",
+    );
+    let work = work_store(cx, &root).await;
+
+    let listing = cx
+        .update(|cx| api(&work, None).read_diagram(&task_of(&task), "flow", cx))
+        .await
+        .unwrap();
+    let text = listing::render(&listing);
+    assert!(text.contains("Open thoughts."), "{text}");
+    assert!(!text.contains("Secret thoughts."), "{text}");
+    assert!(!text.contains("notes/flow/validate.md"), "{text}");
+
+    let before = read(&task, "notes/flow/validate.md");
+    let refused = cx
+        .update(|cx| {
+            api(&work, None).annotate_node(
+                &task_of(&task),
+                "flow",
+                "validate",
+                "a thought",
+                Author::Agent,
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(
+        refused,
+        Err(AgentError::NoteHidden {
+            id: "validate".to_string()
+        })
+    );
+    assert_eq!(read(&task, "notes/flow/validate.md"), before);
+    let shared = cx
+        .update(|cx| {
+            api(&work, None).annotate_node(
+                &task_of(&task),
+                "flow",
+                "save",
+                "a thought",
+                Author::Agent,
+                cx,
+            )
+        })
+        .await;
+    assert!(shared.is_ok(), "{shared:?}");
+}
+
+#[gpui::test]
+async fn a_box_naming_a_file_outside_the_notes_is_neither_read_nor_appended_to_by_an_agent(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let mut diagram = flow();
+    for (id, path) in [("save", "task.toml"), ("lonely", "notes/other/x.md")] {
+        let node = diagram.nodes.iter_mut().find(|node| node.id == id).unwrap();
+        node.bongos = Some(NodeMeta {
+            note: Some(path.to_string()),
+            ..NodeMeta::default()
+        });
+    }
+    write(&canvas_path(&task, "flow"), &render(&diagram));
+    write(&task.join("notes/other/x.md"), "# Other\n\nElsewhere.\n");
+    let work = work_store(cx, &root).await;
+
+    let listing = cx
+        .update(|cx| api(&work, None).read_diagram(&task_of(&task), "flow", cx))
+        .await
+        .unwrap();
+    let text = listing::render(&listing);
+    assert!(!text.contains("goal = "), "{text}");
+    assert!(!text.contains("Elsewhere."), "{text}");
+
+    let task_toml_before = read(&task, "task.toml");
+    for id in ["save", "lonely"] {
+        let refused = cx
+            .update(|cx| {
+                api(&work, None).annotate_node(
+                    &task_of(&task),
+                    "flow",
+                    id,
+                    "a thought",
+                    Author::Agent,
+                    cx,
+                )
+            })
+            .await;
+        assert_eq!(refused, Err(AgentError::NoteHidden { id: id.to_string() }));
+    }
+    assert_eq!(read(&task, "task.toml"), task_toml_before);
+    assert_eq!(read(&task, "notes/other/x.md"), "# Other\n\nElsewhere.\n");
 }

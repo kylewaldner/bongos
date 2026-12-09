@@ -10,11 +10,14 @@ use std::path::Path;
 use bongos_chat::model::timestamp_utc;
 use bongos_chat::{ChatRuntime, SendError, SendOptions, Sent};
 use bongos_diagram_model::DiagramKind;
+use bongos_work::WorkStore;
+use bongos_work_model::Visibility;
 use gpui::{App, Context, Task, Window};
 use workspace::Workspace;
 
 use crate::actions::{NO_DIAGRAM_MESSAGE, show_toast};
 use crate::store::DiagramStore;
+use crate::store::artifacts::diagram_visibility;
 use crate::store::disk::canvas_path;
 
 /// What the person asks the chat for, after the canvas path.
@@ -22,6 +25,21 @@ pub const REQUEST: &str = "Respond to my notes on this diagram";
 
 /// The toast when the task has no running chat and the diagram is not a review.
 pub const NO_CHAT_MESSAGE: &str = "No running chat on this task";
+
+/// The toast when the diagram is human-only: its path is not put into an agent's chat.
+pub const NOT_SHARED_MESSAGE: &str = "This diagram is not shared with agents";
+
+/// Whether the diagram `slug` of the task `task_id` is shared with agents. When the work store
+/// cannot say, it is not.
+fn shared_with_agents(task_id: &str, slug: &str, cx: &App) -> bool {
+    WorkStore::global(cx)
+        .and_then(|work| work.read(cx).snapshot())
+        .and_then(|tree| {
+            let task = tree.task_by_id(task_id)?;
+            Some(diagram_visibility(task, slug) == Visibility::Shared)
+        })
+        .unwrap_or(false)
+}
 
 /// The line `diagram: send to chat` puts in the chat.
 pub fn message(canvas: &Path) -> String {
@@ -135,6 +153,10 @@ pub fn send_to_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
         show_toast(workspace, NO_DIAGRAM_MESSAGE.to_string(), cx);
         return;
     };
+    if !shared_with_agents(&active.task_id, &active.slug, cx) {
+        show_toast(workspace, NOT_SHARED_MESSAGE.to_string(), cx);
+        return;
+    }
     let line = message(&canvas_path(&active.task_dir, &active.slug));
     match plan(running_chats(&active.task_id, cx), review) {
         Plan::Send(id) => deliver(bongos_chat::send, &id, line, cx).detach(),
