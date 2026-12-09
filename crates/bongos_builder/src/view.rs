@@ -103,6 +103,25 @@ pub(crate) struct Analysis {
     facts: HashMap<String, Fact>,
 }
 
+/// What [`analyze`] validates proposal `number` of the task `task_id` against.
+pub(crate) fn checks(
+    number: u32,
+    task_id: &str,
+    todo_warning: u32,
+    workflow_names: &KnownNames,
+) -> Checks {
+    Checks {
+        workflows: workflow_names.workflows.as_deref().cloned(),
+        check_sets: workflow_names.check_sets.as_deref().cloned(),
+        todo_warning: todo_warning as usize,
+        file: Some(ProposalFile {
+            number,
+            task_id: task_id.to_string(),
+        }),
+        cross_task_edges: workflow_names.cross_task_edges,
+    }
+}
+
 /// Parses `text`, validates it as proposal `number` of the task `task_id`, and diffs it against
 /// `tree` and the running work `live` for the marks, so a split of a leaf with a running chat
 /// shows as `kept`. With `chat_text` set to refuse (`task_builder.chat_text_proposals`), a file
@@ -119,16 +138,7 @@ pub(crate) fn analyze(
     workflow_names: KnownNames,
 ) -> Analysis {
     let parsed = parse(text);
-    let checks = Checks {
-        workflows: workflow_names.workflows.as_deref().cloned(),
-        check_sets: workflow_names.check_sets.as_deref().cloned(),
-        todo_warning: todo_warning as usize,
-        file: Some(ProposalFile {
-            number,
-            task_id: task_id.to_string(),
-        }),
-        cross_task_edges: workflow_names.cross_task_edges,
-    };
+    let checks = checks(number, task_id, todo_warning, &workflow_names);
     let mut problems = parsed.problems.clone();
     problems.extend(validate(&parsed, tree, &checks));
     if chat_text == ChatTextProposals::Refuse

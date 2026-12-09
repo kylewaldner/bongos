@@ -16,6 +16,8 @@ doctest = false
 anyhow.workspace = true
 bongos_builder_model.workspace = true
 bongos_chat.workspace = true
+bongos_mcp.workspace = true
+bongos_mcp_model.workspace = true
 bongos_project_repo.workspace = true
 bongos_prompts.workspace = true
 bongos_work.workspace = true
@@ -30,6 +32,7 @@ paths.workspace = true
 project.workspace = true
 settings.workspace = true
 ui.workspace = true
+uuid.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
