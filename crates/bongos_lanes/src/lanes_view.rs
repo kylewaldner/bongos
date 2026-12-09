@@ -21,7 +21,7 @@ use futures::channel::mpsc;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use settings::Settings as _;
 use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, v_flex};
@@ -325,6 +325,9 @@ pub struct LanesView {
     clock: Rc<dyn Fn() -> DateTime<Utc>>,
     _dry_task: Option<Task<()>>,
     _changes_task: Option<Task<()>>,
+    /// Rebuilds the rows when the wait graph publishes, so an arrival changes within one update
+    /// even when no lanes event comes (a pool release).
+    _graph_subscription: Option<Subscription>,
 }
 
 impl LanesView {
@@ -358,8 +361,13 @@ impl LanesView {
             clock,
             _dry_task: None,
             _changes_task: None,
+            _graph_subscription: None,
         };
         view.refresh(cx);
+        let this = cx.weak_entity();
+        view._graph_subscription = bongos_wait_graph::WaitGraph::observe(cx, move |cx| {
+            this.update(cx, |this, cx| this.rebuild(cx)).ok();
+        });
         cx.observe_global::<SectionsChanged>(|this, cx| this.refresh(cx))
             .detach();
         view._changes_task = view.source.changes().map(|mut changes| {

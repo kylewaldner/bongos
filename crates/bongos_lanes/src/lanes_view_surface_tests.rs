@@ -449,6 +449,112 @@ async fn the_view_reads_again_when_the_lanes_change(cx: &mut TestAppContext) {
     assert_eq!(goal(cx).as_deref(), Some("goal of second"));
 }
 
+/// A wait-graph source that answers with the facts the test sets.
+struct GraphFacts(std::cell::RefCell<bongos_wait_graph_model::Facts>);
+
+impl bongos_wait_graph::EdgeSource for GraphFacts {
+    fn name(&self) -> String {
+        "test".to_string()
+    }
+
+    fn collect(
+        &self,
+        _project: &str,
+        _cx: &mut App,
+    ) -> Task<Result<bongos_wait_graph_model::Facts>> {
+        Task::ready(Ok(self.0.borrow().clone()))
+    }
+}
+
+/// `task` waits on `to`.
+fn graph_facts(task: &str, to: bongos_wait_graph_model::Target) -> bongos_wait_graph_model::Facts {
+    use bongos_wait_graph_model::{Edge, EdgeKind, Facts, ItemRef, Mode};
+    Facts {
+        items: vec![(ItemRef::Task(task.to_string()), task.to_string())],
+        edges: vec![Edge {
+            from: ItemRef::Task(task.to_string()),
+            to,
+            kind: EdgeKind::Capacity,
+            mode: Mode::All,
+            why: String::new(),
+        }],
+    }
+}
+
+/// A lane waiting in a pool, whose arrival is read from the wait graph of `demo`.
+struct GraphSource;
+
+impl LanesSource for GraphSource {
+    fn status(&self, _cx: &App) -> Result<LanesStatus> {
+        let mut lane = lane_status(1, LaneState::Waiting);
+        lane.reason = Some(WaitReason::Pool {
+            name: "gpu".to_string(),
+            detail: String::new(),
+        });
+        lane.task = Some(TaskId::new("usage"));
+        Ok(LanesStatus {
+            phase: Some(DispatcherPhase::Running),
+            table_commit: None,
+            table_wait: None,
+            lanes: vec![lane],
+        })
+    }
+
+    fn arrival(&self, task: &TaskId, cx: &App) -> Option<bongos_work::ItemArrival> {
+        let snapshot = bongos_wait_graph::WaitGraph::snapshot("demo", cx)?;
+        bongos_work::item_arrival(
+            &snapshot,
+            &bongos_wait_graph::ItemRef::Task(task.0.clone()),
+            snapshot.at,
+        )
+    }
+}
+
+// A new snapshot (a pool released, with no lanes event) changes the lane's arrival within one
+// update: the view rebuilds when the graph publishes.
+#[gpui::test]
+async fn the_view_rebuilds_when_the_wait_graph_publishes(cx: &mut TestAppContext) {
+    use bongos_wait_graph_model::Target;
+    let (workspace, cx) = workspace_window(cx).await;
+    let source = Rc::new(GraphFacts(std::cell::RefCell::new(graph_facts(
+        "usage",
+        Target::Never {
+            reason: "the pool is gone".to_string(),
+        },
+    ))));
+    cx.update(|_, cx| {
+        bongos_wait_graph::WaitGraph::init_with_clock(Arc::new(|| 5_000), cx);
+        bongos_wait_graph::WaitGraph::register_source(source.clone(), cx);
+        bongos_wait_graph::WaitGraph::poke("demo", cx);
+    });
+    cx.run_until_parked();
+    let view = open_view_with_clock(
+        Rc::new(GraphSource),
+        clock_at("2026-03-01T10:00:00Z"),
+        &workspace,
+        cx,
+    );
+    cx.run_until_parked();
+    let reason = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            view.rows().unwrap().rows[0].reason.clone().unwrap()
+        })
+    };
+    assert!(reason(cx).contains("cannot arrive"), "{}", reason(cx));
+
+    *source.0.borrow_mut() = graph_facts(
+        "usage",
+        Target::Running {
+            what: "a free slot".to_string(),
+        },
+    );
+    cx.update(|_, cx| bongos_wait_graph::WaitGraph::poke("demo", cx));
+    cx.run_until_parked();
+    let after = reason(cx);
+    assert!(after.contains("will arrive"), "{after}");
+    assert!(!after.contains("cannot arrive"), "{after}");
+}
+
 #[gpui::test]
 async fn the_keys_act_on_the_row_at_point(cx: &mut TestAppContext) {
     use crate::lanes_view::LanesViewCommand;
