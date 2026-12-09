@@ -142,6 +142,18 @@ pub struct WatcherState {
     pub last_heartbeat: Option<Timestamp>,
     pub disk_unarmed: BTreeSet<String>,
     pub queues_seen: BTreeSet<String>,
+    /// The cycles the starved watcher has seen, by key: when each was last seen and whether it
+    /// already raised. A cycle absent from a snapshot is forgotten.
+    #[serde(default)]
+    pub cycles_seen: BTreeMap<String, CycleSighting>,
+}
+
+/// One cycle of the wait graph the starved watcher is holding or has raised.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleSighting {
+    /// The `at` of the last snapshot that had the cycle.
+    pub at: Timestamp,
+    pub raised: bool,
 }
 
 /// The snapshot with the runs `filter` does not allow removed.
@@ -204,6 +216,7 @@ pub fn pass(
         Builtin::WaitingTooLong => waiting_too_long(&ctx),
         Builtin::StuckHolder => stuck_holder(&ctx, state),
         Builtin::Overrun => overrun_pass(&ctx, state),
+        Builtin::Starved => starved(&ctx, state),
     };
     state.last_pass.insert(builtin.name().into(), now);
     lines
@@ -513,6 +526,39 @@ fn queue_exhausted(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
             ));
         }
     }
+    lines
+}
+
+/// Cycle lines of the starved watcher: a cycle seen in one snapshot is held and raises when the
+/// next snapshot (a later `at`) has it too; it raises once while it stays, and again only after
+/// a snapshot without it.
+fn starved(ctx: &Ctx, state: &mut WatcherState) -> Vec<Line> {
+    let at = ctx.snap.at;
+    let mut lines = Vec::new();
+    let mut present = BTreeSet::new();
+    for cycle in &ctx.snap.cycles {
+        let key = format!("cycle:{}", cycle.key);
+        if !present.insert(key.clone()) {
+            continue;
+        }
+        let sighting = state
+            .cycles_seen
+            .entry(key.clone())
+            .or_insert(CycleSighting { at, raised: false });
+        if sighting.raised || at <= sighting.at {
+            // Raised already, or the very snapshot that first held it again.
+            sighting.at = sighting.at.max(at);
+            continue;
+        }
+        sighting.at = at;
+        sighting.raised = true;
+        let mut text = format!("a cycle of waits: {}", cycle.chain.join(" -> "));
+        if !cycle.breakers.is_empty() {
+            text.push_str(&format!("; to break it: {}", cycle.breakers.join("; ")));
+        }
+        lines.push(ctx.line(Severity::Alert, key, Target::Project, To::Person, text));
+    }
+    state.cycles_seen.retain(|key, _| present.contains(key));
     lines
 }
 
