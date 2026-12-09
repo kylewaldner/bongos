@@ -44,6 +44,7 @@ mod structure;
 mod text_views;
 mod verify_commands;
 mod view;
+mod wait_arrival;
 mod working_copy_commands;
 mod worktrees;
 
@@ -57,7 +58,9 @@ use gpui::{App, AppContext as _, Entity, Global};
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
-pub use blockers::{BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text};
+pub use blockers::{
+    BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
+};
 pub use changes::CHANGES_INTERVAL;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};
@@ -104,6 +107,7 @@ pub use store::{
     WorkStoreEvent, WriteError,
 };
 pub use text_views::{open_file_at_line, open_following_text};
+pub use wait_arrival::{ItemArrival, item_arrival, task_arrival};
 pub use working_copy_commands::{
     change_at_point, edit_in_working_copy, land_with_mark, working_copy_open_path,
     working_copy_to_edit,

@@ -30,7 +30,7 @@ use workspace::item::{Item, ItemEvent};
 
 use crate::LanesSettings;
 use crate::lane_control::{LanesStatus, status_from_read};
-use crate::lanes_rows::{LanesViewRows, RowFacts, lanes_view_rows, time_in_job};
+use crate::lanes_rows::{LanesViewRows, RowFacts, lanes_view_rows_with, time_in_job};
 use crate::read_modes::{load, read_pick_state};
 use crate::wait_text::{WaitTextFn, WaitTextFormatters};
 
@@ -201,6 +201,11 @@ pub trait LanesSource {
     fn exemption_text(&self, _exemption: &bongos_lanes_model::AreaExemption, _cx: &App) -> String {
         String::new()
     }
+    /// What the wait graph says of a task, appended to its lane's wait. `None` for a source with
+    /// no graph, with the graph off, or for a task the graph does not know.
+    fn arrival(&self, _task: &TaskId, _cx: &App) -> Option<bongos_work::ItemArrival> {
+        None
+    }
     /// A stream that yields whenever the lanes' state changed, so the view reads again. `None`
     /// for a source that cannot tell.
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
@@ -246,6 +251,10 @@ impl LanesSource for StoreLanes {
             Some(graph) => exemption.text(&graph),
             None => format!("allowed in area `{}`", exemption.tag),
         }
+    }
+
+    fn arrival(&self, task: &TaskId, cx: &App) -> Option<bongos_work::ItemArrival> {
+        bongos_work::task_arrival(&self.repo.location().id, &task.0, cx)
     }
 
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
@@ -416,7 +425,7 @@ impl LanesView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         if let Some(status) = &self.status {
             let source = &self.source;
-            let mut rows = lanes_view_rows(
+            let mut rows = lanes_view_rows_with(
                 status,
                 &RowFacts {
                     goal: &|task| source.goal(task, cx),
@@ -425,6 +434,7 @@ impl LanesView {
                 },
                 self.dry.as_ref(),
                 &WaitTextFormatters::global(cx),
+                &|task| source.arrival(task, cx),
             );
             let now = (self.clock)();
             for row in &mut rows.rows {

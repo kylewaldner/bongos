@@ -7,6 +7,7 @@ use bongos_lanes_model::{LaneId, LaneState, TaskId};
 use bongos_project_repo::{SplitMaster, WAITING_MASTER_SPLIT};
 use serde_json::{Value, json};
 
+use crate::dry_run::{Arrivals, no_arrivals};
 use crate::lane_control::{DispatcherPhase, LanesStatus};
 use crate::wait_text::WaitTextFormatters;
 
@@ -57,6 +58,18 @@ pub fn status_doc_with(
     facts: &StatusFacts,
     wait_text: &WaitTextFormatters,
 ) -> Value {
+    status_doc_with_arrivals(status, facts, wait_text, &no_arrivals)
+}
+
+/// [`status_doc_with`] with an additive `arrival` object (`value`, `text`, `chain`, `since`,
+/// `as_of`) on each lane that has a reason and a task `arrivals` knows. A lane without one has no
+/// `arrival` key at all, never `null`, so the document is unchanged with no graph.
+pub fn status_doc_with_arrivals(
+    status: &LanesStatus,
+    facts: &StatusFacts,
+    wait_text: &WaitTextFormatters,
+    arrivals: Arrivals,
+) -> Value {
     let count = |state: LaneState| {
         status
             .lanes
@@ -76,7 +89,11 @@ pub fn status_doc_with(
             } else {
                 lane.reason.as_ref().map(|reason| wait_text.text(reason))
             };
-            json!({
+            let arrival = reason
+                .as_ref()
+                .and(lane.task.as_ref())
+                .and_then(arrivals);
+            let mut entry = json!({
                 "id": lane.id.to_string(),
                 "kind": lane.id.kind,
                 "state": state_name(lane.state),
@@ -88,7 +105,11 @@ pub fn status_doc_with(
                 "run_lifecycle": lane.job.as_ref().and_then(|job| (facts.run_lifecycle)(&job.run_id)),
                 "job_started": lane.job.as_ref().map(|job| job.started.clone()),
                 "jobs_done": lane.jobs_done,
-            })
+            });
+            if let Some(arrival) = arrival {
+                entry["arrival"] = arrival.json();
+            }
+            entry
         })
         .collect();
     let mut doc = json!({

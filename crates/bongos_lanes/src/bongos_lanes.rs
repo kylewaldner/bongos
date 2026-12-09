@@ -98,7 +98,9 @@ pub use dispatcher::{
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{
-    DryRunInputs, dry_run_buffer, dry_run_buffer_in, dry_run_text, idle_reasons, nothing_reason,
+    Arrivals, DryRunInputs, dry_run_buffer, dry_run_buffer_in, dry_run_buffer_with, dry_run_text,
+    dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
+    nothing_reason_with,
 };
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
@@ -126,7 +128,9 @@ pub use lane_waits::{
     ASK_PREFIX, LaneAsk, LaneWaitAction, LaneWaitHandler, LaneWaitHandlers, NEEDS_YOU_SOURCE,
     read_asks, register_needs_you,
 };
-pub use lanes_rows::{LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows};
+pub use lanes_rows::{
+    LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows, lanes_view_rows_with,
+};
 pub use lanes_view::{
     LanesSource, LanesView, LanesViewCommand, LanesViewSection, LanesViewSections, PointRow,
     SectionActions, SectionCommand, StoreLanes, show_lanes_view,
@@ -162,7 +166,9 @@ pub use staleness::{
     PinnedTree, Staleness, StalenessCheck, run_staleness_script, staleness_answer,
     staleness_program,
 };
-pub use status_doc::{STATUS_SCHEMA, StatusFacts, status_doc, status_doc_with};
+pub use status_doc::{
+    STATUS_SCHEMA, StatusFacts, status_doc, status_doc_with, status_doc_with_arrivals,
+};
 pub use store::{
     LANE_PREFIX, LANES_NAMESPACE, OWNER_PREFIX, delete_lane, delete_owner, put_lane, put_owner,
     read_state, read_state_in, set_job_commit, write_state,
