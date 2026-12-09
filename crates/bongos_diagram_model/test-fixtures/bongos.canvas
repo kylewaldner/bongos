@@ -25,7 +25,8 @@
           "proposal": [
             10,
             30
-          ]
+          ],
+          "lang": "rust"
         },
         "note": "check the error path",
         "pinned": true,
@@ -52,6 +53,7 @@
         "kind": "class",
         "hunks": {
           "pr": {
+            "host": "github.com",
             "number": 12,
             "owner": "acme",
             "repo": "widgets"
@@ -62,7 +64,8 @@
               "path": "src/handler.rs",
               "side": "RIGHT",
               "newStart": 5,
-              "newLen": 9
+              "newLen": 9,
+              "context": 3
             },
             {
               "path": "src/handler.rs",
@@ -70,7 +73,8 @@
               "newStart": 40,
               "newLen": 2
             }
-          ]
+          ],
+          "remote": "origin"
         },
         "parent": "g1",
         "collapsed": true,
@@ -140,9 +144,11 @@
     "generatedFrom": {
       "workflow": "explain-pr",
       "run": "run-7",
-      "prompt": "explain the handler"
+      "prompt": "explain the handler",
+      "model": "tiny"
     },
     "note": "first draft",
+    "channel": "main",
     "owner": {
       "email": "x@example.com",
       "name": "x"

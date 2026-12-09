@@ -73,7 +73,8 @@ fn a_bongos_file_round_trips_byte_for_byte() {
     assert_eq!(render(&diagram), BONGOS);
 
     let meta = diagram.bongos.as_ref().unwrap();
-    assert_eq!(meta.version, 1);
+    assert_eq!(meta.version, Some(1));
+    assert_eq!(meta.version(), 1);
     assert_eq!(meta.kind, Some(DiagramKind::Review));
     assert_eq!(meta.direction, Some(Direction::Down));
     assert_eq!(
@@ -85,16 +86,17 @@ fn a_bongos_file_round_trips_byte_for_byte() {
     assert_eq!(a1.kind, Some(Kind::Function));
     let code = a1.code.as_ref().unwrap();
     assert_eq!((code.start_line, code.end_line), (10, 24));
-    assert_eq!(code.state, BindingState::Ok);
+    assert_eq!(code.state, Some(BindingState::Ok));
+    assert_eq!(code.state(), BindingState::Ok);
     assert_eq!(code.proposal, Some((10, 30)));
-    assert_eq!(code.snippet.len(), 3);
+    assert_eq!(code.snippet().len(), 3);
 
     let a2 = node(&diagram, "a2").bongos.as_ref().unwrap();
     let hunks = a2.hunks.as_ref().unwrap();
-    assert_eq!(hunks.pr.to_string(), "acme/widgets#12");
-    assert_eq!(hunks.hunks.len(), 2);
-    assert_eq!(hunks.hunks[1].side, Side::Left);
-    assert!(a2.collapsed && a2.proposed && !a2.pinned);
+    assert_eq!(hunks.pr_key().unwrap().to_string(), "acme/widgets#12");
+    assert_eq!(hunks.hunks().len(), 2);
+    assert_eq!(hunks.hunks()[1].side(), Some(Side::Left));
+    assert!(a2.is_collapsed() && a2.is_proposed() && !a2.is_pinned());
 
     assert_eq!(
         node(&diagram, "q1").bongos.as_ref().unwrap().kind,
@@ -108,7 +110,7 @@ fn a_bongos_file_round_trips_byte_for_byte() {
             .code
             .as_ref()
             .unwrap()
-            .state,
+            .state(),
         BindingState::Stale
     );
     assert_eq!(
@@ -205,7 +207,7 @@ fn json_that_is_not_a_diagram_is_an_error_naming_the_path() {
         "42",
         r#"{"nodes": {}}"#,
         r#"{"nodes": [{"id": "a"}]}"#,
-        r#"{"nodes": [{"id": "a", "type": "text", "x": 0.5, "y": 0, "width": 1, "height": 1}]}"#,
+        r#"{"nodes": [{"id": "a", "type": "text", "x": "left", "y": 0, "width": 1, "height": 1}]}"#,
         r#"{"nodes": [], "edges": [{"id": "e", "fromNode": "a"}]}"#,
         r#"{"bongos": {"version": "one"}}"#,
     ] {
@@ -326,8 +328,8 @@ fn a_constructed_diagram_round_trips() {
             start_line: 3,
             end_line: 9,
             symbol: None,
-            snippet: Vec::new(),
-            state: BindingState::Moved,
+            snippet: None,
+            state: Some(BindingState::Moved),
             proposal: None,
             extra: Extra::new(),
         }),
@@ -353,4 +355,185 @@ fn a_constructed_diagram_round_trips() {
         render(&parse("diagrams/a.canvas", &rendered).unwrap()),
         rendered
     );
+}
+
+/// Parses `text`, renders it, and checks the rendering holds exactly the JSON the text held and is
+/// itself a fixed point of parse then render.
+fn assert_kept(text: &str) -> String {
+    let rendered = render(&parse("diagrams/a.canvas", text).unwrap());
+    assert_eq!(json_of(&rendered), json_of(text), "{rendered}");
+    assert_eq!(
+        render(&parse("diagrams/a.canvas", &rendered).unwrap()),
+        rendered
+    );
+    rendered
+}
+
+#[test]
+fn unknown_keys_inside_every_bongos_object_survive() {
+    let diagram = parse("diagrams/b.canvas", BONGOS).unwrap();
+    let meta = diagram.bongos.as_ref().unwrap();
+    assert_eq!(meta.extra["channel"], json!("main"));
+    assert_eq!(
+        meta.generated_from.as_ref().unwrap().extra["model"],
+        json!("tiny")
+    );
+    let code = node(&diagram, "a1")
+        .bongos
+        .as_ref()
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
+    assert_eq!(code.extra["lang"], json!("rust"));
+    let hunks = node(&diagram, "a2")
+        .bongos
+        .as_ref()
+        .unwrap()
+        .hunks
+        .as_ref()
+        .unwrap();
+    assert_eq!(hunks.extra["remote"], json!("origin"));
+    assert_eq!(hunks.hunks()[0].extra["context"], json!(3));
+    assert_eq!(hunks.pr["host"], json!("github.com"));
+    assert_eq!(hunks.pr_key().unwrap().to_string(), "acme/widgets#12");
+
+    assert_eq!(json_of(&render(&diagram)), json_of(BONGOS));
+}
+
+#[test]
+fn an_unreadable_pull_request_reference_still_opens_and_keeps_its_keys() {
+    let text = r#"{"nodes": [{"id": "n", "type": "text", "x": 0, "y": 0, "width": 1, "height": 1, "bongos": {"hunks": {"pr": {"owner": "a b", "repo": "w", "number": 0, "mirror": [1, 2]}, "head": "abc", "hunks": []}}}], "edges": []}"#;
+    let diagram = parse("diagrams/a.canvas", text).unwrap();
+    let hunks = diagram.nodes[0]
+        .bongos
+        .as_ref()
+        .unwrap()
+        .hunks
+        .as_ref()
+        .unwrap();
+    assert!(hunks.pr_key().is_none());
+    assert_eq!(hunks.pr["mirror"], json!([1, 2]));
+    assert_kept(text);
+}
+
+#[test]
+fn nulls_empty_values_false_flags_and_missing_keys_are_written_back_as_read() {
+    let node = r#"{"id": "n", "type": "text", "x": 0, "y": 0, "width": 1, "height": 1, "color": null, "label": null, "text": null, "url": null, "bongos": {"kind": null, "note": null, "code": {"path": "a.rs", "startLine": 1, "endLine": 2, "snippet": [], "proposal": null, "state": null, "symbol": null}, "hunks": {"pr": {"owner": "acme", "repo": "w", "number": 3}, "head": "abc", "hunks": null}, "collapsed": false, "pinned": false, "proposed": false}}"#;
+    let other =
+        r#"{"id": "m", "type": "group", "x": 1, "y": 1, "width": 1, "height": 1, "bongos": null}"#;
+    let edge = r#"{"id": "e", "fromNode": "n", "toNode": "m", "label": null, "color": null, "fromSide": null, "bongos": null}"#;
+    assert_kept(&format!(
+        r#"{{"nodes": [{other}, {node}], "edges": [{edge}], "bongos": null}}"#
+    ));
+
+    for meta in [
+        "{}",
+        r#"{"version": null}"#,
+        r#"{"title": null, "kind": null, "generatedFrom": null, "note": null}"#,
+        r#"{"generatedFrom": {}}"#,
+    ] {
+        assert_kept(&format!(
+            r#"{{"nodes": [], "edges": [], "bongos": {meta}}}"#
+        ));
+    }
+    let rendered = assert_kept(r#"{"nodes": [], "edges": [], "bongos": {}}"#);
+    assert!(!rendered.contains("version"), "{rendered}");
+
+    let text = format!(r#"{{"nodes": [{node}], "edges": []}}"#);
+    let diagram = parse("diagrams/a.canvas", &text).unwrap();
+    let meta = diagram.nodes[0].bongos.as_ref().unwrap();
+    assert_eq!(
+        (meta.collapsed, meta.pinned, meta.proposed),
+        (Some(false), Some(false), Some(false))
+    );
+    assert!(!meta.is_collapsed() && !meta.is_pinned() && !meta.is_proposed());
+    let code = meta.code.as_ref().unwrap();
+    assert_eq!(code.snippet, Some(Vec::new()));
+    assert!(code.snippet().is_empty());
+}
+
+#[test]
+fn an_absent_state_version_and_flags_stay_absent() {
+    let text = r#"{"nodes": [{"id": "n", "type": "text", "x": 0, "y": 0, "width": 1, "height": 1, "bongos": {"code": {"path": "a.rs", "startLine": 1, "endLine": 2}}}], "edges": [], "bongos": {"title": "T"}}"#;
+    let diagram = parse("diagrams/a.canvas", text).unwrap();
+    let meta = diagram.bongos.as_ref().unwrap();
+    assert_eq!((meta.version, meta.version()), (None, 1));
+    let node_meta = diagram.nodes[0].bongos.as_ref().unwrap();
+    assert_eq!(node_meta.collapsed, None);
+    let code = node_meta.code.as_ref().unwrap();
+    assert_eq!((code.state.clone(), code.state()), (None, BindingState::Ok));
+    assert_eq!(code.snippet, None);
+    let rendered = assert_kept(text);
+    for key in ["state", "version", "snippet", "collapsed"] {
+        assert!(!rendered.contains(key), "{key} in {rendered}");
+    }
+
+    // A diagram made by this model says its version, and reads back the same.
+    let made = DiagramMeta::default();
+    assert_eq!(made.version, Some(1));
+    assert!(
+        render(&Diagram {
+            bongos: Some(made),
+            ..Diagram::default()
+        })
+        .contains("\"version\": 1")
+    );
+}
+
+#[test]
+fn a_value_set_after_a_null_was_read_wins_over_the_null() {
+    let text = r#"{"nodes": [{"id": "n", "type": "text", "x": 0, "y": 0, "width": 1, "height": 1, "color": null, "bongos": null}], "edges": []}"#;
+    let mut diagram = parse("diagrams/a.canvas", text).unwrap();
+    diagram.nodes[0].color = Some("4".to_string());
+    diagram.nodes[0].bongos = Some(NodeMeta::default());
+    let rendered = render(&diagram);
+    let value = json_of(&rendered);
+    assert_eq!(value["nodes"][0]["color"], json!("4"));
+    assert_eq!(value["nodes"][0]["bongos"], json!({}));
+    assert!(!rendered.contains("null"), "{rendered}");
+}
+
+#[test]
+fn an_unknown_state_and_a_lowercase_side_open_and_stay_as_written() {
+    let text = r#"{"nodes": [{"id": "n", "type": "text", "x": 0, "y": 0, "width": 1, "height": 1, "bongos": {"code": {"path": "a.rs", "startLine": 1, "endLine": 2, "state": "orphaned"}, "hunks": {"pr": {"owner": "acme", "repo": "w", "number": 3}, "head": "abc", "hunks": [{"path": "a.rs", "side": "right", "newStart": 1, "newLen": 2}, {"path": "a.rs", "side": "BOTH", "newStart": 3, "newLen": 1}, {"path": "a.rs", "side": "LEFT", "newStart": 5, "newLen": 1}]}}}], "edges": []}"#;
+    let diagram = parse("diagrams/a.canvas", text).unwrap();
+    let meta = diagram.nodes[0].bongos.as_ref().unwrap();
+    assert_eq!(
+        meta.code.as_ref().unwrap().state(),
+        BindingState::Other("orphaned".to_string())
+    );
+    let hunks = meta.hunks.as_ref().unwrap();
+    assert_eq!(hunks.hunks()[0].side, "right");
+    assert_eq!(hunks.hunks()[0].side(), None);
+    assert_eq!(hunks.hunks()[1].side(), None);
+    assert_eq!(hunks.hunks()[2].side(), Some(Side::Left));
+    assert_kept(text);
+
+    let state: BindingState = serde_json::from_value(json!("moved")).unwrap();
+    assert_eq!(state, BindingState::Moved);
+    assert_eq!(BindingState::default(), BindingState::Ok);
+}
+
+#[test]
+fn fractional_and_large_coordinates_round_trip_untouched() {
+    let text = r#"{"nodes": [{"id": "n", "type": "text", "x": 0.5, "y": -2.25, "width": 100.75, "height": 7}, {"id": "o", "type": "text", "x": 9007199254740993, "y": -3, "width": 1.0, "height": 2}], "edges": []}"#;
+    let diagram = parse("diagrams/a.canvas", text).unwrap();
+    let n = node(&diagram, "n");
+    assert_eq!(
+        (n.x(), n.y(), n.width(), n.height()),
+        (0.5, -2.25, 100.75, 7.0)
+    );
+    assert_eq!(n.x.as_i64(), None);
+    assert_eq!(n.height.as_i64(), Some(7));
+    let rendered = assert_kept(text);
+    for written in [
+        "\"x\": 0.5",
+        "\"y\": -2.25",
+        "\"x\": 9007199254740993",
+        "\"width\": 1.0",
+    ] {
+        assert!(rendered.contains(written), "{written} in {rendered}");
+    }
+    assert_eq!(node(&diagram, "o").x.as_i64(), Some(9_007_199_254_740_993));
 }

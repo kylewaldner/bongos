@@ -7,16 +7,23 @@
 //! id, a fixed key order, unknown keys sorted, a trailing newline), and `render(parse(text))` is
 //! `text` byte for byte for any text that [`render`] wrote.
 //!
-//! Coordinates are integers, as JSON Canvas specifies; a fractional coordinate is a [`ParseError`].
+//! A file opens whatever it holds. Coordinates are kept as the numbers they were written as, so a
+//! fraction survives; a value this version has no name for (a binding state, a side) is kept as
+//! written; a key that was absent stays absent and a known key written as `null` stays `null`.
+//! The `null` is held in `extra` under the key with [`NULL_MARK`] in front of it (the mark is
+//! dropped on [`render`], and the entry is dropped when the field has a value by then).
 
 use std::fmt;
 
 use bongos_review_model::{PrKey, Side};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 /// The keys of an object this model does not know, kept in the order they were read.
 pub type Extra = Map<String, Value>;
+
+/// In front of the key of an `extra` entry that holds a known key's `null`.
+pub const NULL_MARK: &str = "\u{0}null:";
 
 /// Declares an enum of known strings plus `Other(String)` for any other string, so a value written
 /// by a newer bongos or another tool survives a read and a write. It serializes as a plain string.
@@ -125,17 +132,18 @@ open_string_enum! {
     }
 }
 
-/// Whether a box's code binding still points at the code it was made for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BindingState {
-    /// The code is where the binding says, unchanged.
-    #[default]
-    Ok,
-    /// The code was found again at other lines.
-    Moved,
-    /// The code could not be found.
-    Stale,
+open_string_enum! {
+    /// Whether a box's code binding still points at the code it was made for.
+    #[derive(Default)]
+    BindingState {
+        /// The code is where the binding says, unchanged.
+        #[default]
+        Ok => "ok",
+        /// The code was found again at other lines.
+        Moved => "moved",
+        /// The code could not be found.
+        Stale => "stale",
+    }
 }
 
 /// A diagram: JSON Canvas nodes and edges, the bongos diagram settings and any other top-level keys.
@@ -164,14 +172,14 @@ pub struct Node {
     /// The type of box.
     #[serde(rename = "type")]
     pub node_type: NodeType,
-    /// The left edge.
-    pub x: i64,
+    /// The left edge, as written: an integer or a fraction.
+    pub x: Number,
     /// The top edge.
-    pub y: i64,
+    pub y: Number,
     /// The width.
-    pub width: i64,
+    pub width: Number,
     /// The height.
-    pub height: i64,
+    pub height: Number,
     /// A preset number or a hex color, as JSON Canvas writes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -208,10 +216,10 @@ impl Node {
         Self {
             id: id.into(),
             node_type,
-            x,
-            y,
-            width,
-            height,
+            x: x.into(),
+            y: y.into(),
+            width: width.into(),
+            height: height.into(),
             color: None,
             text: None,
             file: None,
@@ -220,6 +228,26 @@ impl Node {
             bongos: None,
             extra: Extra::new(),
         }
+    }
+
+    /// The left edge as a float.
+    pub fn x(&self) -> f64 {
+        self.x.as_f64().unwrap_or(0.0)
+    }
+
+    /// The top edge as a float.
+    pub fn y(&self) -> f64 {
+        self.y.as_f64().unwrap_or(0.0)
+    }
+
+    /// The width as a float.
+    pub fn width(&self) -> f64 {
+        self.width.as_f64().unwrap_or(0.0)
+    }
+
+    /// The height as a float.
+    pub fn height(&self) -> f64 {
+        self.height.as_f64().unwrap_or(0.0)
     }
 
     /// The title shown for the box. A text node: the first line of its text without leading `#`s
@@ -321,9 +349,9 @@ impl Edge {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramMeta {
-    /// The version of the bongos extension; 1.
-    #[serde(default = "default_version")]
-    pub version: u32,
+    /// The version of the bongos extension; 1. `None` when the file does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
     /// The diagram's title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -344,14 +372,20 @@ pub struct DiagramMeta {
     pub extra: Extra,
 }
 
-fn default_version() -> u32 {
-    1
+/// The version of the bongos extension this model writes.
+const VERSION: u32 = 1;
+
+impl DiagramMeta {
+    /// The version of the extension: what the file says, or 1 when it does not.
+    pub fn version(&self) -> u32 {
+        self.version.unwrap_or(VERSION)
+    }
 }
 
 impl Default for DiagramMeta {
     fn default() -> Self {
         Self {
-            version: default_version(),
+            version: Some(VERSION),
             title: None,
             kind: None,
             direction: None,
@@ -399,15 +433,16 @@ pub struct NodeMeta {
     /// The id of the group box this box belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// Whether the box hides what it contains.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub collapsed: bool,
-    /// Whether the layout leaves the box where it is.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub pinned: bool,
-    /// Whether the box proposes a change rather than showing existing code.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub proposed: bool,
+    /// Whether the box hides what it contains; `None` when the file does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
+    /// Whether the layout leaves the box where it is; `None` when the file does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    /// Whether the box proposes a change rather than showing existing code; `None` when the file
+    /// does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<bool>,
     /// Who added the box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
@@ -416,8 +451,21 @@ pub struct NodeMeta {
     pub extra: Extra,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+impl NodeMeta {
+    /// Whether the box hides what it contains; false when the file does not say.
+    pub fn is_collapsed(&self) -> bool {
+        self.collapsed.unwrap_or(false)
+    }
+
+    /// Whether the layout leaves the box where it is; false when the file does not say.
+    pub fn is_pinned(&self) -> bool {
+        self.pinned.unwrap_or(false)
+    }
+
+    /// Whether the box proposes a change; false when the file does not say.
+    pub fn is_proposed(&self) -> bool {
+        self.proposed.unwrap_or(false)
+    }
 }
 
 /// The bongos settings of an arrow.
@@ -445,12 +493,13 @@ pub struct CodeBinding {
     /// The name of the symbol the lines hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
-    /// The lines when the binding was made, to find the code again after it moves.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub snippet: Vec<String>,
-    /// Whether the code is still where the binding says.
-    #[serde(default)]
-    pub state: BindingState,
+    /// The lines when the binding was made, to find the code again after it moves; `None` when the
+    /// file has no `snippet` key (`Some` of an empty list when it has an empty one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<Vec<String>>,
+    /// Whether the code is still where the binding says; `None` when the file does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<BindingState>,
     /// The first and last line the box proposes to replace them with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<(u32, u32)>,
@@ -459,20 +508,47 @@ pub struct CodeBinding {
     pub extra: Extra,
 }
 
+impl CodeBinding {
+    /// The lines when the binding was made; empty when there are none.
+    pub fn snippet(&self) -> &[String] {
+        self.snippet.as_deref().unwrap_or(&[])
+    }
+
+    /// Whether the code is still where the binding says: what the file says, or `Ok` when it does
+    /// not.
+    pub fn state(&self) -> BindingState {
+        self.state.clone().unwrap_or_default()
+    }
+}
+
 /// The pull request hunks a box shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HunkBinding {
-    /// The pull request.
-    pub pr: PrKey,
+    /// The pull request as written: an object with `owner`, `repo` and `number`, plus any other
+    /// key. Kept whole so nothing in it is lost, and so a reference [`PrKey`] refuses still opens;
+    /// [`HunkBinding::pr_key`] gives the typed key.
+    pub pr: Value,
     /// The head commit the hunks were read at.
     pub head: String,
-    /// The hunks.
-    #[serde(default)]
-    pub hunks: Vec<HunkRef>,
+    /// The hunks; `None` when the file has no `hunks` key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunks: Option<Vec<HunkRef>>,
     /// Keys this model does not know.
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl HunkBinding {
+    /// The hunks; empty when there are none.
+    pub fn hunks(&self) -> &[HunkRef] {
+        self.hunks.as_deref().unwrap_or(&[])
+    }
+
+    /// The pull request as a typed key; `None` when `pr` is not a valid reference.
+    pub fn pr_key(&self) -> Option<PrKey> {
+        serde_json::from_value(self.pr.clone()).ok()
+    }
 }
 
 /// One hunk of a pull request's diff.
@@ -481,8 +557,8 @@ pub struct HunkBinding {
 pub struct HunkRef {
     /// The file.
     pub path: String,
-    /// Which side of the diff the lines are on.
-    pub side: Side,
+    /// Which side of the diff the lines are on, as written (`LEFT` or `RIGHT` from bongos).
+    pub side: String,
     /// The first line of the hunk, 1-based.
     pub new_start: u32,
     /// The number of lines of the hunk.
@@ -490,6 +566,13 @@ pub struct HunkRef {
     /// Keys this model does not know.
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl HunkRef {
+    /// The side as a typed value; `None` when the file wrote something else.
+    pub fn side(&self) -> Option<Side> {
+        serde_json::from_value(Value::String(self.side.clone())).ok()
+    }
 }
 
 /// A file that could not be read as a diagram.
@@ -526,10 +609,40 @@ pub fn parse(path_for_errors: &str, text: &str) -> Result<Diagram, ParseError> {
     if text.trim().is_empty() {
         return Ok(Diagram::default());
     }
-    serde_json::from_str(text).map_err(|error| ParseError {
+    let error = |error: serde_json::Error| ParseError {
         path: path_for_errors.to_string(),
         message: error.to_string(),
-    })
+    };
+    let mut value: Value = serde_json::from_str(text).map_err(error)?;
+    mark_nulls(&mut value, Context::Top);
+    serde_json::from_value(value).map_err(error)
+}
+
+/// Renames every known key whose value is `null` to [`NULL_MARK`] plus the key, so it is not read
+/// as an absent optional field (which would drop it) but kept in `extra`.
+fn mark_nulls(value: &mut Value, context: Context) {
+    if matches!(context, Context::Plain) {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            let known = context.key_order();
+            for (key, mut child) in std::mem::take(map) {
+                if child.is_null() && known.contains(&key.as_str()) {
+                    map.insert(format!("{NULL_MARK}{key}"), child);
+                } else {
+                    mark_nulls(&mut child, context.child(&key));
+                    map.insert(key, child);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                mark_nulls(item, context.element());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Writes the canonical text of a diagram; see the module documentation.
@@ -667,31 +780,41 @@ fn write_value(out: &mut String, value: &Value, context: Context, depth: usize) 
         Value::Object(map) if map.is_empty() => out.push_str("{}"),
         Value::Array(items) if items.is_empty() => out.push_str("[]"),
         Value::Object(map) => {
+            // The entries as they are written: a null held under `NULL_MARK` is written under its
+            // own key, unless the object has a value for that key by now.
+            let entries: Vec<(&str, &Value)> = map
+                .iter()
+                .filter_map(|(key, child)| match key.strip_prefix(NULL_MARK) {
+                    Some(own) if child.is_null() => {
+                        (!map.contains_key(own)).then_some((own, child))
+                    }
+                    _ => Some((key.as_str(), child)),
+                })
+                .collect();
             let first = context.key_order();
-            let mut keys: Vec<&String> = Vec::with_capacity(map.len());
+            let mut ordered: Vec<(&str, &Value)> = Vec::with_capacity(entries.len());
             for name in first {
-                if let Some((key, _)) = map.get_key_value(*name) {
-                    keys.push(key);
+                if let Some(entry) = entries.iter().find(|(key, _)| key == name) {
+                    ordered.push(*entry);
                 }
             }
-            let mut rest: Vec<&String> = map
-                .keys()
-                .filter(|key| !first.contains(&key.as_str()))
+            let mut rest: Vec<(&str, &Value)> = entries
+                .iter()
+                .filter(|(key, _)| !first.contains(key))
+                .copied()
                 .collect();
-            rest.sort();
-            keys.extend(rest);
+            rest.sort_by(|a, b| a.0.cmp(b.0));
+            ordered.extend(rest);
 
             out.push_str("{\n");
-            for (index, key) in keys.iter().enumerate() {
+            for (index, (key, child)) in ordered.iter().enumerate() {
                 if index > 0 {
                     out.push_str(",\n");
                 }
                 write_indent(out, depth + 1);
-                out.push_str(&Value::String((*key).clone()).to_string());
+                out.push_str(&Value::String((*key).to_string()).to_string());
                 out.push_str(": ");
-                if let Some(child) = map.get(key.as_str()) {
-                    write_value(out, child, context.child(key), depth + 1);
-                }
+                write_value(out, child, context.child(key), depth + 1);
             }
             out.push('\n');
             write_indent(out, depth);
