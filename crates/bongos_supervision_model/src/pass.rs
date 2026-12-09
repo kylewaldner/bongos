@@ -735,10 +735,13 @@ pub fn finalize(
         .into_iter()
         .map(|line| {
             let woke_key = format!("{}@{}", line.key, line.target.id());
-            let again = state
-                .last_woke
-                .get(&woke_key)
-                .is_some_and(|last| now - last < minutes(th.repeat_minutes));
+            let previous = state.last_woke.get(&woke_key).copied();
+            let again = previous.is_some_and(|last| now - last < minutes(th.repeat_minutes));
+            let mut text = line.text;
+            // A starved alert delivered again after its window is marked as a repeat.
+            if previous.is_some() && !again && line.key.starts_with("starved:") {
+                text.push_str(" (again)");
+            }
             if !again {
                 state.last_woke.insert(woke_key, now);
             }
@@ -753,7 +756,7 @@ pub fn finalize(
                 target: line.target,
                 severity: line.severity,
                 to: line.to,
-                text: line.text,
+                text,
                 late: line.late,
                 again,
                 notified: false,

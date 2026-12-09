@@ -117,11 +117,13 @@ fn the_alert_repeats_after_the_repeat_window_and_a_return_inside_it_is_again() {
     let first = raise(61 * MIN, &mut state);
     assert_eq!(first.len(), 1);
     assert!(!first[0].again);
+    assert!(!first[0].text.ends_with("(again)"));
     assert!(raise(70 * MIN, &mut state).is_empty());
     let repeat = raise(61 * MIN + 30 * MIN, &mut state);
     assert_eq!(repeat.len(), 1, "{repeat:?}");
     assert_eq!(repeat[0].key, first[0].key);
-    assert!(!repeat[0].again);
+    assert!(!repeat[0].again, "delivered, not suppressed");
+    assert!(repeat[0].text.ends_with(" (again)"), "{}", repeat[0].text);
 
     // The watcher forgets the item while it is gone, and sees it again inside the window.
     let gone = Snapshot {
@@ -134,6 +136,7 @@ fn the_alert_repeats_after_the_repeat_window_and_a_return_inside_it_is_again() {
     let back = finalize(run_pass(&back, &mut state), &mut state, &th, back.at);
     assert_eq!(back.len(), 1, "{back:?}");
     assert!(back[0].again);
+    assert!(!back[0].text.ends_with("(again)"));
 }
 
 #[test]
