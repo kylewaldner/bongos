@@ -99,6 +99,9 @@ define_actions!(
         ToggleStrip,
         ExitFocus,
         DumpState,
+        SearchNext,
+        SearchPrevious,
+        ToggleSearchRegexp,
     ],
     reads: [Generate, AutoLayout, Rebind],
     counted: [
@@ -196,6 +199,7 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
             if !DiagramSettings::get_global(cx).enabled {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             } else if crate::focus::handle(workspace, action as &dyn std::any::Any, window, cx) {
+            } else if crate::search::handle(workspace, action as &dyn std::any::Any, window, cx) {
             } else if TypeId::of::<A>() == TypeId::of::<ToggleHumanOnly>() {
                 toggle_human_only(workspace, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<Open>() {

@@ -3,7 +3,7 @@
 //! holds one entry per diagram slug. Keys this version does not know are kept when the file is
 //! written again. A missing or unreadable file means the defaults, and the next change writes
 //! the file again whole. Writes go to a temporary file that is renamed over the old one. The
-//! file also keeps how focus mode was left in the task: the shares of its panes and whether the
+//! file also keeps whether each diagram showed its minimap, and how focus mode was left in the task: the shares of its panes and whether the
 //! strip showed.
 
 use std::collections::BTreeMap;
@@ -33,6 +33,8 @@ pub struct DiagramViewState {
     pub zoom: f64,
     pub pan_x: f64,
     pub pan_y: f64,
+    /// Whether the minimap showed.
+    pub minimap: bool,
     /// Keys of newer versions, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -44,6 +46,7 @@ impl Default for DiagramViewState {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
+            minimap: false,
             extra: Map::new(),
         }
     }
@@ -55,6 +58,7 @@ impl DiagramViewState {
             zoom: transform.zoom,
             pan_x: transform.pan.x,
             pan_y: transform.pan.y,
+            minimap: false,
             extra: Map::new(),
         }
     }
@@ -185,6 +189,17 @@ pub fn write(path: &Path, slug: &str, transform: &ViewportTransform) -> std::io:
     entry.zoom = transform.zoom;
     entry.pan_x = transform.pan.x;
     entry.pan_y = transform.pan.y;
+    write_whole(path, &state)
+}
+
+/// Sets whether the minimap of the diagram `slug` shows in the file at `path`, keeping the zoom
+/// and pan and every other entry and key. Makes the directory.
+pub fn write_minimap(path: &Path, slug: &str, shown: bool) -> std::io::Result<()> {
+    let _guard = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut state = read(path);
+    state.diagrams.entry(slug.to_string()).or_default().minimap = shown;
     write_whole(path, &state)
 }
 
