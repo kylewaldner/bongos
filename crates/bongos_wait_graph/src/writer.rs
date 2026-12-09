@@ -200,7 +200,7 @@ pub fn arrival_line(arrival: &WaitArrival, snapshot: &GraphSnapshot, now: i64) -
     format!("{verdict} (as of {} ago){partial}", age(now - snapshot.at))
 }
 
-fn age(ms: i64) -> String {
+pub(crate) fn age(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;
     if seconds < 60 {
         format!("{seconds} s")
