@@ -170,9 +170,12 @@ pub struct Cycle {
     /// The sorted [`ItemRef::key`]s of every item of the cycle's component, joined by `>`, so a
     /// rebuild of the same cycle has the same key.
     pub key: String,
-    /// A shortest way around the cycle from its smallest item back to it.
+    /// A shortest way around the cycle from its smallest item back to it, at most
+    /// [`MAX_CHAIN_LINKS`] links of it.
     pub links: Vec<Link>,
-    /// The ways to break the cycle, raised and never run.
+    /// How many links past the last shown one the way around goes on, as [`Chain::more`].
+    pub more: usize,
+    /// The ways to break the cycle (from every link, shown or not), raised and never run.
     pub breakers: Vec<String>,
 }
 
