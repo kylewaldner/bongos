@@ -2,7 +2,9 @@
 //! kept in `<data dir>/diagram/state/<task id>.json` so a tab opens where it was left. The file
 //! holds one entry per diagram slug. Keys this version does not know are kept when the file is
 //! written again. A missing or unreadable file means the defaults, and the next change writes
-//! the file again whole. Writes go to a temporary file that is renamed over the old one.
+//! the file again whole. Writes go to a temporary file that is renamed over the old one. The
+//! file also keeps how focus mode was left in the task: the shares of its panes and whether the
+//! strip showed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,11 +70,58 @@ impl DiagramViewState {
     }
 }
 
+/// The shares of the canvas, code and note panes of focus mode when nothing was saved.
+pub const DEFAULT_FOCUS_PROPORTIONS: [f64; 3] = [0.2, 0.45, 0.35];
+/// The smallest share a pane of focus mode is given back.
+const MIN_FOCUS_PROPORTION: f64 = 0.02;
+
+/// How focus mode was left in a task: the shares of its canvas, code and note panes, and whether
+/// the canvas showed the strip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FocusViewState {
+    pub focus_proportions: Vec<f64>,
+    pub strip_shown: bool,
+    /// Keys of newer versions, written back as they were read.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for FocusViewState {
+    fn default() -> Self {
+        Self {
+            focus_proportions: DEFAULT_FOCUS_PROPORTIONS.to_vec(),
+            strip_shown: true,
+            extra: Map::new(),
+        }
+    }
+}
+
+impl FocusViewState {
+    /// The shares of the canvas, code and note panes, summing to 1; the defaults when the saved
+    /// ones are not three positive numbers.
+    pub fn proportions(&self) -> [f64; 3] {
+        let saved = &self.focus_proportions;
+        if saved.len() != 3
+            || saved
+                .iter()
+                .any(|share| !(share.is_finite() && *share >= MIN_FOCUS_PROPORTION))
+        {
+            return DEFAULT_FOCUS_PROPORTIONS;
+        }
+        let sum: f64 = saved.iter().sum();
+        [saved[0] / sum, saved[1] / sum, saved[2] / sum]
+    }
+}
+
 /// The file of one task: the state of each of its diagrams, by slug.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskViewState {
     pub diagrams: BTreeMap<String, DiagramViewState>,
+    /// How focus mode was left; `None` when it never was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<FocusViewState>,
     /// Keys of newer versions, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -136,7 +185,37 @@ pub fn write(path: &Path, slug: &str, transform: &ViewportTransform) -> std::io:
     entry.zoom = transform.zoom;
     entry.pan_x = transform.pan.x;
     entry.pan_y = transform.pan.y;
-    let mut text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
+    write_whole(path, &state)
+}
+
+/// How focus mode was left in the task of the file at `path`; the defaults when it never was.
+pub fn read_focus(path: &Path) -> FocusViewState {
+    read(path).focus.unwrap_or_default()
+}
+
+/// Sets how focus mode was left (`proportions` of the canvas, code and note panes, `None` to keep
+/// the saved ones, and whether the strip shows) in the file at `path`, keeping every other entry
+/// and key, in one atomic write.
+pub fn write_focus(
+    path: &Path,
+    proportions: Option<[f64; 3]>,
+    strip_shown: bool,
+) -> std::io::Result<()> {
+    let _guard = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut state = read(path);
+    let focus = state.focus.get_or_insert_with(FocusViewState::default);
+    if let Some(proportions) = proportions {
+        focus.focus_proportions = proportions.to_vec();
+    }
+    focus.strip_shown = strip_shown;
+    write_whole(path, &state)
+}
+
+/// Writes `state` whole to `path` through a temporary file. Makes the directory.
+fn write_whole(path: &Path, state: &TaskViewState) -> std::io::Result<()> {
+    let mut text = serde_json::to_string_pretty(state).map_err(std::io::Error::other)?;
     text.push('\n');
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

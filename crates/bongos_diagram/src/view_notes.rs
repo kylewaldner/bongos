@@ -142,12 +142,27 @@ impl DiagramView {
     /// cursor there. The task is done when the note and the box's link to it are written or the
     /// failure is shown.
     pub fn add_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        let write = self.write_note(true, window, cx);
+        cx.spawn(async move |_, _| {
+            write.await;
+        })
+    }
+
+    /// `diagram: add note` on the selected box; the note opens in an editor when `open`. Resolves
+    /// to the note's path relative to the task's directory once it and the box's link to it are
+    /// written, `None` when the failure is shown instead.
+    pub(crate) fn write_note(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<String>> {
         if self.note_busy {
-            return Task::ready(());
+            return Task::ready(None);
         }
         let Some(id) = self.selected.clone() else {
             self.note_failed("select a box first".to_string(), cx);
-            return Task::ready(());
+            return Task::ready(None);
         };
         let node = self
             .diagram
@@ -156,11 +171,11 @@ impl DiagramView {
             .cloned();
         let Some(node) = node else {
             self.note_failed(format!("the diagram has no box {id}"), cx);
-            return Task::ready(());
+            return Task::ready(None);
         };
         if !notes::valid_box_id(&id) {
             self.note_failed(format!("the box id {id} cannot name a note file"), cx);
-            return Task::ready(());
+            return Task::ready(None);
         }
         let (task_id, task_dir, slug) = (
             self.row.task_id.clone(),
@@ -240,27 +255,29 @@ impl DiagramView {
             }
             .await;
             this.update_in(cx, |this, window, cx| {
-                this.finish_note(&id, written, window, cx)
+                this.finish_note(&id, written, open, window, cx)
             })
-            .ok();
+            .ok()
+            .flatten()
         })
     }
 
     /// The end of `diagram: add note`: shows the failure, or links the box to its note in the
-    /// canvas, shows the badge and opens the note.
+    /// canvas, shows the badge and, when `open`, opens the note. The note's path when written.
     fn finish_note(
         &mut self,
         id: &str,
         written: Result<Written, String>,
+        open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<String> {
         self.note_busy = false;
         let written = match written {
             Ok(written) => written,
             Err(message) => {
                 self.note_failed(message, cx);
-                return;
+                return None;
             }
         };
         let linked = self
@@ -288,8 +305,11 @@ impl DiagramView {
             column,
         });
         self.read_notes(cx);
-        self.open_note(&written.key, Some((row, column)), window, cx);
+        if open {
+            self.open_note(&written.key, Some((row, column)), window, cx);
+        }
         cx.notify();
+        Some(written.key)
     }
 
     /// Opens the note `key` (relative to the task's directory) in an editor, with the cursor at

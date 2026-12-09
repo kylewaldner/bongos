@@ -187,14 +187,16 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
 }
 
 /// Registers the handler of `A`: the off toast while `diagram.enabled` is false, else what the
-/// action does (nothing yet for most). The canvas actions (`crate::view::CANVAS_ACTIONS`: pan, zoom,
+/// action does (nothing yet for most). Focus mode's actions (`crate::focus::FOCUS_ACTIONS`) are
+/// the workspace's, so they work from the code and note panes too. The canvas actions (`crate::view::CANVAS_ACTIONS`: pan, zoom,
 /// fit, selection, expand and collapse, layout, direction and close) are handled by the diagram tab
 /// while it has focus.
 fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     workspace.register_action(
-        |workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
+        |workspace, action: &A, window: &mut Window, cx: &mut Context<Workspace>| {
             if !DiagramSettings::get_global(cx).enabled {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if crate::focus::handle(workspace, action as &dyn std::any::Any, window, cx) {
             } else if TypeId::of::<A>() == TypeId::of::<ToggleHumanOnly>() {
                 toggle_human_only(workspace, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<Open>() {
