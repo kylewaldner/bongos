@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use bongos_setup_model::RepositoryHealth;
 use bongos_work_model::activity::{
     Entry, Freshness, Item, created_at, is_closed, top_level, tree_activity_time,
 };
@@ -174,6 +175,24 @@ pub struct Inputs<'a> {
     pub stale: TimeDelta,
     /// Whether a group is drawn as a graph rather than listed.
     pub graph: bool,
+    /// The checkout health of every entry of `work.repositories`, by name (D13).
+    pub repositories: &'a BTreeMap<String, RepositoryHealth>,
+}
+
+/// What is wrong with each repository `project` names, as `invoicing: Folder not found` or
+/// `invoicing: not in the repository list`. Empty when all are listed and healthy.
+fn repository_problems(
+    project: &[String],
+    repositories: &BTreeMap<String, RepositoryHealth>,
+) -> Vec<String> {
+    project
+        .iter()
+        .filter_map(|name| match repositories.get(name) {
+            None => Some(format!("{name}: not in the repository list")),
+            Some(RepositoryHealth::Ok) => None,
+            Some(health) => Some(format!("{name}: {health}")),
+        })
+        .collect()
 }
 
 enum Node<'a> {
@@ -534,6 +553,18 @@ fn add_task(
     }
     if !task.errors.is_empty() {
         details.push(format!("error: {}", task.errors[0].reason));
+    }
+    if parent.is_none()
+        && let Some(file) = tree
+            .projects
+            .iter()
+            .find(|project| project.task.dir == task.dir)
+            .and_then(|project| project.file.as_ref())
+    {
+        details.extend(repository_problems(
+            &file.repositories,
+            inputs.repositories,
+        ));
     }
     // An old-format project (or one-off) refuses every write until `project: convert`.
     if task.needs_conversion && parent.is_none() {

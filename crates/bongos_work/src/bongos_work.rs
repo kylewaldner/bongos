@@ -68,6 +68,7 @@ pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
+pub use bongos_setup_model::RepositoryHealth;
 pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
     old_root_tasks,

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use bongos_setup_model::RepositoryHealth;
 use bongos_work_model::store::load;
 use bongos_work_model::worktree_path::{MAX_WORKTREE_PATH, TemplateError};
 use bongos_work_model::{Kind, Status, layout};
@@ -491,4 +492,110 @@ fn a_layer_above_the_settings_gives_the_rows_root_preview_and_problem() {
     let row = self::row(&repository, &layout, Some(&broken), Vec::new(), false);
     assert!(row.preview.is_empty());
     assert!(matches!(row.problem, Some(RootProblem::Template(_))));
+}
+
+fn checkout_row(path: &Path, base: &Path) -> RepositoryRow {
+    let repository = test_repository("invoicing", &path.to_string_lossy(), None);
+    row_of(&repository, &layout_in(base, None))
+}
+
+#[test]
+fn a_deleted_checkout_is_a_folder_not_found_row() {
+    let (_temp, base) = base();
+    let row = checkout_row(&base.join("src").join("deleted"), &base);
+    assert_eq!(row.checkout, RepositoryHealth::FolderNotFound);
+    assert_eq!(row.checkout_problem().as_deref(), Some("Folder not found"));
+}
+
+#[test]
+fn a_folder_that_is_not_a_git_repository_is_a_not_git_row() {
+    let (_temp, base) = base();
+    let row = checkout_row(&base.join("src").join("invoicing"), &base);
+    assert_eq!(row.checkout, RepositoryHealth::NotGit);
+    assert_eq!(
+        row.checkout_problem().as_deref(),
+        Some("Not a git repository")
+    );
+}
+
+#[test]
+fn a_healthy_checkout_has_no_problem() {
+    let (_temp, base) = base();
+    let checkout = base.join("src").join("invoicing");
+    std::fs::create_dir_all(checkout.join(".git")).unwrap();
+    let row = checkout_row(&checkout, &base);
+    assert_eq!(row.checkout, RepositoryHealth::Ok);
+    assert_eq!(row.checkout_problem(), None);
+}
+
+/// The detail line of the project `invoicing` (which names the repository `invoicing`), with
+/// `listed` as the checkout health of the repository list.
+fn project_detail(listed: &[(&str, RepositoryHealth)]) -> String {
+    use crate::store_tests::{project_toml, task_toml, write};
+    use crate::view::{self, Inputs, LineKind};
+    use crate::filters::Filters;
+    use crate::registry::LiveModes;
+    use std::collections::{BTreeMap, HashMap, HashSet};
+
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let project = layout::project_dir(&root, "invoicing");
+    write(&layout::project_file(&project), &project_toml("Invoicing"));
+    write(&layout::task_file(&project), &task_toml("g1", "Invoicing"));
+    let tree = load(&root);
+    let repositories: BTreeMap<String, RepositoryHealth> = listed
+        .iter()
+        .map(|(name, health)| (name.to_string(), health.clone()))
+        .collect();
+    let (needs_you, rebase, expanded, filters) = (
+        BTreeMap::new(),
+        HashMap::new(),
+        HashSet::new(),
+        Filters::default(),
+    );
+    let level = view::build(
+        &[],
+        &Inputs {
+            tree: &tree,
+            needs_you: &needs_you,
+            rebase: &rebase,
+            live_modes: &|_| LiveModes::default(),
+            row_chips: &|_| Vec::new(),
+            task_summaries: &|_| Vec::new(),
+            changed_files: &|_| None,
+            now: chrono::Utc::now(),
+            expanded: &expanded,
+            filters: &filters,
+            fade: chrono::TimeDelta::days(365),
+            stale: chrono::TimeDelta::days(365),
+            graph: false,
+            repositories: &repositories,
+        },
+    );
+    level
+        .lines
+        .iter()
+        .find(|line| line.kind == LineKind::Detail)
+        .map(|line| line.text.clone())
+        .expect("the project has a detail line")
+}
+
+#[test]
+fn a_project_bound_to_a_broken_repository_says_so_in_its_detail_line() {
+    let detail = project_detail(&[("invoicing", RepositoryHealth::FolderNotFound)]);
+    assert!(
+        detail.contains("invoicing: Folder not found"),
+        "{detail}"
+    );
+    let healthy = project_detail(&[("invoicing", RepositoryHealth::Ok)]);
+    assert!(!healthy.contains("invoicing:"), "{healthy}");
+}
+
+#[test]
+fn a_project_bound_to_an_unknown_repository_says_it_is_not_in_the_list() {
+    let detail = project_detail(&[("billing", RepositoryHealth::Ok)]);
+    assert!(
+        detail.contains("invoicing: not in the repository list"),
+        "{detail}"
+    );
 }

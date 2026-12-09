@@ -138,6 +138,13 @@ fn render_row(index: usize, row: RepositoryRow, cx: &mut Context<SettingsWindow>
                 Label::new(format!("New worktrees go to: {}", row.preview)).size(LabelSize::Small),
             )
         })
+        .when_some(row.checkout_problem(), |this, problem| {
+            this.child(
+                Label::new(problem)
+                    .size(LabelSize::Small)
+                    .color(Color::Error),
+            )
+        })
         .when_some(row.problem.as_ref(), |this, problem| {
             this.child(
                 Label::new(problem.to_string())
@@ -170,6 +177,34 @@ mod tests {
             template: template.map(str::to_string),
             source,
         }
+    }
+
+    fn row_with(checkout: bongos_work::RepositoryHealth) -> RepositoryRow {
+        RepositoryRow {
+            name: "invoicing".to_string(),
+            path: "/src/invoicing".into(),
+            root_source: RootSource::Central,
+            template: None,
+            preview: String::new(),
+            problem: None,
+            slow_poll: false,
+            old_root: Vec::new(),
+            checkout,
+        }
+    }
+
+    #[test]
+    fn a_broken_checkout_shows_its_problem_and_a_healthy_one_shows_none() {
+        use bongos_work::RepositoryHealth;
+        assert_eq!(
+            row_with(RepositoryHealth::FolderNotFound).checkout_problem(),
+            Some("Folder not found".to_string())
+        );
+        assert_eq!(
+            row_with(RepositoryHealth::NotGit).checkout_problem(),
+            Some("Not a git repository".to_string())
+        );
+        assert_eq!(row_with(RepositoryHealth::Ok).checkout_problem(), None);
     }
 
     #[test]
