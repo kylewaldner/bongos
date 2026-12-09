@@ -391,3 +391,98 @@ async fn a_node_without_an_outcome_channel_needs_no_report(cx: &mut TestAppConte
     let (failure, status) = channel_end(false, false, cx).await;
     assert_eq!((failure, status), (None, RunStatus::Succeeded));
 }
+
+/// One agent node `work` with an `outcome_channel` and no retries, for the runtime alone.
+const CHANNEL: &str = r#"
+schema = 1
+name = "channel"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+outcome_channel = "report_outcome"
+prompt = "p"
+retries = 0
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn a_report_before_a_usage_limit_counts_for_the_resumed_session() {
+    use bongos_workflow_model::record::EndState;
+    use bongos_workflow_model::{ClearedBy, EnvWait, Event, Limits, WaitAction};
+
+    use crate::runtime::fake::FakeRunner;
+    use crate::runtime::{RunSpec, Runtime};
+
+    const RUN: &str = "01890a5d-ac96-774b-bcce-b30200000021";
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut runner = FakeRunner::new();
+    runner.resumable = true;
+    runner
+        .session("work", "sess-work-0021")
+        .limit("work", 1, Some("2026-03-04T06:00:00Z"));
+    let mut runtime = Runtime::new(Limits::default(), runner);
+    runtime.set_env_waits(true);
+    runtime
+        .add(RunSpec {
+            id: RUN.to_string(),
+            definition: bongos_workflow_model::parse(CHANNEL).unwrap(),
+            attempt_dir: temp.path().join("runs/1/attempts/1"),
+            loop_bound: 5,
+        })
+        .unwrap();
+    let ticks = |runtime: &mut Runtime<FakeRunner>| {
+        for _ in 0..5 {
+            runtime.tick();
+        }
+    };
+    let key = NodeKey::new("work", 1);
+
+    // The session reports, then stops at the usage limit and waits on the environment.
+    ticks(&mut runtime);
+    assert_eq!(runtime.runner().in_flight(), [(RUN.to_string(), key.clone())]);
+    runtime.mark_reported(RUN, &key).unwrap();
+    runtime.runner_mut().release_all();
+    ticks(&mut runtime);
+    runtime.record_env_waits(
+        &|due: &crate::env_waits::WaitDue<'_>| {
+            EnvWait::for_failure(due.failure, WaitAction::Wait, due.now)
+        },
+        "2026-03-04T05:00:00Z",
+    );
+    let state = runtime.state(RUN).unwrap();
+    assert_eq!(
+        state.env_waits[&Some(key.clone())].reason,
+        FailureReason::UsageLimit
+    );
+
+    // The limit resets: the key resumes the same session, which does not report again.
+    runtime
+        .clear_wait(RUN, &Some(key.clone()), ClearedBy::Probe, None)
+        .unwrap();
+    ticks(&mut runtime);
+    assert_eq!(
+        runtime.runner().resumes.last(),
+        Some(&(key.clone(), Some("sess-work-0021".to_string())))
+    );
+    runtime.runner_mut().release_all();
+    ticks(&mut runtime);
+
+    let events = runtime.events(RUN).unwrap();
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            Event::NodeFinished { failure: Some(failure), .. }
+                if failure.reason == FailureReason::NoOutcomeReported
+        )),
+        "{events:?}"
+    );
+    assert_eq!(
+        runtime.state(RUN).unwrap().ended,
+        Some((EndState::Succeeded, None))
+    );
+}

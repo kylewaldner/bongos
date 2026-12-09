@@ -609,9 +609,10 @@ struct LiveRun {
     /// Keys whose start the admission answered `Wait`: nothing was appended for them and they hold
     /// no session slot.
     pool_waiting: BTreeMap<NodeKey, PoolWait>,
-    /// The keys whose session reported an outcome during the try now running
-    /// ([`Runtime::mark_reported`]); a key leaves it when its try finishes, so a retry try needs
-    /// its own report.
+    /// The keys whose session reported an outcome ([`Runtime::mark_reported`]) during the try now
+    /// running or the session it resumes; a key leaves it when a try of it starts in a new
+    /// session, so a retry try needs its own report, while a resumed try (after a usage limit or
+    /// a reply) keeps the report its session already made.
     reported: BTreeSet<NodeKey>,
     /// Keys a start gate answered `Wait` for, with why, until their environment wait is
     /// appended ([`Runtime::record_env_waits`]). In memory only: after a crash the key is simply
@@ -2084,7 +2085,9 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             run.builtins.remove(&finish.key);
-            let reported = run.reported.remove(&finish.key);
+            // Kept past the finish: the key may resume this session ([`RunState::resume_due`]),
+            // whose agent will not report again. A fresh try clears it when it starts.
+            let reported = run.reported.contains(&finish.key);
             if finish.outcome.is_ok()
                 && !reported
                 && run
@@ -2772,6 +2775,10 @@ impl<R: Runner> Runtime<R> {
             Ok(process) => {
                 if let Some(builtin) = builtin {
                     run.builtins.insert(key.clone(), builtin);
+                }
+                if resumed.is_none() {
+                    // A new session: an earlier try's report does not count for it.
+                    run.reported.remove(&key);
                 }
                 if let Some((session_id, why, n)) = resumed {
                     run.append(Event::SessionResumed {
