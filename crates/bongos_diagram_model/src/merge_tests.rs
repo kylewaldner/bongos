@@ -193,3 +193,52 @@ fn merge_duplicate_ids_and_missing_meta_do_not_panic() {
     assert_eq!(meta_of(&merged, "a").unwrap().note.as_deref(), Some("n.md"));
     assert!(unattached(&merged).is_none());
 }
+
+#[test]
+fn merge_lists_the_new_boxs_own_note_when_the_old_note_wins() {
+    let old = diagram(
+        vec![with_note(node("a", "A", Some((1, 5))), "notes/d/old.md")],
+        vec![],
+    );
+    let new = diagram(
+        vec![with_note(node("a", "A", Some((1, 5))), "notes/d/new.md")],
+        vec![],
+    );
+    let (merged, orphans) = merge(&old, &new);
+    assert_eq!(
+        meta_of(&merged, "a").and_then(|m| m.note.as_deref()),
+        Some("notes/d/old.md")
+    );
+    assert!(orphans.notes.is_empty());
+    assert_eq!(unattached(&merged), Some(&json!(["notes/d/new.md"])));
+}
+
+#[test]
+fn merge_orphans_leave_out_a_note_a_kept_box_holds() {
+    let old = diagram(
+        vec![
+            with_note(node("gone", "Gone", Some((1, 2))), "notes/d/shared.md"),
+            with_note(node("kept", "Kept", Some((10, 20))), "notes/d/shared.md"),
+        ],
+        vec![],
+    );
+    let new = diagram(vec![node("kept", "Kept", Some((10, 20)))], vec![]);
+    let (merged, orphans) = merge(&old, &new);
+    assert!(orphans.notes.is_empty());
+    assert_eq!(unattached(&merged), None);
+}
+
+#[test]
+fn merge_drops_a_stale_unattached_key_when_all_paths_are_attached() {
+    let old = diagram(
+        vec![with_note(node("a", "A", Some((1, 5))), "notes/d/a.md")],
+        vec![],
+    );
+    let mut new = diagram(vec![node("a", "A", Some((1, 5)))], vec![]);
+    let mut meta = DiagramMeta::default();
+    meta.extra
+        .insert("unattached".into(), json!(["notes/d/a.md"]));
+    new.bongos = Some(meta);
+    let (merged, _) = merge(&old, &new);
+    assert_eq!(unattached(&merged), None);
+}
