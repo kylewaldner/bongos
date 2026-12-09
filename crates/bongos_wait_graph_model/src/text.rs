@@ -133,18 +133,22 @@ pub(crate) fn to_item(link: &Link, next: &str) -> String {
 
 /// The ways to break a cycle given as its `links` (each waits for the next, the last for the
 /// first), by link kind. They are raised, never run: Area offers `task: drop` on the holder and an
-/// `[[exempt]]` entry; Owner offers `lanes: adopt`; Pool and Holder offer `pool: release` on the
-/// hold and `workflow: cancel` on the holder's run (a link with no pool path at either end, a run
-/// waiting into its request, offers none); Gate, Question and Stop offer an answer.
-/// Dependency, Prerequisite, Claim, Pin, Capacity and Environment links offer none. `label`
-/// names an item that may not be on the cycle (a hold's run). In link order, without repeats.
+/// `[[exempt]]` entry; Owner offers `lanes: adopt` on the holder `holder` names; Pool and Holder
+/// offer `pool: release` on the hold and `workflow: cancel` on the holder's run (a link with no
+/// pool path at either end, a run waiting into its request, offers none); Gate, Question and Stop
+/// offer an answer. Dependency, Prerequisite, Claim, Pin, Capacity and Environment links offer
+/// none. `label` names an item that may not be on the cycle (a hold's run). In link order, without
+/// repeats.
 ///
-/// `lanes: adopt` is offered on every Owner link, not only where the holder is halted: [`Facts`]
-/// carry no halted state, so a halted holder and a live one look the same here, and the breaker is
-/// raised on both for the reader to judge.
-///
-/// [`Facts`]: crate::Facts
-pub(crate) fn breakers(links: &[Link], label: impl Fn(&ItemRef) -> String) -> Vec<String> {
+/// `holder` gives, for an Owner link, the label of the halted or blocked job run its unit holds
+/// (one on the cycle, or one waiting for a person or for never), or `None`: an Owner link whose
+/// unit holds no such run (a unit waiting for its leaf, or for a run that is running) offers no
+/// `lanes: adopt`, since adopt only takes a stopped or halted task.
+pub(crate) fn breakers(
+    links: &[Link],
+    label: impl Fn(&ItemRef) -> String,
+    holder: impl Fn(&Link) -> Option<String>,
+) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for (at, link) in links.iter().enumerate() {
@@ -164,12 +168,16 @@ pub(crate) fn breakers(links: &[Link], label: impl Fn(&ItemRef) -> String) -> Ve
                     ),
                 ]
             }
-            // Offered on every Owner link, halted holder or not: see the doc comment above.
-            EdgeKind::Owner => vec![format!(
-                "`lanes: adopt` on {}: reruns the holder; its task stays in flight, so this row \
-                 stays cannot arrive until it finishes",
-                next.label
-            )],
+            // Only where the unit holds a halted or blocked run: see the doc comment above.
+            EdgeKind::Owner => holder(link)
+                .map(|run| {
+                    format!(
+                        "`lanes: adopt` on {run}: reruns the holder; its task stays in flight, so \
+                         this row stays cannot arrive until it finishes"
+                    )
+                })
+                .into_iter()
+                .collect(),
             // A run waiting into its own request names no hold; the request's link to the hold
             // (or the hold's link to its run) offers the breakers.
             EdgeKind::Pool | EdgeKind::Holder => {

@@ -468,11 +468,42 @@ pub fn classify(facts: &Facts, now: i64, previous: Option<&GraphSnapshot>) -> Gr
                 .iter()
                 .map(|&(item, id)| graph.link(item, Some(id)))
                 .collect();
-            let breakers = breakers(&links, |item| {
-                graph
-                    .index(item)
-                    .map_or_else(|| item.key(), |at| graph.labels[at].clone())
-            });
+            // A run is blocked when it is on this cycle or waits for a person or for never.
+            let blocked = |run: usize| {
+                members.contains(&run)
+                    || graph.out[run].iter().any(|&id| {
+                        matches!(
+                            graph.edges[id].to,
+                            To::End(Target::Person { .. } | Target::Never { .. })
+                        )
+                    })
+            };
+            // The halted or blocked job run an owner link's unit holds, by label.
+            let holder = |link: &Link| {
+                let unit = graph.index(&link.item)?;
+                graph.out[unit].iter().find_map(|&id| {
+                    let edge = &graph.edges[id];
+                    match edge.to {
+                        To::Item(run)
+                            if edge.kind == EdgeKind::Owner
+                                && matches!(graph.items[run], ItemRef::Run(_))
+                                && blocked(run) =>
+                        {
+                            Some(graph.labels[run].clone())
+                        }
+                        _ => None,
+                    }
+                })
+            };
+            let breakers = breakers(
+                &links,
+                |item| {
+                    graph
+                        .index(item)
+                        .map_or_else(|| item.key(), |at| graph.labels[at].clone())
+                },
+                holder,
+            );
             let more = links.len().saturating_sub(MAX_CHAIN_LINKS);
             links.truncate(MAX_CHAIN_LINKS);
             Cycle {

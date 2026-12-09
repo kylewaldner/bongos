@@ -655,6 +655,60 @@ fn breakers_follow_the_cycle_link_kinds() {
     assert!(snapshot.cycles[0].breakers.is_empty());
 }
 
+// An owner link offers `lanes: adopt` only where its unit holds a halted or blocked run: a unit
+// waiting for its leaf while its run is running offers none.
+#[test]
+fn adopt_is_offered_only_for_a_halted_or_blocked_holder() {
+    let facts_with = |run_waits: Target, kind: EdgeKind| {
+        facts(
+            &[
+                (task("a"), "A"),
+                (task("b"), "B"),
+                (task("c"), "C"),
+                (run("r"), "R"),
+            ],
+            vec![
+                all(task("a"), task("b"), EdgeKind::Area),
+                all(task("b"), task("c"), EdgeKind::Owner),
+                all(task("c"), task("a"), EdgeKind::Dependency),
+                all(task("b"), run("r"), EdgeKind::Owner),
+                edge(run("r"), run_waits, kind, Mode::All, "r waits"),
+            ],
+        )
+    };
+    let adopt = |facts: &Facts| -> Vec<String> {
+        let snapshot = classify(facts, 1, None);
+        assert_eq!(snapshot.cycles.len(), 1);
+        snapshot.cycles[0]
+            .breakers
+            .iter()
+            .filter(|line| line.starts_with("`lanes: adopt`"))
+            .cloned()
+            .collect()
+    };
+    let running = facts_with(
+        Target::Running {
+            what: "the job".into(),
+        },
+        EdgeKind::Capacity,
+    );
+    assert_eq!(adopt(&running), Vec::<String>::new());
+    let halted = facts_with(
+        Target::Person {
+            what: "the run is halted".into(),
+        },
+        EdgeKind::Stop,
+    );
+    assert_eq!(
+        adopt(&halted),
+        vec![
+            "`lanes: adopt` on R: reruns the holder; its task stays in flight, so this row stays \
+             cannot arrive until it finishes"
+                .to_string()
+        ]
+    );
+}
+
 #[test]
 fn a_cycle_keeps_its_key_and_links_across_rebuilds() {
     let first = classify(&incident(), 1, None);
