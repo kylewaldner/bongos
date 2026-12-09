@@ -57,7 +57,18 @@ pub struct Generation {
     pub scope: String,
 }
 
-/// The diagram slug for a scope: lowercase letters, digits and `-`.
+/// The longest readable part of a slug.
+const SLUG_TEXT_LIMIT: usize = 48;
+
+/// FNV-1a of `text`, 32 bits.
+fn fnv1a(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// The diagram slug for a scope: lowercase letters, digits and `-`. A scope whose words do not
+/// fit gets the hash of the whole scope at the end, so two long scopes never share a slug.
 pub fn slug_for(scope: &str) -> String {
     let mut slug = String::from("diagram");
     let mut pending_dash = true;
@@ -70,11 +81,42 @@ pub fn slug_for(scope: &str) -> String {
         } else {
             pending_dash = true;
         }
-        if slug.len() >= 48 {
-            break;
+    }
+    if slug.len() > SLUG_TEXT_LIMIT {
+        slug.truncate(SLUG_TEXT_LIMIT);
+        while slug.ends_with('-') {
+            slug.pop();
         }
+        slug.push_str(&format!("-{:08x}", fnv1a(scope)));
     }
     slug
+}
+
+/// The slug a new generation of `scope` writes to: `base`, or `base-2`, `base-3`... when a diagram
+/// of that slug exists that was made from another scope. Only a regeneration merges into a
+/// diagram that is there.
+pub fn free_slug(task_dir: &Path, base: &str, scope: &str) -> String {
+    let mut n = 1;
+    loop {
+        let candidate = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{n}")
+        };
+        let path = disk::canvas_path(task_dir, &candidate);
+        if !path.exists() {
+            return candidate;
+        }
+        let same = disk::load(&path)
+            .ok()
+            .flatten()
+            .and_then(|diagram| origin_of(&diagram))
+            .is_some_and(|(_, stored)| stored == scope);
+        if same {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// The scope of a selection: `path:start-end` with 1-based lines. A selection ending at the start
@@ -103,10 +145,42 @@ pub struct PromptPlan {
     pub initial: String,
 }
 
-/// The newest draft of `slug` in `task_dir`: `diagram-draft-<slug>.json`, or the highest
-/// `diagram-draft-<slug>-<n>.json` when the name was taken.
-pub fn find_draft(task_dir: &Path, slug: &str) -> Option<PathBuf> {
+/// The name of the document `run_dir`'s newest attempt delivered, from the record the engine
+/// wrote (`attempts/<n>/outcomes.json`, one debug line per outcome).
+pub fn delivered_document(run_dir: &Path) -> Option<String> {
+    let newest = std::fs::read_dir(run_dir.join("attempts"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            Some((
+                entry.file_name().to_str()?.parse::<u32>().ok()?,
+                entry.path(),
+            ))
+        })
+        .max_by_key(|(n, _)| *n)?
+        .1;
+    let text = std::fs::read_to_string(newest.join("outcomes.json")).ok()?;
+    let lines: Vec<String> = serde_json::from_str(&text).ok()?;
+    lines.iter().find_map(|line| {
+        let name = line.strip_prefix("Document { name: \"")?;
+        let name = name.strip_suffix("\" }")?;
+        Some(name.to_string())
+    })
+}
+
+/// The draft of `slug` in `task_dir`: the file the run delivered when it is known and a draft of
+/// this slug, else the newest `diagram-draft-<slug>.json` or highest
+/// `diagram-draft-<slug>-<n>.json`.
+pub fn find_draft(task_dir: &Path, slug: &str, delivered: Option<&str>) -> Option<PathBuf> {
     let base = format!("diagram-draft-{slug}");
+    if let Some(name) = delivered.filter(|name| {
+        name.starts_with(&base) && !name.contains(['/', '\\']) && name.ends_with(".json")
+    }) {
+        let path = task_dir.join(name);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
     let mut best: Option<(u32, PathBuf)> = None;
     for entry in std::fs::read_dir(task_dir).ok()?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -146,11 +220,21 @@ impl std::error::Error for Changed {}
 /// read again just before the write; when it changed in between, the merge is done again on the
 /// newest file. Nothing is written on an error.
 fn write_merged(path: &Path, new: &Diagram) -> Result<Diagram, String> {
+    write_merged_watching(path, new, &mut |_| {})
+}
+
+/// [`write_merged`], calling `after_read(attempt)` between the read of the file and the check just
+/// before the write (where a test changes the file).
+fn write_merged_watching(
+    path: &Path,
+    new: &Diagram,
+    after_read: &mut dyn FnMut(usize),
+) -> Result<Diagram, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|error| format!("could not make {}: {error}", dir.display()))?;
     }
-    for _ in 0..=WRITE_RETRIES {
+    for attempt in 0..=WRITE_RETRIES {
         let fresh = disk::read_optional(path)
             .map_err(|error| format!("could not read {}: {error}", path.display()))?;
         let merged = match &fresh {
@@ -164,6 +248,7 @@ fn write_merged(path: &Path, new: &Diagram) -> Result<Diagram, String> {
             None => new.clone(),
         };
         let bytes = render(&merged);
+        after_read(attempt);
         let result = write_atomic_checked(path, bytes.as_bytes(), || {
             match disk::read_optional(path)? {
                 now if now == fresh => Ok(()),
@@ -311,7 +396,12 @@ pub fn on_event(event: &WorkflowEvent, cx: &mut App) {
         return;
     };
     let outcome: Result<Diagram, Vec<String>> = match state {
-        RunStatus::Succeeded => finish(&job.generation, run),
+        RunStatus::Succeeded => {
+            let delivered = cx
+                .try_global::<WorkflowEngine>()
+                .and_then(|engine| engine.lifecycle().run_dir(run).and_then(delivered_document));
+            finish(&job.generation, run, delivered.as_deref())
+        }
         RunStatus::Cancelled => Err(vec!["the run was cancelled".to_string()]),
         _ => Err(vec![failed_text(run, cx)]),
     };
@@ -332,8 +422,12 @@ pub fn on_event(event: &WorkflowEvent, cx: &mut App) {
         .ok();
 }
 
-fn finish(generation: &Generation, run: &str) -> Result<Diagram, Vec<String>> {
-    let path = find_draft(&generation.task_dir, &generation.slug)
+fn finish(
+    generation: &Generation,
+    run: &str,
+    delivered: Option<&str>,
+) -> Result<Diagram, Vec<String>> {
+    let path = find_draft(&generation.task_dir, &generation.slug, delivered)
         .ok_or_else(|| vec!["the run delivered no draft".to_string()])?;
     let text = std::fs::read_to_string(&path)
         .map_err(|error| vec![format!("could not read the draft: {error}")])?;
@@ -425,11 +519,26 @@ pub fn generate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         show_toast(workspace, NO_SCOPE_MESSAGE.to_string(), cx);
         return;
     };
+    launch(workspace, task_id, task_dir, root, scope, plan, window, cx);
+}
+
+/// Starts the generation of `scope` into a free slug: at once, or after asking for the request.
+#[allow(clippy::too_many_arguments)]
+fn launch(
+    workspace: &mut Workspace,
+    task_id: String,
+    task_dir: PathBuf,
+    root: PathBuf,
+    scope: String,
+    plan: PromptPlan,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let generation = Generation {
+        slug: free_slug(&task_dir, &slug_for(&scope), &scope),
         task_id,
         task_dir,
         root,
-        slug: slug_for(&scope),
         prompt: plan.initial.clone(),
         scope,
     };

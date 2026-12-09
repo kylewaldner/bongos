@@ -1,8 +1,18 @@
+use std::sync::Arc;
+
+use bongos_diagram_model::NodeMeta;
+use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
+use project::Project;
 use serde_json::json;
+use settings::SettingsStore;
 use tempfile::TempDir;
+use workspace::notifications::NotificationId;
+use workspace::{AppState, Workspace};
 
 use super::*;
-use bongos_diagram_model::NodeMeta;
+use crate::DiagramSettings;
+use crate::actions::DiagramToast;
+use crate::view::{DiagramView, ViewRow};
 
 struct Fixture {
     root: TempDir,
@@ -201,13 +211,364 @@ fn the_newest_draft_is_found() {
         std::fs::write(fixture.task.path().join(name), "{}").unwrap();
     }
     assert_eq!(
-        find_draft(fixture.task.path(), "flow")
+        find_draft(fixture.task.path(), "flow", None)
             .unwrap()
             .file_name()
             .unwrap(),
         "diagram-draft-flow-2.json"
     );
-    assert!(find_draft(fixture.task.path(), "none").is_none());
+    assert!(find_draft(fixture.task.path(), "none", None).is_none());
+}
+
+#[test]
+fn the_draft_the_run_delivered_wins_over_a_higher_numbered_one() {
+    let fixture = Fixture::new();
+    for name in ["diagram-draft-flow.json", "diagram-draft-flow-2.json"] {
+        std::fs::write(fixture.task.path().join(name), "{}").unwrap();
+    }
+    let found = |delivered| {
+        find_draft(fixture.task.path(), "flow", delivered)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    assert_eq!(
+        found(Some("diagram-draft-flow.json")),
+        "diagram-draft-flow.json"
+    );
+    // A name that is not there, or not a draft of this slug, falls back to the scan.
+    assert_eq!(
+        found(Some("diagram-draft-flow-9.json")),
+        "diagram-draft-flow-2.json"
+    );
+    assert_eq!(found(Some("../outcomes.json")), "diagram-draft-flow-2.json");
+    assert_eq!(found(None), "diagram-draft-flow-2.json");
+}
+
+#[test]
+fn the_delivered_document_is_read_from_the_newest_attempt() {
+    let run_dir = TempDir::new().unwrap();
+    assert_eq!(delivered_document(run_dir.path()), None);
+    for (attempt, lines) in [
+        (1, json!(["Document { name: \"diagram-draft-flow.json\" }"])),
+        (
+            2,
+            json!([
+                "Pr { url: \"u\" }",
+                "Document { name: \"diagram-draft-flow-2.json\" }"
+            ]),
+        ),
+    ] {
+        let dir = run_dir.path().join("attempts").join(attempt.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("outcomes.json"), lines.to_string()).unwrap();
+    }
+    assert_eq!(
+        delivered_document(run_dir.path()).as_deref(),
+        Some("diagram-draft-flow-2.json")
+    );
+}
+
+#[test]
+fn long_scopes_get_distinct_slugs() {
+    let first = slug_for("crates/bongos_diagram_model/src/merge.rs:10-20");
+    let second = slug_for("crates/bongos_diagram_model/src/merge.rs:30-40");
+    assert_ne!(first, second);
+    for slug in [&first, &second] {
+        assert!(slug.len() <= SLUG_TEXT_LIMIT + 9, "{slug}");
+        assert!(
+            slug.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        );
+    }
+    assert_eq!(
+        first,
+        slug_for("crates/bongos_diagram_model/src/merge.rs:10-20")
+    );
+}
+
+#[test]
+fn a_new_generation_takes_a_free_slug_and_only_the_same_scope_merges() {
+    let fixture = Fixture::new();
+    let (first, second) = ("src/a.rs:1-5", "src/a.rs:10-20");
+    let task = fixture.task.path();
+    let write = |scope: &str, slug: &str| {
+        let generation = Generation {
+            slug: slug.into(),
+            scope: scope.into(),
+            ..fixture.generation()
+        };
+        complete(&generation, "run-1", &draft(&[("a", "A", 1, 5)])).unwrap();
+    };
+    assert_eq!(free_slug(task, "flow", first), "flow");
+    write(first, "flow");
+    assert_eq!(
+        free_slug(task, "flow", first),
+        "flow",
+        "the same scope regenerates"
+    );
+    assert_eq!(free_slug(task, "flow", second), "flow-2");
+    write(second, "flow-2");
+    assert_eq!(free_slug(task, "flow", second), "flow-2");
+    assert_eq!(free_slug(task, "flow", "src/b.rs"), "flow-3");
+}
+
+fn note_diagram(path: &Path, note: &str) {
+    let mut diagram = disk::load(path).unwrap().unwrap();
+    diagram.nodes[0]
+        .bongos
+        .get_or_insert_with(Default::default)
+        .note = Some(note.into());
+    std::fs::write(path, render(&diagram)).unwrap();
+}
+
+#[test]
+fn a_file_changed_before_the_write_is_merged_again() {
+    let fixture = Fixture::new();
+    complete(&fixture.generation(), "run-1", &draft(&[("a", "A", 1, 5)])).unwrap();
+    let path = fixture.canvas();
+    let mut reads = 0;
+    let new = disk::load(&path).unwrap().unwrap();
+    let merged = write_merged_watching(&path, &new, &mut |attempt| {
+        reads += 1;
+        if attempt == 0 {
+            note_diagram(&path, "notes/late.md");
+        }
+    })
+    .unwrap();
+    assert_eq!(reads, 2, "one retry");
+    assert_eq!(
+        meta_of(&merged, "a").and_then(|m| m.note.as_deref()),
+        Some("notes/late.md")
+    );
+    assert_eq!(load(&fixture), merged);
+}
+
+#[test]
+fn a_file_that_keeps_changing_is_left_to_its_writer() {
+    let fixture = Fixture::new();
+    complete(&fixture.generation(), "run-1", &draft(&[("a", "A", 1, 5)])).unwrap();
+    let path = fixture.canvas();
+    let new = disk::load(&path).unwrap().unwrap();
+    let mut reads = 0;
+    let error = write_merged_watching(&path, &new, &mut |attempt| {
+        reads += 1;
+        note_diagram(&path, &format!("notes/{attempt}.md"));
+    })
+    .unwrap_err();
+    assert!(error.contains("kept changing"), "{error}");
+    assert_eq!(reads, WRITE_RETRIES + 1);
+    let last = format!("notes/{}.md", WRITE_RETRIES);
+    assert_eq!(
+        meta_of(&load(&fixture), "a").and_then(|m| m.note.as_deref()),
+        Some(last.as_str())
+    );
+}
+
+struct Window {
+    workspace: Entity<Workspace>,
+    app_state: Arc<AppState>,
+}
+
+/// A workspace window with diagrams on and workflows `workflows_on`; the engine, when there is
+/// one, is rooted in `roots`.
+async fn window<'a>(
+    cx: &'a mut TestAppContext,
+    workflows_on: bool,
+    roots: &Path,
+) -> (Window, &'a mut VisualTestContext) {
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        DiagramSettings::register(cx);
+        bongos_workflow::init(cx);
+        cx.set_global(bongos_workflow::EngineRoots {
+            data_dir: roots.join("data"),
+            home: roots.join("home"),
+        });
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().enabled = Some(true);
+                content.workflows.get_or_insert_default().enabled = Some(workflows_on);
+            });
+        });
+        app_state
+    });
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        Workspace::new(None, project.clone(), app_state.clone(), window, cx)
+    });
+    (
+        Window {
+            workspace,
+            app_state,
+        },
+        cx,
+    )
+}
+
+fn toast_shown(window: &Window, cx: &mut VisualTestContext) -> bool {
+    window.workspace.read_with(cx, |workspace, _| {
+        workspace
+            .notification_ids()
+            .contains(&NotificationId::unique::<DiagramToast>())
+    })
+}
+
+fn diagram_tab(window: &Window, cx: &mut VisualTestContext) -> Option<ViewRow> {
+    window.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .active_item_as::<DiagramView>(cx)
+            .map(|view| view.read(cx).row())
+    })
+}
+
+/// Registers a job for "run-1" in `window` and delivers the end of that run in `state`.
+fn end_run(window: &Window, fixture: &Fixture, state: RunStatus, cx: &mut VisualTestContext) {
+    let workspace = window.workspace.downgrade();
+    window.workspace.update_in(cx, |_, window, cx| {
+        let job = Job {
+            generation: fixture.generation(),
+            window: window.window_handle(),
+            workspace,
+        };
+        cx.default_global::<Pending>().0.insert("run-1".into(), job);
+    });
+    cx.cx.update(|cx| {
+        on_event(
+            &WorkflowEvent::Changed {
+                run: "run-1".into(),
+                task_id: "t1".into(),
+                state,
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.cx
+        .update(|cx| assert!(cx.global::<Pending>().0.is_empty(), "the job is spent"));
+}
+
+fn write_draft(fixture: &Fixture, text: &str) {
+    std::fs::write(fixture.task.path().join("diagram-draft-flow.json"), text).unwrap();
+}
+
+#[gpui::test]
+async fn a_succeeded_run_writes_the_diagram_and_opens_its_tab(cx: &mut TestAppContext) {
+    let (fixture, roots) = (Fixture::new(), TempDir::new().unwrap());
+    let (window, cx) = window(cx, false, roots.path()).await;
+    write_draft(&fixture, &draft(&[("a", "A", 1, 5), ("b", "B", 10, 20)]));
+    end_run(&window, &fixture, RunStatus::Succeeded, cx);
+    assert_eq!(load(&fixture).nodes.len(), 2);
+    assert_eq!(diagram_tab(&window, cx), Some(ViewRow::new("t1", "flow")));
+    assert!(!toast_shown(&window, cx));
+    let _ = &window.app_state;
+}
+
+#[gpui::test]
+async fn a_failed_or_cancelled_run_shows_a_toast_and_writes_nothing(cx: &mut TestAppContext) {
+    let (fixture, roots) = (Fixture::new(), TempDir::new().unwrap());
+    let (window, cx) = window(cx, false, roots.path()).await;
+    write_draft(&fixture, &draft(&[("a", "A", 1, 5)]));
+    for state in [RunStatus::Failed, RunStatus::Cancelled] {
+        end_run(&window, &fixture, state, cx);
+        assert!(toast_shown(&window, cx));
+        assert!(!fixture.diagrams_dir().exists());
+        assert_eq!(diagram_tab(&window, cx), None);
+        window
+            .workspace
+            .update(cx, |workspace, cx| workspace.clear_all_notifications(cx));
+    }
+}
+
+#[gpui::test]
+async fn a_bad_draft_toasts_and_leaves_the_old_diagram_and_tabs_alone(cx: &mut TestAppContext) {
+    let (fixture, roots) = (Fixture::new(), TempDir::new().unwrap());
+    let (window, cx) = window(cx, false, roots.path()).await;
+    for text in ["{ not json".to_string(), draft(&[("a", "A", 1, 99)])] {
+        write_draft(&fixture, &text);
+        end_run(&window, &fixture, RunStatus::Succeeded, cx);
+        assert!(toast_shown(&window, cx), "{text}");
+        assert!(!fixture.diagrams_dir().exists());
+        assert_eq!(diagram_tab(&window, cx), None);
+        window
+            .workspace
+            .update(cx, |workspace, cx| workspace.clear_all_notifications(cx));
+    }
+    complete(&fixture.generation(), "run-0", &draft(&[("a", "A", 1, 5)])).unwrap();
+    let before = std::fs::read(fixture.canvas()).unwrap();
+    write_draft(&fixture, &draft(&[("a", "A", 1, 99)]));
+    end_run(&window, &fixture, RunStatus::Succeeded, cx);
+    assert!(toast_shown(&window, cx));
+    assert_eq!(std::fs::read(fixture.canvas()).unwrap(), before);
+    assert_eq!(diagram_tab(&window, cx), None);
+}
+
+#[gpui::test]
+async fn a_run_with_no_draft_toasts(cx: &mut TestAppContext) {
+    let (fixture, roots) = (Fixture::new(), TempDir::new().unwrap());
+    let (window, cx) = window(cx, false, roots.path()).await;
+    end_run(&window, &fixture, RunStatus::Succeeded, cx);
+    assert!(toast_shown(&window, cx));
+    assert_eq!(diagram_tab(&window, cx), None);
+}
+
+#[gpui::test]
+async fn c_u_opens_the_prompt_and_waits_while_a_plain_generate_starts_at_once(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, roots) = (Fixture::new(), TempDir::new().unwrap());
+    let (window, cx) = window(cx, false, roots.path()).await;
+    let modal_open = |window: &Window, cx: &mut VisualTestContext| {
+        window.workspace.read_with(cx, |workspace, cx| {
+            workspace.modal_layer().read(cx).has_active_modal()
+        })
+    };
+    let launch_with = |ask: bool, window: &Window, cx: &mut VisualTestContext| {
+        let g = fixture.generation();
+        window.workspace.update_in(cx, |workspace, window, cx| {
+            launch(
+                workspace,
+                g.task_id,
+                g.task_dir,
+                g.root,
+                g.scope,
+                prompt_for(ask),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    };
+    launch_with(true, &window, cx);
+    assert!(modal_open(&window, cx), "C-u asks for the request");
+    assert!(!toast_shown(&window, cx), "nothing started yet");
+    launch_with(false, &window, cx);
+    assert!(
+        toast_shown(&window, cx),
+        "a plain generate goes straight to the start"
+    );
+}
+
+#[gpui::test]
+async fn a_refused_start_shows_the_message_and_its_fix_in_the_toast(cx: &mut TestAppContext) {
+    let (fixture, roots) = (Fixture::new(), TempDir::new().unwrap());
+    let (window, cx) = window(cx, true, roots.path()).await;
+    let workspace = window.workspace.downgrade();
+    let generation = fixture.generation();
+    let text = window.workspace.update_in(cx, |_, window, cx| {
+        start_run(generation, window.window_handle(), workspace, cx)
+    });
+    // No task tree is loaded in the test, which the engine refuses with a fix.
+    assert_eq!(
+        text,
+        "The task tree is not loaded yet. Try again in a moment."
+    );
+    cx.update(|_, cx| {
+        assert!(cx.try_global::<Pending>().is_none_or(|p| p.0.is_empty()));
+    });
 }
 
 #[test]
