@@ -675,7 +675,7 @@ pub(crate) fn cover(pool: &PoolState, need: &Need, requester: &Holder) -> Cover 
 
 /// What a waiter with one need waits for in one pool, by [`blocking_holds`].
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Blockers<'a> {
+pub enum Blockers<'a> {
     /// Every one of these holds must release before the need fits (none when it fits now).
     All(Vec<&'a Hold>),
     /// A `slots` pool where the need fits beside the holds of the waiter's own and enclosing
@@ -695,11 +695,7 @@ pub(crate) enum Blockers<'a> {
 /// the need is `shared` on an `rw` pool and the hold is `shared` too. On a `slots` pool that the
 /// need fits beside its own holds, the other holds are [`Blockers::Enough`]: some of them must
 /// release, as many as free the slots it lacks.
-pub(crate) fn blocking_holds<'a>(
-    pool: &'a PoolState,
-    need: &Need,
-    requester: &Holder,
-) -> Blockers<'a> {
+pub fn blocking_holds<'a>(pool: &'a PoolState, need: &Need, requester: &Holder) -> Blockers<'a> {
     let usage = Usage::of(pool);
     if usage.fits(pool, need) {
         return Blockers::All(Vec::new());

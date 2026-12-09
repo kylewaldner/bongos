@@ -55,6 +55,7 @@ pub mod trigger_items;
 pub mod trigger_scheduler;
 pub mod triggers;
 mod triggers_exporter;
+pub mod wait_graph_source;
 
 use std::path::{Component, Path};
 use std::rc::Rc;
@@ -177,6 +178,8 @@ struct Registration {
     hooks: Option<Hooks>,
     /// The queues of each project this process is the writer of.
     queues: Option<QueueBook>,
+    /// The claimed items of each project, as last read.
+    claims: Option<QueueClaims>,
     /// The triggers of each project this process is the writer of.
     triggers: Option<TriggerBook>,
     /// What the Lanes view's sections and the actions read.
@@ -202,6 +205,7 @@ pub fn init(cx: &mut App) {
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
+    wait_graph_source::register(cx);
 }
 
 /// Whether the folders, the landing check and the validation hook are registered in this app.
@@ -279,6 +283,7 @@ fn sync_registration(cx: &mut App) {
     actions::register_section_actions(cx);
     let registration = cx.default_global::<Registration>();
     registration.queues = Some(book);
+    registration.claims = Some(claims);
     registration.checks = Some(checks);
     registration.nodes = Some(nodes);
     registration.jobs = Some(jobs);
@@ -386,6 +391,12 @@ pub fn hooks(cx: &App) -> Option<Hooks> {
 pub fn queue_book(cx: &App) -> Option<QueueBook> {
     cx.try_global::<Registration>()
         .and_then(|registration| registration.queues.clone())
+}
+
+/// The claimed queue items of each project, once `pools.enabled` registered them.
+pub fn queue_claims(cx: &App) -> Option<QueueClaims> {
+    cx.try_global::<Registration>()
+        .and_then(|registration| registration.claims.clone())
 }
 
 /// The lane jobs' side of the pools, once `pools.enabled` registered it.
@@ -602,3 +613,5 @@ mod trigger_scheduler_tests;
 mod trigger_settle_tests;
 #[cfg(test)]
 mod triggers_tests;
+#[cfg(test)]
+mod wait_graph_source_tests;
