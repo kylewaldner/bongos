@@ -22,9 +22,9 @@ use super::{CallReply, ToolHost};
 use crate::McpLog;
 
 /// 2026-11-30T10:13:20Z, the injected time of every call.
-const NOW: i64 = 1_796_033_600_000;
+pub(super) const NOW: i64 = 1_796_033_600_000;
 
-struct FixedClock(i64);
+pub(super) struct FixedClock(i64);
 
 impl Clock for FixedClock {
     fn now_millis(&self) -> i64 {
@@ -36,14 +36,14 @@ const TODOS: &str = "\n[[todos]]\nname = \"implement\"\nrole = \"produces-branch
                      \n[[todos]]\nname = \"review\"\nstate = \"open\"\n\
                      \n[[todos]]\nname = \"ship\"\nrole = \"ships\"\nstate = \"open\"\n";
 
-fn task_toml(id: &str, goal: &str, keys: &str, todos: &str) -> String {
+pub(super) fn task_toml(id: &str, goal: &str, keys: &str, todos: &str) -> String {
     format!(
         "schema = 1\nid = \"{id}\"\ngoal = \"{goal}\"\nkind = \"pr-ship\"\nstatus = \"open\"\n\
          created = 2026-11-08T10:00:00Z\n{keys}{todos}"
     )
 }
 
-fn write(path: &Path, text: &str) {
+pub(super) fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
 }
@@ -61,7 +61,7 @@ fn empty_project(root: &Path) -> PathBuf {
 
 /// `alpha` with the leaf `t-1` (backfill), the leaf `t-2` (review) after `t-1`, and the group
 /// `t-5` (reports) holding `t-6`. Returns the directories of `t-1` and `t-2`.
-fn project(root: &Path) -> (PathBuf, PathBuf) {
+pub(super) fn project(root: &Path) -> (PathBuf, PathBuf) {
     let top = empty_project(root);
     let t1 = layout::child_dir(&top, "backfill");
     write(
@@ -101,7 +101,7 @@ fn identity(id: &str, kind: SessionKind, task: Option<&str>) -> SessionIdentity 
     }
 }
 
-fn chat(id: &str, task: Option<&str>) -> SessionIdentity {
+pub(super) fn chat(id: &str, task: Option<&str>) -> SessionIdentity {
     identity(
         id,
         SessionKind::Chat {
@@ -111,7 +111,7 @@ fn chat(id: &str, task: Option<&str>) -> SessionIdentity {
     )
 }
 
-fn step(task: &str) -> SessionIdentity {
+pub(super) fn step(task: &str) -> SessionIdentity {
     identity(
         "s",
         SessionKind::Step {
@@ -124,14 +124,14 @@ fn step(task: &str) -> SessionIdentity {
     )
 }
 
-struct Harness {
+pub(super) struct Harness {
     _temp: TempDir,
-    root: PathBuf,
-    store: Entity<WorkStore>,
-    host: Entity<ToolHost>,
+    pub(super) root: PathBuf,
+    pub(super) store: Entity<WorkStore>,
+    pub(super) host: Entity<ToolHost>,
 }
 
-async fn harness(cx: &mut TestAppContext, seed: impl FnOnce(&Path)) -> Harness {
+pub(super) async fn harness(cx: &mut TestAppContext, seed: impl FnOnce(&Path)) -> Harness {
     let temp = TempDir::new().unwrap();
     let root = fs::canonicalize(temp.path()).unwrap().join("work");
     seed(&root);
@@ -193,7 +193,7 @@ fn result_of(reply: &CallReply) -> Result<Value, String> {
     }
 }
 
-async fn call(
+pub(super) async fn call(
     cx: &mut TestAppContext,
     host: &Entity<ToolHost>,
     who: &SessionIdentity,
@@ -204,7 +204,7 @@ async fn call(
     (result_of(&reply), reply.entry)
 }
 
-fn snapshot(cx: &mut TestAppContext, store: &Entity<WorkStore>) -> Arc<WorkTree> {
+pub(super) fn snapshot(cx: &mut TestAppContext, store: &Entity<WorkStore>) -> Arc<WorkTree> {
     store.read_with(cx, |store, _| store.snapshot().unwrap())
 }
 

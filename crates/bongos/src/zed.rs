@@ -5876,6 +5876,7 @@ mod tests {
                 "linear",
                 "lsp_tool",
                 "markdown",
+                "mcp",
                 "menu",
                 "minibuffer",
                 "multi_workspace",

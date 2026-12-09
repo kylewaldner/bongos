@@ -13,7 +13,9 @@ path = "src/bongos_mcp.rs"
 doctest = false
 
 [dependencies]
+bongos_chat_model.workspace = true
 bongos_mcp_model.workspace = true
+bongos_notes_model.workspace = true
 bongos_work.workspace = true
 bongos_work_model.workspace = true
 chrono.workspace = true
@@ -25,6 +27,8 @@ serde_json.workspace = true
 settings.workspace = true
 smol.workspace = true
 toml.workspace = true
+ui.workspace = true
+workspace.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -34,3 +38,4 @@ fs.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+workspace = { workspace = true, features = ["test-support"] }
