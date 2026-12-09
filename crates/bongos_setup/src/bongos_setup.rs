@@ -1,0 +1,25 @@
+//! First-run setup: the actions that run it, the palette gate, and the building blocks of its
+//! screens.
+
+mod actions;
+mod controls;
+mod settings;
+
+pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SetupPage, SetupToast, action_types, setup};
+pub use controls::{
+    ChoiceRow, ChoiceValue, EMACS_LINE, PROMPT_LINE, keymap_choices, keymap_from_content,
+    keymap_to_content, problem_text, prompt_style_choices, repository_row, style_from_content,
+    style_preview, style_to_content,
+};
+pub use settings::SetupSettings;
+
+use gpui::App;
+
+/// Registers the setup actions on every workspace and keeps the palette gate in step with
+/// `setup.enabled`.
+pub fn init(cx: &mut App) {
+    actions::init(cx);
+}
+
+#[cfg(test)]
+mod tests;
