@@ -30,7 +30,10 @@ async fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
     app_state
 }
 
-fn open_root(app_state: &Arc<AppState>, cx: &mut TestAppContext) -> gpui::Task<anyhow::Result<OpenResult>> {
+fn open_root(
+    app_state: &Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> gpui::Task<anyhow::Result<OpenResult>> {
     cx.update(|cx| {
         Workspace::new_local(
             vec![PathBuf::from(path!("/root"))],
@@ -62,7 +65,9 @@ async fn flush(result: &OpenResult, cx: &mut TestAppContext) {
     result
         .window
         .update(cx, |_, window, cx| {
-            workspace.update(cx, |workspace, cx| workspace.flush_serialization(window, cx))
+            workspace.update(cx, |workspace, cx| {
+                workspace.flush_serialization(window, cx)
+            })
         })
         .unwrap()
         .await;
@@ -323,7 +328,10 @@ async fn test_closing_one_shared_window_keeps_dirty_buffer(cx: &mut TestAppConte
         })
         .unwrap();
     cx.run_until_parked();
-    assert!(!cx.has_pending_prompt(), "no save prompt for a kept project");
+    assert!(
+        !cx.has_pending_prompt(),
+        "no save prompt for a kept project"
+    );
     assert!(close.await.unwrap());
 
     first
@@ -366,7 +374,10 @@ async fn test_project_outlives_its_last_workspace(cx: &mut TestAppContext) {
         .expect("the session keeps the project after its last window");
     let paths = [PathBuf::from(path!("/root"))];
     cx.update(|cx| {
-        assert_eq!(SessionProjects::project_for_paths(&paths, cx), Some(project.clone()));
+        assert_eq!(
+            SessionProjects::project_for_paths(&paths, cx),
+            Some(project.clone())
+        );
     });
 
     // A new window on the same folders reuses the kept project.

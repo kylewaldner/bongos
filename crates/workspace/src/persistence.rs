@@ -1464,6 +1464,7 @@ impl WorkspaceDb {
         ret
     }
 
+    #[cfg(test)]
     pub(crate) async fn save_workspace(&self, workspace: SerializedWorkspace) {
         self.save_workspace_keeping_sessions(workspace, None).await
     }
