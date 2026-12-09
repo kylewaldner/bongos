@@ -1,0 +1,255 @@
+//! The glue between the review strip and diagrams: the diagram of a pull request is recorded as
+//! an artifact of the kind `diagram`, and a moved head marks it stale in the strip and marks the
+//! boxes bound to hunks stale in the tab, without writing the file. Real files in a temporary
+//! directory, a fake clock and a fake file system; nothing waits on the wall clock.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bongos_diagram_model::{BindingState, Diagram, HunkBinding, Node, NodeMeta, NodeType, render};
+use bongos_review::objects::ObjectStore;
+use bongos_review::{
+    ArtifactProvenance, HeadMoved, PrSession, PrSessionEvent, ReviewArtifactKinds, ReviewStore,
+    ReviewView, ViewStateStore,
+};
+use bongos_review_model::{FakeClock, PrKey, parse_pr_ref};
+use fs::FakeFs;
+use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
+use settings::SettingsStore;
+use tempfile::TempDir;
+use ui::IconName;
+
+use super::*;
+use crate::store::DiagramStore;
+use crate::store::disk::canvas_path;
+use crate::view::ViewRow;
+
+const TASK: &str = "task-1";
+const WORKFLOW: &str = "explain and diagram PR";
+const HEAD: &str = "aaaaaaaa1111111111111111111111111111111a";
+const MOVED: &str = "bbbbbbbb2222222222222222222222222222222b";
+
+fn key() -> PrKey {
+    parse_pr_ref("acme/shop#7").unwrap()
+}
+
+/// A diagram with one box bound to a hunk of the pull request, read at `HEAD`.
+fn structure() -> Diagram {
+    let mut node = Node::new("hunks", NodeType::Text, 0, 0, 160, 60);
+    node.text = Some("# hunks".to_string());
+    node.bongos = Some(NodeMeta {
+        hunks: Some(HunkBinding {
+            pr: serde_json::to_value(key()).unwrap(),
+            head: HEAD.to_string(),
+            hunks: None,
+            extra: Default::default(),
+        }),
+        ..NodeMeta::default()
+    });
+    Diagram {
+        nodes: vec![node],
+        ..Diagram::default()
+    }
+}
+
+struct Rig {
+    temp: TempDir,
+    task_dir: PathBuf,
+    session: Entity<PrSession>,
+    review: Entity<ReviewView>,
+}
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        DiagramSettings::register(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().enabled = Some(true);
+            });
+        });
+        register(cx);
+    });
+}
+
+/// A Review tab of `acme/shop#7` of the task `TASK`, whose directory is a temporary one.
+fn rig(cx: &mut TestAppContext) -> Rig {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let task_dir = root.join("task");
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let clock = Arc::new(FakeClock::at_unix_seconds(1_700_000_000));
+    let store = {
+        let (clock, root) = (clock.clone(), root.clone());
+        cx.new(move |_| {
+            ReviewStore::new(
+                ObjectStore::new("git", root.join("mirror")),
+                root.join("cache"),
+                clock,
+            )
+        })
+    };
+    let session = cx
+        .update(|cx| store.update(cx, |store, cx| store.session(TASK, key(), None, cx)))
+        .unwrap();
+    let state_store = ViewStateStore::new(root.join("state"));
+    let review = cx.new(|cx| ReviewView::new(session.clone(), state_store, clock, cx));
+    Rig {
+        temp,
+        task_dir,
+        session,
+        review,
+    }
+}
+
+fn write_structure(rig: &Rig) -> Vec<u8> {
+    let path = canvas_path(&rig.task_dir, REVIEW_SLUG);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, render(&structure())).unwrap();
+    std::fs::read(path).unwrap()
+}
+
+fn chips(rig: &Rig, cx: &mut TestAppContext) -> Vec<(String, String, bool)> {
+    rig.review.read_with(cx, |view, _| {
+        view.artifact_chips()
+            .iter()
+            .map(|chip| (chip.title.clone(), chip.kind.clone(), chip.stale))
+            .collect()
+    })
+}
+
+fn record_explanation(rig: &Rig, cx: &mut TestAppContext) {
+    let pr = rig.review.read_with(cx, |view, cx| view.key(cx));
+    rig.review.update(cx, |view, cx| {
+        view.record_artifact(
+            ArtifactProvenance {
+                run: "run-1".into(),
+                workflow: WORKFLOW.into(),
+                pr,
+                head: HEAD.into(),
+                kind: "explanation".into(),
+                file: "pr-explanation.md".into(),
+                stale_head: None,
+                superseded: false,
+            },
+            cx,
+        )
+    });
+}
+
+fn move_head(rig: &Rig, cx: &mut TestAppContext) {
+    let moved = HeadMoved {
+        old: HEAD.into(),
+        new: MOVED.into(),
+        changed_files: vec!["src/lib.rs".into()],
+    };
+    rig.session
+        .update(cx, |_, cx| cx.emit(PrSessionEvent::HeadMoved(moved)));
+    cx.run_until_parked();
+}
+
+fn open_tab<'a>(
+    rig: &Rig,
+    cx: &'a mut TestAppContext,
+) -> (Entity<DiagramView>, &'a mut VisualTestContext) {
+    let fs = FakeFs::new(cx.executor());
+    let state = rig.temp.path().join("diagram-state");
+    let store = cx.new(|_| {
+        let mut store = DiagramStore::new(fs);
+        store.set_state_dir(state);
+        store
+    });
+    let task_dir = rig.task_dir.clone();
+    let (view, vcx) = cx.add_window_view(move |_, cx| {
+        DiagramView::new(ViewRow::new(TASK, REVIEW_SLUG), task_dir, store, cx)
+    });
+    vcx.run_until_parked();
+    (view, vcx)
+}
+
+#[gpui::test]
+async fn a_run_that_made_both_documents_shows_both_in_the_strip(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    std::fs::write(rig.task_dir.join("pr-explanation.md"), "# What it does\n").unwrap();
+    write_structure(&rig);
+
+    record_explanation(&rig, cx);
+    let recorded =
+        cx.update(|cx| record_diagram(&rig.review, &rig.task_dir, "run-1", WORKFLOW, cx));
+    cx.run_until_parked();
+
+    assert!(recorded);
+    assert_eq!(
+        chips(&rig, cx),
+        [
+            (
+                "pr-explanation.md".to_string(),
+                "explanation".to_string(),
+                false
+            ),
+            (
+                "pr-structure.canvas".to_string(),
+                "diagram".to_string(),
+                false
+            ),
+        ]
+    );
+    let icon = cx.update(|cx| ReviewArtifactKinds::icon("diagram", cx));
+    assert_eq!(icon, IconName::ListTree);
+    // A second event for the same run adds no chip.
+    cx.update(|cx| record_diagram(&rig.review, &rig.task_dir, "run-1", WORKFLOW, cx));
+    assert_eq!(chips(&rig, cx).len(), 2);
+}
+
+#[gpui::test]
+async fn a_run_that_made_no_diagram_records_none(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+
+    let recorded =
+        cx.update(|cx| record_diagram(&rig.review, &rig.task_dir, "run-1", WORKFLOW, cx));
+
+    assert!(!recorded);
+    assert!(chips(&rig, cx).is_empty());
+}
+
+#[gpui::test]
+async fn a_moved_head_marks_the_diagram_stale_and_its_hunk_boxes_without_replacing_the_file(
+    cx: &mut TestAppContext,
+) {
+    let rig = rig(cx);
+    let before = write_structure(&rig);
+    cx.update(|cx| record_diagram(&rig.review, &rig.task_dir, "run-1", WORKFLOW, cx));
+    let (tab, vcx) = open_tab(&rig, cx);
+    vcx.update(|_, cx| follow_head(&tab, cx));
+    vcx.run_until_parked();
+    assert!(
+        tab.read_with(vcx, |view, _| view.live_bindings().get("hunks").is_none()),
+        "the head is not known yet"
+    );
+    assert!(
+        rig.review
+            .read_with(vcx, |view, _| view.stale_artifacts().is_empty())
+    );
+
+    move_head(&rig, vcx);
+    vcx.executor().advance_clock(Duration::from_millis(500));
+    vcx.run_until_parked();
+
+    assert_eq!(
+        rig.review.read_with(vcx, |view, _| view.stale_artifacts()),
+        ["diagrams/pr-structure.canvas"]
+    );
+    assert_eq!(
+        tab.read_with(vcx, |view, _| view.live_bindings().state("hunks")),
+        Some(BindingState::Stale)
+    );
+    assert_eq!(
+        std::fs::read(canvas_path(&rig.task_dir, REVIEW_SLUG)).unwrap(),
+        before,
+        "the file is not replaced"
+    );
+}

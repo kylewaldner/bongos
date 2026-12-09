@@ -492,7 +492,9 @@ impl DiagramView {
         );
         let task_dir = task_dir.with_context(|| format!("no task {}", row.task_id))?;
         let row = row.clone();
-        Ok(cx.new(|cx| Self::new(row, task_dir, store, cx)))
+        let view = cx.new(|cx| Self::new(row, task_dir, store, cx));
+        crate::review_artifacts::follow_head(&view, cx);
+        Ok(view)
     }
 
     /// The tab saved as `item_id` of the workspace `workspace_id`, its task's directory found by
