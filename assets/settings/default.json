@@ -3274,7 +3274,7 @@
   // The wait graph: what every waiting thing is waiting on.
   "wait_graph": {
     // Whether the wait graph is on.
-    "enabled": false,
+    "enabled": true,
   },
   // Supervision: healing failed runs, watching the lanes and rolling out an update.
   "supervision": {

@@ -128,7 +128,7 @@ pub fn blockers_text(
 
 /// [`blockers_text`] with what the wait graph says of each blocker: `arrival` gives the verdict on
 /// `(project, task)`. It adds an `arrival:` line to a blocker and, for one that cannot arrive, a
-/// `because:` line with the chain; a blocker `arrival` knows nothing of keeps its lines as they
+/// `because:` line with the chain, and an `item:` line with the key the wait graph names it by; a blocker `arrival` knows nothing of keeps its lines as they
 /// are.
 pub fn blockers_text_with(
     tree: &WorkTree,
@@ -184,6 +184,8 @@ pub fn blockers_text_with(
             }
             if let Some(arrival) = arrival(&project.slug, blocker_id) {
                 out.push_str(&format!("  arrival: {}\n", arrival.text));
+                // The key the wait graph names the blocker by, for `wait: explain` at point.
+                out.push_str(&format!("  item: task:{blocker_id}\n"));
                 if let Some(chain) = &arrival.chain {
                     out.push_str(&format!("  because: {chain}\n"));
                 }

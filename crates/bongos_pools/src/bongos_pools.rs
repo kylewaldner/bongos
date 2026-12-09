@@ -614,4 +614,6 @@ mod trigger_settle_tests;
 #[cfg(test)]
 mod triggers_tests;
 #[cfg(test)]
+mod wait_graph_scenarios_tests;
+#[cfg(test)]
 mod wait_graph_source_tests;

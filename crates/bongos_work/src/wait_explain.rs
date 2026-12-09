@@ -54,17 +54,23 @@ pub fn open_explanation(
 }
 
 /// The blocker the point is in when the active item is the blockers buffer: the nearest
-/// unindented line at or above the point, below the heading.
+/// unindented line at or above the point, below the heading. It is the blocker's wait graph key
+/// from its `item:` line when it has one (the display path above it is not a name the graph
+/// knows), else the display path.
 pub(crate) fn blocker_in(text: &str, row: usize) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let row = row.min(lines.len().checked_sub(1)?);
-    lines[..=row]
+    let (at, name) = lines[..=row]
         .iter()
         .enumerate()
         .rev()
         .find(|(_, line)| !line.is_empty() && !line.starts_with(' '))
-        .filter(|(at, line)| *at > 0 && !line.starts_with("Blockers of "))
-        .map(|(_, line)| line.trim().to_string())
+        .filter(|(at, line)| *at > 0 && !line.starts_with("Blockers of "))?;
+    let key = lines[at + 1..]
+        .iter()
+        .take_while(|line| line.starts_with(' '))
+        .find_map(|line| line.strip_prefix("  item: "));
+    Some(key.unwrap_or(name).trim().to_string())
 }
 
 fn blocker_at_point(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<String> {
@@ -126,5 +132,14 @@ mod tests {
         assert_eq!(blocker_in(TEXT, 0), None, "the heading names no blocker");
         assert_eq!(blocker_in(TEXT, 1), None);
         assert_eq!(blocker_in("", 0), None);
+    }
+
+    #[test]
+    fn explain_in_the_blockers_buffer_prefers_the_graph_key_of_the_blocker() {
+        let text = "Blockers of Ship\n\nStrip picker / step 1\n  state: open\n  arrival: needs you: an answer (as of 4 s ago)\n  item: task:t1a\n\nSearch index\n  state: open\n";
+        assert_eq!(blocker_in(text, 3).as_deref(), Some("task:t1a"));
+        assert_eq!(blocker_in(text, 5).as_deref(), Some("task:t1a"));
+        // A blocker the graph knows nothing of keeps its display path.
+        assert_eq!(blocker_in(text, 8).as_deref(), Some("Search index"));
     }
 }

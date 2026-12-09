@@ -149,6 +149,40 @@ fn a_blocker_shows_the_arrival_a_stub_gives_and_the_chain_when_it_cannot_arrive(
         "{text}"
     );
     assert!(text.contains("  because: b1 cannot arrive"), "{text}");
+    assert!(text.contains(&format!("  item: task:{b1}\n")), "{text}");
+}
+
+#[test]
+fn explain_at_point_on_a_waiting_blockers_row_finds_the_item() {
+    let tree = cross_tree();
+    let b1 = id_of(&tree, "b1");
+    let snapshot = snapshot_with(
+        &b1,
+        WaitArrival::CannotArrive {
+            reason: "its dependency was dropped".to_string(),
+        },
+        no_chain(),
+        10_000,
+    );
+    let arrival =
+        |_: &str, task: &str| item_arrival(&snapshot, &ItemRef::Task(task.into()), 14_000);
+    let text = blockers_text_with(&tree, &id_of(&tree, "a3"), &|_, _, _| None, &arrival);
+    let row = text
+        .lines()
+        .position(|line| line.starts_with("  arrival:"))
+        .expect("the blocker has an arrival line");
+    let at_point = crate::wait_explain::blocker_in(&text, row).expect("a blocker at the point");
+    let explained = bongos_wait_graph::explain(Some(&snapshot), &at_point, 14_000);
+    assert!(
+        !explained.text.contains("is not waiting"),
+        "{}",
+        explained.text
+    );
+    assert!(
+        explained.text.contains("Arrival: cannot arrive"),
+        "{}",
+        explained.text
+    );
 }
 
 #[test]

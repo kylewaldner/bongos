@@ -281,4 +281,6 @@ mod task_trees_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
+mod wait_graph_scenarios_tests;
+#[cfg(test)]
 mod wait_graph_source_tests;

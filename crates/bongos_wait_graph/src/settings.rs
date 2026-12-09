@@ -29,11 +29,11 @@ mod tests {
     use super::WaitGraphSettings;
 
     #[gpui::test]
-    fn the_wait_graph_is_off_by_default(cx: &mut TestAppContext) {
+    fn the_wait_graph_is_on_by_default(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = SettingsStore::new(cx, &settings::default_settings());
             cx.set_global(store);
-            assert!(!WaitGraphSettings::get_global(cx).enabled);
+            assert!(WaitGraphSettings::get_global(cx).enabled);
         });
     }
 }
