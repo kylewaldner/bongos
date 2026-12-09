@@ -36,7 +36,7 @@ use fs::Fs;
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use futures::lock::Mutex as AsyncMutex;
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task};
 
 use disk::{DiagramSummary, WriteFailure, Written};
 use edit::DiagramEdit;
@@ -102,6 +102,9 @@ pub struct DiagramStore {
     fs: Arc<dyn Fs>,
     tasks: HashMap<PathBuf, TaskDiagrams>,
     active: Option<ActiveDiagram>,
+    /// The open tabs, oldest first, each with the diagram it shows.
+    viewers: Vec<(EntityId, ActiveDiagram)>,
+    state_dir: Option<PathBuf>,
     before_compare: Option<BeforeCompare>,
     writer: Option<Writer>,
 }
@@ -118,6 +121,8 @@ impl DiagramStore {
             fs,
             tasks: HashMap::new(),
             active: None,
+            viewers: Vec::new(),
+            state_dir: None,
             before_compare: None,
             writer: None,
         }
@@ -170,6 +175,39 @@ impl DiagramStore {
 
     pub fn set_active(&mut self, active: Option<ActiveDiagram>) {
         self.active = active;
+    }
+
+    /// Notes that the tab `view` shows `active`, and makes it the active diagram.
+    pub fn attach_view(&mut self, view: EntityId, active: ActiveDiagram) {
+        self.viewers.retain(|(id, _)| *id != view);
+        self.viewers.push((view, active.clone()));
+        self.active = Some(active);
+    }
+
+    /// Notes that the tab `view` closed. The active diagram stays while another tab shows it;
+    /// when none does, the diagram of the newest tab left is active, else none is.
+    pub fn detach_view(&mut self, view: EntityId) {
+        let Some(position) = self.viewers.iter().position(|(id, _)| *id == view) else {
+            return;
+        };
+        let (_, closed) = self.viewers.remove(position);
+        if self.active.as_ref() == Some(&closed)
+            && !self.viewers.iter().any(|(_, shown)| *shown == closed)
+        {
+            self.active = self.viewers.last().map(|(_, shown)| shown.clone());
+        }
+    }
+
+    /// The directory of the per-user view state files.
+    pub fn state_dir(&self) -> PathBuf {
+        self.state_dir
+            .clone()
+            .unwrap_or_else(crate::view_state::default_state_dir)
+    }
+
+    /// Keeps the view state files in `dir` instead of the data directory.
+    pub fn set_state_dir(&mut self, dir: PathBuf) {
+        self.state_dir = Some(dir);
     }
 
     /// Runs `hook` with the canvas path after each temporary write and before the compare, so a
