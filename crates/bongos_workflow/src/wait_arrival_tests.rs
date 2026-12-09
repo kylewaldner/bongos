@@ -64,7 +64,7 @@ fn an_open_gate_shows_needs_you_beside_its_attention_in_the_row_and_the_view(
     assert_eq!(arrival.chain, None);
 
     let plain_row = RunRow::of(&engine.lifecycle(), &run).unwrap();
-    let plain_wait = plain_row.env_wait.clone().expect("a gate is a wait");
+    let plain_wait = plain_row.env_wait.expect("a gate is a wait");
     let row = RunRow::of_with(&engine.lifecycle(), &run, Some(&arrival)).unwrap();
     let wait = row.env_wait.clone().unwrap();
     assert_eq!(
