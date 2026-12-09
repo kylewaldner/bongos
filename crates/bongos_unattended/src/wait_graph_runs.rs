@@ -156,6 +156,7 @@ impl EdgeSource for RunsSource {
             return Task::ready(Ok(Facts::default()));
         }
         let tree = SystemPrereqSources.tree(cx);
+        let jobs = bongos_pools::job_pools(cx);
         let runs: Vec<RunWaits> = SystemPrereqSources
             .runs(project, cx)
             .into_iter()
@@ -184,7 +185,10 @@ impl EdgeSource for RunsSource {
                             cannot: state.prereq_cannot_arrive.get(key).cloned(),
                         })
                         .collect(),
-                    pool_requests: Vec::new(),
+                    pool_requests: jobs
+                        .as_ref()
+                        .map(|jobs| jobs.pending_requests(&facts.run))
+                        .unwrap_or_default(),
                     run: facts.run,
                 }
             })
