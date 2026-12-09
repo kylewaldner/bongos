@@ -14,14 +14,20 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use bongos_engine_host::WriterParticipant as _;
+use bongos_inbox_model::format::{Item, SUPPORTED_VERSION};
+use bongos_inbox_model::maildir;
 use bongos_lanes::status_from_read;
 use bongos_lanes_model::LaneState as LanesLaneState;
 use bongos_project_repo::ProjectRepo;
+use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::{
     Attention, Failure, Lane, LaneState, Lifecycle, Location, Timestamp, Wait,
 };
+use bongos_supervision_model::watchers::Target;
 use bongos_unattended::waiting::waiting_in;
+use bongos_unattended::{AlertTarget, EnvAlert};
+use bongos_workflow_model::FailureReason;
 use bongos_unattended_model::waiting::WaitingKind;
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::runtime::EVENTS_FILE;
@@ -31,10 +37,12 @@ use gpui::{App, Global};
 
 use crate::alert_router::RouterSeams;
 use crate::heal_hub::HealHubGlobal;
+use crate::heal_wiring::{HealContext, MainQueue};
 use crate::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, HealingOff, InboxAlert, InboxSink,
     LoggingHealSink,
 };
+use crate::roll_rollout::INBOX_SOURCE;
 use crate::router_store::{RouterStore, StateWriterStore};
 use crate::snapshot_writer::{Observed, ObservedRun};
 use crate::supervision_participant::{
@@ -226,18 +234,98 @@ fn events_modified(attempt_dir: PathBuf) -> Option<Timestamp> {
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as Timestamp)
 }
 
-/// Takes the alerts about the environment: they wait for the environment and wake nobody, so
-/// they are only logged (the router keeps their rows and `notices.md`).
-pub struct LoggingEnvironmentSink;
+/// Takes the alerts about the environment to the environment handler of unattended runs, on the
+/// main thread: a run's or a lane's wait is rechecked now, a location's mounts and floor are read
+/// now. They wake nobody; the router keeps their rows and `notices.md` either way. Without a
+/// handler (unattended runs are off here) the alert is only logged.
+pub struct HandlerEnvironmentSink(pub MainQueue);
 
-impl EnvironmentSink for LoggingEnvironmentSink {
+impl EnvironmentSink for HandlerEnvironmentSink {
     fn alert(&self, project: &str, row: &AlertRow) {
         log::info!(
             "supervision: environment alert in {project}: {} ({})",
             row.line.text,
             row.line.key
         );
+        let project = project.to_string();
+        let line = row.line.clone();
+        self.0
+            .run(move |cx| forward_environment_alert(&project, &line, cx));
     }
+}
+
+/// The reason an environment alert gives the handler, from the alert's key: `drive:<name>` is a
+/// missing mount, `disk:<name>` and any other a disk below its floor.
+pub fn environment_reason(key: &str) -> FailureReason {
+    if key.starts_with("drive:") {
+        FailureReason::MountMissing
+    } else {
+        FailureReason::DiskBelowFloor
+    }
+}
+
+/// The handler's alert of `line`. A location is named in the line; `path_of` gives its path (a
+/// snapshot location's path or a drive's mount). `None` for a line about the whole project or a
+/// location with no known path.
+pub fn environment_alert(
+    line: &AlertLine,
+    path_of: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<EnvAlert> {
+    let target = match &line.target {
+        Target::Run(run) => AlertTarget::Run(run.clone()),
+        Target::Lane(lane) => AlertTarget::Lane(lane.clone()),
+        Target::Location(name) => AlertTarget::Location(path_of(name)?),
+        Target::Project => return None,
+    };
+    Some(EnvAlert {
+        target,
+        reason: environment_reason(&line.key),
+    })
+}
+
+/// The path of the location or drive `name` of `project`, as the snapshot reads them.
+fn location_path(observed: &Observed, name: &str) -> Option<PathBuf> {
+    observed
+        .locations
+        .iter()
+        .find(|location| location.name == name)
+        .map(|location| PathBuf::from(&location.path))
+        .or_else(|| {
+            observed
+                .drives
+                .iter()
+                .find(|drive| drive.name == name)
+                .map(|drive| PathBuf::from(&drive.mount))
+        })
+}
+
+/// Hands `line` to the environment handler of this process. Main thread.
+fn forward_environment_alert(project: &str, line: &AlertLine, cx: &mut App) {
+    let Some(handler) = bongos_unattended::env::handler(cx) else {
+        log::info!(
+            "supervision: no environment handler runs here; {} stays in notices.md",
+            line.key
+        );
+        return;
+    };
+    let observed = match &line.target {
+        Target::Location(_) => EngineSnapshotSource.observe(project, cx),
+        _ => Observed::default(),
+    };
+    let Some(alert) = environment_alert(line, |name| location_path(&observed, name)) else {
+        log::info!(
+            "supervision: environment alert {} of {project} names nothing the handler checks",
+            line.key
+        );
+        return;
+    };
+    let task = handler.alert(project, alert, cx);
+    let (project, key) = (project.to_string(), line.key.clone());
+    cx.spawn(async move |_| match task.await {
+        Ok(message) => log::info!("supervision: {key} of {project} checked: {message}"),
+        Err(error) => log::warn!("supervision: checking {key} of {project}: {error:#}"),
+    })
+    .detach();
 }
 
 /// Whether a client window shows toasts: a window process is its own client; an engine host
@@ -261,30 +349,65 @@ impl DesktopNotifier for SystemDesktop {
     }
 }
 
-/// The inbox while no inbox bridge takes supervision alerts: the alert stays in the rows and
-/// `notices.md`, which the router writes anyway.
-pub struct NoInboxBridge;
-
-impl InboxSink for NoInboxBridge {
-    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), String> {
-        log::debug!(
-            "supervision: no inbox bridge in {project}; {} kept in notices.md",
-            item.summary
-        );
-        Ok(())
+/// The inbox item of a supervision notice of `project`: grouped by its run when it is about one.
+pub fn inbox_item(project: &str, alert: &InboxAlert) -> Item {
+    let run = alert.target.strip_prefix("run:").map(str::to_string);
+    Item {
+        version: SUPPORTED_VERSION,
+        kind: alert.kind.to_string(),
+        created: chrono::DateTime::from_timestamp_millis(alert.at).unwrap_or_default(),
+        source: INBOX_SOURCE.to_string(),
+        group: run.clone(),
+        target: run.map(|run| format!("run:{run}")),
+        summary: alert.summary.clone(),
+        actions: Vec::new(),
+        extra: vec![("project".to_string(), project.to_string())],
+        body: alert.body.clone(),
+        body_loaded: true,
     }
+}
+
+/// Delivers supervision notices into the inbox while it is on; while it is off the notice stays
+/// in the alert rows and `notices.md`, which are written anyway.
+pub struct MaildirInbox {
+    /// The inbox's root while it is on.
+    pub root: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+}
+
+impl InboxSink for MaildirInbox {
+    fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), String> {
+        let Some(root) = (self.root)() else {
+            log::debug!(
+                "supervision: the inbox is off; {} of {project} kept in notices.md",
+                item.summary
+            );
+            return Ok(());
+        };
+        maildir::ensure_layout(&root)
+            .and_then(|()| maildir::deliver(&root, &inbox_item(project, item)))
+            .map(|_| ())
+            .map_err(|error| format!("delivering to the inbox: {error}"))
+    }
+}
+
+/// The inbox of the heal wiring `context`: its root as the main thread last read it.
+pub fn context_inbox(context: &Arc<HealContext>) -> Arc<MaildirInbox> {
+    let context = context.clone();
+    Arc::new(MaildirInbox {
+        root: Arc::new(move || context.inbox_root()),
+    })
 }
 
 /// The router's base seams of this process, before the heal hub takes the healer and the healing
 /// policy. `window`: this process is a window (its own client).
-pub fn router_seams(window: bool) -> RouterSeams {
+pub fn router_seams(window: bool, context: &Arc<HealContext>) -> RouterSeams {
     RouterSeams {
         healing: Arc::new(HealingOff),
         healer: Arc::new(LoggingHealSink),
-        environment: Arc::new(LoggingEnvironmentSink),
+        environment: Arc::new(HandlerEnvironmentSink(context.queue().clone())),
         presence: Arc::new(ProcessPresence { window }),
         desktop: Arc::new(SystemDesktop),
-        inbox: Arc::new(NoInboxBridge),
+        inbox: context_inbox(context),
     }
 }
 
@@ -316,9 +439,10 @@ pub fn init_writer(window: bool, cx: &mut App) {
     // The heal coordinators of the held projects answer the router's healer and healing policy;
     // their roll coordinators answer the lanes, `roll:` commands and heal reruns
     // (`crate::roll_wiring`), installed before any lanes are made.
-    crate::heal_wiring::install(cx);
+    let context = crate::heal_wiring::install(cx);
+    context.set_window(window);
     let wiring = HealHubGlobal::get(cx).router_wiring(RouterWiring {
-        seams: router_seams(window),
+        seams: router_seams(window, &context),
         store_for: Rc::new(store_of),
     });
     let participant = SupervisionParticipant::new(Rc::new(EngineSnapshotSource))
@@ -333,6 +457,9 @@ pub fn init_writer(window: bool, cx: &mut App) {
         .collect();
     for project in writers {
         participant.started(&project, cx);
+    }
+    if window {
+        crate::toast_wiring::attach_open_projects(cx);
     }
     WorkflowEngine::observe(cx, |event, cx| {
         let WorkflowEvent::Changed { run, state, .. } = event;

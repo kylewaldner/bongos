@@ -59,6 +59,7 @@ pub mod supervision_source;
 pub mod supervision_view;
 pub mod test_mode;
 pub mod toast_tracker;
+pub mod toast_wiring;
 pub mod watcher_folder;
 pub mod watcher_host;
 pub mod watcher_reader;

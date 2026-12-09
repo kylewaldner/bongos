@@ -64,7 +64,9 @@ use crate::heal_starter::{
     HealRunSeams, HealRunStarter, HealWorkingCopies,
 };
 use crate::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
-use crate::writer_wiring::{LoggingEnvironmentSink, NoInboxBridge};
+use crate::notices::NoticeFanout;
+use crate::router_store::StateWriterStore;
+use crate::writer_wiring::{HandlerEnvironmentSink, ProcessPresence, SystemDesktop, context_inbox};
 
 /// Where the files of a heal run made for a working copy go, under the project's `files/`.
 pub const HEAL_RUN_FILES: &str = "heal";
@@ -148,6 +150,8 @@ struct Shared {
     roll: Option<crate::supervision_settings::RollSettings>,
     /// The inbox's root while it is on.
     inbox_root: Option<PathBuf>,
+    /// This process is a window (its own client), not an engine host.
+    window: bool,
 }
 
 /// The heal wiring of this process.
@@ -223,6 +227,11 @@ impl HealContext {
     /// The inbox's root as the main thread last read it, while the inbox is on.
     pub(crate) fn inbox_root(&self) -> Option<PathBuf> {
         self.shared().inbox_root.clone()
+    }
+
+    /// Says whether this process is a window (its own client) or an engine host.
+    pub fn set_window(&self, window: bool) {
+        self.shared().window = window;
     }
 
     pub(crate) fn runs(self: &Arc<Self>) -> Arc<dyn RunFactsSource> {
@@ -331,11 +340,22 @@ impl HealContext {
         })
         .with_learning(learning.clone());
         let context = self.clone();
+        // A heal notice reaches the alert rows, `notices.md`, the desktop when no window is
+        // attached, and the inbox while it is on.
+        let notices = NoticeFanout::new(
+            &repo.location().state,
+            Arc::new(StateWriterStore(writer.clone())),
+            Arc::new(ProcessPresence {
+                window: self.shared().window,
+            }),
+            Arc::new(SystemDesktop),
+            Some(context_inbox(self)),
+        );
         let seams = CoordinatorSeams {
             runs,
             bounds,
-            environment: Arc::new(LoggingEnvironmentSink),
-            inbox: Arc::new(NoInboxBridge),
+            environment: Arc::new(HandlerEnvironmentSink(self.queue.clone())),
+            inbox: Arc::new(notices),
             start: Arc::new(QueuedHealStart {
                 starter,
                 context: self.clone(),
@@ -494,6 +514,10 @@ impl HealContext {
         self.start_projects(cx);
         if !self.supervision_on() {
             return;
+        }
+        // A project opened since the last look gets its alert toasts in a window.
+        if self.shared().window {
+            crate::toast_wiring::attach_open_projects(cx);
         }
         if let Some(engine) = self.engine() {
             let stalls: Vec<Arc<QueuedStallStops>> =

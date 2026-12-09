@@ -8,7 +8,9 @@ use std::sync::Arc;
 use bongos_project_repo::{
     Git, LoadedProject, Location, ProjectRepo, StateApplyHooks, StateHandle, StateStore,
 };
+use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::snapshot::{Attention, Lifecycle, Snapshot};
+use bongos_supervision_model::watchers::Target;
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::record::Attention as RunAttention;
@@ -220,4 +222,141 @@ fn a_runs_status_maps_to_the_snapshots_lifecycle_and_attention() {
             "{status:?} {attention:?}"
         );
     }
+}
+
+fn environment_line(key: &str, target: Target) -> AlertLine {
+    use bongos_supervision_model::watchers::{Severity, To};
+    AlertLine {
+        schema: bongos_supervision_model::alert::ALERT_SCHEMA.into(),
+        seq: 1,
+        at: 1_000,
+        watcher: "low-disk".into(),
+        kind: Severity::Alert,
+        key: key.into(),
+        target,
+        severity: Severity::Alert,
+        to: To::Environment,
+        text: "under its floor".into(),
+        late: false,
+        again: false,
+        notified: false,
+    }
+}
+
+#[test]
+fn environment_alerts_name_what_the_handler_checks() {
+    use bongos_unattended::{AlertTarget, EnvAlert};
+    use bongos_workflow_model::FailureReason;
+    use std::path::PathBuf;
+
+    use crate::writer_wiring::{environment_alert, environment_reason};
+
+    assert_eq!(environment_reason("drive:media"), FailureReason::MountMissing);
+    assert_eq!(environment_reason("disk:state"), FailureReason::DiskBelowFloor);
+    let alert = |key: &str, target: Target| -> Option<EnvAlert> {
+        let path_of = |name: &str| (name == "state").then(|| PathBuf::from("/srv/state"));
+        environment_alert(&environment_line(key, target), path_of)
+    };
+
+    let location = alert("disk:state", Target::Location("state".into())).expect("a location");
+    assert_eq!(
+        location.target,
+        AlertTarget::Location(PathBuf::from("/srv/state"))
+    );
+    assert_eq!(location.reason, FailureReason::DiskBelowFloor);
+    let run = alert("wait:r1", Target::Run("r1".into())).unwrap();
+    assert_eq!(run.target, AlertTarget::Run("r1".into()));
+    let lane = alert("lane:l1", Target::Lane("l1".into())).unwrap();
+    assert_eq!(lane.target, AlertTarget::Lane("l1".into()));
+
+    assert!(alert("disk:gone", Target::Location("gone".into())).is_none());
+    assert!(alert("disk:x", Target::Project).is_none());
+}
+
+#[test]
+fn supervision_notices_reach_the_inbox_only_while_it_is_on() {
+    use crate::router_seams::{INBOX_KIND, InboxAlert, InboxSink as _};
+    use crate::writer_wiring::{MaildirInbox, inbox_item};
+
+    let notice = InboxAlert {
+        kind: INBOX_KIND,
+        target: "run:r1".into(),
+        summary: "run r1 halted".into(),
+        body: "the body".into(),
+        at: 1_000,
+    };
+    let item = inbox_item(PROJECT, &notice);
+    assert_eq!(item.kind, INBOX_KIND);
+    assert_eq!(item.group.as_deref(), Some("r1"));
+    assert_eq!(item.target.as_deref(), Some("run:r1"));
+    assert_eq!(item.summary, "run r1 halted");
+    assert!(item.extra.contains(&("project".to_string(), PROJECT.to_string())));
+
+    let off = MaildirInbox {
+        root: Arc::new(|| None),
+    };
+    assert_eq!(off.deliver(PROJECT, &notice), Ok(()));
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("inbox");
+    let on_root = root.clone();
+    let on = MaildirInbox {
+        root: Arc::new(move || Some(on_root.clone())),
+    };
+    assert_eq!(on.deliver(PROJECT, &notice), Ok(()));
+    let delivered: Vec<String> = walk(&root)
+        .into_iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect();
+    assert!(
+        delivered.iter().any(|text| text.contains("run r1 halted")),
+        "one item holds the notice: {delivered:?}"
+    );
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[test]
+fn toasts_come_only_from_supervision_changes() {
+    use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo};
+
+    use crate::toast_tracker::ToastTracker;
+    use crate::toast_wiring::toasts_of;
+
+    let row = |text: &str| AlertRow {
+        line: AlertLine {
+            text: text.into(),
+            ..environment_line("halt:r1", Target::Run("r1".into()))
+        },
+        state: AlertState::Woke,
+        routed_to: RoutedTo::Person,
+        at: 1_000,
+    };
+    let mut tracker = ToastTracker::attach(&[("supervision/alert/1".into(), row("old"))]);
+    let rows = vec![
+        ("supervision/alert/1".to_string(), row("old")),
+        ("supervision/alert/2".to_string(), row("new")),
+    ];
+    let other = toasts_of(&mut tracker, &["lanes".to_string()], || {
+        panic!("a change of another namespace reads no rows")
+    });
+    assert!(other.is_empty());
+    let toasts = toasts_of(&mut tracker, &["supervision".to_string()], || Some(rows.clone()));
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].text, "new");
+    let again = toasts_of(&mut tracker, &["supervision".to_string()], || {
+        Some(rows.clone())
+    });
+    assert!(again.is_empty(), "a row toasts once");
 }
