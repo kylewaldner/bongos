@@ -1,7 +1,7 @@
 # Scenario for feature 19-review-surface. Sourced by script/bongos/smoke after the base flow (the app
 # is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME, DISPLAY,
 # the proxy and the helpers of lib.sh. Debug builds only: it reads the Review tab through `review:
-# dump state` (from the palette, <logs>/review-state.txt).
+# dump state` (`C-c r j` from the user keymap of the scenario's home, <logs>/review-state.txt).
 #
 # The world: a throwaway HOME whose git config sends https://github.com/ to a local directory, a
 # bare repository there with acme/billing (main, invoice-rounding-1 and invoice-rounding-2, and the
@@ -150,7 +150,7 @@ wait_toml() { poll 15 "$1: $2 == $3" toml_is "$1" "$2" "$3"; }
 # Writes the dump of the active Review tab to $REVIEW_STATE and keeps a copy named after <$1>.
 review_dump() {
   rm -f "$REVIEW_STATE"
-  palette "review: dump state"
+  keys ctrl+c r j
   poll 10 "the review state dump" file_has "$REVIEW_STATE" || return 1
   cp "$REVIEW_STATE" "$RUN/review-dump-$1.txt"
 }
@@ -159,6 +159,18 @@ dump_matches() { review_dump "$1" && grep -qE -- "$2" "$REVIEW_STATE"; }
 
 # wait_dump <name> <regex> [seconds]: dumps again until a line matches.
 wait_dump() { poll "${3:-30}" "the review dump $1 to match $2" dump_matches "$1" "$2"; }
+
+# moved_from <name> <field> <old value>: the dump has a `<field>: ` line whose value is not <old value>.
+moved_from() {
+  review_dump "$1" || return 1
+  local now
+  now=$(sed -n "s/^$2: //p" "$REVIEW_STATE")
+  [ -n "$now" ] && [ "$now" != "$3" ]
+}
+
+# wait_moved <name> <field> <old value>: dumps again until <field> has a value other than <old value>;
+# the check after it fails with the dump when it never does.
+wait_moved() { poll 30 "the review dump $1 to move $2 off $3" moved_from "$1" "$2" "$3" || true; }
 
 # dump_has <regex> <what>: the last dump has a line matching <regex>.
 dump_has() { grep -qE -- "$1" "$REVIEW_STATE" || fail "the review dump has no '$1' ($2): $(cat "$REVIEW_STATE")"; }
@@ -422,6 +434,8 @@ fresh_home() {
   rm -rf "$home"
   mkdir -p "$home/$BONGOS_CONFIG_PATH"
   cp "$CONFIG_DIR/global_settings.json" "$home/$BONGOS_CONFIG_PATH/"
+  # `review: dump state` has no default key: this home's user keymap gives it one.
+  printf '[{ "context": "Workspace", "bindings": { "ctrl-c r j": "review::DumpState" } }]\n' >"$home/$BONGOS_CONFIG_PATH/keymap.json"
   ln -sfn "$home" /tmp/h
 }
 
@@ -530,7 +544,7 @@ shot review-cumulative
 act keys ctrl+c r t
 wait_dump stacked '^top bar base: against invoice-rounding-1$'
 wait_dump stacked '^files: 5$'
-say "smoke: C-c r t shows the cumulative list labelled (against main (cumulative), 6 files) and back"
+say "smoke: C-c r t (diff against trunk) shows the cumulative list labelled (against main (cumulative), 6 files) and back"
 
 # ---------------------------------------------------------------------------------------------
 step "Review 2: the explain workflow on the fake agent writes pr-explanation.md into the strip and chat: show artifacts"
@@ -547,12 +561,14 @@ say "smoke: pr-explanation.md is a chip of the strip, in the manifest and in $RU
 step "Review 3: n, N, P, ] and [ move; C-c r a writes one note by kyle; a shell append is a note by agent"
 click_at 100 1280 187 800
 wait_dump nav0 '^selected file: '
-focus_diff
+# A code line near the top of the diff: the middle may be a thread card, which does not take N and P.
+click_at 15 32 8 25
 review_dump nav0
 FIRST_FILE=$(sed -n 's/^selected file: //p' "$REVIEW_STATE")
 [ -n "$FIRST_FILE" ] || fail "no file is selected: $(cat "$REVIEW_STATE")"
 act keys shift+n
-wait_dump nextfile "^selected file: "
+# The moves load the file they move into and land a moment later: dump until the line changes.
+wait_moved nextfile 'selected file' "$FIRST_FILE"
 SECOND_FILE=$(sed -n 's/^selected file: //p' "$REVIEW_STATE")
 [ "$SECOND_FILE" != "$FIRST_FILE" ] || fail "N did not move to the next file (still $FIRST_FILE): $(cat "$REVIEW_STATE")"
 act keys shift+p
@@ -561,7 +577,7 @@ keys bracketright
 wait_dump thread1 '^current thread: '
 THREAD_ONE=$(sed -n 's/^current thread: //p' "$REVIEW_STATE")
 keys bracketright
-wait_dump thread2 '^current thread: '
+wait_moved thread2 'current thread' "$THREAD_ONE"
 THREAD_TWO=$(sed -n 's/^current thread: //p' "$REVIEW_STATE")
 [ "$THREAD_TWO" != "$THREAD_ONE" ] || fail "] did not move to the next thread (still $THREAD_ONE): $(cat "$REVIEW_STATE")"
 keys bracketleft
@@ -614,9 +630,8 @@ log_count_is comment 0 || fail "fake-gh logged a comment before any post: $(cat 
 goto_note() {
   local i
   for i in 1 2 3 4; do
-    kk ctrl+c r bracketright
-    review_dump goto
-    grep -qE "^cursor: .*:$NOTE_LINE\$" "$REVIEW_STATE" && return 0
+    kk ctrl+c r n
+    poll 4 "the cursor at the note" dump_matches goto "^cursor: .*:$NOTE_LINE\$" 2>/dev/null && return 0
   done
   return 1
 }
@@ -632,8 +647,7 @@ until_open_thread() {
   local i key
   for key in bracketleft bracketleft bracketleft bracketleft bracketright bracketright bracketright bracketright bracketright; do
     keys "$key"
-    review_dump thread
-    grep -q '^current thread: PRRT_open$' "$REVIEW_STATE" && return 0
+    poll 4 "the open thread" dump_matches thread '^current thread: PRRT_open$' 2>/dev/null && return 0
   done
   return 1
 }
@@ -648,10 +662,18 @@ log_count_is reply 0 || fail "a declined reply was logged: $(cat "$FAKE_GH_DIR/f
 keys ctrl+c ctrl+k
 wait_for_settled
 log_count_is reply 0 || fail "a reply was logged: $(cat "$FAKE_GH_DIR/fake-gh.log")"
-act keys ctrl+c r shift+x
-keys y
-wait_for_settled
-poll 30 "one resolve in fake-gh.log" log_count_is resolve 1
+# The cancelled reply leaves the focus off the diff and the post refreshes the threads: go back
+# to a code line and to the open thread before resolving it.
+resolve_open_thread() {
+  click_at 15 32 8 25
+  until_open_thread || return 1
+  act keys ctrl+c r shift+x
+  shot review-resolve-asked
+  keys y
+  wait_for_settled
+  poll 20 "one resolve in fake-gh.log" log_count_is resolve 1
+}
+resolve_open_thread || resolve_open_thread || fail "C-c r X then y logged no resolve: $(cat "$FAKE_GH_DIR/fake-gh.log")"
 log_count_is comment 1 || fail "the log holds other comments: $(cat "$FAKE_GH_DIR/fake-gh.log")"
 say "smoke: a declined reply logged nothing; C-c r X then y logged $(grep '^resolve ' "$FAKE_GH_DIR/fake-gh.log")"
 
@@ -793,9 +815,11 @@ visit_pr() {
   wait_dump "visit-$1" "^top bar number: #$1\$" 60
 }
 
-# The four pull requests of the task, as a task of a stack has them: the palette command `task: set
-# result` with the kind prs, the four URLs and no state.
+# The four pull requests of the task, as a task of a stack has them: `task: clear result` (a result
+# is never overwritten), then `task: set result` with the kind prs, the four URLs and no state.
 give_task_four_prs() {
+  palette "task: clear result"
+  choose "Review acme/billing#418"
   palette "task: set result"
   choose "Review acme/billing#418"
   choose "prs"
