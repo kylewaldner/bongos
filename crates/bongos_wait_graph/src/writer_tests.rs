@@ -360,6 +360,93 @@ fn the_owner_edge_cell_holds_the_latest_owner_edges(cx: &mut TestAppContext) {
     assert_eq!(cell_len(cx), 0);
 }
 
+fn poke_project(cx: &mut TestAppContext, project: &str) {
+    cx.update(|cx| WaitGraph::poke(project, cx));
+    cx.run_until_parked();
+}
+
+fn cell_projects(cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        WaitGraph::owner_edges_cell(cx)
+            .expect("the wait graph is installed")
+            .read()
+            .expect("the cell is not poisoned")
+            .iter()
+            .map(|edge| edge.project.clone())
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn the_owner_edge_cell_holds_every_projects_edges(cx: &mut TestAppContext) {
+    setup(cx, true);
+    let source = FakeSource::new("fake", owner_facts());
+    register(cx, &source);
+    poke_project(cx, "beta");
+    poke_project(cx, "alpha");
+    assert_eq!(cell_projects(cx), vec!["alpha", "beta"]);
+    source.answer(Ok(running("a", "build")));
+    poke_project(cx, "alpha");
+    assert_eq!(cell_projects(cx), vec!["beta"]);
+    source.answer(Ok(owner_facts()));
+    poke_project(cx, "alpha");
+    assert_eq!(cell_projects(cx), vec!["alpha", "beta"]);
+}
+
+#[gpui::test]
+fn sources_with_equal_names_keep_their_own_last_facts(cx: &mut TestAppContext) {
+    setup(cx, true);
+    let first = FakeSource::new("same", running("a", "build"));
+    let second = FakeSource::new("same", running("b", "lint"));
+    register(cx, &first);
+    register(cx, &second);
+    poke(cx);
+    second.answer(Err("unreadable".to_string()));
+    poke(cx);
+    cx.update(|cx| {
+        let snapshot = WaitGraph::snapshot(PROJECT, cx).expect("a snapshot is published");
+        assert_eq!(snapshot.partial, vec!["same".to_string()]);
+        assert!(WaitGraph::arrival(PROJECT, &task("a"), cx).is_some());
+        assert!(WaitGraph::arrival(PROJECT, &task("b"), cx).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_source_that_never_succeeded_adds_no_facts_and_is_named_partial(cx: &mut TestAppContext) {
+    setup(cx, true);
+    let good = FakeSource::new("good", running("a", "build"));
+    let bad = FakeSource::new("bad", running("b", "lint"));
+    bad.answer(Err("unreadable".to_string()));
+    register(cx, &good);
+    register(cx, &bad);
+    poke(cx);
+    cx.update(|cx| {
+        let snapshot = WaitGraph::snapshot(PROJECT, cx).expect("a snapshot is published");
+        assert_eq!(snapshot.partial, vec!["bad".to_string()]);
+        assert!(WaitGraph::arrival(PROJECT, &task("a"), cx).is_some());
+        assert!(WaitGraph::arrival(PROJECT, &task("b"), cx).is_none());
+    });
+}
+
+#[gpui::test]
+fn turning_the_setting_off_during_a_rebuild_leaves_nothing_published(cx: &mut TestAppContext) {
+    setup(cx, true);
+    let source = FakeSource::new("fake", owner_facts());
+    register(cx, &source);
+    poke(cx);
+    assert_eq!(cell_len(cx), 1);
+    let open = source.hold();
+    poke(cx);
+    set_enabled(cx, false);
+    open.send(()).expect("the collect waits on its gate");
+    cx.run_until_parked();
+    assert_eq!(cell_len(cx), 0);
+    cx.update(|cx| assert!(WaitGraph::snapshot(PROJECT, cx).is_none()));
+    set_enabled(cx, true);
+    cx.update(|cx| assert!(WaitGraph::snapshot(PROJECT, cx).is_none()));
+    assert_eq!(cell_len(cx), 0);
+}
+
 #[gpui::test]
 fn arrival_text_says_the_verdict_and_its_age(cx: &mut TestAppContext) {
     setup(cx, true);
