@@ -22,6 +22,8 @@
 //! `diagram: show notes` lists the diagram's notes beside the canvas; a box's badge shows its
 //! count.
 //!
+//! Bound code is watched and resolved live, and boxes are rebound, in [`stale`].
+//!
 //! A tab is saved as its task id and diagram slug, and restores from them while `diagram.enabled`
 //! is true. Nothing opens a tab while it is false.
 
@@ -329,6 +331,8 @@ pub struct DiagramView {
     /// Whether the view moved since it was written.
     unsaved: bool,
     save: Option<Task<()>>,
+    /// The live state of the boxes' bindings and the watch of their files.
+    stale: stale::Tracker,
     _load: Task<()>,
     _restore: Task<()>,
     _store_subscription: Subscription,
@@ -460,6 +464,7 @@ impl DiagramView {
             moved: false,
             unsaved: false,
             save: None,
+            stale: stale::Tracker::new(),
             _load: load,
             _restore: restore,
             _store_subscription: subscription,
@@ -1249,6 +1254,7 @@ impl DiagramView {
         self.load_error = None;
         self.rebuild(cx);
         self.read_notes(cx);
+        self.bindings_changed(cx);
         cx.emit(DiagramViewEvent::Updated);
     }
 
@@ -1646,6 +1652,9 @@ pub fn register(cx: &mut App) {
 mod notes_commands;
 
 pub use notes_commands::NoteCursor;
+
+#[path = "stale.rs"]
+pub mod stale;
 
 #[cfg(test)]
 #[path = "view_tests.rs"]
