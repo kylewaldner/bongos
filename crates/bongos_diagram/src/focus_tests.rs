@@ -780,3 +780,177 @@ async fn proportions_and_the_strip_restore_on_the_next_entry(cx: &mut TestAppCon
         .view
         .read_with(cx, |view, _| assert_eq!(view.focus_strip(), Some(false)));
 }
+
+/// Opens `repo/src/<name>` in `pane`, returning its editor.
+async fn open_in(
+    setup: &Setup,
+    pane: &Entity<Pane>,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<Editor> {
+    let file = std::fs::canonicalize(setup.temp.path())
+        .unwrap()
+        .join("repo/src")
+        .join(name);
+    let open = setup.workspace.update_in(cx, |workspace, window, cx| {
+        let path = workspace
+            .project()
+            .read(cx)
+            .find_project_path(&file, cx)
+            .unwrap();
+        workspace.open_path(path, Some(pane.downgrade()), true, window, cx)
+    });
+    let item = open.await.unwrap();
+    cx.run_until_parked();
+    item.downcast::<Editor>().expect("an editor")
+}
+
+#[gpui::test]
+async fn esc_keeps_a_clean_tab_the_user_opened_in_the_code_pane(cx: &mut TestAppContext) {
+    let (setup, mut cx) = setup(cx, false).await;
+    let cx = &mut cx;
+    enter_on(&setup, "validate", cx).await;
+    let info = focus_info(&setup, cx);
+    let code = info.code_pane.clone().unwrap();
+    let focus_editor = info.code_editor.clone().unwrap();
+    let opened = open_in(&setup, &code, "other.rs", cx).await;
+    cx.read(|cx| assert_eq!(code.read(cx).items_len(), 2));
+    leave(&setup, cx).await;
+
+    assert_eq!(centers(&setup, cx), std::slice::from_ref(&setup.canvas));
+    cx.read(|cx| {
+        let pane = setup.canvas.read(cx);
+        assert_eq!(
+            pane.items_len(),
+            2,
+            "the diagram and the file the user opened"
+        );
+        let editors: Vec<Entity<Editor>> = pane
+            .items()
+            .filter_map(|item| item.downcast::<Editor>())
+            .collect();
+        assert_eq!(
+            editors,
+            std::slice::from_ref(&opened),
+            "focus mode's own editor went"
+        );
+        assert!(!opened.read(cx).is_dirty(cx));
+        assert_ne!(opened, focus_editor);
+    });
+}
+
+#[gpui::test]
+async fn a_double_click_in_a_pane_that_is_not_active_enters_on_that_diagram(
+    cx: &mut TestAppContext,
+) {
+    let (setup, mut cx) = setup(cx, false).await;
+    let cx = &mut cx;
+    let other = setup.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.split_pane(setup.canvas.clone(), SplitDirection::Right, window, cx)
+    });
+    open_in(&setup, &other, "other.rs", cx).await;
+    let active = setup
+        .workspace
+        .read_with(cx, |workspace, _| workspace.active_pane().clone());
+    assert_eq!(active, other, "the other pane is active");
+    cx.update(|window, cx| window.draw(cx).clear());
+
+    let at = setup
+        .view
+        .read_with(cx, |view, _| view.screen_point_in("save"))
+        .expect("the box is painted");
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 2,
+    });
+    cx.run_until_parked();
+    until(&setup, cx, showing("save")).await;
+
+    let info = focus_info(&setup, cx);
+    assert_eq!(info.canvas_pane.as_ref(), Some(&setup.canvas));
+    let (code, note) = (info.code_pane.unwrap(), info.note_pane.unwrap());
+    assert_eq!(
+        centers(&setup, cx),
+        [setup.canvas.clone(), code, note, other.clone()],
+        "the clicked diagram's pane was split, not the active one"
+    );
+    cx.read(|cx| assert_eq!(other.read(cx).items_len(), 1));
+}
+
+#[gpui::test]
+async fn a_dirty_note_survives_esc_in_the_previous_pane(cx: &mut TestAppContext) {
+    let (setup, mut cx) = setup(cx, false).await;
+    let cx = &mut cx;
+    enter_on(&setup, "validate", cx).await;
+    let (note, _) = focus_info(&setup, cx).note_editor.unwrap();
+    note.update_in(cx, |editor, window, cx| editor.insert("more\n", window, cx));
+    leave(&setup, cx).await;
+
+    assert_eq!(centers(&setup, cx), std::slice::from_ref(&setup.canvas));
+    cx.read(|cx| {
+        let pane = setup.canvas.read(cx);
+        assert_eq!(pane.items_len(), 2, "the diagram and the note");
+        let moved = pane
+            .items()
+            .find_map(|item| item.downcast::<Editor>())
+            .expect("the note moved");
+        assert_eq!(moved, note);
+        assert!(moved.read(cx).is_dirty(cx));
+    });
+    assert_eq!(
+        std::fs::read_to_string(setup.task.join("notes/flow/validate.md")).unwrap(),
+        "# Validate input\nchecks first\n",
+        "nothing was saved or lost"
+    );
+}
+
+#[gpui::test]
+async fn esc_with_the_canvas_pane_closed_keeps_the_code_pane(cx: &mut TestAppContext) {
+    let (setup, mut cx) = setup(cx, false).await;
+    let cx = &mut cx;
+    enter_on(&setup, "validate", cx).await;
+    let info = focus_info(&setup, cx);
+    let code = info.code_pane.clone().unwrap();
+    let (note, _) = info.note_editor.clone().unwrap();
+    note.update_in(cx, |editor, window, cx| editor.insert("more\n", window, cx));
+    // The user closes the canvas pane; its diagram tab goes into the code pane.
+    setup.workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .close_pane_keeping_tabs(&setup.canvas, &code, window, cx)
+            .unwrap()
+    });
+    cx.run_until_parked();
+    leave(&setup, cx).await;
+
+    assert_eq!(
+        centers(&setup, cx),
+        std::slice::from_ref(&code),
+        "the note pane closed into the code pane"
+    );
+    cx.read(|cx| {
+        let pane = code.read(cx);
+        assert_eq!(pane.items_len(), 2, "the diagram and the dirty note");
+        assert!(
+            pane.items()
+                .any(|item| item.item_id() == setup.view.entity_id())
+        );
+        let editors: Vec<Entity<Editor>> = pane
+            .items()
+            .filter_map(|item| item.downcast::<Editor>())
+            .collect();
+        assert_eq!(
+            editors,
+            std::slice::from_ref(&note),
+            "the clean code editor went"
+        );
+    });
+}

@@ -956,6 +956,19 @@ impl DiagramView {
             .map(|scene_box| scene_box.rect)
     }
 
+    /// A point inside the box `id` on screen, as last painted.
+    #[cfg(test)]
+    pub(crate) fn screen_point_in(&self, id: &str) -> Option<gpui::Point<Pixels>> {
+        let rect = self.rect_of(id)?;
+        let on_canvas = self
+            .transform()
+            .to_screen(bongos_diagram_model::layout::Point::new(
+                rect.x + 10.0,
+                rect.y + 10.0,
+            ));
+        Some(self.viewport.get().origin + on_canvas)
+    }
+
     fn selected_rect(&self) -> Option<Rect> {
         self.rect_of(self.selected.as_deref()?)
     }
@@ -1522,13 +1535,15 @@ fn enter_focus_later(window: &mut Window, cx: &mut Context<DiagramView>) {
         return;
     };
     let workspace = workspace.downgrade();
+    // The click took no focus, so the active pane may be another one: enter on this tab.
+    let view = cx.entity();
     window.defer(cx, move |window, cx| {
         if !DiagramSettings::get_global(cx).enabled {
             return;
         }
         workspace
             .update(cx, |workspace, cx| {
-                crate::focus::enter(workspace, window, cx)
+                crate::focus::enter_on(workspace, Some(view), window, cx)
             })
             .ok();
     });
