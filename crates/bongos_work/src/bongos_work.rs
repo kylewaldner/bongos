@@ -67,6 +67,7 @@ pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_
 pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
+pub use oneoffs::{ensure_oneoffs_project_headless, oneoffs_project_top};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
 pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
