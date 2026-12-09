@@ -219,6 +219,7 @@ pub fn register(workspace: &mut Workspace) {
         })
         .register_action(|w, _: &todo::Start, window, cx| todo_start(w, window, cx));
     links::register(workspace);
+    crate::wait_explain::register(workspace);
     structure::register(workspace);
     projects::register(workspace);
     repositories::register(workspace);

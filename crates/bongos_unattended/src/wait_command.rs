@@ -91,6 +91,9 @@ pub enum WaitCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hours: Option<i64>,
     },
+    /// Say why `item` waits, from the wait graph's snapshot. `item` is what `wait: explain`
+    /// takes: an item's key (`task:<id>`, `run:<id>`, `lane:<name>`), its label, or its bare id.
+    Explain { item: String },
 }
 
 /// Who a command is recorded as coming from when no person is attested (the command line, or a
@@ -176,11 +179,13 @@ pub(crate) fn serving_project(cx: &App) -> Result<String> {
 
 fn handle(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
     let command = (|| {
-        if !crate::is_enabled(cx) {
+        let command = serde_json::from_value::<WaitCommand>(payload)
+            .map_err(|error| anyhow!("reading the wait command: {error}"))?;
+        // `explain` depends on `wait_graph.enabled`, which it reports itself.
+        if !matches!(command, WaitCommand::Explain { .. }) && !crate::is_enabled(cx) {
             bail!(OFF_MESSAGE);
         }
-        serde_json::from_value::<WaitCommand>(payload)
-            .map_err(|error| anyhow!("reading the wait command: {error}"))
+        Ok(command)
     })();
     let command = match command {
         Ok(command) => command,
@@ -240,11 +245,26 @@ fn handle(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Task<Result<Valu
             let report = crate::progress_report::run_report(&project, hours, cx);
             cx.background_spawn(async move { Ok(json!({ "message": report.await? })) })
         }
+        WaitCommand::Explain { item } => Task::ready(serving_project(cx).map(|project| {
+            let snapshot = bongos_wait_graph::WaitGraph::snapshot(&project, cx);
+            let now = (bongos_wait_graph::system_clock())();
+            explain_reply(snapshot.as_deref(), &item, now)
+        })),
         WaitCommand::PassJudge { run, person } => Task::ready(
             pass_judge(&run, person.as_deref(), peer, cx)
                 .map(|message| json!({ "message": message })),
         ),
     }
+}
+
+/// The reply to `explain`: the text as the `message` and the structured form as `explain`.
+pub fn explain_reply(
+    snapshot: Option<&bongos_wait_graph_model::GraphSnapshot>,
+    item: &str,
+    now: i64,
+) -> Value {
+    let explanation = bongos_wait_graph::explain(snapshot, item, now);
+    json!({ "message": explanation.text, "explain": explanation.json })
 }
 
 /// What a passed judge halt says.

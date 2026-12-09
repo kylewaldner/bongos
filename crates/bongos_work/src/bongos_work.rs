@@ -45,6 +45,7 @@ mod text_views;
 mod verify_commands;
 mod view;
 mod wait_arrival;
+mod wait_explain;
 mod working_copy_commands;
 mod worktrees;
 

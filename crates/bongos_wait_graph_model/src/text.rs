@@ -32,6 +32,28 @@ impl Chain {
         out
     }
 
+    /// The chain one link per line, each as the same wording [`Chain::text`] uses; a chain that
+    /// goes on past its last link ends with a line saying how many links more.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (at, link) in self.links.iter().enumerate() {
+            let clause = match self.links.get(at + 1) {
+                Some(next) => to_item(link, &next.label),
+                None if self.more > 0 => "waits on the next link".to_string(),
+                None => self.last_clause(link),
+            };
+            lines.push(format!("{} {clause}", link.label));
+        }
+        if self.more > 0 {
+            lines.push(format!(
+                "... {} more links to {}",
+                self.more,
+                end_noun(&self.end)
+            ));
+        }
+        lines
+    }
+
     fn last_clause(&self, link: &Link) -> String {
         let verb = match &self.end {
             ChainEnd::Nothing => return "has nothing recorded".to_string(),
