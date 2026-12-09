@@ -22,8 +22,10 @@ use bongos_diagram_model::notes::{append_dated_heading, box_links, note_path};
 use bongos_diagram_model::{Diagram, Node};
 use bongos_notes_model::scan;
 use bongos_review_model::Clock;
+use bongos_work_model::artifacts::normalize;
 use bongos_work_model::files::write_atomic_checked;
 use bongos_work_model::layout::NOTES_DIR;
+use bongos_work_model::notes::is_notes_private;
 
 /// One note as the side list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,11 +122,40 @@ pub fn note_file(task_dir: &Path, note: &str) -> Option<PathBuf> {
 }
 
 /// Whether an agent may read or append to `note`: a Markdown file under `notes/<slug>/` of the
-/// task, whatever a canvas says its box's note is.
+/// task, whatever a canvas says its box's note is. The path must be written as its manifest key
+/// ([`normalize`]: no `.` or empty names), so no other spelling can dodge its manifest entry, and
+/// must not be one of the private files of the notes folder (a name starting with `.`).
 pub fn agent_note_path(slug: &str, note: &str) -> bool {
     note.starts_with(&format!("{NOTES_DIR}/{slug}/"))
         && note.ends_with(".md")
+        && normalize(note) == note
         && note_file(Path::new(""), note).is_some()
+        && !is_notes_private(Path::new(note))
+}
+
+/// The file of the note `note` for an agent: [`note_file`], refused when any part of the path
+/// below the task's directory is a symbolic link, or when the file it resolves to is not in the
+/// task's notes folder. A path whose end does not exist yet is checked as far as it exists.
+pub fn agent_note_file(task_dir: &Path, note: &str) -> Option<PathBuf> {
+    let file = note_file(task_dir, note)?;
+    let mut path = task_dir.to_path_buf();
+    for component in Path::new(note).components() {
+        path.push(component);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => return None,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(_) => return None,
+        }
+    }
+    if file.exists() {
+        let notes = std::fs::canonicalize(task_dir.join(NOTES_DIR)).ok()?;
+        let resolved = std::fs::canonicalize(&file).ok()?;
+        if !resolved.starts_with(&notes) {
+            return None;
+        }
+    }
+    Some(file)
 }
 
 /// Whether the box id can be the name of a note file: one plain name, not hidden.

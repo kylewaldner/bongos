@@ -12,7 +12,7 @@ use bongos_diagram_model::Diagram;
 use bongos_diagram_model::notes::note_path;
 use bongos_review::strip::describe_artifacts;
 use bongos_work::{WorkStore, WriteError};
-use bongos_work_model::artifacts::artifact_key;
+use bongos_work_model::artifacts::{artifact_key, manifest_visibility, normalize};
 use bongos_work_model::commands::{Change, Context as WorkContext, Outcome, Write};
 use bongos_work_model::files::write_atomic;
 use bongos_work_model::layout::NOTES_DIR;
@@ -45,21 +45,22 @@ pub fn box_notes(diagram: &Diagram) -> Vec<String> {
         .collect()
 }
 
-/// The visibility the diagram `slug` of `task` has: its canvas's manifest entry, else the task's
-/// default for new files.
+/// The visibility the diagram `slug` of `task` has: its canvas's manifest entries, resolved as the
+/// artifact list resolves them ([`manifest_visibility`]: any spelling of the path counts and one
+/// human-only entry hides it), else the task's default for new files.
 pub fn diagram_visibility(task: &WorkTask, slug: &str) -> Visibility {
-    let key = canvas_key(slug);
-    task.artifacts
+    manifest_visibility(
+        task.artifacts.as_ref(),
+        &canvas_key(slug),
+        task_default(task),
+    )
+}
+
+/// The visibility a new file of `task` gets: human-only when its `task.toml` never parsed.
+pub fn task_default(task: &WorkTask) -> Visibility {
+    task.file
         .as_ref()
-        .and_then(|manifest| {
-            manifest
-                .artifacts
-                .iter()
-                .filter(|entry| entry.path == key)
-                .find_map(|entry| entry.visibility)
-        })
-        .or_else(|| task.file.as_ref().map(|file| file.default_visibility))
-        .unwrap_or(Visibility::HumanOnly)
+        .map_or(Visibility::HumanOnly, |file| file.default_visibility)
 }
 
 /// The manifest keys of the diagram `slug` of `task`: its canvas, the files under its notes
@@ -88,8 +89,10 @@ pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<St
 }
 
 /// The command that gives every key of `keys` of the task `task_id` the visibility `visibility`
-/// in its `artifacts.toml`, in one change, keeping descriptions. An entry is added for a key the
-/// manifest does not list, whether or not its file is on disk yet.
+/// in its `artifacts.toml`, in one change, keeping descriptions. Entries are matched by their
+/// normalized path, so `./diagrams/x.canvas` is the entry of `diagrams/x.canvas`: the first is kept
+/// under the key and the other spellings are dropped. An entry is added for a key the manifest does
+/// not list, whether or not its file is on disk yet.
 pub fn set_visibility(
     tree: &WorkTree,
     ctx: &WorkContext,
@@ -105,14 +108,16 @@ pub fn set_visibility(
     let mut manifest = task.artifacts.clone().unwrap_or_default();
     for key in keys {
         let mut seen = false;
+        let normalized = normalize(key);
         manifest.artifacts.retain_mut(|entry| {
-            if entry.path != *key {
+            if normalize(&entry.path) != normalized {
                 return true;
             }
             if seen {
                 return false;
             }
             seen = true;
+            entry.path = key.clone();
             entry.visibility = Some(visibility);
             true
         });

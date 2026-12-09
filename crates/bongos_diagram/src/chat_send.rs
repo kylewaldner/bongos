@@ -12,7 +12,7 @@ use bongos_chat::{ChatRuntime, SendError, SendOptions, Sent};
 use bongos_diagram_model::DiagramKind;
 use bongos_work::WorkStore;
 use bongos_work_model::Visibility;
-use gpui::{App, Context, Task, Window};
+use gpui::{App, Context, Entity, Task, Window};
 use workspace::Workspace;
 
 use crate::actions::{NO_DIAGRAM_MESSAGE, show_toast};
@@ -31,9 +31,13 @@ pub const NOT_SHARED_MESSAGE: &str = "This diagram is not shared with agents";
 
 /// Whether the diagram `slug` of the task `task_id` is shared with agents. When the work store
 /// cannot say, it is not.
-fn shared_with_agents(task_id: &str, slug: &str, cx: &App) -> bool {
-    WorkStore::global(cx)
-        .and_then(|work| work.read(cx).snapshot())
+fn shared_with_agents(
+    work: Option<&Entity<WorkStore>>,
+    task_id: &str,
+    slug: &str,
+    cx: &App,
+) -> bool {
+    work.and_then(|work| work.read(cx).snapshot())
         .and_then(|tree| {
             let task = tree.task_by_id(task_id)?;
             Some(diagram_visibility(task, slug) == Visibility::Shared)
@@ -140,7 +144,20 @@ where
 
 /// `diagram: send to chat` on the diagram open now.
 pub fn send_to_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let open = DiagramStore::global(cx).and_then(|store| {
+    let (store, work) = (DiagramStore::global(cx), WorkStore::global(cx));
+    send_with(workspace, store, work, window, cx);
+}
+
+/// [`send_to_chat`] with the diagram store and the work store given. Returns the text of the
+/// toast it showed when it stopped there, else `None`.
+pub(crate) fn send_with(
+    workspace: &mut Workspace,
+    store: Option<Entity<DiagramStore>>,
+    work: Option<Entity<WorkStore>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<&'static str> {
+    let open = store.and_then(|store| {
         let store = store.read(cx);
         let active = store.active()?.clone();
         let review = store
@@ -151,11 +168,11 @@ pub fn send_to_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     });
     let Some((active, review)) = open else {
         show_toast(workspace, NO_DIAGRAM_MESSAGE.to_string(), cx);
-        return;
+        return Some(NO_DIAGRAM_MESSAGE);
     };
-    if !shared_with_agents(&active.task_id, &active.slug, cx) {
+    if !shared_with_agents(work.as_ref(), &active.task_id, &active.slug, cx) {
         show_toast(workspace, NOT_SHARED_MESSAGE.to_string(), cx);
-        return;
+        return Some(NOT_SHARED_MESSAGE);
     }
     let line = message(&canvas_path(&active.task_dir, &active.slug));
     match plan(running_chats(&active.task_id, cx), review) {
@@ -179,8 +196,12 @@ pub fn send_to_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
         Plan::NewReview => {
             window.dispatch_action(Box::new(bongos_chat::chat::NewReview), cx);
         }
-        Plan::Nothing => show_toast(workspace, NO_CHAT_MESSAGE.to_string(), cx),
+        Plan::Nothing => {
+            show_toast(workspace, NO_CHAT_MESSAGE.to_string(), cx);
+            return Some(NO_CHAT_MESSAGE);
+        }
     }
+    None
 }
 
 /// Registers this part of diagrams; nothing to register: the action is the workspace's.
