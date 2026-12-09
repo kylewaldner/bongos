@@ -704,7 +704,7 @@ mod bongos_tests {
             for stock in &stock_roots {
                 assert!(
                     !path.starts_with(stock),
-                    "{name} {path:?} is the stock Zed location {stock:?} or inside it"
+                    "{name} {path:?} is the stock zed location {stock:?} or inside it"
                 );
             }
         }

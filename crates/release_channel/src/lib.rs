@@ -323,7 +323,7 @@ mod tests {
             ReleaseChannel::Dev => "dev.zed.Zed-Dev",
             ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
             ReleaseChannel::Preview => "dev.zed.Zed-Preview",
-            ReleaseChannel::Stable => "dev.bongos.Bongos",
+            ReleaseChannel::Stable => "dev.zed.Zed",
         }
     }
 
@@ -341,7 +341,7 @@ mod tests {
                 !ALL_CHANNELS
                     .iter()
                     .any(|other| zed_app_id(*other) == app_id),
-                "{app_id} is a stock Zed id"
+                "{app_id} is a stock zed id"
             );
             assert!(seen.insert(app_id), "{app_id} is used by two channels");
         }

@@ -1547,7 +1547,7 @@ mod tests {
         let desktop_entry = include_str!("../../../script/bongos/packaging/bongos.desktop.in");
         assert!(
             !desktop_entry.contains("x-scheme-handler/zed"),
-            "the desktop entry must not claim the stock Zed scheme"
+            "the desktop entry must not claim the stock zed scheme"
         );
     }
 
