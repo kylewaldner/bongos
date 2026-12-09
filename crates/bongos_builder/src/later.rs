@@ -31,12 +31,19 @@
 //! that waited never applies on its own later. Files present at the first scan (at start, or when
 //! the builder or the store is turned on) are only classified, never applied on their own. A file
 //! `propose_tasks` saves is judged by the submit path (see [`crate::submit`]) before its content
-//! lands, so the watcher never queues it.
+//! lands, so the watcher never queues it: the submit queues it itself through [`enqueue`] when
+//! nothing makes it wait, and waits for the answer of its apply.
+//!
+//! A call that may apply reserves its root through [`reserve`] before it claims a number, so a
+//! queued proposal of the same root never runs before a smaller number a call is still saving.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::SystemTime;
+
+use futures::channel::oneshot;
 
 use bongos_builder_model::apply::{APPLIED_EVENT, Request, file_hash};
 use bongos_builder_model::{
@@ -148,7 +155,8 @@ pub(crate) enum Status {
     Pending,
     /// Its auto-apply is queued or running.
     Applying,
-    /// Its auto-apply failed for this reason; it waits for Kyle.
+    /// Its auto-apply failed, or the `propose_tasks` call that saved it waits, for this reason;
+    /// it waits for Kyle.
     Failed(String),
 }
 
@@ -187,7 +195,19 @@ pub(crate) struct Later {
     pub attempts: usize,
     /// What the tool that wrote each file says about it, by absolute path; in memory only.
     pub attested: HashMap<PathBuf, Attestation>,
+    /// The `propose_tasks` calls waiting for the auto-apply of the file at each path.
+    waiters: HashMap<PathBuf, Vec<oneshot::Sender<Answer>>>,
+    /// The `propose_tasks` calls that may apply on their own and are not queued yet, by ticket:
+    /// their root and, once claimed, their number.
+    reserved: HashMap<u64, (String, Option<u32>)>,
+    next_ticket: u64,
+    /// Lives as long as this global, so a call dropped after the app knows it is gone.
+    alive: Rc<()>,
 }
+
+/// What a `propose_tasks` call waiting for its auto-apply hears: the history line of the apply,
+/// or why it was not applied.
+pub(crate) type Answer = Result<String, String>;
 
 impl Global for Later {}
 
@@ -196,6 +216,11 @@ impl Later {
     /// only while the file's content hashes to its hash, and is dropped once the proposal applies.
     pub fn attest(&mut self, path: PathBuf, attestation: Attestation) {
         self.attested.insert(path, attestation);
+    }
+
+    /// A handle that is gone once this global is.
+    pub(crate) fn alive(&self) -> Weak<()> {
+        Rc::downgrade(&self.alive)
     }
 
     /// No scan or auto-apply is running or waiting.
@@ -209,6 +234,127 @@ impl Later {
 pub fn attest(path: PathBuf, attestation: Attestation, cx: &mut App) {
     if cx.has_global::<Later>() {
         cx.global_mut::<Later>().attest(path, attestation);
+    }
+}
+
+/// Reserves the place of a `propose_tasks` call on the root `root` that may apply on its own:
+/// until it is queued or released, no queued proposal of `root` with a larger number (or any,
+/// before its number is claimed) starts. Answers the ticket; `None` before the builder is set up.
+pub(crate) fn reserve(root: String, cx: &mut App) -> Option<u64> {
+    if !cx.has_global::<Later>() {
+        return None;
+    }
+    let later = cx.global_mut::<Later>();
+    let ticket = later.next_ticket;
+    later.next_ticket += 1;
+    later.reserved.insert(ticket, (root, None));
+    Some(ticket)
+}
+
+/// The call of `ticket` claimed `number`.
+pub(crate) fn reserved_number(ticket: u64, number: u32, cx: &mut App) {
+    if cx.has_global::<Later>()
+        && let Some((_, reserved)) = cx.global_mut::<Later>().reserved.get_mut(&ticket)
+    {
+        *reserved = Some(number);
+    }
+}
+
+/// A `propose_tasks` call ended before its proposal was queued: drops its reservation and,
+/// when its content never landed or the call was cancelled, the attestation and judgment of
+/// `path`, then starts what its reservation held back.
+pub(crate) fn release(ticket: Option<u64>, path: Option<&Path>, cx: &mut App) {
+    if !cx.has_global::<Later>() {
+        return;
+    }
+    let later = cx.global_mut::<Later>();
+    if let Some(ticket) = ticket {
+        later.reserved.remove(&ticket);
+    }
+    if let Some(path) = path {
+        later.attested.remove(path);
+        later.judged.remove(path);
+    }
+    run_queue(cx);
+}
+
+/// The entry of a proposal `propose_tasks` saved at `path` before a scan lists it.
+fn submitted_entry(root: String, number: u32, bytes: Arc<[u8]>) -> Entry {
+    Entry {
+        task_id: root,
+        number,
+        // Never the file's: the next scan reads it again.
+        mtime: SystemTime::UNIX_EPOCH,
+        hash: file_hash(&bytes),
+        bytes,
+        status: Status::Pending,
+        auto: false,
+    }
+}
+
+/// The proposal `number` of `root` that `propose_tasks` saved at `path` with `bytes` waits for
+/// `reason`, which the "needs you" source shows.
+pub(crate) fn hold_submitted(
+    path: PathBuf,
+    root: String,
+    number: u32,
+    bytes: Arc<[u8]>,
+    reason: String,
+    cx: &mut App,
+) {
+    if !cx.has_global::<Later>() {
+        return;
+    }
+    // Always the submitted content: a scan may have listed the claim while it was still empty,
+    // and the next scan keeps the wait only when the hash is the content's.
+    let mut entry = submitted_entry(root, number, bytes);
+    entry.status = Status::Failed(reason);
+    cx.global_mut::<Later>().entries.insert(path, entry);
+    NeedsYouRegistry::changed(cx);
+}
+
+/// Queues the auto-apply of the proposal `number` of `root` that `propose_tasks` saved at
+/// `path` with `bytes`, in place of the reservation `ticket`. Answers what the call hears once the
+/// apply ran; `None` (with the reservation dropped) when there is no work store to apply it on.
+pub(crate) fn enqueue(
+    path: PathBuf,
+    ticket: Option<u64>,
+    root: String,
+    number: u32,
+    bytes: Arc<[u8]>,
+    cx: &mut App,
+) -> Option<oneshot::Receiver<Answer>> {
+    if !cx.has_global::<Later>() {
+        return None;
+    }
+    let has_store = WorkStore::global(cx).is_some();
+    let later = cx.global_mut::<Later>();
+    if let Some(ticket) = ticket {
+        later.reserved.remove(&ticket);
+    }
+    if !has_store {
+        run_queue(cx);
+        return None;
+    }
+    // Always the submitted content, as in [`hold_submitted`].
+    let mut entry = submitted_entry(root, number, bytes);
+    entry.status = Status::Applying;
+    later.entries.insert(path.clone(), entry);
+    let (sender, receiver) = oneshot::channel();
+    later.waiters.entry(path.clone()).or_default().push(sender);
+    // A scan never queues a file the submit judged, but a path is never queued twice.
+    if !later.queue.contains(&path) {
+        later.queue.push_back(path);
+    }
+    NeedsYouRegistry::changed(cx);
+    run_queue(cx);
+    Some(receiver)
+}
+
+/// Tells the calls waiting for the auto-apply of `path` how it went.
+fn answer(later: &mut Later, path: &Path, result: &Answer) {
+    for sender in later.waiters.remove(path).unwrap_or_default() {
+        sender.send(result.clone()).ok();
     }
 }
 
@@ -274,11 +420,14 @@ pub(crate) fn chats(cx: &App) -> Chats {
         .collect()
 }
 
-/// Forgets every file, so the next scan is a first one again.
-fn reset(later: &mut Later) {
+/// Forgets every file, so the next scan is a first one again; a call waiting for a queued
+/// auto-apply hears `reason`.
+fn reset(later: &mut Later, reason: &str) {
+    for path in std::mem::take(&mut later.queue) {
+        answer(later, &path, &Err(reason.to_string()));
+    }
     later.entries.clear();
     later.judged.clear();
-    later.queue.clear();
     later.baseline_done = false;
 }
 
@@ -287,9 +436,14 @@ fn scan(cx: &mut App) {
     let tree = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot());
     let (Some(tree), true) = (tree, switch.enabled) else {
         // The store or the builder is off: nothing is classified.
+        let reason = if switch.enabled {
+            "the work tree is not loaded"
+        } else {
+            "the task builder is off"
+        };
         let later = cx.global_mut::<Later>();
         let had = !later.entries.is_empty();
-        reset(later);
+        reset(later, reason);
         if had {
             NeedsYouRegistry::changed(cx);
         }
@@ -679,8 +833,17 @@ fn finish_scan(scanned: Vec<(PathBuf, Entry)>, cx: &mut App) {
         }
         entries.insert(path, entry);
     }
-    // A file `propose_tasks` is saving may not be listed yet; its judgment stays.
+    // A file `propose_tasks` saved may not be listed yet; its judgment, and the entry of its
+    // apply or its wait, stay.
     let attested = &later.attested;
+    for (path, old) in &later.entries {
+        if !entries.contains_key(path)
+            && attested.contains_key(path)
+            && matches!(old.status, Status::Applying | Status::Failed(_))
+        {
+            entries.insert(path.clone(), old.clone());
+        }
+    }
     later
         .judged
         .retain(|path, _| entries.contains_key(path) || attested.contains_key(path));
@@ -698,21 +861,65 @@ fn finish_scan(scanned: Vec<(PathBuf, Entry)>, cx: &mut App) {
     run_queue(cx);
 }
 
-/// Starts the next queued auto-apply unless one is running.
-fn run_queue(cx: &mut App) {
-    let later = cx.global_mut::<Later>();
-    if later.applying {
-        return;
-    }
-    let Some((path, entry)) = std::iter::from_fn(|| later.queue.pop_front())
-        .find_map(|path| Some((path.clone(), later.entries.get(&path)?.clone())))
-    else {
-        return;
+/// Whether the queued proposal at `path` waits for a smaller number of its root: queued, or
+/// reserved by a `propose_tasks` call (one with no number yet holds back every number).
+fn held_back(later: &Later, path: &Path) -> bool {
+    let Some(entry) = later.entries.get(path) else {
+        return false;
     };
+    let before = |root: &str, number: Option<u32>| {
+        root == entry.task_id && number.is_none_or(|number| number < entry.number)
+    };
+    later
+        .reserved
+        .values()
+        .any(|(root, number)| before(root, *number))
+        || later.queue.iter().any(|other| {
+            other != path
+                && later
+                    .entries
+                    .get(other)
+                    .is_some_and(|other| before(&other.task_id, Some(other.number)))
+        })
+}
+
+/// Starts the next queued auto-apply unless one is running: the first in the queue that no
+/// smaller number of its root holds back.
+fn run_queue(cx: &mut App) {
     let Some(store) = WorkStore::global(cx) else {
         return;
     };
     let later = cx.global_mut::<Later>();
+    if later.applying {
+        return;
+    }
+    // A queued file the last scan no longer lists is dropped.
+    let mut gone: Vec<PathBuf> = Vec::new();
+    let mut kept: VecDeque<PathBuf> = VecDeque::new();
+    for path in std::mem::take(&mut later.queue) {
+        if later.entries.contains_key(&path) {
+            kept.push_back(path);
+        } else {
+            gone.push(path);
+        }
+    }
+    later.queue = kept;
+    for path in gone {
+        answer(
+            later,
+            &path,
+            &Err("the proposal file is no longer in the tree".to_string()),
+        );
+    }
+    let Some(index) = later.queue.iter().position(|path| !held_back(later, path)) else {
+        return;
+    };
+    let Some(path) = later.queue.remove(index) else {
+        return;
+    };
+    let Some(entry) = later.entries.get(&path).cloned() else {
+        return;
+    };
     later.applying = true;
     later.attempts += 1;
     let fs = store.read(cx).fs();
@@ -844,6 +1051,8 @@ pub(crate) fn finish_apply(path: PathBuf, result: Result<String, String>, cx: &m
     if let Some(entry) = later.entries.get_mut(&path) {
         entry.status = status;
     }
+    // A failure is not retried: the file stays judged, so only an edit queues it again.
+    answer(later, &path, &result);
     if let Ok(line) = result {
         toast(line, cx);
     }

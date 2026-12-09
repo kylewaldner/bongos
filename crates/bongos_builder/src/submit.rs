@@ -15,9 +15,17 @@
 //! watcher), the attestation is dropped and the call answers an error. A crash after the claim
 //! leaves the same empty file; the next call takes the next number.
 //!
-//! The answer is `pending`: the proposal waits to be applied.
+//! Whether the proposal may apply on its own is decided with the attested caller, never with what
+//! the text claims (D10, D13). When something makes it wait, the answer is `pending` with the
+//! reason, which the "needs you" source shows too. Otherwise the call reserves its root before it
+//! claims a number and, once the content landed, queues the proposal on the builder's auto-apply
+//! queue (one at a time, in number order per root), where the writer decides again on the tree it
+//! holds. The call waits for that apply and answers `applied`, or `pending` with the reason the
+//! writer refused it; a refused apply is not retried. A call cancelled before its proposal is
+//! queued drops its reservation, attestation and judgment.
 
 use std::path::{Path, PathBuf};
+use std::rc::Weak;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
@@ -35,7 +43,7 @@ use fs::{CreateOptions, Fs, RemoveOptions, RenameOptions};
 use gpui::{App, AsyncApp, Task};
 
 use crate::actions::OFF_MESSAGE;
-use crate::later::{Attestation, Caller, Chats, Later, Switch, chats, errors, wait_reason};
+use crate::later::{self, Attestation, Caller, Chats, Later, Switch, chats, errors, wait_reason};
 use crate::live::{self, KnownNames};
 use crate::view;
 
@@ -158,7 +166,47 @@ pub(crate) struct Prepared {
     caller: Caller,
     summary: String,
     warnings: Vec<String>,
-    wait: String,
+    /// Why it waits, decided with the attested caller; `None` when it may apply on its own.
+    wait: Option<String>,
+}
+
+/// What a `propose_tasks` call owns until its proposal is queued or answered: its reservation of
+/// the root and the attestation and judgment of its file. Dropped while it still owns them (the
+/// call was cancelled), it gives them back.
+pub(crate) struct Owned {
+    ticket: Option<u64>,
+    path: Option<PathBuf>,
+    /// Gone once the builder's state is.
+    alive: Weak<()>,
+    cx: AsyncApp,
+}
+
+impl Owned {
+    /// Gives everything back now.
+    fn release(&mut self, cx: &mut AsyncApp) {
+        let (ticket, path) = (self.ticket.take(), self.path.take());
+        cx.update(|cx| later::release(ticket, path.as_deref(), cx));
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let (ticket, path) = (self.ticket.take(), self.path.take());
+        if (ticket.is_none() && path.is_none()) || self.alive.strong_count() == 0 {
+            return;
+        }
+        let alive = self.alive.clone();
+        let cx = self.cx.clone();
+        // Never inside the update that dropped the call.
+        self.cx
+            .foreground_executor()
+            .spawn(async move {
+                if alive.strong_count() > 0 {
+                    cx.update(|cx| later::release(ticket, path.as_deref(), cx));
+                }
+            })
+            .detach();
+    }
 }
 
 /// `propose_tasks` for `identity` on `tree` with the file system `fs`: refused while the builder
@@ -181,7 +229,20 @@ pub(crate) fn submit_on<F: ProposalFs + 'static>(
         Ok(prepared) => prepared,
         Err(message) => return Task::ready(Err(message)),
     };
-    cx.spawn(async move |cx| save(&fs, prepared, cx).await)
+    let reservation = if prepared.wait.is_none() {
+        later::reserve(prepared.root.clone(), cx)
+    } else {
+        None
+    };
+    let owned = Owned {
+        ticket: reservation,
+        path: None,
+        alive: cx
+            .try_global::<Later>()
+            .map_or_else(Weak::new, Later::alive),
+        cx: cx.to_async(),
+    };
+    cx.spawn(async move |cx| save(&fs, prepared, owned, cx).await)
 }
 
 /// Who `identity` is, for the comment line of the file and for its attestation.
@@ -286,8 +347,7 @@ fn prepare(
         chats,
         switch,
         Some(&caller),
-    )
-    .unwrap_or_else(|| "it waits to be applied".to_string());
+    );
     Ok(Prepared {
         root,
         task_dir: task.dir.clone(),
@@ -321,17 +381,6 @@ fn own(path: &Path, attestation: Attestation, cx: &mut AsyncApp) {
     });
 }
 
-/// Forgets what [`own`] recorded for `path`, when its content never landed.
-fn disown(path: &Path, cx: &mut AsyncApp) {
-    cx.update(|cx| {
-        if cx.has_global::<Later>() {
-            let later = cx.global_mut::<Later>();
-            later.attested.remove(path);
-            later.judged.remove(path);
-        }
-    });
-}
-
 /// Claims the first free number from `first` under `dir` with `create_new`.
 async fn claim<F: ProposalFs>(fs: &F, task_dir: &Path, first: u32) -> Result<(u32, PathBuf)> {
     let dir = task_dir.join(PROPOSALS_DIR);
@@ -355,43 +404,91 @@ async fn claim<F: ProposalFs>(fs: &F, task_dir: &Path, first: u32) -> Result<(u3
     )
 }
 
-/// Saves `prepared` as the next proposal of its root and answers `pending`.
-pub(crate) async fn save<F: ProposalFs>(
+/// Saves `prepared` as the next proposal of its root, then answers `pending` with why it waits,
+/// or queues its auto-apply and answers how that went.
+async fn save<F: ProposalFs>(
     fs: &F,
     prepared: Prepared,
+    mut owned: Owned,
     cx: &mut AsyncApp,
 ) -> Result<ProposeTasksOutput, String> {
-    let (number, claimed) = claim(fs, &prepared.task_dir, prepared.first)
-        .await
-        .map_err(|error| format!("could not save the proposal: {error:#}"))?;
+    let (number, claimed) = match claim(fs, &prepared.task_dir, prepared.first).await {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            owned.release(cx);
+            return Err(format!("could not save the proposal: {error:#}"));
+        }
+    };
+    if let Some(ticket) = owned.ticket {
+        cx.update(|cx| later::reserved_number(ticket, number, cx));
+    }
     // From here on the claim stays, empty when the content never lands.
-    let path = fs
-        .canonicalize(&claimed)
-        .await
-        .map_err(|error| format!("could not save proposal {number}: {error:#}"))?;
-    let text = text_for(&prepared, number)?.text;
+    let path = match fs.canonicalize(&claimed).await {
+        Ok(path) => path,
+        Err(error) => {
+            owned.release(cx);
+            return Err(format!("could not save proposal {number}: {error:#}"));
+        }
+    };
+    let text = match text_for(&prepared, number) {
+        Ok(rendered) => rendered.text,
+        Err(error) => {
+            owned.release(cx);
+            return Err(error);
+        }
+    };
     let attestation = Attestation {
         hash: file_hash(text.as_bytes()),
         caller: prepared.caller.clone(),
         reason: prepared.input.why.clone().unwrap_or_default(),
     };
     own(&path, attestation, cx);
+    owned.path = Some(path.clone());
     let partial = path.with_file_name(format!(".{}{PARTIAL_SUFFIX}", uuid::Uuid::new_v4()));
     let written = match fs.write(&partial, text.as_bytes()).await {
         Ok(()) => fs.rename_over(&partial, &path).await,
         Err(error) => Err(error),
     };
     if let Err(error) = written {
-        disown(&path, cx);
+        owned.release(cx);
         fs.remove(&partial).await.ok();
         return Err(format!("could not save proposal {number}: {error:#}"));
     }
-    Ok(ProposeTasksOutput {
+    // The content landed: the attestation and the judgment stay with the file.
+    owned.path = None;
+    let bytes: Arc<[u8]> = Arc::from(text.into_bytes());
+    let root = prepared.root.clone();
+    let answer = |status, reason| ProposeTasksOutput {
         proposal: number,
         path: path.to_string_lossy().into_owned(),
-        status: ProposalStatus::Pending,
-        reason: Some(prepared.wait),
-        summary: prepared.summary,
-        warnings: prepared.warnings,
+        status,
+        reason,
+        summary: prepared.summary.clone(),
+        warnings: prepared.warnings.clone(),
+    };
+    if let Some(reason) = prepared.wait.clone() {
+        let held = (path.clone(), root, bytes, reason.clone());
+        cx.update(|cx| {
+            let (path, root, bytes, reason) = held;
+            later::hold_submitted(path, root, number, bytes, reason, cx)
+        });
+        return Ok(answer(ProposalStatus::Pending, Some(reason)));
+    }
+    let ticket = owned.ticket.take();
+    let queued = path.clone();
+    let Some(applied) = cx.update(|cx| later::enqueue(queued, ticket, root, number, bytes, cx))
+    else {
+        return Ok(answer(
+            ProposalStatus::Pending,
+            Some(NO_TREE_TEXT.to_string()),
+        ));
+    };
+    Ok(match applied.await {
+        Ok(Ok(_)) => answer(ProposalStatus::Applied, None),
+        Ok(Err(reason)) => answer(ProposalStatus::Pending, Some(reason)),
+        Err(_) => answer(
+            ProposalStatus::Pending,
+            Some("it waits to be applied".to_string()),
+        ),
     })
 }

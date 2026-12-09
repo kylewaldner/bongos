@@ -77,6 +77,8 @@ mod plan_tests;
 #[cfg(test)]
 mod propose_tests;
 #[cfg(test)]
+mod submit_apply_tests;
+#[cfg(test)]
 mod submit_tests;
 #[cfg(test)]
 mod view_tests;
