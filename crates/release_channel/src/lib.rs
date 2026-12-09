@@ -35,10 +35,10 @@ pub static RELEASE_CHANNEL: LazyLock<ReleaseChannel> =
 #[cfg(target_os = "windows")]
 pub fn app_identifier() -> &'static str {
     match *RELEASE_CHANNEL {
-        ReleaseChannel::Dev => "Zed-Editor-Dev",
-        ReleaseChannel::Nightly => "Zed-Editor-Nightly",
-        ReleaseChannel::Preview => "Zed-Editor-Preview",
-        ReleaseChannel::Stable => "Zed-Editor-Stable",
+        ReleaseChannel::Dev => "Bongos-Editor-Dev",
+        ReleaseChannel::Nightly => "Bongos-Editor-Nightly",
+        ReleaseChannel::Preview => "Bongos-Editor-Preview",
+        ReleaseChannel::Stable => "Bongos-Editor-Stable",
     }
 }
 
@@ -309,5 +309,67 @@ mod tests {
         );
         assert_eq!(ReleaseChannel::Stable.display_name(), "bongos");
         assert_eq!(ReleaseChannel::Dev.display_name(), "bongos Dev");
+    }
+
+    const ALL_CHANNELS: [ReleaseChannel; 4] = [
+        ReleaseChannel::Dev,
+        ReleaseChannel::Nightly,
+        ReleaseChannel::Preview,
+        ReleaseChannel::Stable,
+    ];
+
+    fn zed_app_id(channel: ReleaseChannel) -> &'static str {
+        match channel {
+            ReleaseChannel::Dev => "dev.zed.Zed-Dev",
+            ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
+            ReleaseChannel::Preview => "dev.zed.Zed-Preview",
+            ReleaseChannel::Stable => "dev.bongos.Bongos",
+        }
+    }
+
+    #[test]
+    fn app_id_never_matches_the_stock_app_on_any_channel() {
+        let mut seen = std::collections::HashSet::new();
+        for channel in ALL_CHANNELS {
+            let app_id = channel.app_id();
+            assert_ne!(app_id, zed_app_id(channel), "{channel:?}");
+            assert!(
+                app_id.starts_with("dev.bongos.Bongos") && !app_id.to_lowercase().contains("zed"),
+                "{channel:?} app id {app_id} is not a bongos id"
+            );
+            assert!(
+                !ALL_CHANNELS
+                    .iter()
+                    .any(|other| zed_app_id(*other) == app_id),
+                "{app_id} is a stock Zed id"
+            );
+            assert!(seen.insert(app_id), "{app_id} is used by two channels");
+        }
+    }
+
+    #[test]
+    fn bundle_scripts_use_the_app_ids_of_the_release_channels() {
+        let expected: std::collections::HashSet<&str> = ALL_CHANNELS
+            .iter()
+            .map(|channel| channel.app_id())
+            .collect();
+        for (name, script) in [
+            (
+                "bundle-linux",
+                include_str!("../../../script/bongos/bundle-linux"),
+            ),
+            (
+                "bundle-mac",
+                include_str!("../../../script/bongos/bundle-mac"),
+            ),
+        ] {
+            let mut found = std::collections::HashSet::new();
+            for part in script.split("app_id=\"").skip(1) {
+                if let Some((value, _)) = part.split_once('"') {
+                    found.insert(value);
+                }
+            }
+            assert_eq!(found, expected, "app ids in script/bongos/{name}");
+        }
     }
 }
