@@ -2023,8 +2023,24 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::FocusChild",
             "diagram::ToggleStrip",
             "diagram::ExitFocus",
+            "diagram::SearchBoxes",
+            "diagram::SearchNext",
+            "diagram::SearchPrevious",
+            "diagram::ToggleSearchRegexp",
+            "diagram::ToggleMinimap",
         ] {
             assert!(all.contains(&name), "{name} is declared");
+        }
+        // The search and the minimap are dispatched by name, and no key is bound to them yet.
+        for name in bongos_diagram::search::SEARCH_ACTIONS
+            .iter()
+            .chain(bongos_diagram::minimap::MINIMAP_ACTIONS)
+        {
+            assert!(all.contains(name), "{name} is declared");
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} builds by name"));
+            assert_eq!(action.name(), *name);
         }
         // Focus mode's actions are the workspace's, and dispatch by name.
         for name in bongos_diagram::focus::FOCUS_ACTIONS {
