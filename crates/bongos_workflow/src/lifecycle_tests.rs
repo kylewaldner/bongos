@@ -1835,6 +1835,8 @@ mod start_refusal_tests;
 mod task_link_tests;
 #[path = "verify_tests.rs"]
 mod verify_tests;
+#[path = "wait_arrival_tests.rs"]
+mod wait_arrival_tests;
 
 #[test]
 fn a_lifecycle_binds_each_attempt_to_its_worktree_and_unbinds_at_a_restart() {
