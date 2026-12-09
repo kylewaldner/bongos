@@ -4,6 +4,9 @@
 //! answers with the reply line and the call's log entry. Each tool step appends its handlers to
 //! [`all`] or [`writes`].
 
+mod chats;
+mod diagrams;
+mod notes;
 mod tasks_read;
 mod tasks_write;
 
@@ -19,6 +22,8 @@ use bongos_work_model::{Author, Timestamp, commands};
 use gpui::{AppContext as _, Entity, Task};
 use serde_json::Value;
 
+pub use chats::ChatLiveness;
+pub use diagrams::{DiagramSource, DiagramSourceGlobal, NO_DIAGRAMS_TEXT};
 pub use tasks_write::BatchHook;
 
 /// What a handler may read: the work store snapshot and the session that called.
@@ -55,6 +60,10 @@ pub fn all() -> Vec<ToolHandler> {
         ToolHandler {
             name: "list_tasks",
             run: tasks_read::list_tasks,
+        },
+        ToolHandler {
+            name: "list_notes",
+            run: notes::list_notes,
         },
     ]
 }
@@ -104,6 +113,22 @@ pub fn writes() -> Vec<WriteToolHandler> {
             name: "update_task_stage",
             run: tasks_write::update_task_stage,
         },
+        WriteToolHandler {
+            name: "add_note",
+            run: notes::add_note,
+        },
+        WriteToolHandler {
+            name: "list_chats",
+            run: chats::list_chats,
+        },
+        WriteToolHandler {
+            name: "read_diagram",
+            run: diagrams::read_diagram,
+        },
+        WriteToolHandler {
+            name: "annotate_diagram_node",
+            run: diagrams::annotate_diagram_node,
+        },
     ]
 }
 
@@ -146,6 +171,8 @@ pub struct ToolHost {
     store: Entity<WorkStore>,
     clock: Arc<dyn Clock + Send + Sync>,
     batch_hook: Option<BatchHook>,
+    /// Tells `list_chats` which chats have a live process; none until the chat runtime sets one.
+    liveness: Option<Arc<dyn ChatLiveness>>,
 }
 
 impl ToolHost {
@@ -155,7 +182,13 @@ impl ToolHost {
             store,
             clock,
             batch_hook: None,
+            liveness: None,
         }
+    }
+
+    /// Sets where `list_chats` learns that a chat is running.
+    pub fn set_chat_liveness(&mut self, liveness: Option<Arc<dyn ChatLiveness>>) {
+        self.liveness = liveness;
     }
 
     /// Sets a hook the `update_task_stage` batch calls before each todo completion, so tests can
@@ -265,6 +298,8 @@ fn timestamp(millis: i64) -> Timestamp {
         .unwrap_or_else(|_| bongos_work_model::now())
 }
 
+#[cfg(all(test, unix))]
+mod notes_tests;
 #[cfg(test)]
 mod tasks_read_tests;
 #[cfg(all(test, unix))]

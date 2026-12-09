@@ -20,6 +20,7 @@ pub use listener::{
 #[cfg(unix)]
 pub use sessions::{Registration, SessionRegistry, SessionToken};
 pub use settings::McpSettings;
+pub use tools::{ChatLiveness, DiagramSource, DiagramSourceGlobal};
 
 use ::settings::Settings as _;
 use gpui::App;
