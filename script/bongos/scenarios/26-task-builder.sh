@@ -31,10 +31,10 @@
 #      edited (as Kyle would) to drop `engine` and rename a todo of `api`: the preview leaves done and
 #      live tasks untouched and says `engine` is kept, not removed, because it has a running chat;
 #      Apply; the chat is still running and `engine` is still open.
-#   5. The plan chat of the billing group, as the agent: proposal 4 adds a "rounding helper" child; it
-#      applies within five seconds and the group's history says `agent applied proposal 4`. As the
-#      agent in `engine`: proposal 5 adds a sibling; it waits (the project row reads "needs you"); C-c w
-#      X rejects it and the file stays.
+#   5. A text file `by chat <id>` of the billing group's plan chat: proposal 4 adds a "rounding
+#      helper" child; written as text (not through the propose_tasks tool), it waits for Kyle (the
+#      project row reads "needs you") and does not apply on its own; C-c w A applies it. As the agent
+#      in `engine`: proposal 5 adds a sibling; it waits too; C-c w X rejects it and the file stays.
 #   6. `api` gets a worktree (see the deviations) and proposal 6 splits it without `keeps work`: the
 #      keeper question names the branch, the preview names the keeper, the branch and the worktree;
 #      choosing `api-core` and Apply: the keeper's task.toml has the worktree and branch.
@@ -649,8 +649,9 @@ if grep -q '^claude exit' "$FAKE_CLI_LOG"; then fail "a chat exited: $(cat "$FAK
 say "smoke: done and live tasks untouched, engine kept (has a running chat), the todo renamed; the chat still runs"
 
 # ---------------------------------------------------------------------------------------------
-step "Builder 5: the group's own chat applies an addition at once; a chat of a sibling waits"
-# The plan chat of the billing group is the agent of the group (a chat on a group is allowed).
+step "Builder 5: a text proposal from the group's own chat waits for Kyle, who applies it; a chat of a sibling waits"
+# The plan chat of the billing group writes a text file: only proposals made with propose_tasks apply
+# on their own, so it waits for Kyle.
 {
   header 4 "$ROOT_ID" "chat $PLAN_CHAT" "the engine and the api share the rounding"
   printf 'task %s: %s | id %s\n' "$ROOT_SLUG" "$ROOT_GOAL" "$ROOT_ID"
@@ -662,12 +663,23 @@ step "Builder 5: the group's own chat applies an addition at once; a chat of a s
     todo ship | role ships
 EOF
 } | write_proposal "$ROOT_DIR" 4
-poll 5 "proposal 4 applied within five seconds" test -f "$ROOT_DIR/tasks/rounding-helper/task.toml"
-wait_toml "$ROOT_DIR/task.toml" '[(p["number"], p["state"], p["by"]) for p in d["proposals"] if p["number"] == 4]' "[(4, 'applied', 'agent')]"
-toml "$ROOT_DIR/task.toml" 'any("agent applied proposal 4" in h.get("detail", "") for h in d["history"])' | grep -qx True ||
-  fail "the group's history lacks 'agent applied proposal 4': $(cat "$ROOT_DIR/task.toml")"
-shot proposal-agent-applied
-frame_has_ui proposal-agent-applied
+expect_needs_you yes text-4
+sleep 3
+[ ! -e "$ROOT_DIR/tasks/rounding-helper" ] || fail "a text proposal of a chat applied on its own"
+[ "$(toml "$ROOT_DIR/task.toml" '[p["number"] for p in d["proposals"] if p["number"] == 4]')" = "[]" ] || fail "proposal 4 has a record: $(cat "$ROOT_DIR/task.toml")"
+if toml "$ROOT_DIR/task.toml" 'any("agent applied proposal 4" in h.get("detail", "") for h in d["history"])' | grep -qx True; then
+  fail "the agent applied the text proposal 4: $(cat "$ROOT_DIR/task.toml")"
+fi
+# Kyle applies it on the group: it is the only pending proposal, so the preview opens on it.
+focus_task "implement proration"
+wkeys shift+a
+wait_for_settled
+choose Apply
+wait_toml "$ROOT_DIR/task.toml" '[(p["number"], p["state"]) for p in d["proposals"] if p["number"] == 4]' "[(4, 'applied')]"
+test -f "$ROOT_DIR/tasks/rounding-helper/task.toml" || fail "Kyle's apply of proposal 4 made no rounding helper"
+[ "$(toml "$ROOT_DIR/task.toml" '[p["by"] for p in d["proposals"] if p["number"] == 4]')" != "['agent']" ] || fail "proposal 4 is recorded as applied by the agent: $(cat "$ROOT_DIR/task.toml")"
+shot proposal-text-applied
+frame_has_ui proposal-text-applied
 expect_needs_you no applied
 # The review chat of engine is an agent of a sibling: its proposal waits.
 {
@@ -690,7 +702,7 @@ wait_toml "$ROOT_DIR/task.toml" '[(p["number"], p["state"]) for p in d["proposal
 [ -f "$ROOT_DIR/proposals/5.proposal.txt" ] || fail "the reject removed proposal 5"
 [ ! -e "$ROOT_DIR/tasks/usage-report" ] || fail "the reject created the task"
 expect_needs_you no rejected-5
-say "smoke: proposal 4 (the group's chat) applied by agent within five seconds and logged; proposal 5 (a sibling's chat) waited, was rejected and stays"
+say "smoke: proposal 4 (a text file of the group's chat) waited and Kyle applied it; proposal 5 (a sibling's chat) waited, was rejected and stays"
 
 # ---------------------------------------------------------------------------------------------
 step "Builder 6: a leaf with a worktree and a branch is split; the keeper gets both"
