@@ -396,8 +396,7 @@ pub fn sync_wait_graph_source(cx: &mut App) {
         && let Some(store) = bongos_work::WorkStore::global(cx)
     {
         shared.observing_tasks.set(true);
-        let for_tasks = shared.clone();
-        cx.observe(&store, move |_, cx| poke_watched(&for_tasks, cx))
+        cx.observe(&store, move |_, cx| poke_watched(&shared, cx))
             .detach();
     }
 }
