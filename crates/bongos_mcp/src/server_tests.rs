@@ -11,17 +11,19 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use ::fs::RealFs;
+use bongos_chat::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
 use bongos_chat_model::Agent;
 use bongos_mcp_model::{
-    Clock, SessionKind, SocketDirInputs, TOKEN_ENV, socket_file_name, SOCKET_ENV,
+    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, socket_file_name,
 };
 use bongos_work::{WorkDirs, WorkSettings, WorkStore, WorkStoreEvent};
 use bongos_work_model::{AuthorKind, layout};
 use bongos_workflow::WorkflowEngine;
-use bongos_workflow::launch_extras::{NodeLaunchExtras as _, NodeLaunchExtrasOutput, NodeLaunchInfo};
+use bongos_workflow::launch_extras::{
+    NodeLaunchExtras as _, NodeLaunchExtrasOutput, NodeLaunchInfo,
+};
 use bongos_workflow_model::LayerDirs;
 use bongos_workflow_model::record::NodeKey;
-use bongos_chat::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
 use gpui::{AppContext as _, Entity, Subscription, TestAppContext, UpdateGlobal as _};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -43,7 +45,8 @@ impl Clock for FixedClock {
     }
 }
 
-const TODOS: &str = "\n[[todos]]\nname = \"implement\"\nrole = \"produces-branch\"\nstate = \"open\"\n";
+const TODOS: &str =
+    "\n[[todos]]\nname = \"implement\"\nrole = \"produces-branch\"\nstate = \"open\"\n";
 
 fn task_toml(id: &str, goal: &str, todos: &str) -> String {
     format!(
@@ -197,7 +200,8 @@ impl Env {
     }
 
     fn status(&self, cx: &mut TestAppContext) -> ServerStatus {
-        self.service.read_with(cx, |service, _| service.status().clone())
+        self.service
+            .read_with(cx, |service, _| service.status().clone())
     }
 
     /// Waits for the status to become `wanted`.
@@ -209,7 +213,9 @@ impl Env {
 
     fn socket(&self, cx: &mut TestAppContext) -> PathBuf {
         self.service
-            .read_with(cx, |service, _| service.socket_path().map(Path::to_path_buf))
+            .read_with(cx, |service, _| {
+                service.socket_path().map(Path::to_path_buf)
+            })
             .expect("the server listens")
     }
 
@@ -327,7 +333,10 @@ impl Client {
     /// The next line, or `None` at the end of the stream.
     fn receive(&mut self) -> Option<Value> {
         let mut line = String::new();
-        let read = self.reader.read_line(&mut line).expect("no answer within the hang guard");
+        let read = self
+            .reader
+            .read_line(&mut line)
+            .expect("no answer within the hang guard");
         (read > 0).then(|| serde_json::from_str(line.trim()).unwrap())
     }
 
@@ -384,7 +393,8 @@ async fn server_off_has_no_socket_token_or_seams(cx: &mut TestAppContext) {
 
     // Turned on, then off again: the socket is gone, the seams removed and the token dead.
     set_enabled(cx, true);
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     let socket = env.socket(cx);
     let manual = env
         .service
@@ -419,7 +429,10 @@ async fn server_start_failure_is_down_and_seams_answer_the_reason(cx: &mut TestA
     // The chat seam is installed and answers the reason: the chat runtime logs it and launches
     // the chat without the server.
     cx.update(|cx| assert!(bongos_chat::has_launch_extras(cx)));
-    assert_eq!(env.launch_chat(cx, "c-1", Some("t-1")).err().unwrap(), reason);
+    assert_eq!(
+        env.launch_chat(cx, "c-1", Some("t-1")).err().unwrap(),
+        reason
+    );
     // The node seam answers the reason too: a node that declares the outcome channel fails up
     // front with it, any other node launches without the server.
     assert_eq!(*env.node_slot.lock(), vec![true]);
@@ -433,7 +446,8 @@ async fn server_start_failure_is_down_and_seams_answer_the_reason(cx: &mut TestA
 #[gpui::test]
 async fn server_restart_keeps_sessions_token_and_path(cx: &mut TestAppContext) {
     let env = Env::new(cx, true, false).await;
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     let extras = env.launch_chat(cx, "c-1", Some("t-1")).unwrap();
     let (socket, token) = chat_reach(&extras);
     assert_eq!(socket, env.socket(cx));
@@ -454,10 +468,14 @@ async fn server_restart_keeps_sessions_token_and_path(cx: &mut TestAppContext) {
     let mut client = off_thread(connect(socket.clone(), token.clone(), false))
         .await
         .unwrap();
-    env.status_becomes(cx, ServerStatus::Up { clients: 1 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 1 })
+        .await;
     let mut client = off_thread(move || {
         client.initialize();
-        assert_eq!(client.call("get_context", json!({})).unwrap()["task"]["id"], "t-1");
+        assert_eq!(
+            client.call("get_context", json!({})).unwrap()["task"]["id"],
+            "t-1"
+        );
         client
     })
     .await;
@@ -465,7 +483,8 @@ async fn server_restart_keeps_sessions_token_and_path(cx: &mut TestAppContext) {
     env.service.update(cx, |service, cx| service.restart(cx));
     // The old connection is closed, and the socket is back on the same path.
     assert!(off_thread(move || client.receive()).await.is_none());
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     assert_eq!(env.socket(cx), socket);
     assert!(socket.exists());
 
@@ -501,19 +520,25 @@ async fn server_restart_keeps_sessions_token_and_path(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn server_session_end_kills_its_token_and_drops_the_count(cx: &mut TestAppContext) {
     let env = Env::new(cx, true, false).await;
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     let output = env.launch_node(cx, "run-1", "t-2").unwrap();
     let (socket, token) = reach(&output.config);
     let client = off_thread(connect(socket.clone(), token.clone(), false))
         .await
         .unwrap();
-    env.status_becomes(cx, ServerStatus::Up { clients: 1 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 1 })
+        .await;
     // The client disconnects: the count drops.
     drop(client);
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     // The try ends: its guard goes and its token with it.
     drop(output);
-    let refused = off_thread(connect(socket, token, true)).await.err().unwrap();
+    let refused = off_thread(connect(socket, token, true))
+        .await
+        .err()
+        .unwrap();
     assert_eq!(refused, "unknown token");
     env.service
         .read_with(cx, |service, _| assert!(service.registry().is_empty()));
@@ -522,7 +547,8 @@ async fn server_session_end_kills_its_token_and_drops_the_count(cx: &mut TestApp
 #[gpui::test]
 async fn server_guard_dropped_before_launch_kills_the_token(cx: &mut TestAppContext) {
     let env = Env::new(cx, true, false).await;
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     // The launch fails between registration and spawning the process: its extras are dropped.
     let extras = env.launch_chat(cx, "c-1", Some("t-1")).unwrap();
     let (socket, token) = chat_reach(&extras);
@@ -540,14 +566,18 @@ async fn server_guard_dropped_before_launch_kills_the_token(cx: &mut TestAppCont
     let output = env.launch_node(cx, "run-1", "t-1").unwrap();
     let (_, token) = reach(&output.config);
     drop(output);
-    let refused = off_thread(connect(socket, token, false)).await.err().unwrap();
+    let refused = off_thread(connect(socket, token, false))
+        .await
+        .err()
+        .unwrap();
     assert_eq!(refused, "unknown token");
 }
 
 #[gpui::test]
 async fn server_concurrent_callers_each_see_their_own_identity(cx: &mut TestAppContext) {
     let env = Env::new(cx, true, false).await;
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     let first = env.launch_chat(cx, "c-1", Some("t-1")).unwrap();
     let second = env.launch_chat(cx, "c-2", Some("t-2")).unwrap();
     let node = env.launch_node(cx, "run-1", "t-3").unwrap();
@@ -592,7 +622,10 @@ async fn server_concurrent_callers_each_see_their_own_identity(cx: &mut TestAppC
     assert_eq!(entries.len(), 15);
     for (id, count) in [("c-1", 5), ("c-2", 5), ("run-1/work#1", 5)] {
         assert_eq!(
-            entries.iter().filter(|entry| entry.session.id == id).count(),
+            entries
+                .iter()
+                .filter(|entry| entry.session.id == id)
+                .count(),
             count,
             "{id}"
         );
@@ -603,7 +636,8 @@ async fn server_concurrent_callers_each_see_their_own_identity(cx: &mut TestAppC
 #[gpui::test]
 async fn server_logs_every_call_and_refusal(cx: &mut TestAppContext) {
     let env = Env::new(cx, true, false).await;
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     let events = env
         .service
         .read_with(cx, |service, _| service.log_events())
@@ -617,7 +651,9 @@ async fn server_logs_every_call_and_refusal(cx: &mut TestAppContext) {
             client.initialize();
             vec![
                 client.call("get_context", json!({})).map(|_| ()),
-                client.call("report_outcome", json!({ "kind": "none" })).map(|_| ()),
+                client
+                    .call("report_outcome", json!({ "kind": "none" }))
+                    .map(|_| ()),
                 client.call("no_such_tool", json!({})).map(|_| ()),
             ]
         }
@@ -688,7 +724,8 @@ async fn server_logs_every_call_and_refusal(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn server_seams_render_configs_and_attribute_writes(cx: &mut TestAppContext) {
     let env = Env::new(cx, true, false).await;
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     let socket = env.socket(cx);
     let extras = env.launch_chat(cx, "c-1", Some("t-1")).unwrap();
     let launch_dir = env.base.join("runtime").join("c-1");
@@ -696,7 +733,10 @@ async fn server_seams_render_configs_and_attribute_writes(cx: &mut TestAppContex
         extras.args,
         vec![
             "--mcp-config".to_string(),
-            launch_dir.join(CHAT_CONFIG_FILE).to_string_lossy().into_owned()
+            launch_dir
+                .join(CHAT_CONFIG_FILE)
+                .to_string_lossy()
+                .into_owned()
         ]
     );
     assert_eq!(extras.files.len(), 1);
@@ -771,7 +811,8 @@ async fn server_seams_render_configs_and_attribute_writes(cx: &mut TestAppContex
 async fn server_engine_host_node_reports_to_its_own_engine(cx: &mut TestAppContext) {
     // The engine host's server: no chat seam, a memory-only log, and the host's own engine.
     let env = Env::new(cx, true, true).await;
-    env.status_becomes(cx, ServerStatus::Up { clients: 0 }).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
     cx.update(|cx| {
         cx.set_global(WorkflowEngine::new(LayerDirs::default()));
         assert!(!bongos_chat::has_launch_extras(cx));

@@ -42,8 +42,8 @@ use smol::channel::{Receiver, Sender};
 
 use crate::McpSettings;
 use crate::listener::{
-    BoxFuture, ConnectionContext, ConnectionEvent, ConnectionId, LineHandler, McpServer,
-    PeerCheck, ServerConfig, Spawner, SystemPeerCheck, current_uid,
+    BoxFuture, ConnectionContext, ConnectionEvent, ConnectionId, LineHandler, McpServer, PeerCheck,
+    ServerConfig, Spawner, SystemPeerCheck, current_uid,
 };
 use crate::log::{LOG_DIR, McpLog, McpLogEvent, refused_entry};
 use crate::sessions::{Registration, SessionRegistry, SessionToken};
@@ -493,7 +493,11 @@ impl McpService {
         service
     }
 
-    fn new(options: ServerOptions, store: Option<Entity<WorkStore>>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        options: ServerOptions,
+        store: Option<Entity<WorkStore>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let host = store.map(|store| {
             let clock = options.clock.clone();
             cx.new(|_| ToolHost::new(store, clock))
@@ -798,10 +802,7 @@ impl McpService {
     }
 
     fn manual_token_path(&self) -> PathBuf {
-        self.options
-            .data_dir
-            .join(LOG_DIR)
-            .join(MANUAL_TOKEN_FILE)
+        self.options.data_dir.join(LOG_DIR).join(MANUAL_TOKEN_FILE)
     }
 
     /// Registers the manual token on file, if there is one and it is not registered yet.
