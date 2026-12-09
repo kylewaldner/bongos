@@ -1,0 +1,248 @@
+//! Local projects shared by every window open on the same folders.
+//!
+//! When the registry is enabled, opening a window on folders that already have
+//! a live project reuses that project instead of creating a second one, so
+//! both windows see the same buffers, language servers and worktrees. Only the
+//! project is shared: every window keeps its own `Workspace`, panes, views and
+//! database row. The registry holds its projects strongly, so they outlive the
+//! windows that show them, until they are removed or the registry is disabled.
+//!
+//! When disabled (the default), `local_project` is exactly `Project::local`.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use collections::HashMap;
+use gpui::{App, Entity, EntityId, Global, WeakEntity};
+use language::Buffer;
+use project::Project;
+
+use crate::{AppState, PathList, Workspace, WorkspaceId, item::ItemHandle};
+
+#[derive(Default)]
+pub struct SessionProjects {
+    enabled: bool,
+    projects: HashMap<PathList, Entity<Project>>,
+    /// Database rows in use by workspaces of each registered project, keyed by
+    /// the project's entity id. A row claimed before its workspace exists has
+    /// no workspace handle yet and counts as in use.
+    rows: HashMap<EntityId, HashMap<WorkspaceId, Option<WeakEntity<Workspace>>>>,
+    /// Dirty buffers whose last view was closed with its window. The session
+    /// keeps them alive so their unsaved edits are not dropped.
+    kept_buffers: HashMap<EntityId, Vec<Entity<Buffer>>>,
+}
+
+impl Global for SessionProjects {}
+
+impl SessionProjects {
+    /// Whether windows opened on the same folders share one project.
+    pub fn enabled(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|session_projects| session_projects.enabled)
+    }
+
+    /// Turns sharing on or off. Turning it off drops every registry entry, so
+    /// projects no longer shown by any window are released.
+    pub fn set_enabled(enabled: bool, cx: &mut App) {
+        let session_projects = cx.default_global::<Self>();
+        session_projects.enabled = enabled;
+        if !enabled {
+            session_projects.projects.clear();
+            session_projects.rows.clear();
+            session_projects.kept_buffers.clear();
+        }
+    }
+
+    /// The live project registered for these folders, if any.
+    pub fn project_for_paths(paths: &[PathBuf], cx: &App) -> Option<Entity<Project>> {
+        if !Self::enabled(cx) {
+            return None;
+        }
+        cx.global::<Self>()
+            .projects
+            .get(&registry_key(paths))
+            .cloned()
+    }
+
+    /// The live projects in the registry.
+    pub fn projects(cx: &App) -> Vec<Entity<Project>> {
+        cx.try_global::<Self>()
+            .map(|session_projects| session_projects.projects.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Drops the registry entry for these folders, returning its project.
+    pub fn remove(paths: &[PathBuf], cx: &mut App) -> Option<Entity<Project>> {
+        if !cx.has_global::<Self>() {
+            return None;
+        }
+        let session_projects = cx.global_mut::<Self>();
+        let project = session_projects.projects.remove(&registry_key(paths))?;
+        session_projects.rows.remove(&project.entity_id());
+        session_projects.kept_buffers.remove(&project.entity_id());
+        Some(project)
+    }
+
+    /// Whether the session keeps this project alive after its windows close.
+    pub fn retains(project: &Entity<Project>, cx: &App) -> bool {
+        Self::enabled(cx)
+            && cx
+                .global::<Self>()
+                .projects
+                .values()
+                .any(|registered| registered == project)
+    }
+
+    /// Dirty buffers the session holds for this project after the windows
+    /// showing them closed.
+    pub fn kept_buffers(project: &Entity<Project>, cx: &App) -> Vec<Entity<Buffer>> {
+        cx.try_global::<Self>()
+            .and_then(|session_projects| session_projects.kept_buffers.get(&project.entity_id()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Claims a database row for a workspace about to open on `project`.
+    /// Returns false when another live workspace of the same shared project
+    /// already uses that row; the caller must then take a fresh row.
+    pub(crate) fn claim_row(project: &Entity<Project>, id: WorkspaceId, cx: &mut App) -> bool {
+        if !Self::retains(project, cx) {
+            return true;
+        }
+        let rows = cx
+            .global_mut::<Self>()
+            .rows
+            .entry(project.entity_id())
+            .or_default();
+        rows.retain(|_, workspace| {
+            workspace
+                .as_ref()
+                .is_none_or(|workspace| workspace.upgrade().is_some())
+        });
+        if rows.contains_key(&id) {
+            return false;
+        }
+        rows.insert(id, None);
+        true
+    }
+
+    /// Records which workspace holds a claimed row, so the row is free again
+    /// once that workspace is released.
+    pub(crate) fn bind_row(
+        project: &Entity<Project>,
+        id: WorkspaceId,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut App,
+    ) {
+        if !Self::retains(project, cx) {
+            return;
+        }
+        if let Some(rows) = cx.global_mut::<Self>().rows.get_mut(&project.entity_id()) {
+            rows.insert(id, Some(workspace));
+        }
+    }
+
+    /// Takes over the dirty items of a window that is closing, when every one
+    /// of them is a buffer of a retained project. Returns false (and keeps
+    /// nothing) when any dirty item holds state the session could not keep,
+    /// in which case the caller must go through the usual save prompt.
+    pub(crate) fn keep_dirty_items(
+        project: &Entity<Project>,
+        dirty_items: &[Box<dyn ItemHandle>],
+        cx: &mut App,
+    ) -> bool {
+        if !Self::retains(project, cx) {
+            return false;
+        }
+        let buffers = project.read(cx).opened_buffers(cx);
+        let mut kept = Vec::new();
+        for item in dirty_items {
+            let ids = item.project_item_model_ids(cx);
+            if ids.is_empty() {
+                return false;
+            }
+            for id in ids {
+                let Some(buffer) = buffers.iter().find(|buffer| buffer.entity_id() == id) else {
+                    return false;
+                };
+                kept.push(buffer.clone());
+            }
+        }
+        let held = cx
+            .global_mut::<Self>()
+            .kept_buffers
+            .entry(project.entity_id())
+            .or_default();
+        for buffer in kept {
+            if !held.contains(&buffer) {
+                held.push(buffer);
+            }
+        }
+        true
+    }
+}
+
+/// Returns the project for a window opening on `paths`. With sharing enabled,
+/// a live project for the same folders is reused and a new one is registered
+/// before this returns, so two opens in one frame share the first project.
+/// Disabled, or with no folders, this is exactly `Project::local`.
+pub fn local_project(
+    paths: &[PathBuf],
+    app_state: &Arc<AppState>,
+    env: Option<HashMap<String, String>>,
+    cx: &mut App,
+) -> Entity<Project> {
+    local_project_with_flags(paths, app_state, env, Default::default(), cx)
+}
+
+pub(crate) fn local_project_with_flags(
+    paths: &[PathBuf],
+    app_state: &Arc<AppState>,
+    env: Option<HashMap<String, String>>,
+    flags: project::LocalProjectFlags,
+    cx: &mut App,
+) -> Entity<Project> {
+    let shared = SessionProjects::enabled(cx) && !paths.is_empty();
+    let key = shared.then(|| registry_key(paths));
+    if let Some(key) = &key
+        && let Some(project) = cx.global::<SessionProjects>().projects.get(key)
+    {
+        return project.clone();
+    }
+
+    let project = Project::local(
+        app_state.client.clone(),
+        app_state.node_runtime.clone(),
+        app_state.user_store.clone(),
+        app_state.languages.clone(),
+        app_state.fs.clone(),
+        env,
+        flags,
+        cx,
+    );
+    if let Some(key) = key {
+        cx.global_mut::<SessionProjects>()
+            .projects
+            .insert(key, project.clone());
+    }
+    project
+}
+
+/// The registry key for a set of folders: the paths without `.` segments or
+/// trailing separators, sorted, so the same folders map to one entry however
+/// they were spelled or ordered.
+fn registry_key(paths: &[PathBuf]) -> PathList {
+    let mut normalized: Vec<PathBuf> = paths
+        .iter()
+        .map(|path| Path::new(path).components().collect())
+        .collect();
+    normalized.sort();
+    normalized.dedup();
+    PathList::new(&normalized)
+}
+
+#[cfg(test)]
+#[path = "session_projects_tests.rs"]
+mod tests;
