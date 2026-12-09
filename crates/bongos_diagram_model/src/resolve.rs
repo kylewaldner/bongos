@@ -20,24 +20,25 @@
 //! 3. The symbol rule: a *declaration line* of the symbol is a line holding the symbol as a whole
 //!    word (its neighbors are not letters, digits or `_`) and one of the declaration words `fun`,
 //!    `fn`, `class`, `def`, `interface`, `object`, `val`, `var`, `struct`, `enum`, `trait` or
-//!    `func`, also as a whole word. When the symbol has exactly one declaration line, the binding
-//!    is moved to a range starting there with the bound range's length (cut at the end of the
-//!    file). A snippet that did not match is never `Ok`: if that declaration line is the bound
-//!    start, the code there changed in place and the binding is [`Resolution::Stale`].
-//!    That holds for a declaration line anywhere inside the bound range (an annotation line may
-//!    come first). A declaration line outside the range moves the binding so that the line keeps
-//!    its offset in the range: the offset is the index of the first snippet line that is a
-//!    declaration line of the symbol, or 0 without one.
-//!
-//! Known limits: a call site with the symbol and a declaration word on one line counts as a
-//! declaration, and a move through the symbol after a changed snippet does not report that the
-//! body changed.
+//!    `func`, also as a whole word. A snippet that did not match is never `Ok`. When the symbol
+//!    has exactly one declaration line and it lies inside the bound range (taken as written, even
+//!    when it runs past the end of the file; an annotation line may come before the declaration),
+//!    the code there changed in place and the binding is [`Resolution::Stale`] ("code at the bound
+//!    lines changed"). When that one declaration line lies outside the bound range, the binding is
+//!    moved to a range with the bound range's length (cut at the end of the file), placed so that
+//!    the declaration line keeps its offset in the range: the offset is the index of the first
+//!    snippet line that is a declaration line of the symbol, or 0 without one, and the range never
+//!    starts before line 1. No declaration line, or several, is stale.
 //! 4. Without a snippet (none or empty) the range and the symbol decide. With no symbol, a range
 //!    inside the file is `Ok` and any other range is stale. With a symbol: one declaration line
 //!    inside a range that is inside the file is `Ok` (several declaration lines elsewhere do not
 //!    matter, the range picks one); otherwise exactly one declaration line in the whole file moves
 //!    the binding there; otherwise (none, or several and none in range) it is stale.
 //! 5. Anything else is stale, with a short reason.
+//!
+//! Known limits: a call site with the symbol and a declaration word on one line counts as a
+//! declaration, and a move through the symbol after a changed snippet does not report that the
+//! body changed.
 
 use crate::format::{BindingState, CodeBinding, HunkBinding};
 
@@ -142,7 +143,9 @@ pub fn resolve(binding: &CodeBinding, text: &str) -> Resolution {
     };
     match declaration_lines(&lines, symbol)[..] {
         [index] => {
-            if bound.is_some_and(|(start, end)| (start..=end).contains(&index)) {
+            if nominal_range(binding.start_line, binding.end_line)
+                .is_some_and(|(start, end)| (start..=end).contains(&index))
+            {
                 Resolution::stale("code at the bound lines changed")
             } else {
                 let length = range_length(binding).unwrap_or(snippet.len());
@@ -225,9 +228,16 @@ fn resolve_without_snippet(
 /// The bound range as 0-based inclusive indexes into `line_count` lines, or `None` when it is not
 /// a valid range inside them.
 fn bound_range(start_line: u32, end_line: u32, line_count: usize) -> Option<(usize, usize)> {
+    let (start, end) = nominal_range(start_line, end_line)?;
+    (end < line_count).then_some((start, end))
+}
+
+/// The bound range as 0-based inclusive indexes, whatever the file's length, or `None` when the
+/// start is 0 or after the end.
+fn nominal_range(start_line: u32, end_line: u32) -> Option<(usize, usize)> {
     let start = usize::try_from(start_line).ok()?.checked_sub(1)?;
     let end = usize::try_from(end_line).ok()?.checked_sub(1)?;
-    (start <= end && end < line_count).then_some((start, end))
+    (start <= end).then_some((start, end))
 }
 
 /// The number of lines of the bound range, or `None` when the range is not valid.

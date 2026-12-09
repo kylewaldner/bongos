@@ -297,11 +297,32 @@ fn declaration_inside_the_range_with_a_changed_body_is_stale() {
 }
 
 #[test]
-fn annotated_declaration_shifted_down_keeps_the_annotation() {
+fn annotated_declaration_shifted_down_is_found_by_the_snippet() {
     let text = "// x\n// y\n// z\n@Composable\nfun get(): Int {\n    return 1\n}\n";
     assert_eq!(
         resolve(&binding(2, 5, Some("get"), ANNOTATED), text),
         moved(4, 7)
+    );
+}
+
+#[test]
+fn declaration_inside_a_range_past_the_end_of_the_file_is_stale() {
+    let text = "package app\n\nfun get(): Int {\n    return 2\n";
+    assert_eq!(
+        resolve(&binding(3, 5, Some("get"), GET), text),
+        Resolution::Stale {
+            reason: "code at the bound lines changed".into()
+        }
+    );
+}
+
+#[test]
+fn move_through_the_symbol_never_starts_before_the_first_line() {
+    // The declaration is on line 1, but the snippet puts it second: the move starts at line 1.
+    let text = "fun get(): Int {\n    return 2\n}\n// a\n// b\n// c\n// d\n// e\n";
+    assert_eq!(
+        resolve(&binding(5, 8, Some("get"), ANNOTATED), text),
+        moved(1, 4)
     );
 }
 
