@@ -1079,8 +1079,12 @@ died, runs that go silent or overrun, and disks and drives. A project adds or re
 
 The watcher host is a process with no window that runs the watchers of one project, so they keep
 running when every window is closed. It is a separate process (`bongos --watcher-host <project id>`,
-a hidden flag) that you start by hand for now; the app does not yet start or restart it. It only reads
-the project; it never writes run state. Its files are in `<project folder>/state/watchers/`, and its
+a hidden flag). The process that writes a project's snapshot (a window, or the engine host once the
+windows are closed) adopts a live watcher host, and starts one only while a run or lane of the project
+is live. A host that dies while work is live is restarted at most `watch.host_restarts_per_hour` times
+an hour; each restart adds a `watcher-host:restarted` alert, and past the bound one alert says so and
+the host stays down until a restart of the last hour ages out. The host only reads the project; it
+never writes run state. Its files are in `<project folder>/state/watchers/`, and its
 log is `<logs dir>/watcher-host-<project 12 hex>.log`.
 
 ### Healing
@@ -1110,7 +1114,8 @@ Healing is off until `supervision.heal.enabled` is true. A workflow definition o
 
 A heal may not change what bounds it. These stay with a person, and a change that touches one goes to a
 proposal instead of review: a workflow's node bounds, gates, permissions, routes' pass limits, instances,
-dispatcher, `defaults`, `verify`, `judge`, `failure_reasons`, `heal` and `graph_edits`; a route that
+dispatcher, `defaults`, `verify`, `judge`, `failure_reasons`, `heal`, `graph_edits` and the variables
+a wait receives (`nodes.*.with.env`); a route that
 skips a gate or the merge node; `runs.unsandboxed`, the `heal`, `watch`, `roll`, `runs`, `unattended`,
 `approval` and `landing.checks` tables and the model ceiling and escalation of `project.toml` and
 `routing/`; everything under `policy/` and `supervision/`; and the healer's own `workflows/heal/`. Keys
@@ -1143,8 +1148,9 @@ mark. `roll.canary_jobs` (1) jobs run on the new version before the rest follow,
 
 ### Formats
 
-- **`watch-snapshot 1`.** `state/watchers/snapshot.json` is one JSON object that a writer leaves
-  for the host to read. No part of the app writes it yet. Its first field is `"schema": "watch-snapshot 1"`, then `at` (Unix
+- **`watch-snapshot 1`.** `state/watchers/snapshot.json` is one JSON object that the writer (a
+  window, or the engine host while the windows are closed) rewrites every `watch.interval_seconds`
+  for the host to read, atomically, so a reader never sees a torn one. Its first field is `"schema": "watch-snapshot 1"`, then `at` (Unix
   milliseconds), `writer`, `live`, `runs`, `lanes`, `waits`, `locations`, `drives` and more. Unknown
   fields are ignored and a missing field takes its default. A snapshot with another schema is
   rejected. The full field list is in `crates/bongos_supervision/README.md`.
