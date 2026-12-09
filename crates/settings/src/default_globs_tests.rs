@@ -54,3 +54,12 @@ fn default_disabled_globs_cover_user_settings_and_keymap() {
         }
     }
 }
+
+#[test]
+fn default_server_settings_parse() {
+    let content: crate::SettingsContent =
+        crate::parse_json_with_comments(&crate::default_settings()).unwrap();
+    let server = content.server.expect("default.json has a server group");
+    assert_eq!(server.enabled, Some(false));
+    assert_eq!(server.tray, Some(true));
+}

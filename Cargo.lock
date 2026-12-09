@@ -3527,6 +3527,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_server_model"
+version = "0.1.0"
+dependencies = [
+ "nix 0.29.0",
+ "release_channel",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "bongos_supervision"
 version = "0.1.0"
 dependencies = [
