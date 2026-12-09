@@ -36,6 +36,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bongos_chat::model::{Agent, Capabilities, HiddenFlag, version_at_least};
@@ -45,6 +46,10 @@ use bongos_workflow_model::{Definition, EnvEdit, Failure, FailureReason, NodeKey
 use serde_json::Value;
 
 use crate::agent_confinement::{self, AgentJob, Running};
+use crate::launch_extras::{
+    self, BONGOS_SERVER, MCP_ALLOW, MCP_CONFIG_FILE, MCP_CONFIG_FLAG, NodeLaunchExtras,
+    NodeLaunchExtrasOutput, NodeLaunchInfo,
+};
 use crate::mcp;
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
@@ -210,6 +215,12 @@ pub struct ClaudeNode {
     pub worktree: PathBuf,
     /// The try's record directory (`nodes/<node>/<branch>/<pass>-<try>/`).
     pub try_dir: PathBuf,
+    /// The workflow's name, for the launch seam.
+    pub workflow: String,
+    /// The project's files folder, for a run on a project (the launch seam).
+    pub project: Option<PathBuf>,
+    /// Whether the node declares an `outcome_channel`, which needs the `bongos` MCP server.
+    pub outcome_channel: bool,
     pub task_id: String,
     pub task_dir: PathBuf,
     /// `BONGOS_NODE_RESULT`.
@@ -286,6 +297,18 @@ impl ClaudeCli {
     /// [--max-budget-usd] --json-schema --append-system-prompt-file --session-id
     /// [--permission-prompts none]`, then the configured extra arguments.
     pub fn args(&self, node: &ClaudeNode, system_file: &Path) -> Vec<String> {
+        self.args_with(node, system_file, None)
+    }
+
+    /// [`ClaudeCli::args`] for a launch the seam answered: `--mcp-config <file>` and
+    /// `mcp__bongos__*` among the allowed tools, and the seam's own arguments before the
+    /// configured extra ones. With `None` neither is added.
+    pub fn args_with(
+        &self,
+        node: &ClaudeNode,
+        system_file: &Path,
+        bongos: Option<(&Path, &[String])>,
+    ) -> Vec<String> {
         let caps = &node.caps;
         let mut args: Vec<String> = [
             "-p",
@@ -303,9 +326,17 @@ impl ClaudeCli {
         // Variadic: each tool is its own argument, so a pattern holding a comma or a space stays
         // whole. A flag always follows. An empty list gets no flag: the CLI would take the next
         // flag (`--max-turns`) for a tool name.
-        if !caps.allowed_tools.is_empty() {
+        let allow_bongos = bongos.is_some() && !caps.allowed_tools.iter().any(|t| t == MCP_ALLOW);
+        if !caps.allowed_tools.is_empty() || allow_bongos {
             args.push("--allowedTools".to_string());
             args.extend(caps.allowed_tools.iter().cloned());
+            if allow_bongos {
+                args.push(MCP_ALLOW.to_string());
+            }
+        }
+        if let Some((config, _)) = bongos {
+            args.push(MCP_CONFIG_FLAG.to_string());
+            args.push(config.to_string_lossy().into_owned());
         }
         if !node.mcp_exclude.is_empty() {
             args.push("--disallowedTools".to_string());
@@ -330,6 +361,9 @@ impl ClaudeCli {
         if self.has_flag("--permission-prompts") {
             args.push("--permission-prompts".to_string());
             args.push("none".to_string());
+        }
+        if let Some((_, extra)) = bongos {
+            args.extend(extra.iter().cloned());
         }
         args.extend(self.extra_args.iter().cloned());
         args
@@ -756,6 +790,8 @@ struct Try {
     started: Instant,
     /// The confinement of a confined try, settled once its process group is gone.
     confined: Option<Running>,
+    /// What the launch seam gave this try, kept while its process runs.
+    _guard: Option<Box<dyn std::any::Any + Send>>,
 }
 
 /// Runs Claude node tries: [`ClaudeRunner::start`], [`ClaudeRunner::poll`] and
@@ -765,6 +801,9 @@ pub struct ClaudeRunner {
     cli: ClaudeCli,
     base_env: BTreeMap<String, String>,
     probe: SandboxProbe,
+    /// The launch seam of this runner; the global one ([`launch_extras::set_node_launch_extras`])
+    /// when `None`.
+    extras: Option<Arc<dyn NodeLaunchExtras>>,
     tries: Vec<(Try, NodeProcess)>,
 }
 
@@ -776,6 +815,7 @@ impl ClaudeRunner {
             cli,
             base_env,
             probe: os_sandbox_probe(),
+            extras: None,
             tries: Vec::new(),
         }
     }
@@ -783,6 +823,41 @@ impl ClaudeRunner {
     pub fn with_sandbox_probe(mut self, probe: SandboxProbe) -> Self {
         self.probe = probe;
         self
+    }
+
+    /// Uses `extras` as the launch seam instead of the global one.
+    pub fn with_launch_extras(mut self, extras: Arc<dyn NodeLaunchExtras>) -> Self {
+        self.extras = Some(extras);
+        self
+    }
+
+    /// What the launch seam answers for `node`: `None` when `workflows.mcp_exclude` names
+    /// `bongos` (the seam is not asked), else the output or why the server is unavailable. A
+    /// CLI without `--mcp-config` answers without asking the seam. Nothing is cached.
+    fn ask_seam(
+        &self,
+        run: &str,
+        key: &NodeKey,
+        node: &ClaudeNode,
+    ) -> Option<Result<NodeLaunchExtrasOutput, String>> {
+        if node.mcp_exclude.iter().any(|name| name == BONGOS_SERVER) {
+            return None;
+        }
+        if !self.cli.has_flag(MCP_CONFIG_FLAG) {
+            return Some(Err(format!("claude lacks {MCP_CONFIG_FLAG}")));
+        }
+        let Some(seam) = self.extras.clone().or_else(launch_extras::global) else {
+            return Some(Err(launch_extras::NOT_REGISTERED.to_string()));
+        };
+        Some(seam.prepare(&NodeLaunchInfo {
+            run: run.to_string(),
+            node: key.clone(),
+            workflow: node.workflow.clone(),
+            task: node.task_id.clone(),
+            project: node.project.clone(),
+            mcp_scope: node.task_dir.clone(),
+            try_dir: node.try_dir.clone(),
+        }))
     }
 
     pub fn cli(&self) -> &ClaudeCli {
@@ -802,13 +877,38 @@ impl ClaudeRunner {
     ) -> Result<ProcessRecord, Failure> {
         let refuse =
             |reason: FailureReason, detail: String| Failure::new(reason, Some(key.clone()), detail);
-        mcp::check_start(
+        let mut answer = self.ask_seam(run, key, &node);
+        let availability = answer
+            .as_ref()
+            .map(|answer| answer.as_ref().map(|_| ()).map_err(String::clone));
+        if node.outcome_channel
+            && let Some(Err(reason)) = &availability
+        {
+            return Err(refuse(
+                FailureReason::McpServerUnavailable,
+                format!("needs the bongos MCP server: {reason}"),
+            ));
+        }
+        if node.outcome_channel && availability.is_none() {
+            return Err(refuse(
+                FailureReason::McpServerUnavailable,
+                "needs the bongos MCP server: excluded by workflows.mcp_exclude".to_string(),
+            ));
+        }
+        mcp::check_start_with_seam(
             AgentKind::Claude,
             Some(key),
             &node.caps.allowed_tools,
             &node.mcp_installed,
             &node.mcp_exclude,
+            availability.as_ref(),
         )?;
+        if let Some(Err(reason)) = &availability {
+            log::warn!(
+                "workflows: {} starts without the bongos MCP server: {reason}",
+                key.node
+            );
+        }
         if !node.mcp_exclude.is_empty() && !self.cli.has_flag("--disallowedTools") {
             return Err(refuse(
                 FailureReason::AgentNotInstalledOrLoggedOut,
@@ -829,8 +929,23 @@ impl ClaudeRunner {
         let stdout = File::create(node.try_dir.join(STREAM_FILE)).map_err(io)?;
         let stderr = File::create(node.try_dir.join(STDERR_FILE)).map_err(io)?;
 
-        let args = self.cli.args(&node, &system_file);
-        let env = launch_env(&self.base_env, run, key, &node);
+        let mut guard = None;
+        let mut seam_env = Vec::new();
+        let args = match answer.take() {
+            Some(Ok(output)) => {
+                // Private to the user, in the record directory: the node reads it, and it is
+                // never a writable root of a confined node.
+                let config = node.try_dir.join(MCP_CONFIG_FILE);
+                write_private(&config, &output.config).map_err(io)?;
+                guard = output.guard;
+                seam_env = output.env;
+                self.cli
+                    .args_with(&node, &system_file, Some((&config, &output.args)))
+            }
+            _ => self.cli.args(&node, &system_file),
+        };
+        let mut env = launch_env(&self.base_env, run, key, &node);
+        env.extend(seam_env);
         let (command, mut confined) = match &node.confinement {
             None => {
                 fs::write(&system_file, &node.system).map_err(io)?;
@@ -900,6 +1015,7 @@ impl ClaudeRunner {
                 node,
                 started: Instant::now(),
                 confined,
+                _guard: guard,
             },
             process,
         ));
@@ -1024,6 +1140,22 @@ impl ClaudeRunner {
             confinement_refusals: settled.refusals,
         }
     }
+}
+
+/// Writes `text` to `path` with mode 0600, replacing a file left by an earlier try.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    fs::remove_file(path).or_else(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    })?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 /// `system` with `line` appended on a line of its own.

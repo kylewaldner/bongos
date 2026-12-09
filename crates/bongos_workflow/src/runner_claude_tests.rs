@@ -23,6 +23,10 @@ use tempfile::TempDir;
 use sandbox::{GitSandboxPolicy, SandboxFsPolicy, SandboxNetPolicy, SandboxPolicy};
 
 use crate::agent_confinement::{AgentJob, CONFINEMENT_LOG};
+use crate::launch_extras::{
+    MCP_ALLOW, MCP_CONFIG_FILE, MCP_CONFIG_FLAG, NodeLaunchExtras, NodeLaunchExtrasOutput,
+    NodeLaunchInfo,
+};
 use crate::process::ProcessRecord;
 use crate::runner_claude::{
     AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, PASSED_ENV,
@@ -157,6 +161,9 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         system: "Task context: the goal.\n".to_string(),
         worktree,
         try_dir: try_dir.clone(),
+        workflow: "triage".to_string(),
+        project: None,
+        outcome_channel: false,
         task_id: "task-1".to_string(),
         task_dir: root.join("task"),
         node_result: try_dir.join("node-result.json"),
@@ -1149,4 +1156,405 @@ fn commit_reaches_the_shared_branch(probe: impl FnOnce(&Path) -> Option<SandboxP
             .any(|line| line == "git imported: refs/heads/run"),
         "{log}"
     );
+}
+
+// The `bongos` MCP server seam (`NodeLaunchExtras`).
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// A seam that answers like the real one will: an error while the `run/` directory is missing or
+/// nothing listens on its socket, else a configuration with a token of its own per launch.
+struct FakeSeam {
+    run_dir: PathBuf,
+    calls: AtomicUsize,
+    next: AtomicUsize,
+    fail_first: AtomicBool,
+    seen: Mutex<Vec<NodeLaunchInfo>>,
+}
+
+impl FakeSeam {
+    fn new(run_dir: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            run_dir: run_dir.to_path_buf(),
+            calls: AtomicUsize::new(0),
+            next: AtomicUsize::new(0),
+            fail_first: AtomicBool::new(false),
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl NodeLaunchExtras for Arc<FakeSeam> {
+    fn prepare(&self, node: &NodeLaunchInfo) -> Result<NodeLaunchExtrasOutput, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.seen.lock().unwrap().push(node.clone());
+        if self.fail_first.swap(false, Ordering::SeqCst) {
+            return Err("transient failure".to_string());
+        }
+        if !self.run_dir.is_dir() {
+            return Err("the bongos server has not started (no run directory)".to_string());
+        }
+        // A stale socket of a dead process refuses the connection and so never counts.
+        UnixStream::connect(self.run_dir.join("bongos.sock"))
+            .map_err(|error| format!("nothing listens on the bongos socket: {error}"))?;
+        let token = format!("token-{}", self.next.fetch_add(1, Ordering::SeqCst));
+        Ok(NodeLaunchExtrasOutput {
+            config: format!(r#"{{"mcpServers":{{"bongos":{{"token":"{token}"}}}}}}"#),
+            args: Vec::new(),
+            env: vec![("BONGOS_MCP_TOKEN".to_string(), token)],
+            guard: None,
+        })
+    }
+}
+
+/// The fake's capabilities with `--mcp-config` in its help.
+fn caps_with_mcp_config() -> Capabilities {
+    let (version, help) = help_of_fake();
+    Capabilities::from_help(
+        &version,
+        &format!("{help}\n  --mcp-config <configs...>\n"),
+        &[],
+    )
+}
+
+fn seam_cli(root: &Path, caps: Capabilities) -> ClaudeCli {
+    let log = root.join("log").to_string_lossy().into_owned();
+    let args = ["--fake-scenario", "confined", "--fake-log", &log];
+    ClaudeCli::check(&command(&args), &ready(caps), &base_env(root)).unwrap()
+}
+
+fn seam_runner(root: &Path, caps: Capabilities, seam: Option<&Arc<FakeSeam>>) -> ClaudeRunner {
+    let runner =
+        ClaudeRunner::new(seam_cli(root, caps), base_env(root)).with_sandbox_probe(no_sandbox());
+    match seam {
+        Some(seam) => runner.with_launch_extras(Arc::new(seam.clone())),
+        None => runner,
+    }
+}
+
+fn finish_all(runner: &mut ClaudeRunner) -> Vec<Finish> {
+    let mut finished = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !runner.in_flight().is_empty() {
+        finished.extend(runner.poll());
+        assert!(Instant::now() < deadline, "the fake did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    finished
+}
+
+/// Starts try `try_number` of `triage` and, when it started, waits for it to finish.
+fn launch(
+    runner: &mut ClaudeRunner,
+    root: &Path,
+    try_number: u32,
+    tweak: impl FnOnce(&mut ClaudeNode),
+) -> Result<Finish, Failure> {
+    let mut claude_node = node(&definition(), "triage", root, try_number);
+    tweak(&mut claude_node);
+    runner.start("run-1", &key("triage"), try_number, claude_node)?;
+    Ok(finish_all(runner).pop().unwrap())
+}
+
+fn argv(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join("log/argv"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn listen(run_dir: &Path) -> UnixListener {
+    std::fs::create_dir_all(run_dir).unwrap();
+    UnixListener::bind(run_dir.join("bongos.sock")).unwrap()
+}
+
+fn config_of(root: &Path, try_number: u32) -> PathBuf {
+    root.join(format!("record/nodes/triage/1-{try_number}"))
+        .join(MCP_CONFIG_FILE)
+}
+
+#[test]
+fn the_seam_answering_ok_adds_the_config_and_the_allow_rule_to_the_argv() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    let args = argv(root.path());
+    let config = args.iter().position(|arg| arg == MCP_CONFIG_FLAG).unwrap();
+    assert_eq!(
+        args[config + 1],
+        config_of(root.path(), 1).to_string_lossy()
+    );
+    let allowed = args.iter().position(|arg| arg == "--allowedTools").unwrap();
+    assert_eq!(args[allowed + 3], MCP_ALLOW, "{args:?}");
+    let env = std::fs::read_to_string(root.path().join("log/env")).unwrap();
+    assert!(
+        env.lines().any(|line| line == "BONGOS_MCP_TOKEN=token-0"),
+        "{env}"
+    );
+    assert_eq!(
+        seam.seen.lock().unwrap()[0].try_dir,
+        config_of(root.path(), 1).parent().unwrap()
+    );
+
+    // The seam saying no (nothing listens) adds neither, and the node still runs.
+    drop(_server);
+    std::fs::remove_file(run_dir.join("bongos.sock")).unwrap();
+    let finish = launch(&mut runner, root.path(), 2, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    let args = argv(root.path());
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg == MCP_CONFIG_FLAG || arg == MCP_ALLOW),
+        "{args:?}"
+    );
+    assert!(!config_of(root.path(), 2).exists());
+    // No seam at all is the same as a seam saying no.
+    let mut bare = seam_runner(root.path(), caps_with_mcp_config(), None);
+    let finish = launch(&mut bare, root.path(), 3, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+
+    // The pure argv function: with no allowed tools the rule still gets its flag.
+    let cli = cli(&[], root.path());
+    let mut claude_node = node(&definition(), "triage", root.path(), 1);
+    claude_node.caps.allowed_tools.clear();
+    let extra = vec!["--x".to_string()];
+    let args = cli.args_with(
+        &claude_node,
+        Path::new("/s"),
+        Some((Path::new("/c.json"), &extra)),
+    );
+    let allowed = args.iter().position(|arg| arg == "--allowedTools").unwrap();
+    assert_eq!(args[allowed + 1], MCP_ALLOW);
+    assert!(args.iter().any(|arg| arg == "--x"));
+    assert!(
+        !cli.args(&claude_node, Path::new("/s"))
+            .iter()
+            .any(|arg| arg == MCP_ALLOW)
+    );
+}
+
+#[test]
+fn the_config_file_is_private_and_outside_the_writable_roots() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |node| {
+        node.confinement = Some(job(root.path(), &[]));
+    })
+    .unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    let config = config_of(root.path(), 1);
+    let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("token-0")
+    );
+    let log = confinement_log(root.path());
+    let writable = log
+        .lines()
+        .find_map(|line| line.strip_prefix("writable: "))
+        .unwrap();
+    let config = config.canonicalize().unwrap();
+    for rootdir in writable.split(", ") {
+        assert!(
+            !config.starts_with(rootdir),
+            "{config:?} is under {rootdir}"
+        );
+    }
+}
+
+#[test]
+fn an_error_fails_only_the_nodes_declaring_an_outcome_channel() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    // First use: there is no run directory yet.
+    let finish = launch(&mut runner, root.path(), 1, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+    let refusal = launch(&mut runner, root.path(), 2, |node| {
+        node.outcome_channel = true
+    })
+    .unwrap_err();
+    assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
+    assert!(
+        refusal.detail.starts_with("needs the bongos MCP server: "),
+        "{}",
+        refusal.detail
+    );
+    assert!(runner.in_flight().is_empty());
+
+    // A stale socket of a dead process does not pass the connect check either.
+    std::fs::create_dir_all(&run_dir).unwrap();
+    drop(UnixListener::bind(run_dir.join("bongos.sock")).unwrap());
+    let finish = launch(&mut runner, root.path(), 3, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+    let refusal = launch(&mut runner, root.path(), 4, |node| {
+        node.outcome_channel = true
+    })
+    .unwrap_err();
+    assert!(
+        refusal.detail.contains("nothing listens"),
+        "{}",
+        refusal.detail
+    );
+
+    // With a live server the declaring node starts.
+    std::fs::remove_file(run_dir.join("bongos.sock")).unwrap();
+    let _server = listen(&run_dir);
+    let finish = launch(&mut runner, root.path(), 5, |node| {
+        node.outcome_channel = true
+    })
+    .unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+}
+
+#[test]
+fn excluding_bongos_skips_the_seam() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |node| {
+        node.mcp_exclude = vec!["bongos".to_string()];
+    })
+    .unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert_eq!(seam.calls(), 0);
+    let args = argv(root.path());
+    assert!(!args.iter().any(|arg| arg == MCP_CONFIG_FLAG), "{args:?}");
+    let allowed = args.iter().position(|arg| arg == "--allowedTools").unwrap();
+    let denied = args
+        .iter()
+        .position(|arg| arg == "--disallowedTools")
+        .unwrap();
+    assert!(
+        !args[allowed..denied].contains(&MCP_ALLOW.to_string()),
+        "{args:?}"
+    );
+    // Excluded and declared: the node cannot have its channel.
+    let refusal = launch(&mut runner, root.path(), 2, |node| {
+        node.mcp_exclude = vec!["bongos".to_string()];
+        node.outcome_channel = true;
+    })
+    .unwrap_err();
+    assert!(refusal.detail.contains("mcp_exclude"), "{}", refusal.detail);
+    assert_eq!(seam.calls(), 0);
+}
+
+#[test]
+fn a_cli_without_mcp_config_gives_an_error_only_declared_nodes_feel() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), fake_caps(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+    let refusal = launch(&mut runner, root.path(), 2, |node| {
+        node.outcome_channel = true
+    })
+    .unwrap_err();
+    assert!(
+        refusal.detail.ends_with("claude lacks --mcp-config"),
+        "{}",
+        refusal.detail
+    );
+    assert_eq!(seam.calls(), 0);
+    // `--mcp-config` stays optional: the CLI check still accepts the fake.
+    assert!(!crate::runner_claude::REQUIRED_FLAGS.contains(&MCP_CONFIG_FLAG));
+}
+
+/// What a confined client sees of a `<data dir>/run/` directory, or `None` when the OS sandbox is
+/// not available here. The directory holds a live socket, a stale one (its server is gone), a
+/// file to unlink and nothing else; the sandbox does not list it as writable.
+fn confined_client_of_run_dir() -> Option<String> {
+    let root = TempDir::new().unwrap();
+    let probe = real_sandbox(root.path())?;
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    drop(UnixListener::bind(run_dir.join("stale.sock")).unwrap());
+    std::fs::write(run_dir.join("victim"), "x").unwrap();
+    if run_dir.join("bongos.sock").as_os_str().len() > 100 {
+        eprintln!("skipped: the socket path is too long");
+        return None;
+    }
+    let dir = run_dir.to_string_lossy().into_owned();
+    let finish = run_confined(root.path(), probe, &["--fake-run-dir", &dir], |node| {
+        node.confinement = Some(job(root.path(), &[]));
+    });
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(run_dir.join("victim").exists());
+    assert!(!run_dir.join("new").exists());
+    Some(std::fs::read_to_string(root.path().join("worktree/run-dir-result")).unwrap())
+}
+
+#[test]
+fn a_confined_node_connects_to_the_socket_in_the_run_directory() {
+    let Some(result) = confined_client_of_run_dir() else {
+        return;
+    };
+    assert!(result.lines().any(|line| line == "connect=ok"), "{result}");
+    // A stale socket never connects.
+    assert!(result.lines().any(|line| line == "stale=fail"), "{result}");
+}
+
+#[test]
+fn a_confined_node_cannot_change_the_run_directory() {
+    let Some(result) = confined_client_of_run_dir() else {
+        return;
+    };
+    assert!(result.lines().any(|line| line == "unlink=fail"), "{result}");
+    assert!(result.lines().any(|line| line == "create=fail"), "{result}");
+}
+
+#[test]
+fn a_transient_error_costs_one_launch_and_concurrent_launches_get_distinct_configs() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    seam.fail_first.store(true, Ordering::SeqCst);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!config_of(root.path(), 1).exists());
+    // The refusal was not cached: two launches at once both ask again and both succeed.
+    for try_number in [2, 3] {
+        let claude_node = node(&definition(), "triage", root.path(), try_number);
+        runner
+            .start("run-1", &key("triage"), try_number, claude_node)
+            .unwrap();
+    }
+    for finish in finish_all(&mut runner) {
+        assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    }
+    assert_eq!(seam.calls(), 3);
+    let first = std::fs::read_to_string(config_of(root.path(), 2)).unwrap();
+    let second = std::fs::read_to_string(config_of(root.path(), 3)).unwrap();
+    assert_ne!(first, second);
+    assert_ne!(config_of(root.path(), 2), config_of(root.path(), 3));
 }
