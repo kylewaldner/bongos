@@ -449,3 +449,52 @@ fn the_edge_verdict_of_a_cycle_is_cannot_arrive_and_of_a_break_will_wait() {
     assert_eq!(broken.arrival(), Arrival::WillWait);
     assert_eq!(edge_verdict(&snapshot(true), "unknown"), None);
 }
+
+// A run at a gate or at a held question: its attention row reads the run's verdict, and an
+// environment row, which the graph has no item for, keeps what it says.
+#[test]
+fn a_gate_row_reads_needs_you_from_the_graph() {
+    let facts = facts_of(&[run_with(Vec::new(), vec!["review"])]);
+    let snapshot = classify(&facts, 0, None);
+    let mut rows = vec![
+        WaitingRow::for_you("r1", "attention", WaitingKind::Attention, "gate".into(), ""),
+        WaitingRow::environment(
+            "r1",
+            "run",
+            WaitingKind::Environment,
+            "disk".into(),
+            "",
+            None,
+            false,
+        ),
+    ];
+    crate::waiting::apply_graph(&snapshot, &[], &mut rows);
+    assert_eq!(
+        rows[0].arrival.as_deref(),
+        Some("needs you: waits at gate review for run r1")
+    );
+    assert!(rows[0].chain.is_some());
+    assert_eq!(rows[1].arrival, None);
+    assert_eq!(rows[1].chain, None);
+}
+
+#[test]
+fn a_question_row_reads_needs_you_from_the_graph_and_an_unknown_run_keeps_its_row() {
+    let facts = facts_of(&[RunWaits {
+        run: "r1".into(),
+        label: "run r1".into(),
+        questions: vec!["ask#1".into()],
+        ..RunWaits::default()
+    }]);
+    let snapshot = classify(&facts, 0, None);
+    let mut rows = vec![
+        WaitingRow::for_you("r1", "attention", WaitingKind::Attention, "q".into(), ""),
+        WaitingRow::for_you("r2", "attention", WaitingKind::Attention, "q".into(), ""),
+    ];
+    crate::waiting::apply_graph(&snapshot, &[], &mut rows);
+    assert_eq!(
+        rows[0].arrival.as_deref(),
+        Some("needs you: answer the question at ask#1 for run r1")
+    );
+    assert_eq!(rows[1].arrival, None);
+}

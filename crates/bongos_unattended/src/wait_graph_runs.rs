@@ -149,7 +149,13 @@ pub struct EdgeVerdict {
 
 /// The verdict of `snapshot` on the prerequisite edge to `target`; `None` when it has no entry.
 pub fn edge_verdict(snapshot: &GraphSnapshot, target: &str) -> Option<EdgeVerdict> {
-    let classified = snapshot.get(&ItemRef::Task(target.to_string()))?;
+    item_verdict(snapshot, &ItemRef::Task(target.to_string()))
+}
+
+/// The verdict of `snapshot` on `item` (a run at a gate, a lane, ...); `None` when it has no
+/// entry.
+pub fn item_verdict(snapshot: &GraphSnapshot, item: &ItemRef) -> Option<EdgeVerdict> {
+    let classified = snapshot.get(item)?;
     Some(EdgeVerdict {
         arrival: classified.arrival.clone(),
         chain: classified.chain.text(),
