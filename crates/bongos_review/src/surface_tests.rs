@@ -14,7 +14,10 @@ use language::Point;
 use crate::collapse::{CollapsePolicy, CollapseReason};
 use crate::diff::{BlobPair, DiffSurface, FileSource, FileState, SideText};
 use crate::diff_tests::{modified, surface};
-use crate::surface::{HunkSummary, RevealTarget, hunk_summaries, left_line_to_head};
+use crate::surface::{
+    HunkRows, HunkSummary, RevealTarget, fold_row_text, hunk_rows, hunk_summaries,
+    left_line_to_head,
+};
 
 /// Blobs by path, with a record of the reads.
 struct FakeSource {
@@ -346,4 +349,36 @@ fn a_base_line_maps_to_the_head_through_the_hunks_before_it() {
     assert_eq!(left_line_to_head(&hunks, 3), 4);
     assert_eq!(left_line_to_head(&hunks, 10), 11);
     assert_eq!(left_line_to_head(&[], 7), 7);
+}
+
+#[test]
+fn hunk_rows_count_both_sides_and_the_hidden_lines_after() {
+    let hunks = vec![
+        HunkSummary {
+            index: 0,
+            old_range: 2..4,
+            new_range: 2..3,
+        },
+        HunkSummary {
+            index: 1,
+            old_range: 17..18,
+            new_range: 16..18,
+        },
+    ];
+    let rows = hunk_rows(&hunks, &[1..6, 13..21], 30);
+    assert_eq!(
+        rows,
+        vec![
+            HunkRows {
+                header: "@@ -1,6 +1,5 @@".to_string(),
+                folded_after: 7,
+            },
+            HunkRows {
+                header: "@@ -14,7 +13,8 @@".to_string(),
+                folded_after: 10,
+            },
+        ]
+    );
+    assert_eq!(fold_row_text(6), "⋯ 6 unchanged lines (RET to expand)");
+    assert_eq!(fold_row_text(1), "⋯ 1 unchanged line (RET to expand)");
 }

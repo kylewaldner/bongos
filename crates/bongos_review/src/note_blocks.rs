@@ -25,6 +25,8 @@ use gpui::{
 use theme::ActiveTheme as _;
 use ui::{StyledTypography as _, h_flex, v_flex};
 
+use crate::thread_blocks::{BLOCK_INDENT, BLOCK_MARGIN_RIGHT};
+
 /// The key context of the editors the review tab is typed in.
 pub const INPUT_CONTEXT: &str = "ReviewInput";
 
@@ -173,8 +175,8 @@ fn block_shell(
 ) -> AnyElement {
     let colors = cx.app.theme().colors();
     let mut inner = v_flex()
-        .w_full()
-        .flex_1()
+        .size_full()
+        .min_w_0()
         .min_h_0()
         .overflow_hidden()
         .border_1()
@@ -187,10 +189,13 @@ fn block_shell(
     for row in rows {
         inner = inner.child(row);
     }
-    v_flex()
+    // The same margins as a thread block, so notes and threads line up: a non-flex frame, so
+    // the long lines of the note do not widen it past the editor.
+    div()
         .size_full()
-        .pl(cx.margins.gutter.full_width() + px(8.))
-        .pr(px(12.))
+        .overflow_hidden()
+        .pl(px(BLOCK_INDENT))
+        .pr(px(BLOCK_MARGIN_RIGHT))
         .child(inner)
         .into_any_element()
 }
@@ -447,10 +452,12 @@ impl NoteInputView {
     /// Draws the view as a block of the diff editor.
     pub fn render_block(this: &Entity<Self>, cx: &mut BlockContext) -> AnyElement {
         let view = this.clone();
-        v_flex()
+        let _ = cx;
+        div()
             .size_full()
-            .pl(cx.margins.gutter.full_width() + px(8.))
-            .pr(px(12.))
+            .overflow_hidden()
+            .pl(px(BLOCK_INDENT))
+            .pr(px(BLOCK_MARGIN_RIGHT))
             .child(view)
             .into_any_element()
     }

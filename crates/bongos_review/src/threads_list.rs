@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use bongos_review_model::{Thread, ThreadState};
 use gpui::{ClickEvent, Context, Window, div, prelude::*, px};
 use theme::ActiveTheme as _;
-use ui::{Button, ButtonCommon as _, ButtonStyle, Clickable as _, Label, LabelCommon as _};
-use ui::{LabelSize, StyledTypography as _, Toggleable as _, h_flex, v_flex};
+use ui::{Label, LabelCommon as _};
+use ui::{LabelSize, StyledTypography as _, h_flex, v_flex};
 
 use crate::view::{ReviewView, ReviewViewEvent};
 
@@ -234,20 +234,39 @@ impl ReviewView {
         let counts = filter_counts(threads);
         let filter = self.threads_list.filter;
 
-        let mut pills = h_flex().gap_1().flex_wrap();
+        let mut pills = h_flex().gap(px(6.)).flex_wrap();
         for (filter_option, count) in ThreadFilter::ALL.into_iter().zip(counts) {
             let label = match filter_option {
                 ThreadFilter::Mine => filter_option.word().to_string(),
                 _ => format!("{} {count}", filter_option.word()),
             };
+            // A pill as the design draws it: a radius-10 `border` outline, the active one with
+            // the focused border and the selected fill.
+            let active = filter == filter_option;
             pills = pills.child(
-                Button::new(("thread-filter", filter_option as usize), label)
-                    .style(ButtonStyle::Subtle)
-                    .label_size(LabelSize::XSmall)
-                    .toggle_state(filter == filter_option)
+                div()
+                    .id(("thread-filter", filter_option as usize))
+                    .px(px(9.))
+                    .py(px(1.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .text_xs()
+                    .cursor_pointer()
+                    .map(|pill| {
+                        if active {
+                            pill.border_color(colors.border_focused)
+                                .bg(colors.ghost_element_selected)
+                                .text_color(colors.text_accent)
+                        } else {
+                            pill.border_color(colors.border)
+                                .text_color(colors.text_muted)
+                                .hover(|pill| pill.bg(colors.ghost_element_hover))
+                        }
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_thread_filter(filter_option, cx);
-                    })),
+                    }))
+                    .child(label),
             );
         }
 

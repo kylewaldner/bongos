@@ -144,6 +144,72 @@ pub fn hunk_summaries(
         .collect()
 }
 
+/// The rows drawn around one shown stretch (excerpt) of a file's diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HunkRows {
+    /// The header above it: `@@ -14,9 +14,14 @@`.
+    pub header: String,
+    /// How many unchanged lines are hidden after it, up to the next stretch or the end of the
+    /// file; 0 for none.
+    pub folded_after: u32,
+}
+
+/// The header and fold rows of the shown stretches of a file. `shown` are the head lines each
+/// stretch shows (1-based, the end excluded, in order); `line_count` is the number of lines of the
+/// head; `hunks` are the file's hunks. A stretch's base lines are its head lines shifted by the
+/// hunks before it, less what its own hunks added, plus what they removed.
+pub fn hunk_rows(hunks: &[HunkSummary], shown: &[Range<u32>], line_count: u32) -> Vec<HunkRows> {
+    shown
+        .iter()
+        .enumerate()
+        .map(|(index, stretch)| {
+            let mut shift: i64 = 0;
+            let mut added: i64 = 0;
+            let mut removed: i64 = 0;
+            for hunk in hunks {
+                let new_len = i64::from(hunk.new_range.end - hunk.new_range.start);
+                let old_len = i64::from(hunk.old_range.end - hunk.old_range.start);
+                let pure_removal = hunk.new_range.is_empty();
+                let before = if pure_removal {
+                    hunk.new_range.start < stretch.start
+                } else {
+                    hunk.new_range.end <= stretch.start
+                };
+                let inside = if pure_removal {
+                    hunk.new_range.start >= stretch.start && hunk.new_range.start <= stretch.end
+                } else {
+                    hunk.new_range.start < stretch.end && hunk.new_range.end > stretch.start
+                };
+                if before {
+                    shift += old_len - new_len;
+                } else if inside {
+                    added += new_len;
+                    removed += old_len;
+                }
+            }
+            let new_count = i64::from(stretch.end.saturating_sub(stretch.start));
+            let old_start = (i64::from(stretch.start) + shift).max(1);
+            let old_count = (new_count - added + removed).max(0);
+            let next = shown
+                .get(index + 1)
+                .map_or(line_count + 1, |next| next.start);
+            HunkRows {
+                header: format!(
+                    "@@ -{old_start},{old_count} +{},{new_count} @@",
+                    stretch.start
+                ),
+                folded_after: next.saturating_sub(stretch.end),
+            }
+        })
+        .collect()
+}
+
+/// The fold row after a stretch: `⋯ 6 unchanged lines (RET to expand)`.
+pub fn fold_row_text(lines: u32) -> String {
+    let noun = if lines == 1 { "line" } else { "lines" };
+    format!("⋯ {lines} unchanged {noun} (RET to expand)")
+}
+
 /// The line of the head that shows the base line `line` in a unified diff: a removed line shows
 /// at the start of the hunk that removed it, an unchanged one is shifted by the hunks before it.
 pub fn left_line_to_head(hunks: &[HunkSummary], line: u32) -> u32 {
