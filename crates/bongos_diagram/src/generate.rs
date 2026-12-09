@@ -94,8 +94,9 @@ pub fn slug_for(scope: &str) -> String {
 
 /// The slug a new generation of `scope` writes to: `base`, or `base-2`, `base-3`... when a diagram
 /// of that slug exists that was made from another scope. Only a regeneration merges into a
-/// diagram that is there.
-pub fn free_slug(task_dir: &Path, base: &str, scope: &str) -> String {
+/// diagram that is there. A slug held by a pending generation of another scope (`pending` lists
+/// the slug and scope of each) is taken too, though its file is not written yet.
+pub fn free_slug(task_dir: &Path, base: &str, scope: &str, pending: &[(String, String)]) -> String {
     let mut n = 1;
     loop {
         let candidate = if n == 1 {
@@ -103,6 +104,13 @@ pub fn free_slug(task_dir: &Path, base: &str, scope: &str) -> String {
         } else {
             format!("{base}-{n}")
         };
+        if pending
+            .iter()
+            .any(|(slug, other)| *slug == candidate && other != scope)
+        {
+            n += 1;
+            continue;
+        }
         let path = disk::canvas_path(task_dir, &candidate);
         if !path.exists() {
             return candidate;
@@ -168,18 +176,30 @@ pub fn delivered_document(run_dir: &Path) -> Option<String> {
     })
 }
 
-/// The draft of `slug` in `task_dir`: the file the run delivered when it is known and a draft of
-/// this slug, else the newest `diagram-draft-<slug>.json` or highest
+/// The number of the draft `stem` of `base`: 1 for `<base>`, `n` for `<base>-<n>`, else `None`.
+fn draft_number(stem: &str, base: &str) -> Option<u32> {
+    if stem == base {
+        return Some(1);
+    }
+    let digits = stem.strip_prefix(base)?.strip_prefix('-')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The draft of `slug` in `task_dir`: the file the run delivered when it names one (none when it
+/// is missing or not a draft of this slug), else, when the run recorded no name, the newest `diagram-draft-<slug>.json` or highest
 /// `diagram-draft-<slug>-<n>.json`.
 pub fn find_draft(task_dir: &Path, slug: &str, delivered: Option<&str>) -> Option<PathBuf> {
     let base = format!("diagram-draft-{slug}");
-    if let Some(name) = delivered.filter(|name| {
-        name.starts_with(&base) && !name.contains(['/', '\\']) && name.ends_with(".json")
-    }) {
-        let path = task_dir.join(name);
-        if path.is_file() {
-            return Some(path);
+    if let Some(name) = delivered {
+        let stem = name.strip_suffix(".json")?;
+        if name.contains(['/', '\\']) || draft_number(stem, &base).is_none() {
+            return None;
         }
+        let path = task_dir.join(name);
+        return path.is_file().then_some(path);
     }
     let mut best: Option<(u32, PathBuf)> = None;
     for entry in std::fs::read_dir(task_dir).ok()?.flatten() {
@@ -187,15 +207,7 @@ pub fn find_draft(task_dir: &Path, slug: &str, delivered: Option<&str>) -> Optio
         let Some(stem) = name.strip_suffix(".json") else {
             continue;
         };
-        let number = if stem == base {
-            1
-        } else if let Some(n) = stem
-            .strip_prefix(&base)
-            .and_then(|rest| rest.strip_prefix('-'))
-            .and_then(|n| n.parse::<u32>().ok())
-        {
-            n
-        } else {
+        let Some(number) = draft_number(stem, &base) else {
             continue;
         };
         if best.as_ref().is_none_or(|(known, _)| number > *known) {
@@ -243,6 +255,14 @@ fn write_merged_watching(
                     .map_err(|_| format!("{}: the file is not UTF-8 text", path.display()))?;
                 let old =
                     parse(&path.to_string_lossy(), text).map_err(|error| error.to_string())?;
+                let stored = origin_of(&old).map(|(_, scope)| scope);
+                let wanted = origin_of(new).map(|(_, scope)| scope);
+                if stored != wanted {
+                    return Err(format!(
+                        "{} holds a diagram of another scope; nothing was written",
+                        path.display()
+                    ));
+                }
                 merge(&old, new).0
             }
             None => new.clone(),
@@ -315,6 +335,19 @@ struct Job {
 struct Pending(HashMap<RunId, Job>);
 
 impl Global for Pending {}
+
+/// The slug and scope of every generation still running.
+fn pending_slugs(cx: &App) -> Vec<(String, String)> {
+    cx.try_global::<Pending>()
+        .map(|pending| {
+            pending
+                .0
+                .values()
+                .map(|job| (job.generation.slug.clone(), job.generation.scope.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// The text a person reads for a refused start.
 fn refusal_text(message: &str, fix: &str) -> String {
@@ -535,7 +568,7 @@ fn launch(
     cx: &mut Context<Workspace>,
 ) {
     let generation = Generation {
-        slug: free_slug(&task_dir, &slug_for(&scope), &scope),
+        slug: free_slug(&task_dir, &slug_for(&scope), &scope, &pending_slugs(cx)),
         task_id,
         task_dir,
         root,

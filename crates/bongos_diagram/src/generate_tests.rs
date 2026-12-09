@@ -238,13 +238,55 @@ fn the_draft_the_run_delivered_wins_over_a_higher_numbered_one() {
         found(Some("diagram-draft-flow.json")),
         "diagram-draft-flow.json"
     );
-    // A name that is not there, or not a draft of this slug, falls back to the scan.
-    assert_eq!(
-        found(Some("diagram-draft-flow-9.json")),
-        "diagram-draft-flow-2.json"
-    );
-    assert_eq!(found(Some("../outcomes.json")), "diagram-draft-flow-2.json");
+    // A delivered name that is not there, or not a draft of this slug, is no draft; only a run
+    // that recorded no name falls back to the scan.
+    for name in ["diagram-draft-flow-9.json", "../outcomes.json"] {
+        assert!(find_draft(fixture.task.path(), "flow", Some(name)).is_none());
+    }
     assert_eq!(found(None), "diagram-draft-flow-2.json");
+}
+
+#[test]
+fn another_slugs_draft_is_not_taken_for_this_one() {
+    let fixture = Fixture::new();
+    for name in ["diagram-draft-flow-bar.json", "diagram-draft-flow-.json"] {
+        std::fs::write(fixture.task.path().join(name), "{}").unwrap();
+    }
+    assert!(find_draft(fixture.task.path(), "flow", None).is_none());
+    assert!(
+        find_draft(
+            fixture.task.path(),
+            "flow",
+            Some("diagram-draft-flow-bar.json")
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn a_generation_never_merges_into_another_scopes_diagram() {
+    let fixture = Fixture::new();
+    let first = fixture.generation();
+    complete(&first, "run-1", &draft(&[("a", "A", 1, 5)])).unwrap();
+    let before = std::fs::read(fixture.canvas()).unwrap();
+    let other = Generation {
+        scope: "src/a.rs:10-20".into(),
+        ..fixture.generation()
+    };
+    assert!(complete(&other, "run-2", &draft(&[("b", "B", 1, 5)])).is_err());
+    assert_eq!(std::fs::read(fixture.canvas()).unwrap(), before);
+}
+
+#[test]
+fn a_slug_held_by_a_pending_generation_of_another_scope_is_taken() {
+    let fixture = Fixture::new();
+    let task = fixture.task.path();
+    let pending = [("flow".to_string(), "src/a.rs:1-5".to_string())];
+    assert_eq!(
+        free_slug(task, "flow", "src/a.rs:10-20", &pending),
+        "flow-2"
+    );
+    assert_eq!(free_slug(task, "flow", "src/a.rs:1-5", &pending), "flow");
 }
 
 #[test]
@@ -302,17 +344,17 @@ fn a_new_generation_takes_a_free_slug_and_only_the_same_scope_merges() {
         };
         complete(&generation, "run-1", &draft(&[("a", "A", 1, 5)])).unwrap();
     };
-    assert_eq!(free_slug(task, "flow", first), "flow");
+    assert_eq!(free_slug(task, "flow", first, &[]), "flow");
     write(first, "flow");
     assert_eq!(
-        free_slug(task, "flow", first),
+        free_slug(task, "flow", first, &[]),
         "flow",
         "the same scope regenerates"
     );
-    assert_eq!(free_slug(task, "flow", second), "flow-2");
+    assert_eq!(free_slug(task, "flow", second, &[]), "flow-2");
     write(second, "flow-2");
-    assert_eq!(free_slug(task, "flow", second), "flow-2");
-    assert_eq!(free_slug(task, "flow", "src/b.rs"), "flow-3");
+    assert_eq!(free_slug(task, "flow", second, &[]), "flow-2");
+    assert_eq!(free_slug(task, "flow", "src/b.rs", &[]), "flow-3");
 }
 
 fn note_diagram(path: &Path, note: &str) {
