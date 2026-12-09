@@ -6,12 +6,13 @@
 //! before the file exists; an existing one by [`notes::append_heading`], which re-reads the note
 //! right before the rename), and only then the box's `bongos.note` in the canvas, through the
 //! store's typed edit. A failed note write shows an error and changes nothing; a failed canvas
-//! write leaves the note, which its box still owns by its file name ([`notes::read_notes`]).
+//! write leaves the note, which its box still owns by its file name ([`notes::read_notes`]). A new
+//! note needs the work store, to know whether the diagram is human-only; without one the command
+//! shows an error and writes nothing.
 //!
 //! `diagram: show notes` (`N`) lists the notes of the diagram by box, with the notes whose box is
 //! gone under "Unattached". The badge of a box and this list read the same [`DiagramNotes`].
 
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,7 +20,6 @@ use bongos_diagram_model::notes::{NoteHeader, new_note};
 use bongos_review_model::Clock;
 use bongos_work::WorkStore;
 use bongos_work_model::commands::Context as WorkContext;
-use bongos_work_model::files::write_atomic;
 use editor::scroll::Autoscroll;
 use editor::{Editor, SelectionEffects};
 use gpui::{
@@ -61,19 +61,6 @@ enum Step {
     Appended(Written),
     /// The box has no note: this one is to be created.
     Create(String),
-}
-
-/// Writes a new note file unless one is there: its folder, then the file atomically. Used when
-/// there is no work store to keep a manifest.
-fn create_if_absent(path: &Path, text: &str) -> Result<(), String> {
-    if path.exists() {
-        return Ok(());
-    }
-    let failed = |error: std::io::Error| format!("could not write {}: {error}", path.display());
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(failed)?;
-    }
-    write_atomic(path, text.as_bytes()).map_err(failed)
 }
 
 impl DiagramView {
@@ -217,28 +204,20 @@ impl DiagramView {
                     Step::Create(key) => key,
                 };
                 let cursor = text.len();
-                let made = match work {
-                    Some(work) => {
-                        let (id, task_dir, slug, text) =
-                            (id.clone(), task_dir.clone(), slug.clone(), text.clone());
-                        let write = cx
-                            .update(|_, cx| {
-                                write_box_note(
-                                    &work, ctx, &task_id, &task_dir, &slug, &id, text, cx,
-                                )
-                            })
-                            .map_err(|error| error.to_string())?;
-                        write.await.map_err(|error| error.to_string())?
-                    }
-                    None => {
-                        let file = notes::note_file(&task_dir, &key)
-                            .ok_or_else(|| format!("{key} is not a path in the task"))?;
-                        let text = text.clone();
-                        cx.background_executor()
-                            .spawn(async move { create_if_absent(&file, &text) })
-                            .await?;
-                        key
-                    }
+                // Without the work store whether the diagram is human-only cannot be checked, so
+                // a new note is not written: it could end up shared with agents.
+                let work = work.ok_or_else(|| {
+                    format!("could not check whether the diagram is human-only for {key}")
+                })?;
+                let made = {
+                    let (id, task_dir, slug, text) =
+                        (id.clone(), task_dir.clone(), slug.clone(), text.clone());
+                    let write = cx
+                        .update(|_, cx| {
+                            write_box_note(&work, ctx, &task_id, &task_dir, &slug, &id, text, cx)
+                        })
+                        .map_err(|error| error.to_string())?;
+                    write.await.map_err(|error| error.to_string())?
                 };
                 // A note that was there when the write came is left as it is; read what it says.
                 let file = notes::note_file(&task_dir, &made)
@@ -379,7 +358,8 @@ impl DiagramView {
     }
 
     /// The side list of the notes: by box, then the unattached notes. A click on a box selects
-    /// it; a click on a note opens it.
+    /// it; a click on a note opens it; a click on a `[[link]]` under a note selects the box it
+    /// names, and does nothing when no box, or several, match.
     pub(super) fn render_notes_list(
         &self,
         cx: &mut Context<Self>,
@@ -407,16 +387,47 @@ impl DiagramView {
             .text_color(colors.text)
             .text_sm()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let note_row = |index: usize, row: &notes::NoteRow, cx: &mut Context<Self>| {
+        let diagram = self.diagram.clone();
+        // A note's row opens it; under it, each `[[link]]` of its text selects the box it names.
+        let note_row = |index: &mut usize, row: &notes::NoteRow, cx: &mut Context<Self>| {
             let path = row.path.clone();
-            div()
-                .id(("diagram-note", index))
-                .pl_2()
-                .cursor_pointer()
-                .child(row.title.clone())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_note(&path, None, window, cx)
-                }))
+            let mut entry = div().flex().flex_col().child(
+                div()
+                    .id(("diagram-note", *index))
+                    .pl_2()
+                    .cursor_pointer()
+                    .child(row.title.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_note(&path, None, window, cx)
+                    })),
+            );
+            *index += 1;
+            for target in &row.links {
+                let known = diagram
+                    .as_deref()
+                    .is_some_and(|diagram| notes::resolve_link(diagram, target).is_some());
+                let click_target = target.clone();
+                let selector = format!("diagram-note-link-{target}");
+                entry = entry.child(
+                    div()
+                        .id(("diagram-note-link", *index))
+                        .debug_selector(|| selector)
+                        .pl_4()
+                        .text_xs()
+                        .text_color(if known {
+                            colors.text_accent
+                        } else {
+                            colors.text_muted
+                        })
+                        .cursor_pointer()
+                        .child(format!("[[{target}]]"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.activate_link(&click_target, cx);
+                        })),
+                );
+                *index += 1;
+            }
+            entry
         };
         let mut index = 0;
         for group in &self.notes.boxes {
@@ -433,8 +444,7 @@ impl DiagramView {
             );
             index += 1;
             for row in &group.notes {
-                panel = panel.child(note_row(index, row, cx));
-                index += 1;
+                panel = panel.child(note_row(&mut index, row, cx));
             }
         }
         if !self.notes.unattached.is_empty() {
@@ -445,8 +455,7 @@ impl DiagramView {
                     .child(UNATTACHED_HEADING),
             );
             for row in &self.notes.unattached {
-                panel = panel.child(note_row(index, row, cx));
-                index += 1;
+                panel = panel.child(note_row(&mut index, row, cx));
             }
         }
         if self.notes.total() == 0 {

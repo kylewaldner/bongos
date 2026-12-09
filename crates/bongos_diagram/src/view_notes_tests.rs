@@ -20,7 +20,9 @@ use bongos_work_model::{
     Kind, PersonAtKeyboard, TaskFile, Visibility, layout, read_artifacts, session_context,
 };
 use fs::{FakeFs, RealFs};
-use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext as _, BorrowAppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext,
+};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
@@ -486,6 +488,74 @@ async fn activating_a_link_selects_the_box_it_names(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_side_list_shows_the_links_of_a_note_and_a_click_on_one_selects_its_box(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    write(
+        &task.join("notes/flow/save.md"),
+        "# Save\nthe input is checked in [[validate]] first, not [[nowhere]], and [[validate]] again\n",
+    );
+    let (tab, cx) = open_tab(cx, &temp, "l1", &task, None);
+    settle(cx);
+    select(&tab, "save", cx);
+    cx.dispatch_action(ShowNotes);
+    settle(cx);
+    cx.update(|window, cx| window.draw(cx).clear());
+    tab.view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.notes().of_box("save")[0].links,
+            ["validate", "nowhere"]
+        );
+    });
+    let selected = |cx: &mut VisualTestContext| {
+        tab.view
+            .read_with(cx, |view, _| view.selected().map(str::to_string))
+    };
+
+    // A click on a link to no box does nothing.
+    let nowhere = cx
+        .debug_bounds("diagram-note-link-nowhere")
+        .expect("the link is painted");
+    cx.simulate_click(nowhere.center(), Modifiers::default());
+    assert_eq!(selected(cx).as_deref(), Some("save"));
+    assert_eq!(error_of(&tab, cx), None);
+
+    // A click on the link of a box selects it.
+    let validate = cx
+        .debug_bounds("diagram-note-link-validate")
+        .expect("the link is painted");
+    cx.simulate_click(validate.center(), Modifiers::default());
+    assert_eq!(selected(cx).as_deref(), Some("validate"));
+    tab.view.read_with(cx, |view, _| {
+        assert!(view.decorations()["validate"].selected);
+    });
+}
+
+#[gpui::test]
+async fn n_without_a_work_store_shows_an_error_and_writes_nothing(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let before = std::fs::read(canvas_path(&task, "flow")).unwrap();
+    let (tab, cx) = open_tab(cx, &temp, "l1", &task, None);
+
+    select(&tab, "validate", cx);
+    add_note(&tab, cx).await;
+    assert!(
+        error_of(&tab, cx)
+            .unwrap()
+            .starts_with("Could not save the note")
+    );
+    assert!(!task.join("notes").exists());
+    assert_eq!(std::fs::read(canvas_path(&task, "flow")).unwrap(), before);
+}
+
+#[gpui::test]
 async fn a_note_of_a_human_only_diagram_is_human_only_with_its_file(cx: &mut TestAppContext) {
     init(cx);
     let temp = TempDir::new().unwrap();
@@ -751,12 +821,16 @@ async fn a_failed_note_write_leaves_nothing_half_written_and_the_canvas_unchange
 }
 
 #[gpui::test]
-async fn the_actions_work_without_a_work_store_and_never_delete_a_note(cx: &mut TestAppContext) {
+async fn the_actions_never_delete_a_note(cx: &mut TestAppContext) {
     init(cx);
     let temp = TempDir::new().unwrap();
     let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
     let task = seed(&root);
-    let (tab, cx) = open_tab(cx, &temp, "l1", &task, None);
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 3, cx))
+        .await
+        .unwrap();
+    let (tab, cx) = open_tab(cx, &temp, "l1", &task, Some(work));
 
     select(&tab, "validate", cx);
     cx.dispatch_action(AddNote);

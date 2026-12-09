@@ -32,6 +32,23 @@ pub struct NoteRow {
     pub path: String,
     /// The title heading of the note, or its file name without extension.
     pub title: String,
+    /// The targets of the `[[box-id]]` links in the note's text, each once, in the order they
+    /// first appear.
+    pub links: Vec<String>,
+}
+
+/// The distinct targets of the `[[links]]` of the note file `file`; none when it cannot be read.
+fn links_of(file: Option<PathBuf>) -> Vec<String> {
+    let text = file
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .unwrap_or_default();
+    let mut targets: Vec<String> = Vec::new();
+    for (_, target) in box_links(&text) {
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    targets
 }
 
 /// The notes of one box.
@@ -142,6 +159,7 @@ pub fn read_notes(task_dir: &Path, slug: &str, diagram: &Diagram) -> DiagramNote
         found.entry(path.to_string()).or_insert_with(|| NoteRow {
             path: path.to_string(),
             title: title_of_listed(path).unwrap_or_else(|| stem_title(path)),
+            links: links_of(note_file(task_dir, path)),
         });
     };
     for entry in &listing.entries {
