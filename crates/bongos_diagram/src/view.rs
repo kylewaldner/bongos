@@ -18,6 +18,10 @@
 //! from the file, which is reported once and dropped; a change of the file that arrives during a
 //! drag is shown after the drop.
 //!
+//! Notes: `diagram: add note` writes the selected box's note (see [`notes_commands`]) and
+//! `diagram: show notes` lists the diagram's notes beside the canvas; a box's badge shows its
+//! count.
+//!
 //! A tab is saved as its task id and diagram slug, and restores from them while `diagram.enabled`
 //! is true. Nothing opens a tab while it is false.
 
@@ -32,6 +36,8 @@ use bongos_diagram_model::layout::{Point, Rect};
 use bongos_diagram_model::nav::NavDirection;
 use bongos_diagram_model::{Diagram, Direction};
 use bongos_minibuffer::{Candidate, Outcome, Session, Source};
+use bongos_review_model::{Clock, SystemClock};
+use bongos_work::WorkStore;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
@@ -46,12 +52,14 @@ use workspace::{ItemId, Workspace, WorkspaceId};
 
 use crate::DiagramSettings;
 use crate::actions::{
-    AutoLayout, ClearSelection, Close, Collapse, CollapseAll, Expand, ExpandAll, Fit, FitSelection,
-    FollowEdgeIn, FollowEdgeOut, PanDown, PanLargeDown, PanLargeLeft, PanLargeRight, PanLargeUp,
-    PanLeft, PanRight, PanUp, SelectDown, SelectFirstChild, SelectLeft, SelectNextBox,
-    SelectParent, SelectPreviousBox, SelectRight, SelectUp, ToggleDirection, ZoomIn, ZoomOut,
+    AddNote, AutoLayout, ClearSelection, Close, Collapse, CollapseAll, Expand, ExpandAll, Fit,
+    FitSelection, FollowEdgeIn, FollowEdgeOut, PanDown, PanLargeDown, PanLargeLeft, PanLargeRight,
+    PanLargeUp, PanLeft, PanRight, PanUp, SelectDown, SelectFirstChild, SelectLeft, SelectNextBox,
+    SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes, ToggleDirection, ZoomIn,
+    ZoomOut,
 };
 use crate::layout_run::{direction_of, flipped, layout_edits};
+use crate::notes::DiagramNotes;
 use crate::paint::{self, CanvasScene, Decoration, Decorations, PaintPlan, ViewportTransform};
 use crate::select::{self, BoxSummary, EdgeChoice, Follow, Move, Placed};
 use crate::store::disk::WriteFailure;
@@ -106,6 +114,8 @@ pub const CANVAS_ACTIONS: &[&str] = &[
     "diagram::ToggleDirection",
     "diagram::ClearSelection",
     "diagram::Close",
+    "diagram::AddNote",
+    "diagram::ShowNotes",
 ];
 
 /// How many pixels a line of the scroll wheel is.
@@ -301,6 +311,19 @@ pub struct DiagramView {
     /// Why the last write or layout failed, until one succeeds.
     error: Option<String>,
     edge_picker: Option<EdgePicker>,
+    /// What the dated heading of a note reads the date from.
+    clock: Arc<dyn Clock>,
+    /// The work store that writes a note's manifest entry; the global one when none is set.
+    work: Option<Entity<WorkStore>>,
+    /// The notes of the diagram that exist, as last read: what the badges and the side list show.
+    notes: DiagramNotes,
+    /// Whether the side list of the notes shows.
+    notes_open: bool,
+    notes_read: Option<Task<()>>,
+    /// Whether a note is being written; a second `diagram: add note` waits for it to finish.
+    note_busy: bool,
+    /// Where the cursor was put in the note written last.
+    note_cursor: Option<NoteCursor>,
     /// Whether the person moved the view, so a restored one no longer replaces it.
     moved: bool,
     /// Whether the view moved since it was written.
@@ -427,6 +450,13 @@ impl DiagramView {
             reload_waiting: false,
             error: None,
             edge_picker: None,
+            clock: Arc::new(SystemClock),
+            work: None,
+            notes: DiagramNotes::default(),
+            notes_open: false,
+            notes_read: None,
+            note_busy: false,
+            note_cursor: None,
             moved: false,
             unsaved: false,
             save: None,
@@ -1157,8 +1187,12 @@ impl DiagramView {
         else {
             return;
         };
-        let note = summary
+        // A box whose note was never written into the file still has the note its id names.
+        let named = summary
             .note
+            .clone()
+            .or_else(|| self.notes.note_of(id).map(str::to_string));
+        let note = named
             .as_deref()
             .and_then(|note| note_path(&self.task_dir, note));
         self.popover_read = note.map(|path| {
@@ -1214,6 +1248,7 @@ impl DiagramView {
         self.diagram = diagram;
         self.load_error = None;
         self.rebuild(cx);
+        self.read_notes(cx);
         cx.emit(DiagramViewEvent::Updated);
     }
 
@@ -1291,6 +1326,7 @@ impl Render for DiagramView {
         let cache = self.text_cache.clone();
         let viewport = self.viewport.clone();
         let popover = self.render_popover(cx);
+        let notes_list = self.render_notes_list(cx);
         let error = self.error.clone().map(|error| {
             let status = cx.theme().status();
             div()
@@ -1357,6 +1393,10 @@ impl Render for DiagramView {
             .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.fit_selection(cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
+            .on_action(cx.listener(|this, _: &AddNote, window, cx| {
+                this.add_note(window, cx).detach();
+            }))
+            .on_action(cx.listener(|this, _: &ShowNotes, _, cx| this.toggle_notes(cx)))
             .on_action(cx.listener(|this, action: &PanLeft, _, cx| {
                 this.pan_step(-1.0, 0.0, false, action.count, cx)
             }))
@@ -1433,6 +1473,7 @@ impl Render for DiagramView {
                 .size_full(),
             )
             .children(popover)
+            .children(notes_list)
             .children(error)
     }
 }
@@ -1600,6 +1641,11 @@ mod persistence {
 pub fn register(cx: &mut App) {
     workspace::register_serializable_item::<DiagramView>(cx);
 }
+
+#[path = "view_notes.rs"]
+mod notes_commands;
+
+pub use notes_commands::NoteCursor;
 
 #[cfg(test)]
 #[path = "view_tests.rs"]

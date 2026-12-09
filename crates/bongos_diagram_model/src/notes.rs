@@ -6,8 +6,14 @@ use std::ops::Range;
 
 use bongos_review_model::Clock;
 
+use crate::format::Node;
+
 /// Between the parts of a header line.
 const SEPARATOR: &str = " \u{b7} ";
+/// The separator and key that start the box, code and hunks parts of a header line.
+const BOX_KEY: &str = " \u{b7} box: ";
+const CODE_KEY: &str = " \u{b7} code: ";
+const HUNKS_KEY: &str = " \u{b7} hunks: ";
 
 /// The header line of a box note.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,39 +41,85 @@ impl NoteHeader {
         line
     }
 
+    /// The header of the box `node` of the diagram file `diagram`: its bound code and hunks.
+    pub fn for_node(diagram: &str, node: &Node) -> NoteHeader {
+        let meta = node.bongos.as_ref();
+        let code = meta
+            .and_then(|meta| meta.code.as_ref())
+            .map(|code| (code.path.clone(), code.start_line, code.end_line));
+        let hunks = meta
+            .and_then(|meta| meta.hunks.as_ref())
+            .map(|binding| {
+                let pr = pr_label(&binding.pr);
+                binding
+                    .hunks()
+                    .iter()
+                    .map(|hunk| format!("{pr} {} +{},{}", hunk.path, hunk.new_start, hunk.new_len))
+                    .collect()
+            })
+            .unwrap_or_default();
+        NoteHeader {
+            diagram: diagram.to_string(),
+            box_id: node.id.clone(),
+            code,
+            hunks,
+        }
+    }
+
     /// The header a line holds; `None` when the line is not a header.
+    ///
+    /// A path may hold the separator itself, so the line is not split at every separator: the box
+    /// part starts at the first ` · box: ` (a diagram path never holds that), and the hunks and
+    /// code parts are cut off from the end at the last ` · hunks: ` and the last ` · code: `.
+    /// Whatever stands before them is the box id, which is rejected when it still holds one of
+    /// the keys (a repeated part).
     pub fn parse(line: &str) -> Option<NoteHeader> {
-        let mut parts = line.split(SEPARATOR);
-        let diagram = parts.next()?.strip_prefix("diagram: ")?.to_string();
-        let box_id = parts.next()?.strip_prefix("box: ")?.to_string();
-        if diagram.is_empty() || box_id.is_empty() {
-            return None;
+        let rest = line.strip_prefix("diagram: ")?;
+        let at = rest.find(BOX_KEY)?;
+        let diagram = rest.get(..at)?;
+        let mut tail = rest.get(at + BOX_KEY.len()..)?;
+        let mut hunks = Vec::new();
+        if let Some(at) = tail.rfind(HUNKS_KEY) {
+            let text = tail.get(at + HUNKS_KEY.len()..)?;
+            hunks = text.split("; ").map(str::to_string).collect();
+            tail = tail.get(..at)?;
         }
         let mut code = None;
-        let mut hunks = Vec::new();
-        for part in parts {
-            if let Some(rest) = part.strip_prefix("code: ") {
-                if code.is_some() {
-                    return None;
-                }
-                let (path, range) = rest.rsplit_once(':')?;
-                let (start, end) = range.split_once('-')?;
-                code = Some((path.to_string(), start.parse().ok()?, end.parse().ok()?));
-            } else if let Some(rest) = part.strip_prefix("hunks: ") {
-                if !hunks.is_empty() {
-                    return None;
-                }
-                hunks = rest.split("; ").map(str::to_string).collect();
-            } else {
-                return None;
-            }
+        if let Some(at) = tail.rfind(CODE_KEY) {
+            let rest = tail.get(at + CODE_KEY.len()..)?;
+            let (path, range) = rest.rsplit_once(':')?;
+            let (start, end) = range.split_once('-')?;
+            code = Some((path.to_string(), start.parse().ok()?, end.parse().ok()?));
+            tail = tail.get(..at)?;
+        }
+        let box_id = tail;
+        if diagram.is_empty()
+            || box_id.is_empty()
+            || box_id.contains(CODE_KEY)
+            || box_id.contains(HUNKS_KEY)
+            || code
+                .as_ref()
+                .is_some_and(|(path, _, _)| path.contains(HUNKS_KEY))
+        {
+            return None;
         }
         Some(NoteHeader {
-            diagram,
-            box_id,
+            diagram: diagram.to_string(),
+            box_id: box_id.to_string(),
             code,
             hunks,
         })
+    }
+}
+
+/// The pull request of a hunk binding as `owner/repo#number`; its JSON when it is not that shape.
+fn pr_label(pr: &serde_json::Value) -> String {
+    let owner = pr.get("owner").and_then(serde_json::Value::as_str);
+    let repo = pr.get("repo").and_then(serde_json::Value::as_str);
+    let number = pr.get("number").and_then(serde_json::Value::as_u64);
+    match (owner, repo, number) {
+        (Some(owner), Some(repo), Some(number)) => format!("{owner}/{repo}#{number}"),
+        _ => pr.to_string(),
     }
 }
 
@@ -141,26 +193,38 @@ pub fn civil_date(clock: &dyn Clock) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The line ending of a text: `\r\n` when its first line ends so, else `\n`.
+pub fn line_ending(text: &str) -> &'static str {
+    match text.find('\n') {
+        Some(at) if text.get(..at).is_some_and(|before| before.ends_with('\r')) => "\r\n",
+        _ => "\n",
+    }
+}
+
 /// The text with a `## <date>` heading (`## <date> (agent)` for an agent) added at the end, after
 /// one blank line, and an empty line for the cursor. Also the byte offset of the cursor. The old
-/// text is a prefix of the new one, except that a missing final newline is added.
+/// text is a prefix of the new one, except that a missing final line ending is added. The new
+/// lines end as the text's first line does ([`line_ending`]), so a CRLF note stays CRLF.
 pub fn append_dated_heading(text: &str, clock: &dyn Clock, agent: bool) -> (String, usize) {
+    let eol = line_ending(text);
     let mut out = text.to_string();
-    if !out.is_empty() && !out.ends_with('\n') {
+    if out.ends_with('\r') {
         out.push('\n');
+    } else if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(eol);
     }
     let blank_already = out.is_empty() || out.ends_with("\n\n") || out.ends_with("\n\r\n");
     if !blank_already {
-        out.push('\n');
+        out.push_str(eol);
     }
     out.push_str("## ");
     out.push_str(&civil_date(clock));
     if agent {
         out.push_str(" (agent)");
     }
-    out.push('\n');
+    out.push_str(eol);
     let cursor = out.len();
-    out.push('\n');
+    out.push_str(eol);
     (out, cursor)
 }
 

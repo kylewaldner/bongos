@@ -43,7 +43,7 @@ const CORNER_RADIUS: f64 = 8.0;
 const SMALL_RADIUS: f64 = 2.0;
 /// How far the round end of a queue reaches into it.
 const CAP_DEPTH: f64 = 8.0;
-const BADGE_SIZE: f64 = 10.0;
+const BADGE_SIZE: f64 = 14.0;
 const BADGE_INSET: f64 = 4.0;
 const MARKER_WIDTH: f64 = 4.0;
 const ARROW_LENGTH: f64 = 10.0;
@@ -57,6 +57,10 @@ const BAR_CHAR_WIDTH: f64 = 7.0;
 /// How far the outline of a selected box is outside it, in pixels, and how wide it is.
 const SELECTION_GAP: f32 = 3.0;
 const SELECTION_WIDTH: f32 = 2.0;
+/// The size of the count on a note badge, as a part of the badge's height, and the smallest size
+/// in pixels it is written at.
+const NOTE_COUNT_FONT_RATIO: f32 = 0.7;
+const NOTE_COUNT_MIN_FONT: f32 = 5.0;
 
 /// Which part of the diagram the viewport shows: `pan` is the diagram point at the viewport's
 /// top-left corner and `zoom` the pixels per diagram unit.
@@ -201,8 +205,8 @@ impl EdgeStroke {
 /// What other parts of diagrams mark on a box.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Decoration {
-    /// The box has a note: a badge in its top-right corner.
-    pub note: bool,
+    /// How many notes the box has: a badge with the count in its top-right corner when above 0.
+    pub notes: u32,
     /// The state of the box's code binding: a marker along its left side.
     pub binding: Option<BindingState>,
     /// The box is painted faded.
@@ -394,6 +398,12 @@ pub enum DrawCommand {
     },
     NoteBadge {
         id: SharedString,
+        bounds: Bounds<Pixels>,
+    },
+    /// The number of notes written on a [`DrawCommand::NoteBadge`]: `9+` above nine.
+    NoteCount {
+        id: SharedString,
+        text: SharedString,
         bounds: Bounds<Pixels>,
     },
     BindingMarker {
@@ -671,16 +681,31 @@ fn plan_box(
             corner_radius: corner_radius + px(SELECTION_GAP),
         });
     }
-    if decoration.note {
+    if decoration.notes > 0 {
+        let bounds = transform.rect_to_screen(&Rect {
+            x: rect.right() - BADGE_INSET - BADGE_SIZE,
+            y: rect.y + BADGE_INSET,
+            width: BADGE_SIZE,
+            height: BADGE_SIZE,
+        });
         commands.push(DrawCommand::NoteBadge {
             id: id.clone(),
-            bounds: transform.rect_to_screen(&Rect {
-                x: rect.right() - BADGE_INSET - BADGE_SIZE,
-                y: rect.y + BADGE_INSET,
-                width: BADGE_SIZE,
-                height: BADGE_SIZE,
-            }),
+            bounds,
         });
+        commands.push(DrawCommand::NoteCount {
+            id: id.clone(),
+            text: note_count_text(decoration.notes).into(),
+            bounds,
+        });
+    }
+}
+
+/// The count on a note badge: the number, or `9+` above nine.
+pub fn note_count_text(count: u32) -> String {
+    if count > 9 {
+        "9+".to_string()
+    } else {
+        count.to_string()
     }
 }
 
@@ -878,6 +903,29 @@ pub fn submit(
                     let radius = bounds.size.height / 2.0;
                     window
                         .paint_quad(fill(shift_bounds(*bounds), colors.badge).corner_radii(radius));
+                }
+                DrawCommand::NoteCount { text, bounds, .. } => {
+                    let font_size = bounds.size.height * NOTE_COUNT_FONT_RATIO;
+                    if font_size >= px(NOTE_COUNT_MIN_FONT) {
+                        let run = TextRun {
+                            len: text.len(),
+                            font: font.clone(),
+                            color: colors.box_fill,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let line =
+                            window
+                                .text_system()
+                                .shape_line(text.clone(), font_size, &[run], None);
+                        let at = point(
+                            shift_bounds(*bounds).origin.x + (bounds.size.width - line.width) / 2.0,
+                            shift_bounds(*bounds).origin.y,
+                        );
+                        line.paint(at, bounds.size.height, TextAlign::Left, None, window, cx)
+                            .log_err();
+                    }
                 }
                 DrawCommand::Selection {
                     bounds,
