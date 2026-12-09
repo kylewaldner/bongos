@@ -668,6 +668,7 @@ fn main() {
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_review::init(cx);
+        bongos_diagram::init(cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
         bongos_notes::init(cx);
@@ -797,6 +798,7 @@ fn main() {
         bongos_supervision::init_heal_palette(cx);
         bongos_emacs::init_palette(cx);
         bongos_review::init_palette(cx);
+        bongos_diagram::init_palette(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)
                 .edit_predictions

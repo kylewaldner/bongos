@@ -3190,6 +3190,23 @@
     // folder under the data directory.
     "mirror_dir": null,
   },
+  "diagram": {
+    // Whether diagrams are on. While false every diagram command is hidden and only says
+    // "Diagrams are off (diagram.enabled)".
+    "enabled": false,
+    // Which way a diagram flows: "right" or "down".
+    "direction": "right",
+    // Whether the minimap is shown.
+    "minimap": false,
+    // What clicking a box in a review opens: "diff", "code" or "ask".
+    "review_click_mode": "diff",
+    // Milliseconds to wait after a change before code bindings are looked up again.
+    "rebind_debounce_ms": 1000,
+    // The most boxes a diagram shows.
+    "max_boxes": 2000,
+    // The name of the workflow that generates a diagram.
+    "generate_workflow": "diagram code",
+  },
   "unattended_runs": {
     // Whether unattended runs are on. While false, runs behave as without this feature.
     "enabled": true,
