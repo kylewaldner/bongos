@@ -139,6 +139,8 @@ mod supervision_view_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
+mod wait_graph_starved_tests;
+#[cfg(test)]
 mod watcher_host_tests;
 #[cfg(test)]
 mod writer_wiring_tests;

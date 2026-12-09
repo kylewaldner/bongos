@@ -111,8 +111,15 @@ fn with_the_setting_off_the_graph_is_not_consulted_and_nothing_changes(cx: &mut 
     let world = world();
     let engine = engine_of(&world, cx);
     let run = start(&engine, &world, "gated", cx);
-    // The graph is installed; the setting `wait_graph.enabled` is at its default, off.
-    cx.update(|cx| WaitGraph::init(cx));
+    // The graph is installed and the setting `wait_graph.enabled` is set off (it defaults to on).
+    cx.update(|cx| {
+        gpui::BorrowAppContext::update_global::<settings::SettingsStore, _>(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.wait_graph.get_or_insert_default().enabled = Some(false);
+            });
+        });
+        WaitGraph::init(cx);
+    });
     assert_eq!(
         cx.update(|cx| crate::wait_arrival::read(&engine, &run, cx)),
         None
