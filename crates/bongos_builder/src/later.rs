@@ -305,11 +305,11 @@ pub(crate) fn hold_submitted(
     if !cx.has_global::<Later>() {
         return;
     }
-    cx.global_mut::<Later>()
-        .entries
-        .entry(path)
-        .or_insert_with(|| submitted_entry(root, number, bytes))
-        .status = Status::Failed(reason);
+    // Always the submitted content: a scan may have listed the claim while it was still empty,
+    // and the next scan keeps the wait only when the hash is the content's.
+    let mut entry = submitted_entry(root, number, bytes);
+    entry.status = Status::Failed(reason);
+    cx.global_mut::<Later>().entries.insert(path, entry);
     NeedsYouRegistry::changed(cx);
 }
 
@@ -336,11 +336,10 @@ pub(crate) fn enqueue(
         run_queue(cx);
         return None;
     }
-    later
-        .entries
-        .entry(path.clone())
-        .or_insert_with(|| submitted_entry(root, number, bytes))
-        .status = Status::Applying;
+    // Always the submitted content, as in [`hold_submitted`].
+    let mut entry = submitted_entry(root, number, bytes);
+    entry.status = Status::Applying;
+    later.entries.insert(path.clone(), entry);
     let (sender, receiver) = oneshot::channel();
     later.waiters.entry(path.clone()).or_default().push(sender);
     // A scan never queues a file the submit judged, but a path is never queued twice.

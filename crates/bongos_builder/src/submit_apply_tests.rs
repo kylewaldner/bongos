@@ -22,7 +22,7 @@ use crate::later_tests::{
     wait_reason,
 };
 use crate::submit::{ProposalFs, StoreFs, submit_on};
-use crate::view_tests::{harness, snapshot, task_toml, wait_for_in, write};
+use crate::view_tests::{harness, set_settings_in, snapshot, task_toml, wait_for_in, write};
 
 fn chat(id: &str, task: &str) -> SessionIdentity {
     SessionIdentity {
@@ -194,7 +194,14 @@ async fn submit_on_a_root_with_an_open_plans_todo_waits(cx: &mut TestAppContext)
 async fn submit_by_a_workflow_step_waits(cx: &mut TestAppContext) {
     let (_h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
     set_chats(cx, &[("c1", "b", "billing chat")]);
-    let step = SessionIdentity {
+    let output = call(cx, step(), billing("helper", "more")).await.unwrap();
+    waits(cx, output, "b", STEP_REASON).await;
+    assert!(!has_goal(cx, "Do helper"));
+}
+
+/// A step of the workflow `ship` on `b`.
+fn step() -> SessionIdentity {
+    SessionIdentity {
         id: "step".into(),
         kind: SessionKind::Step {
             run: "r1".into(),
@@ -205,10 +212,20 @@ async fn submit_by_a_workflow_step_waits(cx: &mut TestAppContext) {
         project: None,
         task: Some("b".into()),
         label: "ship step".into(),
-    };
+    }
+}
 
-    let output = call(cx, step, billing("helper", "more")).await.unwrap();
-    waits(cx, output, "b", "proposed by a step of the workflow ship").await;
+const STEP_REASON: &str = "proposed by a step of the workflow ship";
+
+#[gpui::test]
+async fn submit_by_a_chat_not_on_a_task_waits(cx: &mut TestAppContext) {
+    let (_h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chats(cx, &[("c1", "b", "billing chat")]);
+
+    let output = call(cx, chat("c9", "b"), billing("helper", "more"))
+        .await
+        .unwrap();
+    waits(cx, output, "b", "chat c9 is not on a task").await;
     assert!(!has_goal(cx, "Do helper"));
 }
 
@@ -245,20 +262,43 @@ async fn submit_whose_apply_fails_answers_pending_and_is_not_retried(cx: &mut Te
     assert!(!has_goal(cx, "Do helper"));
 }
 
+/// Whether the file at `path` has content on disk.
+fn landed(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| !bytes.is_empty())
+}
+
 #[gpui::test]
 async fn submit_two_calls_on_one_root_apply_in_number_order(cx: &mut TestAppContext) {
-    let (_h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
     set_chats(cx, &[("c1", "b", "billing chat")]);
 
-    let first = call(cx, chat("c1", "b"), billing("alpha", "one"));
+    // Call 1 holds its place on the root with its content landed but not queued.
+    let (open, gate) = oneshot::channel();
+    let first = call_on(
+        cx,
+        |fs| Gated::after(fs, gate),
+        chat("c1", "b"),
+        billing("alpha", "one"),
+    );
+    let one = h.file(1);
+    wait_for_in(cx, "the content of proposal 1", |_| landed(&one)).await;
+
+    // Call 2 reaches its queue point first; it waits behind number 1.
     let second = call(cx, chat("c1", "b"), billing("beta", "two"));
+    let two = h.file(2);
+    wait_for_in(cx, "proposal 2 queued", |cx| {
+        status(cx, &two) == Some(Status::Applying) || attempts(cx) > 0
+    })
+    .await;
+    assert_eq!(attempts(cx), 0, "proposal 2 ran before proposal 1");
+    assert!(!has_goal(cx, "Do beta"));
+
+    open.send(()).unwrap();
     let (first, second) = (first.await.unwrap(), second.await.unwrap());
     for output in [&first, &second] {
         assert_eq!(output.status, ProposalStatus::Applied, "{output:?}");
     }
-    let mut numbers = vec![first.proposal, second.proposal];
-    numbers.sort();
-    assert_eq!(numbers, vec![1, 2]);
+    assert_eq!((first.proposal, second.proposal), (1, 2));
     assert!(has_goal(cx, "Do alpha") && has_goal(cx, "Do beta"));
     let history = agent_history(cx, "b");
     assert_eq!(history.len(), 2, "{history:?}");
@@ -273,10 +313,39 @@ async fn submit_two_calls_on_one_root_apply_in_number_order(cx: &mut TestAppCont
     assert_eq!(attempts(cx), 2);
 }
 
-/// The store's file system, whose rename waits for the test to let the call go on.
+/// The store's file system, whose rename waits for the test to let the call go on: before the
+/// content lands (`before`) or right after (`after`).
 struct Gated {
     fs: StoreFs,
-    gate: Mutex<Option<oneshot::Receiver<()>>>,
+    before: Mutex<Option<oneshot::Receiver<()>>>,
+    after: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl Gated {
+    /// Waits before the rename, with the claim still empty.
+    fn before(fs: StoreFs, gate: oneshot::Receiver<()>) -> Self {
+        Self {
+            fs,
+            before: Mutex::new(Some(gate)),
+            after: Mutex::new(None),
+        }
+    }
+
+    /// Waits after the rename, with the content landed but not queued.
+    fn after(fs: StoreFs, gate: oneshot::Receiver<()>) -> Self {
+        Self {
+            fs,
+            before: Mutex::new(None),
+            after: Mutex::new(Some(gate)),
+        }
+    }
+}
+
+async fn pass(gate: &Mutex<Option<oneshot::Receiver<()>>>) {
+    let gate = gate.lock().unwrap().take();
+    if let Some(gate) = gate {
+        gate.await.ok();
+    }
 }
 
 impl ProposalFs for Gated {
@@ -301,11 +370,9 @@ impl ProposalFs for Gated {
     }
 
     async fn rename_over(&self, from: &Path, to: &Path) -> Result<()> {
+        pass(&self.before).await;
         self.fs.rename_over(from, to).await?;
-        let gate = self.gate.lock().unwrap().take();
-        if let Some(gate) = gate {
-            gate.await.ok();
-        }
+        pass(&self.after).await;
         Ok(())
     }
 
@@ -321,10 +388,9 @@ async fn submit_a_scan_between_the_rename_and_the_queue_does_not_queue_it_twice(
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
     set_chats(cx, &[("c1", "b", "billing chat")]);
     let (open, gate) = oneshot::channel();
-    let gate = Mutex::new(Some(gate));
     let call = call_on(
         cx,
-        |fs| Gated { fs, gate },
+        |fs| Gated::after(fs, gate),
         chat("c1", "b"),
         billing("helper", "more"),
     );
@@ -357,4 +423,113 @@ async fn submit_a_scan_between_the_rename_and_the_queue_does_not_queue_it_twice(
         .filter(|task| task.goal() == "Do helper")
         .count();
     assert_eq!(helpers, 1);
+}
+
+#[gpui::test]
+async fn submit_a_scan_of_the_empty_claim_keeps_the_wait_reason(cx: &mut TestAppContext) {
+    let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chats(cx, &[("c1", "b", "billing chat")]);
+    let (open, gate) = oneshot::channel();
+    let call = call_on(
+        cx,
+        |fs| Gated::before(fs, gate),
+        step(),
+        billing("helper", "more"),
+    );
+
+    // The watcher's scan lists the claimed number while it is still empty.
+    let path = h.file(1);
+    wait_for_in(cx, "the scan of the empty claim", |cx| {
+        cx.update(|_, cx| {
+            let later = cx.global::<Later>();
+            later.is_idle()
+                && later
+                    .entries
+                    .get(&path)
+                    .is_some_and(|entry| entry.bytes.is_empty())
+        })
+    })
+    .await;
+
+    open.send(()).unwrap();
+    let output = call.await.unwrap();
+    waits(cx, output, "b", STEP_REASON).await;
+    assert_eq!(
+        status(cx, &path),
+        Some(Status::Failed(STEP_REASON.to_string()))
+    );
+    assert!(!has_goal(cx, "Do helper"));
+}
+
+#[gpui::test]
+async fn submit_cancelled_after_the_claim_gives_its_place_back(cx: &mut TestAppContext) {
+    let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chats(cx, &[("c1", "b", "billing chat")]);
+    let (_open, gate) = oneshot::channel();
+    let cancelled = call_on(
+        cx,
+        |fs| Gated::before(fs, gate),
+        chat("c1", "b"),
+        billing("alpha", "one"),
+    );
+    let one = h.file(1);
+    wait_for_in(cx, "the claim of proposal 1", |cx| {
+        cx.update(|_, cx| cx.global::<Later>().attested.contains_key(&one))
+    })
+    .await;
+
+    drop(cancelled);
+    cx.run_until_parked();
+    let (attested, judged) = cx.update(|_, cx| {
+        let later = cx.global::<Later>();
+        (
+            later.attested.contains_key(&one),
+            later.judged.contains_key(&one),
+        )
+    });
+    assert!(!attested && !judged, "attested {attested}, judged {judged}");
+    assert!(std::fs::read(&one).unwrap().is_empty());
+
+    // The reservation is gone too: a later call on the root applies.
+    let output = call(cx, chat("c1", "b"), billing("beta", "two"))
+        .await
+        .unwrap();
+    assert_eq!(output.status, ProposalStatus::Applied, "{output:?}");
+    assert_eq!(output.proposal, 2);
+    assert!(has_goal(cx, "Do beta") && !has_goal(cx, "Do alpha"));
+    assert_eq!(attempts(cx), 1);
+}
+
+#[gpui::test]
+async fn submit_queued_when_the_builder_turns_off_hears_why(cx: &mut TestAppContext) {
+    let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chats(cx, &[("c1", "b", "billing chat")]);
+
+    // Call 1 holds number 1, so call 2 stays queued behind it.
+    let (open, gate) = oneshot::channel();
+    let first = call_on(
+        cx,
+        |fs| Gated::after(fs, gate),
+        chat("c1", "b"),
+        billing("alpha", "one"),
+    );
+    let one = h.file(1);
+    wait_for_in(cx, "the content of proposal 1", |_| landed(&one)).await;
+    let second = call(cx, chat("c1", "b"), billing("beta", "two"));
+    let two = h.file(2);
+    wait_for_in(cx, "proposal 2 queued", |cx| {
+        status(cx, &two) == Some(Status::Applying)
+    })
+    .await;
+    assert_eq!(attempts(cx), 0);
+
+    set_settings_in(cx, false);
+    let second = second.await.unwrap();
+    assert_eq!(second.status, ProposalStatus::Pending, "{second:?}");
+    assert_eq!(second.reason.as_deref(), Some("the task builder is off"));
+
+    open.send(()).unwrap();
+    let first = first.await.unwrap();
+    assert_eq!(first.status, ProposalStatus::Pending, "{first:?}");
+    assert!(!has_goal(cx, "Do alpha") && !has_goal(cx, "Do beta"));
 }
