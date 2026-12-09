@@ -7,6 +7,7 @@ pub mod log;
 #[cfg(unix)]
 pub mod sessions;
 mod settings;
+pub mod tools;
 
 #[cfg(unix)]
 pub use self::log::{McpLog, McpLogEvent, entry_is_truncated, is_truncated, refused_entry};
