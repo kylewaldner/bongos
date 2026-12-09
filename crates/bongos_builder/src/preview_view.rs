@@ -217,6 +217,7 @@ pub(crate) fn accept_edge_offer(
                     &tree,
                     &live,
                     TaskBuilderSettings::get_global(cx).todo_warning,
+                    TaskBuilderSettings::get_global(cx).chat_text_proposals,
                     offered.names.clone(),
                 );
                 let errors = analysis
