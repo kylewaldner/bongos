@@ -5,6 +5,7 @@
 //! diagram gets its human-only entry before its file appears.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_diagram_model::Diagram;
@@ -150,7 +151,9 @@ pub fn set_visibility(
 /// become human-only, or shared again when the diagram is human-only now, in one write.
 /// `box_notes` are the notes its boxes name (see [`box_notes`]). The direction is decided on the
 /// writer's turn, from the tree as it is then, so toggles queued one after another alternate.
-/// Resolves with the visibility written.
+/// Resolves with the visibility the toggle chose once its change is written or, in a new-format
+/// project, waits to land (see [`WorkStore::write`]); a change that waits to land is not written
+/// yet and may still be turned down when it lands.
 pub fn toggle_human_only(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -188,11 +191,23 @@ pub fn toggle_human_only(
     })
 }
 
+/// The refusal the first request of [`write_box_note`] answers when the diagram is shared: there
+/// is no entry to write, and the files request queued right behind it writes the note.
+const DIAGRAM_SHARED: &str = "the diagram is shared";
+
 /// Writes `text` as the note of the box `box_id` of the diagram `slug` of the task `task_id`
-/// (in `task_dir`), unless the note is there already. Whether the diagram is human-only is decided
-/// on the work store writer's turn, from the tree as it is then; when it is, the note's manifest
-/// entry is written human-only first, on that same turn, so the file is never shared for a
-/// moment. Resolves with the note's key, the path its box names.
+/// (in `task_dir`), unless the note is there already. Resolves with the note's key, the path its
+/// box names.
+///
+/// Two requests are queued on the work store's writer back to back, in one update, so no other
+/// request (a queued toggle, say) runs between them. The first decides from the tree as it is on
+/// the writer's turn: for a human-only diagram it writes the note's human-only manifest entry and
+/// then the file, so the file is never shared for a moment, and nothing is written when that
+/// entry is refused or waits to land. For a shared diagram it writes nothing and the second, a
+/// files-only request ([`WorkStore::write_files`]), writes the note: no command runs, so no
+/// definition writer is needed and no history entry is recorded, and it is refused only as any
+/// file write to the task is. The only window left is an edit of `artifacts.toml` by another
+/// process between the two requests.
 pub fn write_box_note(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -205,16 +220,34 @@ pub fn write_box_note(
 ) -> Task<Result<String, WriteError>> {
     let key = note_path(slug, box_id);
     let path = task_dir.join(&key);
-    let op = move || write_note_file(&path, &text);
+    // Set by the first request's last run when the diagram is shared; the second reads it.
+    let shared = Arc::new(AtomicBool::new(false));
+    let files_ctx = WorkContext::new(ctx.by.clone(), ctx.at);
+    let hidden_op = {
+        let (path, text) = (path.clone(), text.clone());
+        move || write_note_file(&path, &text)
+    };
+    let shared_op = {
+        let shared = shared.clone();
+        move || {
+            if shared.load(Ordering::SeqCst) {
+                write_note_file(&path, &text)
+            } else {
+                Ok(())
+            }
+        }
+    };
     let (id, slug, entry) = (task_id.to_string(), slug.to_string(), key.clone());
-    let write = work.update(cx, |work, cx| {
-        work.write_with_files(
+    let (hidden, files) = work.update(cx, |work, cx| {
+        let hidden = work.write_with_files(
             ctx,
             move |tree, ctx| {
                 let task = tree
                     .task_by_id(&id)
                     .ok_or_else(|| format!("no task {id} is loaded"))?;
-                match diagram_visibility(task, &slug) {
+                let visibility = diagram_visibility(task, &slug);
+                shared.store(visibility == Visibility::Shared, Ordering::SeqCst);
+                match visibility {
                     Visibility::HumanOnly => set_visibility(
                         tree,
                         ctx,
@@ -222,36 +255,26 @@ pub fn write_box_note(
                         std::slice::from_ref(&entry),
                         Visibility::HumanOnly,
                     ),
-                    Visibility::Shared => note_only(task, ctx, &entry),
+                    Visibility::Shared => Err(DIAGRAM_SHARED.to_string()),
                 }
             },
-            op,
+            hidden_op,
             cx,
-        )
+        );
+        let files = work.write_files(files_ctx, task_id, shared_op, cx);
+        (hidden, files)
     });
     cx.background_spawn(async move {
-        let (_, written) = write.await?;
-        written.ok_or_else(|| WriteError::Failed("the note was not written".to_string()))?;
+        let hidden = hidden.await;
+        let files = files.await;
+        match hidden {
+            Err(WriteError::Refused(reason)) if reason == DIAGRAM_SHARED => files?,
+            Err(error) => return Err(error),
+            Ok((_, written)) => {
+                written.ok_or_else(|| WriteError::Failed("the note was not written".to_string()))?
+            }
+        }
         Ok(key)
-    })
-}
-
-/// The change of a note of a shared diagram: no manifest write, only the note file, which the
-/// files step writes. Refused as any command on `task` would be.
-fn note_only(task: &WorkTask, ctx: &WorkContext, key: &str) -> Outcome {
-    task.check_writable()
-        .map_err(|refused| refused.to_string())?;
-    Ok(Change {
-        dir: task.dir.clone(),
-        writes: Vec::new(),
-        entry: HistoryEntry {
-            at: ctx.at,
-            by: ctx.by.clone(),
-            event: "diagram note written".to_string(),
-            detail: Some(key.to_string()),
-            extra: Extra::new(),
-        },
-        moves: Vec::new(),
     })
 }
 

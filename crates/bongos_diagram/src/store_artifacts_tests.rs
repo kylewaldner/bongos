@@ -4,9 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bongos_work::{WorkDirs, WorkSettings, WorkStore};
+use bongos_work::{ProjectSource, ProjectSources, WorkDirs, WorkSettings, WorkStore, WriteError};
 use bongos_work_model::commands::Context as WorkContext;
-use bongos_work_model::{PersonAtKeyboard, Visibility, layout, read_artifacts, session_context};
+use bongos_work_model::store::{Project, Task as WorkTask};
+use bongos_work_model::{
+    Kind, PersonAtKeyboard, TaskFile, Visibility, layout, read_artifacts, session_context,
+};
 use fs::RealFs;
 use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _};
 use settings::{Settings as _, SettingsStore};
@@ -211,6 +214,114 @@ async fn two_quick_toggles_end_shared_and_a_new_note_follows_the_diagram(cx: &mu
     assert!(task.join(&shared).is_file());
     assert_eq!(manifest_entry(&task, &shared), None);
     assert!(shared_paths(&task).contains(&shared));
+}
+
+/// A new-format project with the tasks `n1` (shared by default) and `n2` (human-only by
+/// default), whose files folders are under `files`.
+struct NewFormat {
+    project: Project,
+}
+
+impl ProjectSource for NewFormat {
+    fn name(&self) -> &str {
+        "diagram-test"
+    }
+
+    fn projects(&self) -> Vec<Project> {
+        vec![self.project.clone()]
+    }
+}
+
+fn new_format_project(files: &Path) -> Project {
+    let task = |slug: &str, id: &str, visibility: Visibility, definition: &str| {
+        let mut file = TaskFile::new(slug, Kind::Other);
+        file.id = id.to_string();
+        file.default_visibility = visibility;
+        WorkTask {
+            slug: slug.to_string(),
+            dir: files.join(id),
+            definition: Some(PathBuf::from(definition)),
+            pending: None,
+            needs_conversion: false,
+            done_hold: None,
+            file: Some(file),
+            artifacts: None,
+            errors: Vec::new(),
+            broken_edges: Vec::new(),
+            files: Default::default(),
+            hashes: Default::default(),
+            children: Vec::new(),
+        }
+    };
+    let mut top = task("shared", "n1", Visibility::Shared, "");
+    top.children
+        .push(task("hidden", "n2", Visibility::HumanOnly, "tasks/hidden"));
+    Project {
+        slug: "drawn".to_string(),
+        file: None,
+        task: top,
+    }
+}
+
+#[gpui::test]
+async fn a_note_of_a_shared_new_format_diagram_needs_no_definition_writer(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    seed(&root);
+    let files = std::fs::canonicalize(temp.path()).unwrap().join("files");
+    // Registered before the store exists, so its first load has the project; no definition
+    // writer is registered at all.
+    cx.update(|cx| {
+        ProjectSources::register(
+            Arc::new(NewFormat {
+                project: new_format_project(&files),
+            }),
+            cx,
+        )
+    });
+    let work = work_store(cx, &root);
+
+    let shared_dir = files.join("n1");
+    let key = cx
+        .update(|cx| {
+            write_box_note(
+                &work,
+                keyboard(),
+                "n1",
+                &shared_dir,
+                "flow",
+                "a",
+                "# Box a\n".to_string(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(shared_dir.join(&key)).unwrap(),
+        "# Box a\n"
+    );
+
+    // A note of a human-only diagram needs its entry first; with no writer to take it, the
+    // file is not written either.
+    let hidden_dir = files.join("n2");
+    let error = cx
+        .update(|cx| {
+            write_box_note(
+                &work,
+                keyboard(),
+                "n2",
+                &hidden_dir,
+                "flow",
+                "a",
+                "# Box a\n".to_string(),
+                cx,
+            )
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WriteError::Refused(_)), "{error:?}");
+    assert!(!hidden_dir.join("notes/flow/a.md").exists());
 }
 
 #[gpui::test]
