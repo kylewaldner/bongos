@@ -56,6 +56,9 @@ pub struct CycleLink {
     pub path: HolderPath,
     pub label: HolderLabel,
     pub waits_for: Option<String>,
+    /// The non-pool wait this link goes through (an [`OwnerEdge`]'s `through`); `None` for a pool
+    /// link.
+    pub through: Option<String>,
 }
 
 /// One end of a [`WaitEdge`]: a holder's path, or one of its waiting requests.
@@ -101,6 +104,8 @@ struct Graph {
     /// Each edge keeps the first pool (by name) it was found in, for the report.
     edges: BTreeMap<Node, BTreeMap<Node, Option<String>>>,
     labels: BTreeMap<Node, (String, HolderPath, HolderLabel)>,
+    /// The non-pool wait of an edge that came from an [`OwnerEdge`] (the least text of its kind).
+    through: BTreeMap<(Node, Node), String>,
 }
 
 impl Graph {
@@ -182,6 +187,18 @@ fn find_pool<'a>(tables: &[&'a PoolTable], name: &str) -> Option<&'a PoolState> 
 /// cover adds no edge. Each pool is looked up in the first table that has it; a pool no table has
 /// adds no edge.
 pub fn would_cycle(tables: &[&PoolTable], request: &Request) -> Result<(), Refused> {
+    would_cycle_through(tables, request, &[])
+}
+
+/// [`would_cycle`] with owner edges outside the pools: each [`OwnerEdge`] adds an edge from every
+/// holder path of its `from` owner to every waiting request of its `to` owner (in the edge's
+/// project), so a cycle may run through a wait that is not a pool. The links of such a cycle carry
+/// the edge's `through` text. With no edges the answer is that of [`would_cycle`].
+pub fn would_cycle_through(
+    tables: &[&PoolTable],
+    request: &Request,
+    extra: &[OwnerEdge],
+) -> Result<(), Refused> {
     let satisfied = own_holds(|name| find_pool(tables, name), request).unwrap_or_default();
     let mut waiting: BTreeMap<Node, Waiting> = BTreeMap::new();
     for table in tables {
@@ -269,6 +286,28 @@ pub fn would_cycle(tables: &[&PoolTable], request: &Request) -> Result<(), Refus
         graph.name(&from, &edge.from.holder);
         graph.name(&to, &edge.to.holder);
         graph.edge(from, to, edge.pool.as_deref());
+    }
+
+    for edge in extra {
+        for (path, holder) in &holders {
+            if holder.project != edge.project || holder.path.owner != edge.from {
+                continue;
+            }
+            for (node, entry) in &waiting {
+                if entry.holder.project != edge.project || entry.holder.path.owner != edge.to {
+                    continue;
+                }
+                graph.name(path, holder);
+                graph.edge(path.clone(), node.clone(), None);
+                let through = graph
+                    .through
+                    .entry((path.clone(), node.clone()))
+                    .or_insert_with(|| edge.through.clone());
+                if edge.through < *through {
+                    through.clone_from(&edge.through);
+                }
+            }
+        }
     }
 
     // A `slots` waiter is served once enough holders release, not all of them. A holder that
@@ -457,9 +496,13 @@ pub fn project_side_edges(
 /// Runs the whole pre-queue judgment across the tables: the enclosing holders' holds first
 /// ([`crate::grant::check_own_hold`], each pool in the first table that has it), then
 /// [`would_cycle`]. On success the broker queues [`Satisfied::remaining`].
-pub fn judge(tables: &[&PoolTable], request: &Request) -> Result<Satisfied, Refused> {
+pub fn judge(
+    tables: &[&PoolTable],
+    request: &Request,
+    extra: &[OwnerEdge],
+) -> Result<Satisfied, Refused> {
     let satisfied = own_holds(|name| find_pool(tables, name), request)?;
-    would_cycle(tables, request)?;
+    would_cycle_through(tables, request, extra)?;
     Ok(satisfied)
 }
 
@@ -545,6 +588,7 @@ fn links(graph: &Graph, nodes: &[Node]) -> Vec<CycleLink> {
             path,
             label,
             waits_for,
+            through: graph.through.get(&(node.clone(), next.clone())).cloned(),
         });
     }
     links
