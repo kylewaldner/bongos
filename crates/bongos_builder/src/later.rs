@@ -29,7 +29,9 @@
 //! first scan. So the builder's own writes (`task.toml`, which the watcher reports too) never
 //! trigger an apply, a failed auto-apply is not retried until the file changes, and a proposal
 //! that waited never applies on its own later. Files present at the first scan (at start, or when
-//! the builder or the store is turned on) are only classified, never applied on their own.
+//! the builder or the store is turned on) are only classified, never applied on their own. A file
+//! `propose_tasks` saves is judged by the submit path (see [`crate::submit`]) before its content
+//! lands, so the watcher never queues it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -122,7 +124,7 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
-    fn read(cx: &App) -> Self {
+    pub(crate) fn read(cx: &App) -> Self {
         let settings = TaskBuilderSettings::get_global(cx);
         Self {
             enabled: settings.enabled,
@@ -426,7 +428,7 @@ fn classify(
     (Status::Pending, auto)
 }
 
-fn errors(problems: &[bongos_builder_model::Problem]) -> usize {
+pub(crate) fn errors(problems: &[bongos_builder_model::Problem]) -> usize {
     problems
         .iter()
         .filter(|problem| problem.severity == Severity::Error)
@@ -665,7 +667,10 @@ fn finish_scan(scanned: Vec<(PathBuf, Entry)>, cx: &mut App) {
         {
             entry.status = old.status.clone();
         }
-        if later.judged.get(&path) != Some(&entry.hash) {
+        // An empty file (a claimed number whose content has not landed) is not judged, so a
+        // judgment made before the content lands stays.
+        let empty = entry.bytes.iter().all(u8::is_ascii_whitespace);
+        if !empty && later.judged.get(&path) != Some(&entry.hash) {
             later.judged.insert(path.clone(), entry.hash.clone());
             if !baseline && entry.auto {
                 entry.status = Status::Applying;
@@ -674,7 +679,11 @@ fn finish_scan(scanned: Vec<(PathBuf, Entry)>, cx: &mut App) {
         }
         entries.insert(path, entry);
     }
-    later.judged.retain(|path, _| entries.contains_key(path));
+    // A file `propose_tasks` is saving may not be listed yet; its judgment stays.
+    let attested = &later.attested;
+    later
+        .judged
+        .retain(|path, _| entries.contains_key(path) || attested.contains_key(path));
     later.queue.retain(|path| entries.contains_key(path));
     later.entries = entries;
     queued.sort();

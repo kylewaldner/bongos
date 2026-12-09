@@ -2353,6 +2353,8 @@ dependencies = [
  "anyhow",
  "bongos_builder_model",
  "bongos_chat",
+ "bongos_mcp",
+ "bongos_mcp_model",
  "bongos_project_repo",
  "bongos_prompts",
  "bongos_work",
@@ -2378,6 +2380,7 @@ dependencies = [
  "terminal",
  "terminal_view",
  "ui",
+ "uuid",
  "workspace",
 ]
 
