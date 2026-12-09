@@ -30,6 +30,8 @@ fn is_stale(resolution: &Resolution) -> bool {
 
 const GET: &[&str] = &["fun get(): Int {", "    return 1", "}"];
 
+const ANNOTATED: &[&str] = &["@Composable", "fun get(): Int {", "    return 1", "}"];
+
 const FILE: &str = "package app\n\nfun get(): Int {\n    return 1\n}\n\nfun other() {\n}\n";
 
 #[test]
@@ -62,7 +64,12 @@ fn snippet_and_symbol_both_found_twice_is_stale() {
     let text =
         "// header\nfun get(): Int {\n    return 1\n}\nfun get(x: Int): Int {\n    return 1\n}\n";
     let bound = binding(2, 3, Some("get"), &["    return 1", "}"]);
-    assert!(is_stale(&resolve(&bound, text)));
+    assert_eq!(
+        resolve(&bound, text),
+        Resolution::Stale {
+            reason: "symbol `get` declared more than once".into()
+        }
+    );
 }
 
 #[test]
@@ -84,8 +91,8 @@ fn code_changed_in_place_is_stale() {
 
 #[test]
 fn code_changed_and_moved_follows_the_symbol() {
-    let text = "package app\n\n// new\nfun get(): Int {\n    return 2\n}\n";
-    assert_eq!(resolve(&binding(3, 5, Some("get"), GET), text), moved(4, 6));
+    let text = "package app\n\n// a\n// b\n// c\nfun get(): Int {\n    return 2\n}\n";
+    assert_eq!(resolve(&binding(3, 5, Some("get"), GET), text), moved(6, 8));
 }
 
 #[test]
@@ -264,5 +271,73 @@ fn resolution_maps_to_a_binding_state() {
     assert_eq!(
         Resolution::Stale { reason: "x".into() }.state(),
         BindingState::Stale
+    );
+}
+
+#[test]
+fn snippet_found_twice_without_symbol_is_stale() {
+    let text = "a\nb\nx\na\nb\n";
+    assert_eq!(
+        resolve(&binding(3, 4, None, &["a", "b"]), text),
+        Resolution::Stale {
+            reason: "code found more than once".into()
+        }
+    );
+}
+
+#[test]
+fn declaration_inside_the_range_with_a_changed_body_is_stale() {
+    let text = "// x\n@Composable\nfun get(): Int {\n    return 2\n}\n";
+    assert_eq!(
+        resolve(&binding(2, 5, Some("get"), ANNOTATED), text),
+        Resolution::Stale {
+            reason: "code at the bound lines changed".into()
+        }
+    );
+}
+
+#[test]
+fn annotated_declaration_shifted_down_keeps_the_annotation() {
+    let text = "// x\n// y\n// z\n@Composable\nfun get(): Int {\n    return 1\n}\n";
+    assert_eq!(
+        resolve(&binding(2, 5, Some("get"), ANNOTATED), text),
+        moved(4, 7)
+    );
+}
+
+#[test]
+fn move_through_the_symbol_keeps_the_snippet_offset() {
+    let text = "// a\n// b\n// c\n// d\n// e\n@Composable\nfun get(): Int {\n    return 2\n}\n";
+    assert_eq!(
+        resolve(&binding(2, 5, Some("get"), ANNOTATED), text),
+        moved(6, 9)
+    );
+}
+
+#[test]
+fn symbol_matches_whole_words_with_unicode_and_underscores() {
+    for line in ["fun éget() {", "fun _get() {", "fun get_() {"] {
+        let text = format!("// top\n{line}\n}}\n");
+        assert_eq!(
+            resolve(&binding(1, 1, Some("get"), &["gone"]), &text),
+            Resolution::Stale {
+                reason: "code and symbol `get` not found".into()
+            },
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn symbol_with_surrounding_spaces_still_resolves() {
+    let text = format!("// one\n{FILE}");
+    assert_eq!(
+        resolve(&binding(3, 5, Some("  get "), GET), &text),
+        moved(4, 6)
+    );
+    let changed = "// one\npackage app\n\n// c\n// d\nfun get(): Int {\n    return 2\n}\n";
+    assert_eq!(
+        resolve(&binding(3, 5, Some(" get "), GET), changed),
+        moved(6, 8)
     );
 }

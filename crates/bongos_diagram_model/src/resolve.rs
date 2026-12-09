@@ -24,6 +24,14 @@
 //!    is moved to a range starting there with the bound range's length (cut at the end of the
 //!    file). A snippet that did not match is never `Ok`: if that declaration line is the bound
 //!    start, the code there changed in place and the binding is [`Resolution::Stale`].
+//!    That holds for a declaration line anywhere inside the bound range (an annotation line may
+//!    come first). A declaration line outside the range moves the binding so that the line keeps
+//!    its offset in the range: the offset is the index of the first snippet line that is a
+//!    declaration line of the symbol, or 0 without one.
+//!
+//! Known limits: a call site with the symbol and a declaration word on one line counts as a
+//! declaration, and a move through the symbol after a changed snippet does not report that the
+//! body changed.
 //! 4. Without a snippet (none or empty) the range and the symbol decide. With no symbol, a range
 //!    inside the file is `Ok` and any other range is stale. With a symbol: one declaration line
 //!    inside a range that is inside the file is `Ok` (several declaration lines elsewhere do not
@@ -97,7 +105,8 @@ pub fn resolve(binding: &CodeBinding, text: &str) -> Resolution {
     let symbol = binding
         .symbol
         .as_deref()
-        .filter(|symbol| !symbol.trim().is_empty());
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty());
     let bound = bound_range(binding.start_line, binding.end_line, lines.len());
 
     if snippet.is_empty() {
@@ -133,11 +142,15 @@ pub fn resolve(binding: &CodeBinding, text: &str) -> Resolution {
     };
     match declaration_lines(&lines, symbol)[..] {
         [index] => {
-            if usize::try_from(binding.start_line).ok() == index.checked_add(1) {
+            if bound.is_some_and(|(start, end)| (start..=end).contains(&index)) {
                 Resolution::stale("code at the bound lines changed")
             } else {
                 let length = range_length(binding).unwrap_or(snippet.len());
-                moved(index, length, lines.len())
+                let offset = snippet
+                    .iter()
+                    .position(|line| is_declaration_line(line, symbol))
+                    .unwrap_or(0);
+                moved(index.saturating_sub(offset), length, lines.len())
             }
         }
         [] => Resolution::stale(format!("code and symbol `{symbol}` not found")),
@@ -249,9 +262,13 @@ fn declaration_lines(lines: &[&str], symbol: &str) -> Vec<usize> {
     lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| has_whole_word(line, symbol) && has_declaration_word(line))
+        .filter(|(_, line)| is_declaration_line(line, symbol))
         .map(|(index, _)| index)
         .collect()
+}
+
+fn is_declaration_line(line: &str, symbol: &str) -> bool {
+    has_whole_word(line, symbol) && has_declaration_word(line)
 }
 
 fn is_word_char(c: char) -> bool {
