@@ -3051,6 +3051,12 @@
     // Whether opening a chat also opens the task's or project's default note beside it.
     "open_default_with_chat": true,
   },
+  "server": {
+    // Whether bongos keeps running after its last window closes. Off by default.
+    "enabled": false,
+    // Whether a tray icon shows while the server runs without a window.
+    "tray": true,
+  },
   "lanes": {
     // Whether lanes are on. On by default. While it is off, no engine host starts and it only
     // says "lanes are off (lanes.enabled)".

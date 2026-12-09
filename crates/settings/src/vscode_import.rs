@@ -238,6 +238,7 @@ impl VsCodeSettings {
             notion: None,
             workflows: None,
             lanes: None,
+            server: None,
             scratch: None,
             notes: None,
             graph_edits: None,

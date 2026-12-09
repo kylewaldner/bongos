@@ -296,6 +296,9 @@ pub struct SettingsContent {
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for the long-lived server: one bongos instance that outlives its windows.
+    pub server: Option<ServerSettingsContent>,
+
     /// Settings for scratch notes: quick notes kept outside any project.
     pub scratch: Option<ScratchSettingsContent>,
 
@@ -1825,6 +1828,20 @@ pub struct NotesSettingsContent {
     ///
     /// Default: true
     pub open_default_with_chat: Option<bool>,
+}
+
+/// Settings for the long-lived server.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ServerSettingsContent {
+    /// Whether bongos keeps running after its last window closes.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Whether a tray icon shows while the server runs without a window.
+    ///
+    /// Default: true
+    pub tray: Option<bool>,
 }
 
 /// Settings for lanes.
