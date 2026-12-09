@@ -141,6 +141,79 @@ async fn descriptions_are_written_and_visibility_is_not(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn two_quick_toggles_end_shared_and_a_new_note_follows_the_diagram(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    // Waits for the first load, which the toggles read.
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+
+    // Both are queued before either is written; the second sees what the first wrote.
+    let (first, second) = cx.update(|cx| {
+        (
+            toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx),
+            toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx),
+        )
+    });
+    assert_eq!(first.await.unwrap(), Visibility::HumanOnly);
+    assert_eq!(second.await.unwrap(), Visibility::Shared);
+    assert_eq!(
+        manifest_entry(&task, "diagrams/flow.canvas").and_then(|(_, visibility)| visibility),
+        Some(Visibility::Shared)
+    );
+
+    // Hidden and written at once: the note decides on the writer's turn, after the toggle.
+    let (toggle, note) = cx.update(|cx| {
+        (
+            toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx),
+            write_box_note(
+                &work,
+                keyboard(),
+                "l1",
+                &task,
+                "flow",
+                "b",
+                "# Box b\n".to_string(),
+                cx,
+            ),
+        )
+    });
+    assert_eq!(toggle.await.unwrap(), Visibility::HumanOnly);
+    let key = note.await.unwrap();
+    assert!(task.join(&key).is_file());
+    assert_eq!(
+        manifest_entry(&task, &key).and_then(|(_, visibility)| visibility),
+        Some(Visibility::HumanOnly)
+    );
+
+    // A note of a shared diagram is written without a manifest entry.
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx))
+        .await
+        .unwrap();
+    let shared = cx
+        .update(|cx| {
+            write_box_note(
+                &work,
+                keyboard(),
+                "l1",
+                &task,
+                "flow",
+                "c",
+                "# Box c\n".to_string(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    assert!(task.join(&shared).is_file());
+    assert_eq!(manifest_entry(&task, &shared), None);
+    assert!(shared_paths(&task).contains(&shared));
+}
+
+#[gpui::test]
 async fn human_only_hides_the_canvas_and_its_notes_from_the_session_context(
     cx: &mut TestAppContext,
 ) {

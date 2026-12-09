@@ -5,6 +5,7 @@
 //! diagram gets its human-only entry before its file appears.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_diagram_model::Diagram;
 use bongos_diagram_model::notes::note_path;
@@ -147,8 +148,9 @@ pub fn set_visibility(
 
 /// `diagram: toggle human-only`: the diagram `slug` of the task `task_id` and every note of it
 /// become human-only, or shared again when the diagram is human-only now, in one write.
-/// `box_notes` are the notes its boxes name (see [`box_notes`]). Resolves with the visibility
-/// written.
+/// `box_notes` are the notes its boxes name (see [`box_notes`]). The direction is decided on the
+/// writer's turn, from the tree as it is then, so toggles queued one after another alternate.
+/// Resolves with the visibility written.
 pub fn toggle_human_only(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -157,44 +159,40 @@ pub fn toggle_human_only(
     box_notes: Vec<String>,
     cx: &mut App,
 ) -> Task<Result<Visibility, WriteError>> {
-    let snapshot = work.read(cx).snapshot();
-    let Some(task) = snapshot
-        .as_deref()
-        .and_then(|tree| tree.task_by_id(task_id))
-    else {
-        return Task::ready(Err(WriteError::Refused(format!(
-            "no task {task_id} is loaded"
-        ))));
-    };
-    let visibility = match diagram_visibility(task, slug) {
-        Visibility::HumanOnly => Visibility::Shared,
-        Visibility::Shared => Visibility::HumanOnly,
-    };
     let (id, slug) = (task_id.to_string(), slug.to_string());
+    // The visibility of the command's last run, the one that was applied.
+    let chosen = Arc::new(Mutex::new(None));
     let write = work.update(cx, |work, cx| {
-        work.write_with_files(
+        let chosen = chosen.clone();
+        work.write(
             ctx,
             move |tree, ctx| {
                 let task = tree
                     .task_by_id(&id)
                     .ok_or_else(|| format!("no task {id} is loaded"))?;
+                let visibility = match diagram_visibility(task, &slug) {
+                    Visibility::HumanOnly => Visibility::Shared,
+                    Visibility::Shared => Visibility::HumanOnly,
+                };
+                *chosen.lock().unwrap_or_else(PoisonError::into_inner) = Some(visibility);
                 let keys = diagram_keys(task, &slug, &box_notes);
                 set_visibility(tree, ctx, &id, &keys, visibility)
             },
-            || Ok::<_, WriteError>(()),
             cx,
         )
     });
     cx.background_spawn(async move {
         write.await?;
-        Ok(visibility)
+        let visibility = *chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        visibility.ok_or_else(|| WriteError::Failed("the visibility was not chosen".to_string()))
     })
 }
 
 /// Writes `text` as the note of the box `box_id` of the diagram `slug` of the task `task_id`
-/// (in `task_dir`), unless the note is there already. When the diagram is human-only the note's
-/// manifest entry is written human-only first, on the same turn of the work store's writer, so
-/// the file is never shared for a moment. Resolves with the note's key, the path its box names.
+/// (in `task_dir`), unless the note is there already. Whether the diagram is human-only is decided
+/// on the work store writer's turn, from the tree as it is then; when it is, the note's manifest
+/// entry is written human-only first, on that same turn, so the file is never shared for a
+/// moment. Resolves with the note's key, the path its box names.
 pub fn write_box_note(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -207,43 +205,54 @@ pub fn write_box_note(
 ) -> Task<Result<String, WriteError>> {
     let key = note_path(slug, box_id);
     let path = task_dir.join(&key);
-    let snapshot = work.read(cx).snapshot();
-    let hidden = snapshot
-        .as_deref()
-        .and_then(|tree| tree.task_by_id(task_id))
-        .is_some_and(|task| diagram_visibility(task, slug) == Visibility::HumanOnly);
     let op = move || write_note_file(&path, &text);
-    let id = task_id.to_string();
-    if hidden {
-        let entry = key.clone();
-        let write = work.update(cx, |work, cx| {
-            work.write_with_files(
-                ctx,
-                move |tree, ctx| {
-                    set_visibility(
+    let (id, slug, entry) = (task_id.to_string(), slug.to_string(), key.clone());
+    let write = work.update(cx, |work, cx| {
+        work.write_with_files(
+            ctx,
+            move |tree, ctx| {
+                let task = tree
+                    .task_by_id(&id)
+                    .ok_or_else(|| format!("no task {id} is loaded"))?;
+                match diagram_visibility(task, &slug) {
+                    Visibility::HumanOnly => set_visibility(
                         tree,
                         ctx,
                         &id,
                         std::slice::from_ref(&entry),
                         Visibility::HumanOnly,
-                    )
-                },
-                op,
-                cx,
-            )
-        });
-        cx.background_spawn(async move {
-            let (_, written) = write.await?;
-            written.ok_or_else(|| WriteError::Failed("the note was not written".to_string()))?;
-            Ok(key)
-        })
-    } else {
-        let write = work.update(cx, |work, cx| work.write_files(ctx, &id, op, cx));
-        cx.background_spawn(async move {
-            write.await?;
-            Ok(key)
-        })
-    }
+                    ),
+                    Visibility::Shared => note_only(task, ctx, &entry),
+                }
+            },
+            op,
+            cx,
+        )
+    });
+    cx.background_spawn(async move {
+        let (_, written) = write.await?;
+        written.ok_or_else(|| WriteError::Failed("the note was not written".to_string()))?;
+        Ok(key)
+    })
+}
+
+/// The change of a note of a shared diagram: no manifest write, only the note file, which the
+/// files step writes. Refused as any command on `task` would be.
+fn note_only(task: &WorkTask, ctx: &WorkContext, key: &str) -> Outcome {
+    task.check_writable()
+        .map_err(|refused| refused.to_string())?;
+    Ok(Change {
+        dir: task.dir.clone(),
+        writes: Vec::new(),
+        entry: HistoryEntry {
+            at: ctx.at,
+            by: ctx.by.clone(),
+            event: "diagram note written".to_string(),
+            detail: Some(key.to_string()),
+            extra: Extra::new(),
+        },
+        moves: Vec::new(),
+    })
 }
 
 fn write_note_file(path: &PathBuf, text: &str) -> Result<(), WriteError> {
