@@ -2549,6 +2549,7 @@ dependencies = [
  "serde_json",
  "settings",
  "tempfile",
+ "text",
  "theme",
  "theme_settings",
  "ui",

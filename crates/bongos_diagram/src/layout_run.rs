@@ -117,5 +117,21 @@ pub fn layout_edits(
     Ok(edits)
 }
 
+/// Lays `diagram` out in its own direction and writes the place and size of every box back into
+/// it. Pinned boxes keep their stored corner.
+pub fn apply(diagram: &mut Diagram) -> Result<(), LayoutError> {
+    let direction = direction_of(diagram);
+    let output = DugongEngine.layout(&layout_input(diagram, direction, false))?;
+    for node in &mut diagram.nodes {
+        if let Some(rect) = output.boxes.get(&node.id) {
+            node.x = serde_json::Number::from(rect.x.round() as i64);
+            node.y = serde_json::Number::from(rect.y.round() as i64);
+            node.width = serde_json::Number::from(rect.width.round() as i64);
+            node.height = serde_json::Number::from(rect.height.round() as i64);
+        }
+    }
+    Ok(())
+}
+
 /// Registers this part of diagrams.
 pub fn register(_cx: &mut App) {}
