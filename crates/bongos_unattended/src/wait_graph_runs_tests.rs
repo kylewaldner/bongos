@@ -222,10 +222,7 @@ fn a_three_hop_cycle_makes_the_wait_cannot_arrive(cx: &mut TestAppContext) {
         text.contains("the parser") && text.contains("the grammar"),
         "{text}"
     );
-    assert_eq!(
-        world.cannot_arrive(1),
-        vec![CannotArrive::Other { text }]
-    );
+    assert_eq!(world.cannot_arrive(1), vec![CannotArrive::Other { text }]);
     assert!(world.parked(1), "the step stays parked");
     let waiting = world.waiting(1, cx).expect("waiting");
     assert!(matches!(
@@ -428,12 +425,13 @@ fn a_failed_write_waits_for_the_next_publish(cx: &mut TestAppContext) {
 // the graph off.
 #[test]
 fn the_tab_row_shows_the_arrival_and_the_chain_only_when_the_graph_has_them() {
+    let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
     let mut row = WaitingRow::for_you("r1", "work#1", WaitingKind::Prerequisite, "text".into(), "");
-    let plain = wait_text(&row, chrono::Utc::now());
+    let plain = wait_text(&row, now);
     assert!(!plain.contains("arrival"), "{plain}");
     row.arrival = Some("will arrive: next the grammar".to_string());
     row.chain = Some("the parser waits for the grammar".to_string());
-    let shown = wait_text(&row, chrono::Utc::now());
+    let shown = wait_text(&row, now);
     assert!(
         shown.contains("(will arrive: next the grammar; the parser waits for the grammar)"),
         "{shown}"

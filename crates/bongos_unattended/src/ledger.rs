@@ -579,20 +579,22 @@ fn read_events(attempt: &std::path::Path) -> Vec<Event> {
 
 /// Rebuilds the rows of `run` in the ledger of its project, where this process is the writer.
 pub fn run_changed(run: &str, cx: &mut App) {
-    let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
-        return;
-    };
-    let Some(project) = engine.run_project_id(run) else {
-        return;
-    };
-    let Some(ledger) = ledger_of(&project, cx) else {
-        return;
-    };
+    if let Some(project) = rebuild_run_rows(run, cx) {
+        crate::waiting::refresh_waiting(&project, cx);
+    }
+}
+
+/// The rows of `run` rebuilt, without refreshing the waiting rows; the project the rows are of, when
+/// this process wrote them.
+fn rebuild_run_rows(run: &str, cx: &mut App) -> Option<String> {
+    let engine = cx.try_global::<WorkflowEngine>().cloned()?;
+    let project = engine.run_project_id(run)?;
+    let ledger = ledger_of(&project, cx)?;
     let (record, state, attempt) = {
         let lifecycle = engine.lifecycle();
         let (Some(record), Some(state)) = (lifecycle.record(run).cloned(), lifecycle.state(run))
         else {
-            return;
+            return None;
         };
         (record, state, lifecycle.current_attempt_dir(run))
     };
@@ -615,7 +617,7 @@ pub fn run_changed(run: &str, cx: &mut App) {
     if let Err(error) = ledger.rebuild_run(&record, &state, &events, &with) {
         log::error!("ledger: rebuilding the rows of run {run}: {error:#}");
     }
-    crate::waiting::refresh_waiting(&project, cx);
+    Some(project)
 }
 
 /// With the wait graph on, the keys of `state`'s prerequisite waits whose arrival is "cannot
@@ -652,8 +654,12 @@ pub(crate) fn rebuild_parked_runs(project: &str, cx: &mut App) {
         .filter(|facts| !facts.state.prereq_waits.is_empty())
         .map(|facts| facts.run)
         .collect();
+    let mut rebuilt = false;
     for run in parked {
-        run_changed(&run, cx);
+        rebuilt |= rebuild_run_rows(&run, cx).is_some();
+    }
+    if rebuilt {
+        crate::waiting::refresh_waiting(project, cx);
     }
 }
 
