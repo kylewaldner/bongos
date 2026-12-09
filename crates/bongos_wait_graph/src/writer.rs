@@ -64,8 +64,9 @@ struct Project {
     /// A rebuild is scheduled or running.
     rebuilding: bool,
     snapshot: Option<Arc<GraphSnapshot>>,
-    /// Each source's last successful facts, kept for a rebuild in which it fails.
-    last_facts: HashMap<String, Facts>,
+    /// Each source's last successful facts (by registration index), kept for a rebuild in which
+    /// it fails.
+    last_facts: HashMap<usize, Facts>,
     #[cfg(test)]
     rebuilds: usize,
 }
@@ -230,6 +231,21 @@ impl State {
         }
     }
 
+    /// Sets the owner-edge cell to every project's current owner edges, projects in name order.
+    fn publish_owner_edges(&self) {
+        let mut names: Vec<&String> = self.projects.keys().collect();
+        names.sort();
+        let all: Vec<OwnerEdge> = names
+            .into_iter()
+            .filter_map(|name| self.projects[name].snapshot.as_ref())
+            .flat_map(|snapshot| snapshot.owner_edges.iter().cloned())
+            .collect();
+        *self
+            .owner_edges
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = all;
+    }
+
     /// Starts a rebuild of `project`: clears its dirty flag and asks every source for facts.
     /// `None` (and the rebuild ends) with the wait graph off or no source registered.
     fn begin(
@@ -275,17 +291,17 @@ impl State {
         let entry = self.projects.entry(project.to_string()).or_default();
         let mut merged = Facts::default();
         let mut partial = Vec::new();
-        for (name, result) in results {
+        for (index, (name, result)) in results.into_iter().enumerate() {
             match result {
                 Ok(facts) => {
-                    entry.last_facts.insert(name.clone(), facts);
+                    entry.last_facts.insert(index, facts);
                 }
                 Err(error) => {
                     log::warn!("wait graph source {name} failed for {project}: {error:#}");
                     partial.push(name.clone());
                 }
             }
-            if let Some(facts) = entry.last_facts.get(&name) {
+            if let Some(facts) = entry.last_facts.get(&index) {
                 merged.items.extend(facts.items.iter().cloned());
                 merged.edges.extend(facts.edges.iter().cloned());
             }
@@ -297,10 +313,6 @@ impl State {
                 edge.project = project.to_string();
             }
         }
-        *self
-            .owner_edges
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot.owner_edges.clone();
         entry.snapshot = Some(Arc::new(snapshot));
         #[cfg(test)]
         {
@@ -310,6 +322,7 @@ impl State {
         if !again {
             entry.rebuilding = false;
         }
+        self.publish_owner_edges();
         cx.notify();
         again
     }
