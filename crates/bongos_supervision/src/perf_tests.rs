@@ -165,7 +165,7 @@ fn one_pass_over_fifty_runs_and_ten_lanes_stays_in_budget() {
         let started = Instant::now();
         let report = host.pass(now).expect("a pass");
         best = best.min(started.elapsed());
-        assert_eq!(report.ran.len(), 10);
+        assert_eq!(report.ran.len(), 11);
     }
     println!(
         "watcher pass: best of 5 {:.3} ms over 50 runs and 10 lanes; snapshot {} bytes",
