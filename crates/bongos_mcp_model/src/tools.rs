@@ -48,7 +48,7 @@ fn validate_as<T: DeserializeOwned>(arguments: Value) -> Result<(), String> {
     parse_input::<T>(arguments).map(|_| ())
 }
 
-const fn tool<T: JsonSchema + DeserializeOwned>(
+pub(crate) const fn tool<T: JsonSchema + DeserializeOwned>(
     name: &'static str,
     description: &'static str,
     callers: Callers,

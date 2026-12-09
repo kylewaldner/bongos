@@ -361,3 +361,63 @@ fn config_renders_the_client_entry() {
     assert_eq!(server["env"]["BONGOS_MCP_SOCKET"], "/run/bongos/mcp.sock");
     assert_eq!(server["env"]["BONGOS_MCP_TOKEN"], "secret-token");
 }
+
+fn proposal(root: Value) -> Value {
+    json!({ "root": root })
+}
+
+#[test]
+fn propose_input_refuses_bad_fields_naming_the_path() {
+    let child = |extra: Value| {
+        let mut child = json!({ "label": "a", "goal": "do a" });
+        child
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        child
+    };
+    let root = |child: Value| proposal(json!({ "label": "r", "goal": "g", "children": [child] }));
+
+    let ok = parse_input::<ProposeTasksInput>(root(child(json!({}))));
+    assert!(ok.is_ok(), "{ok:?}");
+
+    let unknown = parse_input::<ProposeTasksInput>(root(child(json!({ "surprise": 1 }))));
+    assert!(unknown.unwrap_err().contains("surprise"));
+
+    let wrong = parse_input::<ProposeTasksInput>(root(child(json!({ "keeps_work": "yes" }))));
+    assert!(wrong.unwrap_err().contains("root.children[0].keeps_work"));
+
+    let missing = parse_input::<ProposeTasksInput>(root(json!({ "label": "a" })));
+    let error = missing.unwrap_err();
+    assert!(
+        error.contains("root.children[0]") && error.contains("`goal`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn propose_result_must_be_one_string() {
+    let arguments = proposal(json!({ "label": "r", "goal": "g", "result": ["a", "b"] }));
+    let error = parse_input::<ProposeTasksInput>(arguments).unwrap_err();
+    assert!(error.contains("root.result"), "{error}");
+}
+
+#[test]
+fn propose_schema_serializes_with_a_recursive_children_ref() {
+    let schema = PROPOSE_TASKS.input_schema();
+    let text = serde_json::to_string(&schema).unwrap();
+    let task = &schema["$defs"]["ProposedTask"];
+    assert_eq!(
+        task["properties"]["children"]["items"]["$ref"], "#/$defs/ProposedTask",
+        "{text}"
+    );
+}
+
+#[test]
+fn propose_tasks_is_a_hidden_write_tool_for_any_caller() {
+    assert_eq!(PROPOSE_TASKS.name, "propose_tasks");
+    assert!(PROPOSE_TASKS.write);
+    assert_eq!(PROPOSE_TASKS.callers, Callers::Any);
+    assert_eq!(TOOLS.len(), 10);
+    assert!(TOOLS.iter().all(|tool| tool.name != PROPOSE_TASKS.name));
+}
