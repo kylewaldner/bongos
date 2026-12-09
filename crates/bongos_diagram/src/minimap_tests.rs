@@ -205,10 +205,7 @@ async fn the_minimap_is_off_toggles_and_is_still_on_when_the_tab_opens_again(
     reopened.update(cx, |view, cx| view.toggle_minimap(cx));
     cx.run_until_parked();
     reopened.read_with(cx, |view, _| assert!(!view.minimap_shown()));
-    assert_eq!(
-        view_state::read_diagram(&file, "flow").minimap,
-        Some(false)
-    );
+    assert_eq!(view_state::read_diagram(&file, "flow").minimap, Some(false));
 }
 
 fn open<'a>(
