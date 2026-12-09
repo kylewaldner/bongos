@@ -266,6 +266,7 @@ impl PrereqWaits {
         pick: impl Fn(&RunFacts, &WorkTree) -> bool,
         cx: &mut App,
     ) -> Task<()> {
+        crate::wait_graph_runs::poke(project, cx);
         let runs = self.0.sources.runs(project, cx);
         if !runs.iter().any(|run| !run.state.prereq_waits.is_empty()) {
             return Task::ready(());
