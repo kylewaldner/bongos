@@ -78,6 +78,7 @@ fn acknowledged(
         Some(RunOutcome::Pr { url, .. }) => json!({ "kind": "pull_request", "url": url }),
         Some(RunOutcome::Document { path }) => json!({ "kind": "document", "path": path }),
         Some(RunOutcome::Tasks { path }) => json!({ "kind": "tasks", "path": path }),
+        Some(RunOutcome::MergedPr { url }) => json!({ "kind": "merged_pr", "url": url }),
         None => json!({ "kind": "none" }),
     };
     let delivered = match delivered {

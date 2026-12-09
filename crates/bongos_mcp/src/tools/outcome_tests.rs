@@ -48,6 +48,7 @@ impl OutcomeReporter for FakeRun {
                 }
                 Some(RunOutcome::Pr { url, .. }) => Some(Delivered::Pr { url: url.clone() }),
                 Some(RunOutcome::Tasks { .. }) => return Err("not exercised".to_string()),
+                Some(RunOutcome::MergedPr { .. }) => None,
             };
             self.marked.borrow_mut().push(key.clone());
             self.recorded.borrow_mut().extend(outcome);
