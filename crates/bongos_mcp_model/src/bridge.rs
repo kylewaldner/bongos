@@ -596,6 +596,7 @@ mod tests {
             custom_data_dir: false,
             uid: 0,
             pid: 1,
+            host: false,
         }
     }
 

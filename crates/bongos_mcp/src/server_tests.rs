@@ -14,7 +14,8 @@ use ::fs::RealFs;
 use bongos_chat::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
 use bongos_chat_model::Agent;
 use bongos_mcp_model::{
-    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, socket_file_name,
+    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, host_socket_file_name,
+    socket_file_name,
 };
 use bongos_work::{WorkDirs, WorkSettings, WorkStore, WorkStoreEvent};
 use bongos_work_model::{AuthorKind, layout};
@@ -166,6 +167,7 @@ impl Env {
                 custom_data_dir: true,
                 uid: current_uid(),
                 pid: std::process::id(),
+                host: headless,
             },
             data_dir,
             exe: PathBuf::from("/opt/bongos/bin/bongos"),
@@ -207,7 +209,17 @@ impl Env {
     /// Waits for the status to become `wanted`.
     async fn status_becomes(&self, cx: &mut TestAppContext, wanted: ServerStatus) {
         while self.status(cx) != wanted {
-            self.statuses.recv().await.unwrap();
+            let event = smol::future::or(async { Some(self.statuses.recv().await) }, async {
+                cx.background_executor.timer(HANG_GUARD / 2).await;
+                None
+            })
+            .await;
+            match event {
+                Some(received) => {
+                    received.unwrap();
+                }
+                None => panic!("hang guard: the status never became {wanted:?}"),
+            }
         }
     }
 
@@ -240,6 +252,7 @@ impl Env {
             task: task.to_string(),
             project: Some(self.project.clone()),
             mcp_scope: self.project.join(task),
+            scope: bongos_workflow_model::McpScope::Task,
             try_dir: self.base.join("tries").join(run),
         }
     }
@@ -675,7 +688,14 @@ async fn server_logs_every_call_and_refusal(cx: &mut TestAppContext) {
     assert_eq!(refused, "unknown token");
     // The refused connection is logged once the server has seen its event.
     loop {
-        if let McpLogEvent::Recorded(entry) = events.recv().await.unwrap()
+        let event = smol::future::or(async { Some(events.recv().await) }, async {
+            cx.background_executor.timer(HANG_GUARD / 2).await;
+            None
+        })
+        .await
+        .expect("hang guard: the refused connection was never logged")
+        .unwrap();
+        if let McpLogEvent::Recorded(entry) = event
             && entry.tool.is_none()
         {
             break;
@@ -821,7 +841,7 @@ async fn server_engine_host_node_reports_to_its_own_engine(cx: &mut TestAppConte
     let socket = env.socket(cx);
     assert_eq!(
         socket.file_name().unwrap().to_str().unwrap(),
-        socket_file_name(std::process::id())
+        host_socket_file_name(std::process::id())
     );
     // The host launches a node of a run its engine does not hold (it finished and was unloaded):
     // the real engine refuses the report, and the refusal is the tool's answer.

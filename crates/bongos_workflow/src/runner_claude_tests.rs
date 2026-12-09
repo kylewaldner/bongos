@@ -166,6 +166,7 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         outcome_channel: false,
         task_id: "task-1".to_string(),
         task_dir: root.join("task"),
+        mcp_scope: definition.mcp_scope,
         node_result: try_dir.join("node-result.json"),
         session_id: SESSION.to_string(),
         confinement: None,

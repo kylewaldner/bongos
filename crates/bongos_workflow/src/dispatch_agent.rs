@@ -130,6 +130,7 @@ impl NodeKind for AgentNodes {
             outcome_channel: definition_node.outcome_channel.is_some(),
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
+            mcp_scope: node.definition.mcp_scope,
             session_id: new_id(),
             confinement,
             env: binding.setup.env_edits(),

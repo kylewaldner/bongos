@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,7 @@ use bongos_mcp_model::{
     SessionKind, SocketDirInputs, SystemClock, ToolSpec, bind_socket, dispatch, tool_error_reply,
 };
 use bongos_work::WorkStore;
+use bongos_workflow_model::McpScope;
 use bongos_workflow::launch_extras::{
     self as node_seam, NodeLaunchExtras, NodeLaunchExtrasOutput, NodeLaunchInfo,
 };
@@ -132,7 +133,10 @@ impl ServerOptions {
             PathBuf::from("bongos")
         });
         Self {
-            socket: SocketDirInputs::from_env(dirs.data_dir.clone(), dirs.custom_data_dir),
+            socket: SocketDirInputs {
+                host: headless,
+                ..SocketDirInputs::from_env(dirs.data_dir.clone(), dirs.custom_data_dir)
+            },
             data_dir: dirs.data_dir,
             exe,
             clock: Arc::new(SystemClock),
@@ -192,8 +196,7 @@ pub fn chat_identity(chat: &ChatLaunchInfo, name: String) -> SessionIdentity {
     }
 }
 
-/// The session of one node try. The seam is not told the workflow's `mcp_scope`, so a step
-/// session has task scope.
+/// The session of one node try; its scope is the workflow's `mcp_scope`.
 pub fn node_identity(node: &NodeLaunchInfo) -> SessionIdentity {
     let key = node.node.to_string();
     SessionIdentity {
@@ -202,7 +205,10 @@ pub fn node_identity(node: &NodeLaunchInfo) -> SessionIdentity {
             run: node.run.clone(),
             node: key.clone(),
             workflow: node.workflow.clone(),
-            scope: Scope::Task,
+            scope: match node.scope {
+                McpScope::Task => Scope::Task,
+                McpScope::Project => Scope::Project,
+            },
         },
         project: node.project.as_deref().and_then(dir_name),
         task: Some(node.task.clone()),
@@ -652,7 +658,7 @@ impl McpService {
 
     /// Stops listening: closes every connection and removes the socket. Registrations and the
     /// manual token are kept.
-    pub fn stop(&mut self, _cx: &mut Context<Self>) {
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(running) = self.running.take() {
             let path = running.path.clone();
             drop(running);
@@ -668,6 +674,14 @@ impl McpService {
             SERVER_OFF
         };
         *self.shared.reach.lock() = Err(reason.to_string());
+        let status = if self.enabled {
+            ServerStatus::Down {
+                reason: SERVER_STOPPED.to_string(),
+            }
+        } else {
+            ServerStatus::Off
+        };
+        self.set_status(status, cx);
     }
 
     /// Stops and starts again on the same socket path, so bridges resume their sessions.
@@ -805,14 +819,27 @@ impl McpService {
         self.options.data_dir.join(LOG_DIR).join(MANUAL_TOKEN_FILE)
     }
 
-    /// Registers the manual token on file, if there is one and it is not registered yet.
+    /// Registers the manual token on file, if there is a valid one and it is not registered yet.
+    /// A cached token whose file is gone is dropped, so the next request mints a new one. A file
+    /// that is not 64 hex digits or not mode 0600 is ignored (and replaced when minting).
     fn load_manual_token(&mut self) {
+        let path = self.manual_token_path();
+        if !path.exists() {
+            self.manual = None;
+            return;
+        }
         if self.manual.is_some() {
             return;
         }
-        if let Ok(text) = fs::read_to_string(self.manual_token_path()) {
+        let private = fs::metadata(&path)
+            .map(|meta| meta.permissions().mode() & 0o777 == 0o600)
+            .unwrap_or(false);
+        if !private {
+            return;
+        }
+        if let Ok(text) = fs::read_to_string(&path) {
             let secret = text.trim();
-            if !secret.is_empty() {
+            if secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 self.manual = Some(
                     self.shared
                         .registry
@@ -858,6 +885,7 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
         .open(path)?;
     file.write_all(text.as_bytes())?;
     file.write_all(b"\n")?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
     file.sync_all()
 }
 
