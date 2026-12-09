@@ -2961,6 +2961,7 @@ name = "bongos_mcp"
 version = "0.1.0"
 dependencies = [
  "bongos_mcp_model",
+ "bongos_work_model",
  "gpui",
  "libc",
  "log",
