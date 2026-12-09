@@ -201,6 +201,29 @@ fn scopes_and_slugs() {
 }
 
 #[test]
+fn the_symbol_at_point_is_the_innermost_one_holding_the_row() {
+    let symbols = vec![
+        ("impl Shop".to_string(), 0, 30),
+        ("fn checkout".to_string(), 4, 12),
+        ("fn refund".to_string(), 14, 20),
+    ];
+    assert_eq!(
+        symbol_at("src/a.rs", &symbols, 6).as_deref(),
+        Some("src/a.rs:5-13 (fn checkout)")
+    );
+    assert_eq!(
+        symbol_at("src/a.rs", &symbols, 13).as_deref(),
+        Some("src/a.rs:1-31 (impl Shop)")
+    );
+    assert_eq!(symbol_at("src/a.rs", &symbols, 31), None);
+    assert_eq!(symbol_at("src/a.rs", &[], 0), None);
+    assert_eq!(
+        slug_for("src/a.rs:5-13 (fn checkout)"),
+        "diagram-src-a-rs-5-13-fn-checkout"
+    );
+}
+
+#[test]
 fn the_newest_draft_is_found() {
     let fixture = Fixture::new();
     for name in [

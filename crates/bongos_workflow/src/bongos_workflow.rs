@@ -46,6 +46,8 @@ pub mod runner_program;
 pub mod runs_panel;
 pub mod runtime;
 mod sandbox_switch;
+#[cfg(any(test, feature = "test-support"))]
+pub mod scripted;
 mod settings;
 pub mod shipped;
 pub mod sources;

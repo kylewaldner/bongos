@@ -839,6 +839,14 @@ impl ReviewView {
         self.session.read(cx).key().clone()
     }
 
+    /// The head commit of the pull request, once its data is loaded.
+    pub fn head(&self, cx: &App) -> Option<String> {
+        self.session
+            .read(cx)
+            .data()
+            .map(|data| data.pr.head_oid.clone())
+    }
+
     /// The diff of the open file, once the tab is in a workspace.
     pub fn diff(&self) -> Option<&Entity<DiffSurface>> {
         self.diff.as_ref()

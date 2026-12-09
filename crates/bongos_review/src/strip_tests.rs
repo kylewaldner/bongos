@@ -380,6 +380,41 @@ async fn a_moved_head_marks_the_explanation_stale_and_suffixes_its_description(
 }
 
 #[gpui::test]
+async fn a_recorded_diagram_gets_its_chip_and_goes_stale_when_the_head_moves(
+    cx: &mut TestAppContext,
+) {
+    let rig = rig(TASK, cx).await;
+    cx.update(|cx| ReviewArtifactKinds::register("diagram", IconName::ListTree, cx));
+    let file = "diagrams/pr-structure.canvas";
+    rig.view.update(cx, |view, cx| {
+        view.record_artifact(provenance(file, kind_of_output(file).unwrap(), "x"), cx)
+    });
+    cx.run_until_parked();
+
+    let chip = rig
+        .view
+        .read_with(cx, |view, _| view.artifact_chips()[0].clone());
+    assert_eq!(chip.title, "pr-structure.canvas");
+    assert_eq!(chip.kind, "diagram");
+    assert_eq!(chip.icon, IconName::ListTree);
+    assert!(!chip.stale);
+
+    let moved = HeadMoved {
+        old: HEAD.into(),
+        new: MOVED.into(),
+        changed_files: vec!["a.rs".into()],
+    };
+    rig.session
+        .update(cx, |_, cx| cx.emit(PrSessionEvent::HeadMoved(moved)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        rig.view.read_with(cx, |view, _| view.stale_artifacts()),
+        [file]
+    );
+}
+
+#[gpui::test]
 async fn regenerate_starts_the_same_workflow_and_leaves_the_old_file(cx: &mut TestAppContext) {
     let world = world(true, cx);
     let rig = rig(LEAF, cx).await;
@@ -513,6 +548,13 @@ fn outputs_are_told_by_their_names_and_findings_by_their_author() {
     assert_eq!(kind_of_output("pr-explanation-x.md"), None);
     assert_eq!(kind_of_output("notes.md"), None);
     assert_eq!(kind_of_output("pr-explanation.txt"), None);
+    assert_eq!(
+        kind_of_output("diagrams/pr-structure.canvas"),
+        Some("diagram")
+    );
+    assert_eq!(kind_of_output("pr-structure.canvas"), Some("diagram"));
+    assert_eq!(kind_of_output("diagrams/.canvas"), None);
+    assert_eq!(kind_of_output("diagrams/pr-structure.json"), None);
 
     let notes = findings_to_notes(FINDINGS_TEXT);
     assert_eq!(notes.len(), 2);
