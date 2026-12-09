@@ -253,3 +253,168 @@ async fn a_moved_head_marks_the_diagram_stale_and_its_hunk_boxes_without_replaci
         "the file is not replaced"
     );
 }
+
+fn write_file(path: &std::path::Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A draft of the structure of the pull request with one box bound to lines of the code.
+const DRAFT: &str = r#"{
+  "schema": "bongos-diagram-draft/1",
+  "title": "Checkout",
+  "boxes": [
+    { "id": "checkout", "title": "checkout", "code": { "path": "src/shop.rs", "start_line": 1, "end_line": 3 } }
+  ],
+  "edges": []
+}"#;
+
+#[gpui::test]
+async fn a_review_run_through_the_engine_records_the_explanation_and_the_diagram(
+    cx: &mut TestAppContext,
+) {
+    use bongos_work::{WorkDirs, WorkSettings, WorkStore};
+    use bongos_work_model::layout;
+    use bongos_workflow::scripted::ScriptedEngine;
+    use bongos_workflow::shipped::{EXPLAIN_AND_DIAGRAM, REVIEW_WORKFLOWS};
+    use bongos_workflow::{RunStatus, StartRequest};
+    use bongos_workflow_model::InputValue;
+    use serde_json::json;
+
+    let rig = rig(cx);
+    cx.executor().allow_parking();
+    let base = std::fs::canonicalize(rig.temp.path()).unwrap();
+    let code = base.join("code");
+    write_file(
+        &code.join("src/shop.rs"),
+        "fn checkout() {}\nfn pay() {}\nfn ship() {}\n",
+    );
+    let work = base.join("work");
+    let project = layout::project_dir(&work, "shop");
+    write_file(
+        &layout::project_file(&project),
+        "schema = 1\ntitle = \"Shop\"\nrepositories = [\"shop\"]\n",
+    );
+    write_file(
+        &layout::task_file(&project),
+        "schema = 1\nid = \"g1\"\ngoal = \"Shop\"\nkind = \"other\"\nstatus = \"open\"\ncreated = 2020-01-01T10:00:00Z\n",
+    );
+    let task_dir = layout::child_dir(&project, "review");
+    write_file(
+        &layout::task_file(&task_dir),
+        &format!(
+            "schema = 1\nid = \"{TASK}\"\ngoal = \"Review\"\nkind = \"other\"\nstatus = \"open\"\n\
+             created = 2020-01-01T10:00:00Z\nbranch = \"task/review\"\nworktree = \"{}\"\n\n\
+             [[todos]]\nname = \"review\"\nstate = \"open\"\nworkflow = \"{EXPLAIN_AND_DIAGRAM}\"\n",
+            code.display()
+        ),
+    );
+    cx.update(|cx| {
+        bongos_review::strip::init(cx);
+        WorkSettings::register(cx);
+        ReviewSettings::register(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.work.get_or_insert_default().enabled = Some(true);
+                content.project_repository.get_or_insert_default().enabled = Some(false);
+                content.workflows.get_or_insert_default().enabled = Some(true);
+                content.review.get_or_insert_default().workflows =
+                    Some(vec![EXPLAIN_AND_DIAGRAM.to_string()]);
+            });
+        });
+        let fs = std::sync::Arc::new(fs::RealFs::new(None, cx.background_executor().clone()));
+        bongos_work::init(fs, WorkDirs::for_test(work.clone()), cx);
+    });
+    let store = cx.update(|cx| WorkStore::global(cx)).unwrap();
+    let (loaded_tx, loaded) = futures::channel::oneshot::channel::<()>();
+    let loaded_tx = std::cell::RefCell::new(Some(loaded_tx));
+    let _hear = cx.update(|cx| {
+        cx.subscribe(&store, move |store, _: &bongos_work::WorkStoreEvent, cx| {
+            if store.read(cx).snapshot().is_some() {
+                if let Some(tx) = loaded_tx.borrow_mut().take() {
+                    tx.send(()).ok();
+                }
+            }
+        })
+    });
+    if cx.update(|cx| store.read(cx).snapshot().is_none()) {
+        loaded.await.unwrap();
+    }
+    // The tab learns the task's folder from the work store, so it is opened once that has loaded.
+    let clock = Arc::new(FakeClock::at_unix_seconds(1_700_000_000));
+    let state_store = ViewStateStore::new(base.join("tab-state"));
+    let session = rig.session.clone();
+    let review = cx.new(|cx| ReviewView::new(session, state_store, clock, cx));
+    let templates: Vec<_> = REVIEW_WORKFLOWS.iter().collect();
+    let scripted = cx.update(|cx| {
+        ScriptedEngine::install(
+            &base.join("engine"),
+            &templates,
+            |runner| {
+                runner
+                    .script("gate_explain", json!({ "run": "yes" }))
+                    .script("explain", json!({ "explanation": "pr-explanation.md" }))
+                    .script("gate_diagram_after", json!({ "run": "yes" }))
+                    .script(
+                        "diagram",
+                        json!({ "diagram": "diagram-draft-pr-structure.json" }),
+                    );
+            },
+            cx,
+        )
+    });
+    let mut request = StartRequest::new(TASK);
+    request.workflow = Some(EXPLAIN_AND_DIAGRAM.to_string());
+    request.overrides.insert(
+        "pr".to_string(),
+        InputValue::Text("acme/shop#7".to_string()),
+    );
+    let run = cx
+        .update(|cx| scripted.start(request, cx))
+        .unwrap_or_else(|refusal| panic!("{}", refusal.message));
+    // The files the agents would have written in the run's worktree.
+    let worktree = scripted
+        .engine
+        .lifecycle()
+        .worktree(&run)
+        .unwrap()
+        .path
+        .clone();
+    write_file(&worktree.join("pr-explanation.md"), "# What it does\n");
+    write_file(&worktree.join("diagram-draft-pr-structure.json"), DRAFT);
+    for _ in 0..100 {
+        cx.update(|cx| scripted.step(cx));
+        cx.run_until_parked();
+        let status = scripted.engine.lifecycle().status(&run);
+        match status {
+            Some(RunStatus::Succeeded) => break,
+            Some(RunStatus::WaitingOnYou) => cx.update(|cx| scripted.approve_merge(&run, cx)),
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        scripted.engine.lifecycle().status(&run),
+        Some(RunStatus::Succeeded)
+    );
+    assert!(
+        canvas_path(&task_dir, REVIEW_SLUG).is_file(),
+        "the draft became a canvas"
+    );
+    let mut titles: Vec<_> = review.read_with(cx, |view, _| {
+        view.artifact_chips()
+            .iter()
+            .map(|chip| (chip.title.clone(), chip.kind.clone()))
+            .filter(|(_, kind)| kind != "notes")
+            .collect()
+    });
+    // Which part records first depends on the order the observers were registered in.
+    titles.sort();
+    assert_eq!(
+        titles,
+        [
+            ("pr-explanation.md".to_string(), "explanation".to_string()),
+            ("pr-structure.canvas".to_string(), "diagram".to_string()),
+        ]
+    );
+}
