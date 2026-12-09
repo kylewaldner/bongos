@@ -95,7 +95,8 @@
   {
     "context": "NotebookEditor",
     "bindings": {
-      "ctrl-c m": "notebook::AddMarkdownBlock",
+      // Not `ctrl-c m`: that is the prefix of the `mcp` chords in the Workspace.
+      "ctrl-c b": "notebook::AddMarkdownBlock",
       "ctrl-c r": "notebook::RestartKernel",
     },
   },

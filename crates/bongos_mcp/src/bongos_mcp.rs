@@ -89,12 +89,12 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn mcp_is_off_by_default(cx: &mut TestAppContext) {
+    fn mcp_is_on_by_default(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = SettingsStore::test(cx);
             cx.set_global(store);
             McpSettings::register(cx);
-            assert!(!McpSettings::get_global(cx).enabled);
+            assert!(McpSettings::get_global(cx).enabled);
         });
     }
 }

@@ -3036,9 +3036,9 @@
     "open_default_with_chat": true,
   },
   "mcp": {
-    // Whether the IDE MCP server is on. Off by default. While it is off, no socket is opened
+    // Whether the IDE MCP server is on. On by default. While it is off, no socket is opened
     // and agent sessions get no IDE tools.
-    "enabled": false,
+    "enabled": true,
   },
   "lanes": {
     // Whether lanes are on. On by default. While it is off, no engine host starts and it only

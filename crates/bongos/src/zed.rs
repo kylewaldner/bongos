@@ -44,6 +44,8 @@ mod mark_keymap_tests;
 #[cfg(test)]
 mod markdown_keymap_tests;
 #[cfg(test)]
+mod mcp_keymap_tests;
+#[cfg(test)]
 mod meanings_tests;
 #[cfg(test)]
 mod meta_key_docs_tests;

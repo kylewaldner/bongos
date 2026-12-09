@@ -1809,7 +1809,7 @@ pub struct McpSettingsContent {
     /// Whether the IDE MCP server is on. While it is off, no socket is opened and agent
     /// sessions get no IDE tools.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
 }
 

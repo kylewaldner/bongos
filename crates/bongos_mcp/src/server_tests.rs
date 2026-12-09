@@ -458,6 +458,15 @@ async fn server_start_failure_is_down_and_seams_answer_the_reason(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn started_server_socket_is_0600_in_a_0700_directory(cx: &mut TestAppContext) {
+    let env = Env::new(cx, true, false).await;
+    let socket = env.socket(cx);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&socket), 0o600);
+    assert_eq!(mode(socket.parent().unwrap()), 0o700);
+}
+
+#[gpui::test]
 async fn server_restart_keeps_sessions_token_and_path(cx: &mut TestAppContext) {
     let env = Env::new(cx, true, false).await;
     env.status_becomes(cx, ServerStatus::Up { clients: 0 })

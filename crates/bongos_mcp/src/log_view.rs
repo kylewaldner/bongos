@@ -69,6 +69,16 @@ pub fn task_ids(entry: &LogEntry) -> Vec<String> {
                         {
                             found.push(id.clone())
                         }
+                        // Tool results carry the task as an object: `{"task": {"id": "t-1"}}`.
+                        ("task", Value::Object(task)) => {
+                            if let Some(Value::String(id)) = task.get("id")
+                                && !id.is_empty()
+                                && !found.contains(id)
+                            {
+                                found.push(id.clone());
+                            }
+                            collect(value, found);
+                        }
                         _ => collect(value, found),
                     }
                 }
@@ -360,6 +370,11 @@ pub fn register_show_log(workspace: &mut Workspace, log: McpLog, events: Receive
             return;
         }
         let view = cx.new(|cx| McpLogView::new(log.clone(), events.clone(), cx));
+        cx.subscribe_in(&view, window, |workspace, _, event, window, cx| {
+            let McpLogViewEvent::FocusTask(id) = event;
+            bongos_work::focus_task(id, workspace, window, cx);
+        })
+        .detach();
         workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
     });
 }

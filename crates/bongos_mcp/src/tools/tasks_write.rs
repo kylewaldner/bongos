@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bongos_mcp_model::{
     CreateTaskInput, ScopeTarget, SessionKind, Stage, UpdateTaskStageInput, parse_input,
 };
-use bongos_work::WriteError;
+use bongos_work::{LandingVerdict, WriteError, WriteOutcome};
 use bongos_work_model::commands::{self, Change, Context, NewTask, Outcome, Write};
 use bongos_work_model::derive::{self, Shape, State};
 use bongos_work_model::graph::state_label;
@@ -71,6 +71,15 @@ enum Where {
     OneOffInProject(String),
     /// A one-off of [`ONEOFF_ACTIVITY`] outside any project.
     OneOff,
+    /// A one-off of [`ONEOFF_ACTIVITY`] in the one-offs project with this title (project
+    /// repositories on), looked up when the write runs.
+    OneOffsProject(String),
+}
+
+/// The top group of the one-offs project titled `title`, or why there is none.
+fn oneoffs_top<'a>(tree: &'a WorkTree, title: &str) -> Result<&'a str, String> {
+    bongos_work::oneoffs_project_top(tree, title)
+        .ok_or_else(|| format!("the project {title} for one-offs is not loaded; try again"))
 }
 
 /// The placement and the scope target it is checked against.
@@ -125,13 +134,18 @@ fn placement(
 /// The tasks the new task will sit beside.
 fn siblings<'a>(tree: &'a WorkTree, place: &Where) -> Vec<&'a Task> {
     let activity = slugify(ONEOFF_ACTIVITY);
+    let project_top = match place {
+        Where::OneOffInProject(top) => Some(top.as_str()),
+        Where::OneOffsProject(title) => bongos_work::oneoffs_project_top(tree, title),
+        Where::Under(_) | Where::OneOff => None,
+    };
     match place {
         Where::Under(parent) => tree
             .task_by_id(parent)
             .map(|parent| parent.children.iter().collect())
             .unwrap_or_default(),
-        Where::OneOffInProject(top) => tree
-            .task_by_id(top)
+        Where::OneOffInProject(_) | Where::OneOffsProject(_) => project_top
+            .and_then(|top| tree.task_by_id(top))
             .into_iter()
             .flat_map(|top| &top.children)
             .filter(|group| {
@@ -193,6 +207,10 @@ fn create_command(
             commands::new_oneoff_in_project(tree, ctx, top, ONEOFF_ACTIVITY, new.clone())
         }
         Where::OneOff => commands::new_oneoff(tree, ctx, ONEOFF_ACTIVITY, new.clone()),
+        Where::OneOffsProject(title) => {
+            let top = oneoffs_top(tree, title)?;
+            commands::new_oneoff_in_project(tree, ctx, top, ONEOFF_ACTIVITY, new.clone())
+        }
     }?;
     let dir = change.dir.clone();
     let file = task_file_mut(&mut change, &dir)?;
@@ -216,14 +234,15 @@ fn task_file_mut<'a>(
 }
 
 /// `create_task`: a new task under the session's task when it is a group, else beside it, else
-/// a one-off in the session's project (or outside any project). With `start`, its worktree is
-/// made with the window-free start.
+/// a one-off in the session's project (or outside any project: in the one-offs project while
+/// project repositories are on, made first when it does not exist yet). With `start`, its worktree
+/// is made with the window-free start.
 pub fn create_task(
     host: &mut ToolHost,
     call: WriteCall,
     cx: &mut gpui::Context<ToolHost>,
 ) -> gpui::Task<CallOutcome> {
-    let prepared = (|| -> Result<_, String> {
+    let resolved = (|| -> Result<_, String> {
         let input: CreateTaskInput = parse_input(call.input.clone())?;
         let tree = host.snapshot(cx)?;
         let context = ToolContext {
@@ -232,6 +251,39 @@ pub fn create_task(
         };
         let (place, target) = placement(&context, &input)?;
         context.check(&target)?;
+        Ok((input, tree, place))
+    })();
+    let (input, tree, place) = match resolved {
+        Ok(resolved) => resolved,
+        Err(message) => return gpui::Task::ready(CallOutcome::plain(Err(message))),
+    };
+    if place != Where::OneOff {
+        return create_at(host, call, input, place, cx);
+    }
+    let ensuring = bongos_work::ensure_oneoffs_project_headless(&tree, cx);
+    cx.spawn(async move |this: WeakEntity<ToolHost>, cx: &mut AsyncApp| {
+        let place = match ensuring.await {
+            Ok(None) => Where::OneOff,
+            Ok(Some(title)) => Where::OneOffsProject(title),
+            Err(error) => return CallOutcome::plain(Err(format!("{error:#}"))),
+        };
+        match this.update(cx, |host, cx| create_at(host, call, input, place, cx)) {
+            Ok(created) => created.await,
+            Err(_) => CallOutcome::plain(Err("the MCP server stopped".to_string())),
+        }
+    })
+}
+
+/// Files the new task at `place`, checked against the store's current tree first.
+fn create_at(
+    host: &mut ToolHost,
+    call: WriteCall,
+    input: CreateTaskInput,
+    place: Where,
+    cx: &mut gpui::Context<ToolHost>,
+) -> gpui::Task<CallOutcome> {
+    let prepared = (|| -> Result<_, String> {
+        let tree = host.snapshot(cx)?;
         let depends_on = input.depends_on.clone().unwrap_or_default();
         let mut extra = Extra::new();
         if let Some(plan_ref) = &input.plan_ref {
@@ -248,8 +300,17 @@ pub fn create_task(
             ..NewTask::default()
         };
         let ctx = host.write_context(&call.identity);
-        // Checked here first, so a refusal (a non-sibling dependency) queues nothing.
-        create_command(&tree, &ctx, &place, &new, &depends_on, &extra)?;
+        // Checked here first, so a refusal (a non-sibling dependency) queues nothing. A one-offs
+        // project made just now may not be in the snapshot yet; the writer's tree has it.
+        let fresh_oneoffs = match &place {
+            Where::OneOffsProject(title) => {
+                bongos_work::oneoffs_project_top(&tree, title).is_none()
+            }
+            _ => false,
+        };
+        if !fresh_oneoffs {
+            create_command(&tree, &ctx, &place, &new, &depends_on, &extra)?;
+        }
         Ok((
             place,
             new,
@@ -264,6 +325,8 @@ pub fn create_task(
         Err(message) => return gpui::Task::ready(CallOutcome::plain(Err(message))),
     };
     let start_ctx = ctx.clone();
+    // Watched before the write: a task made in a project repository exists once its change lands.
+    let landings = bongos_work::watch_landings(cx);
     let write = host.store().update(cx, |store, cx| {
         store.write_outcome(
             ctx,
@@ -280,6 +343,18 @@ pub fn create_task(
                 .file()
                 .map(|file| file.id.clone())
                 .ok_or_else(|| "the new task has no file".to_string())?;
+            if let WriteOutcome::Landing { change_id, .. } = &outcome {
+                match landings.verdict(change_id).await {
+                    LandingVerdict::Landed => {}
+                    LandingVerdict::Held(reason) | LandingVerdict::Ended(reason) => {
+                        return Err(format!(
+                            "`{id}` is proposed but not created yet: its change {change_id} \
+                             did not land ({reason}); it shows in list_tasks once it lands, so \
+                             do not create it again"
+                        ));
+                    }
+                }
+            }
             let mut started = None;
             if start {
                 let starting = this
@@ -418,6 +493,11 @@ fn stage_command(
     hook: Option<&BatchHook>,
 ) -> Result<Option<Change>, String> {
     let count = completions(tree, id, stage, overridden_by.is_some())?;
+    // The override is only worth a history line when a dependency was in the way.
+    let blocked = count > 0
+        && tree
+            .task_by_id(id)
+            .is_some_and(|task| !derive::blocking_targets(task, tree).is_empty());
     let mut working = tree.clone();
     let mut last: Option<Change> = None;
     for step in 0..count {
@@ -435,7 +515,9 @@ fn stage_command(
     let Some(mut change) = last else {
         return Ok(None);
     };
-    if let Some(name) = overridden_by {
+    if let Some(name) = overridden_by
+        && blocked
+    {
         let dir = change.dir.clone();
         task_file_mut(&mut change, &dir)?
             .history
@@ -503,7 +585,11 @@ pub fn update_task_stage(
             identity: &identity,
         };
         let result = record(&context, &id).map(|task| json!({ "task": task }));
-        return gpui::Task::ready(CallOutcome { result, override_ });
+        // Nothing is written, so nothing was overridden.
+        return gpui::Task::ready(CallOutcome {
+            result,
+            override_: false,
+        });
     }
     let hook = host.batch_hook();
     let write = host.store().update(cx, |store, cx| {
@@ -537,6 +623,8 @@ pub fn update_task_stage(
             Ok(json!({ "task": record(&context, &id)? }))
         }
         .await;
+        // The log marks an override only when the write went through.
+        let override_ = override_ && result.is_ok();
         CallOutcome { result, override_ }
     })
 }
