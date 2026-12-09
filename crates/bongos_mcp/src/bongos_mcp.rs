@@ -52,7 +52,7 @@ pub fn init(dirs: McpDirs, cx: &mut App) {
 }
 
 /// The engine host's server: the same server, registry and node seam, with a memory-only log,
-/// no chat seam and no UI. Its socket is `mcp-<host pid>.sock`, so the nodes it launches report
+/// no chat seam and no UI. Its socket is `mcp-host-<host pid>.sock`, so the nodes it launches report
 /// to its own workflow engine.
 pub fn init_headless(dirs: McpDirs, cx: &mut App) {
     McpSettings::register(cx);

@@ -596,6 +596,7 @@ mod tests {
             custom_data_dir: false,
             uid: 0,
             pid: 1,
+            host: false,
         }
     }
 
@@ -625,6 +626,11 @@ mod tests {
         std::fs::write(run.join("mcp-4002.sock"), "").unwrap();
         let cause = discover(None, None, &inputs, &alive).unwrap_err();
         assert!(cause.contains("2 bongos instances"), "{cause}");
+        // An engine host's socket is not an instance to pick.
+        std::fs::remove_file(run.join("mcp-4002.sock")).unwrap();
+        std::fs::write(run.join("mcp-host-4005.sock"), "").unwrap();
+        let (socket, _) = discover(None, None, &inputs, &alive).unwrap();
+        assert_eq!(socket, run.join("mcp-4001.sock"));
     }
 
     #[test]

@@ -980,6 +980,7 @@ mod tests {
             custom_data_dir: true,
             uid: current_uid(),
             pid: std::process::id(),
+            host: false,
         };
         let (path, listener) = bongos_mcp_model::bind_socket(&inputs).unwrap();
         harness.server.start(listener).unwrap();
