@@ -3825,6 +3825,8 @@ dependencies = [
  "bongos_project_repo_model",
  "bongos_review_model",
  "bongos_unattended_model",
+ "bongos_wait_graph",
+ "bongos_wait_graph_model",
  "bongos_work",
  "bongos_work_model",
  "bongos_workflow_model",
