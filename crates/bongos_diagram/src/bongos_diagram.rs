@@ -18,6 +18,7 @@ pub mod open;
 pub mod paint;
 pub mod palette_cmds;
 pub mod proposals;
+pub mod review_artifacts;
 pub mod review_mode;
 pub mod search;
 pub mod select;
@@ -63,6 +64,7 @@ fn register_parts(cx: &mut App) {
     generate::register(cx);
     chat_send::register(cx);
     review_mode::register(cx);
+    review_artifacts::register(cx);
     minimap::register(cx);
     focus::register(cx);
     search::register(cx);

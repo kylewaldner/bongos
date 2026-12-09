@@ -21,7 +21,8 @@ use crate::definitions::{
 };
 use crate::shipped::{
     DISPATCHERS, FILES, HEAL, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
-    PROJECT_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template, files_of, template,
+    PROJECT_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, REVIEW_WORKFLOWS, TEMPLATES, Template,
+    files_of, template,
 };
 
 /// The templates and the workflows landing checks start: every shipped definition with nodes.
@@ -30,6 +31,7 @@ fn with_nodes() -> impl Iterator<Item = &'static Template> {
         .iter()
         .chain(LANDING_WORKFLOWS)
         .chain(PROJECT_WORKFLOWS)
+        .chain(REVIEW_WORKFLOWS)
 }
 
 fn contents(dir: &str, file: &str) -> &'static str {
@@ -184,7 +186,11 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     let report = validate_definitions(&dirs, None).unwrap();
     assert_eq!(
         report.definitions.len(),
-        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len() + PROJECT_WORKFLOWS.len()
+        TEMPLATES.len()
+            + DISPATCHERS.len()
+            + LANDING_WORKFLOWS.len()
+            + PROJECT_WORKFLOWS.len()
+            + REVIEW_WORKFLOWS.len()
     );
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
@@ -922,7 +928,7 @@ fn a_project_layer_rebalance_overrides_the_shipped_one() {
 }
 
 #[test]
-fn only_eight_shipped_workflows_run_programs_or_waits() {
+fn only_nine_shipped_workflows_run_programs_or_waits() {
     let mut running = BTreeSet::new();
     for file in FILES
         .iter()
@@ -945,6 +951,7 @@ fn only_eight_shipped_workflows_run_programs_or_waits() {
         running,
         [
             "babysit-pr",
+            "explain-diagram-pr",
             "explain-pr",
             "full-pr-review",
             "heal",

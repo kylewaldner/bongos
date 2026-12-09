@@ -22,10 +22,12 @@ use bongos_workflow::worktrees::{RunWorktree, TaskCheckout, WorktreeError};
 use bongos_workflow::{EngineRunner, StartRequest, WorkflowEngine, WorkflowsSettings};
 use bongos_workflow_model::LayerDirs;
 use bongos_workflow_model::layers::DEFINITION_FILE;
+use gpui::BorrowAppContext as _;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
+use crate::settings::ReviewSettings;
 use crate::start_dialog::{
     NONE_LABEL, Row, StartDialog, StartInput, Started, WorktreeCheck, WorktreeMove, check_worktree,
     move_back, move_worktree, rows,
@@ -35,6 +37,8 @@ use crate::store_tests::pull_request;
 
 pub(crate) const TASK: &str = "review-leaf";
 const CONFIGURED: [&str; 3] = ["explain PR", "PR risk findings", "full PR review"];
+/// The workflow a test adds to `review.workflows` after the three defaults.
+const DIAGRAM_WORKFLOW: &str = "explain and diagram PR";
 
 const DEFINITION: &str = r#"
 schema = 1
@@ -319,7 +323,7 @@ pub(crate) fn world(with_worktree: bool, cx: &mut TestAppContext) -> World {
     let definitions = TempDir::new().unwrap();
     let root = definitions.path().canonicalize().unwrap();
     let profile = root.join("workflows");
-    for name in CONFIGURED {
+    for name in CONFIGURED.into_iter().chain([DIAGRAM_WORKFLOW]) {
         write_definition(&profile, name);
     }
     let mut file = TaskFile::new("Review #2", Kind::Review);
@@ -389,10 +393,23 @@ fn data(head: &str) -> Arc<PrData> {
 }
 
 fn dialog(world: &World, cx: &mut VisualTestContext) -> Entity<StartDialog> {
+    dialog_for(
+        world,
+        CONFIGURED.iter().map(|name| name.to_string()).collect(),
+        cx,
+    )
+}
+
+/// The dialog of a review whose `review.workflows` is `configured`.
+fn dialog_for(
+    world: &World,
+    configured: Vec<String>,
+    cx: &mut VisualTestContext,
+) -> Entity<StartDialog> {
     let input = StartInput {
         task_id: TASK.to_string(),
         data: Some(data(&world.repo.second)),
-        configured: CONFIGURED.iter().map(|name| name.to_string()).collect(),
+        configured,
         engine: Some(world.engine.clone()),
         writes: world.writes.clone(),
     };
@@ -454,6 +471,83 @@ async fn the_dialog_lists_the_three_review_workflows_and_none(cx: &mut TestAppCo
         );
         assert_eq!(dialog.selected(), 0);
     });
+}
+
+/// The names `review.workflows` has in the settings of `cx`.
+fn configured_workflows(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|_, cx| ReviewSettings::get_global(cx).workflows.clone())
+}
+
+#[gpui::test]
+async fn by_default_review_workflows_are_the_three_and_the_dialog_has_no_diagram_row(
+    cx: &mut TestAppContext,
+) {
+    let world = world(true, cx);
+    let cx = cx.add_empty_window();
+
+    let configured = configured_workflows(cx);
+    let dialog = dialog_for(&world, configured.clone(), cx);
+
+    assert_eq!(configured, CONFIGURED);
+    dialog.read_with(cx, |dialog, _| {
+        let labels: Vec<&str> = dialog.rows().iter().map(Row::label).collect();
+        assert_eq!(
+            labels,
+            [
+                "explain PR",
+                "PR risk findings",
+                "full PR review",
+                NONE_LABEL
+            ]
+        );
+        assert!(!labels.contains(&DIAGRAM_WORKFLOW));
+    });
+    assert!(!press(&dialog, "5", cx).await, "there is no fifth row");
+}
+
+#[gpui::test]
+async fn a_configured_diagram_workflow_is_row_four_and_none_moves_to_row_five(
+    cx: &mut TestAppContext,
+) {
+    let world = world(true, cx);
+    let cx = cx.add_empty_window();
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let review = content.review.get_or_insert_default();
+                let mut names: Vec<String> = CONFIGURED.iter().map(|n| n.to_string()).collect();
+                names.push(DIAGRAM_WORKFLOW.to_string());
+                review.workflows = Some(names);
+            });
+        });
+    });
+
+    let dialog = dialog_for(&world, configured_workflows(cx), cx);
+
+    dialog.read_with(cx, |dialog, _| {
+        let labels: Vec<&str> = dialog.rows().iter().map(Row::label).collect();
+        assert_eq!(
+            labels,
+            [
+                "explain PR",
+                "PR risk findings",
+                "full PR review",
+                DIAGRAM_WORKFLOW,
+                NONE_LABEL
+            ]
+        );
+    });
+    assert!(press(&dialog, "4", cx).await);
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.selected_row().clone()),
+        Row::Workflow(DIAGRAM_WORKFLOW.to_string())
+    );
+    assert!(press(&dialog, "5", cx).await);
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.selected_row().clone()),
+        Row::None
+    );
+    assert!(!press(&dialog, "6", cx).await);
 }
 
 #[gpui::test]

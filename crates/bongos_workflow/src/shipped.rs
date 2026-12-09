@@ -87,6 +87,18 @@ pub const LANDING_WORKFLOWS: &[Template] = &[
     },
 ];
 
+/// The name of the shipped review workflow that also draws a diagram of the pull request.
+pub const EXPLAIN_AND_DIAGRAM: &str = "explain and diagram PR";
+
+/// The shipped review workflows a project opts into by naming them in `review.workflows`. They
+/// are in the shipped layer like the others, but are not templates: `workflow: new` never copies
+/// one, and the default `review.workflows` does not list them.
+pub const REVIEW_WORKFLOWS: &[Template] = &[Template {
+    name: EXPLAIN_AND_DIAGRAM,
+    dir: "explain-diagram-pr",
+    description: "Explain a pull request and draw its structure as a diagram; each part has a toggle",
+}];
+
 /// The name of the shipped workflow that looks for why the lanes were slow.
 pub const INVESTIGATE_THROUGHPUT: &str = "investigate throughput";
 
@@ -161,6 +173,11 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("full-pr-review", "findings.md"),
     shipped_file!("full-pr-review", "gate-explain.py"),
     shipped_file!("full-pr-review", "gate-findings.py"),
+    shipped_file!("explain-diagram-pr", "workflow.toml"),
+    shipped_file!("explain-diagram-pr", "explain.md"),
+    shipped_file!("explain-diagram-pr", "diagram.md"),
+    shipped_file!("explain-diagram-pr", "gate-explain.py"),
+    shipped_file!("explain-diagram-pr", "gate-diagram.py"),
     shipped_file!("lanes", "workflow.toml"),
     shipped_file!("review-graph-edit", "workflow.toml"),
     shipped_file!("review-graph-edit", "review.md"),

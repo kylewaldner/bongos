@@ -40,6 +40,8 @@ use crate::view::ReviewView;
 pub const EXPLANATION: &str = "explanation";
 /// The kind of a findings file.
 pub const FINDINGS: &str = "findings";
+/// The kind of a diagram file.
+pub const DIAGRAM: &str = "diagram";
 /// The kind of the pull request's notes.
 pub const NOTES: &str = "notes";
 /// The file the explain workflow delivers.
@@ -88,8 +90,15 @@ fn builtin_icon(kind: &str) -> IconName {
 
 /// The kind of artifact a review workflow delivers under `name`, a file name in the task's
 /// directory. A file that was delivered again under a free name (`pr-explanation-2.md`) has the
-/// kind of the original.
+/// kind of the original. A `.canvas` file is a diagram, wherever in the task's directory it is.
 pub fn kind_of_output(name: &str) -> Option<&'static str> {
+    if let Some(stem) = name.strip_suffix(".canvas") {
+        return stem
+            .rsplit('/')
+            .next()
+            .is_some_and(|base| !base.is_empty())
+            .then_some(DIAGRAM);
+    }
     let stem = name.strip_suffix(".md")?;
     let is = |base: &str| {
         stem == base

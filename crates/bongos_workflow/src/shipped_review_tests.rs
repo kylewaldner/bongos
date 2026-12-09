@@ -19,7 +19,7 @@ use smol::process::Command;
 use tempfile::TempDir;
 
 use crate::definitions::{SHIPPED_FILES, materialize, validate_definitions};
-use crate::shipped::{FILES, template};
+use crate::shipped::{EXPLAIN_AND_DIAGRAM, FILES, REVIEW_WORKFLOWS, template};
 
 const DIRS: [&str; 3] = ["explain-pr", "pr-risk-findings", "full-pr-review"];
 
@@ -347,4 +347,140 @@ fn the_findings_prompt_quotes_the_notes_format_the_parser_reads() {
     assert_eq!(anchors.len(), 2, "{quoted}");
     assert!(matches!(anchors[0], NoteAnchor::Line { .. }), "{quoted}");
     assert_eq!(anchors[1], NoteAnchor::Pr);
+}
+
+const DIAGRAM_DIR: &str = "explain-diagram-pr";
+const DIAGRAM_NAME: &str = EXPLAIN_AND_DIAGRAM;
+
+/// A run of the explain and diagram workflow where each gate script ran for real on its toggle and
+/// the agent nodes are scripted. `None` when no `python3` is installed.
+fn run_explain_and_diagram(explain: &str, diagram: &str) -> Option<(FakeRunner, RunState)> {
+    let mut run = FakeRunner::new(definition(DIAGRAM_DIR), Limits::default());
+    for node in definition(DIAGRAM_DIR).nodes.iter() {
+        let (script, field, toggle) = match node.name.as_str() {
+            "gate_explain" => ("gate-explain.py", "explain", explain),
+            "gate_diagram" | "gate_diagram_after" => ("gate-diagram.py", "diagram", diagram),
+            _ => continue,
+        };
+        let result = gate(DIAGRAM_DIR, script, json!({ field: toggle }))?;
+        run.script(&node.name, [Scripted::ok(result)]);
+    }
+    run.script(
+        "explain",
+        [Scripted::ok(json!({ "explanation": "pr-explanation.md" }))],
+    )
+    .script(
+        "diagram",
+        [Scripted::ok(
+            json!({ "diagram": "diagram-draft-pr-structure.json" }),
+        )],
+    );
+    let state = run.run();
+    Some((run, state))
+}
+
+#[test]
+fn explain_and_diagram_validates_and_materializes_without_a_template_row() {
+    assert!(template(DIAGRAM_DIR).is_none());
+    assert_eq!(REVIEW_WORKFLOWS.len(), 1);
+    assert_eq!(REVIEW_WORKFLOWS[0].dir, DIAGRAM_DIR);
+    let temp = TempDir::new().unwrap();
+    let shipped = temp.path().join("shipped");
+    materialize(&shipped, SHIPPED_FILES).unwrap();
+    let dirs = LayerDirs {
+        shipped: Some(shipped),
+        ..LayerDirs::default()
+    };
+    let report = validate_definitions(&dirs, Some(DIAGRAM_NAME)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(report.warning_count(), 0, "{}", report.render());
+    let context = ValidationContext {
+        allow_network: false,
+        files: FILES
+            .iter()
+            .map(|file| file.path.split_once('/').unwrap().1.to_string())
+            .collect(),
+        ..ValidationContext::default()
+    };
+    let definition = definition(DIAGRAM_DIR);
+    assert_eq!(definition.name, DIAGRAM_NAME);
+    assert_eq!(validate(&definition, &context), Vec::new());
+    for toggle in ["explain", "diagram"] {
+        let input = definition
+            .inputs
+            .iter()
+            .find(|input| input.name == toggle)
+            .unwrap();
+        assert_eq!(input.kind, InputType::Text, "{toggle}");
+        assert!(!input.required, "{toggle}");
+    }
+    assert_eq!(definition.inputs.len(), 3);
+}
+
+#[test]
+fn the_diagram_gate_writes_no_only_for_no() {
+    for (toggle, want) in toggle_cases() {
+        let Some(run) = gate_run(DIAGRAM_DIR, "gate-diagram.py", "diagram", toggle) else {
+            return;
+        };
+        assert_eq!(run, json!(want), "diagram = {toggle:?}");
+    }
+}
+
+#[test]
+fn explain_and_diagram_routes_past_the_diagram_on_no_and_into_it_on_yes() {
+    let cases: [(&str, &str, &[&str]); 4] = [
+        (
+            "yes",
+            "yes",
+            &["gate_explain", "explain", "gate_diagram_after", "diagram"],
+        ),
+        (
+            "yes",
+            "no",
+            &["gate_explain", "explain", "gate_diagram_after"],
+        ),
+        ("no", "yes", &["gate_explain", "gate_diagram", "diagram"]),
+        ("no", "no", &["gate_explain", "gate_diagram"]),
+    ];
+    for (explain, diagram, want) in cases {
+        let Some((run, state)) = run_explain_and_diagram(explain, diagram) else {
+            return;
+        };
+        succeeded(&state);
+        assert_eq!(
+            started(&run),
+            want,
+            "explain = {explain}, diagram = {diagram}"
+        );
+    }
+}
+
+#[test]
+fn explain_and_diagram_names_its_two_documents_and_allows_no_gh() {
+    let definition = definition(DIAGRAM_DIR);
+    for (node, field, file) in [
+        ("explain", "explanation", "pr-explanation.md"),
+        ("diagram", "diagram", "diagram-draft-pr-structure.json"),
+    ] {
+        let declared = definition
+            .node(node)
+            .and_then(|node| node.output.iter().find(|output| output.name == field))
+            .unwrap();
+        assert_eq!(declared.outcome, Some(Outcome::Document), "{node}");
+        let prompt = definition.node(node).unwrap().prompt.as_ref().unwrap();
+        assert!(
+            contents(DIAGRAM_DIR, &prompt.value).contains(file),
+            "{node}"
+        );
+    }
+    for tool in definition.defaults.allowed_tools.iter().flatten() {
+        assert!(!tool.contains("gh"), "allows {tool}");
+    }
+    for node in &definition.nodes {
+        if let Some(permissions) = &node.permissions {
+            assert!(permissions.network.is_empty(), "{}", node.name);
+            assert!(permissions.commands.is_empty(), "{}", node.name);
+        }
+    }
 }

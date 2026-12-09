@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bongos_diagram_model::draft::{DEFAULT_MAX_BOXES, parse_draft, validate};
+use bongos_diagram_model::draft::{DEFAULT_MAX_BOXES, PrFiles, parse_draft, validate};
 use bongos_diagram_model::merge::merge;
 use bongos_diagram_model::{Diagram, DiagramMeta, GeneratedFrom, parse, render};
 use bongos_work_model::files::write_atomic_checked;
@@ -136,6 +136,21 @@ pub fn selection_scope(path: &str, start_row: u32, end_row: u32, end_column: u32
         end_row
     };
     format!("{path}:{}-{}", start_row + 1, last + 1)
+}
+
+/// The scope of a symbol: `path:start-end` (1-based lines) followed by its name in parentheses.
+pub fn symbol_scope(path: &str, name: &str, start_row: u32, end_row: u32) -> String {
+    format!("{path}:{}-{} ({name})", start_row + 1, end_row + 1)
+}
+
+/// The scope of the innermost of `symbols` (`name`, start row, end row, outermost first) that
+/// holds `row`, or `None` when none does.
+pub fn symbol_at(path: &str, symbols: &[(String, u32, u32)], row: u32) -> Option<String> {
+    symbols
+        .iter()
+        .rev()
+        .find(|(_, start, end)| (*start..=*end).contains(&row))
+        .map(|(name, start, end)| symbol_scope(path, name, *start, *end))
 }
 
 /// The prompt a generation asks for: the default, or what the person typed.
@@ -292,11 +307,23 @@ pub fn complete(
     run: &str,
     draft_text: &str,
 ) -> Result<Diagram, Vec<String>> {
+    complete_against(generation, run, draft_text, None)
+}
+
+/// [`complete`] for a draft whose hunks are checked against `pr_files`, the pull request it
+/// draws.
+pub fn complete_against(
+    generation: &Generation,
+    run: &str,
+    draft_text: &str,
+    pr_files: Option<&PrFiles>,
+) -> Result<Diagram, Vec<String>> {
     let lines = |errors: Vec<bongos_diagram_model::draft::DraftError>| {
         errors.iter().map(ToString::to_string).collect::<Vec<_>>()
     };
     let draft = parse_draft(draft_text).map_err(lines)?;
-    let mut diagram = validate(&draft, &generation.root, None, DEFAULT_MAX_BOXES).map_err(lines)?;
+    let mut diagram =
+        validate(&draft, &generation.root, pr_files, DEFAULT_MAX_BOXES).map_err(lines)?;
     let mut generated = GeneratedFrom {
         workflow: Some(WORKFLOW.to_string()),
         run: Some(run.to_string()),
@@ -455,16 +482,27 @@ pub fn on_event(event: &WorkflowEvent, cx: &mut App) {
         .ok();
 }
 
-fn finish(
+pub(crate) fn finish(
     generation: &Generation,
     run: &str,
     delivered: Option<&str>,
+) -> Result<Diagram, Vec<String>> {
+    finish_against(generation, run, delivered, &|_| None)
+}
+
+/// [`finish`] where `pr_files` makes the pull request a draft's hunks are checked against, from
+/// the text of the draft.
+pub(crate) fn finish_against(
+    generation: &Generation,
+    run: &str,
+    delivered: Option<&str>,
+    pr_files: &dyn Fn(&str) -> Option<PrFiles>,
 ) -> Result<Diagram, Vec<String>> {
     let path = find_draft(&generation.task_dir, &generation.slug, delivered)
         .ok_or_else(|| vec!["the run delivered no draft".to_string()])?;
     let text = std::fs::read_to_string(&path)
         .map_err(|error| vec![format!("could not read the draft: {error}")])?;
-    complete(generation, run, &text)
+    complete_against(generation, run, &text, pr_files(&text).as_ref())
 }
 
 fn open_generated(
@@ -500,7 +538,8 @@ pub(crate) fn root_of(id: &str, cx: &App) -> Option<PathBuf> {
     bongos_work::code_root(&tree, id, &repositories)
 }
 
-/// The scope at point: the selection as `path:start-end`, else the file.
+/// The scope at point: the selection as `path:start-end`, else the symbol the cursor is in, else
+/// the file.
 fn scope_at_point(workspace: &Workspace, root: &Path, cx: &mut App) -> Option<String> {
     let editor = workspace.active_item_as::<Editor>(cx)?;
     editor.update(cx, |editor, cx| {
@@ -514,7 +553,19 @@ fn scope_at_point(workspace: &Workspace, root: &Path, cx: &mut App) -> Option<St
             .selections
             .newest::<text::Point>(&editor.display_snapshot(cx));
         if selection.is_empty() {
-            return Some(relative);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let symbols = snapshot
+                .symbols_containing(selection.head(), None)
+                .map(|(_, items)| items)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|item| {
+                    let start: text::Point = snapshot.summary_for_anchor(&item.range.start);
+                    let end: text::Point = snapshot.summary_for_anchor(&item.range.end);
+                    (item.text.to_string(), start.row, end.row)
+                })
+                .collect::<Vec<_>>();
+            return Some(symbol_at(&relative, &symbols, selection.head().row).unwrap_or(relative));
         }
         Some(selection_scope(
             &relative,
@@ -536,7 +587,7 @@ fn begin(
     show_toast(workspace, message, cx);
 }
 
-/// `diagram: generate`: draws the selection, or the file at point. `C-u` asks for the request
+/// `diagram: generate`: draws the selection, or the symbol or file at point. `C-u` asks for the request
 /// first, starting from the default one.
 pub fn generate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let plan = prompt_for(bongos_emacs::prefix_arg::take(window, cx).is_some());
