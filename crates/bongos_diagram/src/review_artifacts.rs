@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use bongos_diagram_model::HunkRef;
+use bongos_diagram_model::draft::{PrFiles, parse_draft};
 use bongos_review::strip::{DIAGRAM, kind_of_output};
 use bongos_review::{
     ArtifactProvenance, ReviewArtifactKinds, ReviewEvent, ReviewSettings, ReviewSurface, ReviewView,
@@ -16,6 +18,7 @@ use settings::Settings as _;
 use ui::IconName;
 
 use crate::DiagramSettings;
+use crate::generate::{Generation, failure_text, finish_against, root_of};
 use crate::store::disk::canvas_key;
 use crate::view::{DiagramView, task_dir_of};
 
@@ -65,8 +68,91 @@ pub fn record_diagram(
     true
 }
 
-/// Hears a workflow event: a run of a review workflow that succeeded has its diagram recorded in
-/// the Review tab of its task. Does nothing while diagrams are off.
+/// The node of a review workflow that drafts the diagram of the pull request.
+pub const DIAGRAM_NODE: &str = "diagram";
+
+/// The request a pull request diagram is recorded as made from.
+const REVIEW_PROMPT: &str = "Draw the structure of the pull request";
+
+/// The pull request of the Review tab `view` as a draft's hunks are checked against it. The hunks
+/// of the files the tab has loaded are the ones it shows; a file of the pull request it has not
+/// loaded has no hunks to show, so the hunks the draft gives for it are taken as they are.
+fn pr_files_for(view: &Entity<ReviewView>, draft_text: &str, cx: &App) -> Option<PrFiles> {
+    let draft = parse_draft(draft_text).ok()?;
+    let view = view.read(cx);
+    let changed: Vec<String> = view.files(cx).into_iter().map(|file| file.path).collect();
+    let mut hunks = Vec::new();
+    for file in &changed {
+        for hunk in view.hunks(file, cx) {
+            hunks.push(HunkRef {
+                path: file.clone(),
+                side: "RIGHT".to_string(),
+                new_start: hunk.new_range.start,
+                new_len: hunk.new_range.end - hunk.new_range.start,
+                extra: Default::default(),
+            });
+        }
+    }
+    for draft_hunk in draft.boxes.iter().flat_map(|b| b.hunks.iter().flatten()) {
+        let unloaded = changed.contains(&draft_hunk.path)
+            && !hunks.iter().any(|known| known.path == draft_hunk.path);
+        if unloaded {
+            hunks.push(HunkRef {
+                path: draft_hunk.path.clone(),
+                side: draft_hunk
+                    .side
+                    .clone()
+                    .unwrap_or_else(|| "RIGHT".to_string()),
+                new_start: draft_hunk.new_start,
+                new_len: draft_hunk.new_len,
+                extra: Default::default(),
+            });
+        }
+    }
+    Some(PrFiles {
+        pr: serde_json::to_value(view.key(cx)).ok()?,
+        head: view.head(cx).unwrap_or_default(),
+        hunks,
+    })
+}
+
+/// Turns the draft the node `diagram` of the run `run` delivered into `diagrams/pr-structure.canvas`
+/// of `task_dir`, with the conversion `diagram: generate` uses. Returns whether the node ran, so
+/// there is a draft of this run to read; the reasons of a draft that does not convert come back as
+/// lines and nothing is written then.
+pub fn convert_draft(
+    view: &Entity<ReviewView>,
+    task_id: &str,
+    task_dir: &Path,
+    root: &Path,
+    run: &str,
+    cx: &App,
+) -> Result<(), Vec<String>> {
+    let ran = cx
+        .try_global::<WorkflowEngine>()
+        .and_then(|engine| engine.lifecycle().state(run))
+        .is_some_and(|state| {
+            state
+                .finished
+                .iter()
+                .any(|node| node.key.node == DIAGRAM_NODE && node.failure.is_none())
+        });
+    if !ran {
+        return Err(Vec::new());
+    }
+    let generation = Generation {
+        task_id: task_id.to_string(),
+        task_dir: task_dir.to_path_buf(),
+        root: root.to_path_buf(),
+        slug: REVIEW_SLUG.to_string(),
+        prompt: REVIEW_PROMPT.to_string(),
+        scope: view.read(cx).key(cx).to_string(),
+    };
+    finish_against(&generation, run, None, &|text| pr_files_for(view, text, cx)).map(drop)
+}
+
+/// Hears a workflow event: a run of a review workflow that succeeded has its diagram drafted
+/// into a canvas and recorded in the Review tab of its task. Does nothing while diagrams are off.
 fn on_event(event: &WorkflowEvent, cx: &mut App) {
     let WorkflowEvent::Changed {
         run,
@@ -91,6 +177,13 @@ fn on_event(event: &WorkflowEvent, cx: &mut App) {
     let Some(task_dir) = task_dir_of(task_id, cx) else {
         return;
     };
+    if let Some(root) = root_of(task_id, cx) {
+        if let Err(reasons) = convert_draft(&view, task_id, &task_dir, &root, run, cx)
+            && !reasons.is_empty()
+        {
+            log::warn!("{}", failure_text(&reasons));
+        }
+    }
     record_diagram(&view, &task_dir, run, &workflow, cx);
 }
 
