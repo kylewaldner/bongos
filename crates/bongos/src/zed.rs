@@ -828,6 +828,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_review::register(workspace);
+        bongos_diagram::register(workspace);
         bongos_lanes::register(workspace);
         bongos_scratch::register(workspace);
         bongos_notes::register(workspace);
@@ -5857,6 +5858,7 @@ mod tests {
                 "decision",
                 "dev",
                 "diagnostics",
+                "diagram",
                 "edit_prediction",
                 "editor",
                 "emacs",

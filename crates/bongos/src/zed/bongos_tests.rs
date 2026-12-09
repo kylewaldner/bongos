@@ -1945,3 +1945,233 @@ async fn task_checks_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut
         assert!(!palette_hidden(name, cx), "{name} shows while on");
     }
 }
+
+/// Every diagram action, by name: the `diagram` ones and the two of the `review` namespace.
+fn diagram_action_names() -> Vec<&'static str> {
+    bongos_diagram::actions::IGNORED
+        .iter()
+        .chain(bongos_diagram::actions::READS)
+        .chain(bongos_diagram::actions::COUNTED)
+        .chain(bongos_diagram::actions::review::NAMES)
+        .copied()
+        .collect()
+}
+
+#[gpui::test]
+async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let names: Vec<&str> = cx.all_action_names().iter().copied().collect();
+        let all = diagram_action_names();
+        for name in &all {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"));
+            assert_eq!(action.name(), *name);
+            assert_eq!(
+                names.iter().filter(|existing| *existing == name).count(),
+                1,
+                "{name} is taken by another action"
+            );
+            assert_eq!(
+                all.iter().filter(|other| *other == name).count(),
+                1,
+                "{name} is listed twice"
+            );
+        }
+        assert_eq!(all.len(), bongos_diagram::action_types().len());
+        for name in bongos_diagram::actions::COUNTED {
+            let action = cx
+                .build_action(name, Some(serde_json::json!({ "count": 3 })))
+                .unwrap_or_else(|_| panic!("{name} takes a count"));
+            assert_eq!(action.name(), *name);
+        }
+    });
+}
+
+#[gpui::test]
+async fn diagram_commands_say_what_they_do_with_a_prefix_argument(cx: &mut TestAppContext) {
+    use bongos_emacs::prefix_arg::{Meaning, meaning};
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        bongos_diagram::init(cx);
+        for name in bongos_diagram::actions::COUNTED {
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::CountField)),
+                "{name} reads the count"
+            );
+        }
+        for name in [
+            "diagram::SelectNextBox",
+            "diagram::SelectPreviousBox",
+            "diagram::SelectUp",
+            "diagram::FollowEdgeOut",
+            "diagram::PanLargeLeft",
+            "diagram::ZoomIn",
+        ] {
+            assert!(bongos_diagram::actions::COUNTED.contains(&name), "{name}");
+        }
+        for name in [
+            "diagram::Generate",
+            "diagram::AutoLayout",
+            "diagram::Rebind",
+        ] {
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::Reads)),
+                "{name} reads the prefix"
+            );
+            assert!(bongos_diagram::actions::READS.contains(&name), "{name}");
+        }
+        for name in bongos_diagram::actions::IGNORED
+            .iter()
+            .chain(bongos_diagram::actions::review::NAMES)
+        {
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::Ignored)),
+                "{name} ignores the prefix"
+            );
+        }
+    });
+}
+
+/// In the whole app with `diagram.enabled` off (the default), a diagram command is hidden from the
+/// palette, finds a handler by name and says diagrams are off; turned on, it shows again.
+#[gpui::test]
+async fn diagram_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use serde_json::json;
+    use settings::{Settings as _, SettingsStore};
+    use util::path;
+    use workspace::MultiWorkspace;
+    use workspace::notifications::NotificationId;
+
+    let app_state = super::tests::init_test(cx);
+    cx.update(|cx| {
+        bongos_diagram::init(cx);
+        bongos_diagram::init_palette(cx);
+        assert!(!bongos_diagram::DiagramSettings::get_global(cx).enabled);
+    });
+    let palette_hidden = |name: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let action = cx.build_action(name, None).unwrap();
+            command_palette_hooks::CommandPaletteFilter::try_global(cx)
+                .expect("the palette filter exists")
+                .is_hidden(&*action)
+        })
+    };
+    let names = diagram_action_names();
+    for name in &names {
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
+    }
+
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/root"), json!({ "a": null }))
+        .await;
+    cx.update(|cx| {
+        workspace::open_paths(
+            &[path!("/root/a").into()],
+            app_state.clone(),
+            workspace::OpenOptions::default(),
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+    let multi_workspace = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let workspace = multi_workspace
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let id = NotificationId::unique::<bongos_diagram::DiagramToast>();
+    for name in &names {
+        workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+        assert!(!workspace.read_with(cx, |workspace, _| {
+            workspace.notification_ids().contains(&id)
+        }));
+        let available = multi_workspace
+            .update(cx, |_, window, cx| {
+                let action = cx.build_action(name, None).unwrap();
+                let available = window.is_action_available(action.as_ref(), cx);
+                window.dispatch_action(action, cx);
+                available
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(available, "{name} has a handler");
+        assert!(
+            workspace.read_with(cx, |workspace, _| workspace
+                .notification_ids()
+                .contains(&id)),
+            "{name} says diagrams are off"
+        );
+    }
+
+    // Turned on, the commands show in the palette again and no longer toast.
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+    for name in &names {
+        assert!(!palette_hidden(name, cx), "{name} shows while on");
+    }
+    workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+    multi_workspace
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(cx.build_action("diagram::Open", None).unwrap(), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |workspace, _| {
+        workspace.notification_ids().contains(&id)
+    }));
+}
+
+#[gpui::test]
+async fn diagram_settings_default_to_off_with_the_documented_values(cx: &mut TestAppContext) {
+    use settings::{DiagramDirection, DiagramReviewClickMode, Settings as _};
+
+    super::tests::init_test(cx);
+    cx.update(|cx| {
+        let settings = bongos_diagram::DiagramSettings::get_global(cx);
+        assert!(!settings.enabled);
+        assert_eq!(settings.direction, DiagramDirection::Right);
+        assert!(!settings.minimap);
+        assert_eq!(settings.review_click_mode, DiagramReviewClickMode::Diff);
+        assert_eq!(settings.rebind_debounce_ms, 1000);
+        assert_eq!(settings.max_boxes, 2000);
+        assert_eq!(settings.generate_workflow, "diagram code");
+    });
+}
+
+/// No keymap of the app binds a diagram action yet.
+#[test]
+fn no_keymap_binds_a_diagram_action() {
+    fn visit(dir: &std::path::Path, found: &mut usize) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "json") {
+                *found += 1;
+                let text = std::fs::read_to_string(&path).unwrap();
+                for name in diagram_action_names() {
+                    assert!(
+                        !text.contains(&format!("\"{name}\"")),
+                        "{} binds {name}",
+                        path.display()
+                    );
+                }
+                assert!(!text.contains("diagram::"), "{}", path.display());
+            }
+        }
+    }
+    let keymaps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+    let mut found = 0;
+    visit(&keymaps, &mut found);
+    assert!(found >= 5, "the keymaps were read");
+}
