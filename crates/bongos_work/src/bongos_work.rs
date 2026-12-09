@@ -105,7 +105,8 @@ pub use working_copy_commands::{
     edit_in_working_copy, working_copy_open_path, working_copy_to_edit,
 };
 pub use worktrees::{
-    BranchStart, exclude_for, expand_home, make_branch, plan_branch_start, probe_writable,
+    BranchStart, StartRecord, exclude_for, expand_home, make_branch, plan_branch_start,
+    probe_writable, start_task_headless,
 };
 
 /// Where the work tree lives. The app passes `~/.bongos`; tests pass a temporary directory, so no
