@@ -55,6 +55,7 @@ use gpui::{App, AppContext as _, Entity, Global};
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
 pub use blockers::{BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text};
+pub use bongos_setup_model::RepositoryHealth;
 pub use changes::CHANGES_INTERVAL;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};

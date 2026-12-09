@@ -3480,6 +3480,7 @@ dependencies = [
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_setup_model",
  "bongos_work_model",
  "chrono",
  "command_palette_hooks",
