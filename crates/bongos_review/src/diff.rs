@@ -1324,7 +1324,11 @@ impl DiffSurface {
                 hunk: None,
             });
             self.load_file(&path, window, cx);
-        } else if self.loaded.get(&path).is_some_and(|loaded| !loaded.placeholder) {
+        } else if self
+            .loaded
+            .get(&path)
+            .is_some_and(|loaded| !loaded.placeholder)
+        {
             // `RET` in a shown diff shows the unchanged lines a fold row hides.
             self.expand_context(1, window, cx);
         }

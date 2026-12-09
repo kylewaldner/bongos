@@ -34,8 +34,8 @@ use util::command::new_command;
 use workspace::{ModalView, Workspace};
 
 use crate::settings::ReviewSettings;
-use crate::submit::outline_button;
 use crate::store::PrData;
+use crate::submit::outline_button;
 use crate::view::{ReviewView, base_label, stacked_parent};
 
 /// The label of the row that starts no workflow.
@@ -797,11 +797,13 @@ impl gpui::Render for StartDialog {
                 outline_button("start-cancel", "Cancel", false, cx)
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DismissEvent))),
             )
-            .child(outline_button("start-run", "Start", true, cx).on_click(cx.listener(
-                |this, _: &ClickEvent, window, cx| {
-                    this.start(window, cx).detach();
-                },
-            )));
+            .child(
+                outline_button("start-run", "Start", true, cx).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.start(window, cx).detach();
+                    },
+                )),
+            );
         v_flex()
             .key_context("ReviewStartDialog")
             .track_focus(&self.focus_handle)

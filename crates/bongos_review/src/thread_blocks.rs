@@ -393,7 +393,11 @@ pub fn render_thread_block(
     if let Some(first) = thread.comments.first() {
         let age = short_age(&first.created_at, now);
         if !age.is_empty() {
-            parts.push(if age == "now" { age } else { format!("{age} ago") });
+            parts.push(if age == "now" {
+                age
+            } else {
+                format!("{age} ago")
+            });
         }
     }
     let header = row()
