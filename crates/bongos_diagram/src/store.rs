@@ -377,7 +377,8 @@ impl DiagramStore {
 
     /// Applies `edits` to the diagram `slug` of the task in `task_dir` and writes it, after every
     /// write queued before it on this store, in the order they were queued. On a failure the edits
-    /// are kept in [`Self::pending`].
+    /// are kept in [`Self::pending`], unless they do not apply to the file ([`WriteFailure::Edit`]),
+    /// which no retry would change: those are dropped.
     pub fn edit(
         &mut self,
         task_dir: &Path,
@@ -448,7 +449,10 @@ impl DiagramStore {
             }
             Err(error) => {
                 log::warn!("could not write the diagram {slug}: {error}");
-                if let Some(task) = task {
+                // Edits that do not fit the file (their box is gone) would fail on every retry.
+                if let Some(task) = task
+                    && !matches!(error, WriteFailure::Edit(_))
+                {
                     task.pending.push(PendingEdit {
                         slug,
                         edits,
