@@ -252,7 +252,7 @@ impl DiagramView {
             .ok();
         });
         let restore = cx.spawn({
-            let (path, slug) = (state_path.clone(), row.slug.clone());
+            let (path, slug) = (state_path, row.slug.clone());
             async move |this, cx| {
                 let saved = cx
                     .background_spawn(async move { view_state::read_diagram(&path, &slug) })
