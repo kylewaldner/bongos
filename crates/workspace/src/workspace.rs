@@ -21,6 +21,7 @@ pub mod path_link;
 mod persistence;
 pub mod searchable;
 pub mod security_modal;
+pub mod session_projects;
 mod status_bar;
 pub mod tasks;
 mod theme_preview;
@@ -41,6 +42,7 @@ pub use path_list::{PathList, SerializedPathList};
 pub use remote::{
     RemoteConnectionIdentity, remote_connection_identity, same_remote_connection_identity,
 };
+pub use session_projects::{SessionProjects, local_project};
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -1867,16 +1869,7 @@ impl Workspace {
         open_mode: OpenMode,
         cx: &mut App,
     ) -> Task<anyhow::Result<OpenResult>> {
-        let project_handle = Project::local(
-            app_state.client.clone(),
-            app_state.node_runtime.clone(),
-            app_state.user_store.clone(),
-            app_state.languages.clone(),
-            app_state.fs.clone(),
-            env,
-            Default::default(),
-            cx,
-        );
+        let project_handle = session_projects::local_project(&abs_paths, &app_state, env, cx);
 
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
@@ -1890,7 +1883,15 @@ impl Workspace {
                 }
             }
 
-            let serialized_workspace = db.workspace_for_roots(paths_to_open.as_slice());
+            let mut serialized_workspace = db.workspace_for_roots(paths_to_open.as_slice());
+
+            // A window opened on a project that another live window shares
+            // must not take over that window's row; it starts on a fresh row.
+            if let Some(id) = serialized_workspace.as_ref().map(|ws| ws.id)
+                && !cx.update(|cx| SessionProjects::claim_row(&project_handle, id, cx))
+            {
+                serialized_workspace = None;
+            }
 
             if let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths) {
                 paths_to_open = paths.ordered_paths().cloned().collect();
@@ -1917,7 +1918,9 @@ impl Workspace {
             let workspace_id = if let Some(serialized_workspace) = serialized_workspace.as_ref() {
                 serialized_workspace.id
             } else {
-                db.next_id().await.unwrap_or_else(|_| Default::default())
+                let id = db.next_id().await.unwrap_or_else(|_| Default::default());
+                cx.update(|cx| SessionProjects::claim_row(&project_handle, id, cx));
+                id
             };
 
             let toolchains = db.toolchains(workspace_id).await?;
@@ -2060,6 +2063,10 @@ impl Workspace {
                         })?;
                     (window, workspace)
                 };
+
+            cx.update(|cx| {
+                SessionProjects::bind_row(&project_handle, workspace_id, workspace.downgrade(), cx)
+            });
 
             notify_if_database_failed(window, cx);
             // Check if this is an empty workspace (no paths to open)
@@ -3492,8 +3499,19 @@ impl Workspace {
                             .is_some()
                     })
                     .unwrap_or(false);
-            let save_result = this
-                .update_in(cx, |this, window, cx| {
+
+            // Closing one window of a project the session keeps alive loses
+            // nothing: the session holds the dirty buffers, so there is no
+            // save prompt. The last window still goes through the usual path,
+            // so its edits are saved for the next launch.
+            let kept_by_session = close_intent == CloseIntent::CloseWindow
+                && !save_last_workspace
+                && this.update(cx, |this, cx| this.keep_dirty_items_in_session(cx))?;
+
+            let save_result = if kept_by_session {
+                Ok(true)
+            } else {
+                this.update_in(cx, |this, window, cx| {
                     this.save_all_internal(
                         SaveIntent::Close,
                         allow_hot_exit_serialization,
@@ -3501,7 +3519,8 @@ impl Workspace {
                         cx,
                     )
                 })?
-                .await;
+                .await
+            };
 
             // If we're not quitting, but closing, we remove the workspace from
             // the current session.
@@ -3515,6 +3534,26 @@ impl Workspace {
 
             save_result
         })
+    }
+
+    /// Hands this workspace's dirty items to the session when its project is
+    /// kept alive by the session and every dirty item is one of the project's
+    /// buffers. Returns false when the usual save prompt is still needed.
+    fn keep_dirty_items_in_session(&self, cx: &mut App) -> bool {
+        if !SessionProjects::retains(&self.project, cx) {
+            return false;
+        }
+        let dirty_items = self
+            .panes
+            .iter()
+            .flat_map(|pane| {
+                pane.read(cx)
+                    .items()
+                    .filter(|item| item.is_dirty(cx))
+                    .map(|item| item.boxed_clone())
+            })
+            .collect::<Vec<_>>();
+        SessionProjects::keep_dirty_items(&self.project, &dirty_items, cx)
     }
 
     fn save_all(&mut self, action: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -7260,9 +7299,19 @@ impl Workspace {
                     user_toolchains,
                 };
 
+                // With shared projects, several windows of this and the previous
+                // session can show the same folders; each keeps its own row.
+                let kept_sessions = SessionProjects::enabled(cx).then(|| {
+                    let session = self.app_state.session.read(cx);
+                    (
+                        session.id().to_owned(),
+                        session.last_session_id().map(str::to_owned),
+                    )
+                });
                 let db = WorkspaceDb::global(cx);
                 window.spawn(cx, async move |_| {
-                    db.save_workspace(serialized_workspace).await;
+                    db.save_workspace_keeping_sessions(serialized_workspace, kept_sessions)
+                        .await;
                 })
             }
             WorkspaceLocation::DetachFromSession => {
@@ -9748,12 +9797,11 @@ pub fn open_workspace_by_id(
     requesting_window: Option<WindowHandle<MultiWorkspace>>,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<MultiWorkspace>>> {
-    let project_handle = Project::local(
-        app_state.client.clone(),
-        app_state.node_runtime.clone(),
-        app_state.user_store.clone(),
-        app_state.languages.clone(),
-        app_state.fs.clone(),
+    // The folders are only known once the row is read, so this project is
+    // never shared through the session registry.
+    let project_handle = session_projects::local_project_with_flags(
+        &[],
+        &app_state,
         None,
         project::LocalProjectFlags {
             init_worktree_trust: true,

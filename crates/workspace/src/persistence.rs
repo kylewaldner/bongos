@@ -1465,6 +1465,18 @@ impl WorkspaceDb {
     }
 
     pub(crate) async fn save_workspace(&self, workspace: SerializedWorkspace) {
+        self.save_workspace_keeping_sessions(workspace, None).await
+    }
+
+    /// Saves a workspace row. Older rows for the same folders are deleted,
+    /// except, when `kept_sessions` holds the current session id and the
+    /// previous one, rows of those two sessions: windows sharing one project
+    /// each keep their own row. Garbage collection still removes older rows.
+    pub(crate) async fn save_workspace_keeping_sessions(
+        &self,
+        workspace: SerializedWorkspace,
+        kept_sessions: Option<(String, Option<String>)>,
+    ) {
         let paths = workspace.paths.serialize();
         let identity_paths = workspace.identity_paths.map(|paths| paths.serialize());
         log::debug!("Saving workspace at location: {:?}", workspace.location);
@@ -1560,7 +1572,27 @@ impl WorkspaceDb {
                 // Clear out old workspaces with the same paths.
                 // Skip this for empty workspaces - they are identified by workspace_id, not paths.
                 // Multiple empty workspaces with different content should coexist.
-                if !paths.paths.is_empty() {
+                if !paths.paths.is_empty()
+                    && let Some((current_session, previous_session)) = kept_sessions.as_ref()
+                {
+                    conn.exec_bound(sql!(
+                        DELETE
+                        FROM workspaces
+                        WHERE
+                            workspace_id != ?1 AND
+                            paths IS ?2 AND
+                            remote_connection_id IS ?3 AND
+                            (session_id IS NULL OR
+                                (session_id != ?4 AND session_id IS NOT ?5))
+                    ))?((
+                        workspace.id,
+                        paths.paths.clone(),
+                        remote_connection_id,
+                        current_session.clone(),
+                        previous_session.clone(),
+                    ))
+                    .context("clearing out old locations")?;
+                } else if !paths.paths.is_empty() {
                     conn.exec_bound(sql!(
                         DELETE
                         FROM workspaces
