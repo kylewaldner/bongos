@@ -19,6 +19,7 @@ fn names_match_the_serialized_names() {
         Kind::Document,
         Kind::Spike,
         Kind::Babysit,
+        Kind::Review,
         Kind::Other,
     ] {
         let json = format!("{kind:?}");

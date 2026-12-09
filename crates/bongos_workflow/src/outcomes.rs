@@ -472,6 +472,26 @@ pub fn source_root(worktree: &RunWorktree, key: &NodeKey, path: &str) -> PathBuf
     worktree.path.clone()
 }
 
+/// The files the run's `document` and `tasks` outcomes name in its own worktree (not in a branch
+/// worktree), relative to it: the run's output, which is delivered to its task and is not an edit
+/// to merge.
+pub fn worktree_outputs(
+    definition: &Definition,
+    state: &RunState,
+    worktree: &RunWorktree,
+) -> Vec<PathBuf> {
+    collect(definition, state)
+        .into_iter()
+        .filter_map(|reported| match reported.outcome {
+            RunOutcome::Document { path } | RunOutcome::Tasks { path } => {
+                (source_root(worktree, &reported.key, &path) == worktree.path)
+                    .then(|| PathBuf::from(path))
+            }
+            RunOutcome::Pr { .. } | RunOutcome::MergedPr { .. } => None,
+        })
+        .collect()
+}
+
 /// One `document` outcome of a run with no task: the key that reported it, the tree its path is
 /// relative to ([`source_root`]) and the path.
 #[derive(Debug, Clone, PartialEq, Eq)]

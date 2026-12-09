@@ -98,6 +98,17 @@ fn leaf_task_round_trips_with_every_field() {
 }
 
 #[test]
+fn a_review_kind_round_trips_in_the_task_file() {
+    let mut task = leaf();
+    task.kind = Kind::Review;
+    let text = serialize_task(&task).unwrap();
+    assert!(text.contains("kind = \"review\""), "{text}");
+    let back = parse_task(&text).unwrap();
+    assert_eq!(back.kind, Kind::Review);
+    assert_eq!(back, task);
+}
+
+#[test]
 fn old_files_without_the_definition_fields_parse_and_write_unchanged() {
     // `LEAF` and `GROUP` predate `work_kind`, `areas`, `size`, `repositories` and `Todo.id`.
     for text in [LEAF, GROUP] {

@@ -1,0 +1,36 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "pageInfo": { "hasNextPage": false, "endCursor": "Y3Vyc29yOnYyOpK1" },
+          "nodes": [
+            {
+              "id": "PRRT_kwDOAAABc3",
+              "isResolved": true,
+              "isOutdated": false,
+              "path": "src/retry.rs",
+              "line": 18,
+              "startLine": 12,
+              "originalLine": 18,
+              "diffSide": "RIGHT",
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOAAABd4",
+                    "author": { "login": "mona" },
+                    "body": "Pull this block into a function.",
+                    "createdAt": "2026-03-03T08:30:00Z",
+                    "url": "https://github.com/acme/billing/pull/418#discussion_r104",
+                    "viewerDidAuthor": false,
+                    "diffHunk": "@@ -10,3 +10,12 @@ mod retry;\n+fn backoff() {"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

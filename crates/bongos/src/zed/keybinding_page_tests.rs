@@ -10,8 +10,9 @@ use gpui::{KeyBinding, Keymap, Keystroke, TestAppContext};
 use settings::{BaseKeymap, KeybindSource, KeymapFile, KeymapFileLoadResult, Leader};
 
 use super::keybinding_profile_tests::{
-    EDITOR, PANE_TERMINAL, PROMPTS_EDITOR, TERMINAL, VIM_NORMAL, WORKSPACE, command_rows,
-    context_of, first, is_panel_key, keys_of, load_profile, resolve, stack,
+    EDITOR, PANE_TERMINAL, PROMPTS_EDITOR, REVIEW_INPUT, REVIEW_SUBMIT_DIALOG, TERMINAL,
+    VIM_NORMAL, WORKSPACE, command_rows, context_of, first, is_panel_key, keys_of, load_profile,
+    resolve, stack,
 };
 use super::tests::init_keymap_test;
 
@@ -25,12 +26,33 @@ const PROMPTS_VIM_NORMAL: [&str; 3] = [
     "Editor mode=full prompts vim_mode=normal vim_operator=none VimControl",
 ];
 
+/// The review note editor in vim's normal mode.
+const REVIEW_INPUT_VIM_NORMAL: [&str; 5] = [
+    "Workspace",
+    "Pane",
+    "ReviewDiff",
+    "Editor mode=full",
+    "Editor mode=auto_height ReviewInput vim_mode=normal vim_operator=none VimControl",
+];
+
+/// The summary editor of the submit dialog in vim's normal mode.
+const REVIEW_SUBMIT_DIALOG_VIM_NORMAL: [&str; 4] = [
+    "Workspace",
+    "Modal",
+    "ReviewSubmitDialog",
+    "Editor mode=full vim_mode=normal vim_operator=none VimControl",
+];
+
 /// The contexts a derived row is resolved in: the plain stack, and the stack in vim's normal mode.
 fn stacks_of(context: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     match context {
         "Workspace" => Some((&WORKSPACE, &VIM_NORMAL)),
         "Editor" => Some((&EDITOR, &VIM_NORMAL)),
         "Editor && prompts" => Some((&PROMPTS_EDITOR, &PROMPTS_VIM_NORMAL)),
+        "ReviewInput" => Some((&REVIEW_INPUT, &REVIEW_INPUT_VIM_NORMAL)),
+        "ReviewSubmitDialog > Editor" => {
+            Some((&REVIEW_SUBMIT_DIALOG, &REVIEW_SUBMIT_DIALOG_VIM_NORMAL))
+        }
         _ => None,
     }
 }

@@ -249,6 +249,7 @@ impl VsCodeSettings {
             unattended_runs: None,
             supervision: None,
             task_checks: None,
+            review: None,
             confinement: None,
             approval_integrity: None,
             modeline_lines: None,

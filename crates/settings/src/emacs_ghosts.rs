@@ -133,6 +133,14 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "ProjectProfileProblems"],
     &["Workspace", "ProjectProfileProblems", "Editor mode=full"],
     &["Workspace", "Pane", "ScratchList"],
+    &["Workspace", "Pane", "ReviewDiff", "Editor mode=full"],
+    &[
+        "Workspace",
+        "Pane",
+        "ReviewDiff",
+        "Editor mode=full",
+        "Editor mode=auto_height ReviewInput",
+    ],
     &[
         "Workspace",
         "Modal",
@@ -292,6 +300,18 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
     (
         "GitCommit",
         "commit message modal is covered through the CommitEditor stack",
+    ),
+    (
+        "ReviewSubmitDialog",
+        "submit dialog of the review tab; its rows are the dialog's own keys and its summary editor is the Editor stack",
+    ),
+    (
+        "ReviewDiff",
+        "review surface diff view; its single Enter row is read-only navigation, not a focus path users type Emacs keys in",
+    ),
+    (
+        "ReviewFiles",
+        "file list of the review tab; its only key is a bare `t` list/tree toggle, not a focus path users type Emacs keys in",
     ),
     (
         "agent_diff",

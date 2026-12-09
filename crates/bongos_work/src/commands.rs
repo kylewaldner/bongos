@@ -962,12 +962,13 @@ fn reopen(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
     );
 }
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind::PrShip,
     Kind::PrMerge,
     Kind::Document,
     Kind::Spike,
     Kind::Babysit,
+    Kind::Review,
     Kind::Other,
 ];
 

@@ -85,6 +85,8 @@ mod quick_action_bar;
 mod rectangle_keymap_tests;
 pub mod remote_debug;
 #[cfg(test)]
+mod review_keymap_tests;
+#[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
@@ -825,6 +827,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_notion::register(workspace);
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
+        bongos_review::register(workspace);
         bongos_lanes::register(workspace);
         bongos_scratch::register(workspace);
         bongos_notes::register(workspace);
@@ -5922,6 +5925,7 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "repository",
+                "review",
                 "roll",
                 "routing",
                 "scratch",

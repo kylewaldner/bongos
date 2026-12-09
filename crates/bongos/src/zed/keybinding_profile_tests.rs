@@ -18,6 +18,21 @@ pub(super) const PANE_TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
 pub(super) const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
 const CHAT_TERMINAL: [&str; 4] = ["Workspace", "Dock", "ChatPanel", "Terminal"];
 pub(super) const PROMPTS_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full prompts"];
+/// The editor a review note is typed in, inside the editor of the review diff.
+pub(super) const REVIEW_INPUT: [&str; 5] = [
+    "Workspace",
+    "Pane",
+    "ReviewDiff",
+    "Editor mode=full",
+    "Editor mode=auto_height ReviewInput",
+];
+/// The summary editor of the submit dialog of the Review tab.
+pub(super) const REVIEW_SUBMIT_DIALOG: [&str; 4] = [
+    "Workspace",
+    "Modal",
+    "ReviewSubmitDialog",
+    "Editor mode=full",
+];
 
 /// The bindings a profile loads, in load order, with the sources the app loads them with.
 pub(super) fn load_profile(
@@ -454,6 +469,8 @@ fn stacks_for(context: &str) -> Vec<&'static [&'static str]> {
         "Workspace" => vec![&WORKSPACE[..], &EDITOR[..]],
         "Editor" => vec![&EDITOR[..]],
         "Editor && prompts" => vec![&PROMPTS_EDITOR[..]],
+        "ReviewInput" => vec![&REVIEW_INPUT[..]],
+        "ReviewSubmitDialog > Editor" => vec![&REVIEW_SUBMIT_DIALOG[..]],
         other => panic!("no context stack for derived rows in `{other}`"),
     }
 }
