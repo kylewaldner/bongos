@@ -371,3 +371,68 @@ fn toasts_come_only_from_supervision_changes() {
     });
     assert!(again.is_empty(), "a row toasts once");
 }
+
+#[test]
+fn a_running_try_is_a_node_with_its_process_and_times() {
+    use bongos_supervision_model::snapshot::NodeWaiting;
+    use bongos_workflow_model::RunState;
+    use bongos_workflow_model::record::RunningNode;
+
+    use crate::writer_wiring::{WaitBounds, nodes_of};
+
+    let attempt = TempDir::new().unwrap();
+    let work: bongos_workflow_model::NodeKey = "work#1".parse().unwrap();
+    let gate: bongos_workflow_model::NodeKey = "approve#1".parse().unwrap();
+    let dir = bongos_workflow::run_view::try_dir(attempt.path(), &work, 2);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(bongos_workflow::runner_claude::STREAM_FILE),
+        "{}\n",
+    )
+    .unwrap();
+    let mut state = RunState::default();
+    state.running.insert(
+        work.clone(),
+        RunningNode {
+            try_number: 2,
+            pid: 42,
+            pid_start_time: 7,
+        },
+    );
+    state.running.insert(
+        gate.clone(),
+        RunningNode {
+            try_number: 1,
+            pid: 43,
+            pid_start_time: 8,
+        },
+    );
+    state.open_gates.insert(gate, "ship it?".into());
+
+    let nodes = nodes_of(&state, Some(attempt.path()), &WaitBounds::default());
+    assert_eq!(nodes.len(), 2);
+    let node = nodes.iter().find(|node| node.key == "work#1").unwrap();
+    assert_eq!(node.attempt, Some(2));
+    assert_eq!(node.pid, Some(42));
+    assert_eq!(node.start_time, Some(7));
+    assert!(
+        node.try_started_at.is_some(),
+        "the try folder tells its start"
+    );
+    assert!(
+        node.last_output_at.is_some(),
+        "the stream tells its last output"
+    );
+    assert_eq!(node.waiting, NodeWaiting::None);
+    assert_eq!(node.uncounted_wait, None);
+    let waiting = nodes.iter().find(|node| node.key == "approve#1").unwrap();
+    assert_eq!(waiting.waiting, NodeWaiting::Gate);
+    assert_eq!(waiting.try_started_at, None, "no folder, no time");
+
+    let without_folder = nodes_of(&state, None, &WaitBounds::default());
+    assert!(
+        without_folder
+            .iter()
+            .all(|node| node.last_output_at.is_none())
+    );
+}

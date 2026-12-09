@@ -51,6 +51,7 @@ use gpui::{App, AppContext as _, Global};
 use settings::{Settings as _, SettingsStore};
 
 use crate::SupervisionSettings;
+use crate::estimate_writer::EstimateWriter;
 use crate::heal_check::{CheckContext, CheckTrees, HealCheckWork};
 use crate::heal_coordinator::{Coordinator, CoordinatorSeams};
 use crate::heal_handoff::TryEnd;
@@ -147,6 +148,10 @@ struct Shared {
     triaged: BTreeSet<String>,
     /// The agent tries of heal runs told to the coordinator, as `<run> <node key> <try>`.
     tries_seen: BTreeSet<String>,
+    /// The runs whose estimate this process wrote (or found written).
+    estimated: BTreeSet<String>,
+    /// `supervision.watch.estimate_*`.
+    estimate_params: Option<bongos_supervision_model::estimate::EstimateParams>,
     /// The projects whose coordinator was made and recovered.
     recovered: BTreeSet<String>,
     /// The projects whose landing events are heard.
@@ -305,6 +310,9 @@ impl HealContext {
         shared.inbox_root = inbox_root;
         shared.supervision_on = settings.as_ref().is_some_and(|settings| settings.enabled);
         shared.watch_interval = settings.as_ref().map(|settings| settings.watch.interval);
+        shared.estimate_params = settings
+            .as_ref()
+            .map(|settings| settings.watch.estimate_params());
         shared.thresholds = settings
             .as_ref()
             .map(|settings| crate::watch_thresholds(&settings.watch, 0, 0));
@@ -488,6 +496,9 @@ impl HealContext {
         let Some(project) = engine.run_project_id(run) else {
             return;
         };
+        if status == RunStatus::Running && self.shared().estimated.insert(run.to_string()) {
+            self.write_estimate(&engine, &project, run, cx);
+        }
         let (heal_id, triage) = {
             let lifecycle = engine.lifecycle();
             let Some(record) = lifecycle.record(run) else {
@@ -606,6 +617,51 @@ impl HealContext {
                         log::error!("supervision: the heal deadlines of {project}: {error}")
                     }
                 }
+            }
+        })
+        .detach();
+    }
+
+    /// Writes the estimate of `run` of `project`, which started, unless it has one already (a
+    /// restart sees the start again). The ledger's history is read off the main thread.
+    fn write_estimate(
+        self: &Arc<Self>,
+        engine: &WorkflowEngine,
+        project: &str,
+        run: &str,
+        cx: &mut App,
+    ) {
+        let Some(record) = engine.lifecycle().record(run).cloned() else {
+            return;
+        };
+        let Some(writer) = self
+            .repo(project)
+            .and_then(|repo| repo.state()?.writer().cloned())
+        else {
+            return;
+        };
+        let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
+        let params = self.clone();
+        let enabled = self.clone();
+        let estimates = EstimateWriter::new(
+            store.clone(),
+            Arc::new(bongos_unattended::Ledger::new(writer)),
+            Arc::new(move || params.shared().estimate_params.unwrap_or_default()),
+            crate::supervision_participant::system_clock(),
+            Arc::new(move || enabled.supervision_on()),
+        );
+        let run = run.to_string();
+        cx.background_spawn(async move {
+            let key = bongos_supervision_model::estimate::estimate_key(&run);
+            let written = store
+                .scan(crate::router_store::SUPERVISION_NAMESPACE, &key)
+                .is_ok_and(|rows| rows.iter().any(|(found, _)| *found == key));
+            if written {
+                return;
+            }
+            let lane = record.lane.as_ref().map(|lane| lane.id.as_str());
+            if let Err(error) = estimates.on_start(&run, &record.workflow, lane) {
+                log::error!("supervision: writing the estimate of {run}: {error}");
             }
         })
         .detach();

@@ -8,7 +8,8 @@
 //! starts the projects already held; while it is off every hook is inert (no snapshot, no watcher
 //! host, no alert routed).
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -17,33 +18,39 @@ use bongos_engine_host::WriterParticipant as _;
 use bongos_inbox_model::format::{Item, SUPPORTED_VERSION};
 use bongos_inbox_model::maildir;
 use bongos_lanes::status_from_read;
-use bongos_lanes_model::LaneState as LanesLaneState;
+use bongos_lanes_model::{LaneState as LanesLaneState, OwnerState as LanesOwnerState};
 use bongos_project_repo::ProjectRepo;
 use bongos_supervision_model::alert::AlertLine;
+use bongos_supervision_model::estimate::{DISMISSED_PREFIX, dismissed_runs};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::{
-    Attention, Failure, Lane, LaneState, Lifecycle, Location, Timestamp, Wait,
+    Attention, Drive, Failure, Lane, LaneState, Lifecycle, Location, Node, NodeWaiting, Owner,
+    OwnerState, Timestamp, UncountedWait, Wait,
 };
 use bongos_supervision_model::watchers::Target;
+use bongos_unattended::env::EnvSources as _;
 use bongos_unattended::waiting::waiting_in;
 use bongos_unattended::{AlertTarget, EnvAlert};
 use bongos_unattended_model::waiting::WaitingKind;
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::runtime::EVENTS_FILE;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
-use bongos_workflow_model::FailureReason;
 use bongos_workflow_model::record::{Attention as RunAttention, EndState};
+use bongos_workflow_model::{FailureReason, RunState};
 use gpui::{App, Global};
+use settings::Settings as _;
 
 use crate::alert_router::RouterSeams;
+use crate::estimate_writer::read_entries;
 use crate::heal_hub::HealHubGlobal;
+use crate::heal_store::StateWriterHealStore;
 use crate::heal_wiring::{HealContext, MainQueue};
 use crate::roll_rollout::INBOX_SOURCE;
 use crate::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, HealingOff, InboxAlert, InboxSink,
     LoggingHealSink,
 };
-use crate::router_store::{RouterStore, StateWriterStore};
+use crate::router_store::{RouterStore, SUPERVISION_NAMESPACE, StateWriterStore};
 use crate::snapshot_writer::{Observed, ObservedRun};
 use crate::supervision_participant::{
     RouterWiring, SnapshotSource, SupervisionParticipant, system_clock,
@@ -72,11 +79,33 @@ impl SnapshotSource for EngineSnapshotSource {
     }
 
     fn observe(&self, project: &str, cx: &App) -> Observed {
+        let repo = repo_of(project, cx);
+        let dismissed = repo
+            .as_ref()
+            .and_then(|repo| repo.state())
+            .and_then(|state| {
+                state
+                    .read(|read| read.kv(SUPERVISION_NAMESPACE).scan(DISMISSED_PREFIX))
+                    .ok()
+            })
+            .map(|rows| dismissed_runs(rows.iter().map(|(key, _)| key.as_str())))
+            .unwrap_or_default();
         let mut observed = Observed {
-            runs: observe_runs(project, cx),
+            runs: observe_runs(project, &dismissed, &wait_bounds(cx), cx),
             ..Observed::default()
         };
-        let Some(repo) = repo_of(project, cx) else {
+        if let Some(handler) = bongos_unattended::env::handler(cx) {
+            observed.drives = handler
+                .sources()
+                .drives(project, cx)
+                .into_iter()
+                .map(|drive| Drive {
+                    name: drive.name,
+                    mount: drive.mount.to_string_lossy().into_owned(),
+                })
+                .collect();
+        }
+        let Some(repo) = repo else {
             return observed;
         };
         let location = repo.location();
@@ -84,9 +113,19 @@ impl SnapshotSource for EngineSnapshotSource {
             folder_location("repository", &location.repository),
             folder_location("state", &location.state),
         ];
+        if let Some(writer) = repo.state().and_then(|state| state.writer()) {
+            match read_entries(&StateWriterHealStore(writer.clone())) {
+                Ok(estimates) => observed.estimates = estimates,
+                Err(error) => log::warn!("watchers: reading the estimates of {project}: {error}"),
+            }
+        }
         let Some(state) = repo.state() else {
             return observed;
         };
+        match state.read(bongos_lanes::read_state) {
+            Ok(lanes) => observed.owners = owners_of(&lanes),
+            Err(error) => log::warn!("watchers: reading the owners of {project}: {error:#}"),
+        }
         match state.read(status_from_read) {
             Ok(status) => {
                 observed.stop_requested = status.lanes.iter().any(|lane| lane.stop_requested);
@@ -177,8 +216,149 @@ pub fn lifecycle_of(status: RunStatus, attention: Option<&RunAttention>) -> (Lif
     }
 }
 
+/// The owner records of the lanes' tasks the `stuck-holder` watcher reads: the active, halted and
+/// stopped ones (the others hold no lane).
+pub fn owners_of(lanes: &bongos_lanes_model::LanesState) -> Vec<Owner> {
+    lanes
+        .owners
+        .iter()
+        .filter_map(|(task, owner)| {
+            let state = match owner.state {
+                LanesOwnerState::Active => OwnerState::Active,
+                LanesOwnerState::Halted => OwnerState::Halted,
+                LanesOwnerState::Stopped => OwnerState::Stopped,
+                _ => return None,
+            };
+            Some(Owner {
+                task: task.to_string(),
+                lane: owner
+                    .lane
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                state,
+                since: rfc3339_ms(&owner.since).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// The bounds of the two waits that state one (D8): `wait.cleanup_tries` for a disk below its
+/// floor and `wait.max_resumes` for a usage limit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WaitBounds {
+    pub cleanup_tries: Option<u32>,
+    pub max_resumes: Option<u32>,
+}
+
+fn wait_bounds(cx: &App) -> WaitBounds {
+    bongos_unattended::unattended_settings::UnattendedRunsSettings::try_get(cx).map_or_else(
+        WaitBounds::default,
+        |settings| WaitBounds {
+            cleanup_tries: Some(settings.cleanup_tries),
+            max_resumes: Some(settings.usage.max_resumes),
+        },
+    )
+}
+
+/// The modification time of `path`, in Unix milliseconds.
+fn modified_ms(path: &Path) -> Option<Timestamp> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as Timestamp)
+}
+
+/// When `dir` was made (its modification time where the system keeps no birth time), in Unix
+/// milliseconds.
+fn made_ms(dir: &Path) -> Option<Timestamp> {
+    let metadata = std::fs::metadata(dir).ok()?;
+    let made = metadata.created().or_else(|_| metadata.modified()).ok()?;
+    Some(made.duration_since(UNIX_EPOCH).ok()?.as_millis() as Timestamp)
+}
+
+/// The output files of a try, newest last written first.
+const OUTPUT_FILES: [&str; 2] = [
+    bongos_workflow::runner_claude::STREAM_FILE,
+    bongos_workflow::runner_program::STDOUT_FILE,
+];
+
+/// The snapshot's nodes of a run: one per running try, with its process, when the try started
+/// (its folder was made) and last wrote output, what it waits on, and its uncounted wait with
+/// count and bound where one states both (D8): the cleanups of a disk-below-floor wait against
+/// `wait.cleanup_tries`, the session resumes of a usage wait against `wait.max_resumes`.
+pub fn nodes_of(state: &RunState, attempt: Option<&Path>, bounds: &WaitBounds) -> Vec<Node> {
+    state
+        .running
+        .iter()
+        .map(|(key, running)| {
+            let dir = attempt.map(|attempt| {
+                bongos_workflow::run_view::try_dir(attempt, key, running.try_number)
+            });
+            let last_output_at = dir.as_ref().and_then(|dir| {
+                OUTPUT_FILES
+                    .iter()
+                    .filter_map(|file| modified_ms(&dir.join(file)))
+                    .max()
+            });
+            let env_wait = state.env_waits.get(&Some(key.clone()));
+            let waiting = if state.open_gates.contains_key(key) {
+                NodeWaiting::Gate
+            } else if env_wait.is_some() {
+                NodeWaiting::Environment
+            } else {
+                NodeWaiting::None
+            };
+            let uncounted_wait = env_wait.and_then(|wait| match wait.reason {
+                FailureReason::DiskBelowFloor => Some(UncountedWait {
+                    reason: wait.reason.label().to_string(),
+                    count: state.env_cleanups.get(&Some(key.clone())).copied(),
+                    bound: bounds.cleanup_tries,
+                }),
+                FailureReason::UsageLimit => Some(UncountedWait {
+                    reason: wait.reason.label().to_string(),
+                    count: state.resumes.get(key).copied(),
+                    bound: bounds.max_resumes,
+                }),
+                _ => None,
+            });
+            Node {
+                key: key.to_string(),
+                attempt: Some(running.try_number),
+                pid: Some(running.pid),
+                start_time: i64::try_from(running.pid_start_time).ok(),
+                last_output_at,
+                try_started_at: dir.as_deref().and_then(made_ms),
+                waiting,
+                process_gone: false,
+                uncounted_wait,
+            }
+        })
+        .collect()
+}
+
+/// When the run last made progress: the newest finish of a try that succeeded, as the time its
+/// folder was last written. `None` before any try succeeded.
+fn progress_at(state: &RunState, attempt: &Path) -> Option<Timestamp> {
+    state
+        .finished
+        .iter()
+        .filter(|finished| finished.succeeded())
+        .filter_map(|finished| {
+            modified_ms(&bongos_workflow::run_view::try_dir(
+                attempt,
+                &finished.key,
+                finished.try_number,
+            ))
+        })
+        .max()
+}
+
 /// The active runs of `project` (a failed run stays active until it is closed).
-fn observe_runs(project: &str, cx: &App) -> Vec<ObservedRun> {
+fn observe_runs(
+    project: &str,
+    dismissed: &BTreeSet<String>,
+    bounds: &WaitBounds,
+    cx: &App,
+) -> Vec<ObservedRun> {
     let Some(engine) = cx.try_global::<WorkflowEngine>() else {
         return Vec::new();
     };
@@ -202,23 +382,30 @@ fn observe_runs(project: &str, cx: &App) -> Vec<ObservedRun> {
                 }),
                 _ => None,
             };
-            let failed_at = failure
+            let attempt = lifecycle.current_attempt_dir(run);
+            let last_event_at = attempt
                 .as_ref()
-                .and_then(|_| events_modified(lifecycle.current_attempt_dir(run)?));
+                .and_then(|dir| modified_ms(&dir.join(EVENTS_FILE)));
+            let failed_at = failure.as_ref().and(last_event_at);
             Some(ObservedRun {
                 definition,
                 lifecycle: lifecycle_state,
                 attention,
                 failure,
                 failed_at,
-                attention_since: None,
+                // The run log keeps no time per event: the last write of the log is when the event
+                // that raised the attention (the newest one) happened.
+                attention_since: (attention != Attention::None)
+                    .then_some(last_event_at)
+                    .flatten(),
+                // `started_at` falls back to the record's `created` in the writer.
                 started_at: None,
-                progress_at: None,
-                last_event_at: None,
-                checked: false,
+                progress_at: attempt.as_deref().and_then(|dir| progress_at(&state, dir)),
+                last_event_at,
+                checked: state.finished.iter().any(|finished| finished.succeeded()),
                 time_limit_at: None,
-                overrun_dismissed: false,
-                nodes: Vec::new(),
+                overrun_dismissed: dismissed.contains(run),
+                nodes: nodes_of(&state, attempt.as_deref(), bounds),
             })
         })
         .collect()
