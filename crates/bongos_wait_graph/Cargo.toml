@@ -15,12 +15,10 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 bongos_wait_graph_model.workspace = true
-bongos_work.workspace = true
 gpui.workspace = true
 log.workspace = true
 serde_json.workspace = true
 settings.workspace = true
-workspace.workspace = true
 
 [dev-dependencies]
 bongos_pools_model.workspace = true

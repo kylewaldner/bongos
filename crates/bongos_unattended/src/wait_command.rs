@@ -409,7 +409,6 @@ pub fn send(access: &EngineAccess, command: &WaitCommand, cx: &mut App) -> Task<
 /// `decision: accept` and `decision: overturn`.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(probe_now_action);
-    bongos_wait_graph::register(workspace);
     crate::decision_command::register(workspace);
     crate::throughput_command::register(workspace);
     crate::progress_report::register(workspace);
