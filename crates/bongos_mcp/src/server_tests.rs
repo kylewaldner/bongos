@@ -946,7 +946,10 @@ async fn server_manual_token_is_minted_again_when_its_file_is_unusable(cx: &mut 
         .await;
     let fourth = token(cx);
     assert_ne!(fourth, "a".repeat(64));
-    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[gpui::test]

@@ -31,10 +31,10 @@ use bongos_mcp_model::{
     SessionKind, SocketDirInputs, SystemClock, ToolSpec, bind_socket, dispatch, tool_error_reply,
 };
 use bongos_work::WorkStore;
-use bongos_workflow_model::McpScope;
 use bongos_workflow::launch_extras::{
     self as node_seam, NodeLaunchExtras, NodeLaunchExtrasOutput, NodeLaunchInfo,
 };
+use bongos_workflow_model::McpScope;
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
