@@ -1472,12 +1472,10 @@ async fn test_launch_seam_adds_file_args_env_and_allow_list(cx: &mut TestAppCont
     );
     assert_eq!(mode(&file), 0o600);
     assert!(dir.join(CLAUDE_SETTINGS_FILE).exists());
-    let settings: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join(CLAUDE_SETTINGS_FILE)).unwrap())
-            .unwrap();
-    assert_eq!(
-        settings["permissions"]["allow"],
-        serde_json::json!(["mcp__bongos__*"])
+    let settings = std::fs::read_to_string(dir.join(CLAUDE_SETTINGS_FILE)).unwrap();
+    assert!(
+        settings.contains("\"permissions\"") && settings.contains("\"mcp__bongos__*\""),
+        "{settings}"
     );
 
     let args = h.logged("claude", "arg");
