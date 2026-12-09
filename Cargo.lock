@@ -2961,7 +2961,10 @@ name = "bongos_mcp"
 version = "0.1.0"
 dependencies = [
  "bongos_mcp_model",
+ "bongos_work",
  "bongos_work_model",
+ "chrono",
+ "fs",
  "gpui",
  "libc",
  "log",
@@ -2971,6 +2974,7 @@ dependencies = [
  "settings",
  "smol",
  "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]

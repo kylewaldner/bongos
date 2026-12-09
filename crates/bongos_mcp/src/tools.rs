@@ -1,14 +1,25 @@
-//! The tool handlers of the IDE MCP server. A handler is a pure function over a snapshot of the
-//! work store and the calling session; the server runs it on the foreground and answers with
-//! [`reply`]. Each tool step appends its handlers to [`all`].
+//! The tool handlers of the IDE MCP server. A read handler is a pure function over a snapshot of
+//! the work store and the calling session; a write handler queues its change on the store and
+//! resolves once the snapshot shows it. [`ToolHost::call`] runs either on the foreground and
+//! answers with the reply line and the call's log entry. Each tool step appends its handlers to
+//! [`all`] or [`writes`].
 
 mod tasks_read;
+mod tasks_write;
+
+use std::sync::Arc;
 
 use bongos_mcp_model::{
-    ScopeTarget, SessionIdentity, ToolSpec, scope, tool_error_reply, tool_result_reply,
+    Clock, LogEntry, LogFlags, LogSession, ScopeTarget, SessionIdentity, SessionKind, ToolSpec,
+    scope, tool_error_reply, tool_result_reply,
 };
+use bongos_work::{WorkStore, WriteError};
 use bongos_work_model::store::WorkTree;
+use bongos_work_model::{Author, Timestamp, commands};
+use gpui::{AppContext as _, Entity, Task};
 use serde_json::Value;
+
+pub use tasks_write::BatchHook;
 
 /// What a handler may read: the work store snapshot and the session that called.
 pub struct ToolContext<'a> {
@@ -34,7 +45,7 @@ pub struct ToolHandler {
     pub run: Handler,
 }
 
-/// Every handler, keyed by tool name. Later tool steps append theirs.
+/// Every read handler, keyed by tool name. Later tool steps append theirs.
 pub fn all() -> Vec<ToolHandler> {
     vec![
         ToolHandler {
@@ -48,6 +59,54 @@ pub fn all() -> Vec<ToolHandler> {
     ]
 }
 
+/// A write call: the session that called and its validated input.
+pub struct WriteCall {
+    pub identity: SessionIdentity,
+    pub input: Value,
+}
+
+/// What a call produced, with the marks its log entry carries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallOutcome {
+    pub result: Result<Value, String>,
+    /// The call passed `override_dependencies` and was accepted.
+    pub override_: bool,
+}
+
+impl CallOutcome {
+    pub fn plain(result: Result<Value, String>) -> Self {
+        Self {
+            result,
+            override_: false,
+        }
+    }
+}
+
+/// A write handler: queues its change on the host's store and resolves with the outcome.
+pub type WriteHandler =
+    fn(&mut ToolHost, WriteCall, &mut gpui::Context<ToolHost>) -> Task<CallOutcome>;
+
+/// One registered write tool.
+#[derive(Clone, Copy)]
+pub struct WriteToolHandler {
+    pub name: &'static str,
+    pub run: WriteHandler,
+}
+
+/// Every write handler, keyed by tool name. Later tool steps append theirs.
+pub fn writes() -> Vec<WriteToolHandler> {
+    vec![
+        WriteToolHandler {
+            name: "create_task",
+            run: tasks_write::create_task,
+        },
+        WriteToolHandler {
+            name: "update_task_stage",
+            run: tasks_write::update_task_stage,
+        },
+    ]
+}
+
 /// Runs the handler of `tool` and builds the reply line for request `id`.
 pub fn reply(
     handlers: &[ToolHandler],
@@ -56,14 +115,157 @@ pub fn reply(
     tool: &ToolSpec,
     input: &Value,
 ) -> String {
-    let Some(handler) = handlers.iter().find(|handler| handler.name == tool.name) else {
-        return tool_error_reply(id, &format!("{} is not available yet", tool.name));
-    };
-    match (handler.run)(context, input) {
+    match run_read(handlers, context, tool, input) {
         Ok(output) => tool_result_reply(id, &output),
         Err(message) => tool_error_reply(id, &message),
     }
 }
 
+fn run_read(
+    handlers: &[ToolHandler],
+    context: &ToolContext,
+    tool: &ToolSpec,
+    input: &Value,
+) -> Result<Value, String> {
+    let Some(handler) = handlers.iter().find(|handler| handler.name == tool.name) else {
+        return Err(format!("{} is not available yet", tool.name));
+    };
+    (handler.run)(context, input)
+}
+
+/// The answer to one tool call: the JSON-RPC reply line and the entry for the call log.
+#[derive(Clone, Debug)]
+pub struct CallReply {
+    pub line: String,
+    pub entry: LogEntry,
+}
+
+/// Runs tool calls on the foreground against the Work store. Writes go through the store's serial
+/// writer, so calls from concurrent connections never interleave inside one change.
+pub struct ToolHost {
+    store: Entity<WorkStore>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    batch_hook: Option<BatchHook>,
+}
+
+impl ToolHost {
+    /// A host over `store`, stamping changes and log durations with `clock`.
+    pub fn new(store: Entity<WorkStore>, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        Self {
+            store,
+            clock,
+            batch_hook: None,
+        }
+    }
+
+    /// Sets a hook the `update_task_stage` batch calls before each todo completion, so tests can
+    /// make the batch fail part way or edit files in the middle of it.
+    #[cfg(test)]
+    pub(crate) fn set_batch_hook(&mut self, hook: Option<BatchHook>) {
+        self.batch_hook = hook;
+    }
+
+    pub(crate) fn store(&self) -> &Entity<WorkStore> {
+        &self.store
+    }
+
+    pub(crate) fn batch_hook(&self) -> Option<BatchHook> {
+        self.batch_hook.clone()
+    }
+
+    /// The current snapshot, or why there is none.
+    pub(crate) fn snapshot(&self, cx: &gpui::App) -> Result<Arc<WorkTree>, String> {
+        let store = self.store.read(cx);
+        if !store.is_enabled() {
+            return Err(WriteError::Off.to_string());
+        }
+        store
+            .snapshot()
+            .ok_or_else(|| "The Work tree is still loading; try again in a moment".to_string())
+    }
+
+    /// The context a write of `identity` runs with: the session as its author, now.
+    pub(crate) fn write_context(&self, identity: &SessionIdentity) -> commands::Context {
+        let author = match &identity.kind {
+            SessionKind::Chat { chat_id } => {
+                Author::agent(chat_id.clone()).with_chat(chat_id.clone())
+            }
+            SessionKind::Step { run, node, .. } => {
+                Author::workflow(format!("run {run} step {node}"))
+            }
+            SessionKind::Manual => Author::agent("manual"),
+        };
+        commands::Context::new(author.name.clone(), timestamp(self.clock.now_millis()))
+            .with_author(author)
+    }
+
+    /// Runs `tool` (from a `Dispatch::Call`) for `identity` and builds its reply and log entry.
+    pub fn call(
+        &mut self,
+        identity: SessionIdentity,
+        id: Value,
+        tool: &'static ToolSpec,
+        input: Value,
+        cx: &mut gpui::Context<Self>,
+    ) -> Task<CallReply> {
+        let started = self.clock.now_millis();
+        let clock = self.clock.clone();
+        let session = LogSession {
+            id: identity.id.clone(),
+            label: identity.label.clone(),
+            kind: tasks_read::session_kind(&identity).to_string(),
+        };
+        let arguments = input.clone();
+        let outcome = match writes()
+            .into_iter()
+            .find(|handler| handler.name == tool.name)
+        {
+            Some(handler) => (handler.run)(self, WriteCall { identity, input }, cx),
+            None => {
+                let result = self.snapshot(cx).and_then(|tree| {
+                    let context = ToolContext {
+                        tree: &tree,
+                        identity: &identity,
+                    };
+                    run_read(&all(), &context, tool, &input)
+                });
+                Task::ready(CallOutcome::plain(result))
+            }
+        };
+        cx.background_spawn(async move {
+            let outcome = outcome.await;
+            let line = match &outcome.result {
+                Ok(output) => tool_result_reply(&id, output),
+                Err(message) => tool_error_reply(&id, message),
+            };
+            let entry = LogEntry {
+                seq: 0,
+                at: 0,
+                session,
+                tool: Some(tool.name.to_string()),
+                arguments,
+                result: outcome.result.as_ref().ok().cloned(),
+                error: outcome.result.as_ref().err().cloned(),
+                duration_ms: u64::try_from(clock.now_millis() - started).unwrap_or(0),
+                flags: LogFlags {
+                    override_: outcome.override_,
+                    refused: false,
+                },
+            };
+            CallReply { line, entry }
+        })
+    }
+}
+
+/// `millis` since the Unix epoch as a whole-second UTC timestamp.
+fn timestamp(millis: i64) -> Timestamp {
+    let time = chrono::DateTime::from_timestamp_millis(millis).unwrap_or_default();
+    time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        .parse()
+        .unwrap_or_else(|_| bongos_work_model::now())
+}
+
 #[cfg(test)]
 mod tasks_read_tests;
+#[cfg(all(test, unix))]
+mod tasks_write_tests;

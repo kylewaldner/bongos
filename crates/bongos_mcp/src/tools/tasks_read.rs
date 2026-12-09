@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use bongos_mcp_model::{
-    GetContextInput, ListTasksInput, ScopeTarget, SessionKind, Stage, parse_input,
+    GetContextInput, ListTasksInput, ScopeTarget, SessionIdentity, SessionKind, Stage, parse_input,
 };
 use bongos_work_model::derive::{self, State};
 use bongos_work_model::graph::state_label;
@@ -15,18 +15,18 @@ use serde_json::{Value, json};
 use super::ToolContext;
 
 /// One task of the tree with what the scope check and the output need.
-struct Entry<'a> {
-    task: &'a Task,
-    id: &'a str,
-    project: Option<&'a Project>,
+pub(super) struct Entry<'a> {
+    pub(super) task: &'a Task,
+    pub(super) id: &'a str,
+    pub(super) project: Option<&'a Project>,
     /// The task's own id first, then the ids of its ancestors up to the root.
     chain: Vec<String>,
-    parent: Option<&'a Task>,
+    pub(super) parent: Option<&'a Task>,
     /// A project's top group, which stands for the project and is not listed as a task.
     top: bool,
 }
 
-fn collect<'a>(tree: &'a WorkTree) -> Vec<Entry<'a>> {
+pub(super) fn collect<'a>(tree: &'a WorkTree) -> Vec<Entry<'a>> {
     fn visit<'a>(
         task: &'a Task,
         project: Option<&'a Project>,
@@ -64,7 +64,7 @@ fn collect<'a>(tree: &'a WorkTree) -> Vec<Entry<'a>> {
     out
 }
 
-fn project_id(project: &Project) -> String {
+pub(super) fn project_id(project: &Project) -> String {
     project
         .file
         .as_ref()
@@ -72,7 +72,7 @@ fn project_id(project: &Project) -> String {
         .unwrap_or_else(|| project.slug.clone())
 }
 
-fn project_matches(project: &Project, wanted: &str) -> bool {
+pub(super) fn project_matches(project: &Project, wanted: &str) -> bool {
     project.slug == wanted
         || project
             .file
@@ -91,7 +91,7 @@ fn project_name(project: &Project) -> String {
 
 /// The scope target of an entry, built from the work store. The project is named as the
 /// session names it when it is the session's own.
-fn target_of(context: &ToolContext, entry: &Entry) -> ScopeTarget {
+pub(super) fn target_of(context: &ToolContext, entry: &Entry) -> ScopeTarget {
     let project = entry
         .project
         .map(|project| match &context.identity.project {
@@ -105,7 +105,7 @@ fn target_of(context: &ToolContext, entry: &Entry) -> ScopeTarget {
     }
 }
 
-fn unknown_task(id: &str) -> String {
+pub(super) fn unknown_task(id: &str) -> String {
     format!("unknown task `{id}`; call list_tasks to see valid ids")
 }
 
@@ -195,7 +195,7 @@ fn notes_of(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn task_fields(context: &ToolContext, entry: &Entry) -> (State, Value) {
+pub(super) fn task_fields(context: &ToolContext, entry: &Entry) -> (State, Value) {
     let (state, stage) = stage_of(entry.task, context.tree);
     let file = entry.task.file.as_ref();
     let value = json!({
@@ -210,7 +210,12 @@ fn task_fields(context: &ToolContext, entry: &Entry) -> (State, Value) {
 }
 
 fn session_type(context: &ToolContext) -> &'static str {
-    match context.identity.kind {
+    session_kind(context.identity)
+}
+
+/// The kind of a session as outputs and the call log name it.
+pub(super) fn session_kind(identity: &SessionIdentity) -> &'static str {
+    match identity.kind {
         SessionKind::Chat { .. } => "chat",
         SessionKind::Step { .. } => "step",
         SessionKind::Manual => "manual",
