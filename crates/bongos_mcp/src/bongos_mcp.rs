@@ -7,6 +7,8 @@ pub mod log;
 #[cfg(unix)]
 pub mod log_view;
 #[cfg(unix)]
+pub mod server;
+#[cfg(unix)]
 pub mod sessions;
 mod settings;
 pub mod tools;
@@ -20,6 +22,10 @@ pub use listener::{
     Spawner, SystemPeerCheck,
 };
 #[cfg(unix)]
+pub use server::{
+    ChatSeam, LogChoice, McpDirs, McpService, NodeSeam, ServerEvent, ServerOptions, ServerStatus,
+};
+#[cfg(unix)]
 pub use sessions::{Registration, SessionRegistry, SessionToken};
 pub use settings::McpSettings;
 pub use tools::{ChatLiveness, DiagramSource, DiagramSourceGlobal};
@@ -27,9 +33,33 @@ pub use tools::{ChatLiveness, DiagramSource, DiagramSourceGlobal};
 use ::settings::Settings as _;
 use gpui::App;
 
-/// Registers the `mcp` settings.
-pub fn init(cx: &mut App) {
+/// Where the process keeps its data, for platforms without the server.
+#[cfg(not(unix))]
+#[derive(Clone, Debug)]
+pub struct McpDirs {
+    pub data_dir: std::path::PathBuf,
+    pub custom_data_dir: bool,
+}
+
+/// Registers the `mcp` settings and the server, which listens while `mcp.enabled` is true and
+/// fills the chat and node launch seams.
+pub fn init(dirs: McpDirs, cx: &mut App) {
     McpSettings::register(cx);
+    #[cfg(unix)]
+    McpService::install(ServerOptions::from_env(dirs, false), cx);
+    #[cfg(not(unix))]
+    let _ = dirs;
+}
+
+/// The engine host's server: the same server, registry and node seam, with a memory-only log,
+/// no chat seam and no UI. Its socket is `mcp-<host pid>.sock`, so the nodes it launches report
+/// to its own workflow engine.
+pub fn init_headless(dirs: McpDirs, cx: &mut App) {
+    McpSettings::register(cx);
+    #[cfg(unix)]
+    McpService::install(ServerOptions::from_env(dirs, true), cx);
+    #[cfg(not(unix))]
+    let _ = dirs;
 }
 
 #[cfg(test)]
@@ -43,7 +73,7 @@ mod tests {
         cx.update(|cx| {
             let store = SettingsStore::test(cx);
             cx.set_global(store);
-            init(cx);
+            McpSettings::register(cx);
             assert!(!McpSettings::get_global(cx).enabled);
         });
     }

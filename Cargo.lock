@@ -2960,6 +2960,7 @@ dependencies = [
 name = "bongos_mcp"
 version = "0.1.0"
 dependencies = [
+ "bongos_chat",
  "bongos_chat_model",
  "bongos_mcp_model",
  "bongos_notes_model",
