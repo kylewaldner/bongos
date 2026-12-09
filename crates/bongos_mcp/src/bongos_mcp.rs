@@ -1,6 +1,8 @@
 //! The IDE MCP server: lets agent sessions call back into the IDE.
 
 #[cfg(unix)]
+pub mod actions;
+#[cfg(unix)]
 pub mod listener;
 #[cfg(unix)]
 pub mod log;
@@ -11,6 +13,8 @@ pub mod server;
 #[cfg(unix)]
 pub mod sessions;
 mod settings;
+#[cfg(unix)]
+pub mod status;
 pub mod tools;
 
 #[cfg(unix)]
@@ -49,6 +53,22 @@ pub fn init(dirs: McpDirs, cx: &mut App) {
     McpService::install(ServerOptions::from_env(dirs, false), cx);
     #[cfg(not(unix))]
     let _ = dirs;
+}
+
+/// Registers the `mcp:` commands and `mcp: show log` on `workspace`, while `mcp.enabled` is on.
+#[cfg(unix)]
+pub fn register_workspace(workspace: &mut workspace::Workspace, cx: &App) {
+    if !McpSettings::get_global(cx).enabled {
+        return;
+    }
+    actions::register(workspace);
+    let Some(service) = McpService::global(cx) else {
+        return;
+    };
+    let service = service.read(cx);
+    if let (Some(log), Some(events)) = (service.log(), service.log_events()) {
+        log_view::register_show_log(workspace, log.clone(), events);
+    }
 }
 
 /// The engine host's server: the same server, registry and node seam, with a memory-only log,

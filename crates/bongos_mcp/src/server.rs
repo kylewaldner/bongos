@@ -815,6 +815,16 @@ impl McpService {
         ));
     }
 
+    /// The executable a client runs as the bridge.
+    pub fn exe(&self) -> &Path {
+        &self.options.exe
+    }
+
+    /// The file holding the manual token, which the bridge reads when `BONGOS_MCP_TOKEN` is unset.
+    pub fn manual_token_file(&self) -> PathBuf {
+        self.manual_token_path()
+    }
+
     fn manual_token_path(&self) -> PathBuf {
         self.options.data_dir.join(LOG_DIR).join(MANUAL_TOKEN_FILE)
     }
