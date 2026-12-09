@@ -309,10 +309,16 @@ pub fn run_all(
         return Ok(None);
     };
     let scratch = scratch_root()?;
-    let mut wait = deadline_wait();
-    let results = run_cases(
-        bench, target, &cases, started_by, for_heal, &scratch, &mut wait,
-    );
+    // Each case gets a deadline of its own ([`CASE_DEADLINE`]).
+    let results = cases
+        .chunks(1)
+        .flat_map(|case| {
+            let mut wait = deadline_wait();
+            run_cases(
+                bench, target, case, started_by, for_heal, &scratch, &mut wait,
+            )
+        })
+        .collect();
     std::fs::remove_dir_all(&scratch).ok();
     Ok(Some(results))
 }
