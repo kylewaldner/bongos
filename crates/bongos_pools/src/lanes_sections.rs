@@ -179,11 +179,22 @@ impl Target {
 pub struct Row {
     pub text: String,
     pub target: Target,
+    /// The key of the wait-graph item the row stands for (`wait: explain` takes it).
+    pub item: Option<String>,
 }
 
 impl Row {
     fn new(text: String, target: Target) -> Row {
-        Row { text, target }
+        Row {
+            text,
+            target,
+            item: None,
+        }
+    }
+
+    fn explaining(mut self, item: &ItemRef) -> Row {
+        self.item = Some(item.key());
+        self
     }
 }
 
@@ -434,10 +445,17 @@ pub fn pool_rows_with(facts: &ViewFacts, arrival: &dyn Fn(&Waiter) -> Option<Str
             if let Some(arrival) = arrival(waiter) {
                 text.push_str(&format!(" ({arrival})"));
             }
-            rows.push(Row::new(
-                text,
-                run_of(&waiter.holder.path.owner.0).map_or(Target::None, Target::Run),
-            ));
+            let item = ItemRef::PoolRequest {
+                host: waiter.holder.host,
+                id: waiter.request,
+            };
+            rows.push(
+                Row::new(
+                    text,
+                    run_of(&waiter.holder.path.owner.0).map_or(Target::None, Target::Run),
+                )
+                .explaining(&item),
+            );
         }
         for warning in &pool.warnings {
             rows.push(Row::new(format!("    warning: {warning}"), Target::None));
@@ -839,6 +857,10 @@ impl LanesViewSection for FactsSection {
 
     fn point_at(&self, row: Option<usize>) {
         self.state.lock().unwrap().point = row;
+    }
+
+    fn explain_item(&self, row: usize) -> Option<String> {
+        self.state.lock().unwrap().rows.get(row)?.item.clone()
     }
 }
 

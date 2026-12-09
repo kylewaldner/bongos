@@ -58,6 +58,10 @@ pub trait LanesViewSection {
     /// The view's point moved to row `row` of this section, or left it (`None`), so a handler
     /// attached in [`Self::decorate`] knows which row it acts on.
     fn point_at(&self, _row: Option<usize>) {}
+    /// The key of the wait-graph item row `row` stands for, which `wait: explain` explains.
+    fn explain_item(&self, _row: usize) -> Option<String> {
+        None
+    }
 }
 
 /// What a key on a section's row asks for.
@@ -476,6 +480,46 @@ impl LanesView {
         rows
     }
 
+    /// The wait-graph item key of the row the point is on, if the row stands for one.
+    pub fn point_item(&self) -> Option<String> {
+        use bongos_wait_graph::ItemRef;
+        let rows = self.rows.as_ref();
+        match self.point()? {
+            PointRow::Lane(index) => {
+                let row = rows?.rows.get(index)?;
+                Some(match (&row.task, &row.run) {
+                    (Some(task), _) => ItemRef::Task(task.0.clone()),
+                    (None, Some(run)) => ItemRef::Run(run.clone()),
+                    (None, None) => ItemRef::Lane(row.id.to_string()),
+                })
+                .map(|item| item.key())
+            }
+            PointRow::NeedsYou(index) => {
+                let row = rows?.needs_you.get(index)?;
+                Some(match &row.task {
+                    Some(task) => ItemRef::Task(task.0.clone()),
+                    None => ItemRef::Lane(row.lane.to_string()),
+                })
+                .map(|item| item.key())
+            }
+            PointRow::Section(section, row) => {
+                self.sections.get(section)?.section.explain_item(row)
+            }
+        }
+    }
+
+    /// `wait: explain` on the row the point is on; a row that is no item lets the workspace ask.
+    fn explain_point(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if bongos_wait_graph::explain_requested(cx) {
+            cx.propagate();
+            return;
+        }
+        match self.point_item() {
+            Some(item) => bongos_wait_graph::request_explain(item, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
     /// The row the point is on.
     pub fn point(&self) -> Option<PointRow> {
         self.point_rows().get(self.point).copied()
@@ -729,6 +773,11 @@ impl Render for LanesView {
             .on_action(cx.listener(|this, _: &lanes_view::OpenRun, _, cx| this.open_run(cx)))
             .on_action(cx.listener(|this, _: &lanes_view::DryRun, _, cx| this.dry_run(cx)))
             .on_action(cx.listener(|this, _: &lanes_view::Refresh, _, cx| this.refresh(cx)))
+            .on_action(
+                cx.listener(|this, _: &bongos_wait_graph::Explain, window, cx| {
+                    this.explain_point(window, cx)
+                }),
+            )
             .size_full()
             .overflow_y_scroll()
             .children(lines)

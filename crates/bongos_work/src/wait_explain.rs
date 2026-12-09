@@ -4,11 +4,15 @@
 use std::sync::Arc;
 
 use bongos_wait_graph::{
-    Explain, GraphSnapshot, OFF_TEXT, WaitGraph, explain, system_clock, waiting_items,
+    Explain, GraphSnapshot, OFF_TEXT, WaitGraph, explain, system_clock, take_explain_request,
+    waiting_items,
 };
+use editor::Editor;
 use gpui::{App, Context, Window};
+use language::Point;
 use workspace::Workspace;
 
+use crate::BLOCKERS_TITLE;
 use crate::OpenProjectRepos;
 use crate::commands::show_toast;
 use crate::modals::pick;
@@ -29,16 +33,67 @@ fn open_snapshot(cx: &App) -> Option<Arc<GraphSnapshot>> {
         .find_map(|loaded| WaitGraph::snapshot(&loaded.repo().location().id, cx))
 }
 
+/// Opens the read-only buffer that says why the item `item` (a key, label or id) waits.
+pub fn open_explanation(
+    workspace: &mut Workspace,
+    item: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let snapshot = open_snapshot(cx);
+    let now = system_clock()();
+    let text = explain(snapshot.as_deref(), item, now).text;
+    open_following_text(
+        workspace,
+        TITLE.to_string(),
+        text.clone(),
+        move |_| (text.clone(), true),
+        window,
+        cx,
+    );
+}
+
+/// The blocker the point is in when the active item is the blockers buffer: the nearest
+/// unindented line at or above the point, below the heading.
+pub(crate) fn blocker_in(text: &str, row: usize) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let row = row.min(lines.len().checked_sub(1)?);
+    lines[..=row]
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, line)| !line.is_empty() && !line.starts_with(' '))
+        .filter(|(at, line)| *at > 0 && !line.starts_with("Blockers of "))
+        .map(|(_, line)| line.trim().to_string())
+}
+
+fn blocker_at_point(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<String> {
+    let editor = workspace.active_item_as::<Editor>(cx)?;
+    if editor.read(cx).buffer().read(cx).title(cx) != BLOCKERS_TITLE {
+        return None;
+    }
+    let row = editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        editor.selections.newest::<Point>(&snapshot).head().row
+    });
+    blocker_in(&editor.read(cx).text(cx), row as usize)
+}
+
 fn explain_action(
     workspace: &mut Workspace,
     _: &Explain,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let item = take_explain_request(cx).or_else(|| blocker_at_point(workspace, cx));
     let Some(snapshot) = open_snapshot(cx) else {
         show_toast(workspace, OFF_TEXT.to_string(), cx);
         return;
     };
+    if let Some(item) = item {
+        open_explanation(workspace, &item, window, cx);
+        return;
+    }
     let (keys, labels): (Vec<String>, Vec<String>) = waiting_items(&snapshot).into_iter().unzip();
     if keys.is_empty() {
         show_toast(workspace, "Nothing is waiting".to_string(), cx);
@@ -50,19 +105,26 @@ fn explain_action(
         labels,
         0,
         Box::new(move |index, workspace, window, cx| {
-            let snapshot = open_snapshot(cx);
-            let now = system_clock()();
-            let text = explain(snapshot.as_deref(), &keys[index], now).text;
-            open_following_text(
-                workspace,
-                TITLE.to_string(),
-                text.clone(),
-                move |_| (text.clone(), true),
-                window,
-                cx,
-            );
+            open_explanation(workspace, &keys[index], window, cx);
         }),
         window,
         cx,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blocker_in;
+
+    const TEXT: &str = "Blockers of Ship\n\nUsage events\n  waits for: merged\n  state: open\n\nSearch index\n  state: open\n";
+
+    #[test]
+    fn explain_in_the_blockers_buffer_names_the_blocker_the_point_is_in() {
+        assert_eq!(blocker_in(TEXT, 2).as_deref(), Some("Usage events"));
+        assert_eq!(blocker_in(TEXT, 4).as_deref(), Some("Usage events"));
+        assert_eq!(blocker_in(TEXT, 7).as_deref(), Some("Search index"));
+        assert_eq!(blocker_in(TEXT, 0), None, "the heading names no blocker");
+        assert_eq!(blocker_in(TEXT, 1), None);
+        assert_eq!(blocker_in("", 0), None);
+    }
 }
