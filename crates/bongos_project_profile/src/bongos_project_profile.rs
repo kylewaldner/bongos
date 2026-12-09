@@ -33,6 +33,7 @@ pub mod preflight;
 pub mod problems_view;
 pub mod profile_settings;
 pub mod profiles;
+pub mod protected_dirs;
 pub mod report;
 pub mod run_preflight;
 pub mod scheduler;
@@ -177,6 +178,8 @@ mod lane_source_tests;
 mod literal_scan_tests;
 #[cfg(test)]
 mod profiles_tests;
+#[cfg(test)]
+mod protected_dirs_tests;
 #[cfg(test)]
 mod verify_tests;
 #[cfg(test)]

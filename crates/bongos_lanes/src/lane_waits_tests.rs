@@ -479,6 +479,129 @@ async fn a_failing_verify_clears_the_job_for_another_lane(cx: &mut TestAppContex
     assert_eq!(harness.engine.job_tasks(), ["b", "a"]);
 }
 
+// A lane whose drive is missing waits on its environment; a handler answering `RecheckAfter`
+// asks no person, and the lane takes its task by itself once the drive is mounted, with no
+// `lanes: resume`.
+#[gpui::test]
+async fn a_lane_whose_drive_is_missing_goes_on_by_itself_once_it_is_mounted(
+    cx: &mut TestAppContext,
+) {
+    let recheck = handler(LaneWaitAction::RecheckAfter(Duration::from_secs(5)), cx);
+    let profile = failing_verify(&[build(1)], cx);
+    let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+    let _started = start(&harness, start_request(), cx).await;
+
+    let unmounted = WaitReason::Environment(UNMOUNTED.to_string());
+    let waiting = harness.lane("build", 1);
+    assert_eq!(waiting.state, LaneState::Waiting);
+    assert_eq!(waiting.reason, Some(unmounted.clone()));
+    assert!(
+        recheck
+            .heard()
+            .iter()
+            .any(|heard| heard.lane == build(1) && heard.reason == unmounted)
+    );
+    assert_eq!(asked(&harness), None);
+    assert!(harness.writer.read(read_asks).unwrap().is_empty());
+
+    // Still unmounted at the first recheck: the lane waits again and is rechecked again.
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(harness.lane("build", 1).reason, Some(unmounted));
+    assert!(harness.engine.job_tasks().is_empty());
+
+    // The drive is mounted; the next recheck starts the job.
+    profile.failing.lock().unwrap().clear();
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    assert_eq!(harness.lane("build", 1).state, LaneState::Running);
+    assert!(harness.writer.read(read_asks).unwrap().is_empty());
+}
+
+/// The dispatcher a verify asks to evaluate `build-1` again, once, from inside a pass.
+#[derive(Default)]
+struct RequestDuringPass(Option<Dispatcher>);
+
+impl gpui::Global for RequestDuringPass {}
+
+/// A profile whose `verify_lane` fails for the lanes listed, counts its calls by lane, and, when
+/// `build-2` is verified while [`RequestDuringPass`] holds a dispatcher, asks it twice to evaluate
+/// `build-1` again and notes how often `build-1` was verified right after.
+#[derive(Default)]
+struct RequestingProfile {
+    failing: Mutex<BTreeSet<LaneId>>,
+    verified: Mutex<Vec<LaneId>>,
+    after_request: Mutex<Option<usize>>,
+}
+
+impl RequestingProfile {
+    fn verified(&self, lane: &LaneId) -> usize {
+        let verified = self.verified.lock().unwrap();
+        verified.iter().filter(|seen| *seen == lane).count()
+    }
+}
+
+impl LaneProfileSource for RequestingProfile {
+    fn verify_lane(
+        &self,
+        _project: &str,
+        lane: &LaneId,
+        cx: &mut App,
+    ) -> Task<Result<(), Vec<Problem>>> {
+        self.verified.lock().unwrap().push(lane.clone());
+        if *lane == build(2)
+            && let Some(dispatcher) = cx.default_global::<RequestDuringPass>().0.take()
+        {
+            dispatcher.reevaluate(&build(1), cx);
+            dispatcher.reevaluate(&build(1), cx);
+            *self.after_request.lock().unwrap() = Some(self.verified(&build(1)));
+        }
+        if !self.failing.lock().unwrap().contains(lane) {
+            return Task::ready(Ok(()));
+        }
+        Task::ready(Err(vec![Problem {
+            requirement: "the lane's drive is mounted".to_string(),
+            message: UNMOUNTED.to_string(),
+            hint: None,
+        }]))
+    }
+}
+
+// A request to evaluate a lane again that comes while a pass runs is queued: the lane is not
+// evaluated inside that pass, and is evaluated once after it; two requests for it merge.
+#[gpui::test]
+async fn a_reevaluate_during_a_pass_is_evaluated_once_after_it(cx: &mut TestAppContext) {
+    let profile = Arc::new(RequestingProfile::default());
+    profile.failing.lock().unwrap().insert(build(1));
+    let source = profile.clone();
+    cx.update(|cx| LaneProfiles::register(source, cx));
+    let harness = harness(
+        &builds(2),
+        graph(vec![leaf("a"), leaf("b"), leaf("c")]),
+        &[],
+    );
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.unwrap();
+    let unmounted = Some(WaitReason::Environment(UNMOUNTED.to_string()));
+    assert_eq!(harness.lane("build", 1).reason, unmounted);
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+    let before = profile.verified(&build(1));
+
+    // `b` ends; the pass that gives `build-2` its next task asks for `build-1` from its verify.
+    cx.update(|cx| cx.set_global(RequestDuringPass(Some(dispatcher.clone()))));
+    harness.update_graph(|tasks| super::finish(tasks, "b"));
+    harness.set_run("b", RunStatus::Succeeded, cx);
+    cx.run_until_parked();
+
+    // Nothing evaluated `build-1` inside the request; the pass after it did, once.
+    assert_eq!(*profile.after_request.lock().unwrap(), Some(before));
+    assert_eq!(profile.verified(&build(1)), before + 1);
+    assert_eq!(harness.engine.job_tasks(), ["b", "c"]);
+    assert_eq!(harness.lane("build", 1).reason, unmounted);
+    assert!(dispatcher.0.waits.borrow().is_settled());
+}
+
 /// Every state event the writer sent since `events` subscribed.
 fn drain(events: &mut futures::channel::mpsc::UnboundedReceiver<StateEvent>) -> Vec<StateEvent> {
     let mut drained = Vec::new();

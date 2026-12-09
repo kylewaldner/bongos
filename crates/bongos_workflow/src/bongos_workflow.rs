@@ -20,6 +20,7 @@ pub mod dispatch;
 mod dispatch_agent;
 mod dispatch_program;
 mod engine;
+pub mod env_waits;
 pub mod gates;
 pub mod graph_edits;
 pub mod landing;
@@ -27,13 +28,18 @@ pub mod launch_extras;
 pub mod lifecycle;
 pub mod mcp;
 pub mod merge_repos;
+pub mod model_routing;
 pub mod node_status;
 pub mod outcomes;
 pub mod picker;
+pub mod prereq_waits;
 pub mod process;
 pub mod project_sources;
+mod project_unattended;
 pub mod remote;
 pub mod repo_trees;
+pub mod reports;
+pub mod run_end_checks;
 pub mod run_view;
 pub mod runner_claude;
 pub mod runner_codex;
@@ -44,16 +50,23 @@ mod sandbox_switch;
 mod settings;
 pub mod shipped;
 pub mod sources;
+mod start_overrides;
 mod start_preflight;
+pub mod start_refusal;
 pub mod status_item;
 pub mod summary;
 pub mod task_link;
+pub mod tool_policy;
+pub mod wait_arrival;
+pub mod workflow_tests;
 pub mod worktrees;
 
 use ::settings::Settings as _;
 use gpui::App;
 
-pub use actions::{WorkflowToast, action_types, init_palette, register, workflow};
+pub use actions::{
+    WorkflowToast, action_types, init_palette, register, unattended_action_types, workflow,
+};
 pub use admission::{
     Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
     register_admission,
@@ -63,26 +76,40 @@ pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};
 pub use engine::{
-    EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, WorkflowEngine,
-    live_run_index,
+    EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, StartOutcome,
+    UnattendedTextsSource, WorkflowEngine, live_run_index,
+};
+pub use env_waits::{
+    EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck, WaitDue,
 };
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
-    Refusal, RefusalKind, RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
+    JUDGE_HALT_NEEDS_PERSON, NOT_JUDGE_HALTED, NewDecision, Refusal, RefusalKind, RunId, RunStatus,
+    RunTree, StartRequest, StartSubject, WorkflowEvent,
 };
+pub use model_routing::{LandedRouting, RoutingSeam};
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
+pub use prereq_waits::PrereqGoals;
+pub use project_unattended::ProjectUnattended;
 pub use remote::{
-    InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
-    execute_awaited,
+    InstalledJudgePass, InstalledWorkflowRemote, JudgePass, JudgePassSender, WorkflowPayload,
+    WorkflowRemote, WorkflowVerb, execute, execute_awaited,
 };
+pub use reports::{Deletions, UnattendedRules};
+pub use run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
 pub use runs_panel::{RunsPanel, init_panel};
+pub use runtime::{ProcessOutput, ProcessRequest};
 pub use settings::WorkflowsSettings;
 pub use start_preflight::{
     ProjectId, REFUSAL as PROFILE_REFUSAL, StartPreflight, StartPreflights, refusal_text,
     refused_problems, summary as refusal_summary,
 };
+pub use start_refusal::{OnRefusal, RefusalChoice, StartRefusalPolicy};
 pub use status_item::WorkflowStatus;
-pub use summary::{SummaryFacts, SummaryLine, SummaryLines};
+pub use summary::{
+    ChoiceReader, ChoiceWriter, StartChoice, StartPreview, SummaryChoices, SummaryFacts,
+    SummaryLine, SummaryLines,
+};
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
 /// [`WorkflowEngine`]; while it is false nothing is read or written. Call before [`init_palette`].
@@ -139,6 +166,10 @@ mod dispatch_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
+mod env_waits_tests;
+#[cfg(test)]
+mod extra_policy_tests;
+#[cfg(test)]
 mod graph_edits_tests;
 #[cfg(test)]
 mod handover_tests;
@@ -151,9 +182,19 @@ mod mcp_tests;
 #[cfg(test)]
 mod merge_repos_tests;
 #[cfg(test)]
+mod model_routing_tests;
+#[cfg(test)]
+mod policy_runtime_tests;
+#[cfg(test)]
+mod prereq_waits_tests;
+#[cfg(test)]
 mod program_tests;
 #[cfg(test)]
+mod reports_tests;
+#[cfg(test)]
 mod runner_claude_tests;
+#[cfg(test)]
+mod runner_claude_usage_tests;
 #[cfg(test)]
 mod runner_codex_tests;
 #[cfg(test)]
@@ -163,6 +204,12 @@ mod sandbox_scenario_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod shipped_review_tests;
+#[cfg(test)]
 mod shipped_tests;
+#[cfg(test)]
+mod test_mode_tests;
+#[cfg(test)]
+mod verify_runtime_tests;
 #[cfg(test)]
 mod worktree_tests;

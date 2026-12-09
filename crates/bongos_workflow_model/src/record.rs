@@ -7,7 +7,7 @@
 //! truncated last line, which [`parse_log`] drops and reports and [`repair`] cuts off before the
 //! next append.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -17,11 +17,69 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::env::EnvEdit;
-use crate::failure::{Failure, FailureReason};
+use crate::failure::{Failure, FailureClass, FailureReason};
 use crate::inputs::InputValue;
+use crate::prereq::{CannotArrive, PrereqCleared, PrereqReport, PrereqWait, REACHED_HEADER};
 
 /// The `schema` of `run.toml` this crate writes.
 pub const RUN_SCHEMA: u32 = 1;
+
+/// The node of the pseudo key the verification processes of a run's success end run under: no
+/// definition names a node with a `/`.
+pub const VERIFY_PRE_NODE: &str = "verify/pre";
+
+/// The two phases of a success end's verification: before the advance of the run's todo, and
+/// after it and the completion hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyPhase {
+    Pre,
+    Post,
+}
+
+/// How a phase of a success end's verification came out (`Verified`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyOutcome {
+    /// Every check of the phase passed.
+    Passed,
+    /// A person took the run on past the phase.
+    PassedByPerson { by: String },
+    /// A check failed the run.
+    Failed(Failure),
+}
+
+impl VerifyOutcome {
+    pub fn passed(&self) -> bool {
+        matches!(self, Self::Passed | Self::PassedByPerson { .. })
+    }
+}
+
+/// What the judge of a success end said (`Judged`), after every check before the advance
+/// passed: `pass` lets the end go on, `halt` halts the run for a person to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgeVerdict {
+    Pass,
+    Halt,
+}
+
+/// The last finished judge call of a success end (`Judged`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judgment {
+    pub verdict: JudgeVerdict,
+    pub why: String,
+}
+
+impl Judgment {
+    /// What a run this judgment halted waits on a person for.
+    pub fn halt_text(&self) -> String {
+        format!(
+            "Waiting on you: judge halted: {}; resume from a window",
+            self.why
+        )
+    }
+}
 
 /// One node instance: the node, the fan-out branch it runs in (outermost fan first, as `(fan node,
 /// item index)` pairs) and its pass (1 for the first, counted up by loops).
@@ -40,6 +98,17 @@ impl NodeKey {
             branch: Vec::new(),
             pass,
         }
+    }
+
+    /// The pseudo key the processes of a run's checks before its advance run under
+    /// ([`VERIFY_PRE_NODE`]): recorded like a node's try, but no node of the run.
+    pub fn verify_pre() -> Self {
+        Self::new(VERIFY_PRE_NODE, 1)
+    }
+
+    /// Whether this is the pseudo key of the run's verification processes.
+    pub fn is_verify(&self) -> bool {
+        self.node == VERIFY_PRE_NODE && self.branch.is_empty()
     }
 
     pub fn in_branch(mut self, fan: impl Into<String>, index: u32) -> Self {
@@ -122,6 +191,26 @@ pub enum EndState {
     Failed,
 }
 
+/// How a try stopped from outside (`stop_try`) counts, recorded on its finishing event so replay
+/// agrees with what the stop asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StopOptions {
+    /// The stopped try uses none of the node's retries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncounted: bool,
+    /// The node's own retry does not follow: its branch fails, so the run ends `Failed` and
+    /// waits for a retry step (on a fresh definition, for example).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_retry: bool,
+}
+
+impl StopOptions {
+    /// Neither option: the stop counts as any failed try and the node's retries follow.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// One checkpoint in `events.jsonl`, tagged by `event`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event")]
@@ -156,6 +245,13 @@ pub enum Event {
         /// the rule. Absent in older logs and for an unconfined try.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         confinement_refusals: Vec<String>,
+        /// The tokens the try used, from the agent's `usage`; absent in older logs and for a try
+        /// that reported none (a program, a start that never ran).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<Tokens>,
+        /// How a try stopped from outside counts: absent for every other finish.
+        #[serde(default, skip_serializing_if = "StopOptions::is_default")]
+        stop: StopOptions,
     },
     GateOpened {
         key: NodeKey,
@@ -282,6 +378,551 @@ pub enum Event {
         repo: String,
         head: String,
     },
+    /// The run waits on the environment at `key` (`None` for a wait of the whole run): the key's
+    /// try failed with an environment failure, a start gate made it wait, or a check had no
+    /// verdict. Nothing of the run starts while a wait is open; it holds no session and no slot.
+    EnvWaitStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<NodeKey>,
+        wait: EnvWait,
+    },
+    /// A recheck of the wait at `key` read the environment: `ok` when it is fine again, with what
+    /// it read.
+    EnvRechecked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<NodeKey>,
+        ok: bool,
+        #[serde(default)]
+        reading: String,
+    },
+    /// A cleanup for the wait at `key` ran, its `try`-th, with what came of it.
+    EnvCleanupRan {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<NodeKey>,
+        #[serde(rename = "try")]
+        try_n: u32,
+        #[serde(default)]
+        outcome: String,
+    },
+    /// The wait at `key` is over. A node key then reruns from its start as a new try that does
+    /// not count against `retries`; every completed key keeps its result.
+    EnvWaitCleared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<NodeKey>,
+        by: ClearedBy,
+        /// When it cleared (RFC 3339); absent in older logs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+    },
+    /// The agent of `key`'s try stopped at the usage limit of `runner`'s account, which resets at
+    /// `resets_at` (RFC 3339) when the agent said so. `session_id` is the session it stopped in,
+    /// which the key resumes once the limit resets. Appended right after the try's finish.
+    UsageLimited {
+        key: NodeKey,
+        runner: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
+    /// The try of `key` that follows runs on `route`, which model routing chose; `commit` is the
+    /// commit the try starts from and `effort_dropped` when the runner cannot take the route's
+    /// effort. Appended just before that try's `NodeStarted`.
+    NodeRouted {
+        key: NodeKey,
+        route: Route,
+        #[serde(default)]
+        commit: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        effort_dropped: bool,
+    },
+    /// What the tool-call policy hook did in the try of `key` that just finished, summed from
+    /// its `policy.jsonl`: calls refused, counted and stopped, and the `ask_once` rules that
+    /// refused a call for want of consent. Appended right after the try's finish.
+    PolicyTally {
+        key: NodeKey,
+        #[serde(default)]
+        refused: u32,
+        #[serde(default)]
+        counted: u32,
+        #[serde(default)]
+        stopped: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        asked: Vec<String>,
+    },
+    /// `by` allowed the `ask_once` policy rule `rule` for the rest of this run, answering the
+    /// question its refusal asked at `key` with a yes. Every later try of the run carries the
+    /// consent; another run never does.
+    PolicyConsented {
+        key: NodeKey,
+        rule: String,
+        by: String,
+    },
+    /// A probe of whether a usage limit has reset: the smallest call the runner allows. `ok`
+    /// when it went through; it cost `cost_usd`. Informational: the probe is no try of a node.
+    UsageProbe {
+        ok: bool,
+        #[serde(default)]
+        cost_usd: f64,
+    },
+    /// The try of `key` that follows resumes the agent session `session_id`, the key's `n`-th
+    /// resume, because of `why`. Appended just before that try's `NodeStarted`.
+    SessionResumed {
+        key: NodeKey,
+        session_id: String,
+        n: u32,
+        why: ResumeWhy,
+    },
+    /// The session a try of `key` resumed could not be found or loaded: the key reruns from its
+    /// start in a new session, and the lost try does not count against `retries`. Appended right
+    /// after that try's finish.
+    SessionLost {
+        key: NodeKey,
+        #[serde(default)]
+        why: String,
+    },
+    /// The try of `key` asked `question` (its `bongos_question`) in a run where a person answers:
+    /// the key holds with no process and no session until [`Event::QuestionAnswered`]. Appended
+    /// right after the try's finish.
+    QuestionHeld {
+        key: NodeKey,
+        question: Question,
+    },
+    /// `by` answered the question held at `key` with `answer`: the key resumes its session with
+    /// the answer, or reruns with the question and answer appended when it cannot.
+    QuestionAnswered {
+        key: NodeKey,
+        answer: String,
+        by: String,
+    },
+    /// An unattended try of `key` made a choice a person may review later, recorded as
+    /// `decision_id`. `resumes` when the decision answered the try's own question: the key then
+    /// resumes its session told to take the default.
+    DecisionRecorded {
+        key: NodeKey,
+        decision_id: String,
+        decision: DecisionEntry,
+        #[serde(default, skip_serializing_if = "is_false")]
+        resumes: bool,
+    },
+    /// The step `key` stopped on the stop-list item `stop`: it ends blocked, not failed, holds no
+    /// session and is never healed. Nothing of the run starts until [`Event::Unblocked`] or a
+    /// cancel.
+    Blocked {
+        key: NodeKey,
+        stop: StopItem,
+    },
+    /// `by` let the blocked step `key` go on: with an `answer` it resumes as an answered
+    /// question does; with `rerun` (a retry step) it reruns from its start in a new session;
+    /// with neither it goes on from where it stopped.
+    Unblocked {
+        key: NodeKey,
+        by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        rerun: bool,
+    },
+    /// The try of `key` reported a prerequisite (its `bongos_prerequisite`): the step parks with
+    /// no process, no session and no run slot until the target arrives. Not a failure: the try
+    /// is not retried and does not count against `retries`. Appended after the try's finish.
+    PrereqWaitStarted {
+        key: NodeKey,
+        wait: PrereqWait,
+    },
+    /// The writer found that the prerequisite the step at `key` waits on cannot arrive, for
+    /// `why`: the step stays parked (never failed) and waits on a person, a recovery of the
+    /// target or a cancel. Appended once per distinct `why` in a row; a later finding that the
+    /// target can arrive again appends nothing.
+    PrereqCannotArrive {
+        key: NodeKey,
+        why: CannotArrive,
+    },
+    /// The prerequisite wait at `key` is over: the key resumes its session told `text`, or
+    /// reruns with `text` under "Prerequisite reached:" when it cannot (a program node reruns
+    /// from its start). A second clear finds no open wait and changes nothing.
+    PrereqWaitCleared {
+        key: NodeKey,
+        by: PrereqCleared,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+    },
+    /// The start preflight refused the start and the run waits on the environment instead of
+    /// ending: `trees` is what the start left to make, made once the wait clears. Written just
+    /// before the run's own `EnvWaitStarted`, so a reload keeps the wait.
+    StartDeferred {
+        trees: DeferredStart,
+    },
+    /// The run, held at its success end, runs the checks of `phase`. A reload re-runs the phase
+    /// from its start unless it was verified since.
+    Verifying {
+        phase: VerifyPhase,
+    },
+    /// The checks of `phase` came out as `outcome`. A passed `Pre` is never run again for this
+    /// success end; a passed `Post` with no `Ended` after it is ended succeeded at a reload.
+    Verified {
+        phase: VerifyPhase,
+        outcome: VerifyOutcome,
+    },
+    /// The judge of the success end finished with `verdict`, once per finished judge call (a
+    /// judge stopped by a crash or a drain appends nothing). A `halt` halts the run: replay
+    /// treats it as `Halted`, so a reload never runs the checks or the judge past it.
+    Judged {
+        verdict: JudgeVerdict,
+        why: String,
+    },
+    /// Appended immediately before the write that advances the run's todo `todo_id` (its stable
+    /// id; absent for a todo written before todos had ids): from here the advance may have
+    /// happened, so a reload advances that todo only if it is still open.
+    Advancing {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        todo_id: Option<String>,
+    },
+    /// What the attempt started from: a digest over the task's state record, the head of each
+    /// repository's tree of the run and the task's definition. A success end whose digest is
+    /// the same made no progress. Written once per attempt, at its start.
+    StartFingerprint {
+        digest: String,
+    },
+    /// A test-mode run refused something that would have left the machine (a merge, a wait on
+    /// the forge, a network connection, a tool call under a test-mode policy rule, graph edits)
+    /// at `key`: `what` names it (`merge`, `wait:<condition>`, `network`, `graph-edits` or the
+    /// policy rule's id) and `detail` says what was refused. Evidence only: the try goes on as
+    /// the refusal says (a refused merge or wait succeeds, a network denial still fails).
+    TestModeRefused {
+        key: NodeKey,
+        what: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+    },
+}
+
+/// The trees a start held for its start preflight leaves to make (`StartDeferred`): the run
+/// worktree from the task's checkout (`slug`, `worktree`, `branch`), and for a task run in several
+/// repositories the tree of each further one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeferredStart {
+    /// A task run: its run worktree of `primary_repo`, then one per entry of `repos`.
+    Task {
+        slug: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default)]
+        primary_repo: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        repos: Vec<RepoTree>,
+    },
+    /// A project run in a fresh worktree of a repository.
+    Project {
+        slug: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// A run whose tree the start made already (a snapshot, a work directory): nothing is left.
+    Nothing,
+}
+
+/// What is done about an environment wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WaitAction {
+    /// Recheck until the environment is fine again.
+    Wait,
+    /// Run a cleanup, at most `tries` times, then recheck.
+    Cleanup { tries: u32 },
+    /// Only a person can fix it: ask, and wait for them.
+    Ask,
+}
+
+/// Who or what ended an environment wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearedBy {
+    /// The environment probe's own recheck found it fine.
+    Probe,
+    /// A person cleared it.
+    Person,
+    /// A recheck a person asked for (`probe now`) found it fine.
+    Recheck,
+}
+
+/// The tokens one agent try used, as its runner's `usage` reported them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub cache_read: u64,
+    #[serde(default)]
+    pub cache_write: u64,
+}
+
+/// Why a try resumed its key's agent session instead of starting a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeWhy {
+    /// The usage limit that stopped it reset.
+    UsageLimit,
+    /// A person answered its question.
+    Answer,
+    /// A decision it waited on was recorded.
+    Decision,
+    /// The prerequisite it waited on arrived.
+    Prerequisite,
+}
+
+/// Where model routing sent one try of a step: the tier, what the tier runs on and the rule that
+/// chose it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Route {
+    /// The tier name, empty when no routing table applied.
+    pub tier: String,
+    pub runner: String,
+    /// The model; absent means the runner's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The id of the rule that matched, or the reason no rule did.
+    pub rule: String,
+    /// The tier the rule named, when a failed fix round moved the try up from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalated_from: Option<String>,
+}
+
+/// One routed try of a key (`NodeRouted`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutedTry {
+    pub route: Route,
+    pub commit: String,
+    pub effort_dropped: bool,
+}
+
+/// What the tool-call policy did in the tries of a key, summed over its `PolicyTally` events.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PolicyCounts {
+    pub refused: u32,
+    pub counted: u32,
+    pub stopped: u32,
+    /// The tallied tries.
+    pub tries: u32,
+}
+
+/// The last usage limit a key's try stopped at (`UsageLimited`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLimitStop {
+    pub runner: String,
+    pub resets_at: Option<String>,
+    pub session_id: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// A question an agent asked in its result (`bongos_question`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+impl Question {
+    /// The question of a result's `bongos_question` value; `None` when it is absent, null or has
+    /// no question text.
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
+        let question = serde_json::from_value::<Question>(value.clone()).ok()?;
+        (!question.question.trim().is_empty()).then_some(question)
+    }
+
+    /// What an unattended run takes: the recommended option, else the first option; `None` when
+    /// the question has neither.
+    pub fn default_option(&self) -> Option<&str> {
+        self.recommended
+            .as_deref()
+            .filter(|recommended| !recommended.trim().is_empty())
+            .or_else(|| {
+                self.options
+                    .iter()
+                    .map(String::as_str)
+                    .find(|option| !option.trim().is_empty())
+            })
+    }
+}
+
+/// One choice an agent made without a person (a `bongos_decisions` entry, or a question an
+/// unattended run took the default of).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionEntry {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    pub default: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+impl DecisionEntry {
+    /// The entries of a result's `bongos_decisions` value; entries that are not objects with a
+    /// question are left out.
+    pub fn list_from_value(value: &serde_json::Value) -> Vec<Self> {
+        value
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| serde_json::from_value::<DecisionEntry>(entry.clone()).ok())
+                    .filter(|entry| !entry.question.trim().is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// A stop-list item a step stopped on: the item's id (`secret`, `fix-rounds`, `deletions`,
+/// `merge-unresolved`, `permission-no-route` or a project's own), its text on the list, and what
+/// happened.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+impl StopItem {
+    /// The item as a person reads it: its id, then what happened.
+    pub fn label(&self) -> String {
+        if self.detail.is_empty() {
+            self.id.clone()
+        } else {
+            format!("{}: {}", self.id, self.detail)
+        }
+    }
+}
+
+/// A decision of the run as `DecisionRecorded` recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedDecision {
+    pub key: NodeKey,
+    pub id: String,
+    pub decision: DecisionEntry,
+}
+
+/// What the next try of a key is told after a person or the unattended policy answered it: `text`
+/// when it resumes its session, `answered` (under "Answered:") when it starts a new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub why: ResumeWhy,
+    pub text: String,
+    pub answered: String,
+}
+
+impl Reply {
+    /// The header `answered` goes under in a new session's prompt: "Prerequisite reached:" for
+    /// a prerequisite that arrived, else "Answered:".
+    pub fn header(&self) -> &'static str {
+        match self.why {
+            ResumeWhy::Prerequisite => REACHED_HEADER,
+            _ => "Answered:",
+        }
+    }
+}
+
+/// The text an unattended try is resumed with after its question became a decision.
+pub fn decision_resume_text(default: &str) -> String {
+    format!("This run is unattended. Take `{default}` and continue.")
+}
+
+/// An environment wait: why, what is done about it and what it waits for. Times are RFC 3339.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvWait {
+    pub reason: FailureReason,
+    pub class: FailureClass,
+    pub action: WaitAction,
+    /// What the wait waits for, in a person's words (the failure's detail).
+    #[serde(default)]
+    pub waits_for: String,
+    pub since: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check: Option<String>,
+    /// What the last recheck read, set by replay from `EnvRechecked`; never written with the
+    /// wait itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+}
+
+impl EnvWait {
+    /// The wait for `failure`, with `action`, since `since`.
+    pub fn for_failure(failure: &Failure, action: WaitAction, since: impl Into<String>) -> Self {
+        Self {
+            reason: failure.reason,
+            class: failure.class,
+            action,
+            waits_for: failure.detail.clone(),
+            since: since.into(),
+            next_check: None,
+            reading: None,
+        }
+    }
+
+    /// The text a person sees: "Waiting on environment: <reason>, <node>: <what it waits for>",
+    /// with the last recheck's reading when there is one.
+    pub fn text(&self, key: Option<&NodeKey>) -> String {
+        let mut text = format!("Waiting on environment: {}", self.reason.label());
+        if let Some(key) = key {
+            text.push_str(&format!(", {}", key.node));
+        }
+        if !self.waits_for.is_empty() {
+            text.push_str(&format!(": {}", self.waits_for));
+        }
+        if let Some(reading) = self
+            .reading
+            .as_deref()
+            .filter(|reading| !reading.is_empty())
+        {
+            text.push_str(&format!(" (last check: {reading})"));
+        }
+        text
+    }
+}
+
+/// The key of an environment wait: a node key, or `None` for a wait of the whole run.
+pub type WaitKey = Option<NodeKey>;
+
+/// The outcome of an `EnvCleanupRan` whose cleanup a handover stopped: a try not counted.
+pub const CLEANUP_CANCELLED: &str = "cancelled";
+
+/// What a run waits on a person or the environment for, with the text to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attention {
+    WaitingOnYou(String),
+    WaitingOnEnvironment(String),
+    /// A step waits on another task's output (a prerequisite).
+    WaitingOnWork(String),
+}
+
+impl Attention {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::WaitingOnYou(text)
+            | Self::WaitingOnEnvironment(text)
+            | Self::WaitingOnWork(text) => text,
+        }
+    }
 }
 
 impl Event {
@@ -427,10 +1068,10 @@ pub enum StartedBy {
 }
 
 impl StartedBy {
-    /// Whether the run counts toward `workflows.max_concurrent_runs`: every run but a lane's or a
-    /// landing check's, which start whatever the hand-started runs hold.
+    /// Whether the run counts toward `workflows.max_concurrent_runs`: every run but a lane's, a
+    /// landing check's or the healer's, which start whatever the hand-started runs hold.
     pub fn counts_toward_run_limit(self) -> bool {
-        !matches!(self, Self::Lane | Self::Landing)
+        !matches!(self, Self::Lane | Self::Landing | Self::Healer)
     }
 }
 
@@ -579,7 +1220,8 @@ pub struct RunToml {
     /// run, as records older than the field read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<RunTreeRecord>,
-    /// The definitions an agent of a project-subject run is pointed at.
+    /// The definitions an agent of a project-subject run is pointed at; for a task run on a task
+    /// of a new-format project, the definitions its `task.toml` is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definitions: Option<PathBuf>,
     /// Edits to the environment of the run's nodes, applied in order.
@@ -601,6 +1243,35 @@ pub struct RunToml {
     pub inputs: Vec<RecordedInput>,
     #[serde(default)]
     pub attempts: Vec<Attempt>,
+    /// The run is a test-mode run: nothing it does leaves the machine (merges, waits on the forge,
+    /// network, pushes and graph edits are refused and recorded), it sends no notification, no
+    /// lane picks it up and it is never healed. Records older than the field read as `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub test_mode: bool,
+    /// Limits the start put on routes of the definition, each only lowering a declared bound.
+    /// Records older than the field read as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass_limits: Vec<PassLimit>,
+    /// Tiers the start put on nodes in place of their declared `tier`. Records older than the
+    /// field read as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_tiers: Vec<NodeTier>,
+}
+
+/// A limit on the passes of the route from node `from` to node `to`, for one run: it can only
+/// lower the bound the definition declares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PassLimit {
+    pub from: String,
+    pub to: String,
+    pub max: u32,
+}
+
+/// The tier a node runs on in one run, in place of the tier its definition declares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NodeTier {
+    pub node: String,
+    pub tier: String,
 }
 
 /// The tree a run works in, as `run.toml` keeps it when it is not the task's own run worktree.
@@ -620,6 +1291,9 @@ pub enum RunTreeRecord {
     /// The run's own work directory in its project's files folder, `work/<run id>`: no
     /// repository, no branch, nothing merged.
     Work,
+    /// An existing directory at `path` the run works in as it is: no run branch, nothing merged,
+    /// and the directory is left in place when the run ends.
+    Existing { path: PathBuf },
     /// A lane's persistent tree at `path`, which the lane put on the run branch of the first
     /// attempt before the start; `run_dir` holds that attempt's fan-out worktrees and scratch. A
     /// later attempt runs in a fresh run worktree, as any task run does.
@@ -663,6 +1337,12 @@ struct RunTomlFile {
     inputs: Vec<RecordedInput>,
     #[serde(default)]
     attempts: Vec<Attempt>,
+    #[serde(default)]
+    test_mode: bool,
+    #[serde(default)]
+    pass_limits: Vec<PassLimit>,
+    #[serde(default)]
+    node_tiers: Vec<NodeTier>,
 }
 
 impl From<RunTomlFile> for RunToml {
@@ -691,6 +1371,9 @@ impl From<RunTomlFile> for RunToml {
             repos: file.repos,
             inputs: file.inputs,
             attempts: file.attempts,
+            test_mode: file.test_mode,
+            pass_limits: file.pass_limits,
+            node_tiers: file.node_tiers,
         }
     }
 }
@@ -730,6 +1413,11 @@ impl RunToml {
 
     pub fn to_toml(&self) -> String {
         toml::to_string(self).expect("run.toml always serializes")
+    }
+
+    /// Whether the run is a test-mode run ([`RunToml::test_mode`]).
+    pub fn is_test_mode(&self) -> bool {
+        self.test_mode
     }
 
     /// The newest attempt.
@@ -780,6 +1468,10 @@ pub struct FinishedNode {
     pub turns: Option<u32>,
     pub elapsed_ms: u64,
     pub session_id: Option<String>,
+    /// The tokens the try used, when its runner reported them.
+    pub tokens: Option<Tokens>,
+    /// How the try counts when it was stopped from outside; the default for any other finish.
+    pub stop: StopOptions,
     /// Whether the log had a `NodeStarted` for this try. A finish without one is still recorded:
     /// replay never invents or discards what the log says. The one finish replay makes itself is
     /// a stopped `ConsentAnswered`'s `SandboxRefused`, try 0, for each key held on the ask.
@@ -936,6 +1628,95 @@ pub struct RunState {
     /// The repositories each merge key merged in this attempt (`RepoMerged`), in log order with
     /// the new head of each; a repository is listed once, with its last head.
     pub repos_merged: BTreeMap<NodeKey, Vec<RepoMerge>>,
+    /// The open environment waits, by key (`None` for a wait of the whole run). Set by
+    /// `EnvWaitStarted`, updated by `EnvRechecked`, removed by `EnvWaitCleared`.
+    pub env_waits: BTreeMap<WaitKey, EnvWait>,
+    /// How many waits each key has started in the attempt: what tells a late recheck of an
+    /// earlier wait from one of the wait open now.
+    pub env_wait_count: BTreeMap<WaitKey, u32>,
+    /// How many cleanups ran for each open wait (`EnvCleanupRan`, a cancelled one not counted);
+    /// gone once the wait clears.
+    pub env_cleanups: BTreeMap<WaitKey, u32>,
+    /// Node keys whose wait cleared and that have not started since: the scheduler offers each
+    /// to start again, whatever its last finish says.
+    pub env_cleared: BTreeSet<NodeKey>,
+    /// The indices in `finished` of the environment failures a cleared wait answered: they do
+    /// not count against `retries`.
+    pub env_waited_finishes: BTreeSet<usize>,
+    /// The trees a start held for its start preflight left to make, once its refusal became a
+    /// wait of the whole run (`StartDeferred`): what a reload rebuilds the hold from.
+    pub deferred_start: Option<DeferredStart>,
+    /// How many times each key resumed its agent session (`SessionResumed`).
+    pub resumes: BTreeMap<NodeKey, u32>,
+    /// The seconds the run waited on usage limits, summed over the usage waits that cleared
+    /// (from each wait's `since` to the `at` of its clear).
+    pub usage_wait_seconds: u64,
+    /// The last usage limit each key's try stopped at (`UsageLimited`).
+    pub usage_limits: BTreeMap<NodeKey, UsageLimitStop>,
+    /// Where each key's tries were routed, in log order (`NodeRouted`).
+    pub routed: BTreeMap<NodeKey, Vec<RoutedTry>>,
+    /// What the tool-call policy did in each key's tries (`PolicyTally`).
+    pub policy_tallies: BTreeMap<NodeKey, PolicyCounts>,
+    /// The `ask_once` rules the last finished try of each key refused a call under for want of
+    /// consent (its `PolicyTally`); none when that try recorded no tally.
+    pub policy_asked: BTreeMap<NodeKey, Vec<String>>,
+    /// The `ask_once` rules a person allowed for this run (`PolicyConsented`): the consent rows
+    /// every later try's `policy.json` carries.
+    pub policy_consents: BTreeSet<String>,
+    /// The questions held for a person, by key (`QuestionHeld`, removed by `QuestionAnswered`).
+    pub questions: BTreeMap<NodeKey, Question>,
+    /// The blocked steps, with the stop-list item each stopped on (`Blocked`, removed by
+    /// `Unblocked`).
+    pub blocked: BTreeMap<NodeKey, StopItem>,
+    /// Keys a person let go past their stop: the same stop is not made of them again.
+    pub unblocked: BTreeSet<NodeKey>,
+    /// Every decision of the run, in log order (`DecisionRecorded`).
+    pub decisions: Vec<RecordedDecision>,
+    /// How many questions of each node an unattended run took the default of.
+    pub question_decisions: BTreeMap<String, u32>,
+    /// What the next try of each answered key is told, until it starts.
+    pub replies: BTreeMap<NodeKey, Reply>,
+    /// The phase of the success end's checks running now: set by `Verifying`, cleared by the
+    /// phase's `Verified`, by `Ended` and by a new start of a node.
+    pub verifying: Option<VerifyPhase>,
+    /// Set by a passed `Verified { Pre }`: the checks before the advance never run again for
+    /// this success end. Cleared only by a new start of a node (the run went on working).
+    pub pre_passed: bool,
+    /// Set by a passed `Verified { Post }`, cleared by `Verifying { Post }`, `Ended` and a new
+    /// start: the run passed every check and only its `Ended` is missing.
+    pub post_passed: bool,
+    /// Set by `Advancing`, cleared by `Ended` and a new start: the advance of the run's todo
+    /// (the inner value is its id) may have happened.
+    pub advancing: Option<Option<String>>,
+    /// The verification process running now under [`NodeKey::verify_pre`], never among
+    /// `running`: no node of the run.
+    pub verify_running: Option<RunningNode>,
+    /// The last `Judged` of the success end, cleared by a new start of a node.
+    pub judged: Option<Judgment>,
+    /// The digest of `StartFingerprint`: what the attempt started from.
+    pub start_fingerprint: Option<String>,
+    /// The open prerequisite waits, by key (`PrereqWaitStarted`, removed by `PrereqWaitCleared`
+    /// and by a new start of the key).
+    pub prereq_waits: BTreeMap<NodeKey, PrereqWait>,
+    /// How many prerequisites each key reported (its `PrereqWaitStarted` events), cleared waits
+    /// included.
+    pub prereq_reports: BTreeMap<NodeKey, u32>,
+    /// The last `PrereqCannotArrive` of each open prerequisite wait: what the run log last said
+    /// of why it cannot arrive. The writer's re-evaluation decides how the wait stands now; this
+    /// is what it starts from after a restart, and what it does not append twice in a row.
+    pub prereq_cannot_arrive: BTreeMap<NodeKey, CannotArrive>,
+    /// The indices in `finished` of the finishes whose prerequisite report a wait answered.
+    pub prereq_finishes: BTreeSet<usize>,
+    /// What a test-mode run refused, in log order (`TestModeRefused`).
+    pub test_mode_refusals: Vec<TestModeRefusal>,
+}
+
+/// One refusal of a test-mode run (`TestModeRefused`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestModeRefusal {
+    pub key: NodeKey,
+    pub what: String,
+    pub detail: String,
 }
 
 /// One repository a merge key merged (`RepoMerged`).
@@ -989,6 +1770,15 @@ impl RunState {
         self.cancelled || matches!(self.ended, Some((EndState::Succeeded, _)))
     }
 
+    /// The judge's halt the run is still halted on: its last `Judged` said `halt`, nothing
+    /// resumed it since and no person passed it (`Verified { Pre, PassedByPerson }`, which a
+    /// crash may leave before the `Resumed` that follows it).
+    pub fn judge_halt(&self) -> Option<&Judgment> {
+        self.judged.as_ref().filter(|judgment| {
+            self.halted && !self.pre_passed && judgment.verdict == JudgeVerdict::Halt
+        })
+    }
+
     /// The last finished try of `key`.
     pub fn last_finish(&self, key: &NodeKey) -> Option<&FinishedNode> {
         self.finished
@@ -996,6 +1786,171 @@ impl RunState {
             .rev()
             .find(|finished| &finished.key == key)
     }
+
+    /// What the run waits on a person or the environment for, first by precedence: a person
+    /// first (an open gate, a check held with no verdict that is not an environment wait, an
+    /// environment wait only a person can clear), then the environment. `None` when it waits on
+    /// neither.
+    pub fn attention(&self) -> Option<Attention> {
+        if let Some((key, question)) = self.open_gates.iter().next() {
+            let mut text = format!("Waiting on you: gate at {}", key.node);
+            if !question.is_empty() {
+                text.push_str(&format!(": {question}"));
+            }
+            return Some(Attention::WaitingOnYou(text));
+        }
+        if let Some(question) = self.questions.values().next() {
+            return Some(Attention::WaitingOnYou(format!(
+                "Waiting on you: question: {}",
+                question.question
+            )));
+        }
+        if let Some(stop) = self.blocked.values().next() {
+            return Some(Attention::WaitingOnYou(format!(
+                "Waiting on you: stop list, {}",
+                stop.label()
+            )));
+        }
+        if let Some((key, failure)) = self.held.iter().find(|(key, failure)| {
+            failure.reason == FailureReason::CheckNoVerdict
+                && !self.env_waits.contains_key(&Some((*key).clone()))
+        }) {
+            let mut text = format!("Waiting on you: {}, {}", failure.reason.label(), key.node);
+            if !failure.detail.is_empty() {
+                text.push_str(&format!(": {}", failure.detail));
+            }
+            return Some(Attention::WaitingOnYou(text));
+        }
+        if let Some((key, wait)) = self
+            .env_waits
+            .iter()
+            .find(|(_, wait)| wait.action == WaitAction::Ask)
+        {
+            return Some(Attention::WaitingOnYou(wait.text(key.as_ref())));
+        }
+        if let Some(judgment) = self.judge_halt() {
+            return Some(Attention::WaitingOnYou(judgment.halt_text()));
+        }
+        if let Some((key, wait)) = self.env_waits.iter().next() {
+            return Some(Attention::WaitingOnEnvironment(wait.text(key.as_ref())));
+        }
+        self.prereq_waits
+            .values()
+            .next()
+            .map(|wait| Attention::WaitingOnWork(wait.text()))
+    }
+
+    /// The prerequisite waits the log calls for and does not have yet: a key whose last try
+    /// ended with a result carrying a prerequisite report that no wait answered, and that is
+    /// neither running nor parked already. Empty for a run that ended or was cancelled. What the
+    /// runtime appends while unattended runs are on, also after a crash between a finish and its
+    /// wait.
+    pub fn prereqs_due(&self) -> Vec<(NodeKey, PrereqReport)> {
+        if self.cancelled || self.ended.is_some() {
+            return Vec::new();
+        }
+        let mut last: BTreeMap<&NodeKey, usize> = BTreeMap::new();
+        for (index, finished) in self.finished.iter().enumerate() {
+            last.insert(&finished.key, index);
+        }
+        last.into_iter()
+            .filter(|(key, index)| {
+                !self.prereq_finishes.contains(index)
+                    && !self.running.contains_key(*key)
+                    && !self.interrupted.contains_key(*key)
+                    && !self.prereq_waits.contains_key(*key)
+                    && !self.env_cleared.contains(*key)
+            })
+            .filter_map(|(key, index)| {
+                let report = PrereqReport::from_result(self.finished[index].result.as_ref()?)?;
+                Some((key.clone(), report))
+            })
+            .collect()
+    }
+
+    /// The environment waits the log calls for and does not have yet, with the failure of each:
+    /// a node key whose last try failed with an environment failure, and a check held with no
+    /// verdict. Each key whose wait cleared, and every failure a cleared wait answered, is left
+    /// out, as is everything of a run that ended or was cancelled. What the runtime appends once
+    /// environment waits are on, also after a crash between a finish and its wait.
+    pub fn env_waits_due(&self) -> Vec<(NodeKey, Failure)> {
+        if self.cancelled || self.ended.is_some() {
+            return Vec::new();
+        }
+        let mut last: BTreeMap<&NodeKey, usize> = BTreeMap::new();
+        for (index, finished) in self.finished.iter().enumerate() {
+            last.insert(&finished.key, index);
+        }
+        let waits = |key: &NodeKey| {
+            self.env_waits.contains_key(&Some(key.clone())) || self.env_cleared.contains(key)
+        };
+        let mut due: Vec<(NodeKey, Failure)> = Vec::new();
+        for (key, index) in last {
+            let Some(failure) = &self.finished[index].failure else {
+                continue;
+            };
+            if failure.class != FailureClass::Environment
+                || self.env_waited_finishes.contains(&index)
+                || self.running.contains_key(key)
+                || self.interrupted.contains_key(key)
+                || waits(key)
+            {
+                continue;
+            }
+            due.push((key.clone(), failure.clone()));
+        }
+        for (key, failure) in &self.held {
+            if failure.reason == FailureReason::CheckNoVerdict
+                && !waits(key)
+                && !due.iter().any(|(due, _)| due == key)
+            {
+                due.push((key.clone(), failure.clone()));
+            }
+        }
+        due
+    }
+
+    /// The agent session the next try of `key` resumes, with why: the key was answered (a
+    /// question, a decision or a stop; [`RunState::replies`]) and its last try named its session,
+    /// or its usage wait cleared and has not started since, and its last try stopped at the usage
+    /// limit in a session it named. `None` otherwise, so a key a start gate held (it never ran)
+    /// or whose resumed session was lost starts a new session.
+    pub fn resume_due(&self, key: &NodeKey) -> Option<(String, ResumeWhy)> {
+        if !self.env_cleared.contains(key) {
+            return None;
+        }
+        let last = self.last_finish(key)?;
+        // An answered question, a decision or an answered stop resumes the session it was in.
+        if let Some(reply) = self.replies.get(key) {
+            return Some((last.session_id.clone()?, reply.why));
+        }
+        if last.failure.as_ref()?.reason != FailureReason::UsageLimit {
+            return None;
+        }
+        let session = self
+            .usage_limits
+            .get(key)
+            .and_then(|stop| stop.session_id.clone())
+            .or_else(|| last.session_id.clone())?;
+        Some((session, ResumeWhy::UsageLimit))
+    }
+}
+
+/// Seconds from `since` to `at`, both RFC 3339; 0 when either cannot be read or `at` is earlier.
+pub fn seconds_between(since: &str, at: &str) -> u64 {
+    let parse = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+    match (parse(since), parse(at)) {
+        (Some(since), Some(at)) => u64::try_from((at - since).num_seconds()).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// A failure with its key, computed when an old record has none.
+fn with_key(failure: &Option<Failure>) -> Option<Failure> {
+    failure.clone().map(|mut failure| {
+        failure.ensure_key();
+        failure
+    })
 }
 
 /// Rebuilds the run state from its events. Pure: the same events always give the same state.
@@ -1019,16 +1974,25 @@ pub fn replay(events: &[Event]) -> RunState {
             }
             continue;
         }
+        // A start gate's wait on a retry step's key reopens a failed end as the start would have.
+        // A verification process is no start of a node.
         if state.ended.is_some()
+            && !matches!(event, Event::NodeStarted { key, .. } if key.is_verify())
             && matches!(
                 event,
-                Event::NodeStarted { .. } | Event::DefinitionReloaded { .. }
+                Event::NodeStarted { .. }
+                    | Event::DefinitionReloaded { .. }
+                    | Event::EnvWaitStarted { key: Some(_), .. }
             )
         {
             state.ended = None;
             retry_pending = true;
         }
-        if retry_pending && let Event::NodeStarted { key, .. } = event {
+        if retry_pending
+            && let Event::NodeStarted { key, .. } | Event::EnvWaitStarted { key: Some(key), .. } =
+                event
+            && !key.is_verify()
+        {
             let failed = state
                 .finished
                 .iter()
@@ -1063,6 +2027,24 @@ fn prune_consent(state: &mut RunState) {
     }
 }
 
+/// `key` starts again once its question, decision or stop is answered: offered to start whatever
+/// its last try says, and a failure that try ended with is not counted against `retries`.
+fn rerun_from_answer(state: &mut RunState, key: &NodeKey) {
+    if state.running.contains_key(key) {
+        return;
+    }
+    if let Some(index) = state
+        .finished
+        .iter()
+        .rposition(|finished| &finished.key == key)
+        && !state.finished[index].succeeded()
+    {
+        state.env_waited_finishes.insert(index);
+    }
+    state.interrupted.remove(key);
+    state.env_cleared.insert(key.clone());
+}
+
 fn apply(state: &mut RunState, event: &Event) {
     match event {
         Event::Created => state.created = true,
@@ -1072,9 +2054,48 @@ fn apply(state: &mut RunState, event: &Event) {
             try_number,
             pid,
             pid_start_time,
+        } if key.is_verify() => {
+            state.verify_running = Some(RunningNode {
+                try_number: *try_number,
+                pid: *pid,
+                pid_start_time: *pid_start_time,
+            });
+        }
+        Event::NodeFinished {
+            key,
+            try_number,
+            cost_usd,
+            ..
+        } if key.is_verify() => {
+            if state
+                .verify_running
+                .as_ref()
+                .is_some_and(|running| running.try_number == *try_number)
+            {
+                state.verify_running = None;
+            }
+            state.cost_usd += cost_usd;
+        }
+        Event::NodeStarted {
+            key,
+            try_number,
+            pid,
+            pid_start_time,
         } => {
+            // The run went on working: its success end, when it comes, is verified anew.
+            state.verifying = None;
+            state.pre_passed = false;
+            state.post_passed = false;
+            state.advancing = None;
+            state.judged = None;
             state.interrupted.remove(key);
             state.held.remove(key);
+            state.env_cleared.remove(key);
+            state.replies.remove(key);
+            state.questions.remove(key);
+            state.blocked.remove(key);
+            state.prereq_waits.remove(key);
+            state.prereq_cannot_arrive.remove(key);
             bump_pass(state, &key.node, key.pass);
             state.running.insert(
                 key.clone(),
@@ -1096,6 +2117,8 @@ fn apply(state: &mut RunState, event: &Event) {
             elapsed_ms,
             session_id,
             confinement_refusals: _,
+            tokens,
+            stop,
         } => {
             let had_start = match state.running.get(key) {
                 Some(running) if running.try_number == *try_number => {
@@ -1107,16 +2130,21 @@ fn apply(state: &mut RunState, event: &Event) {
             // The try's landing ended with its finish (a refusal fails it).
             state.graph_edits_submitted.remove(key);
             state.graph_edits_since_finish.remove(key);
+            // What an earlier try asked is no question of this one: its `PolicyTally`, if any,
+            // follows and says what it asked.
+            state.policy_asked.remove(key);
             state.cost_usd += cost_usd;
             state.finished.push(FinishedNode {
                 key: key.clone(),
                 try_number: *try_number,
                 result: result.clone(),
-                failure: failure.clone(),
+                failure: with_key(failure),
                 cost_usd: *cost_usd,
                 turns: *turns,
                 elapsed_ms: *elapsed_ms,
                 session_id: session_id.clone(),
+                tokens: *tokens,
+                stop: *stop,
                 had_start,
             });
         }
@@ -1172,11 +2200,19 @@ fn apply(state: &mut RunState, event: &Event) {
             prune_consent(state);
         }
         Event::Held { key, failure } => {
-            state.held.insert(key.clone(), failure.clone());
+            state
+                .held
+                .insert(key.clone(), with_key(&Some(failure.clone())).unwrap());
             prune_consent(state);
         }
         Event::Interrupted { keys } => {
             for key in keys {
+                if key.is_verify() {
+                    // A stopped verification process leaves nothing to resume: its phase
+                    // re-runs from its start.
+                    state.verify_running = None;
+                    continue;
+                }
                 let running = state.running.remove(key);
                 state.interrupted.insert(key.clone(), running);
             }
@@ -1187,9 +2223,47 @@ fn apply(state: &mut RunState, event: &Event) {
             failure,
             note,
         } => {
-            state.ended = Some((*end, failure.clone()));
+            state.ended = Some((*end, with_key(failure)));
             state.ending = None;
             state.end_note = note.clone();
+            state.verifying = None;
+            state.post_passed = false;
+            state.advancing = None;
+        }
+        Event::Verifying { phase } => {
+            state.verifying = Some(*phase);
+            if *phase == VerifyPhase::Post {
+                state.post_passed = false;
+            }
+        }
+        Event::Verified { phase, outcome } => {
+            if state.verifying == Some(*phase) {
+                state.verifying = None;
+            }
+            if outcome.passed() {
+                match phase {
+                    VerifyPhase::Pre => state.pre_passed = true,
+                    VerifyPhase::Post => state.post_passed = true,
+                }
+            }
+        }
+        Event::Judged { verdict, why } => {
+            if *verdict == JudgeVerdict::Halt {
+                state.halted = true;
+            }
+            state.judged = Some(Judgment {
+                verdict: *verdict,
+                why: why.clone(),
+            });
+        }
+        Event::Advancing { todo_id } => state.advancing = Some(todo_id.clone()),
+        Event::StartFingerprint { digest } => state.start_fingerprint = Some(digest.clone()),
+        Event::TestModeRefused { key, what, detail } => {
+            state.test_mode_refusals.push(TestModeRefusal {
+                key: key.clone(),
+                what: what.clone(),
+                detail: detail.clone(),
+            });
         }
         Event::GraphEditsStaged {
             key,
@@ -1290,6 +2364,252 @@ fn apply(state: &mut RunState, event: &Event) {
                 pending.keys.push(key.clone());
             }
         }
+        Event::EnvWaitStarted { key, wait } => {
+            let mut wait = wait.clone();
+            wait.reading = None;
+            state.env_waits.insert(key.clone(), wait);
+            *state.env_wait_count.entry(key.clone()).or_insert(0) += 1;
+            if let Some(key) = key {
+                state.env_cleared.remove(key);
+            }
+        }
+        Event::EnvRechecked { key, reading, .. } => {
+            if let Some(wait) = state.env_waits.get_mut(key) {
+                wait.reading = Some(reading.clone());
+            }
+        }
+        // What a cleanup did shows in the log; the wait goes on until cleared. The tries are
+        // counted, so a restarted writer knows how many ran.
+        Event::EnvCleanupRan { key, outcome, .. } => {
+            if outcome != CLEANUP_CANCELLED && state.env_waits.contains_key(key) {
+                *state.env_cleanups.entry(key.clone()).or_insert(0) += 1;
+            }
+        }
+        Event::StartDeferred { trees } => {
+            state.deferred_start = Some(trees.clone());
+        }
+        Event::EnvWaitCleared { key, by: _, at } => {
+            // A second clear of the same wait finds nothing and changes nothing.
+            let removed = state.env_waits.remove(key);
+            state.env_cleanups.remove(key);
+            if let (Some(wait), Some(at)) = (&removed, at)
+                && wait.reason == FailureReason::UsageLimit
+            {
+                state.usage_wait_seconds += seconds_between(&wait.since, at);
+            }
+            if removed.is_some()
+                && let Some(key) = key
+            {
+                // Only the environment failure (or check with no verdict) the wait answered goes
+                // uncounted: never a task failure before a start gate's wait, nor a finish the
+                // key has started again since.
+                if !state.running.contains_key(key)
+                    && let Some(index) = state
+                        .finished
+                        .iter()
+                        .rposition(|finished| &finished.key == key)
+                    && state.finished[index]
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| {
+                            failure.class == FailureClass::Environment
+                                || failure.reason == FailureReason::CheckNoVerdict
+                        })
+                {
+                    state.env_waited_finishes.insert(index);
+                }
+                if !state.running.contains_key(key) {
+                    // A key a quit interrupted that waited reruns from the clear, with no
+                    // second resume.
+                    state.interrupted.remove(key);
+                    state.env_cleared.insert(key.clone());
+                }
+            }
+        }
+        Event::UsageLimited {
+            key,
+            runner,
+            resets_at,
+            session_id,
+        } => {
+            state.usage_limits.insert(
+                key.clone(),
+                UsageLimitStop {
+                    runner: runner.clone(),
+                    resets_at: resets_at.clone(),
+                    session_id: session_id.clone(),
+                },
+            );
+        }
+        Event::NodeRouted {
+            key,
+            route,
+            commit,
+            effort_dropped,
+        } => {
+            state
+                .routed
+                .entry(key.clone())
+                .or_default()
+                .push(RoutedTry {
+                    route: route.clone(),
+                    commit: commit.clone(),
+                    effort_dropped: *effort_dropped,
+                });
+        }
+        Event::PolicyTally {
+            key,
+            refused,
+            counted,
+            stopped,
+            asked,
+        } => {
+            let counts = state.policy_tallies.entry(key.clone()).or_default();
+            counts.refused += refused;
+            counts.counted += counted;
+            counts.stopped += stopped;
+            counts.tries += 1;
+            state.policy_asked.insert(key.clone(), asked.clone());
+        }
+        Event::PolicyConsented { rule, .. } => {
+            state.policy_consents.insert(rule.clone());
+        }
+        // Informational: the probe is no try; its cost is the ledger's to show.
+        Event::UsageProbe { .. } => {}
+        Event::SessionResumed { key, n, .. } => {
+            let resumes = state.resumes.entry(key.clone()).or_insert(0);
+            *resumes = (*resumes).max(*n);
+        }
+        Event::SessionLost { key, why: _ } => {
+            // The lost try is not counted against `retries`, and the key reruns from its start.
+            if !state.running.contains_key(key)
+                && let Some(index) = state
+                    .finished
+                    .iter()
+                    .rposition(|finished| &finished.key == key)
+            {
+                state.env_waited_finishes.insert(index);
+                state.interrupted.remove(key);
+                state.env_cleared.insert(key.clone());
+            }
+        }
+        Event::QuestionHeld { key, question } => {
+            state.questions.insert(key.clone(), question.clone());
+        }
+        Event::PrereqWaitStarted { key, wait } => {
+            *state.prereq_reports.entry(key.clone()).or_insert(0) += 1;
+            if let Some(index) = state
+                .finished
+                .iter()
+                .rposition(|finished| &finished.key == key)
+            {
+                state.prereq_finishes.insert(index);
+            }
+            state.env_cleared.remove(key);
+            state.replies.remove(key);
+            state.prereq_cannot_arrive.remove(key);
+            state.prereq_waits.insert(key.clone(), wait.clone());
+        }
+        Event::PrereqCannotArrive { key, why } => {
+            // Only of an open wait: a late one after a clear changes nothing.
+            if state.prereq_waits.contains_key(key) {
+                state.prereq_cannot_arrive.insert(key.clone(), why.clone());
+            }
+        }
+        Event::PrereqWaitCleared { key, by, text } => {
+            // A second clear finds no open wait and changes nothing.
+            if let Some(wait) = state.prereq_waits.remove(key) {
+                state.prereq_cannot_arrive.remove(key);
+                let reply = match by {
+                    PrereqCleared::Reached => Reply {
+                        why: ResumeWhy::Prerequisite,
+                        text: text.clone(),
+                        answered: text.clone(),
+                    },
+                    PrereqCleared::Person { .. } => Reply {
+                        why: ResumeWhy::Answer,
+                        text: text.clone(),
+                        answered: format!("{}\n{text}", wait.text()),
+                    },
+                };
+                state.replies.insert(key.clone(), reply);
+                rerun_from_answer(state, key);
+            }
+        }
+        Event::QuestionAnswered { key, answer, by: _ } => {
+            // A second answer finds nothing held and changes nothing.
+            if let Some(question) = state.questions.remove(key) {
+                state.replies.insert(
+                    key.clone(),
+                    Reply {
+                        why: ResumeWhy::Answer,
+                        text: format!("Answer: {answer}"),
+                        answered: format!("{}\n{answer}", question.question),
+                    },
+                );
+                rerun_from_answer(state, key);
+            }
+        }
+        Event::DecisionRecorded {
+            key,
+            decision_id,
+            decision,
+            resumes,
+        } => {
+            state.decisions.push(RecordedDecision {
+                key: key.clone(),
+                id: decision_id.clone(),
+                decision: decision.clone(),
+            });
+            if *resumes {
+                *state
+                    .question_decisions
+                    .entry(key.node.clone())
+                    .or_insert(0) += 1;
+                state.replies.insert(
+                    key.clone(),
+                    Reply {
+                        why: ResumeWhy::Decision,
+                        text: decision_resume_text(&decision.default),
+                        answered: format!("{}\n{}", decision.question, decision.default),
+                    },
+                );
+                rerun_from_answer(state, key);
+            }
+        }
+        Event::Blocked { key, stop } => {
+            state.blocked.insert(key.clone(), stop.clone());
+        }
+        Event::Unblocked {
+            key,
+            by: _,
+            answer,
+            rerun,
+        } => {
+            let Some(stop) = state.blocked.remove(key) else {
+                return;
+            };
+            state.unblocked.insert(key.clone());
+            let failed = state
+                .last_finish(key)
+                .is_some_and(|finished| !finished.succeeded());
+            if *rerun {
+                state.replies.remove(key);
+                rerun_from_answer(state, key);
+            } else if let Some(answer) = answer {
+                state.replies.insert(
+                    key.clone(),
+                    Reply {
+                        why: ResumeWhy::Answer,
+                        text: format!("Answer: {answer}"),
+                        answered: format!("stop list, {}\n{answer}", stop.label()),
+                    },
+                );
+                rerun_from_answer(state, key);
+            } else if failed {
+                rerun_from_answer(state, key);
+            }
+        }
         Event::ConsentAnswered { allowed, by, at } => {
             state.consent_history.push(ConsentAnswer {
                 allowed: *allowed,
@@ -1325,6 +2645,8 @@ fn apply(state: &mut RunState, event: &Event) {
                         turns: None,
                         elapsed_ms: 0,
                         session_id: None,
+                        tokens: None,
+                        stop: StopOptions::default(),
                         had_start: false,
                     });
                 }

@@ -16,6 +16,20 @@ pub enum FailureClass {
     Definition,
     /// The task or the world is the likely cause.
     Task,
+    /// The machine or a service around it is the cause (a missing tool, a full disk, a network
+    /// outage, a usage limit). Not the definition's text and not the task's content.
+    Environment,
+}
+
+impl FailureClass {
+    /// The word the run view shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Definition => "definition",
+            Self::Task => "task",
+            Self::Environment => "environment",
+        }
+    }
 }
 
 /// Every reason a node or run can fail. The list is closed: nothing fails without one of these.
@@ -69,12 +83,44 @@ pub enum FailureReason {
     PoolRefused,
     /// A run's start was refused by the project profile's check of the machine.
     ProfileVerifyFailed,
+    /// The account's usage limit was reached.
+    UsageLimit,
+    /// Free disk space is below the configured floor.
+    DiskBelowFloor,
+    /// A mount the run needs is missing.
+    MountMissing,
+    /// The network is unavailable.
+    NetworkUnavailable,
+    /// A pool never became available within the wait's hold limit. Distinct from `PoolRefused`.
+    PoolUnavailable,
+    /// The node said it had done its work but the claim could not be verified.
+    ClaimNotVerified,
+    /// The node made no progress.
+    NoProgress,
+    /// The node's checks were not satisfied.
+    ChecksNotSatisfied,
+    /// The node ended with work unfinished.
+    UnfinishedWork,
+    /// A verification step failed.
+    VerificationFailed,
+    /// The policy hook did not run for a tool call.
+    PolicyUnenforced,
+    /// A reason the workflow declares in `[failure_reasons]`; the detail holds its name and the
+    /// class comes from the declaration.
+    ProgramDeclared,
+    /// The try made no progress for longer than the stall threshold and was stopped for it. Like
+    /// a cap, a stall is a task failure until every retry of the node stalled.
+    Stalled,
+    /// The try kept running past what it was expected to take without getting anywhere and was
+    /// stopped for it. Always a task failure: unlike a stall it never becomes a definition
+    /// failure by itself.
+    Overrun,
     /// A node that declares `outcome_channel` ended its try without reporting an outcome.
     NoOutcomeReported,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 30] = [
+    pub const ALL: [FailureReason; 44] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -104,6 +150,20 @@ impl FailureReason {
         Self::PartlyMerged,
         Self::PoolRefused,
         Self::ProfileVerifyFailed,
+        Self::UsageLimit,
+        Self::DiskBelowFloor,
+        Self::MountMissing,
+        Self::NetworkUnavailable,
+        Self::PoolUnavailable,
+        Self::ClaimNotVerified,
+        Self::NoProgress,
+        Self::ChecksNotSatisfied,
+        Self::UnfinishedWork,
+        Self::VerificationFailed,
+        Self::PolicyUnenforced,
+        Self::ProgramDeclared,
+        Self::Stalled,
+        Self::Overrun,
         Self::NoOutcomeReported,
     ];
 
@@ -139,16 +199,34 @@ impl FailureReason {
             Self::PartlyMerged => "partly merged",
             Self::PoolRefused => "pool request refused",
             Self::ProfileVerifyFailed => "project profile verify failed",
+            Self::UsageLimit => "usage limit reached",
+            Self::DiskBelowFloor => "disk below floor",
+            Self::MountMissing => "mount missing",
+            Self::NetworkUnavailable => "network unavailable",
+            Self::PoolUnavailable => "pool unavailable",
+            Self::ClaimNotVerified => "claim not verified",
+            Self::NoProgress => "no progress",
+            Self::ChecksNotSatisfied => "checks not satisfied",
+            Self::UnfinishedWork => "unfinished work",
+            Self::VerificationFailed => "verification failed",
+            Self::PolicyUnenforced => "policy not enforced",
+            Self::ProgramDeclared => "program declared failure",
+            Self::Stalled => "stalled",
+            Self::Overrun => "overrun",
             Self::NoOutcomeReported => "no outcome reported",
         }
     }
 
-    /// Whether this is a turn, cost or time cap, whose class depends on the node's retries.
+    /// Whether this is a turn, cost or time cap or a stall, whose class depends on the node's
+    /// retries.
     pub fn is_retry_dependent_cap(self) -> bool {
-        matches!(self, Self::TurnCapHit | Self::CostCapHit | Self::TimeCapHit)
+        matches!(
+            self,
+            Self::TurnCapHit | Self::CostCapHit | Self::TimeCapHit | Self::Stalled
+        )
     }
 
-    /// The class of this reason. A turn, cost or time cap is a task failure here; use
+    /// The class of this reason. A turn, cost or time cap or a stall is a task failure here; use
     /// [`FailureReason::class_for_cap`] when it is known whether every retry hit it.
     pub fn class(self) -> FailureClass {
         match self {
@@ -165,21 +243,37 @@ impl FailureReason {
             | Self::CostCapHit
             | Self::TimeCapHit
             | Self::OutputCapHit
-            | Self::AgentNotInstalledOrLoggedOut
-            | Self::ProgramInterpreterMissing
-            | Self::McpServerUnavailable
-            | Self::WorktreeUnavailable
             | Self::MergeConflict
             | Self::LoopBoundReached
             | Self::WaitTimedOut
             | Self::GateCancelled
             | Self::InterruptedNotResumed
             | Self::FailureEndReached
-            | Self::CheckNoVerdict
             | Self::GraphEditRefused
             | Self::PartlyMerged
-            | Self::ProfileVerifyFailed
+            | Self::ClaimNotVerified
+            | Self::NoProgress
+            | Self::ChecksNotSatisfied
+            | Self::UnfinishedWork
+            | Self::VerificationFailed
+            | Self::Stalled
+            | Self::Overrun
+            // A declared reason's class comes from its declaration ([`Failure::declared`]); this
+            // is only the fallback.
+            | Self::ProgramDeclared
             | Self::NoOutcomeReported => FailureClass::Task,
+            Self::AgentNotInstalledOrLoggedOut
+            | Self::ProgramInterpreterMissing
+            | Self::McpServerUnavailable
+            | Self::WorktreeUnavailable
+            | Self::CheckNoVerdict
+            | Self::ProfileVerifyFailed
+            | Self::UsageLimit
+            | Self::DiskBelowFloor
+            | Self::MountMissing
+            | Self::NetworkUnavailable
+            | Self::PoolUnavailable
+            | Self::PolicyUnenforced => FailureClass::Environment,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,
@@ -204,6 +298,15 @@ impl fmt::Display for FailureReason {
     }
 }
 
+/// What a person may declare to do about a declared environment failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureWait {
+    Wait,
+    Cleanup,
+    Ask,
+}
+
 /// One failure as the run record keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
@@ -213,17 +316,70 @@ pub struct Failure {
     #[serde(default)]
     pub detail: String,
     pub class: FailureClass,
+    /// The same-failure key, computed once when the failure is built. Empty only in an old record,
+    /// which replay fills in with [`Failure::ensure_key`].
+    #[serde(default)]
+    pub key: String,
+}
+
+/// The key two equal failures share across runs: `<class>:<reason label>:<node>` with every run
+/// of digits replaced by `#` and every token containing `/` replaced by `<path>`.
+pub fn same_failure_key(
+    reason: FailureReason,
+    class: FailureClass,
+    node: Option<&NodeKey>,
+) -> String {
+    key_from_label(reason.label(), class, node)
+}
+
+fn key_from_label(label: &str, class: FailureClass, node: Option<&NodeKey>) -> String {
+    let raw = format!(
+        "{}:{}:{}",
+        class.label(),
+        label,
+        node.map(|node| node.to_string()).unwrap_or_default()
+    );
+    let masked = raw
+        .split(' ')
+        .map(|token| if token.contains('/') { "<path>" } else { token })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut key = String::with_capacity(masked.len());
+    let mut in_digits = false;
+    for character in masked.chars() {
+        if character.is_ascii_digit() {
+            if !in_digits {
+                key.push('#');
+            }
+            in_digits = true;
+        } else {
+            in_digits = false;
+            key.push(character);
+        }
+    }
+    key
 }
 
 impl Failure {
-    /// A failure with the reason's own class (a cap counts as a task failure).
-    pub fn new(reason: FailureReason, node: Option<NodeKey>, detail: impl Into<String>) -> Self {
+    fn build(
+        reason: FailureReason,
+        class: FailureClass,
+        node: Option<NodeKey>,
+        detail: String,
+    ) -> Self {
+        let key = same_failure_key(reason, class, node.as_ref());
         Self {
             reason,
             node,
-            detail: detail.into(),
-            class: reason.class(),
+            detail,
+            class,
+            key,
         }
+    }
+
+    /// A failure with the reason's own class (a cap counts as a task failure).
+    pub fn new(reason: FailureReason, node: Option<NodeKey>, detail: impl Into<String>) -> Self {
+        Self::build(reason, reason.class(), node, detail.into())
     }
 
     /// A failure whose class takes the node's retries into account ([`FailureReason::class_for_cap`]).
@@ -233,10 +389,38 @@ impl Failure {
         detail: impl Into<String>,
         every_retry_hit: bool,
     ) -> Self {
+        Self::build(
+            reason,
+            reason.class_for_cap(every_retry_hit),
+            node,
+            detail.into(),
+        )
+    }
+
+    /// A failure of a reason the workflow declares: the class comes from the declaration and the
+    /// detail is the declared name.
+    pub fn declared(name: impl Into<String>, class: FailureClass, node: Option<NodeKey>) -> Self {
+        let name = name.into();
+        let key = key_from_label(&name, class, node.as_ref());
         Self {
-            class: reason.class_for_cap(every_retry_hit),
-            ..Self::new(reason, node, detail)
+            reason: FailureReason::ProgramDeclared,
+            node,
+            detail: name,
+            class,
+            key,
         }
+    }
+
+    /// Computes the key of a record written before keys existed.
+    pub fn ensure_key(&mut self) {
+        if !self.key.is_empty() {
+            return;
+        }
+        self.key = if self.reason == FailureReason::ProgramDeclared {
+            key_from_label(&self.detail, self.class, self.node.as_ref())
+        } else {
+            same_failure_key(self.reason, self.class, self.node.as_ref())
+        };
     }
 }
 

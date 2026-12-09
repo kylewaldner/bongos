@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use bongos_work_model::artifacts::{project_session_context, session_context};
+use bongos_work_model::artifacts::{project_session_context, session_context, session_context_of};
 use bongos_work_model::new_id;
 use bongos_workflow_model::record::TodoRef;
 use bongos_workflow_model::template::{Scope, render};
@@ -16,11 +16,13 @@ use crate::dispatch_program::{host_git, scratch_dir, tree_access};
 use crate::lifecycle::{definition_copy_dir, prompt_with_revision, schema_text};
 use crate::process::ProcessRecord;
 use crate::run_view::try_dir;
-use crate::runner_claude::{ClaudeCli, ClaudeNode, ClaudeRunner, NodeCaps};
+use crate::runner_claude::{ClaudeCli, ClaudeNode, ClaudeRunner, NodeCaps, Session};
 use crate::runtime::{Finish, NodeStart, RunBinding};
 use crate::task_link::{project_system_text, prompt_scope, system_text};
 use crate::worktrees::{Git, branch_worktree_path, create_branch};
-use bongos_workflow_model::definition::AgentKind;
+use bongos_unattended_model::usage::RESUME_PROMPT;
+use bongos_workflow_model::OutputSchema;
+use bongos_workflow_model::definition::{AgentKind, OutputField, ResultMode};
 
 /// Runs Claude agent nodes through one [`ClaudeRunner`], built from the snapshot's CLI check.
 #[derive(Default)]
@@ -78,10 +80,62 @@ impl NodeKind for AgentNodes {
         if let Some(left) = node.budget_left_usd {
             caps.max_cost_usd = caps.max_cost_usd.min(left.max(0.0));
         }
-        let prompt = render_node_prompt(node, binding)
-            .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
-        let system = system_for(binding)
+        // A routed try runs on its tier's model and effort; an empty model is the node's own.
+        if let Some(routed) = &node.routed {
+            if let Some(model) = routed
+                .route
+                .model
+                .as_deref()
+                .filter(|model| !model.is_empty())
+            {
+                caps.model = model.to_string();
+            }
+            if !routed.effort_dropped {
+                caps.effort = routed
+                    .route
+                    .effort
+                    .clone()
+                    .filter(|effort| !effort.is_empty());
+            }
+        }
+        // A try that resumes its session after a usage limit is told only to go on; one whose
+        // CLI cannot resume starts a new session with the whole prompt.
+        let session = session_for(node.resume.as_deref(), &cli);
+        let fenced = node.definition.result == ResultMode::Fenced;
+        // One answered (a question, a decision, a stop) is told the answer when it resumes, or
+        // gets it under "Answered:" when it starts a new session.
+        let mut prompt = match &session {
+            Session::Resume(_) => node
+                .reply
+                .as_ref()
+                .map_or_else(|| RESUME_PROMPT.to_string(), |reply| reply.text.clone()),
+            Session::New(_) => {
+                let prompt = render_node_prompt(node, binding)
+                    .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
+                match &node.reply {
+                    Some(reply) => with_answered_under(&prompt, reply.header(), &reply.answered),
+                    None => prompt,
+                }
+            }
+        };
+        let mut system = system_for(binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+        // The engine-owned texts and schema fields belong to `unattended_runs.enabled`: with it
+        // off nothing of them reaches the agent.
+        let texts = inputs.texts_for(node.run);
+        let engine_texts = if inputs.prerequisite {
+            [
+                texts.for_run(binding.setup.facts.unattended),
+                texts.prerequisite.as_str(),
+            ]
+        } else {
+            ["", ""]
+        };
+        for engine_text in engine_texts {
+            if !engine_text.trim().is_empty() {
+                system = format!("{}\n\n{}\n", system.trim_end(), engine_text.trim_end());
+            }
+        }
         let worktree = node_worktree(key, binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         let schema_text = schema_text(
@@ -90,6 +144,17 @@ impl NodeKind for AgentNodes {
             definition_node,
         )
         .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+        // Every agent node's schema also offers the engine-owned optional fields.
+        let schema = with_engine_fields(
+            &schema_text,
+            definition_node.schema.fields(),
+            inputs.prerequisite,
+        )
+        .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?;
+        let schema_text = schema.document().to_string();
+        if fenced && matches!(session, Session::New(_)) {
+            prompt = fenced_prompt(&prompt, &schema);
+        }
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
         let confinement = if inputs.agent_confinement.agent_steps {
             let (host_git, tree_git) = host_git(binding, &worktree)
@@ -105,10 +170,17 @@ impl NodeKind for AgentNodes {
         } else {
             None
         };
+        let policy = crate::tool_policy::step_policy_with(
+            node,
+            binding,
+            &inputs.policy,
+            &inputs.extra_policy,
+            Some(&cli.command),
+        )?;
         let claude_node = ClaudeNode {
             caps,
             output: definition_node.output.clone(),
-            schema: definition_node.schema.clone(),
+            schema: std::sync::Arc::new(schema),
             schema_text,
             mcp_exclude: inputs.mcp_exclude.clone(),
             mcp_installed: inputs
@@ -131,9 +203,12 @@ impl NodeKind for AgentNodes {
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
             mcp_scope: node.definition.mcp_scope,
-            session_id: new_id(),
+            session,
+            usage_limit_patterns: inputs.usage_limit_patterns.clone(),
             confinement,
             env: binding.setup.env_edits(),
+            fenced,
+            policy,
         };
         self.runner_for(cli, inputs)
             .start(node.run, key, node.try_number, claude_node)
@@ -150,6 +225,60 @@ impl NodeKind for AgentNodes {
         if let Some(runner) = &mut self.runner {
             runner.stop(tries);
         }
+    }
+}
+
+/// The schema in `text`, compiled with the declared `fields`; while `prerequisite` (the setting
+/// `unattended_runs.enabled` is on) also the engine-owned agent fields, `bongos_prerequisite`
+/// among them.
+fn with_engine_fields(
+    text: &str,
+    fields: &[OutputField],
+    prerequisite: bool,
+) -> Result<OutputSchema, String> {
+    let document: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("the node's schema file: {error}"))?;
+    let schema = OutputSchema::compile(document, fields.to_vec())?;
+    if prerequisite {
+        schema.with_engine_fields_for(false, true)
+    } else {
+        Ok(schema)
+    }
+}
+
+/// The prompt of a `result = "fenced"` node: the prompt, then the schema and the instruction to
+/// end with one fenced json block.
+pub(crate) fn fenced_prompt(prompt: &str, schema: &OutputSchema) -> String {
+    let document =
+        serde_json::to_string_pretty(schema.document()).unwrap_or_else(|_| "{}".to_string());
+    format!(
+        "{}\n\nYour result must be one JSON object that matches this JSON schema:\n\n```json\n{document}\n```\n\nWhen you are done, end with one fenced json block holding the result, and write nothing after it.\n",
+        prompt.trim_end()
+    )
+}
+
+/// `prompt` with a question and its answer appended under "Answered:", for a try that could not
+/// resume the session its question was asked in.
+#[cfg(test)]
+pub(crate) fn with_answered(prompt: &str, answered: &str) -> String {
+    with_answered_under(prompt, "Answered:", answered)
+}
+
+/// `prompt` with `answered` appended under `header` ("Answered:", or "Prerequisite reached:"
+/// for a step whose prerequisite arrived).
+pub(crate) fn with_answered_under(prompt: &str, header: &str, answered: &str) -> String {
+    format!(
+        "{}\n\n{header}\n{}\n",
+        prompt.trim_end(),
+        answered.trim_end()
+    )
+}
+
+/// The session a try runs in: the one it resumes when its CLI offers `--resume`, else a new one.
+pub(crate) fn session_for(resume: Option<&str>, cli: &ClaudeCli) -> Session {
+    match resume {
+        Some(id) if cli.has_flag("--resume") => Session::Resume(id.to_string()),
+        _ => Session::New(new_id()),
     }
 }
 
@@ -231,7 +360,8 @@ fn add_item(scope: &mut Scope, node: &NodeStart<'_>) {
 }
 
 /// The system text: the project context of `project_session_context` for a run with no task,
-/// else the task context of `session_context`.
+/// else the task context of `session_context`, built from the task the work tree joined when the
+/// task is in a new-format project.
 pub(crate) fn system_for(binding: &RunBinding) -> Result<String, String> {
     if let Some(source) = &binding.setup.project {
         let context =
@@ -239,8 +369,16 @@ pub(crate) fn system_for(binding: &RunBinding) -> Result<String, String> {
                 .map_err(|error| format!("{}: {error:#}", source.files_dir.display()))?;
         return Ok(project_system_text(&context, &binding.workflow));
     }
-    let context = session_context(&binding.task_dir)
-        .map_err(|error| format!("{}: {error:#}", binding.task_dir.display()))?;
+    let context = match &binding.setup.task_source {
+        Some(source) => session_context_of(
+            &binding.task_dir,
+            source.task_toml.clone(),
+            &source.file,
+            source.parent_goal.clone(),
+        ),
+        None => session_context(&binding.task_dir)
+            .map_err(|error| format!("{}: {error:#}", binding.task_dir.display()))?,
+    };
     let todo = TodoRef {
         index: 0,
         name: binding

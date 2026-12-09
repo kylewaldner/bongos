@@ -55,6 +55,9 @@ pub enum RunOutcome {
     Document { path: String },
     /// Relative to the node's worktree: a proposal-format file.
     Tasks { path: String },
+    /// A pull request the run claims is merged: checked at an unattended success end, and
+    /// recorded with the run's outcomes but written to no task.
+    MergedPr { url: String },
 }
 
 impl RunOutcome {
@@ -63,6 +66,7 @@ impl RunOutcome {
             Self::Pr { .. } => Outcome::Pr,
             Self::Document { .. } => Outcome::Document,
             Self::Tasks { .. } => Outcome::Tasks,
+            Self::MergedPr { .. } => Outcome::MergedPr,
         }
     }
 }
@@ -138,6 +142,7 @@ pub fn collect(definition: &Definition, state: &RunState) -> Vec<Reported> {
                     },
                     Outcome::Document => RunOutcome::Document { path: value },
                     Outcome::Tasks => RunOutcome::Tasks { path: value },
+                    Outcome::MergedPr => RunOutcome::MergedPr { url: value },
                 };
                 found.push(Reported {
                     key: key.clone(),
@@ -465,6 +470,26 @@ pub fn source_root(worktree: &RunWorktree, key: &NodeKey, path: &str) -> PathBuf
         }
     }
     worktree.path.clone()
+}
+
+/// The files the run's `document` and `tasks` outcomes name in its own worktree (not in a branch
+/// worktree), relative to it: the run's output, which is delivered to its task and is not an edit
+/// to merge.
+pub fn worktree_outputs(
+    definition: &Definition,
+    state: &RunState,
+    worktree: &RunWorktree,
+) -> Vec<PathBuf> {
+    collect(definition, state)
+        .into_iter()
+        .filter_map(|reported| match reported.outcome {
+            RunOutcome::Document { path } | RunOutcome::Tasks { path } => {
+                (source_root(worktree, &reported.key, &path) == worktree.path)
+                    .then(|| PathBuf::from(path))
+            }
+            RunOutcome::Pr { .. } | RunOutcome::MergedPr { .. } => None,
+        })
+        .collect()
 }
 
 /// One `document` outcome of a run with no task: the key that reported it, the tree its path is

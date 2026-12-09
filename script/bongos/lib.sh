@@ -377,7 +377,7 @@ xdo() {
 
 # No Composite: it adds the 32-bit visual GPUI prefers, and lavapipe's frames on it stay black.
 start_display() {
-  Xvfb "$BONGOS_DISPLAY" -screen 0 1280x800x24 -ac -nolisten tcp -extension Composite \
+  Xvfb "$BONGOS_DISPLAY" -screen 0 "${BONGOS_SCREEN:-1280x800x24}" -ac -nolisten tcp -extension Composite \
     >>"$RUN/xvfb.out" 2>&1 &
   XVFB_PID=$!
   poll 15 "Xvfb" test -S "/tmp/.X11-unix/X${BONGOS_DISPLAY#:}"

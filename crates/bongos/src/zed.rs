@@ -36,6 +36,8 @@ mod lanes_keymap_tests;
 #[cfg(test)]
 mod lanes_view_keymap_tests;
 #[cfg(test)]
+mod ledger_keymap_tests;
+#[cfg(test)]
 mod linear_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
@@ -85,9 +87,15 @@ mod quick_action_bar;
 mod rectangle_keymap_tests;
 pub mod remote_debug;
 #[cfg(test)]
+mod review_keymap_tests;
+#[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
+#[cfg(test)]
+mod supervision_keymap_tests;
+#[cfg(test)]
+mod supervision_view_keymap_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
@@ -818,14 +826,19 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_prompts::register(workspace);
         bongos_builder::register(workspace);
         bongos_linear::register(workspace);
+        bongos_notion::register(workspace);
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
+        bongos_review::register(workspace);
         bongos_lanes::register(workspace);
         bongos_scratch::register(workspace);
         bongos_notes::register(workspace);
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
         bongos_project_profile::register(workspace);
+        bongos_unattended::register(workspace);
+        bongos_supervision::heal_command::register(workspace);
+        bongos_supervision::supervision_commands::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -5849,6 +5862,7 @@ mod tests {
                 "cursor",
                 "debug_panel",
                 "debugger",
+                "decision",
                 "dev",
                 "diagnostics",
                 "edit_prediction",
@@ -5864,6 +5878,7 @@ mod tests {
                 "git_picker",
                 "go_to_line",
                 "graph",
+                "heal",
                 "highlights_tree_view",
                 "hook",
                 "icon_theme_selector",
@@ -5880,6 +5895,8 @@ mod tests {
                 "languages",
                 "lanes",
                 "lanes_view",
+                "ledger",
+                "ledger_view",
                 "line_ending_selector",
                 "linear",
                 "lsp_tool",
@@ -5891,9 +5908,11 @@ mod tests {
                 "navigation",
                 "new_process_modal",
                 "notebook",
+                "notion",
                 "notes",
                 "outline",
                 "outline_panel",
+                "overrun",
                 "pane",
                 "panel",
                 "picker",
@@ -5915,6 +5934,9 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "repository",
+                "review",
+                "roll",
+                "routing",
                 "scratch",
                 "scratch_list",
                 "search",
@@ -5924,6 +5946,8 @@ mod tests {
                 "skill_creator",
                 "snippets",
                 "stash_picker",
+                "supervision",
+                "supervision_view",
                 "svg",
                 "syntax_tree_view",
                 "tab_switcher",
@@ -5941,6 +5965,8 @@ mod tests {
                 "undo_tree",
                 "variable_list",
                 "vim",
+                "wait",
+                "watch",
                 "window",
                 "work",
                 "workflow",

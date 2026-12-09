@@ -214,6 +214,18 @@ fn new_writes_the_minimal_template_and_it_validates_clean() {
 }
 
 #[test]
+fn the_new_template_has_healing_on_and_parses() {
+    let temp = TempDir::new().unwrap();
+    let profile = temp.path().join("workflows");
+    let created = new_definition(Some(&profile), Some("Heal me")).unwrap();
+    let text = fs::read_to_string(&created.file).unwrap();
+    assert!(text.contains("\n[heal]\nenabled = true\n"), "{text}");
+    let parsed = bongos_workflow_model::definition::parse(&text).unwrap();
+    let heal = parsed.heal.expect("the template has a [heal] table");
+    assert_eq!(heal.enabled.map(|enabled| enabled.value), Some(true));
+}
+
+#[test]
 fn new_without_a_name_numbers_the_default() {
     let temp = TempDir::new().unwrap();
     let profile = temp.path().join("workflows");

@@ -82,7 +82,7 @@ impl Exit {
         }
     }
 
-    fn exit(self) -> ! {
+    pub(crate) fn exit(self) -> ! {
         eprintln!("{}", self.message);
         process::exit(self.code)
     }
@@ -103,7 +103,7 @@ pub(crate) enum Started {
 }
 
 /// Reads the user settings file once; a missing file counts as empty.
-fn load_user_settings(cx: &mut App) {
+pub(crate) fn load_user_settings(cx: &mut App) {
     let path = paths::settings_file();
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -173,6 +173,7 @@ pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
         settings::init(cx);
         load_user_settings(cx);
         <dyn Fs>::set_global(fs.clone(), cx);
+        bongos_approvals::watch(cx);
         let dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
         let locations = dirs.locations.clone();
         bongos_work::init(fs, dirs, cx);
@@ -191,6 +192,9 @@ pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
         bongos_graph::init(cx);
         bongos_pools::init(cx);
         bongos_project_profile::init(cx);
+        bongos_unattended::init(cx);
+        bongos_supervision::init(cx);
+        bongos_supervision::init_writer(false, cx);
         bongos_engine_host::init(cx);
 
         match start(&project_id, mode, locations.as_deref(), cx) {
@@ -280,6 +284,13 @@ fn finish_read(exit: &ReadExit) -> ! {
     process::exit(exit.code)
 }
 
+/// Checks the agent CLIs here as a window does, so an agent node of a run this host starts finds
+/// its CLI checked instead of failing at once as not checked yet. The agents and programs keep
+/// this process's environment as their base, as they did before the health was kept.
+pub(crate) fn init_agent_health(cx: &mut App) {
+    bongos_chat::init_health(std::env::vars().collect(), cx);
+}
+
 /// Sends this process's log to the project's engine host log, rotated at
 /// `lanes.host.log_max_bytes`.
 fn init_log(project_id: &str, cx: &App) {
@@ -306,7 +317,7 @@ fn init_log(project_id: &str, cx: &App) {
 }
 
 /// The location of project `project_id` in the record of project repositories.
-fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location, Exit> {
+pub(crate) fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location, Exit> {
     let Some(path) = locations else {
         return Err(Exit::new(
             1,
@@ -327,6 +338,7 @@ fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location,
 /// holds it), opens only that project, and serves it once it is open.
 fn host(project_id: &str, locations: Option<&Path>, cx: &mut App) {
     init_log(project_id, cx);
+    init_agent_health(cx);
     log::info!(
         "engine host of {project_id} starting (pid {})",
         process::id()

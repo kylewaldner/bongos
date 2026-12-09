@@ -2,7 +2,8 @@ use bongos_work_model::{ProjectFile, parse_project};
 
 use crate::checks::{
     ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule, Judgment,
-    PersonApproval, PersonRule, approval_policy_problems, judge, own_subtree, rollback_opinion,
+    PersonApproval, PersonRule, WeakerRule, approval_policy_problems, judge, own_subtree,
+    rollback_opinion,
 };
 use crate::test_trees::{PROJECT, tree};
 use crate::{AuthorKind, summarize};
@@ -124,6 +125,25 @@ fn check_one_refuses_a_policy_it_cannot_read() {
     assert_eq!(
         reasons("approval = \"off\"\n"),
         ["[approval] must be a table"]
+    );
+}
+
+#[test]
+fn the_policy_reads_whether_weaker_approvals_count() {
+    assert_eq!(ApprovalPolicy::default().weaker, WeakerRule::Count);
+    let parse = |extra: &str| ApprovalPolicy::parse(Some(&project(extra)));
+    assert_eq!(
+        parse("[approval]\nweaker = \"refuse\"\n").unwrap().weaker,
+        WeakerRule::Refuse
+    );
+    assert_eq!(
+        parse("[approval]\nweaker = \"count\"\n").unwrap().weaker,
+        WeakerRule::Count
+    );
+    assert!(approval_policy_problems(&project("[approval]\nweaker = \"refuse\"\n")).is_empty());
+    assert_eq!(
+        parse("[approval]\nweaker = \"never\"\n").unwrap_err(),
+        ["approval.weaker must be \"count\" or \"refuse\""]
     );
 }
 

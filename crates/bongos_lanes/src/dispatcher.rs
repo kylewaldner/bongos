@@ -44,7 +44,7 @@ use bongos_workflow_model::record::{EndState, StartedBy};
 use bongos_workflow_model::{EnvEdit, UnattendedChoice, UnattendedSource};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, Task};
+use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::adopt::LeftWork;
@@ -421,7 +421,7 @@ impl JobEngine for WorkflowEngine {
     fn active_runs_of(&self, workflow: &str) -> Vec<RunId> {
         let lifecycle = self.lifecycle();
         lifecycle
-            .active_runs()
+            .lane_runs()
             .into_iter()
             .filter(|run| {
                 lifecycle
@@ -445,7 +445,7 @@ impl JobEngine for WorkflowEngine {
 
     fn active_run_of_task(&self, task: &str) -> Option<RunId> {
         let lifecycle = self.lifecycle();
-        lifecycle.active_runs().into_iter().find(|run| {
+        lifecycle.lane_runs().into_iter().find(|run| {
             lifecycle
                 .record(run)
                 .is_some_and(|record| record.subject.task_id() == Some(task))
@@ -541,6 +541,54 @@ pub struct VerifiedCommitPolicy;
 
 impl JobDefinitionPolicy for VerifiedCommitPolicy {}
 
+#[derive(Clone)]
+struct PolicyGlobal(Rc<dyn JobDefinitionPolicy>);
+
+impl Global for PolicyGlobal {}
+
+/// The definition policy the app's lanes are made with.
+pub struct JobDefinitionPolicies;
+
+impl JobDefinitionPolicies {
+    /// Replaces the policy of the lanes made from now on; the default is
+    /// [`VerifiedCommitPolicy`].
+    pub fn set(policy: Rc<dyn JobDefinitionPolicy>, cx: &mut App) {
+        cx.set_global(PolicyGlobal(policy));
+    }
+
+    /// The policy set, or [`VerifiedCommitPolicy`].
+    pub fn current(cx: &App) -> Rc<dyn JobDefinitionPolicy> {
+        match cx.try_global::<PolicyGlobal>() {
+            Some(policy) => policy.0.clone(),
+            None => Rc::new(VerifiedCommitPolicy),
+        }
+    }
+
+    /// Makes the policy of each project's lanes made from now on with `factory`, which wins over
+    /// [`Self::set`]. The policy it makes may look up its project's rollout at each answer, so a
+    /// rollout installed after the lanes were made still answers them.
+    pub fn set_factory(factory: PolicyFactory, cx: &mut App) {
+        cx.set_global(PolicyFactoryGlobal(factory));
+    }
+
+    /// The policy of the lanes of `project`: the factory's when one is set, else
+    /// [`Self::current`].
+    pub fn current_for(project: &str, cx: &App) -> Rc<dyn JobDefinitionPolicy> {
+        match cx.try_global::<PolicyFactoryGlobal>() {
+            Some(factory) => (factory.0)(project),
+            None => Self::current(cx),
+        }
+    }
+}
+
+/// Makes the definition policy of the lanes of a project.
+pub type PolicyFactory = Rc<dyn Fn(&str) -> Rc<dyn JobDefinitionPolicy>>;
+
+#[derive(Clone)]
+struct PolicyFactoryGlobal(PolicyFactory);
+
+impl Global for PolicyFactoryGlobal {}
+
 /// Everything a dispatcher runs over.
 #[derive(Clone)]
 pub struct LanesParts {
@@ -621,6 +669,15 @@ impl Lanes {
         self.started.borrow().upgrade().map(Dispatcher)
     }
 
+    /// Asks the dispatcher this handle started to evaluate `lane` again, as a full pass would, in
+    /// a pass of its own after the current one ([`Dispatcher::reevaluate`]). With no live
+    /// dispatcher here nothing happens.
+    pub fn reevaluate(&self, lane: &LaneId, cx: &mut App) {
+        if let Some(dispatcher) = self.dispatcher() {
+            dispatcher.reevaluate(lane, cx);
+        }
+    }
+
     /// Starts the lanes, or attaches to the dispatcher a live host runs.
     pub fn start(&self, request: StartLanes, cx: &mut App) -> Task<Result<LanesStarted>> {
         let parts = self.parts.clone();
@@ -643,7 +700,9 @@ impl Lanes {
                 let loading = cx.update(|cx| host.load_commit(&commit, cx));
                 loading.await;
             }
-            let result = cx.update(|cx| start_verified(parts, events, project, request, cx));
+            let previous = started.borrow().upgrade().map(Dispatcher);
+            let result =
+                cx.update(|cx| start_verified(parts, events, project, request, previous, cx));
             if let Ok(LanesStarted {
                 dispatcher: Some(dispatcher),
                 ..
@@ -661,6 +720,7 @@ fn start_verified(
     events: LaneEvents,
     project: String,
     request: StartLanes,
+    previous: Option<Dispatcher>,
     cx: &mut App,
 ) -> Result<LanesStarted, StartRefusal> {
     let host = parts.host.clone();
@@ -701,6 +761,7 @@ fn start_verified(
     // before the new one starts.
     crate::recovery::close_dead_dispatcher(&parts, cx).map_err(store_error)?;
 
+    let project_default = bongos_workflow::ProjectUnattended::choice(&project, cx);
     let unattended = request.unattended.map(|value| UnattendedChoice {
         value,
         source: UnattendedSource::Start,
@@ -716,7 +777,7 @@ fn start_verified(
         Author::Person(_) => StartedBy::Person,
         Author::Lane(_) | Author::System => StartedBy::Host,
     };
-    start.unattended = Some(unattended.unwrap_or(PROJECT_UNATTENDED));
+    start.unattended = Some(unattended.unwrap_or(project_default));
     start.definition_commit = Some(CommitId(verified.clone()));
     let run_id = parts
         .engine
@@ -765,11 +826,16 @@ fn start_verified(
         bound: request.bound,
         max_jobs: request.max_jobs,
         unattended,
+        project_default,
         verified,
         table_commit,
         stamp,
         events,
     });
+    // The jobs a halted or paused lane kept through the end of the last dispatcher's run.
+    if let Some(previous) = previous {
+        dispatcher.take_over_hooked(&previous);
+    }
     dispatcher.run(cx);
     dispatcher.resume_ahead_landings(cx);
     dispatcher.close_failed_extension_runs(cx);
@@ -1011,6 +1077,9 @@ pub struct DispatcherConfig {
     pub max_jobs: Option<u32>,
     /// The start's unattended choice.
     pub unattended: Option<UnattendedChoice>,
+    /// The project's default, read when the lanes started: what a job takes when nothing nearer
+    /// states a value.
+    pub project_default: UnattendedChoice,
     pub verified: String,
     /// The commit `table` was read at.
     pub table_commit: String,
@@ -1046,11 +1115,14 @@ pub(crate) struct Inner {
     triggers: RefCell<Vec<Task<()>>>,
     subscriptions: RefCell<Vec<gpui::Subscription>>,
     /// The jobs that passed the job hooks, by lane, until their `after_job` resolved. A lane
-    /// listed here is not evaluated, and the dispatcher's run does not end while any is listed.
+    /// listed here is not evaluated, and the dispatcher's run does not end while any is listed,
+    /// except on a stop of every lane when each one listed is a started run its halted or paused
+    /// lane keeps ([`Dispatcher::hooked_jobs_at_rest`]); the next dispatcher the lanes handle
+    /// starts takes those over.
     ///
     /// Dropping the dispatcher drops these as they are: a pending `before_job` future is dropped
     /// and no hook gets its `after_job`. Whoever holds the dispatcher keeps it until its run
-    /// ended, which is after every job here was settled.
+    /// ended, which is after every job here was settled or kept by a lane at rest.
     pub(crate) hooked: RefCell<BTreeMap<LaneId, HookedJob>>,
     /// The ahead jobs whose run succeeded, by run, waiting for the landings it asked for.
     /// Dropping the dispatcher drops the waits; the next one waits again on its start.
@@ -1341,6 +1413,23 @@ impl Dispatcher {
     /// A lane command asks the lanes to look for work now.
     pub fn pick_now(&self, cx: &mut App) {
         self.evaluate(true, cx);
+    }
+
+    /// Asks for a pass that evaluates `lane` as a full pass would. It is never evaluated here: the
+    /// request is queued and a pass runs once the current update ends, after the pass running now
+    /// if one runs. A request for a lane already queued merges with it, so the lane is evaluated
+    /// once.
+    pub fn reevaluate(&self, lane: &LaneId, cx: &mut App) {
+        if self.has_ended() || !self.0.waits.borrow_mut().request(lane.clone()) {
+            return;
+        }
+        let this = self.clone();
+        cx.defer(move |cx| {
+            // A pass that ran meanwhile took the request already.
+            if this.0.waits.borrow().has_due() {
+                this.evaluate(false, cx);
+            }
+        });
     }
 
     /// Runs a pass after the current one, or now when none runs.
@@ -1788,7 +1877,7 @@ impl Dispatcher {
                 value,
                 source: UnattendedSource::Lane,
             },
-            None => PROJECT_UNATTENDED,
+            None => self.0.config.project_default,
         }
     }
 }

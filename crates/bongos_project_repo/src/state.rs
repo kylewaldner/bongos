@@ -1075,6 +1075,16 @@ impl<'a> StateTx<'a> {
         Ok(())
     }
 
+    /// Writes `record` over the landing of `change_id`, as a tampered store would hold it.
+    #[cfg(test)]
+    pub(crate) fn replace_landing(&mut self, change_id: &str, record: &str) -> Result<()> {
+        self.connection.exec_bound::<(&str, &str)>(
+            "UPDATE landings SET record_toml = ?2 WHERE change_id = ?1",
+        )?((change_id, record))?;
+        self.dirty = true;
+        Ok(())
+    }
+
     pub(crate) fn add_resolution(&mut self, commit: &str, record: &str) -> Result<()> {
         self.only_kv_in_hook("a resolution")?;
         self.connection.exec_bound::<(&str, &str)>(
@@ -1166,7 +1176,8 @@ impl<'a> StateTx<'a> {
     }
 
     /// One of the namespaces only the engine writes (the moves' rows and claims, the move
-    /// rollbacks). Only the move coordinator and the landing's step 8 call it.
+    /// rollbacks, the approval grants). Only the move coordinator, the landing's step 8 and the
+    /// grant commands call it.
     pub(crate) fn engine_kv(&mut self, namespace: &str) -> KvTx<'_, 'a> {
         debug_assert!(ENGINE_NAMESPACES.contains(&namespace));
         KvTx {
@@ -1231,6 +1242,7 @@ const ENGINE_NAMESPACES: &[&str] = &[
     MOVE_ROLLBACK_NAMESPACE,
     crate::moves::MOVES_NAMESPACE,
     crate::moves::MOVE_CLAIMS_NAMESPACE,
+    crate::grants::APPROVAL_GRANTS_NAMESPACE,
 ];
 
 impl KvTx<'_, '_> {

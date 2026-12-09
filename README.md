@@ -122,6 +122,49 @@ as one commit on `main` with trailers saying who made it; state changes never ma
 - **Old projects.** `C-c w g C` (`project: convert`) copies an old-format project into a project
   repository after showing what it will make. The old folder is only read.
 
+### Approval integrity
+
+Landing a change into a project's `main` needs an approval: a person's, signed by a key the
+approver enrolled, or a rule's (automatic) approval, which lands with no person's signature.
+Landing verifies each signature present, and `project: verify approvals` (`C-c w g V`, Emacs keymap) checks
+every landing on `main` again. Enforcement is always on; there is no setting for it.
+
+- **Approvals.** An approval is a statement about one change, signed with the approver's Ed25519
+  key. Only a person at a window can approve; no headless or agent path can sign one. Approvers
+  are the people whose keys are in the project's trusted approvers list.
+- **Keys.** The key is made the first time it is needed and kept in the system keyring. Debug
+  builds use a test key store (a directory named by `BONGOS_APPROVAL_TEST_KEY_DIR`) instead.
+  `project: enroll approval key` trusts this machine's key. The first enrolled key is the root of
+  the trusted approvers, and every later key is signed by one already trusted, so a hand-edited
+  approvers file trusts nothing. The root is pinned on each machine. If the root changes, no key
+  is trusted until `project: re-enroll approval root` accepts it. `project: retire approval key`
+  retires a key; keys are never removed.
+- **Pairing.** A machine with no key store shows a request line and a code. On a machine that has
+  your key, `project: confirm pairing` signs it and shows a
+  response to paste back (`project: show approval key` only prints this machine's key). An approval made this way counts as weaker verification.
+- **Grants.** `project: grant approval` signs an advance approval of named open changes or of a
+  class of changes, with an expiry (24 hours by default), and `project: revoke approval grant`
+  picks a live grant from a list and revokes it. Grants are signed at a window like any
+  approval, so no agent can create one.
+- **Verify buffer.** `project: verify approvals` shows a read-only buffer with one row per
+  landing and keeps the last result, which the landing view warns about after a failing run.
+  `project: dump approvals` writes the evidence out. A failing row says why:
+  - `evidence differs from the commit's record`: the approval stored for the landing is not the
+    one the commit recorded.
+  - `commit on main with no landing record or approval`: a commit reached `main` some other way.
+  - `no verifiable approval (landed before approval integrity)`: an older landing; it is
+    reported, not failed as forged.
+- **Weaker verification.** A row is labeled weaker when the approval came through pairing or a
+  debug build's test key store, or when the approving process could not keep the key from
+  agents: `weaker (unconfined agents can reach the key)`.
+- **Platform promise.** On Linux with Bubblewrap, confined jobs cannot write the run-state
+  database, the master repository or the approval keys, and cannot reach the engine host or the
+  keyring. On macOS confinement is best effort, and where jobs are not confined a job could read
+  the approval key. Agent steps are confined only when `confinement.agent_steps` is on, and an
+  agent in a chat is never confined, so today every approval row carries the weaker label
+  `weaker (unconfined agents can reach the key)`. The Confinement section of the Work page in
+  the settings window states which case applies on this machine.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
@@ -498,7 +541,12 @@ definition. The keys are for the Emacs keymap; every command is also in the pale
   worktrees of those older than `workflows.keep_finished_days`). `C-c f n`, `C-c f e` and `C-c f V`
   are `workflow: new`, `edit definition` and `validate`. A run waiting at a gate or failed marks its
   task as needing you. A run survives a restart of bongos; a run that was running comes back
-  interrupted and waits for `resume`. Runs execute: `workflow: run` starts the agent, program and
+  interrupted and waits for `resume`. With `unattended_runs.enabled` (on by default), a step that
+  fails because of the machine (an agent CLI logged out, a missing interpreter, a full disk) is not
+  retried and does not fail the run; the run shows Waiting on environment: no session, no tokens,
+  the reason and what it waits for, and its other steps finish and start nothing new. A step only you
+  can fix waits on you; `C-c f c` clears the wait and the step reruns, every finished step kept.
+  Runs execute: `workflow: run` starts the agent, program and
   built-in nodes of the definition you pick, in the run's own worktree.
 - **Settings.** All under `workflows`, the main ones also on the Work page of the settings window:
   `enabled` (true), `worktrees_dir` (null), `min_free_disk_mb` (2048), `keep_finished_days` (14),
@@ -913,6 +961,273 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   none), `queues` (`max_attempts` 3, `failures_kept` 10), `triggers` (`keep_host_alive` false,
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
+
+## Unattended runs
+
+Unattended runs carry workflow runs on when nobody is there to answer. A run stopped by the machine or
+the account waits instead of failing; a question with a default is answered with that default and
+recorded as a decision; and a step that meets the stop list ends blocked. `unattended_runs.enabled`
+(on by default) turns this on; while it is off, runs behave as before and `wait` and `decision` are
+refused.
+
+### Failure classes
+
+Every failed node or run has one reason from a closed list, and each reason belongs to a class:
+`definition` (the definition's text is the likely cause, such as an invalid output or a pool that can
+never be granted), `task` (the task or its content, such as a merge conflict or unmet checks) or
+`environment` (the machine or a service around it). The run view shows the class as a word.
+
+Only environment failures become waits:
+
+- a usage limit, the network, an MCP server or a pool that never frees waits and is rechecked;
+- a disk below its floor is cleaned up, up to `wait.cleanup_tries` (3) times, then asks a person;
+- a reason the workflow declares in `[failure_reasons]` waits, cleans up or asks, as declared;
+- every other environment reason (an agent CLI logged out, a missing interpreter, a policy hook that
+  did not run) asks a person.
+
+### Waits
+
+A waiting run appears in the Ledger's Waits tab, under "Waiting on environment", with its reason, its
+age and the time of its next check. Rechecks run every `wait.recheck_seconds` (60).
+
+- **Usage limits.** The limit belongs to the runner's account, so one record per runner holds it, and
+  no agent step starts on that runner, in any project, while it is in the future. The time is the
+  reset the agent stated plus `wait.usage_margin_seconds` (60), or `wait.usage_retry_minutes` (15) when
+  none is stated. The wait is checked every `wait.usage_chunk_minutes` (5); once the time has passed,
+  one probe per runner clears the record for every waiting run. A wait asks a person when the reset is
+  more than `wait.usage_ceiling_hours` (24) away or the node has resumed `wait.max_resumes` (12) times.
+- **Long waits** (older than `wait.long_hours`, 6) are marked only; they never fail or heal.
+- **Holds.** A waiting run releases its pools declared releasable at once, and every hold after
+  `wait.hold_limit_minutes` (30).
+- **Cleanup** runs the `cleanup` hook of the lane binding. Without one, a disk wait asks a person.
+- **Probes.** A probe rechecks a wait now instead of at its next check. Probe a run, a lane or a trigger
+  from a shell with `bongos wait probe <run>`, `bongos wait probe --lane <id>` or
+  `bongos wait probe --trigger <name>`. In the Ledger, `e` probes the selected row, and `C-c f S e`
+  rechecks now (`wait::ProbeNow`).
+
+### Tool-call policy
+
+Each agent step runs under a `PreToolUse` hook (`bongos --policy-hook`) that decides every tool call
+against the step's rules. `policy.mode` is `enforce` (the default: a refused call is refused and a
+stop ends the session) or `audit` (the hook logs what it would do and allows every call, stops
+included). Each rule's action is `count`, `ask_once`, `refuse` or `stop`; when several rules match a
+call the strongest wins, in that order.
+
+Rules come from the project's `policy/default.toml`, a workflow's `[policy]` table and a node's
+`policy` key, and nothing in a lower layer removes a rule from a higher one. Every agent step also gets
+built-in rules. A command rule checks each simple command of a Bash command line; a line that does not
+parse, or whose program is a variable, is refused under any command rule. `C-c f S o` opens the policy.
+
+### Stop list
+
+The stop list (`unattended.stop_list`) names what an unattended run never decides alone. A step that
+meets an item ends blocked, not failed, and waits for a person. Three items are always on: a secret
+(`secret`), a third fix round (`fix-rounds`, after `unattended.max_fix_rounds`, 2) and deleting more
+files than the task plans (`deletions`, up to `unattended.max_deletions`, 20). Two shipped items may be
+dropped in `unattended.stop_list.drop`: `merge-unresolved` and `permission-no-route`. A project adds
+its own items to `unattended.stop_list.items`, each with an `id` and a `text`.
+
+### Model routing
+
+The routing table is `routing/routing.toml` in the project (`unattended_runs.routing.table`). It is read
+from the project's verified commit, so a new commit gives the next try the new table without a restart.
+A table declares its tiers, `[tiers.<name>]`, lightest first, each with a runner, model and effort, and
+its `[[rules]]`, which pick a tier by `step_kind`, `risk`, `task_kind`, `areas` or `pass_rate_below`
+(the first-try pass rate of the lightest tier for the step's kind; with no history a rule never
+matches). A node's explicit tier wins over the rules. A step no rule matches runs on the node's own
+runner and model.
+
+- `ceiling` (`unattended_runs.routing.ceiling`) holds any tier above it down to the ceiling; `null`
+  means the heaviest declared tier.
+- `escalate` (`unattended_runs.routing.escalate`, on by default) lets a failed step retry on a heavier
+  tier.
+
+### Decisions
+
+When an unattended run would have asked a question that has a default, it takes the default and records
+a decision with the step and the alternatives it rejected. It also posts a `decision-default` item to
+the inbox. `bongos ledger decisions` lists them, pending first.
+
+- **Accept** (`y` in the Ledger's Decisions tab, `C-c f S y`, `bongos decision accept <id>`) agrees with
+  the default.
+- **Overturn** (`Y`, `C-c f S Y`, `bongos decision overturn <id> <option>`) says another option should
+  have been taken. It makes a rework change under the decision's task. That change lands only through
+  your own landing or `project: approve`; it is never landed by the run.
+
+### Ledger
+
+`C-c f S g` opens the Ledger, which reads the project's state and works without a running host. It has
+four tabs:
+
+- **Jobs**: one row per job, newest first. `enter` expands a job to its steps, its judge and its probes.
+- **Waits**: three groups, "Waiting on you", "Waiting on environment" and "Waiting on work". An item in
+  two groups is listed in both.
+- **Decisions**: pending decisions first, then the reviewed ones.
+- **Samples**: the latest machine samples (load, memory, swap, I/O, free space) with a sparkline of the
+  last hour. Samples are written every `ledger.sample_seconds` while a lane runs, and deleted after
+  `ledger.sample_retention_days`.
+
+From the command line, `bongos ledger jobs [--since <time>] [--json]`, `bongos ledger waits [--json]`,
+`bongos ledger decisions [--json]` and `bongos ledger throughput [--hours <n>] [--json]` print the same
+rows. `throughput` counts finished work items per hour per lane, each lane's idle gaps with their
+reasons, and routing suggestions; `C-c f S T` opens it.
+
+`C-c f S i` runs the progress report: a summary of the ledger, answered in at most ten lines by an
+agent that has no tools. The summary is built from ledger rows only, so no log or transcript reaches it.
+
+### Keys
+
+Commands under `C-c f S`, in the Emacs keymap:
+
+| Key | Command |
+|---|---|
+| `C-c f S e` | Recheck the waits now (`wait::ProbeNow`) |
+| `C-c f S o` | Open the tool-call policy (`workflow::ToolPolicy`) |
+| `C-c f S g` | Open the Ledger (`ledger::Show`) |
+| `C-c f S T` | Open the throughput report (`ledger::ThroughputReport`) |
+| `C-c f S y` | Accept a decision (`decision::Accept`) |
+| `C-c f S Y` | Overturn a decision (`decision::Overturn`) |
+| `C-c f S i` | Run the progress report (`supervision::ProgressReport`) |
+| `C-c f S b` | Explain why an item waits (`wait::Explain`) |
+
+Keys in the Ledger view: `tab` and `shift-tab` move between tabs, `enter` opens a row (expands a job),
+`e` probes the wait now, `a` answers the question the run waits on, `y` accepts a decision, `Y`
+overturns it, and `g` refreshes.
+
+## Wait graph and starvation
+
+The wait graph records what every waiting thing waits on: tasks, runs, lanes, pool holds and requests,
+and queue items. It reads the lane picker, the pools and the runs, and says for each waiting item
+whether what it waits for will arrive:
+
+- **will arrive**: it waits for running work, a timer or a run that can still finish.
+- **needs you**: the chain ends at a person, such as a gate, a question or a halted task.
+- **cannot arrive**: nothing can finish it, for example a cycle of waits, a pin to a lane that is not in
+  the lane table, or a task no dispatch rule gives a workflow. The row says why and names the chain.
+
+The verdict shows beside the wait text in the Blockers buffer, the Lanes view, the Runs panel and
+`bongos lanes status`. `C-c f S b` (`wait: explain`) opens the full chain of one item in a read-only
+buffer, and `bongos wait explain <item>` prints the same (`--json` for data). In the Blockers buffer it
+explains the blocker at point. A cycle lists the commands that break it, such as `task: drop` on the
+holder, an `[[exempt]]` entry in the lane table, or `pool: release`; bongos only names them and never
+runs one.
+
+The `starved` watcher (see "Watchers") raises one alert for a cycle, and one for an item that cannot
+arrive for over `supervision.watch.starved_minutes` (60 by default) or that needs you for longer than
+its run should. The alert names the item, its chain and its age, and comes again after
+`supervision.watch.repeat_minutes` while it holds. An item that will arrive never raises it.
+
+`wait_graph.enabled` turns the graph on. It is on by default; with `"wait_graph": { "enabled": false }`
+nothing is collected, the rows keep their plain wait text and `wait: explain` says the graph is off.
+
+## Supervision
+
+`supervision.enabled` is on by default. It enables the supervision commands, settings and checks,
+including the roll marks. It does not start the watchers by itself (see "Watchers"). Healing has its own
+switch, `supervision.heal.enabled`, and it is off. While `supervision.enabled` is false, the supervision
+commands are hidden from the command palette and nothing is healed or rolled.
+
+### Watchers
+
+A watcher is a short rule that looks at a snapshot of the lanes and raises an alert. Ten ship with the
+app: `stall`, `dead-process`, `heartbeat`, `halt`, `low-disk`, `missing-drive`, `overrun`,
+`queue-exhausted`, `stuck-holder` and `waiting-too-long`. They cover jobs that stall, processes that
+died, runs that go silent or overrun, and disks and drives. A project adds or replaces one with
+`definitions/watchers/<name>.toml`; `enabled = false` turns one off. `watch.*` holds the thresholds
+(`stall_minutes`, `overrun_silence_minutes`, `disk_floor` and the rest).
+
+The watcher host is a process with no window that runs the watchers of one project, so they keep
+running when every window is closed. It is a separate process (`bongos --watcher-host <project id>`,
+a hidden flag). The process that writes a project's snapshot (a window, or the engine host once the
+windows are closed) adopts a live watcher host, and starts one only while a run or lane of the project
+is live. A host that dies while work is live is restarted at most `watch.host_restarts_per_hour` times
+an hour; each restart adds a `watcher-host:restarted` alert, and past the bound one alert says so and
+the host stays down until a restart of the last hour ages out. The host only reads the project; it
+never writes run state. Its files are in `<project folder>/state/watchers/`, and its
+log is `<logs dir>/watcher-host-<project 12 hex>.log`.
+
+### Healing
+
+A heal looks into a failed run and, when the cause is the definition's text, fixes the definition.
+Healing is off until `supervision.heal.enabled` is true. A workflow definition opts in or out with
+`[heal] enabled`, and `heal: toggle` flips it for a definition, or for one run.
+
+- **Classes.** Healing starts on a `definition` failure (see Failure classes). A person can allow edits
+  for another class with `heal: now`, and the heal log records who.
+- **Tries.** A job gets at most `heal.max_per_job` (3) heals, at most `heal.same_key_limit` (2) for the
+  same failure key. A fix gets `heal.fix_rounds` (2) rounds, a heal `heal.timeout_minutes` (60) minutes,
+  and it may fill `heal.context_limit_percent` (60) of the context window before it hands off to a new
+  healer. After a fix lands, `heal.rerun` (true) runs the failed job again.
+- **Test mode.** A fix is checked in test mode: the healed workflow's tests run on the fix with live
+  cases skipped, and a test run pushes nothing, opens and merges no pull request, makes no release and
+  writes nothing through the GitHub API. A project adds rules in `policy/test-mode.toml`.
+- **Review.** A fix is reviewed for up to `heal.review.rounds` (2) rounds, by the tier
+  `heal.review.tier`; a change that needs more care is reviewed one tier up.
+- **Landing.** A reviewed fix lands as a healer change, and only the review hook approves it. A fix
+  that cannot land, is refused, conflicts or runs out of rounds ends as a proposal: its working copy is
+  kept for a person and the failed run stays failed.
+- **Overruns.** `heal.overrun_cancel` (false) lets the coordinator stop a try that overran; off, an
+  overrun is only reported and healed.
+
+### The protected section
+
+A heal may not change what bounds it. These stay with a person, and a change that touches one goes to a
+proposal instead of review: a workflow's node bounds, gates, permissions, routes' pass limits, instances,
+dispatcher, `defaults`, `verify`, `judge`, `failure_reasons`, `heal`, `graph_edits` and the variables
+a wait receives (`nodes.*.with.env`); a route that
+skips a gate or the merge node; `runs.unsandboxed`, the `heal`, `watch`, `roll`, `runs`, `unattended`,
+`approval` and `landing.checks` tables and the model ceiling and escalation of `project.toml` and
+`routing/`; everything under `policy/` and `supervision/`; and the healer's own `workflows/heal/`. Keys
+are compared as parsed values, so reformatting does not count. A project adds rules in
+`supervision/protected.toml`.
+
+### The notes file
+
+Each healed workflow has a notes file, `healing/<workflow>.md` (`heal.notes_path`), kept to
+`heal.notes_max_lines` (200) lines. A heal appends an entry when it ends, and no model writes the file.
+It has these sections: `State of the running instance`, `Keys` (how often each failure key came back),
+`Entries` (what was seen, tried and worked, and suspicions) and `Lessons` (the oldest entries, one line
+each, after compaction). Text a person adds is kept. The next heal reads the file from the main branch,
+so a person's edit is what it sees.
+
+A healer keeps a line per workflow with a generation number. When a heal fills `heal.context_limit_percent`
+of its context window it files its notes so far and hands off, and the next healer is the next
+generation.
+
+### The compatibility declaration
+
+A landed change can reach lanes that are running. Every changed file has a class: outside the roll,
+live (read at a lane's next job boundary), stop-first (applies only once the lane has stopped), or never
+safe (lane, queue and pool files, the dispatcher's workflow and the paths the project shares). A file
+nobody declared is stop-first. A project declares its own in `supervision/compatibility.toml`, with
+`live` and `stop_first` lists of path globs. `roll: mark safe` marks a change as safe to run beside the
+old version, and then it rolls without stopping the lanes; a never-safe file is not made safe by the
+mark. `roll.canary_jobs` (1) jobs run on the new version before the rest follow, and `roll.automatic`
+(true) rolls an update without asking.
+
+### Formats
+
+- **`watch-snapshot 1`.** `state/watchers/snapshot.json` is one JSON object that the writer (a
+  window, or the engine host while the windows are closed) rewrites every `watch.interval_seconds`
+  for the host to read, atomically, so a reader never sees a torn one. Its first field is `"schema": "watch-snapshot 1"`, then `at` (Unix
+  milliseconds), `writer`, `live`, `runs`, `lanes`, `waits`, `locations`, `drives` and more. Unknown
+  fields are ignored and a missing field takes its default. A snapshot with another schema is
+  rejected. The full field list is in `crates/bongos_supervision/README.md`.
+- **`watch-alert 1`.** `state/watchers/alerts.jsonl` has one JSON object per line, appended by the
+  host: `schema` (`"watch-alert 1"`), `seq`, `at`, `watcher`, `kind` (`report` or `alert`), `key`,
+  `target` (`"project"`, `{ "run": id }`, `{ "lane": id }` or `{ "location": name }`), `severity`, `to`,
+  `text`, `late` and `again`. Alerts are kept `watch.alert_retention_days` (30) days.
+- **`notices.md`.** `<project folder>/state/supervision/notices.md` is rewritten as alerts arrive. It
+  starts with the line `# bongos notices`, then a blank line, then the newest 200 alerts that woke a
+  person, newest first, one per line: `- YYYY-MM-DD HH:MM <report|alert>: <text> (<key>)`, in UTC.
+  Heartbeats, repeats and muted alerts are not listed.
+- **The heal log export.** A state snapshot holds the heal log in `heal/log-<YYYY-MM>.tsv`, one file per
+  month of the row's time (UTC), and the healer lines in `heal/lines.tsv`. Both are tab-separated with a
+  header line; backslash, tab, newline and carriage return in a field are written `\\`, `\t`, `\n` and
+  `\r`. The log header is `key at run workflow failure_key action class cause cost_usd outcome
+  change_id commit untested fix_rounds review_rounds recurring`; the lines header is `workflow
+  generation assigned_at notes_lines context_peak last_heal`. Nothing is exported while
+  `supervision.enabled` is false, and an import restores what a snapshot holds.
 
 ## Project profiles
 
@@ -1663,6 +1978,87 @@ When `notes.open_default_with_chat` is true (the default), a chat that starts or
 task's default note beside it and keeps focus. Written note references in prompts files and notes are
 marked when they point at no note.
 
+## Review mode
+
+Review mode reads a GitHub pull request in a tab and keeps your review notes beside it. It is on by
+default; `review.enabled` turns it off, and while it is off the review commands are hidden from the
+command palette and only say `Review mode is off (review.enabled)`.
+
+**Entry.** `task: new review` (`C-c w r`) asks for a pull request URL such as
+`https://github.com/acme/billing/pull/418`, makes a review task in the project whose repository has
+that pull request, starts the task (its own worktree on the pull request's head), opens the Review
+tab and then the start dialog. The start dialog offers the workflows of `review.workflows` (key `1`
+to `4` picks a row, RET starts) or `None, just review`. `review: start`, `open`, `exit`, `switch pr`
+and `run workflow` come back to it later; a task with several pull requests (a stack) asks which one
+first.
+
+**Layout.** The tab shows, top to bottom, a top bar (number, title, state, the base branch, the pull
+request it is stacked on, head, checks, age), a strip of artifacts (the explanation and findings
+workflows write, and `notes.md`; a stale one is marked, a human-only one is locked), then three
+columns: the files, a unified diff with the review threads and your notes drawn between its lines,
+and the description with the threads list. `review: toggle layout` (`C-c r l`) moves the right
+column under the diff. A stacked pull request is diffed against the branch it is stacked on;
+`review: diff against trunk` (`C-c r t`) shows the cumulative diff, labelled. `review.file_list`,
+`review.show_artifacts_strip`, `review.collapse_changed_lines`, `review.generated_patterns` and the
+others are on the settings page.
+
+**Notes.** A note is a heading in `notes.md`, in the pull request's folder of the task
+(`review/<owner>/<repo>/<number>/notes.md`):
+
+````markdown
+# Review notes: acme/billing#418
+
+## Rounds half-up
+file: src/money.rs:42-44, new, 9f3c2ab1
+id: n1 · by: kyle · state: draft
+```snippet
+    let cents = (amount * 100.0).round();
+```
+
+Rounds half-up, the spec says half-even.
+
+### Verdict
+by: agent · checked: 5d1c
+Correct: `round()` rounds half away from zero.
+````
+
+`file: pr` (or no `file:` line) is a note on the whole pull request. A note with no `by:` is the
+agent's. You and your agents both write the file; an edit from outside shows in the tab at once. A
+note whose line left the diff when the head moved is marked stale. `review: add note` (`C-c r a`)
+writes one; the note stays on your machine until you post it.
+
+**Posting.** Nothing reaches GitHub on its own. A reply, a resolve, a new thread, a posted note and a
+submitted review are each a command you run in a window, and each asks first (`y` posts, anything
+else does not). No agent tool or workflow can post. `review: submit` (`C-c r S`) opens a dialog
+with a verdict (comment, approve, request changes) and a summary; notes whose line left the diff are
+added to the review body as `path:line`, and the other unposted notes can be posted as threads from
+the dialog, each at once.
+
+**GitHub login.** bongos reads and writes GitHub only through the GitHub CLI and git. Install it and run
+`gh auth login`; a tab with no CLI, or a logged-out one, shows the fix in a banner, and notes keep
+saving. `review.gh_command` names another program and `review.gh_timeout_seconds` bounds a call.
+
+**Keys** (Emacs base; `C-c r` then):
+
+| Key | Command |
+|---|---|
+| `s` `o` `q` | start, open, exit |
+| `p` `t` `T` `l` | switch pull request, diff against trunk, threads list, toggle layout |
+| `g` `S` | refresh, submit |
+| `a` `A` `E` `x` `P` | add note, add pull request note, edit note, discard note, post note |
+| `n` `N` `F` `k` | next note, previous note, open `notes.md`, prune discarded notes |
+| `r` `c` `X` `u` | reply, new thread, resolve, unresolve |
+| `w` `R` `i` `Z` | run workflow, regenerate artifact, show artifacts, toggle the strip |
+| `D` `h` `f` `;` `e` `b` | description, ask the agent, open in editor, all files, expand context, open in browser |
+
+In the file list, `t` toggles the file tree. In the diff: `n` `p` move by hunk, `N` `P` by file, `]` `[` by thread, `v` marks the file viewed, `o`
+opens it in an editor, and `e`, `d`, `s` edit, discard and post the note at point. In a note or reply
+editor, `C-c C-c` saves and `C-c C-k` cancels; in the submit dialog `C-c C-c` submits, `C-x C-s`
+saves the summary as a draft and `C-g` closes it.
+
+**Privacy.** bongos itself contacts GitHub only through `gh` and git: every `gh api` call names
+`github.com`, `GH_HOST` is ignored, and bongos never reads or stores a token.
+
 ## Rich markdown
 
 A markdown file (`.md`) opens in the live view: the text is set in the UI font at 16 px (it follows
@@ -1980,6 +2376,33 @@ Before a release, a developer runs `script/bongos/check-language-list` by hand, 
 fetches every listed commit, runs the preflight, builds each extension and checks its extension
 API version. No gate runs it, since it needs the network and a Rust toolchain.
 
+## Notion sync
+
+Pull a Notion page into a note, edit it as Markdown, and push your edits back. It is on by default
+and does nothing until you run a `notion:` command or add a Notion link, and set a token:
+`notion.enabled` set to `false` hides the commands and stops every request. The six commands are in
+the command palette and have no key binding.
+
+- **Docs home.** `project: set docs home` chooses where a project keeps its documents: `git` (the
+  default) or `notion`, with an optional root page. In a git home every `notion:` command only says
+  so; run it again in a project whose docs home is `notion`.
+- **Pull.** `notion: pull` lists the Notion links and pulled notes of the focused task or project.
+  A link becomes a Markdown note beside a hidden record of the page; the blocks bongos cannot
+  write back (a database, say) are kept as placeholders and never touched. Pulling a note you edited
+  asks `Merge the Notion changes into your edits of "<title>"?`; a merge that conflicts leaves `<<<<<<<` markers
+  to resolve before you push. Nothing is written until the whole page has been read.
+- **Push.** `notion: push` sends the blocks you changed (one update each, never the whole page).
+  It refuses when the page changed in Notion since the pull: pull first. A note that only its owner
+  may see asks `Send it to Notion?` first and sends nothing unless you answer yes.
+- **New page.** `notion: new page` publishes a text note as a page under the docs home root or a
+  page you pick, then keeps it in sync like a pulled one.
+- **Token.** `notion: set token` asks for a Notion integration token in a masked box, checks it with
+  one request and keeps it in the system credential store; `notion: clear token` removes it. The
+  `NOTION_TOKEN` environment variable is the fallback when the store has none. The token is never
+  written to a note, log, toast or clipboard. A page the integration cannot see says so and names
+  the page.
+- **Not there yet.** Databases are not synced, and there is no polling or webhook.
+
 ## Privacy
 
 bongos's own code, and the telemetry and update checks of the language servers it runs, contact
@@ -1992,6 +2415,8 @@ extensions.
 Linear (`api.linear.app`) is contacted only when `linear.enabled` is on (the default) and a token
 is set, for a linked task or a Linear command. The token is stored in the credential store and
 never written to a log or a file.
+
+Notion: api.notion.com, only when you run a notion: command or add a Notion link, with your token.
 
 The kill ring is saved in the app database so it survives a restart. Text marked secret on Linux
 and the contents of masked fields (passwords) are never saved, nor is an entry over 1 MiB. Setting

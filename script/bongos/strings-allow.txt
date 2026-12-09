@@ -19,7 +19,8 @@ crates/git/src/repository.rs 2  # permanent: .git/info/exclude block markers are
 crates/gpui/src/text_system.rs 4  # permanent: legacy ".ZedSans", ".ZedMono", "Zed Plex Sans", "Zed Plex Mono" font aliases that saved settings may name
 crates/keymap_editor/src/keymap_editor.rs 4  # permanent: "Zed Keybind Context" is the grammar's language name (crates/grammars/src/zed-keybind-context)
 crates/markdown/src/mermaid.rs 1  # permanent: test of the legacy "Zed Plex Sans" font alias
-crates/release_channel/src/lib.rs 4  # permanent: Zed-Editor-<channel> Windows app ids shared with the installer and AppxManifest
+crates/release_channel/src/lib.rs 4  # permanent: the stock Zed app ids that the app-id test compares against (dev.zed.Zed and its channel suffixes)
+crates/paths/src/paths.rs 3  # permanent: the stock Zed directory name and log file names that the path tests compare against
 crates/settings_content/src/language.rs 1  # permanent: "zed" is accepted for settings written for Zed (declared permanent)
 crates/settings_ui/src/settings_ui.rs 4  # permanent: "Zed Keybind Context" language name and .zed/settings.json test paths (declared permanent)
 crates/theme/src/fallback_themes.rs 1  # permanent: "Zed Default" is the fallback theme family name that stored themes may reference

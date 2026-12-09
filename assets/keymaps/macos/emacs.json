@@ -343,6 +343,7 @@
       "ctrl-c w g l": "project::Land",
       "ctrl-c w g c": "project::Check",
       "ctrl-c w g A": "project::Approve",
+      "ctrl-c w g V": "project::VerifyApprovals",
       "ctrl-c w n": "task::New",
       "ctrl-c w N": "task::NewChild",
       "ctrl-c w o": "task::NewOneOff",
@@ -471,6 +472,36 @@
       "ctrl-c f L f": "trigger::Fire",
       "ctrl-c f L z": "pool::Release",
       "ctrl-c f L h": "hook::Show",
+      // Unattended runs (C-c f S): the waits, the ledger, the decisions and the progress report.
+      "ctrl-c f S e": "wait::ProbeNow",
+      "ctrl-c f S o": "workflow::ToolPolicy",
+      "ctrl-c f S g": "ledger::Show",
+      "ctrl-c f S T": "ledger::ThroughputReport",
+      "ctrl-c f S y": "decision::Accept",
+      "ctrl-c f S Y": "decision::Overturn",
+      "ctrl-c f S i": "supervision::ProgressReport",
+      "ctrl-c f S b": "wait::Explain",
+      // Supervision (C-c f S): healing, watchers, rolling changes and overruns, beside the
+      // unattended-runs keys above. `C-c f S` alone is bound to nothing.
+      "ctrl-c f S S": "supervision::Show",
+      "ctrl-c f S t": "heal::Toggle",
+      "ctrl-c f S l": "heal::ShowLog",
+      "ctrl-c f S c": "heal::Promote",
+      "ctrl-c f S n": "heal::Now",
+      "ctrl-c f S p": "heal::Pause",
+      "ctrl-c f S P": "heal::Resume",
+      "ctrl-c f S a": "watch::Add",
+      "ctrl-c f S w": "watch::List",
+      "ctrl-c f S k": "watch::Stop",
+      "ctrl-c f S m": "watch::WakeMode",
+      "ctrl-c f S u": "watch::ToggleMute",
+      "ctrl-c f S r": "workflow::Roll",
+      "ctrl-c f S M": "roll::MarkSafe",
+      "ctrl-c f S U": "roll::Apply",
+      "ctrl-c f S H": "supervision::HandOff",
+      "ctrl-c f S x": "overrun::Explain",
+      "ctrl-c f S d": "overrun::Dismiss",
+      "ctrl-c f S X": "overrun::Status",
       "ctrl-c i": "inbox::Open",
       // Scratch notes (C-c s): a new note, the list of notes, and the list's sort choice.
       "ctrl-c s n": "scratch::New",
@@ -487,6 +518,81 @@
       // IDE MCP server (C-c m): the call log, and refusing or allowing the write tools.
       "ctrl-c m l": "mcp::ShowLog",
       "ctrl-c m t": "mcp::ToggleWriteTools",
+      // Review (C-c r): the commands act on the active Review tab.
+      "ctrl-c r s": "review::Start", // start a review of a pull request
+      "ctrl-c r o": "review::Open", // open the Review tab of the task
+      "ctrl-c r q": "review::Exit", // leave Review mode
+      "ctrl-c r p": "review::SwitchPr", // the pull request picker
+      "ctrl-c r t": "review::DiffAgainstTrunk", // the diff against the trunk
+      "ctrl-c r T": "review::ShowThreads", // the threads list
+      "ctrl-c r h": "review::AskAgent", // ask the review agent
+      "ctrl-c r l": "review::ToggleLayout", // cumulative or stacked list
+      "ctrl-c r g": "review::Refresh", // fetch the pull request again
+      "ctrl-c r S": "review::Submit", // the submit dialog
+      "ctrl-c r a": "review::AddNote", // a note on the line or the selected lines
+      "ctrl-c r A": "review::AddPrNote", // a note on the whole pull request
+      "ctrl-c r E": "review::EditNote", // edit the note at point
+      "ctrl-c r P": "review::PostNote", // post the note nearest to point
+      "ctrl-c r x": "review::DeleteNote", // discard the note at point; again removes it
+      "ctrl-c r k": "review::PruneNotes", // remove every discarded note
+      "ctrl-c r F": "review::OpenNotesFile", // open notes.md
+      "ctrl-c r n": "review::NextNote", // next note
+      "ctrl-c r N": "review::PreviousNote", // previous note
+      "ctrl-c r r": "review::Reply", // reply to the thread
+      "ctrl-c r c": "review::NewThread", // a thread on the line or the selected lines
+      "ctrl-c r X": "review::ResolveThread", // resolve the thread
+      "ctrl-c r u": "review::UnresolveThread", // unresolve the thread
+      "ctrl-c r w": "review::RunWorkflow", // run the review workflow
+      "ctrl-c r R": "review::RegenerateArtifact", // write the artifact again
+      "ctrl-c r i": "review::ShowArtifacts", // the artifacts of the review
+      "ctrl-c r Z": "review::ToggleArtifactsStrip", // show or hide the artifacts strip
+      "ctrl-c r D": "review::ToggleDescription", // the pull request description
+      "ctrl-c r b": "review::OpenInBrowser", // the pull request in the browser
+      "ctrl-c r f": "review::OpenInEditor", // open the file at the line at point
+      "ctrl-c r ;": "review::ToggleAllFiles", // one file or all files in the diff
+      "ctrl-c r e": "review::ExpandContext", // show more lines around the hunk
+      "ctrl-c w r": "task::NewReview", // review a pull request of a new task
+    },
+  },
+  {
+    // The diff of the Review tab, not a note being typed in it (`ReviewInput` is the editor of a
+    // note, so these keys are letters there).
+    "context": "ReviewDiff && !ReviewInput",
+    "bindings": {
+      "n": "review::NextHunk",
+      "p": "review::PreviousHunk",
+      "N": "review::NextFile",
+      "P": "review::PreviousFile",
+      "]": "review::NextThread",
+      "[": "review::PreviousThread",
+      "v": "review::ToggleViewed", // mark the file at point viewed
+      "o": "review::OpenInEditor", // open the file at the line at point
+      "e": "review::EditNote",
+      "s": "review::PostNote", // post the note nearest to point, after a question
+      "d": "review::DeleteNote", // discard the note at point; again removes it
+    },
+  },
+  {
+    // A note being typed in the diff: C-c C-c saves it and C-c C-k throws it away.
+    "context": "ReviewInput",
+    "bindings": {
+      "ctrl-c ctrl-c": "review::SaveInput",
+      "ctrl-c ctrl-k": "review::CancelInput",
+    },
+  },
+  {
+    // The submit dialog of the Review tab.
+    "context": "ReviewSubmitDialog",
+    "bindings": {
+      "ctrl-x ctrl-s": "review::SaveDraftBody", // keep the summary as a draft (C-g closes it: menu::Cancel)
+    },
+  },
+  {
+    // The summary of the submit dialog is an editor, so C-c C-c is bound on it.
+    "context": "ReviewSubmitDialog > Editor",
+    "bindings": {
+      "ctrl-c ctrl-c": "review::Submit", // submit the review
+      "ctrl-c ctrl-v": "review::CycleVerdict", // pick the next verdict: comment, approve, request changes
     },
   },
   {

@@ -525,6 +525,9 @@ fn confinement_dump_text(pages: &[SettingsPage], switches: (bool, bool)) -> Stri
             _ => {}
         }
     }
+    if let Some(caveat) = bongos_approvals_model::caveat(switches.0, false) {
+        text.push_str(&format!("approval caveat: {caveat}\n"));
+    }
     text.push_str(&format!("confinement.agent_steps: {}\n", switches.0));
     text.push_str(&format!("confinement.task_checks: {}\n", switches.1));
     text
@@ -592,6 +595,8 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::CloseWindowWhenNoItems>(render_dropdown)
         .add_basic_renderer::<settings::TextRenderingMode>(render_dropdown)
         .add_basic_renderer::<settings::MinibufferStyleContent>(render_dropdown)
+        .add_basic_renderer::<settings::ReviewLayout>(render_dropdown)
+        .add_basic_renderer::<settings::ReviewFileList>(render_dropdown)
         .add_basic_renderer::<settings::FontFamilyName>(render_font_picker)
         .add_basic_renderer::<settings::BaseKeymapContent>(render_base_keymap_dropdown)
         .add_basic_renderer::<settings::MultiCursorModifier>(render_dropdown)

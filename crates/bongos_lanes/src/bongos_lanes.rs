@@ -58,6 +58,7 @@ mod store;
 mod summary;
 mod surfaces;
 mod task_trees;
+mod wait_graph_source;
 mod wait_text;
 
 use std::rc::Rc;
@@ -81,6 +82,7 @@ pub use adopt::{AdoptRequest, Adopted, LeftWork};
 /// and other features register theirs here.
 pub use bongos_engine_host::{WriterParticipant, WriterParticipants};
 pub use bongos_lanes_model::{AssignedWork, Assignment, EnvEdit, Problem, StopCause};
+pub use bongos_workflow::ProjectUnattended;
 pub use create::{CreateError, check_root, create_below_existing, lexical};
 pub use definitions::{
     LANES_FILE, LANES_FOLDER, LaneTableFields, prompt_lane_diagnostics, validate_folder,
@@ -89,14 +91,16 @@ pub use definitions::{
 pub use dispatch_job::{DROPPED_BEFORE_START, HISTORY_BY};
 pub use dispatcher::{
     AheadLanding, DEFAULT_DISPATCHER, DISPATCHER_KEY, Dispatcher, DispatcherConfig,
-    DispatcherRecord, JobCommit, JobDefinitionPolicy, JobEngine, JobSetup, Lanes, LanesHost,
-    LanesParts, LanesStarted, NOT_STARTED_BEFORE_A_CRASH, NOTHING_READY, PROJECT_UNATTENDED,
-    RecordedBound, StartLanes, StartRefusal, VerifiedCommitPolicy, dispatcher_record,
-    put_dispatcher,
+    DispatcherRecord, JobCommit, JobDefinitionPolicies, JobDefinitionPolicy, JobEngine, JobSetup,
+    Lanes, LanesHost, LanesParts, LanesStarted, NOT_STARTED_BEFORE_A_CRASH, NOTHING_READY,
+    PROJECT_UNATTENDED, PolicyFactory, RecordedBound, StartLanes, StartRefusal,
+    VerifiedCommitPolicy, dispatcher_record, put_dispatcher,
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{
-    DryRunInputs, dry_run_buffer, dry_run_buffer_in, dry_run_text, idle_reasons, nothing_reason,
+    Arrivals, DryRunInputs, dry_run_buffer, dry_run_buffer_in, dry_run_buffer_with, dry_run_text,
+    dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
+    nothing_reason_with,
 };
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
@@ -124,7 +128,9 @@ pub use lane_waits::{
     ASK_PREFIX, LaneAsk, LaneWaitAction, LaneWaitHandler, LaneWaitHandlers, NEEDS_YOU_SOURCE,
     read_asks, register_needs_you,
 };
-pub use lanes_rows::{LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows};
+pub use lanes_rows::{
+    LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows, lanes_view_rows_with,
+};
 pub use lanes_view::{
     LanesSource, LanesView, LanesViewCommand, LanesViewSection, LanesViewSections, PointRow,
     SectionActions, SectionCommand, StoreLanes, show_lanes_view,
@@ -160,10 +166,12 @@ pub use staleness::{
     PinnedTree, Staleness, StalenessCheck, run_staleness_script, staleness_answer,
     staleness_program,
 };
-pub use status_doc::{STATUS_SCHEMA, StatusFacts, status_doc, status_doc_with};
+pub use status_doc::{
+    STATUS_SCHEMA, StatusFacts, status_doc, status_doc_with, status_doc_with_arrivals,
+};
 pub use store::{
     LANE_PREFIX, LANES_NAMESPACE, OWNER_PREFIX, delete_lane, delete_owner, put_lane, put_owner,
-    read_state, read_state_in, write_state,
+    read_state, read_state_in, set_job_commit, write_state,
 };
 pub use summary::{
     HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySection,
@@ -177,6 +185,7 @@ pub use task_trees::{
     LaneLease, LaneTaskTrees, LaneTreeSetup, OwedTasks, ProcessEnv, SecondTreeLeases, TopLevelOf,
     TreeHold, no_top_level, open_projects_owed, process_env,
 };
+pub use wait_graph_source::{LanesEdgeSource, sync_wait_graph_source};
 pub use wait_text::{WaitTextFn, WaitTextFormatters};
 
 /// Registers the settings, the `lanes` definition folder and the prompt check, the `lanes` state
@@ -216,6 +225,7 @@ pub fn init(cx: &mut App) {
     read_modes::register(cx);
     observe_gates(notify::GateNotifier::system(), cx);
     WriterParticipants::register(Rc::new(recovery::LanesRecovery), cx);
+    wait_graph_source::init(cx);
 }
 
 #[cfg(test)]
@@ -265,6 +275,12 @@ mod scope_tests;
 #[cfg(test)]
 mod staleness_tests;
 #[cfg(test)]
+mod store_tests;
+#[cfg(test)]
 mod task_trees_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod wait_graph_scenarios_tests;
+#[cfg(test)]
+mod wait_graph_source_tests;

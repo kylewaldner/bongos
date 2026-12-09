@@ -254,6 +254,12 @@ pub fn old_log_file() -> &'static PathBuf {
     OLD_LOG_FILE.get_or_init(|| logs_dir().join(format!("{}.log.old", APP_NAME)))
 }
 
+/// Returns the path of the datagram socket that a running app of this release channel listens on
+/// for requests from the command line, inside `data_dir`.
+pub fn ipc_socket_file(data_dir: &Path, release_channel_name: &str) -> PathBuf {
+    data_dir.join(format!("{APP_NAME_LOWERCASE}-{release_channel_name}.sock"))
+}
+
 /// Returns the path to the database directory.
 pub fn database_dir() -> &'static PathBuf {
     static DATABASE_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -645,5 +651,94 @@ mod bongos_tests {
         assert_eq!(APP_NAME, "bongos");
         assert_eq!(APP_NAME_LOWERCASE, "bongos");
         assert!(config_dir().ends_with("bongos"), "{:?}", config_dir());
+    }
+
+    fn stock_zed_roots() -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for root in [
+            config_dir(),
+            data_dir(),
+            state_dir(),
+            temp_dir(),
+            logs_dir(),
+            hang_traces_dir(),
+            database_dir(),
+        ] {
+            let Some(parent) = root.parent() else {
+                continue;
+            };
+            roots.push(parent.join("zed"));
+            roots.push(parent.join("Zed"));
+        }
+        roots
+    }
+
+    #[test]
+    fn app_name_is_not_zed_on_any_platform() {
+        // Every platform branch of the directory functions joins APP_NAME or
+        // APP_NAME_LOWERCASE, so pinning the two covers the branches that are not compiled here.
+        assert!(!APP_NAME.eq_ignore_ascii_case("zed"));
+        assert!(!APP_NAME_LOWERCASE.eq_ignore_ascii_case("zed"));
+    }
+
+    #[test]
+    fn no_directory_or_file_is_the_stock_zed_one_or_inside_it() {
+        let owned: [(&str, &Path); 14] = [
+            ("config_dir", config_dir()),
+            ("data_dir", data_dir()),
+            ("state_dir", state_dir()),
+            ("temp_dir", temp_dir()),
+            ("logs_dir", logs_dir()),
+            ("hang_traces_dir", hang_traces_dir()),
+            ("database_dir", database_dir()),
+            ("log_file", log_file()),
+            ("old_log_file", old_log_file()),
+            ("settings_file", settings_file()),
+            ("global_settings_file", global_settings_file()),
+            ("keymap_file", keymap_file()),
+            ("tasks_file", tasks_file()),
+            ("agents_file", agents_file()),
+        ];
+        let stock_roots = stock_zed_roots();
+        for (name, path) in owned {
+            for stock in &stock_roots {
+                assert!(
+                    !path.starts_with(stock),
+                    "{name} {path:?} is the stock zed location {stock:?} or inside it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_and_keymap_live_in_the_bongos_config_dir() {
+        assert_eq!(settings_file().parent(), Some(config_dir().as_path()));
+        assert_eq!(keymap_file().parent(), Some(config_dir().as_path()));
+        assert_ne!(
+            config_dir()
+                .file_name()
+                .map(|name| name.to_ascii_lowercase()),
+            Some("zed".into())
+        );
+    }
+
+    #[test]
+    fn log_files_are_not_the_stock_zed_log_names() {
+        assert_ne!(log_file().file_name(), Some("Zed.log".as_ref()));
+        assert_ne!(old_log_file().file_name(), Some("Zed.log.old".as_ref()));
+    }
+
+    #[test]
+    fn ipc_socket_is_not_the_stock_zed_socket() {
+        let data = Path::new("/data");
+        for channel in ["dev", "nightly", "preview", "stable"] {
+            let socket = ipc_socket_file(data, channel);
+            assert_ne!(socket, data.join(format!("zed-{channel}.sock")));
+            assert_eq!(socket.parent(), Some(data));
+        }
+        assert_ne!(
+            ipc_socket_file(data, "stable"),
+            ipc_socket_file(data, "preview")
+        );
     }
 }

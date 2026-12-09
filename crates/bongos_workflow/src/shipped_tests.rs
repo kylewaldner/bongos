@@ -20,13 +20,16 @@ use crate::definitions::{
     DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
 };
 use crate::shipped::{
-    DISPATCHERS, FILES, LANDING_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template,
-    files_of, template,
+    DISPATCHERS, FILES, HEAL, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
+    PROJECT_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template, files_of, template,
 };
 
 /// The templates and the workflows landing checks start: every shipped definition with nodes.
 fn with_nodes() -> impl Iterator<Item = &'static Template> {
-    TEMPLATES.iter().chain(LANDING_WORKFLOWS)
+    TEMPLATES
+        .iter()
+        .chain(LANDING_WORKFLOWS)
+        .chain(PROJECT_WORKFLOWS)
 }
 
 fn contents(dir: &str, file: &str) -> &'static str {
@@ -138,11 +141,19 @@ fn every_shipped_back_edge_sets_its_own_max_passes() {
 }
 
 #[test]
-fn the_shipped_set_has_the_four_definitions_and_every_file_belongs_to_one() {
+fn the_shipped_set_has_its_definitions_and_every_file_belongs_to_one() {
     let names: Vec<_> = TEMPLATES.iter().map(|template| template.name).collect();
     assert_eq!(
         names,
-        ["implement PR", "implement tasks", "ship PR", "babysit PR"]
+        [
+            "implement PR",
+            "implement tasks",
+            "ship PR",
+            "babysit PR",
+            "explain PR",
+            "PR risk findings",
+            "full PR review"
+        ]
     );
     let paths: BTreeSet<_> = FILES.iter().map(|file| file.path).collect();
     assert_eq!(paths.len(), FILES.len(), "no file is listed twice");
@@ -173,7 +184,7 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     let report = validate_definitions(&dirs, None).unwrap();
     assert_eq!(
         report.definitions.len(),
-        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len()
+        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len() + PROJECT_WORKFLOWS.len()
     );
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
@@ -911,7 +922,7 @@ fn a_project_layer_rebalance_overrides_the_shipped_one() {
 }
 
 #[test]
-fn only_four_shipped_workflows_run_programs_or_waits() {
+fn only_eight_shipped_workflows_run_programs_or_waits() {
     let mut running = BTreeSet::new();
     for file in FILES
         .iter()
@@ -932,9 +943,136 @@ fn only_four_shipped_workflows_run_programs_or_waits() {
     }
     assert_eq!(
         running,
-        ["babysit-pr", "implement-pr", "rebalance", "ship-pr"]
-            .map(String::from)
-            .into_iter()
-            .collect::<BTreeSet<_>>()
+        [
+            "babysit-pr",
+            "explain-pr",
+            "full-pr-review",
+            "heal",
+            "implement-pr",
+            "pr-risk-findings",
+            "rebalance",
+            "ship-pr",
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect::<BTreeSet<_>>()
     );
+}
+
+#[test]
+fn investigate_throughput_is_one_read_only_agent_node_routed_by_its_step_kind() {
+    use bongos_workflow_model::definition::NodeKind;
+    let shipped = &PROJECT_WORKFLOWS[0];
+    assert_eq!(shipped.name, INVESTIGATE_THROUGHPUT);
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.nodes.len(), 1);
+    let node = &definition.nodes[0];
+    assert_eq!(node.kind.value, NodeKind::Agent);
+    assert_eq!(node.tier.as_ref().unwrap().value, "auto");
+    let text = contents(shipped.dir, DEFINITION_FILE);
+    assert!(text.contains("step_kind = \"review\"") && text.contains("risk = \"high\""));
+    assert!(text.contains("outcome = \"document\""));
+    for tool in ["Edit", "Write", "Bash"] {
+        assert!(
+            !text.contains(&format!("\"{tool}")),
+            "{tool} is not read-only"
+        );
+    }
+}
+
+#[test]
+fn the_progress_report_prompt_is_the_summary_and_the_ask_and_the_node_has_no_tools() {
+    use bongos_workflow_model::definition::NodeKind;
+    let shipped = PROJECT_WORKFLOWS
+        .iter()
+        .find(|shipped| shipped.name == PROGRESS_REPORT)
+        .unwrap();
+    assert_eq!(shipped.name, bongos_unattended_model::progress::WORKFLOW);
+    assert_eq!(
+        contents(shipped.dir, "report.md"),
+        format!(
+            "{{{{inputs.summary}}}}\n\n{}\n",
+            bongos_unattended_model::progress::ASK
+        )
+    );
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.nodes.len(), 1);
+    assert_eq!(definition.nodes[0].kind.value, NodeKind::Agent);
+    let text = contents(shipped.dir, DEFINITION_FILE);
+    assert!(text.contains("allowed_tools = []"));
+    assert!(text.contains("tier = \"auto\"") && text.contains("risk = \"low\""));
+}
+
+#[test]
+fn the_heal_definition_names_its_tiers_and_reads_every_result_from_a_fenced_block() {
+    use bongos_workflow_model::definition::{NodeKind, ResultMode};
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, None).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    let shipped = PROJECT_WORKFLOWS
+        .iter()
+        .find(|shipped| shipped.name == HEAL)
+        .unwrap();
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.result, ResultMode::Fenced);
+    for (name, tier) in [
+        ("triage", "light"),
+        ("fix", "standard"),
+        ("review", "standard"),
+        ("review_raised", "standard"),
+    ] {
+        let node = definition.node(name).unwrap();
+        assert_eq!(node.kind.value, NodeKind::Agent);
+        assert_eq!(node.tier.as_ref().unwrap().value, tier);
+    }
+    for node in &definition.nodes {
+        assert_ne!(
+            node.tier.as_ref().map(|tier| tier.value.as_str()),
+            Some("auto")
+        );
+    }
+    let check = definition.node("check").unwrap();
+    assert_eq!(check.use_node.as_ref().unwrap().value, "heal-check");
+    let ends: BTreeSet<_> = definition
+        .ends
+        .iter()
+        .map(|end| end.name.as_str())
+        .collect();
+    assert_eq!(
+        ends,
+        ["escalated", "landable", "proposal", "refused"]
+            .into_iter()
+            .collect()
+    );
+    assert!(
+        definition.defaults.model.is_none(),
+        "the tier chooses the model"
+    );
+    assert!(
+        definition
+            .nodes
+            .iter()
+            .all(|node| node.settings.model.is_none())
+    );
+    assert!(contents(shipped.dir, "triage.md").contains("at most 15 lines"));
+}
+
+#[test]
+fn no_shipped_definition_turns_healing_on() {
+    let mut checked = 0;
+    for file in FILES
+        .iter()
+        .filter(|file| file.path.ends_with("/workflow.toml"))
+    {
+        let definition = bongos_workflow_model::definition::parse(file.contents)
+            .unwrap_or_else(|error| panic!("{}: {error}", file.path));
+        let enabled = definition
+            .heal
+            .and_then(|heal| heal.enabled)
+            .map(|enabled| enabled.value)
+            .unwrap_or(false);
+        assert!(!enabled, "{} turns healing on", file.path);
+        checked += 1;
+    }
+    assert!(checked >= 10, "{checked}");
 }

@@ -4,6 +4,7 @@
 mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
+mod watcher_host;
 mod zed;
 
 #[cfg(test)]
@@ -203,6 +204,10 @@ static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
 
+    // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
+    // exits, before any settings, store or UI, because the agent CLI starts it for every call.
+    bongos_unattended_model::hook::run_if_invoked();
+
     // If this process was re-executed as a Linux sandbox helper, run that mode
     // without returning. Must run before argument parsing: the wrapped command's
     // args are appended verbatim and would otherwise be misinterpreted as Zed's
@@ -298,6 +303,10 @@ fn main() {
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
     bongos_confine::init();
+    // Before any project opens: the locations no job may write, the approval keys' directory, and
+    // the trusted approvers approvals are verified against. This runs before the engine host
+    // starts below, so a headless host, which never signs, still verifies windows' approvals.
+    bongos_approvals::init();
 
     #[cfg(target_os = "windows")]
     match util::get_zed_cli_path() {
@@ -329,6 +338,11 @@ fn main() {
             None => engine_host::Mode::Host,
         };
         engine_host::run(project_id, mode, custom_data_dir);
+    }
+
+    // The watcher host never opens a window either, and runs beside the app.
+    if let Some(project_id) = args.watcher_host.clone() {
+        watcher_host::run(project_id);
     }
 
     if args.system_specs {
@@ -519,6 +533,10 @@ fn main() {
         cx.set_http_client(Arc::new(bongos_net::GuardedHttpClient::new(Arc::new(http))));
 
         <dyn Fs>::set_global(fs.clone(), cx);
+        bongos_approvals::watch(cx);
+        // Person approvals are signed here, in a window process; the headless engine host
+        // registers no signer.
+        bongos_approvals::window::init_window(cx);
 
         GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
         git_hosting_providers::init(cx);
@@ -660,8 +678,11 @@ fn main() {
         bongos_extensions::init(cx);
         bongos_linear::init(cx);
         bongos_linear::init_client(cx);
+        bongos_notion::init(cx);
+        bongos_notion::init_client(cx);
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
+        bongos_review::init(cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
         bongos_mcp::init(
@@ -682,6 +703,9 @@ fn main() {
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
         bongos_project_profile::init(cx);
+        bongos_unattended::init(cx);
+        bongos_supervision::init(cx);
+        bongos_supervision::init_writer(true, cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -782,6 +806,7 @@ fn main() {
         bongos_extensions::init_palette(cx);
         bongos_extensions::init_reconcile(cx);
         bongos_linear::init_palette(cx);
+        bongos_notion::init_palette(cx);
         bongos_workflow::init_palette(cx);
         bongos_checks::init_palette(cx);
         bongos_lanes::init_palette(cx);
@@ -790,7 +815,10 @@ fn main() {
         bongos_graph::init_palette(cx);
         bongos_pools::init_palette(cx);
         bongos_project_profile::init_palette(cx);
+        bongos_unattended::init_palette(cx);
+        bongos_supervision::init_heal_palette(cx);
         bongos_emacs::init_palette(cx);
+        bongos_review::init_palette(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)
                 .edit_predictions
@@ -1802,6 +1830,15 @@ struct Args {
     /// Runs a headless host of the workflow engine for one project, with no window.
     #[arg(long, hide = true, value_name = "PROJECT_ID")]
     engine_host: Option<String>,
+
+    /// Runs the watchers of one project over its writer's snapshot, with no window.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PROJECT_ID",
+        conflicts_with = "engine_host"
+    )]
+    watcher_host: Option<String>,
 
     /// With `--engine-host`, exits 0 once the engine is initialized and its settings are on.
     #[arg(long, hide = true, requires = "engine_host")]
