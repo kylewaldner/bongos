@@ -22,6 +22,10 @@
 //! `diagram: show notes` lists the diagram's notes beside the canvas; a box's badge shows its
 //! count.
 //!
+//! Search (`diagram: search boxes`, see [`crate::search`]) selects the boxes whose title, kind,
+//! path or note match, and the minimap (`diagram: toggle minimap`, see [`crate::minimap`]) shows
+//! the whole diagram small in a corner and pans the canvas on a click.
+//!
 //! Bound code is watched and resolved live, and boxes are rebound, in [`stale`].
 //!
 //! Focus mode (RET on the selected box, or a double click on a box) shows the box's code and note
@@ -59,9 +63,9 @@ use crate::DiagramSettings;
 use crate::actions::{
     AddNote, AutoLayout, ClearSelection, Close, Collapse, CollapseAll, Expand, ExpandAll, Fit,
     FitSelection, FollowEdgeIn, FollowEdgeOut, PanDown, PanLargeDown, PanLargeLeft, PanLargeRight,
-    PanLargeUp, PanLeft, PanRight, PanUp, SelectDown, SelectFirstChild, SelectLeft, SelectNextBox,
-    SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes, ToggleDirection, ZoomIn,
-    ZoomOut,
+    PanLargeUp, PanLeft, PanRight, PanUp, SearchBoxes, SelectDown, SelectFirstChild, SelectLeft,
+    SelectNextBox, SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes,
+    ToggleDirection, ToggleMinimap, ZoomIn, ZoomOut,
 };
 use crate::layout_run::{direction_of, flipped, layout_edits};
 use crate::notes::DiagramNotes;
@@ -121,6 +125,8 @@ pub const CANVAS_ACTIONS: &[&str] = &[
     "diagram::Close",
     "diagram::AddNote",
     "diagram::ShowNotes",
+    "diagram::SearchBoxes",
+    "diagram::ToggleMinimap",
 ];
 
 /// How many pixels a line of the scroll wheel is.
@@ -293,13 +299,13 @@ pub struct DiagramView {
     store: Entity<DiagramStore>,
     diagram: Option<Arc<Diagram>>,
     load_error: Option<String>,
-    scene: Rc<CanvasScene>,
+    pub(crate) scene: Rc<CanvasScene>,
     transform: ViewportTransform,
     decorations: Rc<Decorations>,
     text_cache: Rc<RefCell<TextCache<ShapedLine>>>,
     focus_handle: FocusHandle,
     /// Where the canvas was last painted, in window coordinates.
-    viewport: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) viewport: Rc<Cell<Bounds<Pixels>>>,
     /// Where the last mouse event of a drag that pans was.
     drag: Option<gpui::Point<Pixels>>,
     /// The diagram as shown: the store's, with nudged boxes not written yet and the box being
@@ -335,6 +341,12 @@ pub struct DiagramView {
     unsaved: bool,
     /// In focus mode, whether the strip shows instead of the canvas; `None` outside it.
     focus_strip: Option<bool>,
+    /// The search over the boxes going on, see [`crate::search`].
+    pub(crate) search: Option<crate::search::BoxSearch>,
+    /// Whether the minimap shows, see [`crate::minimap`].
+    pub(crate) minimap: bool,
+    /// Where the minimap was last painted, in window coordinates.
+    pub(crate) minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
     save: Option<Task<()>>,
     /// The live state of the boxes' bindings and the watch of their files.
     stale: stale::Tracker,
@@ -400,8 +412,11 @@ impl DiagramView {
                 this.update(cx, |this, cx| {
                     if !this.moved {
                         this.transform = saved.transform();
-                        cx.notify();
                     }
+                    this.minimap = saved
+                        .minimap
+                        .unwrap_or_else(|| DiagramSettings::get_global(cx).minimap);
+                    cx.notify();
                 })
                 .ok();
             }
@@ -469,6 +484,9 @@ impl DiagramView {
             moved: false,
             unsaved: false,
             focus_strip: None,
+            search: None,
+            minimap: DiagramSettings::get_global(cx).minimap,
+            minimap_bounds: Rc::new(Cell::new(Bounds::default())),
             save: None,
             stale: stale::Tracker::new(),
             _load: load,
@@ -1373,6 +1391,7 @@ impl Render for DiagramView {
         let popover = self.render_popover(cx);
         let notes_list = self.render_notes_list(cx);
         let strip = self.render_strip(cx);
+        let minimap = self.render_minimap(cx);
         let strip_shown = strip.is_some();
         let error = self.error.clone().map(|error| {
             let status = cx.theme().status();
@@ -1444,6 +1463,12 @@ impl Render for DiagramView {
                 this.add_note(window, cx).detach();
             }))
             .on_action(cx.listener(|this, _: &ShowNotes, _, cx| this.toggle_notes(cx)))
+            .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| this.toggle_minimap(cx)))
+            .on_action(
+                cx.listener(|this, _: &SearchBoxes, window, cx| {
+                    this.start_search_prompt(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, action: &PanLeft, _, cx| {
                 this.pan_step(-1.0, 0.0, false, action.count, cx)
             }))
@@ -1533,6 +1558,7 @@ impl Render for DiagramView {
             })
             .children(popover)
             .children(notes_list)
+            .children(minimap)
             .children(error)
     }
 }

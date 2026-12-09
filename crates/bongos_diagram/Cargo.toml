@@ -17,6 +17,7 @@ anyhow.workspace = true
 bongos_chat.workspace = true
 bongos_diagram_model.workspace = true
 bongos_emacs.workspace = true
+bongos_isearch.workspace = true
 bongos_isearch_model.workspace = true
 bongos_minibuffer.workspace = true
 bongos_notes.workspace = true
