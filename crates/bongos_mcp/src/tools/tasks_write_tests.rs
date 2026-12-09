@@ -546,3 +546,165 @@ async fn update_task_stage_racing_a_hand_edit_keeps_both(cx: &mut TestAppContext
     let stats = h.store.read_with(cx, |store, _| store.stats());
     assert_eq!((stats.retries, stats.writes), (1, 1));
 }
+
+#[gpui::test]
+async fn a_step_cannot_write_outside_its_scope(cx: &mut TestAppContext) {
+    let h = harness(cx, |root| {
+        project(root);
+    })
+    .await;
+    let before = all_task_files(&h.root);
+    // The step runs on t-1; t-6 sits under another group.
+    let who = step("t-1");
+    let (result, entry) = call(
+        cx,
+        &h.host,
+        &who,
+        "update_task_stage",
+        json!({ "task": "t-6", "stage": "done" }),
+    )
+    .await;
+    let error = result.unwrap_err();
+    assert_eq!(entry.error.as_deref(), Some(error.as_str()));
+    assert_eq!(all_task_files(&h.root), before);
+
+    let (result, _) = call(
+        cx,
+        &h.host,
+        &who,
+        "create_task",
+        json!({ "title": "Elsewhere", "parent": "t-5" }),
+    )
+    .await;
+    result.unwrap_err();
+    assert_eq!(all_task_files(&h.root), before);
+}
+
+#[gpui::test]
+async fn create_task_from_a_chat_on_a_group_goes_under_it(cx: &mut TestAppContext) {
+    let h = harness(cx, |root| {
+        project(root);
+    })
+    .await;
+    let (result, _) = call(
+        cx,
+        &h.host,
+        &chat("a", Some("t-5")),
+        "create_task",
+        json!({ "title": "Quarterly" }),
+    )
+    .await;
+    let output = result.unwrap();
+    assert_eq!(output["task"]["parent"], "t-5");
+    let id = output["task"]["id"].as_str().unwrap();
+    let tree = snapshot(cx, &h.store);
+    assert_eq!(tree.parent_of(id).unwrap().id(), Some("t-5"));
+}
+
+#[gpui::test]
+async fn create_task_with_start_creates_the_task_first(cx: &mut TestAppContext) {
+    let h = harness(cx, |root| {
+        empty_project(root);
+    })
+    .await;
+    let before = all_task_files(&h.root).len();
+    let (result, _) = call(
+        cx,
+        &h.host,
+        &chat("a", None),
+        "create_task",
+        json!({ "title": "Started", "start": true }),
+    )
+    .await;
+    // The test project has no repository, so the worktree step may be refused; the task is
+    // written either way, and a refusal says so.
+    match result {
+        Ok(output) => {
+            assert_eq!(output["task"]["title"], "Started");
+            assert!(output.get("after_start").is_some());
+        }
+        Err(message) => assert!(
+            message.contains("was created, but its worktree was not"),
+            "{message}"
+        ),
+    }
+    // The task's file and its activity group's.
+    assert_eq!(all_task_files(&h.root).len(), before + 2);
+}
+
+#[gpui::test]
+async fn session_kinds_are_recorded_as_the_right_authors(cx: &mut TestAppContext) {
+    use bongos_work_model::author::AuthorKind;
+    let h = harness(cx, |root| {
+        project(root);
+    })
+    .await;
+    let manual = identity("m", SessionKind::Manual, Some("t-1"));
+    let authors = h.host.read_with(cx, |host, _| {
+        [
+            host.write_context(&chat("a", Some("t-1"))),
+            host.write_context(&step("t-1")),
+            host.write_context(&manual),
+        ]
+    });
+    let [chat_ctx, step_ctx, manual_ctx] = authors;
+    assert_eq!(chat_ctx.author.kind(), AuthorKind::Agent);
+    assert_eq!(chat_ctx.author.chat.as_deref(), Some("chat-a"));
+    assert_eq!(chat_ctx.by, "a chat");
+    assert_eq!(step_ctx.author.kind(), AuthorKind::Workflow);
+    assert_eq!(step_ctx.author.run.as_deref(), Some("r1"));
+    assert_eq!(step_ctx.author.step.as_deref(), Some("n1"));
+    assert_eq!(step_ctx.by, "w");
+    assert_eq!(manual_ctx.author.kind(), AuthorKind::Agent);
+    assert_eq!(manual_ctx.by, "manual");
+
+    // A step's write lands in the history under the workflow's name.
+    let (result, _) = call(
+        cx,
+        &h.host,
+        &step("t-1"),
+        "update_task_stage",
+        json!({ "stage": "review" }),
+    )
+    .await;
+    result.unwrap();
+    let tree = snapshot(cx, &h.store);
+    let file = tree.task_by_id("t-1").unwrap().file.clone().unwrap();
+    assert_eq!(file.history.last().unwrap().by, "w");
+}
+
+#[gpui::test]
+async fn an_override_with_no_blocking_dependency_adds_no_history_line(cx: &mut TestAppContext) {
+    let h = harness(cx, |root| {
+        project(root);
+    })
+    .await;
+    let (result, _) = call(
+        cx,
+        &h.host,
+        &chat("a", Some("t-1")),
+        "update_task_stage",
+        json!({ "stage": "review", "override_dependencies": true }),
+    )
+    .await;
+    result.unwrap();
+    let tree = snapshot(cx, &h.store);
+    let file = tree.task_by_id("t-1").unwrap().file.clone().unwrap();
+    assert!(
+        file.history
+            .iter()
+            .all(|entry| !entry.event.starts_with("dependencies overridden")),
+    );
+
+    // A refused override leaves the log flag off.
+    let (result, entry) = call(
+        cx,
+        &h.host,
+        &chat("a", Some("t-5")),
+        "update_task_stage",
+        json!({ "stage": "done", "override_dependencies": true }),
+    )
+    .await;
+    result.unwrap_err();
+    assert!(!entry.flags.override_);
+}

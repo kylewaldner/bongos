@@ -418,6 +418,11 @@ fn stage_command(
     hook: Option<&BatchHook>,
 ) -> Result<Option<Change>, String> {
     let count = completions(tree, id, stage, overridden_by.is_some())?;
+    // The override is only worth a history line when a dependency was in the way.
+    let blocked = count > 0
+        && tree
+            .task_by_id(id)
+            .is_some_and(|task| !derive::blocking_targets(task, tree).is_empty());
     let mut working = tree.clone();
     let mut last: Option<Change> = None;
     for step in 0..count {
@@ -435,7 +440,9 @@ fn stage_command(
     let Some(mut change) = last else {
         return Ok(None);
     };
-    if let Some(name) = overridden_by {
+    if let Some(name) = overridden_by
+        && blocked
+    {
         let dir = change.dir.clone();
         task_file_mut(&mut change, &dir)?
             .history
@@ -503,7 +510,11 @@ pub fn update_task_stage(
             identity: &identity,
         };
         let result = record(&context, &id).map(|task| json!({ "task": task }));
-        return gpui::Task::ready(CallOutcome { result, override_ });
+        // Nothing is written, so nothing was overridden.
+        return gpui::Task::ready(CallOutcome {
+            result,
+            override_: false,
+        });
     }
     let hook = host.batch_hook();
     let write = host.store().update(cx, |store, cx| {
@@ -537,6 +548,8 @@ pub fn update_task_stage(
             Ok(json!({ "task": record(&context, &id)? }))
         }
         .await;
+        // The log marks an override only when the write went through.
+        let override_ = override_ && result.is_ok();
         CallOutcome { result, override_ }
     })
 }
