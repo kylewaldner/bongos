@@ -194,6 +194,18 @@ pub fn set_launch_extras(extras: impl ChatLaunchExtras + 'static, cx: &mut App) 
     cx.set_global(GlobalLaunchExtras(Rc::new(extras)));
 }
 
+/// Removes the launch seam: launches go as they always did.
+pub fn clear_launch_extras(cx: &mut App) {
+    if cx.has_global::<GlobalLaunchExtras>() {
+        cx.remove_global::<GlobalLaunchExtras>();
+    }
+}
+
+/// Whether a launch seam is installed.
+pub fn has_launch_extras(cx: &App) -> bool {
+    cx.has_global::<GlobalLaunchExtras>()
+}
+
 /// What the seam adds to a launch of `info`, or `None` when no seam is installed, the CLI takes no
 /// `--mcp-config`, or the seam says no (logged).
 pub(crate) fn launch_extras(

@@ -57,7 +57,8 @@ pub use health::{
 pub use launch::{
     CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ChatLaunchExtras, ChatLaunchInfo,
     ContextExtension, LaunchError, LaunchExtras, LaunchRequest, PLUGIN_DIR, SYSTEM_FILE,
-    add_context_extension, set_context_extension, set_launch_extras,
+    add_context_extension, clear_launch_extras, has_launch_extras, set_context_extension,
+    set_launch_extras,
 };
 pub use layout::PROMPT_PANE_OFF;
 pub use live_modes::{SOURCE_NAME, start_current_todo};

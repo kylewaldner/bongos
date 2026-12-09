@@ -238,11 +238,20 @@ impl ToolHost {
     /// The context a write of `identity` runs with: the session as its author, now.
     pub(crate) fn write_context(&self, identity: &SessionIdentity) -> commands::Context {
         let author = match &identity.kind {
+            // A chat session's label is the chat's name.
             SessionKind::Chat { chat_id } => {
-                Author::agent(chat_id.clone()).with_chat(chat_id.clone())
+                Author::agent(identity.label.clone()).with_chat(chat_id.clone())
             }
-            SessionKind::Step { run, node, .. } => {
-                Author::workflow(format!("run {run} step {node}"))
+            SessionKind::Step {
+                run,
+                node,
+                workflow,
+                ..
+            } => {
+                let mut author = Author::workflow(workflow.clone());
+                author.run = Some(run.clone());
+                author.step = Some(node.clone());
+                author
             }
             SessionKind::Manual => Author::agent("manual"),
         };
@@ -261,11 +270,7 @@ impl ToolHost {
     ) -> Task<CallReply> {
         let started = self.clock.now_millis();
         let clock = self.clock.clone();
-        let session = LogSession {
-            id: identity.id.clone(),
-            label: identity.label.clone(),
-            kind: tasks_read::session_kind(&identity).to_string(),
-        };
+        let session = log_session(&identity);
         let arguments = input.clone();
         let outcome = match writes()
             .into_iter()
@@ -305,6 +310,15 @@ impl ToolHost {
             };
             CallReply { line, entry }
         })
+    }
+}
+
+/// The call log's description of `identity`.
+pub fn log_session(identity: &SessionIdentity) -> LogSession {
+    LogSession {
+        id: identity.id.clone(),
+        label: identity.label.clone(),
+        kind: tasks_read::session_kind(identity).to_string(),
     }
 }
 
