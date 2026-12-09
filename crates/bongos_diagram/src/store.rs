@@ -1,10 +1,13 @@
 //! The diagram store: the global [`DiagramStore`] lists the diagrams of each task it was asked
 //! about (`diagrams/*.canvas` in the task's directory), loads and parses them, watches the
 //! directory and reads it again [`DEBOUNCE`] after it changes, and writes every edit with the
-//! compare before rename of [`disk::write_edits`], so an edit made outside bongos is never lost.
+//! compare before rename of [`disk::write_edits`], so an edit made outside bongos is kept unless it
+//! lands in the instant between that compare and the rename.
 //!
-//! The writes of every window go through the one store, one at a time; each applies its edits to
-//! the file as it is on disk when its turn comes. An edit that could not be written (the file kept
+//! The writes of every window go through the one store's writer, one at a time and in the order
+//! they were submitted; each applies its edits to the file as it is on disk when its turn comes.
+//! A process-wide lock also keeps the writes of another store, or of a note rename made without
+//! one, from running at the same time. An edit that could not be written (the file kept
 //! changing, or a read or write failed) is kept in memory in [`DiagramStore::pending`] with the
 //! error, and the file is left as it was. A task with no `diagrams` directory lists no diagrams;
 //! the directory is made by the first write.
@@ -24,13 +27,15 @@ pub mod edit;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use bongos_diagram_model::Diagram;
 use bongos_notes::{ReferenceRewriter, add_reference_rewriter};
 use fs::Fs;
 use futures::StreamExt as _;
+use futures::channel::{mpsc, oneshot};
+use futures::lock::Mutex as AsyncMutex;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
 use disk::{DiagramSummary, WriteFailure, Written};
@@ -40,9 +45,23 @@ use edit::DiagramEdit;
 /// read once.
 pub const DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// Held across each whole write, by the store and by a rewrite made without one, so the writes of
-/// this process run one at a time.
-static WRITE_LOCK: Mutex<()> = Mutex::new(());
+/// Held across each whole write, by every store's writer and by a rewrite made without a store,
+/// so the writes of this process run one at a time. Awaited, so a waiting write holds no thread.
+static WRITE_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
+
+/// One write queued on a store's writer.
+struct WriteJob {
+    path: PathBuf,
+    edits: Vec<DiagramEdit>,
+    hook: Option<BeforeCompare>,
+    reply: oneshot::Sender<Result<Written, WriteFailure>>,
+}
+
+/// A store's writer: one background task taking the writes in the order they were queued.
+struct Writer {
+    jobs: mpsc::UnboundedSender<WriteJob>,
+    _task: Task<()>,
+}
 
 /// What the store tells its subscribers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +103,7 @@ pub struct DiagramStore {
     tasks: HashMap<PathBuf, TaskDiagrams>,
     active: Option<ActiveDiagram>,
     before_compare: Option<BeforeCompare>,
+    writer: Option<Writer>,
 }
 
 impl EventEmitter<DiagramEvent> for DiagramStore {}
@@ -99,6 +119,7 @@ impl DiagramStore {
             tasks: HashMap::new(),
             active: None,
             before_compare: None,
+            writer: None,
         }
     }
 
@@ -317,7 +338,8 @@ impl DiagramStore {
     }
 
     /// Applies `edits` to the diagram `slug` of the task in `task_dir` and writes it, after every
-    /// write queued before it. On a failure the edits are kept in [`Self::pending`].
+    /// write queued before it on this store, in the order they were queued. On a failure the edits
+    /// are kept in [`Self::pending`].
     pub fn edit(
         &mut self,
         task_dir: &Path,
@@ -328,20 +350,41 @@ impl DiagramStore {
         self.open_task(task_dir, cx);
         let dir = task_dir.to_path_buf();
         let slug = slug.to_string();
-        let path = disk::canvas_path(&dir, &slug);
-        let hook = self.before_compare.clone();
-        let write = cx.background_spawn({
-            let edits = edits.clone();
-            async move { write_locked(&path, &edits, hook.as_ref()) }
-        });
+        let (reply, written) = oneshot::channel();
+        let job = WriteJob {
+            path: disk::canvas_path(&dir, &slug),
+            edits: edits.clone(),
+            hook: self.before_compare.clone(),
+            reply,
+        };
+        // A send fails only when the writer stopped; the dropped reply then reports it below.
+        self.writer(cx).jobs.unbounded_send(job).ok();
         cx.spawn(async move |this, cx| {
-            let written = write.await;
+            let written = written.await.unwrap_or_else(|_| {
+                Err(WriteFailure::Write(
+                    "the diagram writer stopped".to_string(),
+                ))
+            });
             let result = this.update(cx, |this, cx| {
                 this.finish_edit(&dir, slug, edits, written, cx)
             });
             result.unwrap_or(Err(WriteFailure::Write(
                 "the diagram store closed".to_string(),
             )))
+        })
+    }
+
+    /// The store's writer, started on the first write.
+    fn writer(&mut self, cx: &mut Context<Self>) -> &Writer {
+        self.writer.get_or_insert_with(|| {
+            let (jobs, mut queue) = mpsc::unbounded::<WriteJob>();
+            let task = cx.background_spawn(async move {
+                while let Some(job) = queue.next().await {
+                    let written = write_locked(&job.path, &job.edits, job.hook.as_ref()).await;
+                    job.reply.send(written).ok();
+                }
+            });
+            Writer { jobs, _task: task }
         })
     }
 
@@ -437,14 +480,12 @@ impl DiagramStore {
 }
 
 /// [`disk::write_edits`] under the process-wide write lock.
-fn write_locked(
+async fn write_locked(
     path: &Path,
     edits: &[DiagramEdit],
     hook: Option<&BeforeCompare>,
 ) -> Result<Written, WriteFailure> {
-    let _guard = WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = WRITE_LOCK.lock().await;
     disk::write_edits(path, edits, &|| match hook {
         Some(hook) => hook(path),
         None => Ok(()),
@@ -507,7 +548,9 @@ impl ReferenceRewriter for CanvasNoteRewriter {
                     old: old.clone(),
                     new: new.clone(),
                 };
-                if let Err(error) = write_locked(&disk::canvas_path(&dir, &slug), &[edit], None) {
+                if let Err(error) =
+                    write_locked(&disk::canvas_path(&dir, &slug), &[edit], None).await
+                {
                     log::warn!("could not update the notes of the diagram {slug}: {error}");
                 }
             }

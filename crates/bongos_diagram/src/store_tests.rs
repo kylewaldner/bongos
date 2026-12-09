@@ -187,6 +187,87 @@ async fn a_failed_write_keeps_the_edit_and_the_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn edits_apply_in_the_order_they_were_submitted(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path().to_path_buf();
+    let path = seed(&dir);
+    let (_fs, store) = new_store(cx);
+    let writes = store.update(cx, |store, cx| {
+        let mut writes = Vec::new();
+        for i in 0..8 {
+            let id = format!("n{i}");
+            writes.push(store.edit(
+                &dir,
+                "flow",
+                vec![DiagramEdit::AddNode(node(&id, 0, None))],
+                cx,
+            ));
+            writes.push(store.edit(&dir, "flow", vec![nudge(&id, 7)], cx));
+        }
+        writes
+    });
+    for write in writes {
+        write.await.unwrap();
+    }
+    for i in 0..8 {
+        assert_eq!(x_of(&path, &format!("n{i}")), 7);
+    }
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| assert!(store.pending(&dir).is_empty()));
+}
+
+#[gpui::test]
+async fn a_failed_read_keeps_the_edit_pending_and_the_file_untouched(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path().to_path_buf();
+    let path = seed(&dir);
+    let before = std::fs::read(&path).unwrap();
+    let aside = path.with_extension("aside");
+    let (_fs, store) = new_store(cx);
+    store.update(cx, |store, _| {
+        let aside = aside.clone();
+        // The canvas becomes a directory just before the compare, so reading it fails.
+        store.set_before_compare(Some(Arc::new(move |path: &Path| {
+            std::fs::rename(path, &aside)?;
+            std::fs::create_dir(path)
+        })));
+    });
+    let result = store
+        .update(cx, |store, cx| {
+            store.edit(&dir, "flow", vec![nudge("a", 3)], cx)
+        })
+        .await;
+    assert!(matches!(result, Err(WriteFailure::Read(_))), "{result:?}");
+    store.read_with(cx, |store, _| {
+        let pending = store.pending(&dir);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].edits, vec![nudge("a", 3)]);
+    });
+
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the file is untouched"
+    );
+    let mut names: Vec<_> = std::fs::read_dir(diagrams_dir(&dir))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["flow.canvas"], "no temporary file is left");
+
+    store.update(cx, |store, _| store.set_before_compare(None));
+    let retried = store
+        .update(cx, |store, cx| store.retry_pending(&dir, cx))
+        .await;
+    assert!(retried.iter().all(Result::is_ok), "{retried:?}");
+    assert_eq!(x_of(&path, "a"), 3);
+    store.read_with(cx, |store, _| assert!(store.pending(&dir).is_empty()));
+}
+
+#[gpui::test]
 async fn renaming_a_note_updates_the_box_that_names_it(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let dir = temp.path().to_path_buf();

@@ -1,12 +1,15 @@
 //! The diagram files of a task on disk, read and written with `std::fs` on the background
 //! executor: `diagrams/<slug>.canvas` in the task's directory.
 //!
-//! [`write_edits`] never loses an edit made outside: it reads the file just before writing,
-//! applies the edits to that fresh parse, writes the result to a hidden temporary file next to the
-//! canvas (`.<slug>.canvas.tmp-*`, never an artifact), reads the file again and renames the
-//! temporary file over it only when it still holds the bytes the edits were applied to. When the
-//! file changed in between, the edits are applied again to the new bytes, up to [`WRITE_RETRIES`]
-//! times, and then the write is refused. A failed read or write changes nothing on disk. A crash
+//! [`write_edits`] keeps edits made outside: it reads the file just before writing, applies the
+//! edits to that fresh parse, writes the result to a hidden temporary file next to the canvas
+//! (`.<slug>.canvas.tmp-*`, never an artifact), reads the file again and renames the temporary
+//! file over it only when it still holds the bytes the edits were applied to. When the file
+//! changed in between, the edits are applied again to the new bytes, up to [`WRITE_RETRIES`]
+//! times, and then the write is refused. Without a lock shared with other programs this narrows
+//! the window but cannot close it: an outside write that lands in the instant between that last
+//! compare and the rename is replaced by the rename. A failed read or write changes nothing on
+//! disk. A crash
 //! before the rename leaves the old file whole and a stray temporary file that nothing reads; no
 //! lock or marker file is ever written.
 
@@ -189,7 +192,7 @@ impl fmt::Display for WriteFailure {
 
 impl std::error::Error for WriteFailure {}
 
-fn read_failure(path: &Path, error: io::Error) -> WriteFailure {
+fn read_failure(path: &Path, error: impl fmt::Display) -> WriteFailure {
     WriteFailure::Read(format!("could not read {}: {error}", path.display()))
 }
 
@@ -215,6 +218,18 @@ impl fmt::Display for Changed {
 }
 
 impl std::error::Error for Changed {}
+
+/// Marks a compare before the rename whose read failed.
+#[derive(Debug)]
+struct CompareRead(io::Error);
+
+impl fmt::Display for CompareRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for CompareRead {}
 
 /// Applies `edits` to the diagram at `path` and writes it; see the module documentation. Makes the
 /// diagrams directory when it is missing. `before_compare` runs after each temporary write and
@@ -247,10 +262,10 @@ pub fn write_edits(
         }
         let result = write_atomic_checked(path, bytes.as_bytes(), || {
             before_compare()?;
-            if read_optional(path)? == fresh {
-                Ok(())
-            } else {
-                Err(io::Error::other(Changed))
+            match read_optional(path) {
+                Ok(now) if now == fresh => Ok(()),
+                Ok(_) => Err(io::Error::other(Changed)),
+                Err(error) => Err(io::Error::other(CompareRead(error))),
             }
         });
         match result {
@@ -262,7 +277,15 @@ pub fn write_edits(
                 });
             }
             Err(error) if error.get_ref().is_some_and(|inner| inner.is::<Changed>()) => {}
-            Err(error) => return Err(write_failure(error)),
+            Err(error) => {
+                if let Some(read) = error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<CompareRead>())
+                {
+                    return Err(read_failure(path, read));
+                }
+                return Err(write_failure(error));
+            }
         }
     }
     Err(WriteFailure::Contended)

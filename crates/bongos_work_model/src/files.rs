@@ -15,7 +15,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// [`write_atomic`] with `check` run after the temporary file is written and synced and before
 /// the rename, for a writer that compares the target with what it read just before replacing it.
 /// When `check` fails, the temporary file is removed, the target is left untouched and the error
-/// of `check` is returned.
+/// of `check` is returned. The check narrows the window in which an outside write is replaced but
+/// does not close it: a write landing between `check` and the rename is still overwritten.
 pub fn write_atomic_checked(
     path: &Path,
     bytes: &[u8],
