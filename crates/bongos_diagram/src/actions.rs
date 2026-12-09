@@ -203,6 +203,8 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
             } else if crate::search::handle(workspace, action as &dyn std::any::Any, window, cx) {
             } else if TypeId::of::<A>() == TypeId::of::<ToggleHumanOnly>() {
                 toggle_human_only(workspace, window, cx);
+            } else if TypeId::of::<A>() == TypeId::of::<SendToChat>() {
+                crate::chat_send::send_to_chat(workspace, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<Open>() {
                 open::choose(workspace, false, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<List>() {

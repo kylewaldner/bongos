@@ -287,9 +287,43 @@ pub fn append_heading(
     clock: &dyn Clock,
     before_rename: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<Appended> {
+    rewrite_checked(path, before_rename, &|old| {
+        append_dated_heading(old, clock, false)
+    })
+}
+
+/// The text with a `## <date> (agent)` section holding `body` added at the end (see
+/// [`append_dated_heading`]), and the byte offset where the section's body starts.
+pub fn with_agent_section(old: &str, clock: &dyn Clock, body: &str) -> (String, usize) {
+    let (mut text, cursor) = append_dated_heading(old, clock, true);
+    text.truncate(cursor);
+    text.push_str(body.trim_end());
+    text.push_str(bongos_diagram_model::notes::line_ending(old));
+    (text, cursor)
+}
+
+/// Appends an `(agent)` section holding `body` to the note at `path`, under the rules of
+/// [`append_heading`]: one atomic write that starts over when the note changed meanwhile.
+pub fn append_agent_section(
+    path: &Path,
+    clock: &dyn Clock,
+    body: &str,
+    before_rename: &dyn Fn() -> io::Result<()>,
+) -> io::Result<Appended> {
+    rewrite_checked(path, before_rename, &|old| {
+        with_agent_section(old, clock, body)
+    })
+}
+
+/// Writes `make(old)` over the note at `path`, `old` being what it holds, in one atomic write.
+fn rewrite_checked(
+    path: &Path,
+    before_rename: &dyn Fn() -> io::Result<()>,
+    make: &dyn Fn(&str) -> (String, usize),
+) -> io::Result<Appended> {
     for _ in 0..APPEND_TRIES {
         let old = read_text(path)?;
-        let (text, cursor) = append_dated_heading(&old, clock, false);
+        let (text, cursor) = make(&old);
         let written = write_atomic_checked(path, text.as_bytes(), || {
             before_rename()?;
             if std::fs::read(path)? == old.as_bytes() {

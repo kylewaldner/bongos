@@ -68,3 +68,18 @@ edited since shows as out of date. It is FNV-1a (64 bits) over the UTF-8 bytes o
 whitespace trimmed, folded to 16 bits by XOR of its four 16-bit parts, written as 4 lowercase hex
 digits. When you cannot compute it, leave the field out and write only `by: agent`. A note has at
 most one verdict; when it already has one, write a new note instead.
+
+## Diagrams
+
+A diagram of the change is the file `diagrams/<name>.canvas` in the task directory when it is in
+your shared artifacts; when it is not, the person keeps it private: do not look for it. The file is
+JSON Canvas: each box (a `nodes` entry) carries a `bongos` object with its `kind`, the code it is
+bound to (`code`: `path`, `startLine`, `endLine` and a `state` of `ok`, `moved` or `stale`), the
+pull request hunks it shows (`hunks`), its `parent` group and its `note`. Each arrow is an `edges`
+entry with a `label` and a `bongos.style` of `call`, `async` or `data`.
+
+A box with a `bongos.note` has a note, a markdown file under `notes/<name>/`; a box without one has
+no comment from the person. A note starts with its title and a header line, `diagram: <canvas path>
+· box: <box id> · code: <path>:<start>-<end> · hunks: <pull request> <path> +<line>,<count>`, so it
+says what it is about when read alone. Append your reply under a new `## <date> (agent)` heading at
+the end of the note, never change what is there, and never edit the canvas file itself.
