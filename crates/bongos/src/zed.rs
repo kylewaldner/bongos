@@ -5858,6 +5858,7 @@ mod tests {
                 "decision",
                 "dev",
                 "diagnostics",
+                "diagram",
                 "edit_prediction",
                 "editor",
                 "emacs",
