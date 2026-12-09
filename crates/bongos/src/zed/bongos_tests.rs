@@ -2033,6 +2033,7 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::OpenDiff",
             "review::SetNodeClick",
             "review::ShowInDiagram",
+            "diagram::AcceptProposals",
         ] {
             assert!(all.contains(&name), "{name} is declared");
         }

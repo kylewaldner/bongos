@@ -93,6 +93,8 @@ struct TaskDiagrams {
     error: Option<String>,
     loaded: HashMap<String, Arc<Diagram>>,
     pending: Vec<PendingEdit>,
+    /// The proposal files next to the canvases as last seen, see [`crate::watcher`].
+    proposals: Vec<crate::watcher::Stamp>,
     reload: Option<Task<()>>,
     _watch: Task<()>,
 }
@@ -236,6 +238,7 @@ impl DiagramStore {
                 error: None,
                 loaded: HashMap::new(),
                 pending: Vec::new(),
+                proposals: Vec::new(),
                 reload: None,
                 _watch: watch,
             },
@@ -301,6 +304,7 @@ impl DiagramStore {
             let dir = dir.clone();
             async move {
                 let list = disk::list(&dir);
+                let proposals = crate::watcher::stamps(&dir);
                 let loaded: Vec<(String, Result<Option<Diagram>, WriteFailure>)> = slugs
                     .into_iter()
                     .map(|slug| {
@@ -308,16 +312,17 @@ impl DiagramStore {
                         (slug, diagram)
                     })
                     .collect();
-                (list, loaded)
+                (list, loaded, proposals)
             }
         });
         cx.spawn(async move |this, cx| {
-            let (list, loaded) = read.await;
+            let (list, loaded, proposals) = read.await;
             this.update(cx, |this, cx| {
                 let Some(task) = this.tasks.get_mut(&dir) else {
                     return;
                 };
-                let mut changed = false;
+                let mut changed = task.proposals != proposals;
+                task.proposals = proposals;
                 match list {
                     Ok(list) => {
                         changed |= task.list != list || task.error.is_some();

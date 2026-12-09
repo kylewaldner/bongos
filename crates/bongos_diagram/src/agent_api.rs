@@ -18,6 +18,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
+use bongos_diagram_model::Diagram;
 use bongos_diagram_model::listing::{self, DiagramListing, NoteFacts, build, format_time};
 use bongos_diagram_model::notes::{NoteHeader, new_note};
 use bongos_review_model::{Clock, SystemClock};
@@ -327,6 +328,22 @@ struct Access {
 }
 
 impl Access {
+    /// The canvas of the diagram `slug`; `None` when there is no file. For an agent a canvas that
+    /// is a symbolic link, or lies in a `diagrams` folder that is one, reads as no canvas at all:
+    /// a shared canvas must not show what a link points at, which may be a human-only one.
+    fn load_canvas(&self, slug: &str) -> Result<Option<Diagram>, AgentError> {
+        let path = disk::canvas_path(&self.dir, slug);
+        if self.rules.is_some() {
+            let linked = |path: &std::path::Path| {
+                std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            };
+            if linked(&path) || linked(&disk::diagrams_dir(&self.dir)) {
+                return Ok(None);
+            }
+        }
+        disk::load(&path).map_err(|error| AgentError::Failed(error.to_string()))
+    }
+
     /// The file of the note `note` when this caller may reach it. For an agent the note must be
     /// allowed by its rules and be a plain file (or a file still to be written) in the task's notes
     /// folder, reached through no symbolic link.
@@ -365,8 +382,8 @@ fn first_step(
     clock: &dyn Clock,
 ) -> Result<Step, AgentError> {
     let dir = access.dir.as_path();
-    let diagram = disk::load(&disk::canvas_path(dir, slug))
-        .map_err(|error| AgentError::Failed(error.to_string()))?
+    let diagram = access
+        .load_canvas(slug)?
         .ok_or_else(|| AgentError::NoDiagram {
             slug: slug.to_string(),
         })?;
@@ -420,9 +437,7 @@ fn ensure_section(
 
 fn read_listing(access: &Access, slug: &str) -> Result<DiagramListing, AgentError> {
     let dir = access.dir.as_path();
-    let Some(diagram) = disk::load(&disk::canvas_path(dir, slug))
-        .map_err(|error| AgentError::Failed(error.to_string()))?
-    else {
+    let Some(diagram) = access.load_canvas(slug)? else {
         return Ok(DiagramListing::none(slug));
     };
     let mut facts = HashMap::new();
