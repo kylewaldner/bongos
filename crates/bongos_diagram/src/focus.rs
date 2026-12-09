@@ -15,8 +15,10 @@
 //!
 //! `diagram: focus next` and `previous` (`]`, `[`) move along the diagram's primary flow, `focus
 //! parent` and `child` (`^`, `v`) along its groups; both panes follow, reusing an editor of the
-//! same file. `diagram: exit focus` (`Esc`) closes only the two panes focus mode made: a tab in
-//! them with unsaved changes is never closed but moved to the pane that was active on entry. The
+//! same file. `diagram: exit focus` (`Esc`) closes only the two panes focus mode made and only the
+//! clean tabs it put in them: a tab with unsaved changes, or one the user opened there, is moved
+//! to the pane that was active on entry (or, when no other pane is left, the code pane stays). A
+//! double click enters on the diagram clicked, even when its pane is not the active one. The
 //! canvas pane gets its size back and keeps the last box selected. The shares of the three panes
 //! and whether the strip shows are written to the task's view state in one write, and restored on
 //! the next entry. Each workspace (window) has its own focus mode.
@@ -275,6 +277,8 @@ enum NoteItem {
     Placeholder {
         editor: Entity<Editor>,
         creating: bool,
+        /// The note's path once it is written, so a failed open retries only the open.
+        written: Option<String>,
         _edits: Subscription,
     },
 }
@@ -294,6 +298,8 @@ struct FocusSession {
     generation: u64,
     code: Option<CodeItem>,
     note: Option<NoteItem>,
+    /// The tabs focus mode put in its two panes; only these are ever closed by it.
+    added: HashSet<EntityId>,
 }
 
 #[derive(Default)]
@@ -389,12 +395,25 @@ pub(crate) fn handle(
 /// `diagram: focus`: enters focus mode on the selected box of the diagram in the active pane. In
 /// focus mode it moves both panes to the box selected on the canvas.
 pub fn enter(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    enter_on(workspace, None, window, cx);
+}
+
+/// `diagram: focus` on the diagram `clicked` (a double click on one of its boxes), wherever its
+/// pane is, or with `None` on the diagram in the active pane.
+pub fn enter_on(
+    workspace: &mut Workspace,
+    clicked: Option<Entity<DiagramView>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let workspace_id = cx.entity_id();
     if let Some(session) = session_of(cx, workspace_id) {
-        let selected = session
-            .view
-            .upgrade()
-            .and_then(|view| view.read(cx).selected().map(str::to_string));
+        let view = session.view.upgrade();
+        if clicked.is_some() && clicked != view {
+            // A double click on another diagram while one is in focus.
+            return;
+        }
+        let selected = view.and_then(|view| view.read(cx).selected().map(str::to_string));
         match selected {
             Some(id) => show_box(workspace, id, window, cx),
             None => show_toast(workspace, SELECT_FIRST.to_string(), cx),
@@ -408,12 +427,18 @@ pub fn enter(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     {
         return;
     }
-    let canvas = workspace.active_pane().clone();
-    let Some(view) = canvas
-        .read(cx)
-        .active_item()
-        .and_then(|item| item.downcast::<DiagramView>())
-    else {
+    let found = match clicked {
+        Some(view) => workspace.pane_for(&view).map(|pane| (pane, view)),
+        None => {
+            let canvas = workspace.active_pane().clone();
+            let view = canvas
+                .read(cx)
+                .active_item()
+                .and_then(|item| item.downcast::<DiagramView>());
+            view.map(|view| (canvas, view))
+        }
+    };
+    let Some((canvas, view)) = found else {
         show_toast(workspace, NO_CANVAS.to_string(), cx);
         return;
     };
@@ -476,9 +501,17 @@ pub fn enter(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
                 // A pane left the center meanwhile: take back what was made.
                 if let Some(code) = code {
                     remove_items(&code, window, cx);
-                    workspace
-                        .close_pane_keeping_tabs(&code, &canvas, window, cx)
-                        .ok();
+                    let centers = workspace.center_panes();
+                    let into = if centers.contains(&canvas) {
+                        Some(canvas.clone())
+                    } else {
+                        centers.into_iter().find(|pane| *pane != code)
+                    };
+                    if let Some(into) = into {
+                        workspace
+                            .close_pane_keeping_tabs(&code, &into, window, cx)
+                            .ok();
+                    }
                 }
                 return;
             };
@@ -499,6 +532,7 @@ pub fn enter(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
                 generation: 0,
                 code: None,
                 note: None,
+                added: HashSet::new(),
             };
             cx.default_global::<FocusSessions>()
                 .sessions
@@ -750,20 +784,33 @@ fn editor_of(pane: &Entity<Pane>, buffer: &Entity<Buffer>, cx: &App) -> Option<E
         .find(|editor| editor.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(buffer))
 }
 
-/// Takes `item` out of `pane` unless it has unsaved changes, which keeps it there as a tab.
+/// Takes `item` out of `pane` when focus mode put it there, unless it has unsaved changes, which
+/// keep it there as a tab. A tab the user opened stays.
 fn drop_unless_dirty(
+    workspace_id: EntityId,
     pane: &Entity<Pane>,
     item: &dyn ItemHandle,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if item.is_dirty(cx) {
+    let id = item.item_id();
+    let added = session_of(cx, workspace_id).is_some_and(|session| session.added.contains(&id));
+    if !added || item.is_dirty(cx) {
         return;
     }
-    let id = item.item_id();
+    if let Some(session) = session_mut(cx, workspace_id) {
+        session.added.remove(&id);
+    }
     pane.update(cx, |pane, cx| {
         pane.remove_item(id, false, false, window, cx)
     });
+}
+
+/// Notes `id` as a tab focus mode put in one of its panes.
+fn mark_added(workspace_id: EntityId, id: Option<EntityId>, cx: &mut App) {
+    if let (Some(id), Some(session)) = (id, session_mut(cx, workspace_id)) {
+        session.added.insert(id);
+    }
 }
 
 fn show_code(
@@ -781,16 +828,21 @@ fn show_code(
         return;
     };
     let old = session.code.take();
+    let mut added = None;
     let new = match shown {
         CodeShown::File { buffer, start, end } => {
-            let editor = editor_of(&pane, &buffer, cx).unwrap_or_else(|| {
-                let editor =
-                    cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project), window, cx));
-                pane.update(cx, |pane, cx| {
-                    pane.add_item(Box::new(editor.clone()), false, false, None, window, cx)
-                });
-                editor
-            });
+            let editor = match editor_of(&pane, &buffer, cx) {
+                Some(editor) => editor,
+                None => {
+                    let editor =
+                        cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project), window, cx));
+                    pane.update(cx, |pane, cx| {
+                        pane.add_item(Box::new(editor.clone()), false, false, None, window, cx)
+                    });
+                    added = Some(editor.entity_id());
+                    editor
+                }
+            };
             activate(&pane, &editor, window, cx);
             show_rows(&editor, start, end, window, cx);
             CodeItem::Editor(editor)
@@ -804,13 +856,19 @@ fn show_code(
             pane.update(cx, |pane, cx| {
                 pane.add_item(Box::new(banner.clone()), false, false, None, window, cx)
             });
+            added = Some(banner.entity_id());
             CodeItem::Banner(banner)
         }
     };
+    mark_added(workspace_id, added, cx);
     match (old, &new) {
         (Some(CodeItem::Editor(old)), CodeItem::Editor(new)) if old == *new => {}
-        (Some(CodeItem::Editor(old)), _) => drop_unless_dirty(&pane, &old, window, cx),
-        (Some(CodeItem::Banner(old)), _) => drop_unless_dirty(&pane, &old, window, cx),
+        (Some(CodeItem::Editor(old)), _) => {
+            drop_unless_dirty(workspace_id, &pane, &old, window, cx)
+        }
+        (Some(CodeItem::Banner(old)), _) => {
+            drop_unless_dirty(workspace_id, &pane, &old, window, cx)
+        }
         (None, _) => {}
     }
     if let Some(session) = session_mut(cx, workspace_id) {
@@ -869,16 +927,21 @@ fn show_note(
         return;
     };
     let old = session.note.take();
+    let mut added = None;
     let new = match shown {
         NoteShown::File { buffer, key } => {
-            let editor = editor_of(&pane, &buffer, cx).unwrap_or_else(|| {
-                let editor =
-                    cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project), window, cx));
-                pane.update(cx, |pane, cx| {
-                    pane.add_item(Box::new(editor.clone()), false, false, None, window, cx)
-                });
-                editor
-            });
+            let editor = match editor_of(&pane, &buffer, cx) {
+                Some(editor) => editor,
+                None => {
+                    let editor =
+                        cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project), window, cx));
+                    pane.update(cx, |pane, cx| {
+                        pane.add_item(Box::new(editor.clone()), false, false, None, window, cx)
+                    });
+                    added = Some(editor.entity_id());
+                    editor
+                }
+            };
             activate(&pane, &editor, window, cx);
             NoteItem::Editor { editor, key }
         }
@@ -894,6 +957,7 @@ fn show_note(
             pane.update(cx, |pane, cx| {
                 pane.add_item(Box::new(editor.clone()), false, false, None, window, cx)
             });
+            added = Some(editor.entity_id());
             let edits = cx.subscribe_in(
                 &editor,
                 window,
@@ -906,17 +970,21 @@ fn show_note(
             NoteItem::Placeholder {
                 editor,
                 creating: false,
+                written: None,
                 _edits: edits,
             }
         }
     };
+    mark_added(workspace_id, added, cx);
     match old {
         Some(NoteItem::Editor { editor, .. }) => {
             if !matches!(&new, NoteItem::Editor { editor: new, .. } if *new == editor) {
-                drop_unless_dirty(&pane, &editor, window, cx);
+                drop_unless_dirty(workspace_id, &pane, &editor, window, cx);
             }
         }
-        Some(NoteItem::Placeholder { editor, .. }) => drop_unless_dirty(&pane, &editor, window, cx),
+        Some(NoteItem::Placeholder { editor, .. }) => {
+            drop_unless_dirty(workspace_id, &pane, &editor, window, cx)
+        }
         None => {}
     }
     if let Some(session) = session_mut(cx, workspace_id) {
@@ -939,7 +1007,10 @@ fn create_note(
         return;
     };
     let Some(NoteItem::Placeholder {
-        editor, creating, ..
+        editor,
+        creating,
+        written,
+        ..
     }) = &mut session.note
     else {
         return;
@@ -948,30 +1019,41 @@ fn create_note(
         return;
     }
     *creating = true;
+    let written = written.clone();
     let (Some(view), Some(pane)) = (session.view.upgrade(), session.note_pane.upgrade()) else {
         return;
     };
     let (box_id, generation) = (session.box_id.clone(), session.generation);
     let placeholder = placeholder.clone();
-    let write = view.update(cx, |view, cx| {
-        if view.selected() != Some(box_id.as_str()) {
-            view.select_box(Some(box_id.clone()), false, cx);
-        }
-        view.write_note(false, window, cx)
-    });
+    let write = match written {
+        // The note is written already; only its open failed.
+        Some(key) => Task::ready(Some(key)),
+        None => view.update(cx, |view, cx| {
+            if view.selected() != Some(box_id.as_str()) {
+                view.select_box(Some(box_id.clone()), false, cx);
+            }
+            view.write_note(false, window, cx)
+        }),
+    };
     let task_dir = view.read(cx).task_dir().clone();
     cx.spawn_in(window, async move |this, cx| {
         let key = write.await;
-        let opened = match key {
+        let buffer = match &key {
             Some(key) => {
-                let open = notes::note_file(&task_dir, &key).and_then(|file| {
+                let open = notes::note_file(&task_dir, key).and_then(|file| {
                     this.update(cx, |_, cx| {
                         project.update(cx, |project, cx| project.open_local_buffer(file, cx))
                     })
                     .ok()
                 });
                 match open {
-                    Some(open) => open.await.ok().map(|buffer| (key, buffer)),
+                    Some(open) => match open.await {
+                        Ok(buffer) => Some(buffer),
+                        Err(error) => {
+                            log::warn!("could not open the note {key}: {error}");
+                            None
+                        }
+                    },
                     None => None,
                 }
             }
@@ -986,10 +1068,15 @@ fn create_note(
             if !still {
                 return;
             }
-            let Some((key, buffer)) = opened else {
-                // The failure shows on the canvas; the next keystroke tries again.
-                if let Some(NoteItem::Placeholder { creating, .. }) = &mut session.note {
+            let (Some(key), Some(buffer)) = (key.clone(), buffer) else {
+                // A failed write shows on the canvas; the next keystroke tries again, opening
+                // the note without writing it again when only the open failed.
+                if let Some(NoteItem::Placeholder {
+                    creating, written, ..
+                }) = &mut session.note
+                {
                     *creating = false;
+                    *written = key;
                 }
                 return;
             };
@@ -1065,31 +1152,30 @@ pub fn exit(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
                 .iter()
                 .find(|pane| !made.contains(&Some((*pane).clone())))
                 .cloned()
-        });
+        })
+        // No other center pane is left: the code pane (else the note pane) stays.
+        .or_else(|| made.iter().flatten().find(|pane| centers.contains(pane)).cloned());
     for pane in made.iter().flatten() {
         if !centers.contains(pane) {
             continue;
         }
-        let items: Vec<(EntityId, bool)> = pane
+        // Only the clean tabs focus mode put here go; every other tab moves to `keep`.
+        let ours: Vec<EntityId> = pane
             .read(cx)
             .items()
-            .map(|item| (item.item_id(), item.is_dirty(cx)))
+            .filter(|item| session.added.contains(&item.item_id()) && !item.is_dirty(cx))
+            .map(|item| item.item_id())
             .collect();
-        let Some(keep) = &keep else {
-            continue;
-        };
-        for (id, dirty) in items {
-            if dirty {
-                workspace.move_item_keeping_pane(pane, keep, id, false, window, cx);
-            } else {
-                pane.update(cx, |pane, cx| {
-                    pane.remove_item(id, false, false, window, cx)
-                });
+        pane.update(cx, |pane, cx| {
+            for id in ours {
+                pane.remove_item(id, false, false, window, cx);
             }
+        });
+        if let Some(keep) = keep.as_ref().filter(|keep| *keep != pane) {
+            workspace
+                .close_pane_keeping_tabs(pane, keep, window, cx)
+                .ok();
         }
-        workspace
-            .close_pane_keeping_tabs(pane, keep, window, cx)
-            .ok();
     }
     if let (Some(canvas), Some(saved)) = (&canvas, &session.saved_flexes) {
         bongos_window::set_split_flexes(workspace, canvas, saved, cx);
