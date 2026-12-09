@@ -2054,6 +2054,7 @@ dependencies = [
  "bongos_chat_model",
  "bongos_checks",
  "bongos_confine",
+ "bongos_diagram",
  "bongos_emacs",
  "bongos_engine_host",
  "bongos_extensions",
@@ -2513,6 +2514,39 @@ dependencies = [
  "text",
  "thiserror 2.0.17",
  "util",
+]
+
+[[package]]
+name = "bongos_diagram"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_chat",
+ "bongos_diagram_model",
+ "bongos_emacs",
+ "bongos_isearch_model",
+ "bongos_minibuffer",
+ "bongos_notes",
+ "bongos_notes_model",
+ "bongos_review",
+ "bongos_review_model",
+ "bongos_window",
+ "bongos_work",
+ "bongos_work_model",
+ "bongos_workflow",
+ "bongos_workflow_model",
+ "command_palette_hooks",
+ "editor",
+ "fs",
+ "gpui",
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "ui",
+ "util",
+ "workspace",
 ]
 
 [[package]]

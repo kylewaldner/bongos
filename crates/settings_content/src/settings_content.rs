@@ -335,6 +335,9 @@ pub struct SettingsContent {
     /// Settings for Review mode: reviewing a pull request in the editor.
     pub review: Option<ReviewSettingsContent>,
 
+    /// Settings for diagrams: the box-and-edge picture of a codebase.
+    pub diagram: Option<DiagramSettingsContent>,
+
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
 
@@ -2886,6 +2889,91 @@ pub struct ReviewSettingsContent {
     ///
     /// Default: null
     pub mirror_dir: Option<String>,
+}
+
+/// Which way a diagram flows.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramDirection {
+    /// Left to right.
+    #[default]
+    Right,
+    /// Top to bottom.
+    Down,
+}
+
+/// What clicking a box of a diagram opens.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramReviewClickMode {
+    /// The diff of the box's code.
+    #[default]
+    Diff,
+    /// The code itself.
+    Code,
+    /// Ask which.
+    Ask,
+}
+
+/// Settings for diagrams (user level only).
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct DiagramSettingsContent {
+    /// Whether diagrams are on. While false every diagram command is hidden and only says
+    /// "Diagrams are off (diagram.enabled)".
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Which way a diagram flows.
+    ///
+    /// Default: right
+    pub direction: Option<DiagramDirection>,
+    /// Whether the minimap is shown.
+    ///
+    /// Default: false
+    pub minimap: Option<bool>,
+    /// What clicking a box in a review opens.
+    ///
+    /// Default: diff
+    pub review_click_mode: Option<DiagramReviewClickMode>,
+    /// Milliseconds to wait after a change before code bindings are looked up again.
+    ///
+    /// Default: 1000
+    pub rebind_debounce_ms: Option<u32>,
+    /// The most boxes a diagram shows.
+    ///
+    /// Default: 2000
+    pub max_boxes: Option<u32>,
+    /// The name of the workflow that generates a diagram.
+    ///
+    /// Default: "diagram code"
+    pub generate_workflow: Option<String>,
 }
 
 /// Settings for confining jobs to their job tree, scratch directory and declared directories.
