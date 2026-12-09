@@ -301,7 +301,7 @@ fn a_box_with_a_decoration_paints_its_badge_marker_or_dimming() {
     decorations.insert(
         "a".to_string(),
         Decoration {
-            note: true,
+            notes: 1,
             binding: Some(BindingState::Stale),
             dimmed: false,
             selected: false,
@@ -451,4 +451,53 @@ fn the_text_cache_shapes_each_title_once_per_zoom_bucket() {
     scene = CanvasScene::new(&changed);
     shape_titles(&frame(&scene, 1.0), &mut cache, &mut shapes);
     assert_eq!(shapes, 21);
+}
+
+#[test]
+fn a_note_badge_carries_the_number_of_notes() {
+    let mut diagram = Diagram::default();
+    for (i, id) in ["a", "b", "c"].into_iter().enumerate() {
+        diagram
+            .nodes
+            .push(node_of(id, Some(Kind::Function), i as i64 * STEP_X, 0));
+    }
+    let scene = CanvasScene::new(&diagram);
+    let mut decorations = Decorations::new();
+    for (id, notes) in [("a", 1), ("b", 12)] {
+        decorations.insert(
+            id.to_string(),
+            Decoration {
+                notes,
+                ..Decoration::default()
+            },
+        );
+    }
+    let plan = plan(
+        &scene,
+        &ViewportTransform::default(),
+        big_viewport(),
+        &decorations,
+    );
+    let mut counts: Vec<(String, String)> = plan
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            DrawCommand::NoteCount { id, text, .. } => Some((id.to_string(), text.to_string())),
+            _ => None,
+        })
+        .collect();
+    counts.sort();
+    assert_eq!(
+        counts,
+        [
+            ("a".to_string(), "1".to_string()),
+            ("b".to_string(), "9+".to_string())
+        ]
+    );
+    let badges = plan
+        .commands
+        .iter()
+        .filter(|command| matches!(command, DrawCommand::NoteBadge { .. }))
+        .count();
+    assert_eq!(badges, 2, "one badge for each box with notes, none for c");
 }
