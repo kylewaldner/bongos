@@ -3711,7 +3711,12 @@ version = "0.1.0"
 name = "bongos_wait_graph"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "bongos_pools_model",
+ "bongos_wait_graph_model",
+ "futures 0.3.32",
  "gpui",
+ "log",
  "settings",
 ]
 

@@ -328,7 +328,136 @@ fn a_two_thousand_item_ring_is_one_cycle() {
             .all(|(item, _)| cannot(&snapshot, item))
     );
     assert_eq!(snapshot.cycles.len(), 1);
-    assert_eq!(snapshot.cycles[0].links.len(), 2000);
+    assert_eq!(snapshot.cycles[0].links.len(), MAX_CHAIN_LINKS);
+    assert_eq!(snapshot.cycles[0].more, 2000 - MAX_CHAIN_LINKS);
+}
+
+#[test]
+fn a_terminal_one_link_away_beats_two_links_to_an_item_with_nothing_recorded() {
+    let facts = facts(
+        &[
+            (task("a"), "A"),
+            (task("b"), "B"),
+            (task("c"), "C"),
+            (task("d"), "D"),
+        ],
+        vec![
+            all(task("a"), task("b"), EdgeKind::Dependency),
+            all(task("b"), task("c"), EdgeKind::Dependency),
+            all(task("a"), task("d"), EdgeKind::Dependency),
+            running(task("d")),
+        ],
+    );
+    let snapshot = classify(&facts, 1, None);
+    let a = verdict(&snapshot, &task("a"));
+    assert_eq!(a.chain.end, ChainEnd::Running);
+    assert_eq!(a.chain.links.len(), 2);
+    assert_eq!(
+        a.chain.text(),
+        "A waits for D, which waits for running work (dependency)"
+    );
+}
+
+#[test]
+fn a_never_terminal_one_link_away_beats_going_around_a_cycle() {
+    let facts = facts(
+        &[
+            (task("a"), "A"),
+            (task("b"), "B"),
+            (task("m1"), "M1"),
+            (task("m2"), "M2"),
+            (task("m3"), "M3"),
+        ],
+        vec![
+            all(task("a"), task("m1"), EdgeKind::Dependency),
+            all(task("a"), task("b"), EdgeKind::Dependency),
+            edge(
+                task("b"),
+                Target::Never {
+                    reason: "no workflow".into(),
+                },
+                EdgeKind::Dependency,
+                Mode::All,
+                "",
+            ),
+            all(task("m1"), task("m2"), EdgeKind::Dependency),
+            all(task("m2"), task("m3"), EdgeKind::Dependency),
+            all(task("m3"), task("m1"), EdgeKind::Dependency),
+        ],
+    );
+    let snapshot = classify(&facts, 1, None);
+    let a = verdict(&snapshot, &task("a"));
+    assert_eq!(a.chain.end, ChainEnd::Never);
+    assert_eq!(
+        a.arrival,
+        WaitArrival::CannotArrive {
+            reason: "no workflow".into()
+        }
+    );
+    assert_eq!(a.chain.links.len(), 2);
+    assert_eq!(snapshot.cycles.len(), 1);
+    assert_eq!(
+        verdict(&snapshot, &task("m2")).chain.text(),
+        "M2 waits for M3, which waits for M1, which waits for M2"
+    );
+}
+
+#[test]
+fn a_dense_component_has_one_shortest_way_around_for_every_member() {
+    let id = |at: usize| task(&format!("t{at:03}"));
+    let mut edges = Vec::new();
+    for at in 0..300 {
+        for hop in 1..=20 {
+            edges.push(all(id(at), id((at + hop) % 300), EdgeKind::Dependency));
+        }
+    }
+    let facts = facts(&[], edges);
+    let snapshot = classify(&facts, 1, None);
+    assert_eq!(snapshot.cycles.len(), 1);
+    let cycle = &snapshot.cycles[0];
+    // Fifteen hops of twenty is the shortest way from t000 around 300 items.
+    assert_eq!(cycle.links.len(), 15);
+    assert_eq!(cycle.more, 0);
+    assert_eq!(cycle.links[0].item, id(0));
+    for (item, classified) in &snapshot.items {
+        assert!(cannot(&snapshot, item), "{item:?}");
+        assert!(
+            matches!(classified.chain.end, ChainEnd::Cycle { .. }),
+            "{item:?}"
+        );
+        assert!(classified.chain.links.len() <= MAX_CHAIN_LINKS);
+    }
+    let mut shuffled = facts;
+    shuffled.edges.reverse();
+    assert_eq!(classify(&shuffled, 1, None), snapshot);
+}
+
+#[test]
+fn a_long_cycle_keeps_32_links_and_every_breaker() {
+    let id = |at: usize| task(&format!("t{at:02}"));
+    let mut edges: Vec<Edge> = (0..39)
+        .map(|at| all(id(at), id(at + 1), EdgeKind::Dependency))
+        .collect();
+    edges.push(edge(
+        id(39),
+        Target::Item(id(0)),
+        EdgeKind::Area,
+        Mode::All,
+        "editor",
+    ));
+    let snapshot = classify(&facts(&[], edges), 1, None);
+    assert_eq!(snapshot.cycles.len(), 1);
+    let cycle = &snapshot.cycles[0];
+    assert_eq!(cycle.links.len(), MAX_CHAIN_LINKS);
+    assert_eq!(cycle.more, 40 - MAX_CHAIN_LINKS);
+    assert_eq!(cycle.links[0].item, id(0));
+    assert_eq!(
+        cycle.breakers,
+        vec![
+            "`task: drop` on task:t00".to_string(),
+            "an `[[exempt]]` entry for area `editor` between task:t39 and task:t00".to_string(),
+        ]
+    );
 }
 
 fn mixed() -> Facts {

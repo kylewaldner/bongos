@@ -116,6 +116,12 @@ pub(crate) fn to_item(link: &Link, next: &str) -> String {
 /// waiting into its request, offers none); Gate, Question and Stop offer an answer.
 /// Dependency, Prerequisite, Claim, Pin, Capacity and Environment links offer none. `label`
 /// names an item that may not be on the cycle (a hold's run). In link order, without repeats.
+///
+/// `lanes: adopt` is offered on every Owner link, not only where the holder is halted: [`Facts`]
+/// carry no halted state, so a halted holder and a live one look the same here, and the breaker is
+/// raised on both for the reader to judge.
+///
+/// [`Facts`]: crate::Facts
 pub(crate) fn breakers(links: &[Link], label: impl Fn(&ItemRef) -> String) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -136,6 +142,7 @@ pub(crate) fn breakers(links: &[Link], label: impl Fn(&ItemRef) -> String) -> Ve
                     ),
                 ]
             }
+            // Offered on every Owner link, halted holder or not: see the doc comment above.
             EdgeKind::Owner => vec![format!(
                 "`lanes: adopt` on {}: reruns the holder; its task stays in flight, so this row \
                  stays cannot arrive until it finishes",

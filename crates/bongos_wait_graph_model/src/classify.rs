@@ -294,48 +294,83 @@ pub fn classify(facts: &Facts, now: i64, previous: Option<&GraphSnapshot>) -> Gr
             cycle_members.push(component);
         }
     }
-    // Each member's shortest way around its cycle, as (item, edge) steps; capped, with the length.
+    // Each component's one shortest way around, from its smallest member back to it, as (item,
+    // edge) steps: one search per component, so a dense component stays near linear. A member on
+    // that way goes around it from itself (capped, with the length); any other member's chain
+    // enters it inside the component, like an item outside that waits into the cycle.
+    let ways: Vec<Vec<(usize, usize)>> = cycle_members
+        .iter()
+        .enumerate()
+        .map(|(cycle, members)| {
+            shortest_cycle(members[0], &successors, |item| {
+                member_of[item] == Some(cycle)
+            })
+        })
+        .collect();
     let mut around: Vec<Option<(Vec<(usize, usize)>, usize)>> = vec![None; count];
-    for (cycle, members) in cycle_members.iter().enumerate() {
-        for &member in members {
-            let mut steps =
-                shortest_cycle(member, &successors, |item| member_of[item] == Some(cycle));
-            let len = steps.len();
-            steps.truncate(MAX_CHAIN_LINKS);
-            around[member] = Some((steps, len));
+    for way in &ways {
+        for (at, &(member, _)) in way.iter().enumerate() {
+            let steps = way[at..]
+                .iter()
+                .chain(&way[..at])
+                .take(MAX_CHAIN_LINKS)
+                .copied()
+                .collect();
+            around[member] = Some((steps, way.len()));
         }
     }
+    // A member off its component's way may only step to another member of the component.
+    let stays_in =
+        |item: usize, to: usize| member_of[item].is_none_or(|c| member_of[to] == Some(c));
 
-    // Distances to a chain end along deciding edges, by reverse breadth-first search.
+    // Links from each item to its chain end along deciding edges, by reverse breadth-first search
+    // from the ends: a terminal or an item with nothing recorded is one link, a member on its
+    // component's way the length of the way. The ends are taken in order of their links, merged
+    // with the search's queue, so every item is reached first by its fewest links.
     let mut dist: Vec<Option<usize>> = vec![None; count];
-    let mut order: VecDeque<usize> = VecDeque::new();
-    for item in 0..count {
-        if member_of[item].is_some() || graph.out[item].is_empty() {
-            dist[item] = Some(0);
-            order.push_back(item);
-        }
-    }
+    let mut ends: Vec<(usize, usize)> = Vec::new();
     for item in 0..count {
         let to_terminal = deciding[item]
             .iter()
             .any(|&id| matches!(graph.edges[id].to, To::End(_)));
-        if dist[item].is_none() && to_terminal {
-            dist[item] = Some(1);
-            order.push_back(item);
+        let links = match &around[item] {
+            Some((_, len)) => Some(*len),
+            None if member_of[item].is_some() => None,
+            None if graph.out[item].is_empty() || to_terminal => Some(1),
+            None => None,
+        };
+        if let Some(links) = links {
+            dist[item] = Some(links);
+            ends.push((links, item));
         }
     }
+    ends.sort_unstable();
     let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); count];
     for (item, next) in successors.iter().enumerate() {
         for &(to, _) in next {
             predecessors[to].push(item);
         }
     }
+    let mut ends = ends.into_iter().map(|(_, item)| item).peekable();
+    let mut order: VecDeque<usize> = VecDeque::new();
     let mut visited = Vec::with_capacity(count);
-    while let Some(item) = order.pop_front() {
+    loop {
+        let from_ends = match (ends.peek(), order.front()) {
+            (Some(&end), Some(&queued)) => dist[end] <= dist[queued],
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        let item = if from_ends {
+            ends.next()
+        } else {
+            order.pop_front()
+        }
+        .expect("the chosen side is not empty");
         visited.push(item);
         let reached = dist[item].unwrap_or(0) + 1;
         for &before in &predecessors[item] {
-            if dist[before].is_none() {
+            if dist[before].is_none() && stays_in(before, item) {
                 dist[before] = Some(reached);
                 order.push_back(before);
             }
@@ -362,8 +397,11 @@ pub fn classify(facts: &Facts, now: i64, previous: Option<&GraphSnapshot>) -> Gr
             .copied()
             .filter_map(|id| {
                 let edge = &graph.edges[id];
+                // The links past this one: none after a terminal, the next item's after an item.
                 let (cost, rank) = match edge.to {
+                    To::End(_) if member_of[item].is_some() => return None,
                     To::End(target) => (0, (0, 0, Some(target))),
+                    To::Item(to) if !stays_in(item, to) => return None,
                     To::Item(to) => (dist[to]?, (1, to, None)),
                 };
                 Some(((cost, rank, edge.kind, edge.why), id))
@@ -422,14 +460,11 @@ pub fn classify(facts: &Facts, now: i64, previous: Option<&GraphSnapshot>) -> Gr
 
     let mut cycles: Vec<Cycle> = cycle_members
         .iter()
-        .map(|members| {
+        .zip(&ways)
+        .map(|(members, way)| {
             let mut keys: Vec<String> = members.iter().map(|&m| graph.items[m].key()).collect();
             keys.sort();
-            let first = *members.iter().min().expect("a cycle has members");
-            let steps = shortest_cycle(first, &successors, |item| {
-                members.binary_search(&item).is_ok()
-            });
-            let links: Vec<Link> = steps
+            let mut links: Vec<Link> = way
                 .iter()
                 .map(|&(item, id)| graph.link(item, Some(id)))
                 .collect();
@@ -438,9 +473,12 @@ pub fn classify(facts: &Facts, now: i64, previous: Option<&GraphSnapshot>) -> Gr
                     .index(item)
                     .map_or_else(|| item.key(), |at| graph.labels[at].clone())
             });
+            let more = links.len().saturating_sub(MAX_CHAIN_LINKS);
+            links.truncate(MAX_CHAIN_LINKS);
             Cycle {
                 key: keys.join(">"),
                 links,
+                more,
                 breakers,
             }
         })
