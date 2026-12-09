@@ -2011,6 +2011,8 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::ToggleDirection",
             "diagram::ClearSelection",
             "diagram::Close",
+            "diagram::AddNote",
+            "diagram::ShowNotes",
         ] {
             assert!(all.contains(&name), "{name} is declared");
         }

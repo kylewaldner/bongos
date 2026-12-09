@@ -213,6 +213,12 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     );
 }
 
+/// The context of a write the person at the keyboard asked for through an action of `window`: the
+/// note commands of the diagram tab write as the person who pressed the key.
+pub(crate) fn at_keyboard(window: &Window, cx: &App) -> WorkContext {
+    WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx))
+}
+
 /// The toast of `diagram: toggle human-only` when no diagram is open.
 pub const NO_DIAGRAM_MESSAGE: &str = "No diagram is open";
 

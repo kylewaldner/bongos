@@ -1,6 +1,332 @@
-//! The notes part of diagrams; nothing here yet.
+//! Box notes of a diagram, as plain data and file operations (the tab's commands are in
+//! [`crate::view`]): which notes exist and which box each belongs to, how a note is appended to,
+//! and what a `[[box-id]]` link points at.
+//!
+//! The notes of a diagram are the Markdown files under `notes/<slug>/` of its task, the notes its
+//! boxes name (`bongos.note`), and the paths its `unattached` list keeps, each only when the file
+//! exists. A note belongs to the box that names it; failing that, to the box whose id is its file
+//! name (`notes/<slug>/<id>.md`), so a note whose box never got its `bongos.note` (a crash between
+//! the note and the canvas write) is still the box's note. A note no box owns is unattached. The
+//! badge of a box and the side list both read [`DiagramNotes`], so their counts agree.
+//!
+//! Nothing here deletes a note, and no note write is ever started without the text it would
+//! replace having been read right before: an append re-reads the note just before the rename and
+//! starts over on what it finds when an agent or an editor wrote in between.
 
-use gpui::App;
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
-/// Registers this part of diagrams.
-pub fn register(_cx: &mut App) {}
+use bongos_diagram_model::merge::unattached_notes;
+use bongos_diagram_model::notes::{append_dated_heading, box_links, note_path};
+use bongos_diagram_model::{Diagram, Node};
+use bongos_notes_model::scan;
+use bongos_review_model::Clock;
+use bongos_work_model::files::write_atomic_checked;
+use bongos_work_model::layout::NOTES_DIR;
+
+/// One note as the side list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteRow {
+    /// The path relative to the task's directory, as a box's `bongos.note` writes it.
+    pub path: String,
+    /// The title heading of the note, or its file name without extension.
+    pub title: String,
+}
+
+/// The notes of one box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoxNotes {
+    pub box_id: String,
+    /// The title of the box.
+    pub title: String,
+    pub notes: Vec<NoteRow>,
+}
+
+/// The notes of a diagram, by box, and the ones whose box is gone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiagramNotes {
+    /// The boxes that have notes, in the order of the diagram.
+    pub boxes: Vec<BoxNotes>,
+    /// The notes no box owns, by path.
+    pub unattached: Vec<NoteRow>,
+}
+
+impl DiagramNotes {
+    /// The notes of the box `box_id`.
+    pub fn of_box(&self, box_id: &str) -> &[NoteRow] {
+        self.boxes
+            .iter()
+            .find(|group| group.box_id == box_id)
+            .map_or(&[], |group| group.notes.as_slice())
+    }
+
+    /// How many notes the box `box_id` has: its badge.
+    pub fn count(&self, box_id: &str) -> usize {
+        self.of_box(box_id).len()
+    }
+
+    /// The badge count of every box that has notes.
+    pub fn counts(&self) -> HashMap<String, u32> {
+        self.boxes
+            .iter()
+            .map(|group| (group.box_id.clone(), group.notes.len() as u32))
+            .collect()
+    }
+
+    /// How many notes there are, attached or not.
+    pub fn total(&self) -> usize {
+        self.boxes
+            .iter()
+            .map(|group| group.notes.len())
+            .sum::<usize>()
+            + self.unattached.len()
+    }
+
+    /// The path of the note `box_id` owns, by name or by file name: its first note.
+    pub fn note_of(&self, box_id: &str) -> Option<&str> {
+        self.of_box(box_id).first().map(|row| row.path.as_str())
+    }
+}
+
+/// The group the side list shows for notes whose box is gone.
+pub const UNATTACHED_HEADING: &str = "Unattached";
+
+/// The file of the note `note` (relative to the task's directory, `/` between names); `None` for
+/// a path that is empty or leaves the directory.
+pub fn note_file(task_dir: &Path, note: &str) -> Option<PathBuf> {
+    let relative = Path::new(note);
+    let inside = relative
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)));
+    (inside && !note.is_empty()).then(|| task_dir.join(relative))
+}
+
+/// Whether the box id can be the name of a note file: one plain name, not hidden.
+pub fn valid_box_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 120
+        && !id.starts_with('.')
+        && !id
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':' | '\0') || c.is_control())
+}
+
+/// The title of a note file from its path: the file name without its extension.
+fn stem_title(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".md").unwrap_or(name).to_string()
+}
+
+fn explicit_note(node: &Node) -> Option<&str> {
+    node.bongos.as_ref()?.note.as_deref()
+}
+
+/// The notes that exist for `diagram`, the diagram `slug` of the task in `task_dir`. Reads the
+/// disk; call it off the main thread.
+pub fn read_notes(task_dir: &Path, slug: &str, diagram: &Diagram) -> DiagramNotes {
+    let prefix = format!("{NOTES_DIR}/{slug}/");
+    let listing = scan(task_dir);
+    let title_of_listed = |path: &str| {
+        listing
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.title.clone())
+            .filter(|title| !title.is_empty())
+    };
+    let exists = |path: &str| note_file(task_dir, path).is_some_and(|file| file.is_file());
+
+    let mut found: BTreeMap<String, NoteRow> = BTreeMap::new();
+    let add = |path: &str, found: &mut BTreeMap<String, NoteRow>| {
+        found.entry(path.to_string()).or_insert_with(|| NoteRow {
+            path: path.to_string(),
+            title: title_of_listed(path).unwrap_or_else(|| stem_title(path)),
+        });
+    };
+    for entry in &listing.entries {
+        if entry.path.starts_with(&prefix) && entry.path.ends_with(".md") {
+            add(&entry.path, &mut found);
+        }
+    }
+    for node in &diagram.nodes {
+        if let Some(note) = explicit_note(node)
+            && exists(note)
+        {
+            add(note, &mut found);
+        }
+    }
+    for note in unattached_notes(diagram) {
+        if exists(&note) {
+            add(&note, &mut found);
+        }
+    }
+
+    let mut boxes: Vec<BoxNotes> = Vec::new();
+    let mut unattached = Vec::new();
+    let mut owned: Vec<(usize, NoteRow)> = Vec::new();
+    for (path, row) in found {
+        let owner = diagram
+            .nodes
+            .iter()
+            .position(|node| explicit_note(node) == Some(path.as_str()))
+            .or_else(|| {
+                diagram
+                    .nodes
+                    .iter()
+                    .position(|node| valid_box_id(&node.id) && note_path(slug, &node.id) == path)
+            });
+        match owner {
+            Some(index) => owned.push((index, row)),
+            None => unattached.push(row),
+        }
+    }
+    owned.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
+    for (index, row) in owned {
+        let Some(node) = diagram.nodes.get(index) else {
+            continue;
+        };
+        match boxes.last_mut() {
+            Some(group) if group.box_id == node.id => group.notes.push(row),
+            _ => boxes.push(BoxNotes {
+                box_id: node.id.clone(),
+                title: box_title(node),
+                notes: vec![row],
+            }),
+        }
+    }
+    DiagramNotes { boxes, unattached }
+}
+
+/// The title of a box, or its id when it has none.
+pub fn box_title(node: &Node) -> String {
+    let title = node.title();
+    if title.is_empty() {
+        node.id.clone()
+    } else {
+        title
+    }
+}
+
+/// Where a new note of a box goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The box has a note already: its path, relative to the task's directory.
+    Existing(String),
+    /// The box has none; the note is written at `notes/<slug>/<id>.md`.
+    New(String),
+}
+
+/// The note of `node` of the diagram `slug` in `task_dir`: the one it names when that file is
+/// there, else the one its id names, else a new one at the id's path.
+pub fn target_of(task_dir: &Path, slug: &str, node: &Node) -> Target {
+    let is_file = |note: &str| note_file(task_dir, note).is_some_and(|file| file.is_file());
+    if let Some(note) = explicit_note(node)
+        && is_file(note)
+    {
+        return Target::Existing(note.to_string());
+    }
+    let convention = note_path(slug, &node.id);
+    if is_file(&convention) {
+        Target::Existing(convention)
+    } else {
+        Target::New(convention)
+    }
+}
+
+/// The message of the error a compare before rename gives when the note changed.
+const CHANGED: &str = "the note changed while it was being written";
+
+/// How many times an append starts over on a note that changed under it.
+pub const APPEND_TRIES: usize = 5;
+
+/// A note after an append.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Appended {
+    /// The new text of the note.
+    pub text: String,
+    /// The byte offset of the empty line under the new heading.
+    pub cursor: usize,
+}
+
+fn read_text(path: &Path) -> io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    String::from_utf8(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the note is not valid UTF-8, so it is left alone",
+        )
+    })
+}
+
+/// Appends a dated heading to the note at `path` with [`append_dated_heading`], written atomically.
+/// The note is read, the new text is made, the note is read again right before the rename
+/// (`before_rename` runs there first) and, when it is no longer what was read, everything starts
+/// over on the new text, up to [`APPEND_TRIES`] times: a line an agent appended meanwhile is kept.
+/// Any failure leaves the note as it was.
+pub fn append_heading(
+    path: &Path,
+    clock: &dyn Clock,
+    before_rename: &dyn Fn() -> io::Result<()>,
+) -> io::Result<Appended> {
+    for _ in 0..APPEND_TRIES {
+        let old = read_text(path)?;
+        let (text, cursor) = append_dated_heading(&old, clock, false);
+        let written = write_atomic_checked(path, text.as_bytes(), || {
+            before_rename()?;
+            if std::fs::read(path)? == old.as_bytes() {
+                Ok(())
+            } else {
+                Err(io::Error::new(io::ErrorKind::WouldBlock, CHANGED))
+            }
+        });
+        match written {
+            Ok(()) => return Ok(Appended { text, cursor }),
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && error.to_string() == CHANGED => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other(format!("{CHANGED}, over and over")))
+}
+
+/// The row and column (both from 0, the column in bytes) of the byte offset `at` of `text`.
+pub fn row_and_column(text: &str, at: usize) -> (u32, u32) {
+    let before = text.get(..at.min(text.len())).unwrap_or_default();
+    let row = before.matches('\n').count() as u32;
+    let column = before.len() - before.rfind('\n').map_or(0, |newline| newline + 1);
+    (row, column as u32)
+}
+
+/// The id of the box a `[[link]]` of `text` that covers the byte offset `at` points at.
+pub fn link_at(text: &str, at: usize) -> Option<String> {
+    box_links(text)
+        .into_iter()
+        .find(|(span, _)| span.contains(&at))
+        .map(|(_, target)| target)
+}
+
+/// The id of the box a link target names: the box with that id, else the only box with that
+/// title (compared without case). `None` when no box or several do.
+pub fn resolve_link(diagram: &Diagram, target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return None;
+    }
+    if let Some(node) = diagram.nodes.iter().find(|node| node.id == target) {
+        return Some(node.id.clone());
+    }
+    let mut by_title = diagram
+        .nodes
+        .iter()
+        .filter(|node| node.title().to_lowercase() == target.to_lowercase());
+    let first = by_title.next()?;
+    by_title.next().is_none().then(|| first.id.clone())
+}
+
+/// Registers this part of diagrams; nothing to register: the note commands are the tab's.
+pub fn register(_cx: &mut gpui::App) {}
+
+#[cfg(test)]
+#[path = "notes_tests.rs"]
+mod tests;
