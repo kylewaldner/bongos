@@ -161,8 +161,9 @@ pub fn nothing_reason(reasons: &[Waiting], wait_text: &WaitTextFormatters) -> St
     nothing_reason_with(reasons, wait_text, &no_arrivals)
 }
 
-/// [`nothing_reason`] with the arrival of the first waiting task the graph knows, and for one that
-/// cannot arrive, its chain on a second line.
+/// [`nothing_reason`] with the worst arrival among the waiting tasks the graph knows (cannot
+/// arrive, then needs you, then will arrive; the first of equals), and for one that cannot
+/// arrive, its chain on a second line.
 pub fn nothing_reason_with(
     reasons: &[Waiting],
     wait_text: &WaitTextFormatters,
@@ -199,7 +200,16 @@ pub fn nothing_reason_with(
         parts.push(format!("{count} {text}"));
     }
     let reason = format!("nothing eligible: {}", parts.join(", "));
-    match reasons.iter().find_map(|waiting| arrivals(&waiting.task)) {
+    // The worst arrival across the waiting tasks (the first of equals), so a task that cannot
+    // arrive is never hidden behind one that will.
+    let worst = reasons
+        .iter()
+        .filter_map(|waiting| arrivals(&waiting.task))
+        .fold(None::<ItemArrival>, |worst, arrival| match worst {
+            Some(worst) if worst.severity() >= arrival.severity() => Some(worst),
+            _ => Some(arrival),
+        });
+    match worst {
         Some(arrival) => arrival.appended_to(&reason),
         None => reason,
     }

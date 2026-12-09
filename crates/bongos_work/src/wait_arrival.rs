@@ -28,6 +28,15 @@ pub struct ItemArrival {
 }
 
 impl ItemArrival {
+    /// How bad the verdict is, best to worst: will arrive 0, needs you 1, cannot arrive 2.
+    pub fn severity(&self) -> u8 {
+        match self.value {
+            "cannot_arrive" => 2,
+            "needs_you" => 1,
+            _ => 0,
+        }
+    }
+
     /// `wait` with the arrival appended on the same line and, for an item that cannot arrive, the
     /// chain on a second line.
     pub fn appended_to(&self, wait: &str) -> String {

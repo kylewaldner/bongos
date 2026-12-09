@@ -720,6 +720,36 @@ fn the_rows_append_the_arrival_to_a_waiting_lane_and_an_idle_lane_and_are_unchan
 }
 
 #[test]
+fn the_idle_reason_shows_the_worst_arrival_not_the_first() {
+    let waiting = |task: &str| bongos_lanes_model::Waiting {
+        task: TaskId(task.to_string()),
+        reason: WaitReason::Dependency {
+            on: TaskId("base".to_string()),
+            progress: String::new(),
+        },
+    };
+    let reasons = [waiting("early"), waiting("late")];
+    let arrivals = |task: &TaskId| match task.0.as_str() {
+        "early" => Some(bongos_work::ItemArrival {
+            value: "will_arrive",
+            text: "will arrive: base runs (as of 4 s ago)".to_string(),
+            chain: None,
+            since: 1_000,
+            as_of: 6_000,
+        }),
+        "late" => Some(cannot_arrive("late is stuck")),
+        _ => None,
+    };
+    let reason =
+        crate::dry_run::nothing_reason_with(&reasons, &WaitTextFormatters::default(), &arrivals);
+    assert_eq!(
+        reason,
+        "nothing eligible: 2 tasks wait for dependencies - cannot arrive: late is stuck \
+         (as of 4 s ago)\nUsage events waits for a gate"
+    );
+}
+
+#[test]
 fn the_dry_run_appends_the_arrival_under_each_waiting_task() {
     let fixture = fixture();
     let dry = explain(
