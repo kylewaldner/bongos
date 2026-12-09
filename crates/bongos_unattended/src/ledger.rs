@@ -9,7 +9,7 @@
 //! start and drain. The `ledger` state exporter ([`LedgerExporter`]) writes the snapshot's
 //! `ledger/*.tsv` files and reads them back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,6 +32,7 @@ use bongos_unattended_model::ledger::{
 use bongos_unattended_model::secrets::{self, SecretPatterns};
 use bongos_unattended_model::throughput::{self, Report, Window};
 use bongos_workflow::WorkflowEngine;
+use bongos_workflow_model::NodeKey;
 use bongos_workflow_model::record::{Event, RunState, RunToml, parse_log};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::StreamExt as _;
@@ -40,6 +41,7 @@ use settings::Settings as _;
 use util::rel_path::{RelPath, RelPathBuf};
 
 use crate::UnattendedRunsSettings;
+use crate::prereq_waits::PrereqSources as _;
 
 /// The ledger of one project, through its state writer.
 #[derive(Clone)]
@@ -230,6 +232,9 @@ pub struct Rebuild<'a> {
     pub refusal_retention_days: u64,
     /// The goal and work kind of the run's task, where the writer knows the task.
     pub task: Option<TaskInfo>,
+    /// With the wait graph on, the keys of the run's prerequisite waits that cannot arrive as the
+    /// graph says ([`graph_cannot_arrive`]); `None` with it off.
+    pub graph_cannot_arrive: Option<BTreeSet<NodeKey>>,
 }
 
 /// What a job row says of its task besides its id.
@@ -425,6 +430,7 @@ impl Ledger {
                 policy_logs: with.policy_logs,
                 prior: &prior,
                 refusal_retention_days: with.refusal_retention_days,
+                graph_cannot_arrive: with.graph_cannot_arrive.as_ref(),
             },
         );
         // The task's goal and work kind are not in the run's records: they come from the writer's
@@ -604,11 +610,51 @@ pub fn run_changed(run: &str, cx: &mut App) {
         policy_logs: &logs,
         refusal_retention_days: retention,
         task: task_info(&record, &ledger),
+        graph_cannot_arrive: graph_cannot_arrive(run, &state, cx),
     };
     if let Err(error) = ledger.rebuild_run(&record, &state, &events, &with) {
         log::error!("ledger: rebuilding the rows of run {run}: {error:#}");
     }
     crate::waiting::refresh_waiting(&project, cx);
+}
+
+/// With the wait graph on, the keys of `state`'s prerequisite waits whose arrival is "cannot
+/// arrive": from the writer's last re-evaluation, else the graph, never a latched `Other`
+/// verdict. `None` with the graph off.
+fn graph_cannot_arrive(run: &str, state: &RunState, cx: &App) -> Option<BTreeSet<NodeKey>> {
+    if !crate::wait_graph_runs::enabled(cx) {
+        return None;
+    }
+    let waits = crate::prereq_waits::prereq_waits(cx);
+    Some(
+        state
+            .prereq_waits
+            .keys()
+            .filter(|key| {
+                waits.as_ref().is_some_and(|waits| {
+                    matches!(
+                        waits.arrival(run, key, state, cx),
+                        bongos_unattended_model::prereq::Arrival::CannotArrive(_)
+                    )
+                })
+            })
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Rebuilds the rows of the runs of `project` that wait on a prerequisite, after the wait graph
+/// published (the graph's answer may have changed with no record in the run's log).
+pub(crate) fn rebuild_parked_runs(project: &str, cx: &mut App) {
+    let parked: Vec<String> = crate::prereq_waits::SystemPrereqSources
+        .runs(project, cx)
+        .into_iter()
+        .filter(|facts| !facts.state.prereq_waits.is_empty())
+        .map(|facts| facts.run)
+        .collect();
+    for run in parked {
+        run_changed(&run, cx);
+    }
 }
 
 /// The goal and work kind of the task `run` works on, from the definitions the writer holds.
