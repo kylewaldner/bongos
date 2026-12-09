@@ -121,6 +121,13 @@ impl NodeKind for AgentNodes {
             worktree,
             node_result: try_dir.join("node-result.json"),
             try_dir,
+            workflow: binding.workflow.clone(),
+            project: binding
+                .setup
+                .project
+                .as_ref()
+                .map(|source| source.files_dir.clone()),
+            outcome_channel: definition_node.outcome_channel.is_some(),
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
             session_id: new_id(),
