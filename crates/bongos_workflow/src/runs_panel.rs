@@ -359,6 +359,23 @@ impl RunsPanel {
         self.filters.apply(&self.all(cx))
     }
 
+    /// The wait-graph key of the selected run, which `wait: explain` explains.
+    pub fn selected_item(&self, cx: &App) -> Option<String> {
+        self.selected(cx)
+            .map(|run| bongos_wait_graph::ItemRef::Run(run).key())
+    }
+
+    fn explain_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if bongos_wait_graph::explain_requested(cx) {
+            cx.propagate();
+            return;
+        }
+        match self.selected_item(cx) {
+            Some(item) => bongos_wait_graph::request_explain(item, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
     pub fn filters(&self) -> &Filters {
         &self.filters
     }
@@ -533,6 +550,11 @@ impl Render for RunsPanel {
             )
             .on_action(
                 cx.listener(|this, _: &menu::Confirm, window, cx| this.open_selected(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &bongos_wait_graph::Explain, window, cx| {
+                    this.explain_selected(window, cx)
+                }),
             )
             .on_key_down(cx.listener(Self::on_key))
             .size_full()

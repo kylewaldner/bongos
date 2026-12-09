@@ -263,6 +263,10 @@ impl LanesViewSection for PokeSection {
         vec!["gpu: 1 of 2 in use".to_string()]
     }
 
+    fn explain_item(&self, row: usize) -> Option<String> {
+        (row == 0).then(|| "request:1.2/3".to_string())
+    }
+
     fn decorate(&self, element: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
         use gpui::InteractiveElement as _;
         let pokes = self.pokes.clone();
@@ -623,4 +627,48 @@ async fn a_section_action_runs_the_handler_registered_for_its_name(cx: &mut Test
         assert!(!SectionActions::run("queue: show", "fixes", window, cx));
     });
     assert_eq!(*ran.lock().unwrap(), ["nightly"]);
+}
+
+#[gpui::test]
+async fn explain_on_a_lane_row_asks_for_its_task(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let source = Rc::new(LiveSource {
+        status: std::cell::RefCell::new(working_status("leaf")),
+        changes: Default::default(),
+    });
+    let view = open_view(source, &workspace, cx);
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| view.set_point(0, window, cx));
+    cx.dispatch_action(bongos_wait_graph::Explain);
+    cx.run_until_parked();
+    let key = cx.update(|_, cx| bongos_wait_graph::take_explain_request(cx));
+    assert_eq!(key.as_deref(), Some("task:leaf"));
+}
+
+#[gpui::test]
+async fn explain_on_a_section_row_asks_for_the_item_it_names(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    cx.update(|_, cx| {
+        LanesViewSections::register(
+            Arc::new(PokeSection {
+                pokes: Arc::new(AtomicUsize::new(0)),
+            }),
+            cx,
+        );
+    });
+    let source = Rc::new(LiveSource {
+        status: std::cell::RefCell::new(working_status("leaf")),
+        changes: Default::default(),
+    });
+    let view = open_view(source, &workspace, cx);
+    cx.run_until_parked();
+    // Two lane rows, then the section's row.
+    view.update_in(cx, |view, window, cx| view.set_point(2, window, cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.point(), Some(PointRow::Section(0, 0)));
+    });
+    cx.dispatch_action(bongos_wait_graph::Explain);
+    cx.run_until_parked();
+    let key = cx.update(|_, cx| bongos_wait_graph::take_explain_request(cx));
+    assert_eq!(key.as_deref(), Some("request:1.2/3"));
 }
