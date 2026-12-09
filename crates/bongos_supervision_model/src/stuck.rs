@@ -162,18 +162,47 @@ fn stuck_owners(snap: &Snapshot) -> Vec<(&Owner, StuckKind, Option<&Run>, Timest
     out
 }
 
+/// The estimate row of `run` when it comes from earlier jobs, with the number of those jobs.
+fn history_estimate<'a>(
+    snap: &'a Snapshot,
+    run: &str,
+) -> Option<(&'a crate::snapshot::EstimateEntry, u32)> {
+    let row = snap.estimates.iter().find(|row| row.run == run)?;
+    let crate::estimate::EstimateSource::History { n } = row.source else {
+        return None;
+    };
+    Some((row, n))
+}
+
+/// The limit of `run` (the estimate plus margin, else `stuck_hold_hours`) in milliseconds.
+pub fn limit_ms(snap: &Snapshot, run: Option<&str>, stuck_hold_hours: u64) -> i64 {
+    match run.and_then(|run| history_estimate(snap, run)) {
+        Some((row, _)) => row.estimate + row.margin,
+        None => stuck_hold_hours as i64 * HOUR_MS,
+    }
+}
+
+/// The run of a wait graph item key (`run:<id>`, `lane:<id>` or `task:<id>`): the run itself, or
+/// the run of the job its lane (or the task's owner lane) runs.
+pub fn item_run(snap: &Snapshot, item: &str) -> Option<String> {
+    let (kind, id) = item.split_once(':')?;
+    match kind {
+        "run" => Some(id.to_string()),
+        "lane" => run_of(snap, id).map(|run| run.id.clone()),
+        "task" => {
+            let owner = snap.owners.iter().find(|owner| owner.task == id)?;
+            run_of(snap, &owner.lane).map(|run| run.id.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Every (stuck owner, thing held that someone waits for) at `now`, with whether the owner is past
 /// its limit; `stuck_hold_hours` is `watch.stuck_hold_hours`.
 pub fn entries(snap: &Snapshot, stuck_hold_hours: u64, now: Timestamp) -> Vec<StuckEntry> {
     let mut out = Vec::new();
     for (owner, kind, run, since) in stuck_owners(snap) {
-        let estimate = run.and_then(|run| snap.estimates.iter().find(|row| row.run == run.id));
-        let (limit, over) = match estimate.and_then(|row| {
-            let crate::estimate::EstimateSource::History { n } = row.source else {
-                return None;
-            };
-            Some((row, n))
-        }) {
+        let (limit, over) = match run.and_then(|run| history_estimate(snap, &run.id)) {
             Some((row, n)) => (
                 Limit::Estimate {
                     estimate: row.estimate,
