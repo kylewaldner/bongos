@@ -7,9 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
-use bongos_pools_model::{Blockers, Hold, PoolTable, blocking_holds};
+use bongos_pools_model::{Blockers, Hold, OwnerEdge, PoolTable, blocking_holds};
 use bongos_wait_graph::{EdgeSource, WaitGraph, WaitGraphSettings};
 use bongos_wait_graph_model::{Edge, EdgeKind, Facts, ItemRef, Mode, Target};
 use gpui::{App, Task};
@@ -205,6 +206,16 @@ struct Registered {
 
 impl gpui::Global for Registered {}
 
+/// Makes the broker's deadlock check count the owner edges in `cell` (the wait graph's latest
+/// snapshot; empty with the wait graph off). A poisoned lock still yields its edges.
+pub fn wire_owner_edges(broker: &crate::broker::PoolBroker, cell: Arc<RwLock<Vec<OwnerEdge>>>) {
+    broker.set_extra_edges(Arc::new(move || {
+        cell.read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }));
+}
+
 /// Registers the pool source once `pools.enabled` registered the pools, the setting is on and the
 /// wait graph is installed. Each broker's events poke the graph about its project.
 pub(crate) fn sync(cx: &mut App) {
@@ -221,7 +232,11 @@ pub(crate) fn sync(cx: &mut App) {
     cx.default_global::<Registered>().source = true;
     WaitGraph::register_source(Rc::new(PoolsSource), cx);
     let async_cx = cx.to_async();
+    let edges = WaitGraph::owner_edges_cell(cx);
     brokers.on_insert(move |broker| {
+        if let Some(cell) = &edges {
+            wire_owner_edges(broker, cell.clone());
+        }
         let project = broker.project().id.clone();
         let async_cx = async_cx.clone();
         broker.subscribe(move |_event| {
