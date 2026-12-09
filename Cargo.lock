@@ -2068,6 +2068,7 @@ dependencies = [
  "bongos_linear",
  "bongos_markdown",
  "bongos_mcp",
+ "bongos_mcp_model",
  "bongos_minibuffer",
  "bongos_navigation",
  "bongos_net",
