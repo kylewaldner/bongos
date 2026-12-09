@@ -664,3 +664,180 @@ async fn a_note_header_left_behind_by_a_rebind_is_put_right_on_open(cx: &mut Tes
     assert_eq!(note(&seeded), note_text(4, 6));
     assert_eq!(state_of(&tab, cx, "parse"), Some(Resolution::Ok));
 }
+
+#[gpui::test]
+async fn a_file_changed_after_the_pass_makes_the_rebind_refuse(cx: &mut TestAppContext) {
+    init(cx);
+    cx.executor().allow_parking();
+    let seeded = seed();
+    let (tab, cx) = open_tab(cx, &seeded);
+    save_file(&tab, &seeded, "src/lib.rs", LIB_SHIFTED, cx);
+    wait(cx, DEBOUNCE_MS);
+    assert_eq!(state_of(&tab, cx, "parse"), moved(4, 6));
+    // The file changes again, with no event: the last pass still proposes lines 4-6.
+    let shifted_more = format!("// zero\n{LIB_SHIFTED}");
+    write(&seeded.code.join("src/lib.rs"), shifted_more);
+    tab.view.update(cx, |view, cx| {
+        view.select_box(Some("parse".to_string()), false, cx)
+    });
+    tab.view
+        .update(cx, |view, cx| view.rebind_selected(cx))
+        .await;
+    cx.run_until_parked();
+    let error = tab
+        .view
+        .read_with(cx, |view, _| view.error().map(str::to_string));
+    assert!(error.unwrap().contains("moved again, try again"));
+    assert_eq!(
+        std::fs::read_to_string(canvas_path(&seeded.task, "flow")).unwrap(),
+        render(&flow())
+    );
+    assert_eq!(note(&seeded), note_text(2, 4));
+}
+
+#[gpui::test]
+async fn a_rebind_while_another_runs_says_so(cx: &mut TestAppContext) {
+    init(cx);
+    cx.executor().allow_parking();
+    let seeded = seed();
+    let (tab, cx) = open_tab(cx, &seeded);
+    tab.view.update(cx, |view, cx| {
+        view.select_box(Some("other".to_string()), false, cx)
+    });
+    let first = tab.view.update(cx, |view, cx| {
+        view.rebind_selected_to("src/lib.rs".to_string(), 6, 7, cx)
+    });
+    let second = tab.view.update(cx, |view, cx| {
+        view.rebind_selected_to("src/lib.rs".to_string(), 1, 2, cx)
+    });
+    second.await;
+    let error = tab
+        .view
+        .read_with(cx, |view, _| view.error().map(str::to_string));
+    assert!(error.unwrap().contains("already running"));
+    first.await;
+    cx.run_until_parked();
+    assert_eq!(code_of(&on_disk(&seeded), "other").start_line, 6);
+}
+
+// The code editor's selection, through the workspace action.
+
+fn init_workspace(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        language::language_settings::AllLanguageSettings::register(cx);
+        editor::init(cx);
+        project::project_settings::ProjectSettings::register(cx);
+        project::WorktreeSettings::register(cx);
+        workspace::WorkspaceSettings::register(cx);
+    });
+}
+
+/// A workspace with the diagram tab on `flow` and the editor on `src/lib.rs` in front.
+async fn open_with_editor<'a>(
+    cx: &'a mut TestAppContext,
+    seeded: &Seeded,
+) -> (
+    Tab,
+    Entity<Workspace>,
+    Entity<Editor>,
+    &'a mut VisualTestContext,
+) {
+    init_workspace(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        &seeded.code,
+        serde_json::json!({ "src": { "lib.rs": LIB } }),
+    )
+    .await;
+    let store = cx.update(|cx| DiagramStore::install(fs.clone(), cx));
+    store.update(cx, |store, _| store.set_state_dir(seeded.state.clone()));
+    let project = project::Project::test(fs.clone(), [seeded.code.as_path()], cx).await;
+    let window = cx.add_window(|window, cx| Workspace::test_new(project, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(*window, cx).into_mut();
+    let view = cx.new({
+        let (store, task, code) = (store.clone(), seeded.task.clone(), seeded.code.clone());
+        move |cx| {
+            let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx);
+            view.set_code_root(Some(code));
+            view
+        }
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx)
+    });
+    cx.run_until_parked();
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_abs_path(
+            seeded.code.join("src/lib.rs"),
+            workspace::OpenOptions::default(),
+            window,
+            cx,
+        )
+    });
+    let editor = opened.await.unwrap().downcast::<Editor>().unwrap();
+    cx.run_until_parked();
+    (Tab { view, store, fs }, workspace, editor, cx)
+}
+
+fn select(editor: &Entity<Editor>, from: (u32, u32), to: (u32, u32), cx: &mut VisualTestContext) {
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(
+            editor::SelectionEffects::default(),
+            window,
+            cx,
+            |selections| {
+                selections
+                    .select_ranges([text::Point::new(from.0, from.1)..text::Point::new(to.0, to.1)])
+            },
+        );
+    });
+}
+
+async fn rebind_other_to_selection(
+    from: (u32, u32),
+    to: (u32, u32),
+    cx: &mut TestAppContext,
+) -> CodeBinding {
+    let seeded = seed();
+    let (tab, workspace, editor, cx) = open_with_editor(cx, &seeded).await;
+    cx.executor().allow_parking();
+    tab.view.update(cx, |view, cx| {
+        view.select_box(Some("other".to_string()), false, cx)
+    });
+    select(&editor, from, to, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.active_item_as::<Editor>(cx).is_some());
+        rebind(workspace, false, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        tab.view
+            .read_with(cx, |view, _| view.error().map(str::to_string)),
+        None
+    );
+    code_of(&on_disk(&seeded), "other")
+}
+
+#[gpui::test]
+async fn b_in_an_editor_binds_the_selected_lines_of_the_file_under_the_root(
+    cx: &mut TestAppContext,
+) {
+    let other = rebind_other_to_selection((5, 0), (6, 1), cx).await;
+    assert_eq!(
+        (other.path.as_str(), other.start_line, other.end_line),
+        ("src/lib.rs", 6, 7)
+    );
+    assert_eq!(other.snippet, save_code().snippet);
+}
+
+#[gpui::test]
+async fn a_selection_ending_at_column_zero_leaves_that_line_out(cx: &mut TestAppContext) {
+    let other = rebind_other_to_selection((1, 0), (4, 0), cx).await;
+    assert_eq!(
+        (other.path.as_str(), other.start_line, other.end_line),
+        ("src/lib.rs", 2, 4)
+    );
+    assert_eq!(other.snippet, parse_code().snippet);
+}

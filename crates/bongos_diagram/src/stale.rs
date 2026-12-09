@@ -221,6 +221,7 @@ pub fn rebound(
                 new.symbol = None;
             }
             new.path = path.to_string();
+            new.proposal = None;
             new.start_line = start;
             new.end_line = end;
             if new.snippet.is_some() {
@@ -323,6 +324,27 @@ fn rewrite_box_note(
             None
         }
     }
+}
+
+/// Like [`rewrite_box_note`], but a failed rewrite gives the note's key as the error.
+fn try_rewrite_box_note(
+    task_dir: &Path,
+    slug: &str,
+    node: &Node,
+    code: &CodeBinding,
+) -> Result<(), String> {
+    let Target::Existing(key) = box_notes::target_of(task_dir, slug, node) else {
+        return Ok(());
+    };
+    let Some(file) = box_notes::note_file(task_dir, &key) else {
+        return Ok(());
+    };
+    rewrite_note_header(&file, &node.id, code)
+        .map(|_| ())
+        .map_err(|error| {
+            log::warn!("could not rewrite the header of {key}: {error}");
+            key
+        })
 }
 
 /// The text `diagram: list stale` shows: each moved and stale box, or that there are none.
@@ -456,9 +478,9 @@ impl DiagramView {
     /// Watches `dir` for changes of the bound files in it.
     fn watch(&self, dir: PathBuf, cx: &mut Context<Self>) -> Task<()> {
         let fs = self.store.read(cx).fs();
-        let latency = debounce(cx);
         cx.spawn(async move |this, cx| {
-            let (mut events, _watcher) = fs.watch(&dir, latency).await;
+            // No latency of the watcher's own: `schedule_recheck` is the one debounce.
+            let (mut events, _watcher) = fs.watch(&dir, Duration::ZERO).await;
             while let Some(batch) = events.next().await {
                 let Ok(hit) = this.read_with(cx, |this, _| {
                     batch
@@ -585,7 +607,7 @@ impl DiagramView {
                         end_line,
                     },
             }) => {
-                let target = (id, path.clone(), *start_line, *end_line);
+                let target = (id, path.clone(), *start_line, *end_line, true);
                 self.rebind(vec![target], cx)
             }
             Some(LiveBinding {
@@ -605,7 +627,7 @@ impl DiagramView {
 
     /// `C-u b`: gives every moved box the lines it proposes, in one write of the canvas.
     pub fn rebind_all_moved(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        let targets: Vec<(String, String, u32, u32)> = self
+        let targets: Vec<(String, String, u32, u32, bool)> = self
             .stale
             .live
             .iter()
@@ -616,7 +638,7 @@ impl DiagramView {
                         start_line,
                         end_line,
                     },
-                ) => Some((id.to_string(), path.clone(), *start_line, *end_line)),
+                ) => Some((id.to_string(), path.clone(), *start_line, *end_line, true)),
                 _ => None,
             })
             .collect();
@@ -638,7 +660,7 @@ impl DiagramView {
         let Some(id) = self.selected.clone() else {
             return self.rebind_failed("select a box first".to_string(), cx);
         };
-        self.rebind(vec![(id, path, start, end)], cx)
+        self.rebind(vec![(id, path, start, end, false)], cx)
     }
 
     fn rebind_failed(&mut self, message: String, cx: &mut Context<Self>) -> Task<()> {
@@ -651,11 +673,11 @@ impl DiagramView {
     /// box's note header.
     fn rebind(
         &mut self,
-        targets: Vec<(String, String, u32, u32)>,
+        targets: Vec<(String, String, u32, u32, bool)>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         if self.stale.rebinding {
-            return Task::ready(());
+            return self.rebind_failed("a rebind is already running".to_string(), cx);
         }
         let Some(diagram) = self.diagram.clone() else {
             return self.rebind_failed(NO_DIAGRAM_MESSAGE.to_string(), cx);
@@ -664,12 +686,12 @@ impl DiagramView {
             return self.rebind_failed("the task has no code root".to_string(), cx);
         };
         let mut jobs = Vec::new();
-        for (id, path, start, end) in targets {
+        for (id, path, start, end, proposed) in targets {
             let Some(node) = diagram.nodes.iter().find(|node| node.id == id) else {
                 return self.rebind_failed(format!("the diagram has no box {id}"), cx);
             };
             let code = node.bongos.as_ref().and_then(|meta| meta.code.clone());
-            jobs.push((id, code, path, start, end));
+            jobs.push((id, code, path, start, end, proposed));
         }
         self.stale.rebinding = true;
         self.error = None;
@@ -680,11 +702,25 @@ impl DiagramView {
         );
         let edits = cx.background_spawn(async move {
             let mut edits = Vec::new();
-            for (id, code, path, start, end) in jobs {
+            for (id, code, path, start, end, proposed) in jobs {
                 let file = bound_file(&root, &path)
                     .ok_or_else(|| format!("{path} is not a path in the code root"))?;
                 let text = std::fs::read_to_string(&file)
                     .map_err(|error| format!("could not read {path}: {error}"))?;
+                // The file may have changed since the pass that proposed the lines.
+                let still_moved = match (&code, proposed) {
+                    (Some(code), true) => {
+                        resolve_read(code, Ok(&text))
+                            == Resolution::Moved {
+                                start_line: start,
+                                end_line: end,
+                            }
+                    }
+                    _ => true,
+                };
+                if !still_moved {
+                    return Err(format!("the code of {id} moved again, try again"));
+                }
                 let new = rebound(code.as_ref(), &path, start, end, &text)
                     .ok_or_else(|| format!("lines {start}-{end} are not in {path}"))?;
                 edits.push(DiagramEdit::Rebind {
@@ -695,7 +731,7 @@ impl DiagramView {
             Ok::<_, String>(edits)
         });
         cx.spawn(async move |this, cx| {
-            let result: Result<(), String> = async {
+            let result: Result<Vec<String>, String> = async {
                 let edits = edits.await?;
                 let rebound: Vec<String> = edits
                     .iter()
@@ -708,25 +744,35 @@ impl DiagramView {
                 let write = store.update(cx, |store, cx| store.edit(&task_dir, &slug, edits, cx));
                 let written = write.await.map_err(|error| error.to_string())?;
                 let notes = cx.background_spawn(async move {
+                    let mut failed = Vec::new();
                     for node in written
                         .nodes
                         .iter()
                         .filter(|node| rebound.contains(&node.id))
                     {
                         if let Some(code) = node.bongos.as_ref().and_then(|meta| meta.code.as_ref())
+                            && let Err(key) = try_rewrite_box_note(&task_dir, &slug, node, code)
                         {
-                            rewrite_box_note(&task_dir, &slug, node, code);
+                            failed.push(key);
                         }
                     }
+                    failed
                 });
-                notes.await;
-                Ok(())
+                Ok(notes.await)
             }
             .await;
             this.update(cx, |this, cx| {
                 this.stale.rebinding = false;
-                if let Err(message) = result {
-                    this.rebind_failed(message, cx).detach();
+                match result {
+                    Err(message) => this.rebind_failed(message, cx).detach(),
+                    Ok(failed) if !failed.is_empty() => {
+                        this.error = Some(format!(
+                            "Rebound, but the header of {} could not be updated; it is fixed the next time the diagram opens",
+                            failed.join(", ")
+                        ));
+                        cx.notify();
+                    }
+                    Ok(_) => {}
                 }
                 this.recheck(cx);
             })
