@@ -2013,6 +2013,9 @@ async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::Close",
             "diagram::AddNote",
             "diagram::ShowNotes",
+            "diagram::ListStale",
+            "diagram::Rebind",
+            "diagram::RebindAllMoved",
             "diagram::Focus",
             "diagram::FocusNext",
             "diagram::FocusPrevious",
@@ -2212,6 +2215,27 @@ async fn diagram_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut Tes
     assert!(!workspace.read_with(cx, |workspace, _| {
         workspace.notification_ids().contains(&id)
     }));
+
+    // The stale actions work from anywhere; with no diagram open they say so.
+    for name in [
+        "diagram::ListStale",
+        "diagram::Rebind",
+        "diagram::RebindAllMoved",
+    ] {
+        workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+        multi_workspace
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(cx.build_action(name, None).unwrap(), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            workspace.read_with(cx, |workspace, _| workspace
+                .notification_ids()
+                .contains(&id)),
+            "{name} says no diagram is open"
+        );
+    }
 }
 
 #[gpui::test]

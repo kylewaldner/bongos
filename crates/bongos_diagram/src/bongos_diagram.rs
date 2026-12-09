@@ -30,6 +30,7 @@ pub mod watcher;
 
 pub use actions::{DiagramToast, action_types, init_palette, register, review};
 pub use settings::DiagramSettings;
+pub use view::stale;
 
 use bongos_emacs::prefix_arg::{Meaning, declare};
 use gpui::App;

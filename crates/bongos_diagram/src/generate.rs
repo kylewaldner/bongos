@@ -492,7 +492,7 @@ fn open_generated(
 }
 
 /// The code root of the task `id`, or `None`.
-fn root_of(id: &str, cx: &App) -> Option<PathBuf> {
+pub(crate) fn root_of(id: &str, cx: &App) -> Option<PathBuf> {
     let tree = bongos_work::WorkStore::global(cx)?.read(cx).snapshot()?;
     let repositories = bongos_work::WorkSettings::get_global(cx)
         .repositories
