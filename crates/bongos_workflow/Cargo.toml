@@ -52,6 +52,7 @@ workspace.workspace = true
 [dev-dependencies]
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_builder_model.workspace = true
+bongos_review_model.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
 bongos_workflow_model = { workspace = true, features = ["test-support"] }
 ctor.workspace = true
@@ -61,5 +62,6 @@ gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 semver.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+smol.workspace = true
 tempfile.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

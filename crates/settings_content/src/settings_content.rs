@@ -328,6 +328,9 @@ pub struct SettingsContent {
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
 
+    /// Settings for Review mode: reviewing a pull request in the editor.
+    pub review: Option<ReviewSettingsContent>,
+
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
 
@@ -2551,6 +2554,114 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: 1000
     pub live_write_ms: Option<u32>,
+}
+
+/// Where the review panes sit.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewLayout {
+    /// Beside the diff.
+    #[default]
+    Right,
+    /// Under the diff.
+    Bottom,
+}
+
+/// How the review file list shows the changed files.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewFileList {
+    /// A flat list.
+    #[default]
+    List,
+    /// A tree of folders.
+    Tree,
+}
+
+/// Settings for Review mode (user level only).
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ReviewSettingsContent {
+    /// Whether Review mode is on. While false every review command is hidden and only says
+    /// "Review mode is off (review.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The GitHub command line program.
+    ///
+    /// Default: "gh"
+    pub gh_command: Option<String>,
+    /// Seconds a `gh` call may run.
+    ///
+    /// Default: 30
+    pub gh_timeout_seconds: Option<u32>,
+    /// Where the review panes sit.
+    ///
+    /// Default: right
+    pub layout: Option<ReviewLayout>,
+    /// How the file list shows the changed files.
+    ///
+    /// Default: list
+    pub file_list: Option<ReviewFileList>,
+    /// Whether the artifacts strip is shown.
+    ///
+    /// Default: true
+    pub show_artifacts_strip: Option<bool>,
+    /// Seconds after which an open review refreshes itself.
+    ///
+    /// Default: 60
+    pub refresh_after_seconds: Option<u32>,
+    /// How many changed files are loaded ahead of being viewed.
+    ///
+    /// Default: 40
+    pub eager_load_files: Option<u32>,
+    /// A file with more changed lines than this starts collapsed.
+    ///
+    /// Default: 1500
+    pub collapse_changed_lines: Option<u32>,
+    /// A file with more bytes than this starts collapsed.
+    ///
+    /// Default: 1048576
+    pub collapse_file_bytes: Option<u64>,
+    /// Glob patterns of generated files, which start collapsed.
+    ///
+    /// Default: ["*.lock", "package-lock.json", "*.min.js", "*.snap"]
+    pub generated_patterns: Option<Vec<String>>,
+    /// Names of the workflows offered to run on a review.
+    ///
+    /// Default: ["explain PR", "PR risk findings", "full PR review"]
+    pub workflows: Option<Vec<String>>,
+    /// The folder holding the git mirrors of reviewed repositories. Null means the review
+    /// folder under the data directory.
+    ///
+    /// Default: null
+    pub mirror_dir: Option<String>,
 }
 
 /// Settings for confining jobs to their job tree, scratch directory and declared directories.

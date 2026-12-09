@@ -1810,6 +1810,87 @@ When `notes.open_default_with_chat` is true (the default), a chat that starts or
 task's default note beside it and keeps focus. Written note references in prompts files and notes are
 marked when they point at no note.
 
+## Review mode
+
+Review mode reads a GitHub pull request in a tab and keeps your review notes beside it. It is on by
+default; `review.enabled` turns it off, and while it is off the review commands are hidden from the
+command palette and only say `Review mode is off (review.enabled)`.
+
+**Entry.** `task: new review` (`C-c w r`) asks for a pull request URL such as
+`https://github.com/acme/billing/pull/418`, makes a review task in the project whose repository has
+that pull request, starts the task (its own worktree on the pull request's head), opens the Review
+tab and then the start dialog. The start dialog offers the workflows of `review.workflows` (key `1`
+to `4` picks a row, RET starts) or `None, just review`. `review: start`, `open`, `exit`, `switch pr`
+and `run workflow` come back to it later; a task with several pull requests (a stack) asks which one
+first.
+
+**Layout.** The tab shows, top to bottom, a top bar (number, title, state, the base branch, the pull
+request it is stacked on, head, checks, age), a strip of artifacts (the explanation and findings
+workflows write, and `notes.md`; a stale one is marked, a human-only one is locked), then three
+columns: the files, a unified diff with the review threads and your notes drawn between its lines,
+and the description with the threads list. `review: toggle layout` (`C-c r l`) moves the right
+column under the diff. A stacked pull request is diffed against the branch it is stacked on;
+`review: diff against trunk` (`C-c r t`) shows the cumulative diff, labelled. `review.file_list`,
+`review.show_artifacts_strip`, `review.collapse_changed_lines`, `review.generated_patterns` and the
+others are on the settings page.
+
+**Notes.** A note is a heading in `notes.md`, in the pull request's folder of the task
+(`review/<owner>/<repo>/<number>/notes.md`):
+
+````markdown
+# Review notes: acme/billing#418
+
+## Rounds half-up
+file: src/money.rs:42-44, new, 9f3c2ab1
+id: n1 · by: kyle · state: draft
+```snippet
+    let cents = (amount * 100.0).round();
+```
+
+Rounds half-up, the spec says half-even.
+
+### Verdict
+by: agent · checked: 5d1c
+Correct: `round()` rounds half away from zero.
+````
+
+`file: pr` (or no `file:` line) is a note on the whole pull request. A note with no `by:` is the
+agent's. You and your agents both write the file; an edit from outside shows in the tab at once. A
+note whose line left the diff when the head moved is marked stale. `review: add note` (`C-c r a`)
+writes one; the note stays on your machine until you post it.
+
+**Posting.** Nothing reaches GitHub on its own. A reply, a resolve, a new thread, a posted note and a
+submitted review are each a command you run in a window, and each asks first (`y` posts, anything
+else does not). No agent tool or workflow can post. `review: submit` (`C-c r S`) opens a dialog
+with a verdict (comment, approve, request changes) and a summary; notes whose line left the diff are
+added to the review body as `path:line`, and the other unposted notes can be posted as threads from
+the dialog, each at once.
+
+**GitHub login.** bongos reads and writes GitHub only through the GitHub CLI and git. Install it and run
+`gh auth login`; a tab with no CLI, or a logged-out one, shows the fix in a banner, and notes keep
+saving. `review.gh_command` names another program and `review.gh_timeout_seconds` bounds a call.
+
+**Keys** (Emacs base; `C-c r` then):
+
+| Key | Command |
+|---|---|
+| `s` `o` `q` | start, open, exit |
+| `p` `t` `T` `l` | switch pull request, diff against trunk, threads list, toggle layout |
+| `g` `S` | refresh, submit |
+| `a` `A` `E` `x` `P` | add note, add pull request note, edit note, discard note, post note |
+| `n` `N` `F` `k` | next note, previous note, open `notes.md`, prune discarded notes |
+| `r` `c` `X` `u` | reply, new thread, resolve, unresolve |
+| `w` `R` `i` `Z` | run workflow, regenerate artifact, show artifacts, toggle the strip |
+| `D` `h` `f` `;` `e` `b` | description, ask the agent, open in editor, all files, expand context, open in browser |
+
+In the file list, `t` toggles the file tree. In the diff: `n` `p` move by hunk, `N` `P` by file, `]` `[` by thread, `v` marks the file viewed, `o`
+opens it in an editor, and `e`, `d`, `s` edit, discard and post the note at point. In a note or reply
+editor, `C-c C-c` saves and `C-c C-k` cancels; in the submit dialog `C-c C-c` submits, `C-x C-s`
+saves the summary as a draft and `C-g` closes it.
+
+**Privacy.** bongos itself contacts GitHub only through `gh` and git: every `gh api` call names
+`github.com`, `GH_HOST` is ignored, and bongos never reads or stores a token.
+
 ## Rich markdown
 
 A markdown file (`.md`) opens in the live view: the text is set in the UI font at 16 px (it follows

@@ -1,0 +1,14 @@
+{
+  "data": {
+    "addPullRequestReviewThreadReply": {
+      "comment": {
+        "id": "PRRC_kwDOAAABd9",
+        "author": { "login": "octo-dev" },
+        "body": "--flag @/etc/passwd",
+        "createdAt": "2026-03-04T12:00:00Z",
+        "url": "https://github.com/acme/billing/pull/418#discussion_r109",
+        "viewerDidAuthor": true
+      }
+    }
+  }
+}

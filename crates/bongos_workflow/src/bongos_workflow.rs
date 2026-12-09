@@ -198,6 +198,8 @@ mod sandbox_scenario_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod shipped_review_tests;
+#[cfg(test)]
 mod shipped_tests;
 #[cfg(test)]
 mod verify_runtime_tests;

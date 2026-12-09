@@ -273,7 +273,7 @@ fn has_role(todos: &[Todo], role: TodoRole) -> bool {
 }
 
 fn is_pr_kind(kind: Kind) -> bool {
-    matches!(kind, Kind::PrShip | Kind::PrMerge)
+    matches!(kind, Kind::PrShip | Kind::PrMerge | Kind::Review)
 }
 
 /// Whether a hold keeps the task from Done.

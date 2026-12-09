@@ -401,4 +401,11 @@
       "p": "menu::SelectPrevious",
     },
   },
+  // The file list of the Review tab.
+  {
+    "context": "ReviewFiles",
+    "bindings": {
+      "t": "review::ToggleFileTree", // files as a list or a tree
+    },
+  },
 ]

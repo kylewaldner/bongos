@@ -67,6 +67,21 @@ fn new_child_under_a_group_gets_the_default_todos_and_a_history_entry() {
     );
 }
 
+#[test]
+fn a_new_review_leaf_gets_the_prepare_and_review_todos() {
+    let t = tree(vec![pr_ship("a")]);
+    let new = NewTask {
+        kind: Some(Kind::Review),
+        ..goal("Review the proration change")
+    };
+    let change = new_child(&t, &ctx(), &id_of(&t, "p"), new).unwrap();
+    let file = change.file().unwrap();
+    assert_eq!(file.kind, Kind::Review);
+    let names: Vec<&str> = file.todos.iter().map(|todo| todo.name.as_str()).collect();
+    assert_eq!(names, ["prepare", "review"]);
+    assert_eq!(kind_name(Kind::Review), "review");
+}
+
 fn refusal(outcome: Outcome) -> String {
     outcome.expect_err("the command should be refused")
 }

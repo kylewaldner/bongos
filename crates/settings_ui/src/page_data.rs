@@ -86,6 +86,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
             bongos_pools::effective_settings(cx),
         ),
         project_repository_page(),
+        review_page(),
         chats_page(),
         developer_page(cx),
     ]
@@ -2378,6 +2379,269 @@ fn project_repository_page() -> SettingsPage {
     SettingsPage {
         title: "Project repository",
         items: concat_sections!(@vec, settings_section(), keys_section()).into(),
+    }
+}
+
+/// The Review mode page: every `review.*` setting with its default in the description.
+fn review_page() -> SettingsPage {
+    fn settings_section() -> [SettingsPageItem; 14] {
+        [
+            SettingsPageItem::SectionHeader("Review mode"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Review Mode",
+                description: "Whether Review mode is on. While it is off every review command is hidden and only says that Review mode is off. Default: true.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.enabled"),
+                    pick: |settings_content| settings_content.review.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "GitHub Command",
+                description: "The GitHub command line program. Default: \"gh\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.gh_command"),
+                    pick: |settings_content| settings_content.review.as_ref()?.gh_command.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().gh_command = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "GitHub Timeout Seconds",
+                description: "Seconds a gh call may run. Default: 30.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.gh_timeout_seconds"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .gh_timeout_seconds
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .gh_timeout_seconds = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Layout",
+                description: "Where the review panes sit: right or bottom. Default: \"right\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.layout"),
+                    pick: |settings_content| settings_content.review.as_ref()?.layout.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().layout = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "File List",
+                description: "How the file list shows the changed files: list or tree. Default: \"list\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.file_list"),
+                    pick: |settings_content| settings_content.review.as_ref()?.file_list.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().file_list = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Artifacts Strip",
+                description: "Whether the artifacts strip is shown. Default: true.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.show_artifacts_strip"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .show_artifacts_strip
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .show_artifacts_strip = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Refresh After Seconds",
+                description: "Seconds after which an open review refreshes itself. Default: 60.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.refresh_after_seconds"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .refresh_after_seconds
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .refresh_after_seconds = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Eager Load Files",
+                description: "How many changed files are loaded ahead of being viewed. Default: 40.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.eager_load_files"),
+                    pick: |settings_content| {
+                        settings_content.review.as_ref()?.eager_load_files.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .eager_load_files = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Collapse Changed Lines",
+                description: "A file with more changed lines than this starts collapsed. Default: 1500.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.collapse_changed_lines"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .collapse_changed_lines
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .collapse_changed_lines = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Collapse File Bytes",
+                description: "A file with more bytes than this starts collapsed. Default: 1048576.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.collapse_file_bytes"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .collapse_file_bytes
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .collapse_file_bytes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Generated File Patterns",
+                description: "Glob patterns of generated files, which start collapsed. Edit in settings.json. Default: [\"*.lock\", \"package-lock.json\", \"*.min.js\", \"*.snap\"].",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("review.generated_patterns"),
+                        pick: |settings_content| {
+                            settings_content
+                                .review
+                                .as_ref()?
+                                .generated_patterns
+                                .as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content
+                                .review
+                                .get_or_insert_default()
+                                .generated_patterns = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Workflows",
+                description: "Names of the workflows offered to run on a review. Edit in settings.json. Default: [\"explain PR\", \"PR risk findings\", \"full PR review\"].",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("review.workflows"),
+                        pick: |settings_content| {
+                            settings_content.review.as_ref()?.workflows.as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content.review.get_or_insert_default().workflows = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Notes Mirror Folder",
+                description: "The folder holding the git mirrors of reviewed repositories. Empty means the review folder under the data directory. Default: null.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.mirror_dir"),
+                    pick: |settings_content| settings_content.review.as_ref()?.mirror_dir.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().mirror_dir = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    SettingsPage {
+        title: "Review mode",
+        items: concat_sections!(@vec, settings_section()).into(),
     }
 }
 
@@ -13195,6 +13459,52 @@ mod tests {
             assert!(keys.iter().any(|listed| listed == key), "{key}");
         }
         assert_eq!(keys.len(), 17);
+    }
+
+    /// The Review mode page has an item for every `review.*` key of `default.json`, and each
+    /// description names the default.
+    #[test]
+    fn test_review_page_lists_every_key_with_its_default() {
+        fn shown(value: &serde_json::Value) -> String {
+            match value {
+                serde_json::Value::String(text) => format!("\"{text}\""),
+                serde_json::Value::Array(items) => {
+                    let items: Vec<String> = items.iter().map(shown).collect();
+                    format!("[{}]", items.join(", "))
+                }
+                other => other.to_string(),
+            }
+        }
+        let page = review_page();
+        assert_eq!(page.title, "Review mode");
+        let items: Vec<(&str, &str)> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    Some((item.field.json_path()?, item.description))
+                }
+                _ => None,
+            })
+            .collect();
+        // Read as plain JSON: a `null` default (`mirror_dir`) is a key too.
+        let (default, _) = settings::parse_json::<serde_json::Value>(&settings::default_settings());
+        let default = default.expect("default.json parses");
+        let keys = default["review"].as_object().unwrap();
+        assert_eq!(items.len(), keys.len(), "{items:?}");
+        for (key, value) in keys {
+            let path = format!("review.{key}");
+            let (_, description) = items
+                .iter()
+                .find(|(listed, _)| *listed == path)
+                .unwrap_or_else(|| panic!("no item for {path}"));
+            let default_text = format!("Default: {}.", shown(value));
+            assert!(
+                description.contains(&default_text),
+                "{path}: {description:?} lacks {default_text:?}"
+            );
+        }
+        assert_eq!(keys["enabled"], serde_json::json!(true));
     }
 
     #[test]
