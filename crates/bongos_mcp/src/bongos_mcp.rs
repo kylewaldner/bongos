@@ -5,6 +5,8 @@ pub mod listener;
 #[cfg(unix)]
 pub mod log;
 #[cfg(unix)]
+pub mod log_view;
+#[cfg(unix)]
 pub mod sessions;
 mod settings;
 pub mod tools;
