@@ -879,6 +879,8 @@ pub struct Runtime<R: Runner> {
     builtins: BuiltinNodes,
     /// Queued runs not admitted until let start ([`Runtime::hold_back`]).
     held_back: BTreeSet<String>,
+    /// Run slots taken by a person's test cases, which run in a bench's own runtime.
+    case_slots: usize,
     /// Set by [`Runtime::drain`], cleared by [`Runtime::undrain`]: no node starts.
     draining: bool,
     /// The drains waiting for no node process to run.
@@ -928,6 +930,7 @@ impl<R: Runner> Runtime<R> {
             settling: Vec::new(),
             builtins: BuiltinNodes::default(),
             held_back: BTreeSet::new(),
+            case_slots: 0,
             draining: false,
             drain_waiters: Vec::new(),
             consents: RunConsents::store(),
@@ -1335,14 +1338,26 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// How many executing runs count toward `max_concurrent_runs`
-    /// ([`StartedBy::counts_toward_run_limit`]).
+    /// ([`StartedBy::counts_toward_run_limit`]), with the slots test cases hold.
     pub fn hand_started_executing(&self) -> usize {
-        self.runs
-            .iter()
-            .filter(|run| {
-                run.status == Status::Executing && run.started_by.counts_toward_run_limit()
-            })
-            .count()
+        self.case_slots
+            + self
+                .runs
+                .iter()
+                .filter(|run| {
+                    run.status == Status::Executing && run.started_by.counts_toward_run_limit()
+                })
+                .count()
+    }
+
+    /// Takes a run slot for a test case that runs in another runtime, until
+    /// [`Self::release_case_slot`].
+    pub fn take_case_slot(&mut self) {
+        self.case_slots += 1;
+    }
+
+    pub fn release_case_slot(&mut self) {
+        self.case_slots = self.case_slots.saturating_sub(1);
     }
 
     /// Whether a new hand-started run would be admitted now, under `max_concurrent_runs`.
@@ -2212,13 +2227,7 @@ impl<R: Runner> Runtime<R> {
     /// run left waiting that does not have it yet.
     fn admit_queued(&mut self) -> bool {
         let mut changed = false;
-        let mut executing = self
-            .runs
-            .iter()
-            .filter(|run| {
-                run.status == Status::Executing && run.started_by.counts_toward_run_limit()
-            })
-            .count();
+        let mut executing = self.hand_started_executing();
         let mut position = 0;
         while position < self.queue.len() {
             let id = &self.queue[position];
@@ -3921,13 +3930,7 @@ impl<R: Runner> Runtime<R> {
         if self.quitting || self.draining {
             return false;
         }
-        let mut executing = self
-            .runs
-            .iter()
-            .filter(|run| {
-                run.status == Status::Executing && run.started_by.counts_toward_run_limit()
-            })
-            .count();
+        let mut executing = self.hand_started_executing();
         let mut changed = false;
         for index in 0..self.runs.len() {
             let Some(session) = self.runs[index]
