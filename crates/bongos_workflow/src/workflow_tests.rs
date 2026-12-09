@@ -455,8 +455,13 @@ impl CaseBench {
         run: &BenchCase,
         wait: &mut dyn FnMut() -> bool,
     ) -> CaseOutcome {
-        if run.started_by.counts_toward_run_limit() {
-            while self.engine_full() {
+        // The slot is held until the case ends, however it ends, so a hand-started run is not
+        // admitted past the cap while the case runs in the bench's own lifecycle.
+        let _slot = if run.started_by.counts_toward_run_limit() {
+            loop {
+                if let Some(slot) = self.take_slot() {
+                    break Some(slot);
+                }
                 if !wait() {
                     return CaseOutcome::new(
                         CaseVerdict::NoVerdict,
@@ -464,7 +469,9 @@ impl CaseBench {
                     );
                 }
             }
-        }
+        } else {
+            None
+        };
         let checks = CaseChecks {
             inner: self.checks.as_ref(),
             live: case.live,
@@ -494,20 +501,39 @@ impl CaseBench {
         )
     }
 
-    /// Whether the engine runs as many hand-started runs as `max_concurrent_runs` allows.
-    fn engine_full(&self) -> bool {
-        self.engine_runs.as_ref().is_some_and(|runs| {
-            !runs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .runtime()
-                .admits_hand_started()
-        })
+    /// Takes a run slot in the engine's runtime when it admits a hand-started run (always
+    /// when the bench has no engine runs); `None` while the cap is full.
+    fn take_slot(&self) -> Option<CaseSlot> {
+        let Some(runs) = &self.engine_runs else {
+            return Some(CaseSlot(None));
+        };
+        let mut lifecycle = runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !lifecycle.runtime().admits_hand_started() {
+            return None;
+        }
+        lifecycle.runtime_mut().take_case_slot();
+        Some(CaseSlot(Some(runs.clone())))
     }
 
     /// The bench's lifecycle (tests).
     pub fn lifecycle(&self) -> &Lifecycle<crate::EngineRunner> {
         &self.lifecycle
+    }
+}
+
+/// A run slot of the engine's runtime held by a case, released on drop.
+struct CaseSlot(Option<crate::SharedLifecycle>);
+
+impl Drop for CaseSlot {
+    fn drop(&mut self) {
+        if let Some(runs) = &self.0 {
+            runs.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .runtime_mut()
+                .release_case_slot();
+        }
     }
 }
 

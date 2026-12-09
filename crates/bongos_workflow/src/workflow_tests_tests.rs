@@ -536,3 +536,86 @@ fn a_test_run_never_lands_anything() {
             .is_empty()
     );
 }
+
+/// Run worktrees that note whether the engine's runs admit a hand-started run each time one is made.
+struct WatchedWorktrees {
+    inner: GitWorktrees,
+    engine: crate::SharedLifecycle,
+    admitted: Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl RunWorktrees for WatchedWorktrees {
+    fn create(
+        &mut self,
+        task: &TaskCheckout,
+        run_id: &str,
+        attempt: u32,
+        settings: &WorkflowsSettings,
+    ) -> Result<RunWorktree, WorktreeError> {
+        let admits = self.engine.lock().unwrap().runtime().admits_hand_started();
+        self.admitted.lock().unwrap().push(admits);
+        self.inner.create(task, run_id, attempt, settings)
+    }
+
+    fn base_branch(&mut self, repo: &Path) -> Option<String> {
+        self.inner.base_branch(repo)
+    }
+}
+
+#[test]
+fn a_persons_case_on_the_bench_holds_a_run_slot_of_the_engine_until_it_ends() {
+    let mut world = World::new();
+    let dir = review_loop(&world);
+    let case = CaseFile::parse(PASSING_CASE).unwrap();
+    let mut settings = world.settings();
+    settings.limits.max_concurrent_runs = 1;
+    let engine_worktrees = DirWorktrees {
+        root: world.root.join("engine-runs"),
+        error: world.worktree_error.clone(),
+    };
+    let engine: crate::SharedLifecycle = Arc::new(std::sync::Mutex::new(Lifecycle::new(
+        Box::new(FakeRunner::new()) as crate::EngineRunner,
+        Box::new(engine_worktrees),
+        settings,
+    )));
+    let admitted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut lifecycle = Lifecycle::new(
+        Box::new(FakeRunner::new()) as crate::EngineRunner,
+        Box::new(WatchedWorktrees {
+            inner: real_git(&mut world),
+            engine: engine.clone(),
+            admitted: admitted.clone(),
+        }),
+        world.settings(),
+    );
+    with_test_rules(&mut lifecycle);
+    let scratch = world.root.join("scratch-bench");
+    fs::create_dir_all(&scratch).unwrap();
+    let mut bench = crate::workflow_tests::CaseBench {
+        lifecycle,
+        checks: Box::new(Checks::default()),
+        tree: Arc::new(world.tree.clone()),
+        engine_runs: Some(engine.clone()),
+    };
+    assert!(engine.lock().unwrap().runtime().admits_hand_started());
+    let outcome = bench.run(
+        &case,
+        &crate::workflow_tests::BenchCase {
+            project_id: GROUP.to_string(),
+            workflow: "review-loop".to_string(),
+            definition_dir: dir,
+            dirs: world.dirs.clone(),
+            definition_commit: None,
+            scratch,
+            started_by: StartedBy::Person,
+            for_heal: false,
+        },
+        &mut || false,
+    );
+    assert_eq!(outcome.verdict, CaseVerdict::Passed, "{}", outcome.why);
+    // While the case ran, the engine's cap was full; afterward its slot is free again.
+    let during = admitted.lock().unwrap().clone();
+    assert!(!during.is_empty());
+    assert!(during.iter().all(|admits| !admits), "{during:?}");
+    assert!(engine.lock().unwrap().runtime().admits_hand_started());
+}
