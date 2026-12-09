@@ -579,7 +579,7 @@ fn filtered_snapshot_drops_runs() {
 
 #[test]
 fn shipped_assets_parse_and_validate() {
-    let assets: [(&str, &str); 10] = [
+    let assets: [(&str, &str); 11] = [
         (
             "stall",
             include_str!("../../bongos_supervision/assets/watchers/stall.toml"),
@@ -620,6 +620,10 @@ fn shipped_assets_parse_and_validate() {
             "overrun",
             include_str!("../../bongos_supervision/assets/watchers/overrun.toml"),
         ),
+        (
+            "starved",
+            include_str!("../../bongos_supervision/assets/watchers/starved.toml"),
+        ),
     ];
     for (name, text) in assets {
         let d = parse(name, text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -629,7 +633,7 @@ fn shipped_assets_parse_and_validate() {
             assert!(!text.contains(bad), "{name} contains {bad}");
         }
     }
-    assert_eq!(BUILTINS.len(), 10);
+    assert_eq!(BUILTINS.len(), 11);
 }
 
 #[test]

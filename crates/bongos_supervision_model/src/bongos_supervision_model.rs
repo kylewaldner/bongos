@@ -85,6 +85,9 @@ mod router_tests;
 #[path = "settings_rows_tests.rs"]
 mod settings_rows_tests;
 #[cfg(test)]
+#[path = "starved_tests.rs"]
+mod starved_tests;
+#[cfg(test)]
 #[path = "stuck_tests.rs"]
 mod stuck_tests;
 #[cfg(test)]

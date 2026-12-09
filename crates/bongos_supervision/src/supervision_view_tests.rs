@@ -311,7 +311,7 @@ async fn the_view_opens_from_the_rows_with_every_section_and_a_header_naming_the
 }
 
 #[gpui::test]
-async fn watch_list_shows_the_ten_shipped_watchers_with_the_last_report_time(
+async fn watch_list_shows_the_eleven_shipped_watchers_with_the_last_report_time(
     cx: &mut TestAppContext,
 ) {
     let temp = TempDir::new().unwrap();
@@ -326,7 +326,7 @@ async fn watch_list_shows_the_ten_shipped_watchers_with_the_last_report_time(
             .filter(|line| line.section == Some(Section::Watchers) && line.target.is_some())
             .map(|line| line.text.as_str())
             .collect();
-        assert_eq!(rows.len(), 10, "{rows:?}");
+        assert_eq!(rows.len(), 11, "{rows:?}");
         let stall = rows.iter().find(|row| row.starts_with("stall")).unwrap();
         assert!(stall.contains("last report 2027-"), "{stall}");
         assert!(stall.contains("run r1 is stalled"), "{stall}");

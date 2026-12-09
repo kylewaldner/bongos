@@ -16,7 +16,7 @@ use bongos_workflow::definitions::{ShippedFile, materialize};
 pub const WATCHERS_FOLDER: &str = "watchers";
 
 /// The declarations bongos ships, by path relative to the definitions folder.
-pub const SHIPPED_DECLARATIONS: [ShippedFile; 10] = [
+pub const SHIPPED_DECLARATIONS: [ShippedFile; 11] = [
     ShippedFile {
         path: "watchers/stall.toml",
         contents: include_str!("../assets/watchers/stall.toml"),
@@ -56,6 +56,10 @@ pub const SHIPPED_DECLARATIONS: [ShippedFile; 10] = [
     ShippedFile {
         path: "watchers/overrun.toml",
         contents: include_str!("../assets/watchers/overrun.toml"),
+    },
+    ShippedFile {
+        path: "watchers/starved.toml",
+        contents: include_str!("../assets/watchers/starved.toml"),
     },
 ];
 
