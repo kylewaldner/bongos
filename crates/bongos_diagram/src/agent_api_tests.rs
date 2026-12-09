@@ -297,6 +297,85 @@ async fn annotate_node_updates_an_open_canvas_badge_without_reopening(cx: &mut T
 }
 
 #[gpui::test]
+async fn an_agent_note_shows_its_agent_heading_in_what_the_agent_reads(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root).await;
+    let api = api(&work, None);
+    cx.update(|cx| {
+        api.annotate_node(
+            &task_of(&task),
+            "flow",
+            "save",
+            "Is a retry safe here?",
+            Author::Agent,
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+
+    let listing = cx
+        .update(|cx| api.read_diagram(&task_of(&task), "flow", cx))
+        .await
+        .unwrap();
+    let text = listing::render(&listing);
+    assert!(
+        text.contains("    ## 2000-02-29 (agent)\n    Is a retry safe here?"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_canvas_read_through_a_symbolic_link_is_refused_for_an_agent(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    // A shared canvas that is a link to another one.
+    std::os::unix::fs::symlink(canvas_path(&task, "flow"), canvas_path(&task, "linked")).unwrap();
+    let work = work_store(cx, &root).await;
+    let api = api(&work, None);
+
+    let real = cx
+        .update(|cx| api.read_diagram(&task_of(&task), "flow", cx))
+        .await
+        .unwrap();
+    assert!(real.found, "the canvas itself is listed");
+
+    let linked = cx.update(|cx| api.read_diagram(&task_of(&task), "linked", cx));
+    let answer = linked.await;
+    assert!(
+        super::render(&answer).starts_with("No diagrams"),
+        "{answer:?}"
+    );
+    assert!(!answer.unwrap().found);
+
+    let annotated = cx
+        .update(|cx| {
+            api.annotate_node(
+                &task_of(&task),
+                "linked",
+                "save",
+                "hello",
+                Author::Agent,
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(
+        annotated,
+        Err(AgentError::NoDiagram {
+            slug: "linked".to_string()
+        })
+    );
+    assert!(!task.join("notes/linked").exists(), "nothing was written");
+}
+
+#[gpui::test]
 async fn two_annotations_to_one_box_keep_both_sections(cx: &mut TestAppContext) {
     init(cx);
     let temp = TempDir::new().unwrap();

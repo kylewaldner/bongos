@@ -61,15 +61,16 @@ use workspace::{ItemId, Workspace, WorkspaceId};
 
 use crate::DiagramSettings;
 use crate::actions::{
-    AddNote, AutoLayout, ClearSelection, Close, Collapse, CollapseAll, Expand, ExpandAll, Fit,
-    FitSelection, FollowEdgeIn, FollowEdgeOut, PanDown, PanLargeDown, PanLargeLeft, PanLargeRight,
-    PanLargeUp, PanLeft, PanRight, PanUp, SearchBoxes, SelectDown, SelectFirstChild, SelectLeft,
-    SelectNextBox, SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes,
+    AcceptProposals, AddNote, AutoLayout, ClearSelection, Close, Collapse, CollapseAll, Expand,
+    ExpandAll, Fit, FitSelection, FollowEdgeIn, FollowEdgeOut, PanDown, PanLargeDown, PanLargeLeft,
+    PanLargeRight, PanLargeUp, PanLeft, PanRight, PanUp, SearchBoxes, SelectDown, SelectFirstChild,
+    SelectLeft, SelectNextBox, SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes,
     ToggleDirection, ToggleMinimap, ZoomIn, ZoomOut,
 };
 use crate::layout_run::{direction_of, flipped, layout_edits};
 use crate::notes::DiagramNotes;
 use crate::paint::{self, CanvasScene, Decoration, Decorations, PaintPlan, ViewportTransform};
+use crate::proposals::{self, ProposalState};
 use crate::select::{self, BoxSummary, EdgeChoice, Follow, Move, Placed};
 use crate::store::disk::WriteFailure;
 use crate::store::edit::DiagramEdit;
@@ -127,6 +128,7 @@ pub const CANVAS_ACTIONS: &[&str] = &[
     "diagram::ShowNotes",
     "diagram::SearchBoxes",
     "diagram::ToggleMinimap",
+    "diagram::AcceptProposals",
 ];
 
 /// How many pixels a line of the scroll wheel is.
@@ -347,6 +349,9 @@ pub struct DiagramView {
     pub(crate) minimap: bool,
     /// Where the minimap was last painted, in window coordinates.
     pub(crate) minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The agent proposal next to the canvas, see [`crate::proposals`].
+    proposal: ProposalState,
+    proposal_read: Option<Task<()>>,
     save: Option<Task<()>>,
     /// The live state of the boxes' bindings and the watch of their files.
     stale: stale::Tracker,
@@ -443,6 +448,7 @@ impl DiagramView {
                 if same {
                     this.read_notes(cx);
                 }
+                this.read_proposal(cx);
             }
         });
         let theme_subscription = cx.observe_global::<theme::GlobalTheme>(|this, cx| {
@@ -494,6 +500,8 @@ impl DiagramView {
             search: None,
             minimap: DiagramSettings::get_global(cx).minimap,
             minimap_bounds: Rc::new(Cell::new(Bounds::default())),
+            proposal: ProposalState::None,
+            proposal_read: None,
             save: None,
             stale: stale::Tracker::new(),
             _load: load,
@@ -1291,6 +1299,108 @@ impl DiagramView {
         cx.notify();
     }
 
+    /// What the tab knows of the agent proposal for its diagram.
+    pub fn proposal(&self) -> &ProposalState {
+        &self.proposal
+    }
+
+    /// Why the proposal for this diagram is ignored, when it is.
+    pub fn proposal_notice(&self) -> Option<String> {
+        self.proposal.notice()
+    }
+
+    /// Reads the proposal file again, checks it, and shows it dimmed or shows why it is ignored.
+    /// The newest read wins.
+    pub(crate) fn read_proposal(&mut self, cx: &mut Context<Self>) {
+        let Some(base) = self.diagram.clone() else {
+            return;
+        };
+        let (dir, slug) = (self.task_dir.clone(), self.row.slug.clone());
+        let root = self.code_root(cx).unwrap_or_else(|| dir.clone());
+        let read = cx.background_spawn(async move { proposals::load(&dir, &slug, &root, &base) });
+        self.proposal_read = Some(cx.spawn(async move |this, cx| {
+            let state = read.await;
+            this.update(cx, |this, cx| {
+                if this.proposal != state {
+                    this.proposal = state;
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Dims the proposed boxes and no others.
+    fn dim_proposed(&mut self) {
+        let proposed: std::collections::HashSet<&str> = match &self.proposal {
+            ProposalState::Valid(merged) => merged.ids().collect(),
+            _ => Default::default(),
+        };
+        let decorations = Rc::make_mut(&mut self.decorations);
+        for decoration in decorations.values_mut() {
+            decoration.dimmed = false;
+        }
+        for id in proposed {
+            decorations.entry(id.to_string()).or_default().dimmed = true;
+        }
+        decorations.retain(|_, decoration| *decoration != Decoration::default());
+    }
+
+    /// `diagram: accept proposals`: adds the proposed boxes and arrows to the canvas as normal ones
+    /// in one write, then removes the proposal file unless it changed since it was read.
+    pub fn accept_proposals(&mut self, cx: &mut Context<Self>) {
+        let ProposalState::Valid(merged) = self.proposal.clone() else {
+            self.error = Some(match self.proposal.notice() {
+                Some(notice) => format!("Nothing to accept. {notice}"),
+                None => "There is no proposal to accept".to_string(),
+            });
+            cx.notify();
+            return;
+        };
+        let (task_dir, slug) = (self.task_dir.clone(), self.row.slug.clone());
+        let write = self.store.update(cx, |store, cx| {
+            store.edit(&task_dir, &slug, merged.edits(), cx)
+        });
+        let path = proposals::proposal_path(&task_dir, &slug);
+        cx.spawn(async move |this, cx| {
+            let written = write.await;
+            let removed = match &written {
+                Ok(_) => {
+                    let text = merged.text.clone();
+                    cx.background_spawn(async move {
+                        // A proposal the agent rewrote meanwhile was never shown: it stays.
+                        if std::fs::read_to_string(&path).is_ok_and(|now| now == text) {
+                            std::fs::remove_file(&path).map_err(|error| error.to_string())
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .await
+                }
+                Err(_) => Ok(()),
+            };
+            this.update(cx, |this, cx| {
+                match written {
+                    Ok(_) => {
+                        this.error = removed
+                            .err()
+                            .map(|error| format!("Could not remove the proposal file: {error}"));
+                        if this.proposal == ProposalState::Valid(merged) {
+                            this.proposal = ProposalState::None;
+                        }
+                        this.read_proposal(cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(format!("Could not accept the proposal: {error}"));
+                    }
+                }
+                this.rebuild(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn decorations(&self) -> &Decorations {
         &self.decorations
     }
@@ -1318,6 +1428,7 @@ impl DiagramView {
         self.load_error = None;
         self.rebuild(cx);
         self.read_notes(cx);
+        self.read_proposal(cx);
         self.bindings_changed(cx);
         cx.emit(DiagramViewEvent::Updated);
     }
@@ -1346,6 +1457,12 @@ impl DiagramView {
                 Arc::new(select::with_placed(diagram, &placed))
             }
         });
+        let shown = match (&self.proposal, shown) {
+            (ProposalState::Valid(merged), Some(shown)) => {
+                Some(Arc::new(merged.shown_with(&shown)))
+            }
+            (_, shown) => shown,
+        };
         let scene = shown.as_deref().map(CanvasScene::new).unwrap_or_default();
         let ids: std::collections::HashSet<SharedString> = scene
             .boxes
@@ -1357,6 +1474,7 @@ impl DiagramView {
             .prune(zoom_bucket(self.transform.zoom), |id| ids.contains(id));
         self.scene = Rc::new(scene);
         self.shown = shown;
+        self.dim_proposed();
         if let Some(selected) = self.selected.clone() {
             let still = self
                 .shown
@@ -1400,6 +1518,20 @@ impl Render for DiagramView {
         let strip = self.render_strip(cx);
         let minimap = self.render_minimap(cx);
         let strip_shown = strip.is_some();
+        let notice = self.proposal.notice().map(|notice| {
+            let status = cx.theme().status();
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .px_2()
+                .py_1()
+                .bg(status.warning_background)
+                .text_color(status.warning)
+                .text_sm()
+                .child(notice)
+        });
         let error = self.error.clone().map(|error| {
             let status = cx.theme().status();
             div()
@@ -1471,6 +1603,7 @@ impl Render for DiagramView {
             }))
             .on_action(cx.listener(|this, _: &ShowNotes, _, cx| this.toggle_notes(cx)))
             .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| this.toggle_minimap(cx)))
+            .on_action(cx.listener(|this, _: &AcceptProposals, _, cx| this.accept_proposals(cx)))
             .on_action(
                 cx.listener(|this, _: &SearchBoxes, window, cx| {
                     this.start_search_prompt(window, cx)
@@ -1567,6 +1700,7 @@ impl Render for DiagramView {
             .children(notes_list)
             .children(minimap)
             .children(error)
+            .children(notice)
     }
 }
 
