@@ -269,10 +269,14 @@ const DRAFT: &str = r#"{
   "edges": []
 }"#;
 
-#[gpui::test]
-async fn a_review_run_through_the_engine_records_the_explanation_and_the_diagram(
+/// Runs the review workflow through the engine to success, with the diagram node turned on or off
+/// and a canvas from an earlier run in the task's folder or not. Returns the strip's chips apart
+/// from notes, and whether the task's folder has the canvas.
+async fn run_review(
     cx: &mut TestAppContext,
-) {
+    diagram_on: bool,
+    earlier_canvas: bool,
+) -> (Vec<(String, String)>, bool) {
     use bongos_work::{WorkDirs, WorkSettings, WorkStore};
     use bongos_work_model::layout;
     use bongos_workflow::scripted::ScriptedEngine;
@@ -300,6 +304,9 @@ async fn a_review_run_through_the_engine_records_the_explanation_and_the_diagram
         "schema = 1\nid = \"g1\"\ngoal = \"Shop\"\nkind = \"other\"\nstatus = \"open\"\ncreated = 2020-01-01T10:00:00Z\n",
     );
     let task_dir = layout::child_dir(&project, "review");
+    if earlier_canvas {
+        write_file(&canvas_path(&task_dir, REVIEW_SLUG), "{}");
+    }
     write_file(
         &layout::task_file(&task_dir),
         &format!(
@@ -354,7 +361,10 @@ async fn a_review_run_through_the_engine_records_the_explanation_and_the_diagram
                 runner
                     .script("gate_explain", json!({ "run": "yes" }))
                     .script("explain", json!({ "explanation": "pr-explanation.md" }))
-                    .script("gate_diagram_after", json!({ "run": "yes" }))
+                    .script(
+                        "gate_diagram_after",
+                        json!({ "run": if diagram_on { "yes" } else { "no" } }),
+                    )
                     .script(
                         "diagram",
                         json!({ "diagram": "diagram-draft-pr-structure.json" }),
@@ -397,17 +407,22 @@ async fn a_review_run_through_the_engine_records_the_explanation_and_the_diagram
         scripted.engine.lifecycle().status(&run),
         Some(RunStatus::Succeeded)
     );
-    assert!(
-        canvas_path(&task_dir, REVIEW_SLUG).is_file(),
-        "the draft became a canvas"
-    );
-    let mut titles: Vec<_> = review.read_with(cx, |view, _| {
+    let titles: Vec<_> = review.read_with(cx, |view, _| {
         view.artifact_chips()
             .iter()
             .map(|chip| (chip.title.clone(), chip.kind.clone()))
             .filter(|(_, kind)| kind != "notes")
             .collect()
     });
+    (titles, canvas_path(&task_dir, REVIEW_SLUG).is_file())
+}
+
+#[gpui::test]
+async fn a_review_run_through_the_engine_records_the_explanation_and_the_diagram(
+    cx: &mut TestAppContext,
+) {
+    let (mut titles, canvas) = run_review(cx, true, false).await;
+    assert!(canvas, "the draft became a canvas");
     // Which part records first depends on the order the observers were registered in.
     titles.sort();
     assert_eq!(
@@ -416,5 +431,16 @@ async fn a_review_run_through_the_engine_records_the_explanation_and_the_diagram
             ("pr-explanation.md".to_string(), "explanation".to_string()),
             ("pr-structure.canvas".to_string(), "diagram".to_string()),
         ]
+    );
+}
+
+#[gpui::test]
+async fn a_run_whose_diagram_node_did_not_run_records_no_diagram_over_an_earlier_canvas(
+    cx: &mut TestAppContext,
+) {
+    let (titles, _) = run_review(cx, false, true).await;
+    assert_eq!(
+        titles,
+        [("pr-explanation.md".to_string(), "explanation".to_string())]
     );
 }

@@ -177,12 +177,16 @@ fn on_event(event: &WorkflowEvent, cx: &mut App) {
     let Some(task_dir) = task_dir_of(task_id, cx) else {
         return;
     };
-    if let Some(root) = root_of(task_id, cx) {
-        if let Err(reasons) = convert_draft(&view, task_id, &task_dir, &root, run, cx)
-            && !reasons.is_empty()
-        {
+    let Some(root) = root_of(task_id, cx) else {
+        return;
+    };
+    // Only a diagram this run converted is recorded under it: a canvas an earlier run left stays
+    // with that run.
+    if let Err(reasons) = convert_draft(&view, task_id, &task_dir, &root, run, cx) {
+        if !reasons.is_empty() {
             log::warn!("{}", failure_text(&reasons));
         }
+        return;
     }
     record_diagram(&view, &task_dir, run, &workflow, cx);
 }
