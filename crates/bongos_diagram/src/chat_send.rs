@@ -33,7 +33,7 @@ pub const NOT_SHARED_MESSAGE: &str = "This diagram is not shared with agents";
 
 /// Whether the diagram `slug` of the task `task_id` is shared with agents. When the work store
 /// cannot say, it is not.
-fn shared_with_agents(
+pub(crate) fn shared_with_agents(
     work: Option<&Entity<WorkStore>>,
     task_id: &str,
     slug: &str,
@@ -172,6 +172,10 @@ pub(crate) fn send_with(
         show_toast(workspace, NO_DIAGRAM_MESSAGE.to_string(), cx);
         return Some(NO_DIAGRAM_MESSAGE);
     };
+    if !shared_with_agents(work.as_ref(), &active.task_id, &active.slug, cx) {
+        show_toast(workspace, NOT_SHARED_MESSAGE.to_string(), cx);
+        return Some(NOT_SHARED_MESSAGE);
+    }
     // A sketch is handed to a chat with its own prompt; with `diagram.freeform` off it is shown, and
     // sent, like any other diagram.
     if DiagramSettings::try_get(cx).is_some_and(|settings| settings.freeform)
@@ -179,10 +183,6 @@ pub(crate) fn send_with(
         && crate::freeform::handoff::send(workspace, &active, window, cx)
     {
         return None;
-    }
-    if !shared_with_agents(work.as_ref(), &active.task_id, &active.slug, cx) {
-        show_toast(workspace, NOT_SHARED_MESSAGE.to_string(), cx);
-        return Some(NOT_SHARED_MESSAGE);
     }
     let line = message(&canvas_path(&active.task_dir, &active.slug));
     match plan(running_chats(&active.task_id, cx), review) {
