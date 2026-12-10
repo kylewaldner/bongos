@@ -562,6 +562,10 @@
       "ctrl-c d c": "diagram::SendToChat", // send the diagram's notes to the task's chat
       "ctrl-c d f": "diagram::RevealFiles", // the diagram's files in the file manager
       "ctrl-c d h": "diagram::ToggleHumanOnly", // keep the diagram from chat sessions, or share it
+      "ctrl-c d n": "diagram::NewFreeform", // a new empty freeform diagram
+      "ctrl-c d r": "diagram::ConvertToReview", // turn a freeform diagram into a review diagram
+      "ctrl-c d e": "diagram::Export", // export the diagram as SVG or PNG
+      "ctrl-c d b": "diagram::Rebind", // rebind a box of the diagram to the code at point
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
     },
   },
@@ -637,6 +641,77 @@
       "ctrl--": "diagram::ZoomOut",
       "escape": "diagram::ClearSelection",
       "q": "diagram::Close",
+    },
+  },
+  {
+    // A freeform diagram: the canvas keys of a sketch. Keep this block after the `DiagramCanvas`
+    // block, which it outranks (`b` is a new box here and a rebind in a review diagram).
+    "context": "DiagramCanvas && freeform",
+    "bindings": {
+      "v": "diagram::SelectTool",
+      "t": "diagram::TextTool",
+      "a": "diagram::ArrowTool",
+      "g": "diagram::Group", // group the selected boxes
+      "n": "diagram::NoteTool",
+      "b": "diagram::NewBox", // a new box, and the box tool stays active
+      "p": "diagram::TogglePalette",
+      "k": "diagram::SetKind",
+      "l": "diagram::EditLabel",
+      "y": "diagram::ArrowStyle",
+      "r": "diagram::ReverseArrow",
+      "c": "diagram::Connect",
+      "C": "diagram::Disconnect",
+      "-": "diagram::Collapse",
+      "+": "diagram::Expand",
+      "L": "diagram::AutoLayout",
+      "0": "diagram::Fit",
+      ";": "diagram::ToggleSnap",
+      "ctrl-enter": "diagram::NewBox",
+      "tab": "diagram::NewConnectedBox",
+      "ctrl-tab": "diagram::NewBranchBox",
+      "shift-tab": "diagram::ReturnToSource",
+      "delete": "diagram::DeleteSelection",
+      "backspace": "diagram::DeleteSelection",
+      "ctrl-a": "diagram::SelectAll",
+      "alt-w": "diagram::CopySelection",
+      "ctrl-w": "diagram::CutSelection",
+      "ctrl-y": "diagram::PasteClipboard",
+      "ctrl-d": "diagram::DuplicateSelection",
+      "ctrl-/": "diagram::UndoEdit",
+      "ctrl-?": "diagram::RedoEdit",
+      "ctrl-x u": "diagram::UndoTree",
+      "shift-up": "diagram::ResizeUp",
+      "shift-down": "diagram::ResizeDown",
+      "shift-left": "diagram::ResizeLeft",
+      "shift-right": "diagram::ResizeRight",
+      "ctrl-shift-up": "diagram::FineResizeUp",
+      "ctrl-shift-down": "diagram::FineResizeDown",
+      "ctrl-shift-left": "diagram::FineResizeLeft",
+      "ctrl-shift-right": "diagram::FineResizeRight",
+      "enter": "diagram::EditTitle",
+      "escape": "diagram::ClearSelection", // back to the select tool, and nothing selected
+      "ctrl-c d a l": "diagram::AlignLeft",
+      "ctrl-c d a r": "diagram::AlignRight",
+      "ctrl-c d a t": "diagram::AlignTop",
+      "ctrl-c d a b": "diagram::AlignBottom",
+      "ctrl-c d a c": "diagram::AlignCenter",
+      "ctrl-c d d h": "diagram::DistributeHorizontal",
+      "ctrl-c d d v": "diagram::DistributeVertical",
+    },
+  },
+  {
+    // The title of a box being typed in a freeform diagram: Tab, C-Tab, Up and Down commit it and
+    // make the next box, Esc commits it and C-k picks the kind. The editor inside is named so these
+    // outrank its own keys.
+    "context": "DiagramTitleEdit > Editor",
+    "bindings": {
+      "escape": "diagram::ClearSelection",
+      "tab": "diagram::NewConnectedBox",
+      "ctrl-tab": "diagram::NewBranchBox",
+      "shift-tab": "diagram::ReturnToSource",
+      "up": "diagram::NewSibling",
+      "down": "diagram::NewSibling",
+      "ctrl-k": "diagram::SetKind",
     },
   },
   {

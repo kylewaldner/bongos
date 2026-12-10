@@ -1391,6 +1391,88 @@ fn work_page_with(
         items
     }
 
+    macro_rules! diagram_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("diagram.", stringify!($key))),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.$key.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn diagram_section() -> [SettingsPageItem; 14] {
+        [
+            SettingsPageItem::SectionHeader("Diagrams"),
+            diagram_item!(
+                "Enable Diagrams",
+                "Whether diagrams are on. While they are off every diagram command is hidden and only says diagrams are off.",
+                enabled
+            ),
+            diagram_item!("Diagram Direction", "Which way a diagram flows.", direction),
+            diagram_item!("Diagram Minimap", "Whether the minimap is shown.", minimap),
+            diagram_item!(
+                "Review Click Mode",
+                "What clicking a box in a review opens. Outside a review a click opens the code.",
+                review_click_mode
+            ),
+            diagram_item!(
+                "Rebind Debounce (ms)",
+                "Milliseconds to wait after a change before code bindings are looked up again.",
+                rebind_debounce_ms
+            ),
+            diagram_item!(
+                "Maximum Boxes",
+                "The most boxes a diagram shows.",
+                max_boxes
+            ),
+            diagram_item!(
+                "Generate Workflow",
+                "The name of the workflow that generates a diagram.",
+                generate_workflow
+            ),
+            diagram_item!(
+                "Enable Freeform Diagrams",
+                "Whether freeform diagrams (sketches drawn by hand) are on. While they are off their commands are hidden and a freeform file opens read-only.",
+                freeform
+            ),
+            diagram_item!(
+                "Freeform Grid Size",
+                "The snap grid of a freeform diagram, in diagram units.",
+                grid_size
+            ),
+            diagram_item!(
+                "Freeform Snap",
+                "Whether moving and resizing snap to the grid and to nearby boxes.",
+                snap
+            ),
+            diagram_item!(
+                "Freeform Palette",
+                "Whether the tool palette shows on a freeform diagram.",
+                palette
+            ),
+            diagram_item!(
+                "Freeform Handoff Prompt",
+                "The prompt `diagram: send to chat` starts with on a freeform diagram.",
+                handoff_prompt
+            ),
+            diagram_item!(
+                "Export Scale",
+                "How many pixels a diagram unit is in a PNG export.",
+                export_scale
+            ),
+        ]
+    }
+
     fn notes_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Notes"),
@@ -1778,6 +1860,7 @@ fn work_page_with(
             task_checks_section(),
             confinement_section(agent_steps, task_checks),
             notes_section(),
+            diagram_section(),
             lanes_section(),
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),

@@ -3217,7 +3217,7 @@
     "generate_workflow": "diagram code",
     // Whether freeform diagrams (sketches drawn by hand) are on. While false their commands are
     // hidden and only say "Freeform diagrams are off (diagram.freeform)".
-    "freeform": false,
+    "freeform": true,
     // The snap grid of a freeform diagram, in diagram units.
     "grid_size": 16,
     // Whether moving and resizing snap to the grid and to nearby boxes.

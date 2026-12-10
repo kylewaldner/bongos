@@ -3029,7 +3029,7 @@ pub struct DiagramSettingsContent {
     /// hidden and only say "Freeform diagrams are off (diagram.freeform)", and a freeform file opens
     /// read-only like a review diagram.
     ///
-    /// Default: false
+    /// Default: true
     pub freeform: Option<bool>,
     /// The snap grid of a freeform diagram, in diagram units.
     ///

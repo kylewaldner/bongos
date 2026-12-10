@@ -1718,6 +1718,9 @@ impl Render for DiagramView {
         let root = div()
             .key_context(if self.focus_strip.is_some() {
                 "DiagramCanvas DiagramFocus"
+            } else if freeform && crate::freeform::title_edit::is_editing(self) {
+                // A title is being typed: the canvas keys must not take the letters.
+                "DiagramEditing"
             } else if freeform {
                 crate::freeform::KEY_CONTEXT
             } else {

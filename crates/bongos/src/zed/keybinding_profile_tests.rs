@@ -463,12 +463,16 @@ fn vscode_leader_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
     cx.update(|cx| leaders[0].load(cx).unwrap())
 }
 
+/// A freeform diagram canvas, where the align and distribute rows live.
+const FREEFORM_CANVAS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform"];
+
 /// The context stacks a derived row is checked in.
 fn stacks_for(context: &str) -> Vec<&'static [&'static str]> {
     match context {
         "Workspace" => vec![&WORKSPACE[..], &EDITOR[..]],
         "Editor" => vec![&EDITOR[..]],
         "Editor && prompts" => vec![&PROMPTS_EDITOR[..]],
+        "DiagramCanvas && freeform" => vec![&FREEFORM_CANVAS[..]],
         "ReviewInput" => vec![&REVIEW_INPUT[..]],
         "ReviewSubmitDialog > Editor" => vec![&REVIEW_SUBMIT_DIALOG[..]],
         other => panic!("no context stack for derived rows in `{other}`"),
