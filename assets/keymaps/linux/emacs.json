@@ -566,6 +566,9 @@
       "ctrl-c d r": "diagram::ConvertToReview", // turn a freeform diagram into a review diagram
       "ctrl-c d e": "diagram::Export", // export the diagram as SVG or PNG
       "ctrl-c d b": "diagram::Rebind", // rebind a box of the diagram to the code at point
+      "ctrl-c d p": "diagram::Publish", // publish the diagram as a web page, or republish it
+      "ctrl-c d w": "diagram::OpenPublished", // open the published page in the browser
+      "ctrl-c d u": "diagram::Unpublish", // take the published page down
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
     },
   },
