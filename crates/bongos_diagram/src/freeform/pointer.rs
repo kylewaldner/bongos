@@ -28,7 +28,7 @@ use settings::Settings as _;
 use theme::ActiveTheme as _;
 
 use super::tools::{self, Tool};
-use super::{ToolGesture, select, title_edit};
+use super::{ToolGesture, arrows, select, title_edit};
 use crate::DiagramSettings;
 use crate::paint::CanvasScene;
 use crate::store::edit::DiagramEdit;
@@ -138,7 +138,8 @@ pub fn press(
         Tool::Box => Box::new(CreateGesture::default()),
         Tool::Text if view.box_at(event.position).is_none() => Box::new(TextGesture),
         Tool::Select | Tool::Text => Box::new(SelectGesture::default()),
-        Tool::Arrow | Tool::Group | Tool::Note => return false,
+        Tool::Arrow => Box::new(arrows::ArrowGesture::default()),
+        Tool::Group | Tool::Note => return false,
     };
     if !gesture.press(view, event, window, cx) {
         return false;
@@ -196,7 +197,7 @@ fn clear_marks(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
 }
 
 /// Where `position` (in the window) is on the diagram.
-fn world(view: &DiagramView, position: gpui::Point<Pixels>) -> Point {
+pub(super) fn world(view: &DiagramView, position: gpui::Point<Pixels>) -> Point {
     let transform = view.transform();
     let on_canvas = position - view.viewport.get().origin;
     Point::new(
@@ -206,7 +207,7 @@ fn world(view: &DiagramView, position: gpui::Point<Pixels>) -> Point {
 }
 
 /// Whether the pointer moved far enough from `start` to be a drag and not a click.
-fn past_threshold(start: gpui::Point<Pixels>, now: gpui::Point<Pixels>) -> bool {
+pub(super) fn past_threshold(start: gpui::Point<Pixels>, now: gpui::Point<Pixels>) -> bool {
     let delta = now - start;
     let threshold = px(DRAG_THRESHOLD);
     delta.x.abs() >= threshold || delta.y.abs() >= threshold

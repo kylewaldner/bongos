@@ -988,3 +988,157 @@ async fn pointer_escape_during_a_drag_puts_the_box_back_and_commits_nothing(
     assert_eq!(scene_x(&view, "a", cx), 0.0);
     assert_eq!(history_len(&task, cx), 0);
 }
+
+// Arrows.
+
+use super::arrows;
+use bongos_diagram_model::EdgeStyle;
+
+fn edges_of(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Vec<Edge> {
+    view.read_with(cx, |view, _| view.shown().unwrap().edges.clone())
+}
+
+/// Draws the arrow `e1` from `from` to `to` with the sides given, as one step.
+fn add_arrow(view: &Entity<DiagramView>, from: &str, to: &str, cx: &mut VisualTestContext) {
+    let mut edge = Edge::new("e1", from, to);
+    edge.from_side = Some("right".to_string());
+    edge.to_side = Some("left".to_string());
+    view.update(cx, |view, cx| {
+        commit(view, "add arrow", vec![DiagramEdit::AddEdge(edge)], cx).unwrap();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+}
+
+#[gpui::test]
+async fn arrows_a_drag_from_a_to_b_adds_one_arrow_and_one_step(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    cx.dispatch_action(ArrowTool);
+    drag_between(&view, (10.0, 10.0), (230.0, 10.0), Modifiers::none(), cx);
+    let edges = edges_of(&view, cx);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(
+        (edges[0].from_node.as_str(), edges[0].to_node.as_str()),
+        ("a", "b")
+    );
+    assert_eq!(history_len(&task, cx), 1);
+    assert_eq!(on_disk(&task).edges.len(), 1);
+}
+
+#[gpui::test]
+async fn arrows_a_drop_on_empty_canvas_adds_nothing(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    cx.dispatch_action(ArrowTool);
+    drag_between(&view, (10.0, 10.0), (190.0, 300.0), Modifiers::none(), cx);
+    assert!(edges_of(&view, cx).is_empty());
+    assert_eq!(history_len(&task, cx), 0);
+}
+
+#[gpui::test]
+async fn arrows_c_then_right_then_enter_connects(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    view.update(cx, |view, cx| select::select(view, "a", cx));
+    cx.simulate_keystrokes("c right enter");
+    cx.run_until_parked();
+    let edges = edges_of(&view, cx);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(
+        (edges[0].from_node.as_str(), edges[0].to_node.as_str()),
+        ("a", "b")
+    );
+    assert!(!view.read_with(cx, |view, _| arrows::is_connecting(view)));
+    assert_eq!(history_len(&task, cx), 1);
+}
+
+#[gpui::test]
+async fn arrows_capital_c_removes_the_arrow_between_two_selected_boxes(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    add_arrow(&view, "a", "b", cx);
+    view.update(cx, |view, cx| {
+        select::select(view, "a", cx);
+        select::toggle(view, "b", cx);
+    });
+    cx.simulate_keystrokes("shift-c");
+    cx.run_until_parked();
+    assert!(edges_of(&view, cx).is_empty());
+    assert_eq!(history_len(&task, cx), 2, "the arrow, then its removal");
+}
+
+#[gpui::test]
+async fn arrows_style_dashed_writes_async(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    add_arrow(&view, "a", "b", cx);
+    view.update(cx, |view, cx| {
+        arrows::set_style(view, "e1", EdgeStyle::Async, cx)
+    });
+    cx.run_until_parked();
+    let written = on_disk(&task);
+    assert_eq!(
+        written.edges[0]
+            .bongos
+            .as_ref()
+            .and_then(|meta| meta.style.clone()),
+        Some(EdgeStyle::Async)
+    );
+    assert!(
+        std::fs::read_to_string(canvas_path(&task, "flow"))
+            .unwrap()
+            .contains("\"async\"")
+    );
+    assert_eq!(history_len(&task, cx), 2);
+}
+
+#[gpui::test]
+async fn arrows_label_is_one_step(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    add_arrow(&view, "a", "b", cx);
+    view.update(cx, |view, cx| arrows::set_label(view, "e1", "calls", cx));
+    cx.run_until_parked();
+    assert_eq!(on_disk(&task).edges[0].label.as_deref(), Some("calls"));
+    assert_eq!(history_len(&task, cx), 2);
+}
+
+#[gpui::test]
+async fn arrows_reverse_swaps_ends_and_sides(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    add_arrow(&view, "a", "b", cx);
+    view.update(cx, |view, cx| arrows::reverse(view, "e1", cx));
+    cx.run_until_parked();
+    let edge = edges_of(&view, cx).remove(0);
+    assert_eq!((edge.from_node.as_str(), edge.to_node.as_str()), ("b", "a"));
+    assert_eq!(
+        (edge.from_side.as_deref(), edge.to_side.as_deref()),
+        (Some("left"), Some("right"))
+    );
+    assert_eq!(on_disk(&task).edges[0].from_node, "b");
+    assert_eq!(history_len(&task, cx), 2);
+}
+
+#[gpui::test]
+async fn arrows_stay_attached_when_a_box_moves(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_flat(cx, &temp);
+    add_arrow(&view, "a", "b", cx);
+    let end = |view: &Entity<DiagramView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.scene.edges.len(), 1);
+            *view.scene.edges[0].points.last().unwrap()
+        })
+    };
+    let before = end(&view, cx);
+    drag_between(&view, (230.0, 10.0), (230.0, 150.0), Modifiers::none(), cx);
+    let after = end(&view, cx);
+    assert_ne!(before.y, after.y, "the end followed the box");
+    let edges = edges_of(&view, cx);
+    assert_eq!(
+        (edges[0].from_node.as_str(), edges[0].to_node.as_str()),
+        ("a", "b")
+    );
+}
