@@ -313,6 +313,7 @@ async fn test_a_corrupt_recovery_file_is_skipped_and_kept(cx: &mut TestAppContex
 #[gpui::test]
 async fn test_nothing_is_offered_without_files_or_with_the_server_off(cx: &mut TestAppContext) {
     let (_app_state, harness) = init_harness(cx).await;
+    set_server_enabled(false, cx);
     // The server is off: a file an earlier run left stays where it is.
     leave_file(
         &harness,
@@ -537,6 +538,7 @@ async fn test_without_the_instance_lock_nothing_moves(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_turning_the_server_on_later_sets_the_files_aside(cx: &mut TestAppContext) {
     let (_app_state, harness) = init_harness(cx).await;
+    set_server_enabled(false, cx);
     leave_file(
         &harness,
         "a",

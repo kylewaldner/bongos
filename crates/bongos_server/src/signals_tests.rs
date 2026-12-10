@@ -36,12 +36,7 @@ async fn quit_on_signal(
     cx: &mut TestAppContext,
 ) -> Harness {
     let (app_state, harness) = init_harness(cx).await;
-    assert!(
-        !harness.signals.is_started(),
-        "nothing is installed while off"
-    );
-
-    set_server_enabled(true, cx);
+    // The server is on by default, so the handlers are installed at start.
     assert!(harness.signals.is_started());
     // While the server is off again a signal does what it does by default.
     set_server_enabled(false, cx);
