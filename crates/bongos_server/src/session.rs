@@ -172,6 +172,14 @@ impl Session {
         Ok(())
     }
 
+    /// Kills `buffer` whatever its edits: the user chose to discard them. The session stops
+    /// holding it, forgets when it was shown and deletes its recovery file.
+    pub fn kill_discarding(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        self.discard(std::slice::from_ref(buffer), cx);
+        let id = buffer.read(cx).remote_id();
+        self.recency.retain(|recent| *recent != id);
+    }
+
     /// Releases the hold a finished wait had on `buffer`: the session stops holding it. Refused
     /// while the buffer has unsaved edits.
     pub fn release(
