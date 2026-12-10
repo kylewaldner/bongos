@@ -3,12 +3,16 @@
 //! [`Kill`] takes the buffer of the active editor out of every pane of every workspace of every
 //! window, and the session stops holding it and deletes its recovery file. A buffer with unsaved
 //! changes first asks once, in the window that invoked the kill, whether to save them, discard
-//! them or cancel (the default). Nothing closes unless the text is safe: a save that fails, or a
-//! buffer edited again before it closes, leaves every view as it was.
+//! them or cancel (the default).
+//!
+//! The answer acts on the buffer as it is when the answer comes, so an edit that landed while
+//! the question was open is saved or discarded with the rest. A save or a reload that fails, or a
+//! buffer edited again before its tabs start to close, leaves every view as it was. The tabs
+//! then close without asking, each pane in a task of its own, so an edit can still land while
+//! they close; the kill does not lose it: the session keeps such a buffer, and its recovery
+//! file, though its tabs are gone, and the kill says so.
 //!
 //! Outside an editor of one buffer the kill closes the active item, as `pane::CloseActiveItem`.
-//! Everything runs on the foreground thread, and the dirty check after the question reads the
-//! buffer again, so an edit that landed while the question was open is saved or discarded too.
 
 use collections::HashSet;
 use command_palette_hooks::CommandPaletteFilter;
@@ -19,7 +23,7 @@ use workspace::{CloseActiveItem, MinibufferMessageKind, Workspace};
 
 use crate::ServerSettings;
 use crate::session::Session;
-use crate::wait::{active_buffer, buffer_name, close_buffer_everywhere, echo_in};
+use crate::wait::{active_buffer, buffer_name, close_buffer_everywhere, echo, echo_in};
 
 actions!(
     buffer,
@@ -111,6 +115,9 @@ fn kill(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
                 let save =
                     project.update(cx, |project, cx| project.save_buffer(buffer.clone(), cx));
                 (save, Changes::None)
+            } else if buffer.read(cx).file().is_none() {
+                // An untitled buffer has nothing to reload from: its text goes with it.
+                (Task::ready(Ok(())), Changes::Discarded)
             } else {
                 let reload = project.update(cx, |project, cx| {
                     project.reload_buffers(HashSet::from_iter([buffer.clone()]), false, cx)
@@ -122,31 +129,31 @@ fn kill(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
             };
             cx.spawn(async move |cx| {
                 let done = pending.await;
-                let failure = cx.update(|cx| match done {
-                    Err(error) if changes == Changes::Discarded => {
-                        Some(format!("Could not discard changes to {name}: {error}"))
-                    }
-                    Err(error) => Some(format!("Could not save {name}: {error}")),
-                    // A buffer with a file is clean once saved or reloaded; one edited meanwhile
-                    // stays open. A buffer without a file cannot be reloaded, so it stays dirty
-                    // when its changes are discarded.
-                    Ok(())
-                        if buffer.read(cx).is_dirty()
-                            && (changes == Changes::None || buffer.read(cx).file().is_some()) =>
-                    {
-                        Some(format!("{name} changed meanwhile; not killed"))
-                    }
-                    Ok(()) => None,
-                });
-                if let Some(failure) = failure {
+                if let Err(error) = done {
+                    let failure = match changes {
+                        Changes::Discarded => {
+                            format!("Could not discard changes to {name}: {error}")
+                        }
+                        Changes::None => format!("Could not save {name}: {error}"),
+                    };
                     echo_in(handle, failure, MinibufferMessageKind::Error, cx);
                     return;
                 }
+                // A buffer edited while it was saved or reloaded stays open: close_and_forget
+                // checks it again.
                 cx.update(|cx| close_and_forget(buffer, changes, handle, cx));
             })
             .detach();
         });
     bongos_minibuffer::read_key(workspace, prompt, window, cx);
+}
+
+/// Whether `buffer` holds edits that a kill with `changes` has not dealt with. A buffer without a
+/// file stays dirty when its changes are discarded, as it cannot be reloaded, so only a buffer
+/// with a file can be edited again after a discard.
+fn edited_since(buffer: &Entity<Buffer>, changes: Changes, cx: &App) -> bool {
+    let buffer = buffer.read(cx);
+    buffer.is_dirty() && (changes == Changes::None || buffer.file().is_some())
 }
 
 /// Closes `buffer` in every window, then lets the session stop holding it.
@@ -157,6 +164,17 @@ fn close_and_forget(
     cx: &mut App,
 ) {
     let name = buffer_name(&buffer, cx);
+    // The last check before the tabs close: a clean kill was deferred, so an edit may have
+    // landed since the handler read the buffer.
+    if edited_since(&buffer, changes, cx) {
+        let text = format!("{name} changed meanwhile; not killed");
+        window
+            .update(cx, |_, window, cx| {
+                echo(window, cx, &text, MinibufferMessageKind::Error)
+            })
+            .ok();
+        return;
+    }
     let closed = close_buffer_everywhere(&buffer, cx);
     cx.spawn(async move |cx| {
         if let Err(error) = closed.await {
@@ -175,7 +193,7 @@ fn close_and_forget(
             log::warn!("the session keeps a killed buffer edited while it closed: {unsaved}");
             echo_in(
                 window,
-                format!("{name} changed while closing; the session keeps it"),
+                format!("{name} was edited while closing; the session keeps it"),
                 MinibufferMessageKind::Error,
                 cx,
             );
@@ -184,6 +202,8 @@ fn close_and_forget(
     .detach();
 }
 
+/// Lets the session stop holding `buffer`. Refused, with the buffer and its recovery file kept,
+/// when it was edited while its tabs closed: only edits the user chose to discard are dropped.
 fn forget(
     buffer: &Entity<Buffer>,
     changes: Changes,
@@ -192,11 +212,13 @@ fn forget(
     let Some(session) = Session::global(cx) else {
         return Ok(());
     };
-    session.update(cx, |session, cx| match changes {
-        Changes::None => session.kill(buffer, cx),
-        Changes::Discarded => {
+    let edited = edited_since(buffer, changes, cx);
+    session.update(cx, |session, cx| {
+        if changes == Changes::Discarded && !edited {
             session.kill_discarding(buffer, cx);
             Ok(())
+        } else {
+            session.kill(buffer, cx)
         }
     })
 }

@@ -2,7 +2,7 @@
 //! changes and each of its answers, what the panes show afterwards, and what the session and its
 //! recovery files let go of.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,10 +10,14 @@ use std::sync::Arc;
 use bongos_minibuffer::ReadKeyView;
 use bongos_server_model::WaitOutcome;
 use editor::Editor;
-use gpui::{Entity, TestAppContext, VisualTestContext};
-use language::Buffer;
+use gpui::{
+    App, AppContext as _, Entity, Focusable as _, Subscription, TestAppContext, VisualTestContext,
+};
+use language::{Buffer, BufferEvent};
 use util::path;
-use workspace::{AppState, MinibufferRouting, OpenResult};
+use workspace::item::test::TestItem;
+use workspace::pane::Event as PaneEvent;
+use workspace::{AppState, MinibufferRouting, OpenResult, Pane};
 
 use crate::session_tests::{Harness, init_harness, open_editor, open_window, set_server_enabled};
 use crate::{Kill, RECOVERY_DEBOUNCE, WaitRegistry};
@@ -116,6 +120,43 @@ fn recovery_file_count(dir: &Path) -> usize {
 fn advance_past_debounce(cx: &mut TestAppContext) {
     cx.executor().advance_clock(RECOVERY_DEBOUNCE * 2);
     cx.run_until_parked();
+}
+
+fn last_echo(echoes: &Echoes) -> String {
+    echoes.borrow().last().cloned().unwrap_or_default()
+}
+
+fn recency_holds(buffer: &Entity<Buffer>, cx: &mut TestAppContext) -> bool {
+    let id = buffer.read_with(cx, |buffer, _| buffer.remote_id());
+    let session = crate::session_tests::session(cx);
+    session.read_with(cx, |session, _| session.recency().contains(&id))
+        || cx.update(|cx| workspace::session_buffers_by_recency(cx).contains(buffer))
+}
+
+fn active_pane(result: &OpenResult, cx: &mut TestAppContext) -> Entity<Pane> {
+    result
+        .workspace
+        .read_with(cx, |workspace, _| workspace.active_pane().clone())
+}
+
+/// Runs `on_removed` once, when the window's active pane first takes a tab out: the moment a
+/// kill's closes are under way and the session has not let go of the buffer yet.
+fn on_first_tab_removed(
+    result: &OpenResult,
+    cx: &mut TestAppContext,
+    on_removed: impl FnOnce(&mut App) + 'static,
+) -> Subscription {
+    let pane = active_pane(result, cx);
+    let mut on_removed = Some(on_removed);
+    cx.update(|cx| {
+        cx.subscribe(&pane, move |_, event: &PaneEvent, cx| {
+            if let PaneEvent::RemovedItem { .. } = event
+                && let Some(on_removed) = on_removed.take()
+            {
+                on_removed(cx);
+            }
+        })
+    })
 }
 
 #[gpui::test]
@@ -374,5 +415,237 @@ async fn test_killing_a_waited_buffer_releases_its_waiter(cx: &mut TestAppContex
     assert_eq!(outcome.await, Ok(WaitOutcome::Completed));
     cx.run_until_parked();
     assert_eq!(cx.update(|cx| WaitRegistry::waiter_count(cx)), 0);
+    assert_eq!(tabs_showing(&window, &buffer, cx), 0);
+}
+
+#[gpui::test]
+async fn test_kill_without_an_active_buffer_closes_the_active_item(cx: &mut TestAppContext) {
+    let (app_state, _harness, _) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    let workspace = window.workspace.clone();
+    let item = window
+        .window
+        .update(cx, |_, window, cx| {
+            let item = cx.new(TestItem::new);
+            workspace.update(cx, |workspace, cx| {
+                workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+            });
+            window.focus(&item.focus_handle(cx), cx);
+            item
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(active_buffer(&window, cx), None);
+
+    kill(&window, cx);
+
+    let pane = active_pane(&window, cx);
+    pane.read_with(cx, |pane, _| {
+        assert!(
+            pane.items().all(|open| open.item_id() != item.entity_id()),
+            "the active item closed"
+        );
+    });
+    assert_eq!(tabs_showing(&window, &buffer, cx), 1, "the editor stays");
+    assert!(is_retained(&buffer, cx));
+}
+
+#[gpui::test]
+async fn test_edit_while_the_question_is_open_is_saved_with_the_rest(cx: &mut TestAppContext) {
+    let (app_state, _harness, _) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    edit(&buffer, cx);
+
+    kill(&window, cx);
+    assert!(open_question(&window, cx).is_some());
+    edit(&buffer, cx);
+    press(&window, "s", cx);
+
+    let text = app_state
+        .fs
+        .load(path!("/root/a.txt").as_ref())
+        .await
+        .unwrap();
+    assert_eq!(text, "edited edited alpha\nsecond\n");
+    assert_eq!(tabs_showing(&window, &buffer, cx), 0);
+    assert!(!is_retained(&buffer, cx));
+}
+
+#[gpui::test]
+async fn test_buffer_saved_while_the_question_is_open_is_killed_without_a_reload(
+    cx: &mut TestAppContext,
+) {
+    let (app_state, _harness, _) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    edit(&buffer, cx);
+
+    kill(&window, cx);
+    assert!(open_question(&window, cx).is_some());
+    let project = window
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!is_dirty(&buffer, cx));
+    press(&window, "d", cx);
+
+    let text = app_state
+        .fs
+        .load(path!("/root/a.txt").as_ref())
+        .await
+        .unwrap();
+    assert_eq!(text, "edited alpha\nsecond\n", "the saved text stays");
+    assert_eq!(tabs_showing(&window, &buffer, cx), 0);
+    assert!(!is_retained(&buffer, cx));
+}
+
+#[gpui::test]
+async fn test_edit_during_the_save_keeps_every_view(cx: &mut TestAppContext) {
+    let (app_state, _harness, echoes) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    edit(&buffer, cx);
+    let edited = Rc::new(Cell::new(false));
+    let _subscription = cx.update(|cx| {
+        let edited = edited.clone();
+        cx.subscribe(&buffer, move |buffer, event: &BufferEvent, cx| {
+            if matches!(event, BufferEvent::Saved) && !edited.replace(true) {
+                buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "late ")], None, cx));
+            }
+        })
+    });
+
+    kill(&window, cx);
+    press(&window, "s", cx);
+
+    assert!(edited.get(), "the edit landed during the save");
+    let echo = last_echo(&echoes);
+    assert!(
+        echo.contains("changed meanwhile; not killed"),
+        "echoed {echo:?}"
+    );
+    assert_eq!(tabs_showing(&window, &buffer, cx), 1);
+    assert!(is_dirty(&buffer, cx));
+    assert!(is_retained(&buffer, cx));
+}
+
+#[gpui::test]
+async fn test_edit_while_closing_after_a_discard_keeps_the_buffer_and_its_recovery_file(
+    cx: &mut TestAppContext,
+) {
+    let (app_state, harness, echoes) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    edit(&buffer, cx);
+    advance_past_debounce(cx);
+    assert_eq!(recovery_file_count(&harness.recovery_dir()), 1);
+    let late = buffer.clone();
+    let _subscription = on_first_tab_removed(&window, cx, move |cx| {
+        late.update(cx, |buffer, cx| buffer.edit([(0..0, "late ")], None, cx));
+    });
+
+    kill(&window, cx);
+    press(&window, "d", cx);
+
+    assert_eq!(tabs_showing(&window, &buffer, cx), 0);
+    assert_eq!(
+        buffer.read_with(cx, |buffer, _| buffer.text()),
+        "late alpha\nsecond\n",
+        "the late edit is in the buffer"
+    );
+    assert!(is_dirty(&buffer, cx));
+    assert!(is_retained(&buffer, cx), "the session keeps it");
+    let echo = last_echo(&echoes);
+    assert!(echo.contains("edited while closing"), "echoed {echo:?}");
+    advance_past_debounce(cx);
+    assert_eq!(recovery_file_count(&harness.recovery_dir()), 1);
+}
+
+#[gpui::test]
+async fn test_discard_leaves_recency(cx: &mut TestAppContext) {
+    let (app_state, _harness, _) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, b) = open_editor(&window, "b.txt", cx).await;
+    let (_, a) = open_editor(&window, "a.txt", cx).await;
+    edit(&a, cx);
+    assert!(recency_holds(&a, cx));
+
+    kill(&window, cx);
+    press(&window, "d", cx);
+
+    assert_eq!(tabs_showing(&window, &a, cx), 0);
+    assert!(!recency_holds(&a, cx));
+    assert!(recency_holds(&b, cx), "other buffers stay");
+}
+
+#[gpui::test]
+async fn test_discard_kills_an_untitled_buffer(cx: &mut TestAppContext) {
+    let (app_state, _harness, echoes) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let project = window
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let buffer = project.update(cx, |project, cx| {
+        project.create_local_buffer("", None, false, cx)
+    });
+    let workspace = window.workspace.clone();
+    let tab_buffer = buffer.clone();
+    window
+        .window
+        .update(cx, |_, window, cx| {
+            let editor = cx.new(|cx| Editor::for_buffer(tab_buffer, Some(project), window, cx));
+            workspace.update(cx, |workspace, cx| {
+                workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    edit(&buffer, cx);
+    assert!(is_retained(&buffer, cx));
+
+    kill(&window, cx);
+    assert!(open_question(&window, cx).is_some());
+    press(&window, "d", cx);
+
+    assert_eq!(
+        tabs_showing(&window, &buffer, cx),
+        0,
+        "echoed {:?}",
+        echoes.borrow()
+    );
+    assert!(!is_retained(&buffer, cx));
+    assert!(!recency_holds(&buffer, cx));
+}
+
+#[gpui::test]
+async fn test_save_reaches_the_file_before_any_tab_closes(cx: &mut TestAppContext) {
+    let (app_state, _harness, _) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    edit(&buffer, cx);
+    // What a restart would read if the app died as the first tab closed.
+    let on_disk = Rc::new(RefCell::new(None));
+    let fs = app_state.fs.as_fake();
+    let seen = on_disk.clone();
+    let _subscription = on_first_tab_removed(&window, cx, move |_| {
+        let bytes = fs.read_file_sync(path!("/root/a.txt")).unwrap();
+        *seen.borrow_mut() = Some(String::from_utf8(bytes).unwrap());
+    });
+
+    kill(&window, cx);
+    press(&window, "s", cx);
+
+    assert_eq!(
+        on_disk.borrow().as_deref(),
+        Some("edited alpha\nsecond\n"),
+        "the file held the saved text when the tab closed"
+    );
     assert_eq!(tabs_showing(&window, &buffer, cx), 0);
 }
