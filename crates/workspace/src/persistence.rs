@@ -1882,7 +1882,7 @@ impl WorkspaceDb {
         }
     }
 
-    fn session_workspaces(
+    pub(crate) fn session_workspaces(
         &self,
         session_id: String,
     ) -> Result<

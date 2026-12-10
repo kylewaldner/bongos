@@ -443,18 +443,31 @@ async fn test_a_file_of_a_kept_project_opens_on_that_project(cx: &mut TestAppCon
     cx.update(|cx| SessionProjects::set_enabled(true, cx))
         .unwrap();
 
-    // The only window on /root showed an edited a.txt and closed: the session keeps both.
+    // An older row on /root that is not in this session, first in the table.
+    let older = open_root(&app_state, cx).await.unwrap();
     let only = open_root(&app_state, cx).await.unwrap();
+    flush(&older, cx).await;
+    let older_row = database_id(&older, cx);
+    remove_window(older, cx);
+    let db = cx.update(|cx| WorkspaceDb::global(cx));
+    db.set_session_id(older_row, None).await.unwrap();
+
+    // The last window on /root showed an edited a.txt and closed: the session keeps both.
     let project = project_of(&only, cx);
     let buffer = edited_root_buffer(&project, cx).await;
     show_buffer(&only, &buffer, cx);
+    flush(&only, cx).await;
+    let only_row = database_id(&only, cx);
     remove_window(only, cx);
 
-    // A window opened on a file of that folder shows the kept project and its edited buffer.
+    // A window opened on a file of that folder shows the kept project and its edited buffer, on
+    // the row the closed window left, so that row is not left behind in the session.
     let on_file = open_paths_now(&[path!("/root/a.txt")], &app_state, cx)
         .await
         .unwrap();
     assert_eq!(project_of(&on_file, cx), project);
+    assert_ne!(only_row, older_row);
+    assert_eq!(database_id(&on_file, cx), only_row);
     let reopened = project
         .update(cx, |project, cx| {
             project.open_local_buffer(PathBuf::from(path!("/root/a.txt")), cx)
