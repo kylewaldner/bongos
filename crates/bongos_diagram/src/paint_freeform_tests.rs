@@ -117,15 +117,43 @@ fn each_new_kind_paints_a_distinct_shape() {
     assert_eq!(icons.len(), 2, "a service and a database have icons");
     assert_ne!(icons[0], icons[1]);
 
-    // A review diagram knows the two kinds too, and has no roles.
-    assert_eq!(
-        Shape::of(&boxed("s", 0, 0, of_kind(Kind::Service))),
-        Shape::Service
-    );
-    assert_eq!(Shape::of(&boxed("d", 0, 0, of_kind(Kind::Db))), Shape::Db);
+    // A review diagram has no roles.
     assert_eq!(
         Shape::of(&boxed("l", 0, 0, of_role(NodeRole::Label))),
         Shape::Plain
+    );
+}
+
+#[test]
+fn review_diagrams_paint_service_and_db_as_plain_boxes() {
+    let kinds = diagram(
+        vec![
+            boxed("service", 0, 0, of_kind(Kind::Service)),
+            boxed("db", 220, 0, of_kind(Kind::Db)),
+        ],
+        Vec::new(),
+    );
+    let plain = diagram(
+        vec![
+            boxed("service", 0, 0, NodeMeta::default()),
+            boxed("db", 220, 0, NodeMeta::default()),
+        ],
+        Vec::new(),
+    );
+    let review = CanvasScene::new(&kinds);
+    assert!(review.boxes.iter().all(|b| b.shape == Shape::Plain));
+    assert_eq!(
+        plan_of(&review).commands,
+        plan_of(&CanvasScene::new(&plain)).commands
+    );
+    let freeform = CanvasScene::freeform(&kinds);
+    assert_eq!(
+        freeform.boxes.iter().map(|b| b.shape).collect::<Vec<_>>(),
+        [Shape::Service, Shape::Db]
+    );
+    assert_ne!(
+        plan_of(&freeform).commands,
+        plan_of(&CanvasScene::freeform(&plain)).commands
     );
 }
 

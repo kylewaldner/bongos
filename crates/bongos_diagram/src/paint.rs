@@ -182,9 +182,7 @@ impl Shape {
             Some(Kind::Step) => Self::Step,
             Some(Kind::Queue) => Self::Queue,
             Some(Kind::External) => Self::External,
-            Some(Kind::Service) => Self::Service,
-            Some(Kind::Db) => Self::Db,
-            Some(Kind::Other(_)) | None => Self::Plain,
+            Some(Kind::Service | Kind::Db | Kind::Other(_)) | None => Self::Plain,
         }
     }
 
@@ -197,7 +195,11 @@ impl Shape {
                 _ => {}
             }
         }
-        Self::of(node)
+        match node.bongos.as_ref().and_then(|meta| meta.kind.as_ref()) {
+            Some(Kind::Service) if node.node_type != NodeType::Group => Self::Service,
+            Some(Kind::Db) if node.node_type != NodeType::Group => Self::Db,
+            _ => Self::of(node),
+        }
     }
 
     /// The icon painted beside the title.
@@ -539,14 +541,16 @@ impl CanvasScene {
         }
         let before = routing.cache.recomputed();
         for (e, &(from, to)) in routing.ends.iter().enumerate() {
-            let (from, to) = (self.boxes[from].rect, self.boxes[to].rect);
-            let points = routing
-                .cache
-                .route_edge(&routing.router, &self.edges[e].id, from, to);
-            if points == self.edges[e].points.as_slice() {
+            let points = route(
+                &mut routing.cache,
+                &routing.router,
+                &self.edges[e].id,
+                &self.boxes[from],
+                &self.boxes[to],
+            );
+            if points == self.edges[e].points {
                 continue;
             }
-            let points = points.to_vec();
             for (segment, pair) in self.edges[e].points.windows(2).enumerate() {
                 self.index
                     .remove_segment(SegmentRef { edge: e, segment }, pair[0], pair[1]);
