@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bongos_minibuffer::HistoryStore;
 use bongos_work::{Focus, FocusStatus, WorkDirs};
@@ -21,9 +21,32 @@ use workspace::{
     Workspace,
 };
 
-use crate::Session;
+use crate::signals::{FakeSignalSource, SignalHooks};
+use crate::{DataDir, Session, Signal};
 
-async fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
+/// What a test drives in place of the real data directory, signals, quit and exit.
+pub(crate) struct Harness {
+    pub data_dir: tempfile::TempDir,
+    pub signals: FakeSignalSource,
+    /// How many times a signal asked the app to quit.
+    pub quits: Rc<Cell<usize>>,
+    /// The codes the process was told to exit with.
+    pub exits: Arc<Mutex<Vec<i32>>>,
+    /// The signals that took their default action because the server was off.
+    pub defaults: Arc<Mutex<Vec<Signal>>>,
+}
+
+impl Harness {
+    pub fn recovery_dir(&self) -> PathBuf {
+        DataDir::At(self.data_dir.path().to_path_buf()).recovery_dir()
+    }
+}
+
+struct KeepHarness(#[allow(dead_code)] Harness);
+
+impl gpui::Global for KeepHarness {}
+
+pub(crate) async fn init_harness(cx: &mut TestAppContext) -> (Arc<AppState>, Harness) {
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
@@ -31,9 +54,32 @@ async fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         theme_settings::init(theme::LoadThemes::JustBase, cx);
     });
     let app_state = cx.update(AppState::test);
+    let harness = Harness {
+        data_dir: tempfile::tempdir().unwrap(),
+        signals: FakeSignalSource::default(),
+        quits: Rc::new(Cell::new(0)),
+        exits: Arc::new(Mutex::new(Vec::new())),
+        defaults: Arc::new(Mutex::new(Vec::new())),
+    };
+    let hooks = SignalHooks {
+        source: Box::new(harness.signals.clone()),
+        quit: {
+            let quits = harness.quits.clone();
+            Rc::new(move |_| quits.set(quits.get() + 1))
+        },
+        exit: {
+            let exits = harness.exits.clone();
+            Arc::new(move |code| exits.lock().unwrap().push(code))
+        },
+        default_action: {
+            let defaults = harness.defaults.clone();
+            Arc::new(move |signal| defaults.lock().unwrap().push(signal))
+        },
+    };
+    let data_dir = DataDir::At(harness.data_dir.path().to_path_buf());
     cx.update(|cx| {
         editor::init(cx);
-        crate::init(cx);
+        crate::init_with(data_dir, Some(hooks), cx);
     });
     app_state
         .fs
@@ -43,10 +89,16 @@ async fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
             json!({ "a.txt": "alpha\nsecond\n", "b.txt": "beta\n" }),
         )
         .await;
+    (app_state, harness)
+}
+
+async fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
+    let (app_state, harness) = init_harness(cx).await;
+    cx.update(|cx| cx.set_global(KeepHarness(harness)));
     app_state
 }
 
-fn set_server_enabled(enabled: bool, cx: &mut TestAppContext) {
+pub(crate) fn set_server_enabled(enabled: bool, cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
@@ -57,11 +109,11 @@ fn set_server_enabled(enabled: bool, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn session(cx: &mut TestAppContext) -> Entity<Session> {
+pub(crate) fn session(cx: &mut TestAppContext) -> Entity<Session> {
     cx.update(|cx| Session::global(cx).expect("init creates the session"))
 }
 
-async fn open_window(app_state: &Arc<AppState>, cx: &mut TestAppContext) -> OpenResult {
+pub(crate) async fn open_window(app_state: &Arc<AppState>, cx: &mut TestAppContext) -> OpenResult {
     let result = cx
         .update(|cx| {
             Workspace::new_local(
@@ -82,7 +134,7 @@ async fn open_window(app_state: &Arc<AppState>, cx: &mut TestAppContext) -> Open
 
 /// Opens `name` under `/root` in an editor tab of the window, focused, and returns the editor and
 /// its buffer.
-async fn open_editor(
+pub(crate) async fn open_editor(
     result: &OpenResult,
     name: &str,
     cx: &mut TestAppContext,
@@ -138,7 +190,7 @@ async fn close_active_tab(result: &OpenResult, cx: &mut TestAppContext) {
 
 /// Takes the active tab out of its pane without a save prompt, as if it were closed while its
 /// buffer stays dirty.
-fn remove_active_tab(result: &OpenResult, cx: &mut TestAppContext) {
+pub(crate) fn remove_active_tab(result: &OpenResult, cx: &mut TestAppContext) {
     let workspace = result.workspace.clone();
     result
         .window
@@ -537,13 +589,21 @@ async fn test_quit_asks_about_a_dirty_buffer_only_the_session_holds(cx: &mut Tes
 
 #[gpui::test]
 async fn test_discarding_at_quit_lets_the_buffer_go(cx: &mut TestAppContext) {
-    let app_state = init_test(cx).await;
+    let (app_state, harness) = init_harness(cx).await;
     set_server_enabled(true, cx);
     let first = open_window(&app_state, cx).await;
     let (editor, buffer) = open_editor(&first, "a.txt", cx).await;
     buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "edited ")], None, cx));
     drop(editor);
     remove_active_tab(&first, cx);
+    cx.executor().advance_clock(crate::RECOVERY_DEBOUNCE);
+    cx.run_until_parked();
+    let recovery_files = || {
+        std::fs::read_dir(harness.recovery_dir())
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    };
+    assert_eq!(recovery_files(), 1);
 
     let workspace = first.workspace.clone();
     let close = first
@@ -561,4 +621,6 @@ async fn test_discarding_at_quit_lets_the_buffer_go(cx: &mut TestAppContext) {
         assert!(session.retained_buffers().is_empty());
         assert!(session.dirty_buffers(cx).is_empty());
     });
+    cx.run_until_parked();
+    assert_eq!(recovery_files(), 0, "discarding removes the recovery file");
 }
