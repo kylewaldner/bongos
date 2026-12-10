@@ -16,8 +16,9 @@
 //! adopted by the next publish; the job directory of a recorded publish is removed.
 //!
 //! [`open_published`] opens the recorded page. [`unpublish`] runs the same scan, then clears the
-//! record before it asks whether to delete the page or keep it live, unlinked; deleting runs the
-//! skill on the recorded url only. A crash after the clear leaves the page live and unlinked, as
+//! record before it asks whether to delete the page or keep it live, unlinked, and purges the
+//! diagram's job directories once the record is clear; deleting runs the skill on the recorded url
+//! only. A crash after the clear leaves the page live and unlinked, as
 //! keeping it does.
 //!
 //! The flow talks to the app through [`PublishPorts`] (the checks, the page, the questions, the

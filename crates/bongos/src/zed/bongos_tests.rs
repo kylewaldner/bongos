@@ -2272,11 +2272,38 @@ async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut Test
             "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
         );
         assert_eq!(settings.export_scale, 2);
-        assert!(!settings.publish, "publishing starts off");
+        assert!(settings.publish, "publishing starts on");
         assert!(!settings.publish_permalinks);
         assert_eq!(settings.publish_hosts, vec!["claude.ai".to_string()]);
         assert_eq!(settings.publish_timeout_secs, 600);
     });
+}
+
+/// The publish commands resolve under the emacs, vim and VS Code profiles on Linux and macOS, and
+/// the binding page, which is checked in, lists them.
+#[gpui::test]
+async fn the_publish_commands_resolve_in_every_profile(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let (rendered, checked_in) = super::keybinding_page_tests::rendered_and_checked_in(cx);
+    assert_eq!(rendered, checked_in, "docs/keybindings.md is out of date");
+    for (action, tail) in [
+        ("diagram::Publish", "d p"),
+        ("diagram::OpenPublished", "d w"),
+        ("diagram::Unpublish", "d u"),
+    ] {
+        let row = checked_in
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{action}`")))
+            .unwrap_or_else(|| panic!("the page has no row for {action}"));
+        for chord in [
+            format!("`ctrl-c {tail}`"),
+            format!("`space {tail}`"),
+            format!("`ctrl-k b {tail}`"),
+            format!("`cmd-k b {tail}`"),
+        ] {
+            assert!(row.contains(&chord), "{chord} is not in {row}");
+        }
+    }
 }
 
 /// Every action of freeform diagrams, by name.

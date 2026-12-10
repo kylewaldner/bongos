@@ -3230,8 +3230,8 @@
     "export_scale": 2,
     // Whether publishing a diagram as a web page is on. While false the publish commands are
     // hidden and only say "Diagram publishing is off (diagram.publish)".
-    "publish": false,
-    // Whether a published diagram keeps one link across republishes.
+    "publish": true,
+    // Whether a box bound to code links to its lines on GitHub, at the repository's HEAD, on a page.
     "publish_permalinks": false,
     // The hosts a diagram may be published to.
     "publish_hosts": ["claude.ai"],

@@ -237,7 +237,7 @@ define_freeform_actions!(
 );
 
 /// The actions that publish a diagram as a web page, hidden and only saying that publishing is off
-/// while `diagram.publish` is false. None has a use for a prefix argument and none is bound to a key.
+/// while `diagram.publish` is false. None has a use for a prefix argument.
 pub mod publish {
     gpui::actions!(
         diagram,

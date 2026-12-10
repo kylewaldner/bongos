@@ -16,6 +16,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use bongos_diagram_model::{Diagram, DiagramKind, Direction, parse, render};
+use bongos_work::WorkStore;
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::NOTES_DIR;
 use gpui::{AnyElement, App, AppContext as _, Context, Div, Window};
 use settings::{DiagramDirection, Settings as _};
@@ -27,6 +29,7 @@ use crate::freeform::commit;
 use crate::notes::note_file;
 use crate::open::{self, Listed, NO_TASK_MESSAGE};
 use crate::store::DiagramStore;
+use crate::store::artifacts::DIAGRAM_AUTHOR;
 use crate::store::disk;
 use crate::store::edit::DiagramEdit;
 use crate::view::DiagramView;
@@ -366,8 +369,39 @@ pub fn duplicate(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
     };
     let (row, task_dir) = view.read_with(cx, |view, _| (view.row(), view.task_dir().clone()));
     let dir = task_dir.clone();
-    let write = cx.background_spawn(async move { copy_diagram(&dir, &row.slug) });
+    let source = row.slug.clone();
+    let source_notes = view
+        .read(cx)
+        .diagram()
+        .map(|diagram| crate::store::artifacts::box_notes(diagram))
+        .unwrap_or_default();
+    let copy = cx.background_spawn(async move { copy_diagram(&dir, &row.slug) });
     let task_id = view.read(cx).row().task_id;
+    // The copy is as private as the original: what the original hides, the copy hides before it opens.
+    let write = cx.spawn({
+        let task_id = task_id.clone();
+        async move |_, cx| {
+            let slug = copy.await?;
+            let hidden = cx.update(|cx| {
+                let work = WorkStore::global(cx)?;
+                crate::store::artifacts::inherit_human_only(
+                    &work,
+                    WorkContext::new(DIAGRAM_AUTHOR, bongos_work_model::now()),
+                    &task_id,
+                    &source,
+                    &slug,
+                    &source_notes,
+                    cx,
+                )
+            });
+            if let Some(hidden) = hidden {
+                hidden.await.map_err(|error| {
+                    io::Error::other(format!("{slug} is written but not hidden: {error}"))
+                })?;
+            }
+            Ok(slug)
+        }
+    });
     finish(task_id, task_dir, write, "copy", window, cx);
 }
 

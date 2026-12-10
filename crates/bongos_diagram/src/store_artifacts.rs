@@ -252,6 +252,62 @@ pub fn toggle_human_only(
     })
 }
 
+/// The command that keeps a copy of a diagram as private as its original: the copy `to` of the
+/// diagram `from` of the task `task_id` is human-only when `from` is, and each note of the copy
+/// whose original (one of `source_notes`, the notes the boxes of `from` name) is human-only is
+/// human-only too, in one write. `None` when the task is not loaded or nothing is to be hidden: a
+/// shared original gives a copy the task's default, as any new file gets.
+pub fn inherit_human_only(
+    work: &Entity<WorkStore>,
+    ctx: WorkContext,
+    task_id: &str,
+    from: &str,
+    to: &str,
+    source_notes: &[String],
+    cx: &mut App,
+) -> Option<Task<Result<(), WriteError>>> {
+    let tree = work.read(cx).snapshot()?;
+    let task = tree.task_by_id(task_id)?;
+    let keys = copied_hidden_keys(task, from, to, source_notes);
+    if keys.is_empty() {
+        return None;
+    }
+    let id = task_id.to_string();
+    let write = work.update(cx, |work, cx| {
+        work.write(
+            ctx,
+            move |tree, ctx| set_visibility(tree, ctx, &id, &keys, Visibility::HumanOnly),
+            cx,
+        )
+    });
+    Some(cx.background_spawn(async move { write.await.map(|_| ()) }))
+}
+
+/// The manifest keys of the copy `to` of the diagram `from` that must be human-only.
+fn copied_hidden_keys(
+    task: &WorkTask,
+    from: &str,
+    to: &str,
+    source_notes: &[String],
+) -> Vec<String> {
+    let mut keys = Vec::new();
+    if diagram_visibility(task, from) == Visibility::HumanOnly {
+        keys.push(canvas_key(to));
+        keys.push(outline_key(to));
+    }
+    let (old_prefix, new_prefix) = (notes_prefix(from), notes_prefix(to));
+    let default = task_default(task);
+    for note in source_notes {
+        let Some(rest) = note.strip_prefix(&old_prefix) else {
+            continue;
+        };
+        if manifest_visibility(task.artifacts.as_ref(), note, default) == Visibility::HumanOnly {
+            keys.push(format!("{new_prefix}{rest}"));
+        }
+    }
+    keys
+}
+
 /// Gives the draft file `name` (`diagram-draft-<slug>[-<n>].json`) of the diagram `slug` of the
 /// task `task_id` a human-only entry when the diagram is human-only, so a regenerated diagram's
 /// draft is never shared; the entry may be written before the file exists. `None` when the diagram

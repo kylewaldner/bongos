@@ -83,7 +83,9 @@ fn dispatch(
 }
 
 #[gpui::test]
-async fn publish_commands_are_hidden_and_toast_while_publishing_is_off(cx: &mut TestAppContext) {
+async fn publish_commands_show_by_default_and_are_hidden_while_publishing_is_off(
+    cx: &mut TestAppContext,
+) {
     let app_state = init(cx);
     let project = Project::test(app_state.fs.clone(), [], cx).await;
     let window: WindowHandle<MultiWorkspace> =
@@ -105,19 +107,12 @@ async fn publish_commands_are_hidden_and_toast_while_publishing_is_off(cx: &mut 
             })));
     });
 
-    // First use: no `publish` in the user's settings, so the default (off) applies.
+    // First use: no `publish` in the user's settings, so the default (on) applies.
     cx.update(|_, cx| {
         let settings = DiagramSettings::get_global(cx);
         assert!(settings.enabled);
-        assert!(!settings.publish, "publishing starts off");
+        assert!(settings.publish, "publishing starts on");
     });
-    for action in actions() {
-        assert!(hidden(action.as_ref(), cx), "{} is hidden", action.name());
-        let name = action.name();
-        assert_eq!(dispatch(action, &seen, cx), [PUBLISH_OFF_MESSAGE], "{name}");
-    }
-
-    set_publish(true, cx);
     for action in actions() {
         assert!(!hidden(action.as_ref(), cx), "{} shows", action.name());
         let name = action.name();
@@ -128,6 +123,15 @@ async fn publish_commands_are_hidden_and_toast_while_publishing_is_off(cx: &mut 
             "{name} reaches its handler"
         );
     }
+
+    set_publish(false, cx);
+    for action in actions() {
+        assert!(hidden(action.as_ref(), cx), "{} is hidden", action.name());
+        let name = action.name();
+        assert_eq!(dispatch(action, &seen, cx), [PUBLISH_OFF_MESSAGE], "{name}");
+    }
+
+    set_publish(true, cx);
 
     // Diagrams off hides them again, whatever `diagram.publish` says.
     set_enabled(false, cx);

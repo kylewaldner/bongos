@@ -61,11 +61,14 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `diagram::List` (`d l`) | `ctrl-c d l` / `ctrl-c d l` | `ctrl-k b d l`, `space d l` / `cmd-k b d l`, `space d l` | `ctrl-k b d l` / `cmd-k b d l` |
 | `diagram::NewFreeform` (`d n`) | `ctrl-c d n` / `ctrl-c d n` | `ctrl-k b d n`, `space d n` / `cmd-k b d n`, `space d n` | `ctrl-k b d n` / `cmd-k b d n` |
 | `diagram::Open` (`d o`) | `ctrl-c d o` / `ctrl-c d o` | `ctrl-k b d o`, `space d o` / `cmd-k b d o`, `space d o` | `ctrl-k b d o` / `cmd-k b d o` |
+| `diagram::OpenPublished` (`d w`) | `ctrl-c d w` / `ctrl-c d w` | `ctrl-k b d w`, `space d w` / `cmd-k b d w`, `space d w` | `ctrl-k b d w` / `cmd-k b d w` |
+| `diagram::Publish` (`d p`) | `ctrl-c d p` / `ctrl-c d p` | `ctrl-k b d p`, `space d p` / `cmd-k b d p`, `space d p` | `ctrl-k b d p` / `cmd-k b d p` |
 | `diagram::Rebind` (`d b`) | `ctrl-c d b` / `ctrl-c d b` | `ctrl-k b d b`, `space d b` / `cmd-k b d b`, `space d b` | `ctrl-k b d b` / `cmd-k b d b` |
 | `diagram::Regenerate` (`d shift-g`) | `ctrl-c d shift-g` / `ctrl-c d shift-g` | `ctrl-k b d shift-g`, `space d shift-g` / `cmd-k b d shift-g`, `space d shift-g` | `ctrl-k b d shift-g` / `cmd-k b d shift-g` |
 | `diagram::RevealFiles` (`d f`) | `ctrl-c d f` / `ctrl-c d f` | `ctrl-k b d f`, `space d f` / `cmd-k b d f`, `space d f` | `ctrl-k b d f` / `cmd-k b d f` |
 | `diagram::SendToChat` (`d c`) | `ctrl-c d c` / `ctrl-c d c` | `ctrl-k b d c`, `space d c` / `cmd-k b d c`, `space d c` | `ctrl-k b d c` / `cmd-k b d c` |
 | `diagram::ToggleHumanOnly` (`d h`) | `ctrl-c d h` / `ctrl-c d h` | `ctrl-k b d h`, `space d h` / `cmd-k b d h`, `space d h` | `ctrl-k b d h` / `cmd-k b d h` |
+| `diagram::Unpublish` (`d u`) | `ctrl-c d u` / `ctrl-c d u` | `ctrl-k b d u`, `space d u` / `cmd-k b d u`, `space d u` | `ctrl-k b d u` / `cmd-k b d u` |
 
 ## graph
 
