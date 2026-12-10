@@ -1,6 +1,6 @@
 //! The state of a diagram tab as `diagram: dump state` writes it down, a child of [`super`] so it
 //! reaches the tab's state: the view, every box (where it is on screen, its binding and its
-//! notes), the search going on and the minimap.
+//! notes), the search going on, the suggestion ghosts and the minimap.
 
 use gpui::{App, Window};
 use serde_json::{Value, json};
@@ -111,6 +111,7 @@ impl DiagramView {
                 "prompt": search.prompt(),
                 "current_box": search.current_box(),
             })),
+            "ghosts": self.ghosts.dump_json(),
             "minimap": {
                 "shown": self.minimap,
                 "painted_width": f64::from(self.minimap_bounds.get().size.width),

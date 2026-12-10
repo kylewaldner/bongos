@@ -351,7 +351,13 @@ fn open_tab<'a>(cx: &'a mut TestAppContext, seeded: &Seeded) -> (Tab, &'a mut Vi
     let (view, vcx) = cx.add_window_view({
         let (store, task, code) = (store.clone(), seeded.task.clone(), seeded.code.clone());
         move |_, cx| {
-            let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx);
+            let mut view = DiagramView::new(
+                ViewRow::new("l1", "flow"),
+                task,
+                store,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            );
             view.set_code_root(Some(code));
             view
         }
@@ -759,7 +765,13 @@ async fn open_with_editor<'a>(
     let view = cx.new({
         let (store, task, code) = (store.clone(), seeded.task.clone(), seeded.code.clone());
         move |cx| {
-            let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx);
+            let mut view = DiagramView::new(
+                ViewRow::new("l1", "flow"),
+                task,
+                store,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            );
             view.set_code_root(Some(code));
             view
         }
