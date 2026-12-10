@@ -441,6 +441,49 @@ async fn a_failed_hide_ends_the_run_unwritten_and_is_retried_when_the_work_store
 }
 
 #[gpui::test]
+async fn a_human_only_canvas_of_a_task_with_errors_refuses_the_outline(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    // An unreadable manifest makes the canvas human-only and gives the task an error badge, so no
+    // entry can hide the outline.
+    write(&layout::artifacts_file(&task), "schema = 1\n[[artifact\n");
+    let work = work_store(cx, &root);
+    // The describe waits for the first load, then is refused by the same errors.
+    let described = cx.update(|cx| {
+        describe_with(
+            &work,
+            WorkContext::at_keyboard(PersonAtKeyboard::for_test()),
+            "l1",
+            "flow",
+            2,
+            cx,
+        )
+    });
+    assert!(described.await.is_err());
+
+    let check = cx.update(|cx| {
+        outline_file::check_visibility(
+            Some(work.clone()),
+            "l1",
+            "flow",
+            "diagrams/flow.outline.md",
+            cx,
+        )
+    });
+    let outline_file::VisibilityCheck::Refuse(reason, watched) = check else {
+        panic!("the outline is not refused");
+    };
+    assert!(
+        reason.contains("it could not be hidden from agents"),
+        "{reason}"
+    );
+    assert!(watched.is_some(), "the work store is watched to try again");
+    assert!(!outline_path(&task, "flow").exists());
+}
+
+#[gpui::test]
 async fn no_outline_is_written_until_the_work_store_is_loaded(cx: &mut TestAppContext) {
     init(cx, true);
     cx.update(|cx| set_work(cx, false));
