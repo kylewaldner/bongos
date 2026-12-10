@@ -2495,6 +2495,7 @@ async fn freeform_diagram_commands_are_hidden_and_toast_while_off(cx: &mut TestA
         "diagram::NewFreeform",
         "diagram::DuplicateDiagram",
         "diagram::ConvertToReview",
+        "diagram::Export",
     ];
     for name in &names {
         assert!(dispatch(name, cx), "{name} has a handler");
