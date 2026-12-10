@@ -3,7 +3,7 @@
 //! directory, a real work store where a box note needs one, a fake clock and the test executor.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bongos_diagram_model::layout::Point as World;
 use bongos_diagram_model::{Diagram, Direction, Node, NodeRole, NodeType, parse, render};
@@ -12,7 +12,7 @@ use bongos_notes_model::scan;
 use bongos_review_model::{Clock, FakeClock};
 use bongos_work::{WorkDirs, WorkSettings, WorkStore};
 use bongos_work_model::commands::Context as WorkContext;
-use bongos_work_model::{PersonAtKeyboard, layout};
+use bongos_work_model::{PersonAtKeyboard, Visibility, layout, read_artifacts};
 use fs::{FakeFs, RealFs};
 use gpui::{
     AppContext as _, BorrowAppContext as _, Entity, Focusable as _, Modifiers, MouseButton,
@@ -21,15 +21,16 @@ use gpui::{
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use super::{card_text, first_lines, set_seams, take_adding};
+use super::{card_text, first_lines, set_commit, set_seams, take_adding, take_created};
 use crate::DiagramSettings;
 use crate::actions::{DeleteSelection, NoteTool, SelectTool};
 use crate::freeform::select;
 use crate::notes::UNATTACHED_HEADING;
 use crate::paint::ViewportTransform;
 use crate::store::DiagramStore;
-use crate::store::artifacts::describe_with;
+use crate::store::artifacts::{describe_with, toggle_human_only};
 use crate::store::disk::canvas_path;
+use crate::store::edit::EditError;
 use crate::view::{DiagramView, ViewRow};
 
 /// 2000-02-29.
@@ -147,14 +148,16 @@ fn open_tab<'a>(
     (view, cx)
 }
 
-/// The tab without a work store: enough for sticky notes on empty canvas.
-fn open<'a>(
+/// The tab with a work store, which sticky notes are written through.
+async fn open<'a>(
     cx: &'a mut TestAppContext,
     temp: &TempDir,
 ) -> (PathBuf, Entity<DiagramView>, &'a mut VisualTestContext) {
     init(cx);
-    let task = seed(&temp.path().join("work"));
-    let (view, cx) = open_tab(cx, temp, &task, None);
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root).await;
+    let (view, cx) = open_tab(cx, temp, &task, Some(work));
     (task, view, cx)
 }
 
@@ -190,6 +193,25 @@ fn drag(view: &Entity<DiagramView>, from: (f64, f64), to: (f64, f64), cx: &mut V
     cx.simulate_mouse_up(end, MouseButton::Left, alt);
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
+}
+
+/// A click of the note tool on empty canvas, waiting for the sticky note and its node.
+async fn sticky_at(view: &Entity<DiagramView>, x: f64, y: f64, cx: &mut VisualTestContext) {
+    click(view, x, y, cx);
+    let created = view.update(cx, |view, _| take_created(view)).unwrap();
+    created.await;
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+}
+
+/// The visibility the manifest of the task in `task` gives `key`, if it lists it.
+fn visibility_of(task: &Path, key: &str) -> Option<Visibility> {
+    read_artifacts(&layout::artifacts_file(task))
+        .ok()?
+        .artifacts
+        .into_iter()
+        .find(|entry| entry.path == key)
+        .and_then(|entry| entry.visibility)
 }
 
 /// A click of the note tool on a box, waiting for its note and the canvas write behind it.
@@ -310,11 +332,11 @@ async fn sticky_a_click_on_empty_canvas_makes_sticky_1_and_its_node_which_read_n
     cx: &mut TestAppContext,
 ) {
     let temp = TempDir::new().unwrap();
-    let (task, view, cx) = open(cx, &temp);
+    let (task, view, cx) = open(cx, &temp).await;
     assert!(!task.join("notes").exists());
 
     cx.dispatch_action(NoteTool);
-    click(&view, 400.0, 300.0, cx);
+    sticky_at(&view, 400.0, 300.0, cx).await;
 
     let key = "notes/flow/sticky-1.md";
     assert_eq!(
@@ -348,7 +370,7 @@ async fn sticky_a_sticky_2_written_after_the_listing_is_kept_and_the_new_one_is_
     cx: &mut TestAppContext,
 ) {
     let temp = TempDir::new().unwrap();
-    let (task, view, cx) = open(cx, &temp);
+    let (task, view, cx) = open(cx, &temp).await;
     write(&task.join("notes/flow/sticky-1.md"), "# One\n");
     let agent = "# The agent's note\nwritten while the person clicked\n";
     let racing = task.join("notes/flow/sticky-2.md");
@@ -366,7 +388,7 @@ async fn sticky_a_sticky_2_written_after_the_listing_is_kept_and_the_new_one_is_
     });
 
     cx.dispatch_action(NoteTool);
-    click(&view, 400.0, 300.0, cx);
+    sticky_at(&view, 400.0, 300.0, cx).await;
 
     assert_eq!(
         std::fs::read(task.join("notes/flow/sticky-2.md")).unwrap(),
@@ -390,9 +412,9 @@ async fn sticky_a_sticky_2_written_after_the_listing_is_kept_and_the_new_one_is_
 #[gpui::test]
 async fn sticky_dropping_it_on_a_box_anchors_it(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
-    let (task, view, cx) = open(cx, &temp);
+    let (task, view, cx) = open(cx, &temp).await;
     cx.dispatch_action(NoteTool);
-    click(&view, 400.0, 300.0, cx);
+    sticky_at(&view, 400.0, 300.0, cx).await;
     cx.dispatch_action(SelectTool);
 
     // Its center lands on `queue` (0, 0, 160 by 60).
@@ -409,9 +431,9 @@ async fn sticky_dropping_it_on_a_box_anchors_it(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn sticky_deleting_the_node_leaves_the_file_listed_under_unattached(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
-    let (task, view, cx) = open(cx, &temp);
+    let (task, view, cx) = open(cx, &temp).await;
     cx.dispatch_action(NoteTool);
-    click(&view, 400.0, 300.0, cx);
+    sticky_at(&view, 400.0, 300.0, cx).await;
     let key = "notes/flow/sticky-1.md";
     let text = std::fs::read(task.join(key)).unwrap();
 
@@ -425,7 +447,7 @@ async fn sticky_deleting_the_node_leaves_the_file_listed_under_unattached(cx: &m
 #[gpui::test]
 async fn sticky_a_failed_note_write_adds_nothing_and_leaves_no_file(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
-    let (task, view, cx) = open(cx, &temp);
+    let (task, view, cx) = open(cx, &temp).await;
     let before = std::fs::read(canvas_path(&task, "flow")).unwrap();
     view.update(cx, |view, _| {
         set_seams(
@@ -443,7 +465,7 @@ async fn sticky_a_failed_note_write_adds_nothing_and_leaves_no_file(cx: &mut Tes
     });
 
     cx.dispatch_action(NoteTool);
-    click(&view, 400.0, 300.0, cx);
+    sticky_at(&view, 400.0, 300.0, cx).await;
 
     assert_eq!(std::fs::read(canvas_path(&task, "flow")).unwrap(), before);
     assert!(names_in(&task.join("notes/flow")).is_empty());
@@ -471,7 +493,7 @@ async fn sticky_notes_list_shows_the_box_note_and_the_sticky_note(cx: &mut TestA
 
     cx.dispatch_action(NoteTool);
     note_on_box(&view, 20.0, 20.0, cx).await;
-    click(&view, 400.0, 300.0, cx);
+    sticky_at(&view, 400.0, 300.0, cx).await;
 
     let listed = rows(
         &[ScopeListing {
@@ -487,4 +509,114 @@ async fn sticky_notes_list_shows_the_box_note_and_the_sticky_note(cx: &mut TestA
     let mut paths: Vec<&str> = listed.iter().map(|row| row.path.as_str()).collect();
     paths.sort();
     assert_eq!(paths, ["notes/flow/queue.md", "notes/flow/sticky-1.md"]);
+}
+
+#[gpui::test]
+async fn sticky_without_a_work_store_writes_nothing_and_says_why(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let task = seed(&temp.path().join("work"));
+    let (view, cx) = open_tab(cx, &temp, &task, None);
+    let before = std::fs::read(canvas_path(&task, "flow")).unwrap();
+
+    cx.dispatch_action(NoteTool);
+    click(&view, 400.0, 300.0, cx);
+
+    assert!(!task.join("notes").exists());
+    assert_eq!(std::fs::read(canvas_path(&task, "flow")).unwrap(), before);
+    assert!(view.read_with(cx, |view, _| view.freeform.sticky.created.is_none()));
+    let error = view.read_with(cx, |view, _| view.error().map(str::to_string));
+    assert!(
+        error.as_deref().is_some_and(|error| error.starts_with(
+            "Could not save the sticky note: could not check whether the diagram is human-only"
+        )),
+        "{error:?}"
+    );
+}
+
+#[gpui::test]
+async fn sticky_on_a_human_only_diagram_is_human_only_before_its_file_appears(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root).await;
+    let hidden = cx
+        .update(|cx| {
+            toggle_human_only(
+                &work,
+                WorkContext::at_keyboard(PersonAtKeyboard::for_test()),
+                "l1",
+                "flow",
+                Vec::new(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(hidden, Visibility::HumanOnly);
+    let (view, cx) = open_tab(cx, &temp, &task, Some(work));
+    let key = "notes/flow/sticky-1.md";
+    assert_eq!(visibility_of(&task, key), None);
+
+    // What the manifest said, and whether the file was there, when the file was written.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    view.update(cx, |view, _| {
+        let (seen, task) = (seen.clone(), task.clone());
+        set_seams(
+            view,
+            || Ok(()),
+            move |path, bytes| {
+                seen.lock()
+                    .unwrap()
+                    .push((visibility_of(&task, key), path.exists()));
+                crate::write_new::write_new(path, bytes)
+            },
+        )
+    });
+
+    cx.dispatch_action(NoteTool);
+    sticky_at(&view, 400.0, 300.0, cx).await;
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(Some(Visibility::HumanOnly), false)],
+        "the entry is written first, then the file"
+    );
+    assert!(task.join(key).is_file());
+    assert_eq!(visibility_of(&task, key), Some(Visibility::HumanOnly));
+    assert!(node_on_disk(&task, "sticky-1").is_some());
+    assert_eq!(
+        view.read_with(cx, |view, _| view.error().map(str::to_string)),
+        None
+    );
+}
+
+#[gpui::test]
+async fn sticky_a_failed_canvas_write_leaves_the_note_unattached_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open(cx, &temp).await;
+    let before = std::fs::read(canvas_path(&task, "flow")).unwrap();
+    view.update(cx, |view, _| {
+        set_commit(view, |_, _, _| Err(EditError::Saving))
+    });
+
+    cx.dispatch_action(NoteTool);
+    sticky_at(&view, 400.0, 300.0, cx).await;
+
+    let key = "notes/flow/sticky-1.md";
+    assert!(task.join(key).is_file());
+    assert_eq!(std::fs::read(canvas_path(&task, "flow")).unwrap(), before);
+    assert_eq!(unattached(&view, cx), [key]);
+    let error = view.read_with(cx, |view, _| view.error().map(str::to_string));
+    assert!(
+        error.as_deref().is_some_and(|error| error.starts_with(
+            "The sticky note notes/flow/sticky-1.md is saved but could not be put on the canvas"
+        )),
+        "{error:?}"
+    );
 }

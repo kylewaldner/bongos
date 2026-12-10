@@ -3,11 +3,12 @@
 //!
 //! * The note tool on a box or a group is `diagram: add note` on it (its note is
 //!   `notes/<slug>/<id>.md`), and the note's first lines are painted as a card beside the box.
-//! * The note tool on empty canvas writes a new note `notes/<slug>/sticky-<n>.md` with
-//!   [`notes::create_sticky`] (never over another file: a number another writer took meanwhile is
-//!   skipped) and only then adds a `file` node with the `sticky` role there whose id is the file's
-//!   stem, `sticky-<n>`, so the note is that node's. A failed note write adds nothing; a failed
-//!   canvas write leaves the note, listed under "Unattached".
+//! * The note tool on empty canvas writes a new note `notes/<slug>/sticky-<n>.md` through the work
+//!   store ([`write_new_note`]: a note of a human-only diagram gets its human-only entry before its
+//!   file appears; never over another file: a number another writer took meanwhile is skipped) and
+//!   only then adds a `file` node with the `sticky` role there whose id is the file's stem,
+//!   `sticky-<n>`, so the note is that node's. Without a work store nothing is written. A failed
+//!   note write adds nothing; a failed canvas write leaves the note, listed under "Unattached".
 //! * Dropping a sticky node onto a box anchors it there (its `parent` is the box), so it moves with
 //!   the box; dropping it on empty canvas lets go.
 //! * Nothing here deletes a note: deleting a sticky node or a box leaves its note, listed under
@@ -21,6 +22,8 @@ use std::sync::Arc;
 use bongos_diagram_model::layout::{Point, Rect};
 use bongos_diagram_model::notes::NoteHeader;
 use bongos_diagram_model::{Node, NodeMeta, NodeRole, NodeType};
+use bongos_work::WriteError;
+use bongos_work_model::commands::Context as WorkContext;
 use gpui::{
     AnyElement, App, Context, Div, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, Window, div,
     prelude::*, px,
@@ -30,7 +33,8 @@ use theme::ActiveTheme as _;
 use super::{ToolGesture, pointer, select, tools};
 use crate::notes::{self, Sticky};
 use crate::paint::Shape;
-use crate::store::edit::DiagramEdit;
+use crate::store::artifacts::write_new_note;
+use crate::store::edit::{DiagramEdit, EditError};
 use crate::view::{CanvasMode, DiagramView};
 
 /// The size of a new sticky node, in diagram units.
@@ -43,6 +47,9 @@ const CARD_LINES: usize = 4;
 
 type AfterListing = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
 type WriteNew = Arc<dyn Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync>;
+type Commit = Arc<
+    dyn Fn(&mut DiagramView, Vec<DiagramEdit>, &mut Context<DiagramView>) -> Result<(), EditError>,
+>;
 
 /// What every freeform tab keeps for this part.
 pub struct State {
@@ -53,8 +60,11 @@ pub struct State {
     adding: Option<Task<()>>,
     /// A sticky note is being created.
     creating: bool,
+    /// The creation of the last sticky note, kept so a test can wait for it.
+    created: Option<Task<()>>,
     after_listing: AfterListing,
     write: WriteNew,
+    commit: Commit,
 }
 
 impl Default for State {
@@ -64,8 +74,12 @@ impl Default for State {
             reading: None,
             adding: None,
             creating: false,
+            created: None,
             after_listing: Arc::new(|| Ok(())),
             write: Arc::new(|path, bytes| crate::write_new::write_new(path, bytes)),
+            commit: Arc::new(|view, edits, cx| {
+                super::commit::commit(view, "add sticky note", edits, cx).map(|_| ())
+            }),
         }
     }
 }
@@ -279,6 +293,26 @@ pub(crate) fn set_seams(
     view.freeform.sticky.write = Arc::new(write);
 }
 
+/// Sets the canvas write of a new sticky note's node: the seam the tests use for a failed one.
+#[cfg(test)]
+pub(crate) fn set_commit(
+    view: &mut DiagramView,
+    commit: impl Fn(
+        &mut DiagramView,
+        Vec<DiagramEdit>,
+        &mut Context<DiagramView>,
+    ) -> Result<(), EditError>
+    + 'static,
+) {
+    view.freeform.sticky.commit = Arc::new(commit);
+}
+
+/// The creation of the last sticky note, to wait for.
+#[cfg(test)]
+pub(crate) fn take_created(view: &mut DiagramView) -> Option<Task<()>> {
+    view.freeform.sticky.created.take()
+}
+
 /// The writes of box notes the note tool started, to wait for.
 #[cfg(test)]
 pub(crate) fn take_adding(view: &mut DiagramView) -> Option<Task<()>> {
@@ -290,37 +324,94 @@ pub fn is_creating(view: &DiagramView) -> bool {
     view.freeform.sticky.creating
 }
 
-/// Creates a sticky note centered on `at`: the note first, off the main thread, then its node.
-pub fn create_at(view: &mut DiagramView, at: Point, cx: &mut Context<DiagramView>) {
+/// Creates a sticky note centered on `at`: the note first, through the work store, then its node.
+/// Without a work store nothing is written: whether the diagram is human-only cannot be checked,
+/// and the note could end up shared with agents.
+pub fn create_at(
+    view: &mut DiagramView,
+    at: Point,
+    window: &mut Window,
+    cx: &mut Context<DiagramView>,
+) {
     if view.freeform.sticky.creating {
         return;
     }
     let Some(shown) = view.shown().cloned() else {
         return;
     };
+    view.error = None;
+    let Some(work) = view.work_store(cx) else {
+        view.error = Some(
+            "Could not save the sticky note: could not check whether the diagram is human-only"
+                .to_string(),
+        );
+        cx.notify();
+        return;
+    };
     let taken: Vec<String> = shown.nodes.iter().map(|node| node.id.clone()).collect();
-    let (task_dir, slug) = (view.task_dir().clone(), view.row().slug);
+    let row = view.row();
+    let (task_id, slug) = (row.task_id, row.slug);
+    let task_dir = view.task_dir().clone();
     let (after_listing, write) = (
         view.freeform.sticky.after_listing.clone(),
         view.freeform.sticky.write.clone(),
     );
+    let ctx = crate::actions::at_keyboard(window, cx);
     view.freeform.sticky.creating = true;
-    view.error = None;
-    let made = cx.background_spawn(async move {
-        notes::create_sticky_with(&task_dir, &slug, &taken, &*after_listing, &*write)
+    let listed = cx.background_spawn({
+        let (slug, taken) = (slug.clone(), taken.clone());
+        async move {
+            let listed = notes::list_stickies(&task_dir, &slug, &taken)?;
+            after_listing()?;
+            io::Result::Ok(listed)
+        }
     });
-    cx.spawn(async move |this, cx| {
-        let made = made.await;
+    view.freeform.sticky.created = Some(cx.spawn(async move |this, cx| {
+        let made: Result<Sticky, String> = async {
+            let (folder, mut number) = listed.await.map_err(|error| error.to_string())?;
+            let (by, when) = (ctx.by.clone(), ctx.at);
+            let mut first = Some(ctx);
+            for _ in 0..=notes::STICKY_TRIES {
+                let (next, sticky) =
+                    notes::next_sticky(&slug, number, &taken).map_err(|error| error.to_string())?;
+                number = next;
+                let op = {
+                    let (folder, write) = (folder.clone(), write.clone());
+                    let (file, text) = (
+                        folder.join(format!("{}.md", sticky.id)),
+                        sticky.text.clone(),
+                    );
+                    move || {
+                        let written = std::fs::create_dir_all(&folder)
+                            .and_then(|()| write(&file, text.as_bytes()));
+                        Ok::<_, WriteError>(written)
+                    }
+                };
+                let ctx = first
+                    .take()
+                    .unwrap_or_else(|| WorkContext::new(by.clone(), when));
+                let written = cx
+                    .update(|cx| write_new_note(&work, ctx, &task_id, &slug, &sticky.path, op, cx))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                match written {
+                    Ok(()) => return Ok(sticky),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Err(notes::stickies_taken().to_string())
+        }
+        .await;
         this.update(cx, |view, cx| finish(view, at, made, cx)).ok();
-    })
-    .detach();
+    }));
 }
 
 /// The note is written, or failed: adds its node, or shows why nothing was added.
 fn finish(
     view: &mut DiagramView,
     at: Point,
-    made: io::Result<Sticky>,
+    made: Result<Sticky, String>,
     cx: &mut Context<DiagramView>,
 ) {
     view.freeform.sticky.creating = false;
@@ -346,13 +437,9 @@ fn finish(
         role: Some(NodeRole::Sticky),
         ..NodeMeta::default()
     });
-    match super::commit::commit(
-        view,
-        "add sticky note",
-        vec![DiagramEdit::AddNode(node)],
-        cx,
-    ) {
-        Ok(_) => select::select(view, &sticky.id, cx),
+    let commit = view.freeform.sticky.commit.clone();
+    match commit(view, vec![DiagramEdit::AddNode(node)], cx) {
+        Ok(()) => select::select(view, &sticky.id, cx),
         Err(error) => {
             view.error = Some(format!(
                 "The sticky note {} is saved but could not be put on the canvas: {error}",
@@ -390,7 +477,7 @@ impl ToolGesture for NoteGesture {
             }
             None => {
                 let at = pointer::world(view, event.position);
-                create_at(view, at, cx);
+                create_at(view, at, window, cx);
             }
         }
         tools::after_use(view, cx);
