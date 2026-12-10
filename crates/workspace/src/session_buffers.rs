@@ -50,3 +50,21 @@ pub fn session_buffers_by_recency(cx: &App) -> Vec<Entity<Buffer>> {
         .map(|provider| provider.buffers_by_recency(cx))
         .unwrap_or_default()
 }
+
+#[derive(Default)]
+struct OutlivesWindows(bool);
+
+impl Global for OutlivesWindows {}
+
+/// Says whether the process keeps running once its last window closed. While it does, closing
+/// the last window keeps that window in the session on every platform (so the next window
+/// reopens its layout), and asks nothing about buffers the session keeps, since they stay.
+pub fn set_outlives_windows(outlives: bool, cx: &mut App) {
+    cx.default_global::<OutlivesWindows>().0 = outlives;
+}
+
+/// Whether the process keeps running once its last window closed; false unless set.
+pub fn outlives_windows(cx: &App) -> bool {
+    cx.try_global::<OutlivesWindows>()
+        .is_some_and(|outlives| outlives.0)
+}

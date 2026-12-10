@@ -455,27 +455,14 @@ pub fn init(cx: &mut App) {
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
+    // While the server is on the process outlives its windows, and nothing is bound.
     #[cfg(target_os = "macos")]
-    {
-        WorkspaceSettings::get_global(cx)
-            .on_last_window_closed
-            .is_quit_app()
-            .then(|| {
-                cx.on_window_closed(|cx, _window_id| {
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                })
-            })
-    }
+    let quits = WorkspaceSettings::get_global(cx)
+        .on_last_window_closed
+        .is_quit_app();
     #[cfg(not(target_os = "macos"))]
-    {
-        Some(cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        }))
-    }
+    let quits = true;
+    bongos_server::survival::quit_when_last_window_closes(quits, |cx| cx.quit(), cx)
 }
 
 pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowOptions {
@@ -547,16 +534,20 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         // A 1.92 regression causes unused-assignment to trigger on this variable.
         _ = _on_close_subscription.is_some();
         _on_close_subscription = bind_on_window_closed(cx);
+        #[cfg(target_os = "macos")]
+        cx.set_dock_menu(dock_menu(cx));
     })
     .detach();
 
     init_cursor_hide_mode(cx);
 
     // Closing the last window with live runs, from the platform or the CloseWindow action,
-    // does what `lanes.on_last_window_close` says first, and closes the window afterwards.
-    cx.set_global(workspace::CloseWindowGuard(std::rc::Rc::new(
+    // does what `lanes.on_last_window_close` says first, and closes the window afterwards. While
+    // the server is on the process outlives its windows, the runs keep running, and the window
+    // closes as usual.
+    cx.set_global(bongos_server::survival::close_window_guard(
         bongos_lanes::close_window_after_lanes,
-    )));
+    ));
 
     cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
@@ -2661,12 +2652,22 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     cx.set_menus(menus);
     // On Windows, this is set in the `update_jump_list` method of the `HistoryManager`.
     #[cfg(not(target_os = "windows"))]
-    cx.set_dock_menu(vec![gpui::MenuItem::action(
-        "New Window",
-        workspace::NewWindow,
-    )]);
+    cx.set_dock_menu(dock_menu(cx));
     // todo: nicer api here?
     keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
+}
+
+/// The dock menu. On macOS while the server is on, the process runs with no window: New Window
+/// brings one up and Quit ends the process.
+#[cfg(not(target_os = "windows"))]
+fn dock_menu(cx: &App) -> Vec<gpui::MenuItem> {
+    if cfg!(target_os = "macos") && bongos_server::survival::keeps_running(cx) {
+        return vec![
+            gpui::MenuItem::action("New Window", bongos_server::survival::EnsureWindow),
+            gpui::MenuItem::action("Quit", zed_actions::Quit),
+        ];
+    }
+    vec![gpui::MenuItem::action("New Window", workspace::NewWindow)]
 }
 
 pub fn load_default_keymap(cx: &mut App) {

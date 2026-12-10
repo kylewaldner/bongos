@@ -576,6 +576,27 @@ impl MultiWorkspace {
                 }
             }
 
+            // When the process outlives its windows, the window's row is written before it goes,
+            // so the next window opens on what this one showed.
+            if cx.update(|_, cx| crate::outlives_windows(cx))? {
+                let flushes = this.update_in(cx, |multi_workspace, window, cx| {
+                    let mut flushes = multi_workspace
+                        .workspaces()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .map(|workspace| {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.flush_serialization(window, cx)
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    flushes.push(multi_workspace.flush_serialization());
+                    flushes
+                })?;
+                futures::future::join_all(flushes).await;
+            }
+
             cx.update(|window, _cx| {
                 window.remove_window();
             })?;

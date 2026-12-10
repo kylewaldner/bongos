@@ -812,6 +812,11 @@ async fn open_workspaces(
     cx: &mut AsyncApp,
 ) -> Result<i32> {
     if paths.is_empty() && diff_paths.is_empty() && open_behavior != cli::OpenBehavior::AlwaysNew {
+        // While the server is on, an open with no paths brings up a window of the session.
+        if cx.update(|cx| bongos_server::survival::keeps_running(cx)) {
+            cx.update(|cx| crate::ensure_window(app_state, cx)).await?;
+            return Ok(0);
+        }
         restore_or_create_workspace(app_state, cx).await?;
         return Ok(0);
     }
@@ -3121,5 +3126,187 @@ mod tests {
             assert_eq!(responses, vec![CliResponse::Exit { status: 0 }]);
         }
         assert_eq!(cx.windows().len(), 0);
+    }
+
+    fn set_server_enabled(enabled: bool, cx: &mut TestAppContext) {
+        use gpui::UpdateGlobal as _;
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.server.get_or_insert_default().enabled = Some(enabled);
+                });
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn workspace_windows(cx: &mut TestAppContext) -> Vec<gpui::WindowHandle<MultiWorkspace>> {
+        cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|window| window.downcast::<MultiWorkspace>())
+                .collect()
+        })
+    }
+
+    /// Closes every window as the `CloseWindow` action does, leaving the process with none.
+    fn close_every_window(cx: &mut TestAppContext) {
+        for window in workspace_windows(cx) {
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    multi_workspace.close_window(&workspace::CloseWindow, window, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.windows().len(), 0);
+    }
+
+    fn active_item_path(
+        window: gpui::WindowHandle<MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> Option<PathBuf> {
+        window
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                let item = workspace.active_item(cx)?;
+                let project_path = item.project_path(cx)?;
+                workspace
+                    .project()
+                    .read(cx)
+                    .absolute_path(&project_path, cx)
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn test_cli_open_at_zero_windows_creates_a_window_with_the_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
+            .await;
+        set_server_enabled(true, cx);
+        open_workspace_file(path!("/project"), Default::default(), app_state.clone(), cx).await;
+        close_every_window(cx);
+
+        let responses = run_cli_collecting(
+            cx,
+            app_state,
+            make_cli_open_request(
+                vec![path!("/project/file.txt").to_string()],
+                cli::OpenBehavior::Default,
+            ),
+        );
+        assert_eq!(responses.last(), Some(&CliResponse::Exit { status: 0 }));
+        let windows = workspace_windows(cx);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(
+            active_item_path(windows[0], cx),
+            Some(PathBuf::from(path!("/project/file.txt")))
+        );
+    }
+
+    #[gpui::test]
+    async fn test_cli_open_with_no_paths_at_zero_windows_reopens_the_last_window(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
+            .await;
+        set_server_enabled(true, cx);
+        open_workspace_file(path!("/project"), Default::default(), app_state.clone(), cx).await;
+        close_every_window(cx);
+
+        let responses = run_cli_collecting(
+            cx,
+            app_state,
+            make_cli_open_request(Vec::new(), cli::OpenBehavior::Default),
+        );
+        assert_eq!(responses.last(), Some(&CliResponse::Exit { status: 0 }));
+        let windows = workspace_windows(cx);
+        assert_eq!(windows.len(), 1);
+        let roots = windows[0]
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .root_paths(cx)
+                    .iter()
+                    .map(|path| path.to_path_buf())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(roots, vec![PathBuf::from(path!("/project"))]);
+    }
+
+    #[gpui::test]
+    async fn test_cli_open_with_no_paths_and_no_saved_layout_opens_a_window(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        set_server_enabled(true, cx);
+        assert_eq!(cx.windows().len(), 0);
+
+        let responses = run_cli_collecting(
+            cx,
+            app_state,
+            make_cli_open_request(Vec::new(), cli::OpenBehavior::Default),
+        );
+        assert_eq!(responses.last(), Some(&CliResponse::Exit { status: 0 }));
+        assert_eq!(workspace_windows(cx).len(), 1);
+    }
+
+    mod perf_tests {
+        use super::*;
+        use std::time::{Duration, Instant};
+
+        /// How long an open from the command line may take to answer.
+        const BUDGET: Duration = Duration::from_millis(300);
+
+        fn timed_open(
+            file: &str,
+            app_state: Arc<AppState>,
+            cx: &mut TestAppContext,
+        ) -> (Duration, Vec<CliResponse>) {
+            let start = Instant::now();
+            let responses = run_cli_collecting(
+                cx,
+                app_state,
+                make_cli_open_request(vec![file.to_string()], cli::OpenBehavior::Default),
+            );
+            (start.elapsed(), responses)
+        }
+
+        #[gpui::test]
+        async fn test_cli_open_answers_within_300_ms_with_one_window_and_with_none(
+            cx: &mut TestAppContext,
+        ) {
+            let app_state = init_test(cx);
+            app_state
+                .fs
+                .as_fake()
+                .insert_tree(
+                    path!("/project"),
+                    json!({ "a.txt": "alpha", "b.txt": "beta" }),
+                )
+                .await;
+            set_server_enabled(true, cx);
+            assert_eq!(cx.windows().len(), 0);
+
+            let (none, responses) = timed_open(path!("/project/a.txt"), app_state.clone(), cx);
+            assert_eq!(responses.last(), Some(&CliResponse::Exit { status: 0 }));
+            assert_eq!(workspace_windows(cx).len(), 1);
+
+            let (one, responses) = timed_open(path!("/project/b.txt"), app_state, cx);
+            assert_eq!(responses.last(), Some(&CliResponse::Exit { status: 0 }));
+
+            assert!(none < BUDGET, "with no window the open took {none:?}");
+            assert!(one < BUDGET, "with one window the open took {one:?}");
+        }
     }
 }
