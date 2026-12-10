@@ -2005,6 +2005,8 @@ mod tests {
     #[gpui::test]
     async fn test_wait_with_directory_waits_for_window_close(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        // With the server on (the default) a wait on only a directory returns at once.
+        set_server_enabled(false, cx);
 
         app_state
             .fs
