@@ -2123,7 +2123,7 @@ async fn diagram_commands_say_what_they_do_with_a_prefix_argument(cx: &mut TestA
     });
 }
 
-/// In the whole app with `diagram.enabled` off (the default), a diagram command is hidden from the
+/// In the whole app with `diagram.enabled` off (set by the test), a diagram command is hidden from the
 /// palette, finds a handler by name and says diagrams are off; turned on, it shows again.
 #[gpui::test]
 async fn diagram_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut TestAppContext) {
@@ -2138,7 +2138,12 @@ async fn diagram_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut Tes
     cx.update(|cx| {
         bongos_diagram::init(cx);
         bongos_diagram::init_palette(cx);
-        assert!(!bongos_diagram::DiagramSettings::get_global(cx).enabled);
+        assert!(bongos_diagram::DiagramSettings::get_global(cx).enabled);
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().enabled = Some(false);
+            });
+        });
     });
     let palette_hidden = |name: &str, cx: &mut TestAppContext| {
         cx.update(|cx| {
@@ -2245,13 +2250,13 @@ async fn diagram_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn diagram_settings_default_to_off_with_the_documented_values(cx: &mut TestAppContext) {
+async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut TestAppContext) {
     use settings::{DiagramDirection, DiagramReviewClickMode, Settings as _};
 
     super::tests::init_test(cx);
     cx.update(|cx| {
         let settings = bongos_diagram::DiagramSettings::get_global(cx);
-        assert!(!settings.enabled);
+        assert!(settings.enabled);
         assert_eq!(settings.direction, DiagramDirection::Right);
         assert!(!settings.minimap);
         assert_eq!(settings.review_click_mode, DiagramReviewClickMode::Diff);
@@ -2261,9 +2266,9 @@ async fn diagram_settings_default_to_off_with_the_documented_values(cx: &mut Tes
     });
 }
 
-/// No keymap of the app binds a diagram action yet.
+/// Only the Emacs base binds diagram actions; no other keymap of the app does.
 #[test]
-fn no_keymap_binds_a_diagram_action() {
+fn only_the_emacs_keymaps_bind_a_diagram_action() {
     fn visit(dir: &std::path::Path, found: &mut usize) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -2272,14 +2277,8 @@ fn no_keymap_binds_a_diagram_action() {
             } else if path.extension().is_some_and(|ext| ext == "json") {
                 *found += 1;
                 let text = std::fs::read_to_string(&path).unwrap();
-                for name in diagram_action_names() {
-                    assert!(
-                        !text.contains(&format!("\"{name}\"")),
-                        "{} binds {name}",
-                        path.display()
-                    );
-                }
-                assert!(!text.contains("diagram::"), "{}", path.display());
+                let emacs = path.file_name().is_some_and(|name| name == "emacs.json");
+                assert_eq!(text.contains("diagram::"), emacs, "{}", path.display());
             }
         }
     }

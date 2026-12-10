@@ -93,7 +93,7 @@ pub const FIT_MARGIN: f64 = 24.0;
 pub const DRAG_THRESHOLD: f32 = 3.0;
 /// The room between a box and its popover, in pixels.
 const POPOVER_GAP: f32 = 6.0;
-/// The actions the tab handles while it has focus, by name. No key is bound to them yet.
+/// The actions the tab handles while it has focus, by name.
 pub const CANVAS_ACTIONS: &[&str] = &[
     "diagram::PanLeft",
     "diagram::PanRight",
@@ -1562,10 +1562,6 @@ impl Render for DiagramView {
         let strip_shown = strip.is_some();
         let click_notice = self.notice.clone().map(|notice| {
             div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
                 .px_2()
                 .py_1()
                 .bg(cx.theme().colors().surface_background)
@@ -1576,10 +1572,6 @@ impl Render for DiagramView {
         let notice = self.proposal.notice().map(|notice| {
             let status = cx.theme().status();
             div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
                 .px_2()
                 .py_1()
                 .bg(status.warning_background)
@@ -1602,7 +1594,11 @@ impl Render for DiagramView {
                 .child(error)
         });
         div()
-            .key_context("DiagramCanvas")
+            .key_context(if self.focus_strip.is_some() {
+                "DiagramCanvas DiagramFocus"
+            } else {
+                "DiagramCanvas"
+            })
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
@@ -1774,9 +1770,21 @@ impl Render for DiagramView {
             .children(popover)
             .children(notes_list)
             .children(minimap)
-            .children(click_notice)
             .children(error)
-            .children(notice)
+            .when(click_notice.is_some() || notice.is_some(), |this| {
+                // The bars stack from the bottom edge, so one never covers the other.
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .flex_col()
+                        .children(click_notice)
+                        .children(notice),
+                )
+            })
     }
 }
 

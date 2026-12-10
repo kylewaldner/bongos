@@ -597,6 +597,8 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::MinibufferStyleContent>(render_dropdown)
         .add_basic_renderer::<settings::ReviewLayout>(render_dropdown)
         .add_basic_renderer::<settings::ReviewFileList>(render_dropdown)
+        .add_basic_renderer::<settings::DiagramDirection>(render_dropdown)
+        .add_basic_renderer::<settings::DiagramReviewClickMode>(render_dropdown)
         .add_basic_renderer::<settings::FontFamilyName>(render_font_picker)
         .add_basic_renderer::<settings::BaseKeymapContent>(render_base_keymap_dropdown)
         .add_basic_renderer::<settings::MultiCursorModifier>(render_dropdown)

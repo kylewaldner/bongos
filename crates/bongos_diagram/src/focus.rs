@@ -50,7 +50,7 @@ use crate::notes::{self, Target};
 use crate::view::DiagramView;
 use crate::view_state;
 
-/// The actions of focus mode, by name. No key is bound to them yet.
+/// The actions of focus mode, by name.
 pub const FOCUS_ACTIONS: &[&str] = &[
     "diagram::Focus",
     "diagram::FocusNext",

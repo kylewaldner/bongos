@@ -2882,7 +2882,7 @@ pub struct ReviewSettingsContent {
     pub generated_patterns: Option<Vec<String>>,
     /// Names of the workflows offered to run on a review.
     ///
-    /// Default: ["explain PR", "PR risk findings", "full PR review"]
+    /// Default: ["explain PR", "PR risk findings", "full PR review", "explain and diagram PR"]
     pub workflows: Option<Vec<String>>,
     /// The folder holding the git mirrors of reviewed repositories. Null means the review
     /// folder under the data directory.
@@ -2948,7 +2948,7 @@ pub struct DiagramSettingsContent {
     /// Whether diagrams are on. While false every diagram command is hidden and only says
     /// "Diagrams are off (diagram.enabled)".
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// Which way a diagram flows.
     ///
