@@ -131,11 +131,11 @@ use git_ui::git_panel::GitPanel;
 use git_ui::project_diff::{BranchDiffToolbar, ProjectDiffToolbar};
 use git_ui::solo_diff_view::{SoloDiffGitToolbar, SoloDiffStyleToolbar};
 use gpui::{
-    Action, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, DismissEvent,
-    Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding, ParentElement,
-    PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt, TitlebarOptions,
-    UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    actions, image_cache, img, point, px, retain_all,
+    Action, App, AppContext as _, AsyncApp, AsyncWindowContext, ClipboardItem, Context,
+    DismissEvent, Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding,
+    ParentElement, PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt,
+    TitlebarOptions, UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, actions, image_cache, img, point, px, retain_all,
 };
 use image_viewer::ImageInfo;
 use language::Capability;
@@ -273,6 +273,7 @@ pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(quit);
+    cx.on_action(|_: &bongos_server::Quit, cx| quit(&Quit, cx));
 
     cx.observe_flag::<PanicFeatureFlag, _>({
         let mut added = false;
@@ -556,6 +557,12 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
     cx.set_global(bongos_server::survival::close_window_guard(
         bongos_lanes::close_window_after_lanes,
     ));
+    bongos_server::quit::set_host(
+        std::rc::Rc::new(AppQuitHost {
+            app_state: app_state.clone(),
+        }),
+        cx,
+    );
 
     cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
@@ -1954,6 +1961,17 @@ fn import_zed_settings(
 
 static WAITING_QUIT_CONFIRMATION: AtomicBool = AtomicBool::new(false);
 fn quit(_: &Quit, cx: &mut App) {
+    // With the server on, the quit lists what it would lose and asks once about all of it.
+    if bongos_server::quit::takes_over(cx) {
+        bongos_server::quit::quit(cx);
+        return;
+    }
+    quit_asking(cx);
+}
+
+/// The quit as it was before the server: asks about running chats or `confirm_quit`, then each
+/// workspace asks about its unsaved items.
+fn quit_asking(cx: &mut App) {
     if WAITING_QUIT_CONFIRMATION.load(atomic::Ordering::Acquire) {
         return;
     }
@@ -1980,7 +1998,7 @@ fn quit(_: &Quit, cx: &mut App) {
                     .iter()
                     .any(|window| window.downcast::<MultiWorkspace>().is_some());
                 if opened && has_window {
-                    quit(&Quit, cx);
+                    quit_asking(cx);
                 } else {
                     cx.quit();
                 }
@@ -1992,18 +2010,7 @@ fn quit(_: &Quit, cx: &mut App) {
     }
 
     cx.spawn(async move |cx| {
-        let mut workspace_windows: Vec<WindowHandle<MultiWorkspace>> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<MultiWorkspace>())
-                .collect::<Vec<_>>()
-        });
-
-        // If multiple windows have unsaved changes, and need a save prompt,
-        // prompt in the active window before switching to a different window.
-        cx.update(|cx| {
-            workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
-        });
+        let workspace_windows = cx.update(workspace_windows_active_first);
 
         if let Some(question) = question
             && let Some(multi_workspace) = workspace_windows.first()
@@ -2024,6 +2031,81 @@ fn quit(_: &Quit, cx: &mut App) {
             }
         }
 
+        close_workspaces_and_quit(workspace_windows, cx).await
+    })
+    .detach_and_log_err(cx);
+}
+
+/// What the server's quit asks and acts through in the app.
+struct AppQuitHost {
+    app_state: Arc<AppState>,
+}
+
+impl bongos_server::QuitHost for AppQuitHost {
+    fn live_chats(&self, cx: &App) -> Vec<String> {
+        bongos_chat::live_chats(cx)
+    }
+
+    fn live_runs(&self, cx: &mut App) -> Vec<String> {
+        bongos_lanes::live_runs_at_quit(cx)
+    }
+
+    fn settle_runs(
+        &self,
+        window: Option<gpui::AnyWindowHandle>,
+        cx: &mut App,
+    ) -> Task<bongos_server::quit::RunsSettled> {
+        let settling = bongos_lanes::settle_live_runs_at_quit(window, cx);
+        cx.spawn(async move |_| match settling.await {
+            bongos_lanes::CloseOutcome::Close => bongos_server::quit::RunsSettled::Proceed,
+            bongos_lanes::CloseOutcome::StayOpen(message) => {
+                bongos_server::quit::RunsSettled::Cancel(message)
+            }
+        })
+    }
+
+    fn ensure_window(&self, cx: &mut App) -> Task<anyhow::Result<()>> {
+        crate::ensure_window(self.app_state.clone(), cx)
+    }
+
+    fn quit_unasked(&self, cx: &mut App) {
+        quit_asking(cx);
+    }
+
+    fn quit_now(&self, cx: &mut App) -> Task<anyhow::Result<()>> {
+        quit_answered(cx)
+    }
+}
+
+/// The open windows, the active one first: if several windows need a save prompt, the active
+/// window asks before the others.
+fn workspace_windows_active_first(cx: &mut App) -> Vec<WindowHandle<MultiWorkspace>> {
+    let mut workspace_windows = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .collect::<Vec<_>>();
+    workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
+    workspace_windows
+}
+
+/// The quit once the server's quit asked about everything: every workspace closes without a
+/// prompt (the server answered for them), then the app quits.
+fn quit_answered(cx: &mut App) -> Task<anyhow::Result<()>> {
+    cx.spawn(async move |cx| {
+        let workspace_windows = cx.update(workspace_windows_active_first);
+        close_workspaces_and_quit(workspace_windows, cx).await
+    })
+}
+
+/// Closes every workspace of `workspace_windows` for the quit (each may ask to save its items),
+/// flushes their serialization and quits the app. Stops, leaving the app running, when a save
+/// prompt is cancelled.
+async fn close_workspaces_and_quit(
+    workspace_windows: Vec<WindowHandle<MultiWorkspace>>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    {
         // Scratch text is discarded without asking; say so before any save prompt.
         cx.update(bongos_buffers::announce_quit);
 
@@ -2104,8 +2186,7 @@ fn quit(_: &Quit, cx: &mut App) {
 
         cx.update(|cx| cx.quit());
         anyhow::Ok(())
-    })
-    .detach_and_log_err(cx);
+    }
 }
 
 fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {

@@ -5,8 +5,10 @@
 //! `SIGHUP` without losing one, and outlives its last window ([`survival`]). While it is off (the
 //! default) nothing here acts, and a `--wait` open waits as it always did. The [`windows`] commands
 //! open another window on the same project and close windows without asking about unsaved buffers.
+//! [`quit::Quit`] lists what quitting would lose and asks once about all of it.
 
 mod kill;
+pub mod quit;
 mod recovery;
 mod session;
 mod settings;
@@ -16,6 +18,7 @@ mod wait;
 pub mod windows;
 
 pub use kill::{CANCEL_KEY, DISCARD_KEY, Kill, SAVE_KEY};
+pub use quit::{Quit, QuitHost};
 pub use recovery::{DataDir, RECOVERY_DEBOUNCE, RecoveryRecord, RecoveryStore, recovery_file};
 pub use session::Session;
 pub use settings::ServerSettings;
@@ -47,6 +50,7 @@ pub(crate) fn init_with(
     kill::init(cx);
     survival::init(cx);
     windows::init(cx);
+    quit::init(cx);
     if let Some(hooks) = signal_hooks {
         signals::init(hooks, cx);
     }
@@ -54,6 +58,8 @@ pub(crate) fn init_with(
 
 #[cfg(test)]
 mod kill_tests;
+#[cfg(test)]
+mod quit_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
