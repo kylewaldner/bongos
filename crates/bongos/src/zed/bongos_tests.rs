@@ -2272,6 +2272,46 @@ async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut Test
             "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
         );
         assert_eq!(settings.export_scale, 2);
+        let suggestions = &settings.suggestions;
+        assert!(!suggestions.enabled, "suggestions start off");
+        assert_eq!(suggestions.call_cap, 300);
+        assert_eq!(suggestions.model, "claude-haiku-5-5");
+        assert_eq!(suggestions.local_endpoint, None);
+        assert_eq!(suggestions.idle_ms, 600);
+        assert_eq!(suggestions.turns_per_process, 30);
+        assert_eq!(suggestions.silence_after, 20);
+        assert_eq!(suggestions.silence_min_accepted, 1);
+    });
+}
+
+#[gpui::test]
+async fn diagram_suggestion_settings_read_user_overrides(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use settings::{Settings as _, SettingsStore};
+
+    super::tests::init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let suggestions = content
+                    .diagram
+                    .get_or_insert_default()
+                    .suggestions
+                    .get_or_insert_default();
+                suggestions.call_cap = Some(5);
+                suggestions.local_endpoint = Some("http://localhost:11434".to_string());
+            });
+        });
+        let suggestions = &bongos_diagram::DiagramSettings::get_global(cx).suggestions;
+        assert_eq!(suggestions.call_cap, 5);
+        assert_eq!(
+            suggestions.local_endpoint.as_deref(),
+            Some("http://localhost:11434")
+        );
+        assert_eq!(
+            suggestions.model, "claude-haiku-5-5",
+            "others keep defaults"
+        );
     });
 }
 

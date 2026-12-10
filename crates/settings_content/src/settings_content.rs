@@ -3051,6 +3051,47 @@ pub struct DiagramSettingsContent {
     ///
     /// Default: 2
     pub export_scale: Option<u32>,
+    /// Settings for diagram autocomplete suggestions.
+    pub suggestions: Option<DiagramSuggestionsContent>,
+}
+
+/// Settings for diagram autocomplete suggestions (user level only).
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct DiagramSuggestionsContent {
+    /// Whether suggestions are on.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// The most model calls suggestions make.
+    ///
+    /// Default: 300
+    pub call_cap: Option<u32>,
+    /// The model that makes suggestions.
+    ///
+    /// Default: "claude-haiku-5-5"
+    pub model: Option<String>,
+    /// The address of a local model endpoint to use instead of the hosted model. Null uses the
+    /// hosted model.
+    ///
+    /// Default: null
+    pub local_endpoint: Option<String>,
+    /// Milliseconds to wait after the last edit before asking for a suggestion.
+    ///
+    /// Default: 600
+    pub idle_ms: Option<u32>,
+    /// How many suggestions one model process answers before a new one starts.
+    ///
+    /// Default: 30
+    pub turns_per_process: Option<u32>,
+    /// How many suggestions are shown before suggestions go quiet when too few were accepted.
+    ///
+    /// Default: 20
+    pub silence_after: Option<u32>,
+    /// The fewest accepted suggestions among the last `silence_after` that keeps suggestions on.
+    ///
+    /// Default: 1
+    pub silence_min_accepted: Option<u32>,
 }
 
 /// Settings for confining jobs to their job tree, scratch directory and declared directories.

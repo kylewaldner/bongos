@@ -37,7 +37,7 @@ pub mod write_new;
 pub use actions::{
     DiagramToast, action_types, freeform_action_types, init_palette, register, review,
 };
-pub use settings::DiagramSettings;
+pub use settings::{DiagramSettings, DiagramSuggestionSettings};
 pub use view::stale;
 
 use bongos_emacs::prefix_arg::{Meaning, declare};
