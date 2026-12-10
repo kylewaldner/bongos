@@ -6,8 +6,8 @@
 //!
 //! An action after an undo starts a new branch and keeps the old one, which stays reachable: redo
 //! follows the child that was last visited or made, and [`History::children`] lists the others for a
-//! pick list. An undo or redo that the diagram refuses (a box it needs is gone) changes neither the
-//! diagram nor the tree.
+//! pick list. An undo or redo that the diagram refuses (a box it needs is gone, or an arrow was
+//! drawn to a box the step would remove) changes neither the diagram nor the tree.
 
 use std::fmt;
 
@@ -97,6 +97,9 @@ impl History {
 
     /// Records a step done after the current one and moves to it. After an undo this starts a new
     /// branch; the old one is kept. Returns the new step.
+    ///
+    /// `forward` should come from [`guard_all`](super::store::edit::guard_all), so that redoing a
+    /// delete refuses, rather than deletes, an arrow drawn to the box since.
     pub fn record(
         &mut self,
         label: impl Into<String>,

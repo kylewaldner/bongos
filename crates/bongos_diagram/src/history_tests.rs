@@ -4,7 +4,7 @@
 use bongos_diagram_model::{Diagram, Edge, Node, NodeType, parse, render};
 
 use super::{History, HistoryError, UndoStep};
-use crate::store::edit::{DiagramEdit, EditError, apply, apply_all, invert_all};
+use crate::store::edit::{DiagramEdit, EditError, apply, apply_all, guard_all, invert_all};
 
 const FILE: &str = r#"{
   "nodes": [
@@ -33,11 +33,12 @@ fn nudge(id: &str, dx: i64) -> DiagramEdit {
     }
 }
 
-/// Does `forward` to `diagram` and records it with its inverse.
+/// Does `forward` to `diagram` and records it, with its removals guarded, and its inverse.
 fn act(history: &mut History, diagram: &mut Diagram, label: &str, forward: Vec<DiagramEdit>) {
     let inverse = invert_all(&forward, diagram).unwrap();
+    let guarded = guard_all(&forward, diagram).unwrap();
     apply_all(diagram, &forward).unwrap();
-    history.record(label, forward, inverse);
+    history.record(label, guarded, inverse);
 }
 
 fn x_of(diagram: &Diagram, id: &str) -> f64 {
@@ -318,9 +319,97 @@ fn a_batch_step_is_undone_whole_or_not_at_all() {
     let mut broken = diagram.clone();
     apply(&mut broken, &DiagramEdit::RemoveNode { id: "a".into() }).unwrap();
     let snapshot = broken.clone();
-    assert!(history.undo(&mut broken).is_err());
+    // The first edit of the inverse that fails: the arrow `e3` cannot come back without `a`.
+    assert_eq!(
+        history.undo(&mut broken),
+        Err(HistoryError::Refused {
+            label: "tidy".into(),
+            reason: EditError::NoBox("a".into())
+        })
+    );
     assert_eq!(broken, snapshot);
 
     history.undo(&mut diagram).unwrap();
     assert_eq!(render(&diagram), original);
+}
+
+#[test]
+fn undoing_an_added_box_is_refused_when_another_tool_drew_an_arrow_to_it() {
+    let mut history = History::new();
+    let mut diagram = read(FILE);
+    act(
+        &mut history,
+        &mut diagram,
+        "add x",
+        vec![DiagramEdit::AddNode(Node::new(
+            "x",
+            NodeType::Text,
+            0,
+            0,
+            1,
+            1,
+        ))],
+    );
+    // An agent draws an arrow from `a` to the new box.
+    let mut fresh = read(&render(&diagram));
+    apply(
+        &mut fresh,
+        &DiagramEdit::AddEdge(Edge::new("outside", "a", "x")),
+    )
+    .unwrap();
+    let snapshot = fresh.clone();
+    let at = history.current();
+
+    let error = history.undo(&mut fresh).unwrap_err();
+    assert_eq!(
+        error,
+        HistoryError::Refused {
+            label: "add x".into(),
+            reason: EditError::HasOtherArrows("x".into())
+        }
+    );
+    assert!(error.to_string().contains("add x"));
+    assert_eq!(fresh, snapshot);
+    assert_eq!(history.current(), at);
+    assert_eq!(history.redo_target(History::ROOT), Some(at));
+    assert_eq!(history.len(), 1);
+}
+
+#[test]
+fn redoing_a_delete_is_refused_when_another_tool_drew_an_arrow_to_the_box() {
+    let mut history = History::new();
+    let mut diagram = read(FILE);
+    let original = render(&diagram);
+    act(
+        &mut history,
+        &mut diagram,
+        "delete b",
+        vec![DiagramEdit::RemoveNode { id: "b".into() }],
+    );
+    history.undo(&mut diagram).unwrap();
+    assert_eq!(render(&diagram), original);
+    // An agent draws an arrow to the restored box before the redo.
+    apply(
+        &mut diagram,
+        &DiagramEdit::AddEdge(Edge::new("outside", "c", "b")),
+    )
+    .unwrap();
+    let snapshot = diagram.clone();
+
+    let error = history.redo(&mut diagram).unwrap_err();
+    assert_eq!(
+        error,
+        HistoryError::Refused {
+            label: "delete b".into(),
+            reason: EditError::HasOtherArrows("b".into())
+        }
+    );
+    assert_eq!(diagram, snapshot);
+    assert_eq!(history.current(), History::ROOT);
+    assert_eq!(history.redo_label(), Some("delete b"));
+
+    // Without the outside arrow the redo works.
+    let mut clean = read(&original);
+    history.redo(&mut clean).unwrap();
+    assert!(clean.nodes.iter().all(|node| node.id != "b"));
 }

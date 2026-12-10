@@ -54,6 +54,12 @@ pub enum DiagramEdit {
     AddNode(Node),
     /// Removes the box `id` and every arrow to or from it.
     RemoveNode { id: String },
+    /// Removes the box `id` and the arrows in `arrows`, and refuses with
+    /// [`EditError::HasOtherArrows`] when an arrow not listed touches the box, so an arrow another
+    /// tool drew to it meanwhile is never lost. It is the inverse of an added or restored box (with
+    /// no arrows listed: the step's own arrows are removed first) and what a recorded delete does
+    /// again on redo (see [`guard_all`]).
+    RemoveNodeChecked { id: String, arrows: Vec<String> },
     /// Adds an arrow.
     AddEdge(Edge),
     /// Removes the arrow `id`.
@@ -129,6 +135,9 @@ pub enum EditError {
     Taken(String),
     /// The diagram has neither a box nor an arrow with this id.
     NoItem(String),
+    /// The box has an arrow that the edit did not account for, drawn after the step: removing the
+    /// box would lose it.
+    HasOtherArrows(String),
 }
 
 impl fmt::Display for EditError {
@@ -138,6 +147,10 @@ impl fmt::Display for EditError {
             EditError::NoEdge(id) => write!(f, "the diagram has no arrow {id}"),
             EditError::Taken(id) => write!(f, "the diagram already has {id}"),
             EditError::NoItem(id) => write!(f, "the diagram has no box or arrow {id}"),
+            EditError::HasOtherArrows(id) => write!(
+                f,
+                "the box {id} has arrows that were added since; delete them first"
+            ),
         }
     }
 }
@@ -294,6 +307,21 @@ pub fn apply(diagram: &mut Diagram, edit: &DiagramEdit) -> Result<(), EditError>
             diagram
                 .edges
                 .retain(|edge| edge.from_node != *id && edge.to_node != *id);
+        }
+        DiagramEdit::RemoveNodeChecked { id, arrows } => {
+            if !diagram.nodes.iter().any(|node| node.id == *id) {
+                return Err(EditError::NoBox(id.clone()));
+            }
+            let touches = |edge: &Edge| edge.from_node == *id || edge.to_node == *id;
+            if diagram
+                .edges
+                .iter()
+                .any(|edge| touches(edge) && !arrows.contains(&edge.id))
+            {
+                return Err(EditError::HasOtherArrows(id.clone()));
+            }
+            diagram.nodes.retain(|node| node.id != *id);
+            diagram.edges.retain(|edge| !touches(edge));
         }
         DiagramEdit::AddEdge(new) => {
             if diagram.edges.iter().any(|edge| edge.id == new.id) {
@@ -655,13 +683,14 @@ pub fn invert(edit: &DiagramEdit, before: &Diagram) -> Vec<DiagramEdit> {
                 DiagramEdit::SetDiagramKind { kind: old },
             )
         }
-        DiagramEdit::RenameNote { old, new } => invert_rename(before, old, new),
+        DiagramEdit::RenameNote { old, .. } => invert_rename(before, old),
         DiagramEdit::AddNode(added) | DiagramEdit::Restore(added) => {
             if find_node(before, &added.id).is_some() {
                 Vec::new()
             } else {
-                vec![DiagramEdit::RemoveNode {
+                vec![DiagramEdit::RemoveNodeChecked {
                     id: added.id.clone(),
+                    arrows: Vec::new(),
                 }]
             }
         }
@@ -674,7 +703,7 @@ pub fn invert(edit: &DiagramEdit, before: &Diagram) -> Vec<DiagramEdit> {
                 }]
             }
         }
-        DiagramEdit::RemoveNode { id } => {
+        DiagramEdit::RemoveNode { id } | DiagramEdit::RemoveNodeChecked { id, .. } => {
             let Some(removed) = find_node(before, id) else {
                 return Vec::new();
             };
@@ -708,29 +737,48 @@ fn diagram_inverse(before: &Diagram, sets: bool, restore: DiagramEdit) -> Vec<Di
     inverse
 }
 
-/// The inverse of renaming the note `old` to `new`: the rename the other way, unless a box already
-/// had `new`, in which case each box that had `old` gets it back.
-fn invert_rename(before: &Diagram, old: &str, new: &str) -> Vec<DiagramEdit> {
-    let note_of = |node: &Node| node.bongos.as_ref().and_then(|meta| meta.note.clone());
-    let had_new = before
-        .nodes
-        .iter()
-        .any(|node| note_of(node).as_deref() == Some(new));
-    if !had_new {
-        return vec![DiagramEdit::RenameNote {
-            old: new.to_string(),
-            new: old.to_string(),
-        }];
-    }
+/// The inverse of renaming the note `old` to `new`: each box that had `old` gets it back. It is
+/// not a rename the other way, which would also take `new` from a box that got it from someone else.
+fn invert_rename(before: &Diagram, old: &str) -> Vec<DiagramEdit> {
     before
         .nodes
         .iter()
-        .filter(|node| note_of(node).as_deref() == Some(old))
+        .filter(|node| {
+            node.bongos
+                .as_ref()
+                .is_some_and(|meta| meta.note.as_deref() == Some(old))
+        })
         .map(|node| DiagramEdit::SetNote {
             id: node.id.clone(),
             note: Some(old.to_string()),
         })
         .collect()
+}
+
+/// `edits` with every [`RemoveNode`](DiagramEdit::RemoveNode) turned into a
+/// [`RemoveNodeChecked`](DiagramEdit::RemoveNodeChecked) naming the arrows the box has at that point
+/// (`before` with the edits before it applied). A history records this as the forward edits of a
+/// step, so a redo of a delete refuses, instead of deleting, an arrow drawn to the box since. An
+/// error when an edit does not apply.
+pub fn guard_all(edits: &[DiagramEdit], before: &Diagram) -> Result<Vec<DiagramEdit>, EditError> {
+    let mut current = before.clone();
+    let mut guarded = Vec::with_capacity(edits.len());
+    for edit in edits {
+        guarded.push(match edit {
+            DiagramEdit::RemoveNode { id } => DiagramEdit::RemoveNodeChecked {
+                id: id.clone(),
+                arrows: current
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.from_node == *id || edge.to_node == *id)
+                    .map(|edge| edge.id.clone())
+                    .collect(),
+            },
+            other => other.clone(),
+        });
+        apply(&mut current, edit)?;
+    }
+    Ok(guarded)
 }
 
 /// The edits that undo `edits` applied in order to `before`: the inverse of each edit, last edit

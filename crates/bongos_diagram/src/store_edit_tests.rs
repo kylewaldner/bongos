@@ -6,7 +6,7 @@ use bongos_diagram_model::{
     render,
 };
 
-use super::{DiagramEdit, EditError, apply, apply_all, invert, invert_all};
+use super::{DiagramEdit, EditError, apply, apply_all, guard_all, invert, invert_all};
 
 /// A diagram with unknown keys at every level, a fraction, a `null` known key, an empty `bongos`
 /// object, a box with no `bongos` object and arrows with and without one.
@@ -309,6 +309,7 @@ fn every_edit_is_undone_byte_for_byte() {
 fn every_edit_is_undone_after_another_edit() {
     // The second edit works on what the first made: a meta object that did not exist yet.
     let before = read(PLAIN);
+    let mut applied = 0;
     for first in [
         DiagramEdit::SetPinned {
             id: id("a"),
@@ -325,9 +326,12 @@ fn every_edit_is_undone_after_another_edit() {
         let mut mid = before.clone();
         apply(&mut mid, &first).unwrap();
         for edit in edits() {
-            round_trip(&mid, &edit);
+            if round_trip(&mid, &edit) {
+                applied += 1;
+            }
         }
     }
+    assert!(applied > 150, "only {applied} edits applied");
 }
 
 #[test]
@@ -584,42 +588,170 @@ fn reversing_an_arrow_swaps_both_ends() {
 }
 
 #[test]
-fn a_rename_is_undone_by_a_rename_unless_a_box_already_had_the_new_note() {
+fn a_rename_is_undone_box_by_box_so_a_later_note_is_not_taken() {
     let before = read(RICH);
-    let plain = DiagramEdit::RenameNote {
-        old: "notes/a.md".into(),
-        new: "new.md".into(),
-    };
-    assert_eq!(
-        invert(&plain, &before),
-        vec![DiagramEdit::RenameNote {
-            old: "new.md".into(),
-            new: "notes/a.md".into()
-        }]
-    );
-    // Two boxes had `notes/a.md`; renaming it to `notes/a.md`'s sibling that one box already has
-    // must not merge them on the way back.
-    let mut shared = before;
-    apply(
-        &mut shared,
-        &DiagramEdit::SetNote {
-            id: id("b"),
-            note: Some("new.md".into()),
-        },
-    )
-    .unwrap();
     let rename = DiagramEdit::RenameNote {
         old: "notes/a.md".into(),
         new: "new.md".into(),
     };
-    let inverse = invert(&rename, &shared);
-    assert_eq!(inverse.len(), 2);
-    assert!(
-        inverse
-            .iter()
-            .all(|edit| matches!(edit, DiagramEdit::SetNote { .. }))
+    let inverse = invert(&rename, &before);
+    // `a` and `g` had `notes/a.md`.
+    assert_eq!(
+        inverse,
+        vec![
+            DiagramEdit::SetNote {
+                id: id("a"),
+                note: Some("notes/a.md".into())
+            },
+            DiagramEdit::SetNote {
+                id: id("g"),
+                note: Some("notes/a.md".into())
+            },
+        ]
     );
+    assert!(round_trip(&before, &rename));
+
+    // Another tool gave `new.md` to `b` after the rename: undoing leaves it there.
+    let mut diagram = before.clone();
+    apply(&mut diagram, &rename).unwrap();
+    let other = DiagramEdit::SetNote {
+        id: id("b"),
+        note: Some("new.md".into()),
+    };
+    apply(&mut diagram, &other).unwrap();
+    apply_all(&mut diagram, &inverse).unwrap();
+    let note_of = |name: &str| {
+        let node = diagram.nodes.iter().find(|node| node.id == name).unwrap();
+        node.bongos.as_ref().and_then(|meta| meta.note.clone())
+    };
+    assert_eq!(note_of("a").as_deref(), Some("notes/a.md"));
+    assert_eq!(note_of("b").as_deref(), Some("new.md"));
+
+    // A box that already had `new.md` keeps it too.
+    let mut shared = before;
+    apply(&mut shared, &other).unwrap();
     assert!(round_trip(&shared, &rename));
+}
+
+/// A diagram whose box `x` has no arrow, and the box `y` it could be drawn to.
+fn two_boxes() -> Diagram {
+    read(PLAIN)
+}
+
+#[test]
+fn undoing_an_added_box_refuses_when_another_tool_drew_an_arrow_to_it() {
+    let before = two_boxes();
+    let add = DiagramEdit::AddNode(Node::new(
+        "x",
+        bongos_diagram_model::NodeType::Text,
+        0,
+        0,
+        1,
+        1,
+    ));
+    let inverse = invert(&add, &before);
+    let mut diagram = before.clone();
+    apply(&mut diagram, &add).unwrap();
+
+    // Nothing else touched the box: the undo works and gives the file back.
+    let mut bare = diagram.clone();
+    apply_all(&mut bare, &inverse).unwrap();
+    assert_eq!(render(&bare), render(&before));
+
+    apply(
+        &mut diagram,
+        &DiagramEdit::AddEdge(Edge::new("outside", "a", "x")),
+    )
+    .unwrap();
+    let snapshot = diagram.clone();
+    assert_eq!(
+        apply_all(&mut diagram, &inverse),
+        Err(EditError::HasOtherArrows("x".into()))
+    );
+    assert_eq!(diagram, snapshot);
+    assert!(diagram.edges.iter().any(|edge| edge.id == "outside"));
+    assert_eq!(
+        EditError::HasOtherArrows("x".into()).to_string(),
+        "the box x has arrows that were added since; delete them first"
+    );
+}
+
+#[test]
+fn a_step_that_added_a_box_and_its_arrow_is_still_undone() {
+    let before = two_boxes();
+    let batch = vec![
+        DiagramEdit::AddNode(Node::new(
+            "x",
+            bongos_diagram_model::NodeType::Text,
+            0,
+            0,
+            1,
+            1,
+        )),
+        DiagramEdit::AddEdge(Edge::new("own", "a", "x")),
+    ];
+    let inverse = invert_all(&batch, &before).unwrap();
+    let mut diagram = before.clone();
+    apply_all(&mut diagram, &batch).unwrap();
+    apply_all(&mut diagram, &inverse).unwrap();
+    assert_eq!(render(&diagram), render(&before));
+}
+
+#[test]
+fn redoing_a_delete_refuses_when_an_arrow_was_drawn_to_the_box_meanwhile() {
+    let before = read(RICH);
+    let delete = vec![DiagramEdit::RemoveNode { id: id("b") }];
+    let forward = guard_all(&delete, &before).unwrap();
+    assert_eq!(
+        forward,
+        vec![DiagramEdit::RemoveNodeChecked {
+            id: id("b"),
+            arrows: vec![id("e1"), id("e2")]
+        }]
+    );
+    let inverse = invert_all(&delete, &before).unwrap();
+
+    let mut diagram = before.clone();
+    apply_all(&mut diagram, &forward).unwrap();
+    apply_all(&mut diagram, &inverse).unwrap();
+    assert_eq!(render(&diagram), render(&before));
+    // Redo with nothing new: the same file as the plain delete.
+    let mut plain = before;
+    apply_all(&mut plain, &delete).unwrap();
+    apply_all(&mut diagram, &forward).unwrap();
+    assert_eq!(render(&diagram), render(&plain));
+    apply_all(&mut diagram, &inverse).unwrap();
+
+    // Another tool draws an arrow to the restored box, then the delete is redone.
+    apply(
+        &mut diagram,
+        &DiagramEdit::AddEdge(Edge::new("outside", "d", "b")),
+    )
+    .unwrap();
+    let snapshot = diagram.clone();
+    assert_eq!(
+        apply_all(&mut diagram, &forward),
+        Err(EditError::HasOtherArrows("b".into()))
+    );
+    assert_eq!(diagram, snapshot);
+    // The plain delete keeps its meaning: the box and every arrow go.
+    apply_all(&mut diagram, &delete).unwrap();
+    assert!(diagram.edges.iter().all(|edge| edge.id != "outside"));
+}
+
+#[test]
+fn a_checked_removal_of_a_missing_box_is_refused() {
+    let mut diagram = read(PLAIN);
+    assert_eq!(
+        apply(
+            &mut diagram,
+            &DiagramEdit::RemoveNodeChecked {
+                id: id("zz"),
+                arrows: Vec::new()
+            }
+        ),
+        Err(EditError::NoBox("zz".into()))
+    );
 }
 
 #[test]

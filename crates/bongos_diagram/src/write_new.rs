@@ -33,11 +33,13 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Returns `AlreadyExists` when `path` exists, leaving it untouched. The bytes go to a synced
 /// temporary file in the same directory first and the file is then hard linked to `path`, so a
 /// reader sees the whole file or none and two racing writers cannot both succeed. The temporary
-/// file is removed on every path and the directory is synced. The parent directory must exist.
+/// file is removed on every path and the directory is synced, both best effort once the target
+/// exists. The parent directory must exist.
 ///
 /// Where the filesystem cannot hard link (`EPERM`, `ENOTSUP`, `EXDEV`, `Unsupported`), the file is
 /// created with `create_new` instead and written in place. That still refuses to replace an
-/// existing file, but a crash during the write can leave a short file at `path`.
+/// existing file, but a crash during the write can leave a short file at `path`; a write error is
+/// cleaned up by removing the file.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_new_with(path, bytes, |temp, target| std::fs::hard_link(temp, target))
 }
@@ -67,11 +69,13 @@ pub(crate) fn write_new_with(
         Err(error) if cannot_link(&error) => create_in_place(path, bytes),
         other => other,
     });
-    // The target now holds the bytes (or the write failed); the temporary name is never needed.
+    // The temporary name is never needed again. Once the target exists the call has succeeded, so
+    // a failed cleanup or directory sync must not turn it into an error: both are best effort.
     let removed = std::fs::remove_file(&temp_path);
     result?;
-    removed?;
-    File::open(directory)?.sync_all()
+    let _ = removed;
+    let _ = File::open(directory).and_then(|directory| directory.sync_all());
+    Ok(())
 }
 
 /// Creates `temp_path` (failing if it exists), writes `bytes` and syncs. The caller removes the
@@ -87,9 +91,23 @@ fn write_temp(temp_path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// The fallback: create `path` exclusively and write in place.
 fn create_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_new_with(path, |file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    })
+}
+
+/// Creates `path` exclusively and fills it with `fill`. When `fill` fails the file is ours (the
+/// exclusive create succeeded), so it is removed rather than left short, and the error of `fill` is
+/// returned.
+fn create_new_with(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    if let Err(error) = fill(&mut file) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Whether a failed link means the filesystem has no hard links, rather than "target exists" or a

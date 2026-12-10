@@ -8,7 +8,9 @@ use std::sync::Barrier;
 
 use tempfile::TempDir;
 
-use super::{EPERM, EXDEV, write_new, write_new_with};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::{ENOTSUP, EPERM, EXDEV};
+use super::{create_new_with, write_new, write_new_with};
 
 /// The names in `dir`, sorted.
 fn names(dir: &Path) -> Vec<String> {
@@ -95,9 +97,10 @@ fn an_unsupported_link_falls_back_to_create_new() {
     assert_only_target(&dir);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn eperm_and_exdev_link_errors_fall_back_to_create_new() {
-    for code in [EPERM, EXDEV] {
+fn eperm_enotsup_and_exdev_link_errors_fall_back_to_create_new() {
+    for code in [EPERM, ENOTSUP, EXDEV] {
         let dir = TempDir::new().unwrap();
         let path = target(&dir);
         write_new_with(&path, b"fallback", |_, _| {
@@ -169,4 +172,37 @@ fn the_link_sees_the_synced_temporary_file_and_the_target() {
     .unwrap();
     assert!(seen.get());
     assert_only_target(&dir);
+}
+
+#[test]
+fn a_failed_cleanup_after_the_link_still_succeeds() {
+    let dir = TempDir::new().unwrap();
+    let path = target(&dir);
+    // The link step also removes the temporary file, so the cleanup after it fails (not found).
+    write_new_with(&path, b"linked", |temp, link_target| {
+        std::fs::hard_link(temp, link_target)?;
+        std::fs::remove_file(temp)
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"linked");
+    assert_only_target(&dir);
+}
+
+#[test]
+fn a_failed_in_place_write_removes_the_file_it_created() {
+    let dir = TempDir::new().unwrap();
+    let path = target(&dir);
+    let error = create_new_with(&path, |_| Err(io::Error::from_raw_os_error(5))).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(5));
+    assert!(names(dir.path()).is_empty(), "the short file was left");
+}
+
+#[test]
+fn a_failed_in_place_write_never_removes_a_file_it_did_not_create() {
+    let dir = TempDir::new().unwrap();
+    let path = target(&dir);
+    std::fs::write(&path, b"original").unwrap();
+    let error = create_new_with(&path, |_| Ok(())).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
 }
