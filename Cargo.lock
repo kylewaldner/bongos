@@ -2574,10 +2574,18 @@ version = "0.1.0"
 dependencies = [
  "bongos_isearch_model",
  "bongos_review_model",
+ "chrono",
  "dugong",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_diagram_share"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

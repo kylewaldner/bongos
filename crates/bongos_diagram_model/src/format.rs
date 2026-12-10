@@ -25,6 +25,10 @@ pub type Extra = Map<String, Value>;
 /// In front of the key of an `extra` entry that holds a known key's `null`.
 pub const NULL_MARK: &str = "\u{0}null:";
 
+/// In front of the key of an `extra` entry that holds a known key's value of a type the model
+/// cannot hold (a `published` that is not an object), written back as read.
+const RAW_MARK: &str = "\u{0}raw:";
+
 /// Declares an enum of known strings plus `Other(String)` for any other string, so a value written
 /// by a newer bongos or another tool survives a read and a write. It serializes as a plain string.
 macro_rules! open_string_enum {
@@ -406,6 +410,9 @@ pub struct DiagramMeta {
     /// A note about the diagram.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Where the diagram was last published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<Published>,
     /// Keys this model does not know.
     #[serde(flatten)]
     pub extra: Extra,
@@ -430,9 +437,106 @@ impl Default for DiagramMeta {
             direction: None,
             generated_from: None,
             note: None,
+            published: None,
             extra: Extra::new(),
         }
     }
+}
+
+/// Where a diagram was last published. Every field is optional and a field of the wrong type is
+/// kept in `extra`, so a hand-edited or partial record still opens and is written back as read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Published {
+    /// The address of the published page.
+    pub url: Option<String>,
+    /// When it was published, as an RFC 3339 string.
+    pub at: Option<String>,
+    /// The task the diagram was published for.
+    pub task: Option<String>,
+    /// The diagram's slug on the published site.
+    pub slug: Option<String>,
+    /// Keys this model does not know, and known keys with a value of the wrong type. A wrong-typed
+    /// value is not written while its typed field holds a value.
+    pub extra: Extra,
+}
+
+impl Serialize for Published {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let typed = [
+            ("url", &self.url),
+            ("at", &self.at),
+            ("task", &self.task),
+            ("slug", &self.slug),
+        ];
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in typed {
+            if let Some(value) = value {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        for (key, value) in &self.extra {
+            let shadows = typed
+                .iter()
+                .any(|(name, value)| name == key && value.is_some());
+            if !shadows {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Published {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = Extra::deserialize(deserializer)?;
+        let mut take = |key: &str| match map.get(key) {
+            Some(Value::String(_)) => match map.remove(key) {
+                Some(Value::String(text)) => Some(text),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(Self {
+            url: take("url"),
+            at: take("at"),
+            task: take("task"),
+            slug: take("slug"),
+            extra: map,
+        })
+    }
+}
+
+/// A complete publish record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishRecord {
+    pub url: String,
+    pub at: String,
+    pub task: String,
+    pub slug: String,
+}
+
+impl Published {
+    /// The record with every field present; `None` when it is incomplete.
+    pub fn record(&self) -> Option<PublishRecord> {
+        Some(PublishRecord {
+            url: self.url.clone()?,
+            at: self.at.clone()?,
+            task: self.task.clone()?,
+            slug: self.slug.clone()?,
+        })
+    }
+
+    /// Whether this is a complete record of a publish for `task` under `slug`.
+    pub fn applies_to(&self, task: &str, slug: &str) -> bool {
+        self.record()
+            .is_some_and(|record| record.task == task && record.slug == slug)
+    }
+}
+
+/// Formats a time as RFC 3339 in UTC to the second, such as `2026-12-10T12:00:00Z`.
+pub fn format_rfc3339(t: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// What generated a diagram.
@@ -675,6 +779,11 @@ fn mark_nulls(value: &mut Value, context: Context) {
             for (key, mut child) in std::mem::take(map) {
                 if child.is_null() && known.contains(&key.as_str()) {
                     map.insert(format!("{NULL_MARK}{key}"), child);
+                } else if matches!(context, Context::DiagramMeta)
+                    && key == "published"
+                    && !child.is_object()
+                {
+                    map.insert(format!("{RAW_MARK}{key}"), child);
                 } else {
                     mark_nulls(&mut child, context.child(&key));
                     map.insert(key, child);
@@ -728,6 +837,7 @@ enum Context {
     Edge,
     DiagramMeta,
     GeneratedFrom,
+    Published,
     NodeMeta,
     EdgeMeta,
     Code,
@@ -758,7 +868,9 @@ impl Context {
                 "direction",
                 "generatedFrom",
                 "note",
+                "published",
             ],
+            Context::Published => &["url", "at", "task", "slug"],
             Context::GeneratedFrom => &["workflow", "run", "prompt"],
             Context::NodeMeta => &[
                 "kind",
@@ -798,6 +910,7 @@ impl Context {
             (Context::Node, "bongos") => Context::NodeMeta,
             (Context::Edge, "bongos") => Context::EdgeMeta,
             (Context::DiagramMeta, "generatedFrom") => Context::GeneratedFrom,
+            (Context::DiagramMeta, "published") => Context::Published,
             (Context::NodeMeta, "code") => Context::Code,
             (Context::NodeMeta, "hunks") => Context::Hunks,
             (Context::Hunks, "hunks") => Context::HunkRefs,
@@ -831,11 +944,15 @@ fn write_value(out: &mut String, value: &Value, context: Context, depth: usize) 
             // own key, unless the object has a value for that key by now.
             let entries: Vec<(&str, &Value)> = map
                 .iter()
-                .filter_map(|(key, child)| match key.strip_prefix(NULL_MARK) {
-                    Some(own) if child.is_null() => {
-                        (!map.contains_key(own)).then_some((own, child))
+                .filter_map(|(key, child)| {
+                    let own = match key.strip_prefix(NULL_MARK) {
+                        Some(own) if child.is_null() => Some(own),
+                        _ => key.strip_prefix(RAW_MARK),
+                    };
+                    match own {
+                        Some(own) => (!map.contains_key(own)).then_some((own, child)),
+                        None => Some((key.as_str(), child)),
                     }
-                    _ => Some((key.as_str(), child)),
                 })
                 .collect();
             let first = context.key_order();
