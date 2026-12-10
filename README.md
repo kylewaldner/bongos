@@ -2202,7 +2202,7 @@ They are also on the settings page under Diagrams.
 
 ### Export
 
-`C-c d e` exports the diagram in view (a review diagram too) as SVG or PNG: it asks for the format,
+`C-c d e` exports the diagram in view (a review diagram too) as SVG, PNG or HTML: it asks for the format,
 for the whole diagram or the selection when something is selected, and for a path
 (`exports/<slug>.svg` or `.png` in the task directory first); a file that exists asks before it is
 replaced. The picture covers the boxes and arrows with a margin of 16 units, and a PNG is the SVG
@@ -2221,7 +2221,7 @@ it refuses, and `C-c d e` still writes the page as an HTML file (the third forma
 - `C-c d w` opens the published page in the browser.
 - `C-c d u` unpublishes: it clears the record, then asks whether to delete the page ("Delete the
   artifact") or keep it live, unlinked.
-- `C-c d l` marks a published diagram's row with "published" and its date.
+- `C-c d l` marks a published diagram's row with "published" and its date and time.
 
 The settings are `diagram.publish` (on by default; off hides the commands), `diagram.publish_hosts`
 (the hosts an address may be on, `claude.ai` by default), `diagram.publish_permalinks` (bound
