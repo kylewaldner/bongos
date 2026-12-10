@@ -3230,7 +3230,7 @@
     "export_scale": 2,
     // Whether publishing a diagram as a web page is on. While false the publish commands are
     // hidden and only say "Diagram publishing is off (diagram.publish)".
-    "publish": false,
+    "publish": true,
     // Whether a published diagram keeps one link across republishes.
     "publish_permalinks": false,
     // The hosts a diagram may be published to.

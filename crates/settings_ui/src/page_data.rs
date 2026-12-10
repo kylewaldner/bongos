@@ -2720,7 +2720,7 @@ fn diagram_page() -> SettingsPage {
         };
     }
 
-    fn settings_section() -> [SettingsPageItem; 14] {
+    fn settings_section() -> [SettingsPageItem; 18] {
         [
             SettingsPageItem::SectionHeader("Diagrams"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -2877,6 +2877,40 @@ fn diagram_page() -> SettingsPage {
                 "Export Scale",
                 "How many pixels a diagram unit is in a PNG export. Default: 2.",
                 export_scale
+            ),
+            freeform_item!(
+                "Enable Publishing",
+                "Whether publishing a diagram as a web page is on. While it is off the publish commands are hidden and only say that publishing is off. Publishing needs a Claude agent command. Default: true.",
+                publish
+            ),
+            freeform_item!(
+                "Publish Permalinks",
+                "Whether a published diagram keeps one link across republishes. Default: false.",
+                publish_permalinks
+            ),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Publish Hosts",
+                description: "The hosts a diagram may be published to. Edit in settings.json. Default: [\"claude.ai\"].",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("diagram.publish_hosts"),
+                        pick: |settings_content| {
+                            settings_content.diagram.as_ref()?.publish_hosts.as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content.diagram.get_or_insert_default().publish_hosts = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
+            freeform_item!(
+                "Publish Timeout",
+                "Seconds a publish may take before it gives up. Default: 600.",
+                publish_timeout_secs
             ),
         ]
     }

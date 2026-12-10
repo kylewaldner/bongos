@@ -3054,7 +3054,7 @@ pub struct DiagramSettingsContent {
     /// Whether publishing a diagram as a web page is on. While false the publish commands are
     /// hidden and only say "Diagram publishing is off (diagram.publish)".
     ///
-    /// Default: false
+    /// Default: true
     pub publish: Option<bool>,
     /// Whether a published diagram keeps one link across republishes.
     ///
