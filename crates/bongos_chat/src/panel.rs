@@ -183,6 +183,9 @@ impl ChatPanel {
             ));
             self.sessions.insert(chat_id.to_string(), session);
         }
+        if let Some(session) = self.sessions.get(chat_id) {
+            session.update(cx, |session, cx| session.claim(window, cx));
+        }
         self.shown = Some(chat_id.to_string());
         self.restoring = None;
         view_state::write(VIEW_KEY, Some(chat_id.to_string()), cx);
