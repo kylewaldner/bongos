@@ -221,6 +221,9 @@ impl Session {
             return Ok(());
         }
         if enabled {
+            // Ahead of every buffer this run tracks, so none can overwrite a file a crashed run
+            // left.
+            with_recovery(cx, |store, _| store.set_aside_owned_leftovers());
             SessionProjects::set_enabled(true, cx)?;
             self.enabled = true;
             workspace::set_session_buffers(

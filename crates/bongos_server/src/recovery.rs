@@ -85,8 +85,15 @@ impl DataDir {
 pub(crate) type BeforeRename = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
 enum Op {
-    Write { key: String, record: RecoveryRecord },
-    Remove { key: String },
+    Write {
+        key: String,
+        record: RecoveryRecord,
+    },
+    Remove {
+        key: String,
+    },
+    /// Moves the files in the recovery directory to the offered directory.
+    SetAside,
     Barrier(oneshot::Sender<()>),
 }
 
@@ -94,6 +101,9 @@ pub struct RecoveryStore {
     data_dir: DataDir,
     tracked: HashMap<BufferId, Tracked>,
     ops: mpsc::UnboundedSender<Op>,
+    /// Whether this process took the instance lock free, so the files an earlier run left in the
+    /// recovery directory are its to set aside.
+    owns_leftovers: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     before_rename: Arc<Mutex<Option<BeforeRename>>>,
     _writer: Task<()>,
@@ -126,6 +136,7 @@ pub(crate) fn init(data_dir: DataDir, cx: &mut App) {
             data_dir,
             tracked: HashMap::default(),
             ops,
+            owns_leftovers: false,
             before_rename,
             _writer: writer,
             _quit: cx.on_app_quit(RecoveryStore::flush),
@@ -232,6 +243,16 @@ impl RecoveryStore {
         self.written()
     }
 
+    /// Sets aside the files an earlier run left in the recovery directory, when this process owns
+    /// them (see [`set_aside_leftovers`]). The session calls it as it turns on, before it tracks a
+    /// buffer: the move is queued ahead of every write and removal of this run's buffers, so none
+    /// can overwrite or remove one of those files. The files wait for the offer of the next start.
+    pub(crate) fn set_aside_owned_leftovers(&self) {
+        if self.owns_leftovers {
+            self.send(Op::SetAside);
+        }
+    }
+
     /// The data directory the store writes under.
     pub fn data_dir(&self) -> &DataDir {
         &self.data_dir
@@ -311,9 +332,12 @@ fn recovery_key(buffer: &Buffer, cx: &App) -> String {
     let source = match buffer_path(buffer, cx) {
         Some(path) => format!("path:{}", path.to_string_lossy()),
         // Buffer ids start over in every run, so this key can name a file a crashed run left
-        // behind for a different buffer. Restoring recovery files must run before any buffer is
-        // tracked, or tracking an untitled buffer can overwrite or remove that file: that is why
-        // [`set_aside_leftovers`] moves them out of the directory before the first window opens.
+        // behind for a different buffer, and tracking an untitled buffer could overwrite or
+        // remove that file. In the process that took the instance lock free the files are moved
+        // out of the directory before any buffer is tracked: at the start
+        // ([`set_aside_leftovers`]) and whenever the session turns on later. A process without
+        // the lock (a platform without one, or a dev build without its own data directory)
+        // never moves them, so there the collision remains possible.
         None => format!("buffer:{}", buffer.remote_id().to_proto()),
     };
     let digest = Sha256::digest(source.as_bytes());
@@ -374,6 +398,9 @@ async fn run_writer(
                     }
                 }
             }
+            Op::SetAside => {
+                set_aside(&data_dir);
+            }
             Op::Barrier(done) => {
                 done.send(()).ok();
             }
@@ -426,16 +453,19 @@ impl Leftovers {
 
 /// Sets aside the recovery files an earlier run left in the store's recovery directory, which
 /// only a run that crashed or was ended by a signal leaves behind, so the first window can offer
-/// them. Call it once, in the process that took the instance lock free, before any window opens:
-/// no buffer of this run is tracked yet, so none can overwrite one of the files, and once they are
-/// moved none ever can. Files an earlier offer left unanswered are offered again.
+/// them. Call it once at the start, before any window opens, saying whether this process took the
+/// instance lock free: only that process owns the files, since another running instance may be
+/// writing them. No buffer of this run is tracked yet, so none can overwrite one of the files, and
+/// once they are moved none ever can. Files an earlier offer left unanswered are offered again.
 ///
-/// Returns `None`, and touches nothing, while the server is off.
-pub fn set_aside_leftovers(cx: &App) -> Option<Leftovers> {
-    if !ServerSettings::get_global(cx).enabled {
+/// Returns `None`, and touches nothing, without the lock or while the server is off. With the lock
+/// the files are also set aside whenever the session turns on later, and offered at the next start.
+pub fn set_aside_leftovers(took_instance_lock: bool, cx: &mut App) -> Option<Leftovers> {
+    let store = RecoveryStore::global(cx)?;
+    store.update(cx, |store, _| store.owns_leftovers = took_instance_lock);
+    if !took_instance_lock || !ServerSettings::get_global(cx).enabled {
         return None;
     }
-    let store = RecoveryStore::global(cx)?;
     set_aside(store.read(cx).data_dir())
 }
 
@@ -474,8 +504,9 @@ fn is_record_file(path: &Path) -> bool {
         && path.is_file()
 }
 
-/// `name` in `dir`, or a numbered variant of it when a file of that name already waits there.
-fn free_name(dir: &Path, name: &str) -> PathBuf {
+/// `name` in `dir`, or a numbered variant of it when a file of that name already waits there, so a
+/// file set aside never replaces one already waiting.
+pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
     let candidate = dir.join(name);
     if !candidate.exists() {
         return candidate;
@@ -520,6 +551,9 @@ struct Offered {
     file: PathBuf,
     record: RecoveryRecord,
     changed: bool,
+    /// Another offered file holds a newer copy of the same path: this one opens as an untitled
+    /// buffer, so neither copy replaces the other.
+    older: bool,
 }
 
 /// Offers `leftovers` in the first window: the first-window hook of a start, which the app calls
@@ -592,10 +626,12 @@ fn ask_in_minibuffer(window: WindowHandle<MultiWorkspace>) -> AskRecovery {
 }
 
 /// Offers every leftover file that parses. Yes opens each one's text as an unsaved buffer in the
-/// active workspace of `window` and deletes the file once the buffer has its own recovery file;
-/// no deletes them. A file is only deleted after the answer, so a crash or quit before it leaves
-/// every file for the next start, and a file that cannot be read, does not parse or does not open
-/// stays where it is.
+/// active workspace of `window` and deletes the file once the buffer's own recovery file holds the
+/// text on disk; no deletes them. When several files hold copies of one path, the newest opens in
+/// that path's buffer and each older one in an untitled buffer. A file is only deleted after the
+/// answer, so a crash or quit before it leaves every file for the next start, and a file that
+/// cannot be read, does not parse or does not open stays where it is, as does one whose text the
+/// session could not keep a recovery file of (a failed write, or the server off).
 pub(crate) async fn offer_recovery_with(
     leftovers: Leftovers,
     window: WindowHandle<MultiWorkspace>,
@@ -610,13 +646,15 @@ pub(crate) async fn offer_recovery_with(
     if records.is_empty() {
         return;
     }
+    let older = older_copies(&records);
     let mut offered = Vec::with_capacity(records.len());
-    for (file, record) in records {
-        let changed = changed_since(&record, fs.as_ref()).await;
+    for ((file, record), older) in records.into_iter().zip(older) {
+        let changed = !older && changed_since(&record, fs.as_ref()).await;
         offered.push(Offered {
             file,
             record,
             changed,
+            older,
         });
     }
     let question = RecoveryQuestion {
@@ -631,10 +669,32 @@ pub(crate) async fn offer_recovery_with(
         }
         Some(true) => {
             for offered in &offered {
-                match restore(&offered.record, window, cx).await {
-                    Ok(protected) => {
-                        protected.await;
-                        delete(&offered.file);
+                match restore(&offered.record, offered.older, window, cx).await {
+                    Ok(Protection::Clean) => delete(&offered.file),
+                    Ok(Protection::Written {
+                        written,
+                        file,
+                        text,
+                    }) => {
+                        written.await;
+                        let kept = cx
+                            .background_spawn(async move { holds_text(&file, &text) })
+                            .await;
+                        if kept {
+                            delete(&offered.file);
+                        } else {
+                            log::error!(
+                                "the recovered {:?} has no recovery file of its own, kept for the \
+                                 next start",
+                                offered.file
+                            );
+                        }
+                    }
+                    Ok(Protection::Unprotected) => {
+                        log::warn!(
+                            "the server holds no buffers, {:?} is kept for the next start",
+                            offered.file
+                        );
                     }
                     Err(error) => {
                         log::error!(
@@ -680,6 +740,31 @@ fn read_leftovers(dir: &Path) -> Vec<(PathBuf, RecoveryRecord)> {
         .collect()
 }
 
+/// For each record, whether another one holds a newer copy of the same path: a later `saved_at`,
+/// or the same one and a later name.
+fn older_copies(records: &[(PathBuf, RecoveryRecord)]) -> Vec<bool> {
+    records
+        .iter()
+        .enumerate()
+        .map(|(index, (_, record))| {
+            record.path.as_ref().is_some_and(|path| {
+                records.iter().enumerate().any(|(other_index, (_, other))| {
+                    other.path.as_ref() == Some(path)
+                        && (other.saved_at, other_index) > (record.saved_at, index)
+                })
+            })
+        })
+        .collect()
+}
+
+/// Whether `file` is a recovery file holding `text`.
+fn holds_text(file: &Path, text: &str) -> bool {
+    std::fs::read(file)
+        .ok()
+        .and_then(|contents| serde_json::from_slice::<RecoveryRecord>(&contents).ok())
+        .is_some_and(|record| record.text == text)
+}
+
 /// Whether the record's file changed on disk after the copy's base was read.
 async fn changed_since(record: &RecoveryRecord, fs: &dyn fs::Fs) -> bool {
     let (Some(path), Some(base)) = (&record.path, record.base_mtime) else {
@@ -696,7 +781,9 @@ fn label(offered: &Offered) -> String {
         Some(path) => path.to_string_lossy().into_owned(),
         None => "untitled".to_string(),
     };
-    if offered.changed {
+    if offered.older {
+        format!("{name} (older copy, opens untitled)")
+    } else if offered.changed {
         format!("{name} (file changed since)")
     } else {
         name
@@ -711,21 +798,37 @@ fn delete(file: &Path) {
     }
 }
 
+/// How a restored buffer's text is kept safe once its leftover file goes.
+enum Protection {
+    /// The buffer has no unsaved edits: its text is its file's.
+    Clean,
+    /// The buffer's recovery file was queued; once `written` resolves, `file` holds `text` unless
+    /// the write failed.
+    Written {
+        written: LocalBoxFuture<'static, ()>,
+        file: PathBuf,
+        text: String,
+    },
+    /// The server is off, so the session keeps no recovery file.
+    Unprotected,
+}
+
 /// Opens `record`'s text as an unsaved buffer in an editor tab of the active workspace of
-/// `window`: its file with the text in place of the file's, or an untitled buffer. Resolves to a
-/// future that finishes once the buffer's own recovery file was written, or at once when the
-/// server holds no buffers.
+/// `window`: its file with the text in place of the file's, or an untitled buffer when it has no
+/// path or `untitled` is set.
 async fn restore(
     record: &RecoveryRecord,
+    untitled: bool,
     window: WindowHandle<MultiWorkspace>,
     cx: &mut AsyncApp,
-) -> Result<LocalBoxFuture<'static, ()>> {
+) -> Result<Protection> {
     let (workspace, project) = window.read_with(cx, |multi_workspace, cx| {
         let workspace = multi_workspace.workspace().clone();
         let project = workspace.read(cx).project().clone();
         (workspace, project)
     })?;
-    let buffer = match &record.path {
+    let path = record.path.as_ref().filter(|_| !untitled);
+    let buffer = match path {
         Some(path) => {
             project
                 .update(cx, |project, cx| project.open_local_buffer(path, cx))
@@ -758,16 +861,27 @@ async fn restore(
             );
         });
     })?;
-    let protected = cx.update(|cx| {
+    let protection = cx.update(|cx| {
         let enabled = Session::global(cx).is_some_and(|session| session.read(cx).is_enabled());
         match RecoveryStore::global(cx) {
             Some(store) if enabled => store.update(cx, |store, cx| {
+                let snapshot = buffer.read(cx);
+                if !snapshot.is_dirty() {
+                    return Protection::Clean;
+                }
+                let file =
+                    recovery_file(&store.data_dir.recovery_dir(), &recovery_key(snapshot, cx));
+                let text = snapshot.text();
                 store.track(&buffer, cx);
                 store.write_now(&buffer, cx);
-                store.written().boxed_local()
+                Protection::Written {
+                    written: store.written().boxed_local(),
+                    file,
+                    text,
+                }
             }),
-            _ => futures::future::ready(()).boxed_local(),
+            _ => Protection::Unprotected,
         }
     });
-    Ok(protected)
+    Ok(protection)
 }

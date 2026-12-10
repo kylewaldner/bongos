@@ -259,8 +259,8 @@ async fn test_after_a_sigterm_quit_windows_and_unsaved_text_come_back(
     // The next start took the instance lock free: it sets the files aside before any window
     // opens, restores the windows and offers the files in the first one.
     let second = relaunch(data_dir.path(), &first, cx_a, cx_b).await;
-    let leftovers =
-        cx_b.update(|cx| bongos_server::set_aside_leftovers(cx).expect("the quit left a file"));
+    let leftovers = cx_b
+        .update(|cx| bongos_server::set_aside_leftovers(true, cx).expect("the quit left a file"));
     restore(&second, cx_b).await;
     assert_eq!(layouts(cx_b), expected_layouts());
     let fs = second.fs.clone();

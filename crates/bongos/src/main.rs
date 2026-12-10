@@ -922,11 +922,7 @@ fn main() {
         bongos_query_replace::init(cx);
         bongos_server::init(cx);
         // Before any window opens, so no buffer of this run can overwrite one of the files.
-        let recovery_leftovers = if took_instance_lock {
-            bongos_server::set_aside_leftovers(cx)
-        } else {
-            None
-        };
+        let recovery_leftovers = bongos_server::set_aside_leftovers(took_instance_lock, cx);
         zed::install_isearch_kill_source(cx);
         #[cfg(target_os = "windows")]
         etw_tracing::init(cx);

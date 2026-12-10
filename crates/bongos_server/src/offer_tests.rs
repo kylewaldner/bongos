@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bongos_minibuffer::ReadKeyView;
 use editor::Editor;
@@ -12,9 +12,11 @@ use language::Buffer;
 use util::path;
 use workspace::{AppState, OpenResult};
 
+use crate::recovery::free_name;
 use crate::session_tests::{Harness, init_harness, open_window, set_server_enabled};
 use crate::{
-    DataDir, RecoveryRecord, offer_recovery_at_first_window, recovery_file, set_aside_leftovers,
+    DataDir, RecoveryRecord, RecoveryStore, offer_recovery_at_first_window, recovery_file,
+    set_aside_leftovers,
 };
 
 fn data_dir(harness: &Harness) -> DataDir {
@@ -72,7 +74,7 @@ async fn start(
     cx: &mut TestAppContext,
 ) -> OpenResult {
     let leftovers = cx
-        .update(|cx| set_aside_leftovers(cx))
+        .update(|cx| set_aside_leftovers(true, cx))
         .expect("files were left");
     assert_eq!(
         file_names(&harness.recovery_dir()),
@@ -162,7 +164,7 @@ async fn test_crashed_run_files_are_offered_at_the_first_window(cx: &mut TestApp
         vec!["a.json", "u.json"]
     );
     let next = cx
-        .update(|cx| set_aside_leftovers(cx))
+        .update(|cx| set_aside_leftovers(true, cx))
         .expect("still waiting");
     assert_eq!(next.dir(), data_dir(&harness).offered_dir());
 }
@@ -230,7 +232,7 @@ async fn test_no_deletes_the_files(cx: &mut TestAppContext) {
         Vec::<String>::new()
     );
     assert_eq!(file_names(&harness.recovery_dir()), Vec::<String>::new());
-    assert!(cx.update(|cx| set_aside_leftovers(cx)).is_none());
+    assert!(cx.update(|cx| set_aside_leftovers(true, cx)).is_none());
 }
 
 #[gpui::test]
@@ -299,7 +301,7 @@ async fn test_a_corrupt_recovery_file_is_skipped_and_kept(cx: &mut TestAppContex
     );
     // A start with only the corrupt file left asks nothing.
     let leftovers = cx
-        .update(|cx| set_aside_leftovers(cx))
+        .update(|cx| set_aside_leftovers(true, cx))
         .expect("the corrupt file waits");
     let fs = app_state.fs.clone();
     cx.update(|cx| offer_recovery_at_first_window(leftovers, fs, cx));
@@ -317,14 +319,287 @@ async fn test_nothing_is_offered_without_files_or_with_the_server_off(cx: &mut T
         "a",
         &record(Some(path!("/root/a.txt")), "crashed a\n", None),
     );
-    assert!(cx.update(|cx| set_aside_leftovers(cx)).is_none());
+    assert!(cx.update(|cx| set_aside_leftovers(true, cx)).is_none());
     assert_eq!(file_names(&harness.recovery_dir()), vec!["a.json"]);
     assert_eq!(
         file_names(&data_dir(&harness).offered_dir()),
         Vec::<String>::new()
     );
 
-    set_server_enabled(true, cx);
     std::fs::remove_file(recovery_file(&harness.recovery_dir(), "a")).unwrap();
-    assert!(cx.update(|cx| set_aside_leftovers(cx)).is_none());
+    set_server_enabled(true, cx);
+    assert!(cx.update(|cx| set_aside_leftovers(true, cx)).is_none());
+}
+
+/// Writes `record` as the file `name` an earlier offer left waiting in the offered directory.
+fn leave_offered(harness: &Harness, name: &str, record: &RecoveryRecord) {
+    let dir = data_dir(harness).offered_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), serde_json::to_vec(record).unwrap()).unwrap();
+}
+
+fn saved_at(record: RecoveryRecord, seconds: u64) -> RecoveryRecord {
+    RecoveryRecord {
+        saved_at: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+        ..record
+    }
+}
+
+/// The texts of the recovery files this run keeps, sorted.
+fn recovery_texts(harness: &Harness) -> Vec<String> {
+    let mut texts = file_names(&harness.recovery_dir())
+        .into_iter()
+        .map(|name| {
+            let contents = std::fs::read(harness.recovery_dir().join(name)).unwrap();
+            serde_json::from_slice::<RecoveryRecord>(&contents)
+                .unwrap()
+                .text
+        })
+        .collect::<Vec<_>>();
+    texts.sort();
+    texts
+}
+
+/// Waits for every write, removal and move the store queued so far.
+async fn store_written(cx: &mut TestAppContext) {
+    let store = cx.update(|cx| RecoveryStore::global(cx).expect("init creates the store"));
+    store.read_with(cx, |store, _| store.written()).await;
+}
+
+#[gpui::test]
+async fn test_copies_of_one_path_keep_every_text(cx: &mut TestAppContext) {
+    let (app_state, harness) = init_test(cx).await;
+    // An earlier offer left a copy of a.txt unanswered, and a later crash left a newer one.
+    leave_offered(
+        &harness,
+        "h.json",
+        &saved_at(record(Some(path!("/root/a.txt")), "older a\n", None), 100),
+    );
+    leave_file(
+        &harness,
+        "h",
+        &saved_at(record(Some(path!("/root/a.txt")), "newer a\n", None), 200),
+    );
+
+    let window = start(&app_state, &harness, cx).await;
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        vec!["h-1.json", "h.json"]
+    );
+    assert_eq!(
+        open_question(&window, cx).as_deref(),
+        Some(concat!(
+            "Recover 2 unsaved buffers? [",
+            path!("/root/a.txt"),
+            ", ",
+            path!("/root/a.txt"),
+            " (older copy, opens untitled)] "
+        )),
+    );
+    answer(&window, "y", cx);
+
+    assert_eq!(
+        shown(&window, cx),
+        vec![
+            (None, "older a\n".to_string(), true),
+            (
+                Some(PathBuf::from("root/a.txt")),
+                "newer a\n".to_string(),
+                true
+            ),
+        ]
+    );
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        Vec::<String>::new()
+    );
+    assert_eq!(recovery_texts(&harness), vec!["newer a\n", "older a\n"]);
+}
+
+#[gpui::test]
+async fn test_setting_aside_never_replaces_a_waiting_file(cx: &mut TestAppContext) {
+    let (_app_state, harness) = init_test(cx).await;
+    leave_offered(&harness, "a.json", &record(None, "first", None));
+    leave_offered(&harness, "a-1.json", &record(None, "second", None));
+    leave_file(&harness, "a", &record(None, "third", None));
+    let offered = data_dir(&harness).offered_dir();
+    assert_eq!(free_name(&offered, "a.json"), offered.join("a-2.json"));
+    assert_eq!(free_name(&offered, "b.json"), offered.join("b.json"));
+
+    cx.update(|cx| set_aside_leftovers(true, cx))
+        .expect("files wait");
+    assert_eq!(file_names(&offered), vec!["a-1.json", "a-2.json", "a.json"]);
+    let text = |name: &str| {
+        serde_json::from_slice::<RecoveryRecord>(&std::fs::read(offered.join(name)).unwrap())
+            .unwrap()
+            .text
+    };
+    assert_eq!(text("a.json"), "first");
+    assert_eq!(text("a-1.json"), "second");
+    assert_eq!(text("a-2.json"), "third");
+}
+
+#[gpui::test]
+async fn test_a_failed_write_keeps_the_leftover_file(cx: &mut TestAppContext) {
+    let (app_state, harness) = init_test(cx).await;
+    leave_file(
+        &harness,
+        "a",
+        &record(Some(path!("/root/a.txt")), "crashed a\n", None),
+    );
+    let window = start(&app_state, &harness, cx).await;
+    let store = cx.update(|cx| RecoveryStore::global(cx).expect("init creates the store"));
+    store.read_with(cx, |store, _| {
+        store.set_before_rename(Some(Arc::new(|_| {
+            Err(std::io::Error::other("the disk is full"))
+        })))
+    });
+    answer(&window, "y", cx);
+
+    assert_eq!(
+        shown(&window, cx),
+        vec![(
+            Some(PathBuf::from("root/a.txt")),
+            "crashed a\n".to_string(),
+            true
+        )]
+    );
+    assert_eq!(file_names(&harness.recovery_dir()), Vec::<String>::new());
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        vec!["a.json"],
+        "the only copy on disk stays"
+    );
+}
+
+#[gpui::test]
+async fn test_a_restore_error_keeps_the_file(cx: &mut TestAppContext) {
+    let (app_state, harness) = init_test(cx).await;
+    // A directory cannot open as a buffer.
+    leave_file(
+        &harness,
+        "d",
+        &record(Some(path!("/root")), "crashed\n", None),
+    );
+    leave_file(&harness, "u", &record(None, "scratch notes", None));
+    let window = start(&app_state, &harness, cx).await;
+    answer(&window, "y", cx);
+
+    assert_eq!(
+        shown(&window, cx),
+        vec![(None, "scratch notes".to_string(), true)]
+    );
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        vec!["d.json"]
+    );
+}
+
+#[gpui::test]
+async fn test_yes_with_the_server_off_keeps_the_files(cx: &mut TestAppContext) {
+    let (app_state, harness) = init_test(cx).await;
+    leave_file(&harness, "u", &record(None, "scratch notes", None));
+    let window = start(&app_state, &harness, cx).await;
+    set_server_enabled(false, cx);
+    answer(&window, "y", cx);
+
+    assert_eq!(
+        shown(&window, cx),
+        vec![(None, "scratch notes".to_string(), true)]
+    );
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        vec!["u.json"]
+    );
+}
+
+#[gpui::test]
+async fn test_without_the_instance_lock_nothing_moves(cx: &mut TestAppContext) {
+    let (_app_state, harness) = init_test(cx).await;
+    leave_file(
+        &harness,
+        "a",
+        &record(Some(path!("/root/a.txt")), "crashed a\n", None),
+    );
+    assert!(cx.update(|cx| set_aside_leftovers(false, cx)).is_none());
+    // Nor when the session turns on later.
+    set_server_enabled(false, cx);
+    set_server_enabled(true, cx);
+    store_written(cx).await;
+
+    assert_eq!(file_names(&harness.recovery_dir()), vec!["a.json"]);
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        Vec::<String>::new()
+    );
+}
+
+#[gpui::test]
+async fn test_turning_the_server_on_later_sets_the_files_aside(cx: &mut TestAppContext) {
+    let (_app_state, harness) = init_harness(cx).await;
+    leave_file(
+        &harness,
+        "a",
+        &record(Some(path!("/root/a.txt")), "crashed a\n", None),
+    );
+    // The start took the lock with the server off: nothing moves yet.
+    assert!(cx.update(|cx| set_aside_leftovers(true, cx)).is_none());
+    assert_eq!(file_names(&harness.recovery_dir()), vec!["a.json"]);
+
+    set_server_enabled(true, cx);
+    store_written(cx).await;
+    assert_eq!(file_names(&harness.recovery_dir()), Vec::<String>::new());
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        vec!["a.json"]
+    );
+}
+
+/// The question's default answer, however it is given, restores the files.
+async fn default_answer_restores(
+    give: impl FnOnce(&OpenResult, &mut TestAppContext),
+    cx: &mut TestAppContext,
+) {
+    let (app_state, harness) = init_test(cx).await;
+    leave_file(&harness, "u", &record(None, "scratch notes", None));
+    let window = start(&app_state, &harness, cx).await;
+    give(&window, cx);
+
+    assert_eq!(open_question(&window, cx), None);
+    assert_eq!(
+        shown(&window, cx),
+        vec![(None, "scratch notes".to_string(), true)]
+    );
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        Vec::<String>::new()
+    );
+    assert_eq!(recovery_texts(&harness), vec!["scratch notes"]);
+}
+
+#[gpui::test]
+async fn test_return_answers_yes(cx: &mut TestAppContext) {
+    default_answer_restores(|window, cx| answer(window, "enter", cx), cx).await;
+}
+
+#[gpui::test]
+async fn test_cancel_answers_yes(cx: &mut TestAppContext) {
+    default_answer_restores(|window, cx| answer(window, "ctrl-g", cx), cx).await;
+}
+
+#[gpui::test]
+async fn test_dismissing_the_question_answers_yes(cx: &mut TestAppContext) {
+    default_answer_restores(
+        |window, cx| {
+            let mut visual = VisualTestContext::from_window(window.window.into(), cx);
+            window
+                .workspace
+                .update_in(&mut visual, |workspace, window, cx| {
+                    assert!(workspace.hide_modal(window, cx));
+                });
+            visual.run_until_parked();
+        },
+        cx,
+    )
+    .await;
 }
