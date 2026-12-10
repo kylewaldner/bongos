@@ -43,6 +43,7 @@ pub trait ToolGesture {
         &mut self,
         view: &mut DiagramView,
         event: &gpui::MouseDownEvent,
+        window: &mut Window,
         cx: &mut Context<DiagramView>,
     ) -> bool;
 
@@ -59,6 +60,7 @@ pub trait ToolGesture {
         &mut self,
         view: &mut DiagramView,
         event: &gpui::MouseUpEvent,
+        window: &mut Window,
         cx: &mut Context<DiagramView>,
     );
 
