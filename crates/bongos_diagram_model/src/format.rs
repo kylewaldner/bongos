@@ -97,6 +97,22 @@ open_string_enum! {
         Queue => "queue",
         /// Something outside the code under review.
         External => "external",
+        /// A running service.
+        Service => "service",
+        /// A database.
+        Db => "db",
+    }
+}
+
+open_string_enum! {
+    /// How a box of a freeform diagram is drawn. `box` is the default and is left out of the file.
+    NodeRole {
+        /// A titled box.
+        Box => "box",
+        /// Bare text with no frame.
+        Label => "label",
+        /// A sticky note.
+        Sticky => "sticky",
     }
 }
 
@@ -161,6 +177,29 @@ pub struct Diagram {
     /// Top-level keys this model does not know.
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl Diagram {
+    /// An empty freeform diagram: no boxes, `kind: freeform` in the bongos object.
+    pub fn new_freeform(title: impl Into<String>, direction: Direction) -> Self {
+        Self {
+            bongos: Some(DiagramMeta {
+                title: Some(title.into()),
+                kind: Some(DiagramKind::Freeform),
+                direction: Some(direction),
+                ..DiagramMeta::default()
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the bongos object says `kind: freeform`.
+    pub fn is_freeform(&self) -> bool {
+        self.bongos
+            .as_ref()
+            .and_then(|meta| meta.kind.as_ref())
+            .is_some_and(|kind| *kind == DiagramKind::Freeform)
+    }
 }
 
 /// A box of a diagram.
@@ -421,6 +460,9 @@ pub struct NodeMeta {
     /// What the box stands for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<Kind>,
+    /// How the box is drawn; `None` is a plain box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<NodeRole>,
     /// The code the box is bound to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<CodeBinding>,
@@ -446,6 +488,9 @@ pub struct NodeMeta {
     /// Who added the box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// Who placed the box and keeps it in place (`agent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_by: Option<String>,
     /// Keys this model does not know.
     #[serde(flatten)]
     pub extra: Extra,
@@ -717,6 +762,7 @@ impl Context {
             Context::GeneratedFrom => &["workflow", "run", "prompt"],
             Context::NodeMeta => &[
                 "kind",
+                "role",
                 "code",
                 "hunks",
                 "note",
@@ -725,6 +771,7 @@ impl Context {
                 "pinned",
                 "proposed",
                 "author",
+                "boundBy",
             ],
             Context::EdgeMeta => &["style"],
             Context::Code => &[

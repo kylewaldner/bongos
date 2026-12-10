@@ -150,6 +150,7 @@ impl Shape {
             Some(Kind::Step) => Self::Step,
             Some(Kind::Queue) => Self::Queue,
             Some(Kind::External) => Self::External,
+            Some(Kind::Service | Kind::Db) => Self::Plain,
             Some(Kind::Other(_)) | None => Self::Plain,
         }
     }
