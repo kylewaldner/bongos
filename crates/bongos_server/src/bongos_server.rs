@@ -3,7 +3,8 @@
 //! buffers and windows were used last, and shares the projects of windows on the same folders.
 //! It also keeps a recovery file for every unsaved buffer it holds, and quits on `SIGTERM` or
 //! `SIGHUP` without losing one, and outlives its last window ([`survival`]). While it is off (the
-//! default) nothing here acts, and a `--wait` open waits as it always did.
+//! default) nothing here acts, and a `--wait` open waits as it always did. The [`windows`] commands
+//! open another window on the same project and close windows without asking about unsaved buffers.
 
 mod kill;
 mod recovery;
@@ -12,6 +13,7 @@ mod settings;
 mod signals;
 pub mod survival;
 mod wait;
+pub mod windows;
 
 pub use kill::{CANCEL_KEY, DISCARD_KEY, Kill, SAVE_KEY};
 pub use recovery::{DataDir, RECOVERY_DEBOUNCE, RecoveryRecord, RecoveryStore, recovery_file};
@@ -28,7 +30,8 @@ use gpui::App;
 
 /// Creates the global [`Session`], which follows the `server.enabled` setting, its
 /// [`RecoveryStore`] under the app's data directory, the signal handling, and the
-/// [`WaitRegistry`] with the `buffer` finish and abort actions, and the `buffer` kill action.
+/// [`WaitRegistry`] with the `buffer` finish and abort actions, the `buffer` kill action and the
+/// `window` actions.
 pub fn init(cx: &mut App) {
     init_with(DataDir::App, signals::SignalHooks::system(), cx);
 }
@@ -43,6 +46,7 @@ pub(crate) fn init_with(
     wait::init(cx);
     kill::init(cx);
     survival::init(cx);
+    windows::init(cx);
     if let Some(hooks) = signal_hooks {
         signals::init(hooks, cx);
     }
@@ -60,3 +64,5 @@ mod signals_tests;
 mod survival_tests;
 #[cfg(test)]
 mod wait_tests;
+#[cfg(test)]
+mod windows_tests;

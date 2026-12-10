@@ -543,8 +543,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         move |cx| rebind(cx)
     })
     .detach();
-    if let Some(session) = bongos_server::Session::global(cx) {
-        cx.observe(&session, move |_, cx| rebind(cx)).detach();
+    if let Some(subscription) = bongos_server::survival::observe_keeps_running(rebind, cx) {
+        subscription.detach();
     }
 
     init_cursor_hide_mode(cx);
@@ -1968,14 +1968,13 @@ fn quit(_: &Quit, cx: &mut App) {
 
     // With the server on and no window open (the dock menu's Quit), the prompts below have
     // nowhere to show: bring up a window, then quit through it. When no window opens, quit
-    // anyway; the recovery store writes its files as the app quits.
-    if bongos_server::survival::quit_needs_window(question.is_some(), cx)
-        && let Some(app_state) = AppState::try_global(cx)
-    {
-        let open = crate::ensure_window(app_state, cx);
-        cx.spawn(async move |cx| {
-            let opened = open.await.is_ok();
-            cx.update(|cx| {
+    // anyway; the recovery store writes its files as the app quits. A second quit while that
+    // window comes up is the same quit.
+    if let Some(app_state) = AppState::try_global(cx)
+        && bongos_server::survival::quit_through_window(
+            question.is_some(),
+            |cx| crate::ensure_window(app_state, cx),
+            |opened, cx| {
                 let has_window = cx
                     .windows()
                     .iter()
@@ -1985,9 +1984,10 @@ fn quit(_: &Quit, cx: &mut App) {
                 } else {
                     cx.quit();
                 }
-            });
-        })
-        .detach();
+            },
+            cx,
+        )
+    {
         return;
     }
 

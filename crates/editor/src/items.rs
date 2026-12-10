@@ -1277,6 +1277,27 @@ impl SerializableItem for Editor {
             "Deserialized editor {item_id:?} in workspace {workspace_id:?}, {serialized_editor:?}"
         );
 
+        // The session still holds the untitled buffer this tab showed: show it again rather than
+        // a second buffer made from the snapshot.
+        if serialized_editor.abs_path.is_none()
+            && serialized_editor.contents.is_some()
+            && let Some(buffer) = SessionUntitledBuffers::held(workspace_id, item_id, cx)
+        {
+            if !project.read(cx).opened_buffers(cx).contains(&buffer) {
+                return Task::ready(Err(anyhow!(
+                    "the session keeps this untitled buffer in another project"
+                )));
+            }
+            return Task::ready(Ok(deserialized_editor(
+                buffer,
+                project,
+                item_id,
+                workspace_id,
+                window,
+                cx,
+            )));
+        }
+
         match serialized_editor {
             SerializedEditor {
                 abs_path: None,
@@ -1430,6 +1451,10 @@ impl SerializableItem for Editor {
 
         let buffer = self.buffer().read(cx).as_singleton()?;
 
+        if buffer.read(cx).file().is_none() {
+            SessionUntitledBuffers::record(workspace_id, item_id, &buffer, cx);
+        }
+
         let db = EditorDb::global(cx);
 
         if buffer.read(cx).is_discardable() {
@@ -1511,6 +1536,37 @@ impl SerializableItem for Editor {
 
 /// Builds the editor for a restored buffer and reads its saved metadata. When
 /// the buffer has no file, the untitled hook sees the editor as restored.
+/// The untitled buffers a long-lived session holds, by the editor row (workspace and item) that
+/// showed each one last, so a window that reopens while the process runs shows the session's
+/// buffer again instead of a second buffer made from its hot-exit snapshot.
+#[derive(Default)]
+struct SessionUntitledBuffers(HashMap<(WorkspaceId, ItemId), WeakEntity<Buffer>>);
+
+impl gpui::Global for SessionUntitledBuffers {}
+
+impl SessionUntitledBuffers {
+    fn record(workspace_id: WorkspaceId, item_id: ItemId, buffer: &Entity<Buffer>, cx: &mut App) {
+        if !workspace::session_buffers_by_recency(cx).contains(buffer) {
+            return;
+        }
+        let rows = &mut cx.default_global::<Self>().0;
+        rows.retain(|_, buffer| buffer.upgrade().is_some());
+        rows.insert((workspace_id, item_id), buffer.downgrade());
+    }
+
+    /// The untitled buffer the editor row showed, while the session still holds it.
+    fn held(workspace_id: WorkspaceId, item_id: ItemId, cx: &App) -> Option<Entity<Buffer>> {
+        let buffer = cx
+            .try_global::<Self>()?
+            .0
+            .get(&(workspace_id, item_id))?
+            .upgrade()?;
+        workspace::session_buffers_by_recency(cx)
+            .contains(&buffer)
+            .then_some(buffer)
+    }
+}
+
 fn deserialized_editor(
     buffer: Entity<Buffer>,
     project: Entity<Project>,

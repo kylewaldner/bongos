@@ -142,6 +142,20 @@ impl Session {
             .collect()
     }
 
+    /// Makes `window` the most recent window, as if it had just been focused.
+    pub(crate) fn bring_to_front(
+        &mut self,
+        window: WindowHandle<MultiWorkspace>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.enabled || self.windows.first() == Some(&window) {
+            return;
+        }
+        self.windows.retain(|held| *held != window);
+        self.windows.insert(0, window);
+        cx.notify();
+    }
+
     /// Every buffer with unsaved edits that the session holds, its own and the ones the shared
     /// projects keep for windows that closed.
     pub fn dirty_buffers(&self, cx: &App) -> Vec<Entity<Buffer>> {

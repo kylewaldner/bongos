@@ -10,7 +10,9 @@ use std::time::Duration;
 use anyhow::anyhow;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{QuitMode, Subscription, Task, TestAppContext, WindowHandle};
+use gpui::{
+    AppContext as _, Focusable as _, QuitMode, Subscription, Task, TestAppContext, WindowHandle,
+};
 use util::path;
 use workspace::{AppState, CloseWindow, MultiWorkspace, OpenMode, SessionProjects, Workspace};
 
@@ -21,13 +23,13 @@ use crate::{RECOVERY_DEBOUNCE, RecoveryRecord, survival};
 
 /// What the app wires around the last close, with recording stand-ins for quitting and for the
 /// close-window hook that asks about live runs.
-struct Wiring {
-    quits: Rc<Cell<usize>>,
+pub(crate) struct Wiring {
+    pub quits: Rc<Cell<usize>>,
     hook_calls: Rc<Cell<usize>>,
     _quit_subscription: Option<Subscription>,
 }
 
-fn wire(cx: &mut TestAppContext) -> Wiring {
+pub(crate) fn wire(cx: &mut TestAppContext) -> Wiring {
     let quits = Rc::new(Cell::new(0));
     let hook_calls = Rc::new(Cell::new(0));
     let subscription = cx.update(|cx| {
@@ -56,7 +58,7 @@ fn close_window(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn window_count(cx: &mut TestAppContext) -> usize {
+pub(crate) fn window_count(cx: &mut TestAppContext) -> usize {
     cx.update(|cx| cx.windows().len())
 }
 
@@ -489,4 +491,134 @@ async fn test_a_live_run_survives_the_last_close_and_the_hook_never_runs(cx: &mu
     tx.unbounded_send(2).unwrap();
     cx.run_until_parked();
     assert_eq!(steps.get(), 2, "the run kept running after the last close");
+}
+
+#[gpui::test]
+async fn test_a_dirty_untitled_buffer_reopens_as_the_sessions_buffer(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(true, cx);
+    let _wiring = wire(cx);
+
+    let window = open_window(&app_state, cx).await;
+    let project = window
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let buffer = project
+        .update(cx, |project, cx| project.create_buffer(None, true, cx))
+        .await
+        .unwrap();
+    let workspace = window.workspace.clone();
+    let editor = window
+        .window
+        .update(cx, |_, window, cx| {
+            let editor = cx.new(|cx| {
+                editor::Editor::for_buffer(buffer.clone(), Some(project.clone()), window, cx)
+            });
+            workspace.update(cx, |workspace, cx| {
+                workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+            editor
+        })
+        .unwrap();
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "untitled text")], None, cx)
+    });
+    cx.run_until_parked();
+    drop(editor);
+    drop(workspace);
+    let handle = window.window;
+    drop(window);
+    // The last close writes the editor's hot-exit snapshot of the untitled text.
+    close_window(handle, cx);
+    assert_eq!(window_count(cx), 0);
+
+    // The window reopens on the session's last layout and restores that editor row.
+    ensure_window(&app_state, no_fallback, cx).await.unwrap();
+    let reopened = only_window(cx);
+    let shown = reopened
+        .read_with(cx, |multi_workspace, cx| {
+            multi_workspace
+                .workspace()
+                .read(cx)
+                .active_item(cx)
+                .and_then(|item| crate::session::editor_buffer(item.as_ref(), cx))
+        })
+        .unwrap();
+    assert_eq!(shown, Some(buffer.clone()), "the session's untitled buffer");
+    let untitled = project.read_with(cx, |project, cx| {
+        project
+            .opened_buffers(cx)
+            .into_iter()
+            .filter(|buffer| buffer.read(cx).file().is_none())
+            .count()
+    });
+    assert_eq!(untitled, 1, "no second buffer from the snapshot");
+    assert_eq!(
+        buffer.read_with(cx, |buffer, _| buffer.text()),
+        "untitled text"
+    );
+}
+
+#[gpui::test]
+async fn test_a_second_quit_at_zero_windows_is_the_same_quit(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(true, cx);
+    let _wiring = wire(cx);
+    let window = open_window(&app_state, cx).await;
+    let (_editor, buffer) = open_editor(&window, "a.txt", cx).await;
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "unsaved ")], None, cx));
+    let handle = window.window;
+    drop(window);
+    close_window(handle, cx);
+    assert_eq!(window_count(cx), 0);
+
+    let ensures = Rc::new(Cell::new(0));
+    let thens = Rc::new(RefCell::new(Vec::new()));
+    let quit = |cx: &mut TestAppContext| {
+        let ensures = ensures.clone();
+        let thens = thens.clone();
+        let app_state = app_state.clone();
+        cx.update(|cx| {
+            survival::quit_through_window(
+                false,
+                move |cx| {
+                    ensures.set(ensures.get() + 1);
+                    survival::ensure_window(app_state, no_fallback, cx)
+                },
+                move |opened, _| thens.borrow_mut().push(opened),
+                cx,
+            )
+        })
+    };
+    assert!(quit(cx));
+    assert!(quit(cx), "the second quit is taken by the first");
+    cx.run_until_parked();
+    assert_eq!(ensures.get(), 1, "one window comes up");
+    assert_eq!(*thens.borrow(), vec![true]);
+    assert_eq!(window_count(cx), 1);
+
+    // With the window up, a quit asks in it.
+    assert!(!quit(cx));
+    assert_eq!(ensures.get(), 1);
+}
+
+#[gpui::test]
+async fn test_keeps_running_observers_run_only_when_it_changes(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    let calls = Rc::new(Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        let calls = calls.clone();
+        survival::observe_keeps_running(move |_| calls.set(calls.get() + 1), cx)
+    });
+
+    set_server_enabled(true, cx);
+    assert_eq!(calls.get(), 1);
+    // Focus and buffer changes notify the session and leave it on.
+    let window = open_window(&app_state, cx).await;
+    open_editor(&window, "a.txt", cx).await;
+    open_editor(&window, "b.txt", cx).await;
+    assert_eq!(calls.get(), 1);
+    set_server_enabled(false, cx);
+    assert_eq!(calls.get(), 2);
 }
