@@ -362,7 +362,7 @@ fn is_shown_in_focused_window(workspace: &Entity<Workspace>, cx: &App) -> bool {
 }
 
 /// The buffer an editor tab shows, when the item is an editor of one buffer.
-fn editor_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Buffer>> {
+pub(crate) fn editor_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Buffer>> {
     item.act_as::<Editor>(cx)?
         .read(cx)
         .buffer()

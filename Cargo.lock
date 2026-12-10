@@ -3534,7 +3534,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_minibuffer",
+ "bongos_server_model",
  "bongos_work",
+ "collections",
+ "command_palette_hooks",
  "db",
  "editor",
  "fs",
