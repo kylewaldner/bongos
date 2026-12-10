@@ -351,3 +351,26 @@ fn to_edits_for_edges_and_kinds() {
     assert!(to_edits(&set_kind("zz", "db"), &diagram).is_empty());
     assert!(to_edits(&add_box("zz", "Cache", None), &diagram).is_empty());
 }
+
+#[test]
+fn group_nodes_are_not_boxes() {
+    let mut diagram = freeform();
+    diagram
+        .nodes
+        .push(Node::new("g", NodeType::Group, -20, -20, 700, 120));
+    let kept = validate(
+        vec![
+            p(add_box("g", "Cache", None)),
+            p(add_edge("a", "g", None)),
+            p(add_edge("g", "b", Some("holds"))),
+            p(set_kind("g", "db")),
+            p(add_box("a", "Cache", None)),
+        ],
+        &diagram,
+        None,
+    );
+    assert_eq!(ops(kept), vec![add_box("a", "Cache", None)]);
+    assert!(to_edits(&add_box("g", "Cache", None), &diagram).is_empty());
+    assert!(to_edits(&add_edge("a", "g", None), &diagram).is_empty());
+    assert!(to_edits(&set_kind("g", "db"), &diagram).is_empty());
+}
