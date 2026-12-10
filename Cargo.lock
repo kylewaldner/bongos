@@ -2586,6 +2586,8 @@ name = "bongos_diagram_share"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
