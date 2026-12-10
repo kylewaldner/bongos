@@ -1,7 +1,7 @@
 //! Publishing a diagram as a web page: `diagram: publish`, `diagram: open published` and
 //! `diagram: unpublish`. The commands are hidden and only say that publishing is off while
 //! `diagram.publish` is false (see [`crate::actions`]); while it is true they route to
-//! [`commands`]: `diagram: publish` runs [`flow`]; the other two are not built yet.
+//! [`commands`], which run [`flow`] on the diagram tab open now.
 
 pub mod commands;
 pub mod flow;

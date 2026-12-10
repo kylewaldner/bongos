@@ -22,7 +22,8 @@ use tempfile::TempDir;
 
 use super::{
     HTML_FILE, PublishEnv, PublishOutcome, PublishPorts, PublishTarget, RESULT_FILE, StoreRecord,
-    human_only_message, publish,
+    UnpublishOutcome, applicable_url, delete_in_claude_message, human_only_message,
+    not_published_message, open_published, publish, recovered_message, unpublish,
 };
 use crate::publish::html_export::BuiltHtml;
 use crate::publish::skill_run::fake::FakeSkillRunner;
@@ -45,6 +46,14 @@ struct FakePorts {
     confirms: RefCell<Vec<(String, SummaryMode)>>,
     messages: RefCell<Vec<String>>,
     clipboard: RefCell<Option<String>>,
+    /// Whether the unpublish question is answered with Delete.
+    delete: Cell<bool>,
+    /// When set, the next unpublish question is answered only once this is sent.
+    pick_gate: RefCell<Option<oneshot::Receiver<bool>>>,
+    /// The unpublish questions asked: the title and the url.
+    picks: RefCell<Vec<(String, String)>>,
+    /// The urls opened in the browser.
+    opened: RefCell<Vec<String>>,
 }
 
 impl PublishPorts for FakePorts {
@@ -75,6 +84,20 @@ impl PublishPorts for FakePorts {
 
     fn copy(&self, text: String, _cx: &mut App) {
         *self.clipboard.borrow_mut() = Some(text);
+    }
+
+    fn choose_delete(&self, title: String, url: String, cx: &mut App) -> Task<bool> {
+        self.picks.borrow_mut().push((title, url));
+        if let Some(gate) = self.pick_gate.borrow_mut().take() {
+            return cx
+                .foreground_executor()
+                .spawn(async move { gate.await.unwrap_or(false) });
+        }
+        Task::ready(self.delete.get())
+    }
+
+    fn open_url(&self, url: &str, _cx: &mut App) {
+        self.opened.borrow_mut().push(url.to_string());
     }
 }
 
@@ -241,6 +264,53 @@ impl Fixture {
         cx: &mut TestAppContext,
     ) -> PublishOutcome {
         self.start(cx).answer(answer, cx)
+    }
+
+    /// A whole unpublish whose question is answered with Delete when `delete`, and whose run, if
+    /// it starts one, answers `answer(request)`.
+    fn unpublish(
+        &self,
+        delete: bool,
+        answer: impl FnOnce(&PublishRequest) -> Result<Vec<u8>, RunError>,
+        cx: &mut TestAppContext,
+    ) -> UnpublishOutcome {
+        self.ports.delete.set(delete);
+        let (sender, receiver) = oneshot::channel();
+        *self.runner.gate.borrow_mut() = Some(receiver);
+        let runs = self.runner.jobs.borrow().len();
+        let outcome: Rc<RefCell<Option<UnpublishOutcome>>> = Rc::default();
+        let task = cx.update(|cx| unpublish(self.target.clone(), self.env(), cx));
+        let kept = outcome.clone();
+        cx.foreground_executor()
+            .spawn(async move { *kept.borrow_mut() = Some(task.await) })
+            .detach();
+        cx.run_until_parked();
+        let request = self
+            .runner
+            .jobs
+            .borrow()
+            .get(runs)
+            .map(|job| job.request.clone());
+        match request {
+            Some(request) => {
+                sender.send(answer(&request)).ok();
+            }
+            None => {
+                self.runner.gate.borrow_mut().take();
+            }
+        }
+        cx.run_until_parked();
+        let outcome = outcome.borrow_mut().take();
+        outcome.expect("the unpublish has ended")
+    }
+
+    fn open(&self, cx: &mut TestAppContext) -> Option<String> {
+        let record = StoreRecord {
+            store: self.store.clone(),
+            task_dir: self.target.task_dir.clone(),
+            slug: self.target.slug.clone(),
+        };
+        cx.update(|cx| open_published(&self.target, self.ports.as_ref(), &record, cx))
     }
 
     /// Writes a job directory as an earlier run left it.
@@ -558,13 +628,15 @@ fn flow_a_crash_between_the_result_and_the_record_is_adopted(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn flow_jobs_without_a_result_are_removed_only_after_the_timeout(cx: &mut TestAppContext) {
+fn flow_jobs_without_a_result_are_removed_only_after_twice_the_timeout(cx: &mut TestAppContext) {
     let fixture = Fixture::new(None, cx);
-    let old = fixture.seed_job("old", RequestMode::Create, START - 601, None);
-    let young = fixture.seed_job("young", RequestMode::Create, START - 599, None);
+    let old = fixture.seed_job("old", RequestMode::Create, START - 1201, None);
+    // Past the timeout but within the margin: its run stamped its start before writing the job.
+    let young = fixture.seed_job("young", RequestMode::Create, START - 1199, None);
+    let in_margin = fixture.seed_job("margin", RequestMode::Create, START - 601, None);
     let bad = |request: &PublishRequest| result_json(request, "deleted", URL);
-    let old_bad = fixture.seed_job("old-bad", RequestMode::Create, START - 700, Some(&bad));
-    let other_task = fixture.seed_job("other", RequestMode::Create, START - 900, None);
+    let old_bad = fixture.seed_job("old-bad", RequestMode::Create, START - 1300, Some(&bad));
+    let other_task = fixture.seed_job("other", RequestMode::Create, START - 1500, None);
     let mut request: PublishRequest =
         serde_json::from_slice(&std::fs::read(other_task.join(REQUEST_FILE)).unwrap()).unwrap();
     request.task = Some("t0".to_string());
@@ -582,12 +654,298 @@ fn flow_jobs_without_a_result_are_removed_only_after_the_timeout(cx: &mut TestAp
         "an old job without a valid result is removed"
     );
     assert!(young.exists(), "a younger job may be another process's");
+    assert!(in_margin.exists(), "a job just past the timeout is kept");
     assert!(other_task.exists(), "another task's job is left alone");
     assert_eq!(fixture.published(), None);
 
     fixture.clock.advance(Duration::from_secs(2));
     fixture.publish(|_| unreachable!("cancelled"), cx);
-    assert!(!young.exists(), "it is removed once older than the timeout");
+    assert!(
+        !young.exists(),
+        "it is removed once older than twice the timeout"
+    );
+    assert!(in_margin.exists());
+}
+
+#[gpui::test]
+fn flow_several_left_over_results_adopt_the_newest_and_name_the_others(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(None, cx);
+    let third: &'static str = "https://claude.ai/public/artifacts/three";
+    let oldest = fixture.seed_job("a", RequestMode::Create, START - 90, Some(&created(third)));
+    let older = fixture.seed_job(
+        "b",
+        RequestMode::Create,
+        START - 60,
+        Some(&created(OTHER_URL)),
+    );
+    let newest = fixture.seed_job("c", RequestMode::Create, START - 30, Some(&created(URL)));
+    fixture.ports.go_on.set(false);
+    fixture.publish(|_| unreachable!("cancelled"), cx);
+    assert_eq!(fixture.published().unwrap().url.as_deref(), Some(URL));
+    let expected = format!("Recovered an earlier publish: {URL} (also left: {third}, {OTHER_URL})");
+    assert_eq!(fixture.messages(), std::slice::from_ref(&expected));
+    assert_eq!(
+        recovered_message(URL, &[third.to_string(), OTHER_URL.to_string()]),
+        expected
+    );
+    assert!(!oldest.exists() && !older.exists() && !newest.exists());
+}
+
+#[gpui::test]
+fn flow_applicable_records_are_complete_https_records_of_this_diagram(_cx: &mut TestAppContext) {
+    assert_eq!(applicable_url(&record(URL, "t1"), "t1", "flow"), Some(URL));
+    assert_eq!(applicable_url(&record(URL, "t0"), "t1", "flow"), None);
+    assert_eq!(applicable_url(&record(URL, "t1"), "t1", "other"), None);
+    let http = record("http://claude.ai/public/artifacts/one", "t1");
+    assert_eq!(applicable_url(&http, "t1", "flow"), None);
+    let mut no_time = record(URL, "t1");
+    no_time.at = None;
+    assert_eq!(applicable_url(&no_time, "t1", "flow"), None);
+}
+
+#[gpui::test]
+fn open_published_opens_the_recorded_url(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(Some(record(URL, "t1")), cx);
+    assert_eq!(fixture.open(cx).as_deref(), Some(URL));
+    assert_eq!(*fixture.ports.opened.borrow(), [URL.to_string()]);
+    assert!(fixture.messages().is_empty());
+}
+
+#[gpui::test]
+fn open_published_says_not_published_without_an_applicable_record(cx: &mut TestAppContext) {
+    for published in [None, Some(record(URL, "t0"))] {
+        let fixture = Fixture::new(published, cx);
+        assert_eq!(fixture.open(cx), None);
+        assert!(fixture.ports.opened.borrow().is_empty());
+        assert_eq!(fixture.messages(), [not_published_message("Flow")]);
+        assert_eq!(not_published_message("Flow"), "Flow is not published");
+    }
+}
+
+#[gpui::test]
+fn unpublish_first_use_without_a_record_says_not_published_and_runs_nothing(
+    cx: &mut TestAppContext,
+) {
+    for published in [None, Some(record(URL, "t0"))] {
+        let fixture = Fixture::new(published, cx);
+        let before = std::fs::read(fixture.canvas()).unwrap();
+        let outcome = fixture.unpublish(true, |_| unreachable!("no run starts"), cx);
+        assert_eq!(outcome, UnpublishOutcome::NotPublished);
+        assert_eq!(fixture.messages(), ["Flow is not published"]);
+        assert!(fixture.ports.picks.borrow().is_empty(), "nothing is asked");
+        assert!(fixture.runner.jobs.borrow().is_empty());
+        assert!(!fixture.jobs_dir().exists());
+        assert_eq!(std::fs::read(fixture.canvas()).unwrap(), before);
+    }
+}
+
+#[gpui::test]
+fn unpublish_clears_the_record_before_the_question_and_keep_runs_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(Some(record(URL, "t1")), cx);
+    let (answer, gate) = oneshot::channel();
+    *fixture.ports.pick_gate.borrow_mut() = Some(gate);
+    let task = cx.update(|cx| unpublish(fixture.target.clone(), fixture.env(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        *fixture.ports.picks.borrow(),
+        [("Flow".to_string(), URL.to_string())]
+    );
+    assert_eq!(
+        fixture.published(),
+        None,
+        "the record is cleared while the question is up"
+    );
+
+    answer.send(false).unwrap();
+    cx.run_until_parked();
+    let outcome = cx.foreground_executor().block_on(task);
+    assert_eq!(
+        outcome,
+        UnpublishOutcome::KeptLive {
+            url: URL.to_string()
+        }
+    );
+    assert_eq!(fixture.published(), None);
+    assert!(fixture.runner.jobs.borrow().is_empty(), "nothing runs");
+    assert!(fixture.job_dirs().is_empty());
+    assert_eq!(fixture.ports.opened.borrow().len(), 0);
+}
+
+#[gpui::test]
+fn unpublish_delete_sends_delete_with_the_recorded_url_and_removes_the_job(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(Some(record(URL, "t1")), cx);
+    let outcome = fixture.unpublish(true, |request| Ok(result_json(request, "deleted", URL)), cx);
+    assert_eq!(
+        outcome,
+        UnpublishOutcome::Deleted {
+            url: URL.to_string()
+        }
+    );
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].mode,
+        RequestMode::Delete {
+            url: URL.to_string()
+        }
+    );
+    assert_eq!(requests[0].task.as_deref(), Some("t1"));
+    assert_eq!(requests[0].slug.as_deref(), Some("flow"));
+    assert_eq!(fixture.published(), None);
+    assert!(
+        fixture.job_dirs().is_empty(),
+        "the job directory is removed"
+    );
+    assert_eq!(fixture.messages(), [format!("Deleted {URL}")]);
+}
+
+#[gpui::test]
+fn unpublish_a_failed_delete_names_the_url_and_the_record_stays_cleared(cx: &mut TestAppContext) {
+    let failures: [Box<dyn Fn(&PublishRequest) -> Result<Vec<u8>, RunError>>; 4] = [
+        Box::new(|_| Err(RunError::Timeout { secs: 600 })),
+        Box::new(|_| Err(RunError::Start("the chat did not start".to_string()))),
+        Box::new(|request| {
+            Ok(serde_json::json!({
+                "schema": 1,
+                "skill_version": 1,
+                "nonce": request.nonce,
+                "status": "error",
+                "reason": "not allowed",
+            })
+            .to_string()
+            .into_bytes())
+        }),
+        // Another url than the recorded one is never accepted.
+        Box::new(|request| Ok(result_json(request, "deleted", OTHER_URL))),
+    ];
+    for failure in failures {
+        let fixture = Fixture::new(Some(record(URL, "t1")), cx);
+        let outcome = fixture.unpublish(true, |request| failure(request), cx);
+        let UnpublishOutcome::DeleteFailed { url, message } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(url, URL);
+        assert!(
+            message.ends_with(&delete_in_claude_message(URL)),
+            "{message}"
+        );
+        assert_eq!(
+            delete_in_claude_message(URL),
+            format!("Delete it in Claude: {URL}")
+        );
+        assert_eq!(fixture.messages(), [message]);
+        assert_eq!(fixture.published(), None, "the record stays cleared");
+        assert_eq!(fixture.job_dirs().len(), 1, "the job is kept");
+    }
+}
+
+#[gpui::test]
+fn unpublish_adopts_a_left_over_result_and_removes_old_jobs_without_one(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(None, cx);
+    let left = fixture.seed_job("left", RequestMode::Create, START - 30, Some(&created(URL)));
+    let old = fixture.seed_job("old", RequestMode::Create, START - 1201, None);
+    let young = fixture.seed_job("young", RequestMode::Create, START - 1199, None);
+    let outcome = fixture.unpublish(false, |_| unreachable!("kept live"), cx);
+    assert_eq!(
+        outcome,
+        UnpublishOutcome::KeptLive {
+            url: URL.to_string()
+        }
+    );
+    assert_eq!(
+        fixture.messages()[0],
+        format!("Recovered an earlier publish: {URL}")
+    );
+    assert_eq!(
+        *fixture.ports.picks.borrow(),
+        [("Flow".to_string(), URL.to_string())],
+        "the adopted page is the one asked about"
+    );
+    assert_eq!(fixture.published(), None);
+    assert!(!left.exists(), "the adopted job is removed");
+    assert!(
+        !old.exists(),
+        "a job without a result older than twice the timeout is removed"
+    );
+    assert!(
+        !young.exists(),
+        "the unpublish removes every job of the diagram"
+    );
+}
+
+#[gpui::test]
+fn unpublish_removes_pending_jobs_so_a_late_result_is_not_adopted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(Some(record(URL, "t1")), cx);
+    let pending = fixture.seed_job("pending", update_mode(), START - 30, None);
+    let outcome = fixture.unpublish(false, |_| unreachable!("kept live"), cx);
+    assert_eq!(
+        outcome,
+        UnpublishOutcome::KeptLive {
+            url: URL.to_string()
+        }
+    );
+    assert!(!pending.exists(), "the pending job is removed");
+
+    // A late result of the removed job has no request beside it, so the next publish ignores it.
+    std::fs::create_dir_all(&pending).unwrap();
+    std::fs::write(
+        pending.join(RESULT_FILE),
+        b"{\"schema\":1,\"action\":\"updated\"}",
+    )
+    .unwrap();
+    fixture.clock.advance(Duration::from_secs(5));
+    fixture.ports.go_on.set(false);
+    let outcome = fixture.publish(|_| unreachable!("cancelled"), cx);
+    assert_eq!(outcome, PublishOutcome::Cancelled);
+    assert_eq!(fixture.published(), None, "nothing is adopted");
+    assert!(
+        fixture
+            .messages()
+            .iter()
+            .all(|text| !text.starts_with("Recovered")),
+        "{:?}",
+        fixture.messages()
+    );
+}
+
+#[gpui::test]
+fn unpublish_during_a_publish_of_the_same_diagram_is_refused(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(Some(record(URL, "t1")), cx);
+    let publishing = fixture.start(cx);
+    assert!(publishing.request.is_some());
+    let refused = fixture.unpublish(true, |_| unreachable!("no run starts"), cx);
+    let expected = RunError::AlreadyRunning {
+        title: "Flow".to_string(),
+    }
+    .to_string();
+    assert_eq!(refused, UnpublishOutcome::Refused(expected.clone()));
+    assert!(fixture.ports.picks.borrow().is_empty());
+    assert_eq!(
+        fixture.published(),
+        Some(record(URL, "t1")),
+        "the record is kept"
+    );
+    publishing.answer(|request| Ok(result_json(request, "updated", URL)), cx);
+
+    // And a publish while an unpublish asks is refused too.
+    let (answer, gate) = oneshot::channel();
+    *fixture.ports.pick_gate.borrow_mut() = Some(gate);
+    let task = cx.update(|cx| unpublish(fixture.target.clone(), fixture.env(), cx));
+    cx.run_until_parked();
+    let second = fixture.start(cx);
+    assert!(second.request.is_none());
+    assert_eq!(
+        second.answer(|_| unreachable!("no run starts"), cx),
+        PublishOutcome::Refused(expected)
+    );
+    answer.send(false).unwrap();
+    cx.run_until_parked();
+    assert!(matches!(
+        cx.foreground_executor().block_on(task),
+        UnpublishOutcome::KeptLive { .. }
+    ));
 }
 
 #[gpui::test]

@@ -1,6 +1,6 @@
-//! The handlers the publish actions route to while `diagram.publish` is true. `diagram: publish`
-//! runs the publish flow ([`super::flow`]) on the diagram tab open now; opening and taking down the
-//! page are not built yet, so those only say so.
+//! The handlers the publish actions route to while `diagram.publish` is true. Each acts on the
+//! diagram tab open now: `diagram: publish` runs the publish flow ([`super::flow`]),
+//! `diagram: open published` opens the recorded page and `diagram: unpublish` takes it down.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -22,15 +22,14 @@ use workspace::Workspace;
 use crate::DiagramSettings;
 use crate::actions::publish::{OpenPublished, Publish, Unpublish};
 use crate::actions::{NO_DIAGRAM_MESSAGE, show_toast};
-use crate::publish::flow::{self, PublishEnv, PublishPorts, PublishTarget, StoreRecord};
+use crate::publish::flow::{
+    self, DELETE_CHOICE, KEEP_CHOICE, PublishEnv, PublishPorts, PublishTarget, StoreRecord,
+};
 use crate::publish::html_export::{self, BuiltHtml};
 use crate::publish::skill_run::ChatSkillRunner;
 use crate::publish::snapshot::ShareRules;
 use crate::store::DiagramStore;
 use crate::view::DiagramView;
-
-/// What the commands that are not built yet say.
-pub const NOT_AVAILABLE_MESSAGE: &str = "Diagram publishing is not available yet";
 
 /// Runs the handler of the publish action `action`; other actions are left alone.
 pub(crate) fn handle(
@@ -42,20 +41,25 @@ pub(crate) fn handle(
     if action.is::<Publish>() {
         publish(workspace, window, cx);
     } else if action.is::<OpenPublished>() {
-        open_published(workspace, cx);
+        open_published(workspace, window, cx);
     } else if action.is::<Unpublish>() {
-        unpublish(workspace, cx);
+        unpublish(workspace, window, cx);
     }
 }
 
-/// `diagram: publish`: publishes the diagram of the tab open now.
-pub fn publish(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+/// The diagram of the tab open now and what a flow on it runs with; `None` (after a toast) when no
+/// diagram tab is open.
+fn diagram_env(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<(PublishTarget, PublishEnv)> {
     let (Some(view), Some(store)) = (
         workspace.active_item_as::<DiagramView>(cx),
         DiagramStore::global(cx),
     ) else {
         show_toast(workspace, NO_DIAGRAM_MESSAGE.to_string(), cx);
-        return;
+        return None;
     };
     let (row, task_dir, title) = view.read_with(cx, |view, _| {
         let row = view.row();
@@ -96,7 +100,28 @@ pub fn publish(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         timeout,
         policy,
     };
-    flow::publish(target, env, cx).detach();
+    Some((target, env))
+}
+
+/// `diagram: publish`: publishes the diagram of the tab open now.
+pub fn publish(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some((target, env)) = diagram_env(workspace, window, cx) {
+        flow::publish(target, env, cx).detach();
+    }
+}
+
+/// `diagram: open published`: opens the page of the diagram of the tab open now.
+pub fn open_published(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some((target, env)) = diagram_env(workspace, window, cx) {
+        flow::open_published(&target, env.ports.as_ref(), env.record.as_ref(), cx);
+    }
+}
+
+/// `diagram: unpublish`: takes down the page of the diagram of the tab open now.
+pub fn unpublish(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some((target, env)) = diagram_env(workspace, window, cx) {
+        flow::unpublish(target, env, cx).detach();
+    }
 }
 
 /// The app around a publish started from a diagram tab of a workspace.
@@ -106,6 +131,35 @@ struct AppPorts {
     view: Entity<DiagramView>,
     task_id: String,
     slug: String,
+}
+
+impl AppPorts {
+    /// Opens a pick of `choices` titled `prompt` on the workspace; resolves to the index chosen,
+    /// `None` for Escape or a closed window, which drop the continuation.
+    fn pick(&self, prompt: String, choices: Vec<String>, cx: &mut App) -> Task<Option<usize>> {
+        let (sender, receiver) = oneshot::channel();
+        let workspace = self.workspace.clone();
+        self.window
+            .update(cx, |_, window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        bongos_work::pick(
+                            workspace,
+                            prompt,
+                            choices,
+                            0,
+                            Box::new(move |index, _, _, _| {
+                                sender.send(index).ok();
+                            }),
+                            window,
+                            cx,
+                        )
+                    })
+                    .ok();
+            })
+            .ok();
+        cx.background_spawn(async move { receiver.await.ok() })
+    }
 }
 
 impl PublishPorts for AppPorts {
@@ -150,22 +204,30 @@ impl PublishPorts for AppPorts {
     }
 
     fn message(&self, text: String, cx: &mut App) {
-        self.workspace
-            .update(cx, |workspace, cx| show_toast(workspace, text, cx))
-            .ok();
+        // Deferred: a refusal is shown while the handler still updates the workspace.
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| {
+            workspace
+                .update(cx, |workspace, cx| show_toast(workspace, text, cx))
+                .ok();
+        });
     }
 
     fn copy(&self, text: String, cx: &mut App) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
+
+    fn choose_delete(&self, title: String, url: String, cx: &mut App) -> Task<bool> {
+        let choices = vec![DELETE_CHOICE.to_string(), KEEP_CHOICE.to_string()];
+        let picked = self.pick(format!("Unpublished {title}: {url}"), choices, cx);
+        cx.background_spawn(async move { picked.await == Some(0) })
+    }
+
+    fn open_url(&self, url: &str, cx: &mut App) {
+        cx.open_url(url);
+    }
 }
 
-/// `diagram: open published`: not built yet.
-pub fn open_published(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    show_toast(workspace, NOT_AVAILABLE_MESSAGE.to_string(), cx);
-}
-
-/// `diagram: unpublish`: not built yet.
-pub fn unpublish(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    show_toast(workspace, NOT_AVAILABLE_MESSAGE.to_string(), cx);
-}
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod tests;
