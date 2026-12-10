@@ -222,6 +222,18 @@ pub fn write_new_freeform(
 /// not copied, and the copy keeps naming it. The copy forgets where the diagram was published: its
 /// canvas is written once, without the record, so it never names the original's page.
 pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
+    copy_diagram_hiding(task_dir, slug, &mut |_| Ok(()))
+}
+
+/// [`copy_diagram`] that calls `hide` with the slug of the copy before anything of that copy is
+/// written, so the manifest can hide the copies of what is human-only before any file exists. An
+/// error of `hide` stops the copy before it writes. A slug that is then taken is hidden for
+/// nothing: `hide` runs again for the next one.
+pub fn copy_diagram_hiding(
+    task_dir: &Path,
+    slug: &str,
+    hide: &mut dyn FnMut(&str) -> io::Result<()>,
+) -> io::Result<String> {
     let text = std::fs::read_to_string(disk::canvas_path(task_dir, slug))?;
     let source = parse(slug, &text).map_err(io::Error::other)?;
     let old_prefix = format!("{NOTES_DIR}/{slug}/");
@@ -230,6 +242,7 @@ pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
         &format!("{slug}-copy"),
         &mut |_| {},
         &mut |new_slug| {
+            hide(new_slug)?;
             let new_prefix = format!("{NOTES_DIR}/{new_slug}/");
             let mut copy = source.clone();
             if let Some(meta) = copy.bongos.as_mut() {
@@ -375,31 +388,52 @@ pub fn duplicate(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
         .diagram()
         .map(|diagram| crate::store::artifacts::box_notes(diagram))
         .unwrap_or_default();
-    let copy = cx.background_spawn(async move { copy_diagram(&dir, &row.slug) });
+    // The copy runs on a background thread and asks this side, per candidate slug, to hide what the
+    // original hides; it waits for the answer before it writes a file.
+    let (ask, mut asked) = futures::channel::mpsc::unbounded::<(
+        String,
+        futures::channel::oneshot::Sender<io::Result<()>>,
+    )>();
+    let copy = cx.background_spawn(async move {
+        copy_diagram_hiding(&dir, &row.slug, &mut |new_slug| {
+            let (reply, answer) = futures::channel::oneshot::channel();
+            ask.unbounded_send((new_slug.to_string(), reply))
+                .map_err(io::Error::other)?;
+            futures::executor::block_on(answer).map_err(io::Error::other)?
+        })
+    });
     let task_id = view.read(cx).row().task_id;
-    // The copy is as private as the original: what the original hides, the copy hides before it opens.
+    // The copy is as private as the original: what the original hides, the copy hides before it
+    // is written.
     let write = cx.spawn({
         let task_id = task_id.clone();
         async move |_, cx| {
-            let slug = copy.await?;
-            let hidden = cx.update(|cx| {
-                let work = WorkStore::global(cx)?;
-                crate::store::artifacts::inherit_human_only(
-                    &work,
-                    WorkContext::new(DIAGRAM_AUTHOR, bongos_work_model::now()),
-                    &task_id,
-                    &source,
-                    &slug,
-                    &source_notes,
-                    cx,
-                )
-            });
-            if let Some(hidden) = hidden {
-                hidden.await.map_err(|error| {
-                    io::Error::other(format!("{slug} is written but not hidden: {error}"))
-                })?;
-            }
-            Ok(slug)
+            let serve = async {
+                use futures::StreamExt as _;
+                while let Some((new_slug, reply)) = asked.next().await {
+                    let hidden = cx.update(|cx| {
+                        let work = WorkStore::global(cx)?;
+                        crate::store::artifacts::inherit_human_only(
+                            &work,
+                            WorkContext::new(DIAGRAM_AUTHOR, bongos_work_model::now()),
+                            &task_id,
+                            &source,
+                            &new_slug,
+                            &source_notes,
+                            cx,
+                        )
+                    });
+                    let result = match hidden {
+                        Some(hidden) => hidden.await.map_err(|error| {
+                            io::Error::other(format!("{new_slug} is not hidden: {error}"))
+                        }),
+                        None => Ok(()),
+                    };
+                    reply.send(result).ok();
+                }
+            };
+            let (slug, ()) = futures::future::join(copy, serve).await;
+            slug
         }
     });
     finish(task_id, task_dir, write, "copy", window, cx);
