@@ -16,7 +16,8 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use super::artifacts::{
-    box_notes, describe_with, description, hide_draft, toggle_human_only, write_box_note,
+    box_notes, describe_with, description, hide_draft, inherit_human_only, set_visibility,
+    toggle_human_only, write_box_note,
 };
 use super::disk::canvas_path;
 use super::disk_tests::{diagram_text, node};
@@ -659,6 +660,75 @@ async fn making_a_diagram_human_only_hides_its_html_export_and_publish_job_files
     );
     assert_eq!(
         manifest_entry(&task, "exports/.publish/flow").and_then(|(_, visibility)| visibility),
+        Some(Visibility::HumanOnly)
+    );
+}
+
+#[gpui::test]
+async fn a_copy_hides_what_its_original_hides(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let notes = vec!["notes/flow/a.md".to_string()];
+    let visibility_of =
+        |key: &str| manifest_entry(&task, key).and_then(|(_, visibility)| visibility);
+
+    // A shared diagram with a shared note: nothing is hidden, nothing is written.
+    assert!(
+        cx.update(|cx| inherit_human_only(
+            &work,
+            keyboard(),
+            "l1",
+            "flow",
+            "flow-copy",
+            &notes,
+            cx
+        ))
+        .is_none()
+    );
+
+    // A shared diagram with one human-only note: only the copy of that note is hidden.
+    let hidden = notes.clone();
+    cx.update(|cx| {
+        let write = work.update(cx, |work, cx| {
+            work.write(
+                keyboard(),
+                move |tree, ctx| set_visibility(tree, ctx, "l1", &hidden, Visibility::HumanOnly),
+                cx,
+            )
+        });
+        cx.background_spawn(async move { write.await.map(|_| ()) })
+    })
+    .await
+    .unwrap();
+    cx.update(|cx| inherit_human_only(&work, keyboard(), "l1", "flow", "flow-copy", &notes, cx))
+        .expect("a human-only note is hidden in the copy")
+        .await
+        .unwrap();
+    assert_eq!(
+        visibility_of("notes/flow-copy/a.md"),
+        Some(Visibility::HumanOnly)
+    );
+    assert_eq!(visibility_of("diagrams/flow-copy.canvas"), None);
+
+    // A human-only diagram: its copy and the copies of its notes are hidden.
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", notes.clone(), cx))
+        .await
+        .unwrap();
+    cx.update(|cx| inherit_human_only(&work, keyboard(), "l1", "flow", "flow-copy-2", &notes, cx))
+        .expect("a human-only diagram is hidden in the copy")
+        .await
+        .unwrap();
+    assert_eq!(
+        visibility_of("diagrams/flow-copy-2.canvas"),
+        Some(Visibility::HumanOnly)
+    );
+    assert_eq!(
+        visibility_of("notes/flow-copy-2/a.md"),
         Some(Visibility::HumanOnly)
     );
 }
