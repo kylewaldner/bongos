@@ -280,9 +280,10 @@ fn main() {
         return;
     }
 
-    // Set custom data directory.
-    if let Some(dir) = &args.user_data_dir {
-        paths::set_custom_data_dir(dir);
+    // Set custom data directory: `--user-data-dir`, else `$BONGOS_DATA_DIR`, the same choice the
+    // single instance location makes, so its lock always guards the data directory in use.
+    if let Some(dir) = bongos_server_model::data_dir_override(args.user_data_dir.as_deref()) {
+        paths::set_custom_data_dir(&dir);
     }
 
     // The job roots registry lives in the data directory, so it is opened once that is known.
@@ -383,6 +384,17 @@ fn main() {
     #[cfg(windows)]
     check_for_conpty_dll();
 
+    // Held for the life of the process: while it lives this process is the channel's one instance.
+    #[cfg(unix)]
+    let instance_guard = match claim_single_instance(&args) {
+        SingleInstance::Skipped => None,
+        SingleInstance::Primary(guard) => Some(guard),
+        SingleInstance::AlreadyRunning => {
+            println!("bongos is already running");
+            return;
+        }
+    };
+
     let app = build_application().with_assets(Assets);
 
     let app_db = db::AppDatabase::new();
@@ -398,28 +410,18 @@ fn main() {
 
     let (open_listener, mut open_rx) = OpenListener::new();
 
-    let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
-        || *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev
+    #[cfg(unix)]
+    if let Some(guard) = &instance_guard {
+        crate::zed::listen_for_cli_connections(guard, open_listener.clone())
+            .context("listening on the single instance socket")
+            .log_err();
+    }
+
+    #[cfg(target_os = "windows")]
+    if !*zed_env_vars::ZED_STATELESS
+        && *release_channel::RELEASE_CHANNEL != ReleaseChannel::Dev
+        && !crate::zed::windows_only_instance::handle_single_instance(open_listener.clone(), &args)
     {
-        false
-    } else {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            crate::zed::listen_for_cli_connections(open_listener.clone()).is_err()
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            !crate::zed::windows_only_instance::handle_single_instance(open_listener.clone(), &args)
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            use zed::mac_only_instance::*;
-            ensure_only_instance() != IsOnlyInstance::Yes
-        }
-    };
-    if failed_single_instance_check {
         println!("bongos is already running");
         return;
     }
@@ -1866,6 +1868,52 @@ impl ToString for IdType {
     fn to_string(&self) -> String {
         match self {
             IdType::New(id) | IdType::Existing(id) => id.clone(),
+        }
+    }
+}
+
+#[cfg(unix)]
+enum SingleInstance {
+    /// No single instance check: a stateless run, or a dev build started without a data directory
+    /// override (so `cargo run` beside an installed bongos works).
+    Skipped,
+    /// This process is the instance.
+    Primary(bongos_server_model::InstanceGuard),
+    /// Another process is the instance and was handed this launch's paths and URLs.
+    AlreadyRunning,
+}
+
+/// Takes the channel's instance lock before the app starts, or hands the paths and URLs of this
+/// launch to the process holding it. An instance that holds the lock but never answers on its
+/// socket is an error: this process exits rather than run as a second instance.
+#[cfg(unix)]
+fn claim_single_instance(args: &Args) -> SingleInstance {
+    use bongos_server_model::{Claim, InstanceLocation, LocationInputs, RealClock};
+
+    let inputs = LocationInputs::from_env(args.user_data_dir.as_ref().map(PathBuf::from));
+    let overridden = inputs.user_data_dir_flag.is_some() || inputs.env_data_dir.is_some();
+    if *zed_env_vars::ZED_STATELESS
+        || (*release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev && !overridden)
+    {
+        return SingleInstance::Skipped;
+    }
+    let claimed = InstanceLocation::resolve(&inputs)
+        .map_err(|error| anyhow::anyhow!(error))
+        .and_then(|location| Ok(bongos_server_model::claim(&location, &RealClock::new())?));
+    match claimed {
+        Ok(Claim::Primary(guard)) => SingleInstance::Primary(guard),
+        Ok(Claim::Secondary(socket)) => {
+            for arg in &args.paths_or_urls {
+                if let Err(error) = socket.send(parse_url_arg(arg).as_bytes()) {
+                    log::error!("could not hand {arg} to the running bongos: {error}");
+                }
+            }
+            SingleInstance::AlreadyRunning
+        }
+        Err(error) => {
+            log::error!("single instance check failed: {error:#}");
+            eprintln!("bongos could not start: {error:#}");
+            process::exit(1);
         }
     }
 }
