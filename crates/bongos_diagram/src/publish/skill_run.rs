@@ -243,7 +243,8 @@ impl SkillRunner for ChatSkillRunner {
         };
         let secs = DiagramSettings::try_get(cx)
             .map(|settings| settings.publish_timeout_secs)
-            .unwrap_or(DEFAULT_TIMEOUT_SECS);
+            .unwrap_or(DEFAULT_TIMEOUT_SECS)
+            .max(1);
         let port = self.port.clone();
         cx.spawn(async move |cx| {
             let _guard = guard;
@@ -305,6 +306,13 @@ fn prepare(
     }
     let io = |path: &Path, error: io::Error| RunError::Io(format!("{}: {error}", path.display()));
     fs::create_dir_all(job_dir).map_err(|error| io(job_dir, error))?;
+    // A result left by an earlier run must not be read as this run's answer.
+    debug_assert!(Path::new(&request.result).is_absolute());
+    match fs::remove_file(&request.result) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io(Path::new(&request.result), error)),
+    }
     let path = job_dir.join(REQUEST_FILE);
     let json =
         serde_json::to_vec_pretty(request).map_err(|error| RunError::Io(error.to_string()))?;

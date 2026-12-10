@@ -24,6 +24,7 @@ struct FakePort {
     roots: Option<SkillRoots>,
     start_error: Option<String>,
     send_error: Option<String>,
+    write_on_send: RefCell<Option<(String, Vec<u8>)>>,
     starts: RefCell<Vec<String>>,
     sends: RefCell<Vec<(String, String)>>,
 }
@@ -46,6 +47,9 @@ impl ChatPort for FakePort {
     }
 
     fn send(&self, chat_id: &str, text: String, _cx: &mut App) -> Task<Result<(), String>> {
+        if let Some((path, bytes)) = &*self.write_on_send.borrow() {
+            fs::write(path, bytes).unwrap();
+        }
         self.sends.borrow_mut().push((chat_id.to_string(), text));
         Task::ready(match &self.send_error {
             Some(error) => Err(error.clone()),
@@ -257,6 +261,27 @@ fn skill_run_reads_a_result_written_in_two_parts_once_stable(cx: &mut TestAppCon
         outcome.borrow().clone().unwrap(),
         Ok(b"{\"schema\":1,\"status\":\"ok\"}".to_vec())
     );
+}
+
+#[gpui::test]
+fn skill_run_stale_result_from_an_earlier_run_is_not_returned(cx: &mut TestAppContext) {
+    set_timeout(60, cx);
+    let fixture = Fixture::new(|_| {});
+    let job = fixture.job("stale");
+    let result = job.request.result.clone();
+    *fixture.port.write_on_send.borrow_mut() = Some((result.clone(), b"fresh".to_vec()));
+    let task_dir = job.task_dir.clone();
+    fs::create_dir_all(&job.job_dir).unwrap();
+    write_result(&result, b"stale");
+
+    let outcome = start(&fixture.runner(), job, cx);
+    // The stale file was removed before the request was sent; the fresh one is not stable yet.
+    assert!(outcome.borrow().is_none());
+    assert_eq!(fs::read(&result).unwrap(), b"fresh");
+
+    advance(cx, POLL_INTERVAL);
+    assert_eq!(outcome.borrow().clone().unwrap(), Ok(b"fresh".to_vec()));
+    assert!(!RunGuard::is_held(&task_dir, "stale"));
 }
 
 #[gpui::test]
