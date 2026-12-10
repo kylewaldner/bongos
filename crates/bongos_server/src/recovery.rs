@@ -23,6 +23,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task, We
 use language::{Buffer, BufferEvent, BufferId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use workspace::SessionProjects;
 
 /// How long after a buffer's last edit its recovery file is written.
 pub const RECOVERY_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -186,7 +187,14 @@ impl RecoveryStore {
 
     /// Writes every watched buffer with unsaved edits at once. The returned future resolves once
     /// every write queued so far finished (or failed, which is logged).
+    ///
+    /// The unsaved buffers the shared projects keep for closed windows are watched first: the
+    /// session holds them too, though no editor tab of one buffer handed them over (a multibuffer
+    /// tab showed them, for one).
     pub fn flush(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        for buffer in SessionProjects::dirty_kept_buffers(cx) {
+            self.track(&buffer, cx);
+        }
         let buffers = self
             .tracked
             .values()
@@ -266,6 +274,9 @@ fn write_after_debounce(
 fn recovery_key(buffer: &Buffer, cx: &App) -> String {
     let source = match buffer_path(buffer, cx) {
         Some(path) => format!("path:{}", path.to_string_lossy()),
+        // Buffer ids start over in every run, so this key can name a file a crashed run left
+        // behind for a different buffer. Restoring recovery files must run before any buffer is
+        // tracked, or tracking an untitled buffer can overwrite or remove that file.
         None => format!("buffer:{}", buffer.remote_id().to_proto()),
     };
     let digest = Sha256::digest(source.as_bytes());
@@ -355,5 +366,10 @@ fn write_file(
     }
     temp.persist(recovery_file(dir, key))
         .context("renaming the temporary file")?;
+    // The rename lasts through a power loss only once the directory is synced.
+    #[cfg(unix)]
+    if let Err(error) = std::fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+        log::warn!("could not sync the recovery directory {dir:?}: {error}");
+    }
     Ok(())
 }
