@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bongos_diagram_model::nav;
+use bongos_diagram_share::snapshot::ColorScheme;
 
 use bongos_diagram_model::geometry::{Axis, Guide, Handle};
 use bongos_diagram_model::layout::{Point, Rect, step_path};
@@ -35,7 +36,7 @@ use gpui::{
     SharedString, TextAlign, TextRun, TransformationMatrix, Window, fill, point, px, quad, size,
     transparent_black,
 };
-use theme::ActiveTheme as _;
+use theme::{ActiveTheme as _, Theme};
 use ui::IconName;
 use util::ResultExt as _;
 
@@ -64,7 +65,7 @@ const ARROW_HALF_WIDTH: f64 = 4.0;
 pub(crate) const EDGE_WIDTH: f32 = 1.5;
 pub(crate) const BORDER_WIDTH: f32 = 1.0;
 /// The opacity of a dimmed box.
-const DIMMED: f32 = 0.35;
+pub(crate) const DIMMED: f32 = 0.35;
 /// The width a title bar gives each character of its title, in diagram units.
 const BAR_CHAR_WIDTH: f64 = 7.0;
 /// How far the outline of a selected box is outside it, in pixels, and how wide it is.
@@ -1275,7 +1276,11 @@ pub struct CanvasColors {
 
 impl CanvasColors {
     pub fn from_theme(cx: &App) -> Self {
-        let theme = cx.theme();
+        Self::from_theme_ref(cx.theme())
+    }
+
+    /// The canvas colors of `theme`: the one place the theme-to-canvas mapping lives.
+    pub fn from_theme_ref(theme: &Theme) -> Self {
         let colors = theme.colors();
         let status = theme.status();
         Self {
@@ -1296,6 +1301,28 @@ impl CanvasColors {
         }
     }
 
+    /// These colors as CSS values, for a shared diagram's `ColorScheme`: `#rrggbb` when opaque,
+    /// `rgba(r, g, b, a)` when translucent (the alpha lives in the value, so a consumer that uses
+    /// it through a CSS variable needs no separate opacity), and `rgba(0, 0, 0, 0)` when clear.
+    pub fn to_scheme(&self) -> ColorScheme {
+        ColorScheme {
+            box_fill: css_color(self.box_fill),
+            header: css_color(self.header),
+            border: css_color(self.border),
+            edge: css_color(self.edge),
+            text: css_color(self.text),
+            title_bar: css_color(self.title_bar),
+            icon: css_color(self.icon),
+            badge: css_color(self.badge),
+            binding_ok: css_color(self.binding_ok),
+            binding_moved: css_color(self.binding_moved),
+            binding_stale: css_color(self.binding_stale),
+            selection: css_color(self.selection),
+            sticky: css_color(self.sticky),
+            label_background: css_color(self.label_background),
+        }
+    }
+
     fn binding(&self, state: &BindingState) -> Hsla {
         match state {
             BindingState::Ok => self.binding_ok,
@@ -1303,6 +1330,44 @@ impl CanvasColors {
             BindingState::Stale | BindingState::Other(_) => self.binding_stale,
         }
     }
+}
+
+/// `color` as a CSS value: `#rrggbb`, `rgba(r, g, b, a)` when translucent, `rgba(0, 0, 0, 0)` when
+/// clear.
+pub fn css_color(color: Hsla) -> String {
+    let rgba = gpui::Rgba::from(color);
+    let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let (r, g, b) = (byte(rgba.r), byte(rgba.g), byte(rgba.b));
+    if rgba.a <= 0.0 {
+        "rgba(0, 0, 0, 0)".to_string()
+    } else if rgba.a < 1.0 {
+        let alpha = format!("{:.3}", rgba.a);
+        let alpha = alpha.trim_end_matches('0').trim_end_matches('.');
+        format!("rgba({r}, {g}, {b}, {alpha})")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+}
+
+/// The CSS variable names (`--bd-<field>`, the field name kebab-cased) of a scheme's 14 colors with
+/// their values, in the order of the `CanvasColors` fields.
+pub fn scheme_vars(scheme: &ColorScheme) -> [(&'static str, &str); 14] {
+    [
+        ("--bd-box-fill", &scheme.box_fill),
+        ("--bd-header", &scheme.header),
+        ("--bd-border", &scheme.border),
+        ("--bd-edge", &scheme.edge),
+        ("--bd-text", &scheme.text),
+        ("--bd-title-bar", &scheme.title_bar),
+        ("--bd-icon", &scheme.icon),
+        ("--bd-badge", &scheme.badge),
+        ("--bd-binding-ok", &scheme.binding_ok),
+        ("--bd-binding-moved", &scheme.binding_moved),
+        ("--bd-binding-stale", &scheme.binding_stale),
+        ("--bd-selection", &scheme.selection),
+        ("--bd-sticky", &scheme.sticky),
+        ("--bd-label-background", &scheme.label_background),
+    ]
 }
 
 pub(crate) fn dim(color: Hsla, dimmed: bool) -> Hsla {

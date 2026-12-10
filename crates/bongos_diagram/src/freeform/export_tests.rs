@@ -2,16 +2,17 @@
 //! size, and what an export does about a path that is taken. No window: the SVG is asserted as text.
 
 use bongos_diagram_model::{
-    Diagram, DiagramMeta, Edge, EdgeMeta, EdgeStyle, Kind, Node, NodeMeta, NodeType,
+    BindingState, Diagram, DiagramMeta, Edge, EdgeMeta, EdgeStyle, Kind, Node, NodeMeta, NodeRole,
+    NodeType,
 };
 use gpui::{black, hsla, white};
 use ui::IconName;
 
 use super::{
-    ExportFormat, ExportScope, Target, check_target, default_path, png_of, resolve_path, svg_of,
-    write_export,
+    ColorMode, ExportFormat, ExportScope, Target, check_target, default_path, png_of, resolve_path,
+    schemes_of, svg_of, svg_of_with, write_export,
 };
-use crate::paint::{CanvasColors, CanvasScene, Decorations};
+use crate::paint::{CanvasColors, CanvasScene, Decoration, Decorations, css_color, scheme_vars};
 
 fn colors() -> CanvasColors {
     let grey = hsla(0.0, 0.0, 0.5, 1.0);
@@ -239,4 +240,319 @@ fn export_works_on_a_review_diagram() {
     assert_eq!(svg.matches("<g class=\"icon\"").count(), 3);
     assert!(svg.contains(">Box a</text>"));
     assert!(png_of(&svg, 2).is_ok());
+}
+
+fn translucent_colors() -> CanvasColors {
+    CanvasColors {
+        border: hsla(0.0, 0.0, 0.5, 0.5),
+        sticky: hsla(0.12, 0.8, 0.3, 0.25),
+        ..colors()
+    }
+}
+
+/// Every box kind, a sticky, a group with a child and a collapsed group with a hidden child, every
+/// arrow style and one without, with notes, a binding and a dimmed box.
+fn everything() -> (Diagram, Decorations) {
+    let kinds = [
+        Kind::Class,
+        Kind::Function,
+        Kind::Step,
+        Kind::Queue,
+        Kind::External,
+        Kind::Service,
+        Kind::Db,
+    ];
+    let mut nodes: Vec<Node> = kinds
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| node(&format!("k{i}"), i as i64 * 220, Some(kind)))
+        .collect();
+    let mut sticky = node("sticky", 0, None);
+    sticky.y = 300;
+    sticky.bongos = Some(NodeMeta {
+        role: Some(NodeRole::Sticky),
+        ..NodeMeta::default()
+    });
+    nodes.push(sticky);
+    let mut open = Node::new("open", NodeType::Group, 0, 500, 500, 240);
+    open.text = Some("# Open group".to_string());
+    let mut child = node("child", 20, None);
+    child.y = 540;
+    child.bongos = Some(NodeMeta {
+        parent: Some("open".to_string()),
+        ..NodeMeta::default()
+    });
+    let mut closed = Node::new("closed", NodeType::Group, 700, 500, 300, 200);
+    closed.text = Some("# Closed group".to_string());
+    closed.bongos = Some(NodeMeta {
+        collapsed: Some(true),
+        ..NodeMeta::default()
+    });
+    let mut hidden = node("hidden", 720, None);
+    hidden.y = 540;
+    hidden.bongos = Some(NodeMeta {
+        parent: Some("closed".to_string()),
+        ..NodeMeta::default()
+    });
+    nodes.extend([open, child, closed, hidden]);
+    let diagram = Diagram {
+        bongos: Some(DiagramMeta::default()),
+        nodes,
+        edges: vec![
+            edge("e1", "k0", "k1", Some(EdgeStyle::Call), Some("one")),
+            edge("e2", "k1", "k2", Some(EdgeStyle::Async), None),
+            edge("e3", "k2", "k3", Some(EdgeStyle::Data), None),
+            edge("e4", "k3", "k4", None, None),
+            edge("e5", "k0", "hidden", Some(EdgeStyle::Call), None),
+        ],
+        ..Diagram::default()
+    };
+    let mut decorations = Decorations::new();
+    decorations.insert(
+        "k1".to_string(),
+        Decoration {
+            notes: 3,
+            binding: Some(BindingState::Moved),
+            dimmed: true,
+            selected: true,
+        },
+    );
+    decorations.insert(
+        "k5".to_string(),
+        Decoration {
+            notes: 0,
+            binding: Some(BindingState::Ok),
+            dimmed: false,
+            selected: false,
+        },
+    );
+    (diagram, decorations)
+}
+
+fn everything_svg(mode: ColorMode, colors: &CanvasColors) -> String {
+    let (diagram, decorations) = everything();
+    svg_of_with(
+        &CanvasScene::freeform(&diagram),
+        &decorations,
+        &ExportScope::Whole,
+        colors,
+        "Test Mono",
+        &icons,
+        mode,
+    )
+    .expect("something to export")
+    .svg
+}
+
+#[test]
+fn literal_mode_is_what_svg_of_writes() {
+    let (diagram, decorations) = everything();
+    let scene = CanvasScene::freeform(&diagram);
+    let plain = svg_of(
+        &scene,
+        &decorations,
+        &ExportScope::Whole,
+        &colors(),
+        "Test Mono",
+        &icons,
+    )
+    .unwrap();
+    assert_eq!(plain.svg, everything_svg(ColorMode::Literal, &colors()));
+}
+
+fn has_hex_color(svg: &str) -> bool {
+    let bytes = svg.as_bytes();
+    (0..bytes.len()).any(|i| {
+        bytes[i] == b'#'
+            && bytes.len() >= i + 7
+            && bytes[i + 1..i + 7].iter().all(u8::is_ascii_hexdigit)
+    })
+}
+
+#[test]
+fn variable_svg_has_no_literal_color() {
+    for palette in [colors(), translucent_colors()] {
+        let svg = everything_svg(ColorMode::Variables, &palette);
+        assert!(svg.contains("var(--bd-"), "colors are variables");
+        assert!(!has_hex_color(&svg), "no #rrggbb");
+        for forbidden in [
+            "rgb(",
+            "rgba(",
+            "fill-opacity",
+            "stroke-opacity",
+            "fill=\"#",
+            "stroke=\"#",
+            "white",
+            "black",
+        ] {
+            assert!(!svg.contains(forbidden), "{forbidden} in the variable SVG");
+        }
+        assert!(svg.contains("opacity:0.35"), "the dimmed box");
+        assert!(svg.contains("color:var(--bd-icon)"), "the icons");
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+    }
+}
+
+/// `svg` without the attributes that carry colors and opacity.
+fn without_color_attributes(svg: &str) -> String {
+    let mut out = svg.to_string();
+    for name in [
+        "fill",
+        "stroke",
+        "style",
+        "fill-opacity",
+        "stroke-opacity",
+        "opacity",
+    ] {
+        let open = format!(" {name}=\"");
+        while let Some(at) = out.find(&open) {
+            let value = at + open.len();
+            let end = value + out[value..].find('"').expect("a closed attribute");
+            out.replace_range(at..=end, "");
+        }
+    }
+    out
+}
+
+#[test]
+fn variable_svg_has_the_literal_svgs_structure() {
+    for palette in [colors(), translucent_colors()] {
+        let literal = without_color_attributes(&everything_svg(ColorMode::Literal, &palette));
+        let variables = without_color_attributes(&everything_svg(ColorMode::Variables, &palette));
+        assert_eq!(literal, variables);
+        for class in [
+            "box",
+            "edge",
+            "arrowhead",
+            "icon",
+            "title",
+            "title-bar",
+            "badge",
+            "binding",
+            "caps",
+            "header",
+            "edge-label",
+        ] {
+            assert!(literal.contains(&format!("class=\"{class}\"")), "{class}");
+        }
+    }
+}
+
+#[test]
+fn every_box_has_its_id() {
+    let (diagram, _) = everything();
+    for mode in [ColorMode::Literal, ColorMode::Variables] {
+        let svg = everything_svg(mode, &colors());
+        let boxes = svg.matches("<rect class=\"box\"").count();
+        assert_eq!(boxes, svg.matches("<rect class=\"box\" data-id=\"").count());
+        // Eleven boxes are shown: the hidden child of the collapsed group is not.
+        assert_eq!(boxes, diagram.nodes.len() - 1);
+        for id in ["k0", "sticky", "open", "child", "closed"] {
+            assert!(
+                svg.contains(&format!("<rect class=\"box\" data-id=\"{id}\"")),
+                "{id}"
+            );
+        }
+        assert!(!svg.contains("data-id=\"hidden\""));
+    }
+}
+
+#[test]
+fn css_colors_are_hex_rgba_or_clear() {
+    assert_eq!(css_color(white()), "#ffffff");
+    assert_eq!(
+        css_color(hsla(0.0, 0.0, 1.0, 0.5)),
+        "rgba(255, 255, 255, 0.5)"
+    );
+    assert_eq!(css_color(hsla(0.0, 0.0, 1.0, 0.0)), "rgba(0, 0, 0, 0)");
+}
+
+#[test]
+fn a_scheme_defines_all_fourteen_variables() {
+    for palette in [colors(), translucent_colors()] {
+        let scheme = palette.to_scheme();
+        let vars = scheme_vars(&scheme);
+        assert_eq!(vars.len(), 14);
+        let mut names: Vec<_> = vars.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 14);
+        for (name, value) in vars {
+            assert!(name.starts_with("--bd-") && !name.contains('_'), "{name}");
+            assert!(!value.is_empty(), "{name}");
+        }
+        assert_eq!(scheme.label_background, "#000000");
+    }
+    let scheme = translucent_colors().to_scheme();
+    assert_eq!(scheme.border, "rgba(128, 128, 128, 0.5)");
+    // Every variable the SVG uses is one of the scheme's.
+    let svg = everything_svg(ColorMode::Variables, &colors());
+    let known: Vec<_> = scheme_vars(&scheme).iter().map(|(name, _)| *name).collect();
+    for used in svg.split("var(").skip(1) {
+        let name = used.split(')').next().unwrap();
+        assert!(known.contains(&name), "{name}");
+    }
+}
+
+#[gpui::test]
+fn schemes_come_from_the_named_themes_or_the_bundled_defaults(cx: &mut gpui::TestAppContext) {
+    use std::cell::RefCell;
+    use theme::ActiveTheme as _;
+    let current = cx.update(|cx| {
+        theme::init(theme::LoadThemes::JustBase, cx);
+        let current = cx.theme().clone();
+        assert_eq!(
+            CanvasColors::from_theme(cx).to_scheme(),
+            CanvasColors::from_theme_ref(&current).to_scheme()
+        );
+        current
+    });
+    let expected = CanvasColors::from_theme_ref(&current).to_scheme();
+
+    let asked = RefCell::new(Vec::new());
+    let lookup = |name: &str| {
+        asked.borrow_mut().push(name.to_string());
+        None
+    };
+    let dynamic = settings::ThemeSelection::Dynamic {
+        mode: settings::ThemeAppearanceMode::System,
+        light: settings::ThemeName("Mine Light".into()),
+        dark: settings::ThemeName("Mine Dark".into()),
+    };
+    let both = schemes_of(Some(&dynamic), &lookup, &current);
+    assert_eq!(
+        both,
+        [expected.clone(), expected.clone()],
+        "nothing found: the current theme"
+    );
+    assert_eq!(
+        *asked.borrow(),
+        vec![
+            "Mine Light".to_string(),
+            settings::DEFAULT_LIGHT_THEME.to_string(),
+            "Mine Dark".to_string(),
+            settings::DEFAULT_DARK_THEME.to_string(),
+        ]
+    );
+
+    asked.borrow_mut().clear();
+    let one = settings::ThemeSelection::Static(settings::ThemeName("Only".into()));
+    schemes_of(Some(&one), &lookup, &current);
+    assert_eq!(
+        *asked.borrow(),
+        vec![
+            settings::DEFAULT_LIGHT_THEME.to_string(),
+            settings::DEFAULT_DARK_THEME.to_string(),
+        ],
+        "a single named theme falls back to the bundled defaults"
+    );
+    for scheme in &both {
+        assert_eq!(
+            scheme_vars(scheme)
+                .iter()
+                .filter(|(_, v)| v.is_empty())
+                .count(),
+            0
+        );
+    }
 }
