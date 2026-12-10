@@ -2,12 +2,17 @@
 //! reaches the tab's state: the view, every box (where it is on screen, its binding and its
 //! notes), the search going on and the minimap.
 
-use gpui::App;
+use gpui::{App, Window};
 use serde_json::{Value, json};
 
 use super::DiagramView;
 
 impl DiagramView {
+    /// Whether the keys go to the tab or to something in it.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+    }
+
     /// The state of the tab as JSON. Positions are in window pixels, as last painted.
     pub fn dump_json(&self) -> Value {
         let viewport = self.viewport.get();

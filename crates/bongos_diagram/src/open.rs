@@ -270,7 +270,7 @@ fn focus_json(cx: &mut Context<Workspace>) -> Value {
 }
 
 /// `diagram: dump state`: the state of the diagram tab in view as JSON, in a toast and the log.
-pub fn dump_state(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+pub fn dump_state(workspace: &mut Workspace, window: &Window, cx: &mut Context<Workspace>) {
     let active = DiagramStore::global(cx).and_then(|store| store.read(cx).active().cloned());
     // In focus mode the active tab is the code, so look for the diagram of the active row.
     let view = workspace.active_item_as::<DiagramView>(cx).or_else(|| {
@@ -285,6 +285,17 @@ pub fn dump_state(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     }
     let mut dump = state_json(view.as_ref().map(|view| view.read(cx)), active.as_ref());
     dump["focus"] = focus_json(cx);
+    // Where the keys go: whether the diagram tab has the keyboard and the key contexts of what has.
+    dump["keyboard"] = json!({
+        "canvas": view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).has_keyboard(window, cx)),
+        "contexts": window
+            .context_stack()
+            .iter()
+            .map(|context| format!("{context:?}"))
+            .collect::<Vec<_>>(),
+    });
     if let Err(error) = crate::view::write_dump_file(&dump, cx) {
         log::warn!("could not write the diagram state: {error}");
     }

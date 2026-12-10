@@ -305,11 +305,42 @@ impl DiagramView {
             column,
         });
         self.read_notes(cx);
-        if open {
+        if open && !self.show_note_in_focus(id, &written.key, (row, column), window, cx) {
             self.open_note(&written.key, Some((row, column)), window, cx);
         }
         cx.notify();
         Some(written.key)
+    }
+
+    /// In focus mode on the box `id`, shows its note `key` in the note pane (see
+    /// [`crate::focus::show_written_note`]); false when focus mode is not on that box.
+    fn show_note_in_focus(
+        &mut self,
+        id: &str,
+        key: &str,
+        at: (u32, u32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.focus_strip.is_none() {
+            return false;
+        }
+        let (Some(file), Some(workspace)) = (
+            notes::note_file(&self.task_dir, key),
+            Workspace::for_window(window, cx),
+        ) else {
+            return false;
+        };
+        crate::focus::show_written_note(
+            &workspace,
+            cx.entity_id(),
+            id,
+            file,
+            key.to_string(),
+            at,
+            window,
+            cx,
+        )
     }
 
     /// Opens the note `key` (relative to the task's directory) in an editor, with the cursor at

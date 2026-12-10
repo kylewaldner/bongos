@@ -53,6 +53,10 @@ fn seed(root: &Path) -> PathBuf {
     write(&task.join("notes/flow/a.md"), "# Box a\n");
     write(&task.join("notes/flow/extra.md"), "# Extra\n");
     write(&task.join("notes/other.md"), "# Other\n");
+    // The drafts the workflow wrote for `flow`, and one of another diagram.
+    write(&task.join("diagram-draft-flow.json"), "{}\n");
+    write(&task.join("diagram-draft-flow-2.json"), "{}\n");
+    write(&task.join("diagram-draft-flowchart.json"), "{}\n");
     task
 }
 
@@ -336,7 +340,10 @@ async fn human_only_hides_the_canvas_and_its_notes_from_the_session_context(
         "diagrams/flow.canvas".to_string(),
         "notes/flow/a.md".to_string(),
         "notes/flow/extra.md".to_string(),
+        "diagram-draft-flow.json".to_string(),
+        "diagram-draft-flow-2.json".to_string(),
         "notes/other.md".to_string(),
+        "diagram-draft-flowchart.json".to_string(),
     ];
     // Waits for the first load, which the toggle reads.
     cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
@@ -357,13 +364,15 @@ async fn human_only_hides_the_canvas_and_its_notes_from_the_session_context(
         .unwrap();
     assert_eq!(toggled, Visibility::HumanOnly);
     let shared = shared_paths(&task);
-    for hidden in &everything[..3] {
+    for hidden in &everything[..5] {
         assert!(
             !shared.contains(hidden),
             "{hidden} is still shared: {shared:?}"
         );
     }
-    assert!(shared.contains(&"notes/other.md".to_string()));
+    for kept in &everything[5..] {
+        assert!(shared.contains(kept), "{kept} is hidden: {shared:?}");
+    }
 
     // A new note of the hidden diagram is human-only from the moment its file appears.
     let key = cx
