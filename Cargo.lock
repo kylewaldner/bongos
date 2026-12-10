@@ -3532,11 +3532,16 @@ dependencies = [
 name = "bongos_server"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_minibuffer",
+ "bongos_server_model",
  "bongos_work",
+ "collections",
+ "command_palette_hooks",
  "db",
  "editor",
  "fs",
+ "futures 0.3.32",
  "gpui",
  "language",
  "log",
