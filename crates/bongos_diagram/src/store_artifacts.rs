@@ -265,17 +265,7 @@ const DIAGRAM_SHARED: &str = "the diagram is shared";
 
 /// Writes `text` as the note of the box `box_id` of the diagram `slug` of the task `task_id`
 /// (in `task_dir`), unless the note is there already. Resolves with the note's key, the path its
-/// box names.
-///
-/// Two requests are queued on the work store's writer back to back, in one update, so no other
-/// request (a queued toggle, say) runs between them. The first decides from the tree as it is on
-/// the writer's turn: for a human-only diagram it writes the note's human-only manifest entry and
-/// then the file, so the file is never shared for a moment, and nothing is written when that
-/// entry is refused or waits to land. For a shared diagram it writes nothing and the second, a
-/// files-only request ([`WorkStore::write_files`]), writes the note: no command runs, so no
-/// definition writer is needed and no history entry is recorded, and it is refused only as any
-/// file write to the task is. The only window left is an edit of `artifacts.toml` by another
-/// process between the two requests.
+/// box names. The note is written as [`write_new_note`] writes one.
 pub fn write_box_note(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -288,24 +278,62 @@ pub fn write_box_note(
 ) -> Task<Result<String, WriteError>> {
     let key = note_path(slug, box_id);
     let path = task_dir.join(&key);
+    let write = write_new_note(
+        work,
+        ctx,
+        task_id,
+        slug,
+        &key,
+        move || write_note_file(&path, &text),
+        cx,
+    );
+    cx.background_spawn(async move {
+        write.await?;
+        Ok(key)
+    })
+}
+
+/// Runs `op`, the write of the new note `key` of the diagram `slug` of the task `task_id`, on the
+/// work store's writer, after the note's human-only manifest entry when the diagram is human-only.
+/// Resolves with what `op` returned.
+///
+/// Two requests are queued on the work store's writer back to back, in one update, so no other
+/// request (a queued toggle, say) runs between them. The first decides from the tree as it is on
+/// the writer's turn: for a human-only diagram it writes the note's human-only manifest entry and
+/// then runs `op`, so the file is never shared for a moment, and `op` does not run when that
+/// entry is refused or waits to land. For a shared diagram it writes nothing and the second, a
+/// files-only request ([`WorkStore::write_files`]), runs `op`: no command runs, so no
+/// definition writer is needed and no history entry is recorded, and it is refused only as any
+/// file write to the task is. `op` runs once at most. The only window left is an edit of
+/// `artifacts.toml` by another process between the two requests.
+pub fn write_new_note<T: Send + 'static>(
+    work: &Entity<WorkStore>,
+    ctx: WorkContext,
+    task_id: &str,
+    slug: &str,
+    key: &str,
+    op: impl Fn() -> Result<T, WriteError> + Send + Sync + 'static,
+    cx: &mut App,
+) -> Task<Result<T, WriteError>> {
     // Set by the first request's last run when the diagram is shared; the second reads it.
     let shared = Arc::new(AtomicBool::new(false));
     let files_ctx = WorkContext::new(ctx.by.clone(), ctx.at);
+    let op = Arc::new(op);
     let hidden_op = {
-        let (path, text) = (path.clone(), text.clone());
-        move || write_note_file(&path, &text)
+        let op = op.clone();
+        move || op()
     };
     let shared_op = {
         let shared = shared.clone();
         move || {
             if shared.load(Ordering::SeqCst) {
-                write_note_file(&path, &text)
+                op().map(Some)
             } else {
-                Ok(())
+                Ok(None)
             }
         }
     };
-    let (id, slug, entry) = (task_id.to_string(), slug.to_string(), key.clone());
+    let (id, slug, entry) = (task_id.to_string(), slug.to_string(), key.to_string());
     let (hidden, files) = work.update(cx, |work, cx| {
         let hidden = work.write_with_files(
             ctx,
@@ -335,14 +363,12 @@ pub fn write_box_note(
     cx.background_spawn(async move {
         let hidden = hidden.await;
         let files = files.await;
-        match hidden {
+        let written = match hidden {
             Err(WriteError::Refused(reason)) if reason == DIAGRAM_SHARED => files?,
             Err(error) => return Err(error),
-            Ok((_, written)) => {
-                written.ok_or_else(|| WriteError::Failed("the note was not written".to_string()))?
-            }
-        }
-        Ok(key)
+            Ok((_, written)) => written,
+        };
+        written.ok_or_else(|| WriteError::Failed("the note was not written".to_string()))
     })
 }
 

@@ -366,7 +366,16 @@ fn scene_boxes(diagram: &Diagram, freeform: bool) -> Vec<SceneBox> {
             } else {
                 Shape::of(node)
             },
-            title: node.title().into(),
+            // A sticky note's file node shows its note's lines (freeform's sticky part), not
+            // its path.
+            title: if freeform
+                && node.node_type == NodeType::File
+                && Shape::in_freeform(node) == Shape::Sticky
+            {
+                SharedString::default()
+            } else {
+                node.title().into()
+            },
             agent_bound: freeform
                 && node
                     .bongos

@@ -96,7 +96,7 @@ impl DiagramView {
     }
 
     /// Reads which notes exist and fills the badges. The newest read wins.
-    pub(super) fn read_notes(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn read_notes(&mut self, cx: &mut Context<Self>) {
         let Some(diagram) = self.diagram.clone() else {
             self.notes = DiagramNotes::default();
             self.apply_note_counts();
@@ -113,6 +113,8 @@ impl DiagramView {
                     crate::freeform::outline_file::changed(this, cx);
                     cx.notify();
                 }
+                // A note's text can change while the list of notes stays the same.
+                crate::freeform::sticky::notes_read(this, cx);
             })
             .ok();
         }));
