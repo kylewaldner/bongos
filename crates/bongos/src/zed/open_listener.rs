@@ -615,7 +615,7 @@ pub async fn handle_cli_connection(
                 )
                 .await;
 
-                let status = if open_workspace_result.is_err() { 1 } else { 0 };
+                let status = open_workspace_result.unwrap_or(1);
                 responses.send(CliResponse::Exit { status }).log_err();
             }
             CliRequest::SetOpenBehavior { .. } => {
@@ -810,9 +810,10 @@ async fn open_workspaces(
     env: Option<collections::HashMap<String, String>>,
     cwd: Option<PathBuf>,
     cx: &mut AsyncApp,
-) -> Result<()> {
+) -> Result<i32> {
     if paths.is_empty() && diff_paths.is_empty() && open_behavior != cli::OpenBehavior::AlwaysNew {
-        return restore_or_create_workspace(app_state, cx).await;
+        restore_or_create_workspace(app_state, cx).await?;
+        return Ok(0);
     }
 
     let grouped_locations: Vec<(SerializedWorkspaceLocation, PathList)> =
@@ -836,10 +837,11 @@ async fn open_workspaces(
             })
             .detach_and_log_err(cx);
         });
-        return Ok(());
+        return Ok(0);
     }
     // If there are paths to open, open a workspace for each grouping of paths
     let mut errored = false;
+    let mut status = 0;
 
     for (location, workspace_paths) in grouped_locations {
         let base_open_options =
@@ -859,7 +861,7 @@ async fn open_workspaces(
                     .map(|path| path.to_string_lossy().into_owned())
                     .collect();
 
-                let workspace_failed_to_open = open_local_workspace(
+                let opened = open_local_workspace_with_status(
                     workspace_paths,
                     diff_paths.clone(),
                     diff_all,
@@ -871,9 +873,10 @@ async fn open_workspaces(
                 )
                 .await;
 
-                if workspace_failed_to_open {
+                if opened.errored {
                     errored = true
                 }
+                status = status.max(opened.wait_status);
             }
             SerializedWorkspaceLocation::Remote(mut connection) => {
                 let app_state = app_state.clone();
@@ -901,11 +904,20 @@ async fn open_workspaces(
 
     anyhow::ensure!(!errored, "failed to open a workspace");
 
-    Ok(())
+    Ok(status)
 }
 
+/// How opening local paths went.
+struct LocalOpen {
+    /// Whether a path failed to open.
+    errored: bool,
+    /// The exit status a `--wait` client gets: 1 when a waited buffer was aborted, else 0.
+    wait_status: i32,
+}
+
+#[cfg(test)]
 async fn open_local_workspace(
-    mut workspace_paths: Vec<String>,
+    workspace_paths: Vec<String>,
     diff_paths: Vec<[String; 2]>,
     diff_all: bool,
     open_options: workspace::OpenOptions,
@@ -914,6 +926,30 @@ async fn open_local_workspace(
     app_state: &Arc<AppState>,
     cx: &mut AsyncApp,
 ) -> bool {
+    open_local_workspace_with_status(
+        workspace_paths,
+        diff_paths,
+        diff_all,
+        open_options,
+        cwd,
+        responses,
+        app_state,
+        cx,
+    )
+    .await
+    .errored
+}
+
+async fn open_local_workspace_with_status(
+    mut workspace_paths: Vec<String>,
+    diff_paths: Vec<[String; 2]>,
+    diff_all: bool,
+    open_options: workspace::OpenOptions,
+    cwd: Option<PathBuf>,
+    responses: &dyn CliResponseSink,
+    app_state: &Arc<AppState>,
+    cx: &mut AsyncApp,
+) -> LocalOpen {
     let user_provided_paths = !workspace_paths.is_empty();
 
     // When only diff paths are provided (no regular paths), add the CLI's
@@ -954,9 +990,22 @@ async fn open_local_workspace(
                     message: format!("error opening [{paths}]: {error:#}"),
                 })
                 .log_err();
-            return true;
+            return LocalOpen {
+                errored: true,
+                wait_status: 0,
+            };
         }
     };
+
+    // With the server on, a wait is on the opened file buffers, which the user finishes or
+    // aborts; directories are not waited on.
+    let session_wait = open_options.wait
+        && cx.update(|cx| {
+            bongos_server::Session::global(cx).is_some_and(|session| session.read(cx).is_enabled())
+        });
+    if session_wait {
+        return wait_on_buffers(items, responses, cx).await;
+    }
 
     let mut errored = false;
     let mut item_release_futures = Vec::new();
@@ -1038,7 +1087,102 @@ async fn open_local_workspace(
         }
     }
 
-    errored
+    LocalOpen {
+        errored,
+        wait_status: 0,
+    }
+}
+
+/// Waits, with the server on, until the user finishes, aborts or closes every opened file buffer
+/// (an opened item that is not an editor of one buffer is waited on until it closes). Nothing
+/// opened, or only directories: returns at once. A client that stops answering pings is let go
+/// and its buffers stay open.
+async fn wait_on_buffers(
+    items: Vec<Option<Result<Box<dyn ItemHandle>>>>,
+    responses: &dyn CliResponseSink,
+    cx: &mut AsyncApp,
+) -> LocalOpen {
+    let mut errored = false;
+    let mut buffers = Vec::new();
+    let mut item_release_futures = Vec::new();
+    let mut subscriptions = Vec::new();
+    for item in items {
+        match item {
+            Some(Ok(item)) => {
+                let buffer = cx.update(|cx| {
+                    item.act_as::<Editor>(cx)
+                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                });
+                match buffer {
+                    Some(buffer) => buffers.push(buffer),
+                    None => {
+                        let (release_tx, release_rx) = oneshot::channel();
+                        item_release_futures.push(release_rx);
+                        subscriptions.push(cx.update(|cx| {
+                            item.on_release(
+                                cx,
+                                Box::new(move |_| {
+                                    release_tx.send(()).ok();
+                                }),
+                            )
+                        }));
+                    }
+                }
+            }
+            Some(Err(err)) => {
+                log::error!("{err:#}");
+                responses
+                    .send(CliResponse::Stderr {
+                        message: format!("{err:#}"),
+                    })
+                    .log_err();
+                errored = true;
+            }
+            None => {}
+        }
+    }
+
+    if buffers.is_empty() && item_release_futures.is_empty() {
+        return LocalOpen {
+            errored,
+            wait_status: 0,
+        };
+    }
+
+    let (waiter, outcome) = cx.update(|cx| bongos_server::WaitRegistry::register(buffers, cx));
+    let wait = async move {
+        let _subscriptions = subscriptions;
+        let outcome = outcome.await;
+        let _ = future::try_join_all(item_release_futures).await;
+        outcome
+    }
+    .fuse();
+    futures::pin_mut!(wait);
+
+    let background = cx.background_executor().clone();
+    let outcome = loop {
+        let mut timer = background.timer(Duration::from_secs(1)).fuse();
+        futures::select_biased! {
+            outcome = wait => break outcome.ok(),
+            _ = timer => {
+                if responses.send(CliResponse::Ping).is_err() {
+                    break None;
+                }
+            }
+        }
+    };
+    let wait_status = match outcome {
+        Some(outcome) => outcome.exit_code(),
+        None => {
+            // The client is gone (or the waiter was dropped): nobody to answer.
+            cx.update(|cx| bongos_server::WaitRegistry::drop_waiter(waiter, cx));
+            1
+        }
+    };
+    LocalOpen {
+        errored,
+        wait_status,
+    }
 }
 
 pub async fn derive_paths_with_position(
@@ -1085,7 +1229,7 @@ mod tests {
     use cli::CliResponse;
     use editor::Editor;
     use futures::poll;
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, BorrowAppContext as _, TestAppContext};
     use language::LineEnding;
     use remote::SshConnectionOptions;
     use rope::Rope;
@@ -1739,6 +1883,169 @@ mod tests {
 
         let errored = done_rx.await.unwrap();
         assert!(!errored);
+    }
+
+    /// A client that answers everything but pings: it went away while waiting.
+    struct GoneClientSink;
+
+    impl CliResponseSink for GoneClientSink {
+        fn send(&self, response: CliResponse) -> anyhow::Result<()> {
+            match response {
+                CliResponse::Ping => Err(anyhow::anyhow!("the client is gone")),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    fn enable_server(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.server.get_or_insert_default().enabled = Some(true);
+                });
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_server_wait_on_only_a_directory_returns_at_once(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        enable_server(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "dir1": { "file1.txt": "content1" } }),
+            )
+            .await;
+
+        let opened = cx
+            .spawn({
+                let app_state = app_state.clone();
+                move |mut cx| async move {
+                    open_local_workspace_with_status(
+                        vec![path!("/root/dir1").to_owned()],
+                        vec![],
+                        false,
+                        workspace::OpenOptions {
+                            wait: true,
+                            ..Default::default()
+                        },
+                        None,
+                        &DiscardResponseSink,
+                        &app_state,
+                        &mut cx,
+                    )
+                    .await
+                }
+            })
+            .await;
+
+        assert!(!opened.errored);
+        assert_eq!(opened.wait_status, 0);
+        assert_eq!(cx.windows().len(), 1, "the window stays open");
+        assert_eq!(
+            cx.update(|cx| bongos_server::WaitRegistry::waiter_count(cx)),
+            0
+        );
+    }
+
+    #[gpui::test]
+    async fn test_server_wait_gone_client_drops_its_waiter_and_the_buffer_stays(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        enable_server(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "alpha" }))
+            .await;
+
+        let (done_tx, mut done_rx) = futures::channel::oneshot::channel();
+        cx.spawn({
+            let app_state = app_state.clone();
+            move |mut cx| async move {
+                let opened = open_local_workspace_with_status(
+                    vec![path!("/root/a.txt").to_owned()],
+                    vec![],
+                    false,
+                    workspace::OpenOptions {
+                        wait: true,
+                        ..Default::default()
+                    },
+                    None,
+                    &GoneClientSink,
+                    &app_state,
+                    &mut cx,
+                )
+                .await;
+                let _ = done_tx.send(opened.errored);
+            }
+        })
+        .detach();
+        cx.run_until_parked();
+        assert!(matches!(poll!(&mut done_rx), Poll::Pending));
+        assert_eq!(
+            cx.update(|cx| bongos_server::WaitRegistry::waiter_count(cx)),
+            1
+        );
+
+        let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+        let editor = window
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<Editor>(cx)
+            })
+            .unwrap()
+            .expect("the file opened in an editor");
+        let buffer = editor
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+            .unwrap();
+        let waited = |editor: &gpui::Entity<Editor>, cx: &mut TestAppContext| {
+            editor.read_with(cx, |editor, _| {
+                editor.addon::<bongos_server::WaitBuffer>().is_some()
+            })
+        };
+        assert!(waited(&editor, cx));
+
+        // A second client waits on the same buffer.
+        let (other, _other_outcome) =
+            cx.update(|cx| bongos_server::WaitRegistry::register(vec![buffer.clone()], cx));
+
+        // The next ping fails: the first client's waiter goes, the second still holds the buffer.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let errored = done_rx.await.unwrap();
+        assert!(!errored);
+        assert_eq!(
+            cx.update(|cx| bongos_server::WaitRegistry::waiter_count(cx)),
+            1
+        );
+        assert!(waited(&editor, cx));
+
+        // The second goes as well: the buffer stays open and loses the addon.
+        cx.update(|cx| bongos_server::WaitRegistry::drop_waiter(other, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| bongos_server::WaitRegistry::waiter_count(cx)),
+            0
+        );
+        assert_eq!(
+            cx.update(|cx| bongos_server::WaitRegistry::buffer_count(cx)),
+            0
+        );
+        assert!(!waited(&editor, cx));
+        let open = window
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace.workspace().read(cx).items(cx).count()
+            })
+            .unwrap();
+        assert_eq!(open, 1, "the buffer stays open");
     }
 
     #[gpui::test]
