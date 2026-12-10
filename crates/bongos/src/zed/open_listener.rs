@@ -541,7 +541,12 @@ pub async fn handle_cli_connection(
                 user_data_dir: _,
                 dev_container,
                 cwd,
+                new_window,
             } => {
+                // A new OS window of the shared session is today's always-new open.
+                if new_window {
+                    open_behavior = cli::OpenBehavior::AlwaysNew;
+                }
                 if !urls.is_empty() {
                     cx.update(|cx| {
                         match OpenRequest::parse(
@@ -618,8 +623,39 @@ pub async fn handle_cli_connection(
                 // resolve_open_behavior
                 debug_panic!("unexpected SetOpenBehavior message");
             }
+            CliRequest::Status => {
+                let windows = cx.update(|cx| open_window_count(cx));
+                responses
+                    .send(CliResponse::Status {
+                        pid: std::process::id(),
+                        windows,
+                    })
+                    .log_err();
+                responses.send(CliResponse::Exit { status: 0 }).log_err();
+            }
+            CliRequest::Daemon => {
+                // The instance is running; a daemon start opens no window, and one that finds it
+                // already running has nothing to add.
+                responses.send(CliResponse::Exit { status: 0 }).log_err();
+            }
+            CliRequest::Quit { .. } => {
+                // The exit code goes out first: quitting ends this process.
+                responses.send(CliResponse::Exit { status: 0 }).log_err();
+                cx.update(|cx| super::quit(&zed_actions::Quit, cx));
+            }
+            CliRequest::QuitAnswer(_) => {
+                debug_panic!("unexpected QuitAnswer message");
+            }
         }
     }
+}
+
+/// How many windows of workspaces are open.
+fn open_window_count(cx: &App) -> usize {
+    cx.windows()
+        .iter()
+        .filter(|window| window.downcast::<MultiWorkspace>().is_some())
+        .count()
 }
 
 /// Resolves the CLI open behavior when no explicit flag (`-n`, `-e`, `--reuse`)
@@ -2297,6 +2333,7 @@ mod tests {
             user_data_dir: None,
             dev_container: false,
             cwd: None,
+            new_window: false,
         }
     }
 
@@ -2316,6 +2353,7 @@ mod tests {
             user_data_dir: None,
             dev_container: false,
             cwd: None,
+            new_window: false,
         }
     }
 
@@ -2353,7 +2391,10 @@ mod tests {
             while let Ok(response) = response_rx.recv() {
                 match response {
                     CliResponse::Ping => {}
-                    CliResponse::Stdout { .. } | CliResponse::Stderr { .. } => {}
+                    CliResponse::Stdout { .. }
+                    | CliResponse::Stderr { .. }
+                    | CliResponse::Status { .. }
+                    | CliResponse::QuitBlockers(_) => {}
                     CliResponse::Exit { status } => return Ok(status),
                     CliResponse::PromptOpenBehavior => {
                         prompt_called_for_thread.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2693,5 +2734,85 @@ mod tests {
         );
         // File opened in existing window
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    /// Runs `handle_cli_connection` on the foreground executor for one request and returns what it
+    /// answered, up to and including the `Exit`.
+    fn run_cli_collecting(
+        cx: &mut TestAppContext,
+        app_state: Arc<AppState>,
+        request: CliRequest,
+    ) -> Vec<CliResponse> {
+        let (request_tx, request_rx) = mpsc::unbounded::<CliRequest>();
+        let (response_tx, response_rx) = std::sync::mpsc::channel::<CliResponse>();
+        let response_sink: Box<dyn CliResponseSink> = Box::new(SyncResponseSender(response_tx));
+
+        cx.spawn(|mut cx| async move {
+            handle_cli_connection((request_rx, response_sink), app_state, &mut cx).await;
+        })
+        .detach();
+        request_tx.unbounded_send(request).unwrap();
+        cx.run_until_parked();
+
+        let mut responses = Vec::new();
+        while let Ok(response) = response_rx.try_recv() {
+            responses.push(response);
+        }
+        responses
+    }
+
+    #[gpui::test]
+    async fn test_status_reports_the_window_count(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "file.txt": "content" }))
+            .await;
+
+        let responses = run_cli_collecting(cx, app_state.clone(), CliRequest::Status);
+        assert_eq!(
+            responses,
+            vec![
+                CliResponse::Status {
+                    pid: std::process::id(),
+                    windows: 0,
+                },
+                CliResponse::Exit { status: 0 },
+            ]
+        );
+
+        open_workspace_file(path!("/project"), Default::default(), app_state.clone(), cx).await;
+        let responses = run_cli_collecting(cx, app_state, CliRequest::Status);
+        assert_eq!(
+            responses,
+            vec![
+                CliResponse::Status {
+                    pid: std::process::id(),
+                    windows: 1,
+                },
+                CliResponse::Exit { status: 0 },
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_daemon_opens_no_window_and_exits_zero(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+
+        let responses = run_cli_collecting(cx, app_state, CliRequest::Daemon);
+        assert_eq!(responses, vec![CliResponse::Exit { status: 0 }]);
+        assert_eq!(cx.windows().len(), 0);
+    }
+
+    #[gpui::test]
+    async fn test_second_daemon_exits_zero(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+
+        for _ in 0..2 {
+            let responses = run_cli_collecting(cx, app_state.clone(), CliRequest::Daemon);
+            assert_eq!(responses, vec![CliResponse::Exit { status: 0 }]);
+        }
+        assert_eq!(cx.windows().len(), 0);
     }
 }
