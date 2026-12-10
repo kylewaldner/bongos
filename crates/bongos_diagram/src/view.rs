@@ -2031,6 +2031,11 @@ pub use notes_commands::NoteCursor;
 #[path = "stale.rs"]
 pub mod stale;
 
+#[path = "view_dump.rs"]
+mod dump;
+
+pub use dump::write_file as write_dump_file;
+
 #[cfg(test)]
 #[path = "view_tests.rs"]
 mod tests;

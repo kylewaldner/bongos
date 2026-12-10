@@ -1306,6 +1306,9 @@ impl ReviewView {
         for banner in self.banners(cx) {
             out.push_str(&format!("banner: {}\n", banner.text));
         }
+        if let Some(label) = self.chip_label() {
+            out.push_str(&format!("node chip: {label}\n"));
+        }
         out.push_str(&self.dump_files_and_notes(cx));
         out
     }
