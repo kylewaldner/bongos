@@ -901,8 +901,8 @@ pub(crate) fn export_to(
     let (task_dir, slug, task_id, work) = view.read_with(cx, |view, cx| {
         (
             view.task_dir().clone(),
-            view.row().slug.to_string(),
-            view.row().task_id.to_string(),
+            view.row().slug,
+            view.row().task_id,
             view.work_store(cx),
         )
     });
