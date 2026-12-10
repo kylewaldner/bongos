@@ -519,3 +519,27 @@ async fn convert_to_review_with_a_bound_box_sets_review_and_the_tab_reopens_in_r
     );
     assert!(!toasted(&workspace, cx));
 }
+
+#[gpui::test]
+async fn an_agent_binding_counts_as_bound_for_convert_to_review(cx: &mut TestAppContext) {
+    let app_state = init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed_with_notes(temp.path());
+    let mut diagram = read(&task, "flow");
+    let mut node = bound_box();
+    node.bongos.as_mut().unwrap().bound_by = Some("agent".to_string());
+    diagram.nodes.push(node);
+    std::fs::write(canvas_path(&task, "flow"), render(&diagram)).unwrap();
+    let store = store(cx, &app_state, temp.path());
+    let (workspace, cx) = workspace(cx, &app_state).await;
+    let view = open_view(&workspace, &store, &task, "flow", cx);
+
+    let converted = view.update(cx, |view, cx| super::convert(view, cx));
+    cx.run_until_parked();
+
+    assert_eq!(converted, Ok(()));
+    assert_eq!(
+        read(&task, "flow").bongos.unwrap().kind,
+        Some(DiagramKind::Review)
+    );
+}
