@@ -17,8 +17,10 @@ test-support = []
 
 [dependencies]
 anyhow.workspace = true
+bongos_emacs.workspace = true
 bongos_minibuffer.workspace = true
 bongos_server_model.workspace = true
+bongos_work.workspace = true
 clock.workspace = true
 collections.workspace = true
 command_palette_hooks.workspace = true
@@ -41,7 +43,6 @@ workspace.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
-bongos_work.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
@@ -53,3 +54,4 @@ theme.workspace = true
 theme_settings.workspace = true
 util.workspace = true
 workspace = { workspace = true, features = ["test-support"] }
+zed_actions.workspace = true
