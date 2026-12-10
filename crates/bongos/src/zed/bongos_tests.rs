@@ -2479,9 +2479,19 @@ async fn freeform_diagram_commands_are_hidden_and_toast_while_off(cx: &mut TestA
     for name in &names {
         assert!(!palette_hidden(name, cx), "{name} shows while on");
     }
+    // The workspace commands of the lifecycle toast that there is no task or diagram to act on.
+    let needs_a_target = [
+        "diagram::NewFreeform",
+        "diagram::DuplicateDiagram",
+        "diagram::ConvertToReview",
+    ];
     for name in &names {
         assert!(dispatch(name, cx), "{name} has a handler");
-        assert!(!toasted(cx), "{name} no longer toasts");
+        assert_eq!(
+            toasted(cx),
+            needs_a_target.contains(name),
+            "{name} no longer says freeform diagrams are off"
+        );
     }
 
     // Diagrams off hides them again, whatever `diagram.freeform` says.
