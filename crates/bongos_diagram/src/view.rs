@@ -1851,6 +1851,12 @@ impl Render for DiagramView {
                         } else {
                             enter_focus_later(window, cx);
                         }
+                    } else if event.click_count == 2
+                        && this.mode == CanvasMode::Freeform
+                        && on_box.is_none()
+                        && crate::freeform::arrows::double_click(this, event.position, window, cx)
+                    {
+                        this.press = None;
                     }
                 }),
             )
