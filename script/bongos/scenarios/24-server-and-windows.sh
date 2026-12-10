@@ -94,14 +94,7 @@ other_window() {
   [ -n "$FOUND" ]
 }
 
-# A key that opens the file finder in the focused window and opens a project file.
-open_file() {
-  act keys ctrl+x ctrl+f
-  act type_text "$1"
-  keys Return
-}
-
-# save_and_wait <file> <pattern>: C-x C-s in the focused window, then the file holds the pattern.
+# save_and_check <file> <pattern>: C-x C-s in the focused window, then the file holds the pattern.
 save_and_check() {
   keys ctrl+x ctrl+s
   assert_file "$1" "$2"
@@ -160,7 +153,6 @@ status_is 'pid [0-9]+, 2 windows\)' || fail "expected two windows: $("$CLI" --st
 focus "$WIN2"
 poll 60 "a rendered frame" ui_rendered
 wait_for_settled
-open_file Main.kt
 wait_for_title 'Main\.kt'
 keys ctrl+End
 type_text BBB
@@ -171,8 +163,9 @@ say "smoke: screenshot $RUN/two-windows.png"
 # 5. Kill in one window, yank in the other.
 step "Server and windows 5: a line killed in one window is yanked in the other"
 type_text KILLME
-save_and_check "$MAIN" 'AAABBBKILLME'
-keys ctrl+a ctrl+k
+save_and_check "$MAIN" 'KILLME'
+# the save ends the file with a newline: the last line is empty, KILLME is the one above it
+keys ctrl+End ctrl+p ctrl+a ctrl+k
 keys ctrl+x ctrl+s
 poll 30 "KILLME to leave Main.kt" file_lacks "$MAIN" KILLME
 focus "$WIN1"
@@ -184,8 +177,10 @@ save_and_check "$MAIN" 'KILLME'
 #    and saved shows which window got the keys.
 step "Server and windows 6: C-x 5 o and C-x 5 l move between windows"
 focus "$WIN2"
-open_file w2.txt
-wait_for_title 'w2\.txt'
+"$CLI" "$SECOND"
+poll 60 "a window titled w2.txt" find_title 'w2\.txt'
+[ "$FOUND" = "$WIN2" ] || fail "cli <file> opened w2.txt in window $FOUND, not in the focused window $WIN2"
+wait_for_settled
 keys ctrl+x 5 o
 keys ctrl+End
 type_text OTHERONE
@@ -250,8 +245,9 @@ keys ctrl+x 5 1
 poll 30 "one window after C-x 5 1" window_count_is 1
 status_is 'pid [0-9]+, 1 window\)' || fail "expected one window: $("$CLI" --status 2>&1)"
 focus "$(wins | head -n1)"
-open_file Main.kt
-wait_for_title 'Main\.kt'
+"$CLI" "$MAIN"
+poll 60 "the window to show Main.kt" title_matches 'Main\.kt'
+wait_for_settled
 keys ctrl+End
 type_text KEEPMARK
 keys ctrl+x 5 0
@@ -278,7 +274,10 @@ poll 60 "a second window" window_count_is 2
 other_window "$WIN1" || fail "no second window"
 poll 60 "a rendered frame" ui_rendered
 wait_for_settled
-focus "$WIN1"
+# C-x 5 o makes the first window the one used last, which is where the quit question appears
+keys ctrl+x 5 o
+WIN=$WIN1
+poll 10 "the first window to hold the X focus" test "$(xdo getwindowfocus)" = "$WIN1"
 keys ctrl+End
 type_text QUITMARK
 act keys ctrl+x ctrl+c
