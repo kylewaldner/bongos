@@ -16,7 +16,11 @@ mod wait;
 pub mod windows;
 
 pub use kill::{CANCEL_KEY, DISCARD_KEY, Kill, SAVE_KEY};
-pub use recovery::{DataDir, RECOVERY_DEBOUNCE, RecoveryRecord, RecoveryStore, recovery_file};
+pub use recovery::{
+    AskRecovery, DataDir, Leftovers, RECOVERY_DEBOUNCE, RecoveryQuestion, RecoveryRecord,
+    RecoveryStore, offer_recovery, offer_recovery_at_first_window, recovery_file,
+    set_aside_leftovers,
+};
 pub use session::Session;
 pub use settings::ServerSettings;
 pub use signals::{Signal, SignalSource};
@@ -52,8 +56,29 @@ pub(crate) fn init_with(
     }
 }
 
+/// What tests of other crates drive the server through.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use gpui::App;
+
+    use crate::{DataDir, Signal};
+
+    /// Points the recovery files at `data_dir` instead of the app's data directory, with a fresh
+    /// store in place of the one [`crate::init`] made.
+    pub fn use_data_dir(data_dir: DataDir, cx: &mut App) {
+        crate::recovery::init(data_dir, cx);
+    }
+
+    /// Hands `signal` to the server as the signal thread does.
+    pub fn deliver_signal(signal: Signal, cx: &App) {
+        crate::signals::deliver(signal, cx);
+    }
+}
+
 #[cfg(test)]
 mod kill_tests;
+#[cfg(test)]
+mod offer_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]

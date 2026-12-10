@@ -143,6 +143,14 @@ pub(crate) fn init(hooks: SignalHooks, cx: &mut App) {
     follow_settings(cx);
 }
 
+/// Hands `signal` to the handling as the signal thread does. Does nothing before [`init`].
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn deliver(signal: Signal, cx: &App) {
+    if let Some(state) = cx.try_global::<SignalState>() {
+        state.handler.deliver(signal);
+    }
+}
+
 /// Writes every unsaved buffer the session holds or a window shows to its recovery file and
 /// flushes the workspace rows of every window, without asking anything.
 fn flush_before_quit(cx: &mut App) -> Vec<LocalBoxFuture<'static, ()>> {

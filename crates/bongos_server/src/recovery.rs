@@ -10,20 +10,30 @@
 //! The session tells the store which buffers to watch, and only while it is active, so with the
 //! server off nothing is ever written.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
-use futures::StreamExt as _;
+use editor::Editor;
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task, WeakEntity};
+use futures::future::LocalBoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, Global, Subscription, Task, WeakEntity,
+    WindowHandle,
+};
 use language::{Buffer, BufferEvent, BufferId};
 use serde::{Deserialize, Serialize};
+use settings::Settings as _;
 use sha2::{Digest as _, Sha256};
-use workspace::SessionProjects;
+use workspace::{MultiWorkspace, SessionProjects};
+
+use crate::{ServerSettings, Session};
 
 /// How long after a buffer's last edit its recovery file is written.
 pub const RECOVERY_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -53,9 +63,19 @@ pub enum DataDir {
 impl DataDir {
     /// The recovery directory under this data directory.
     pub fn recovery_dir(&self) -> PathBuf {
+        self.base().join("recovery")
+    }
+
+    /// Where the recovery files an earlier run left wait for the person's answer to the offer,
+    /// apart from the files this run writes.
+    pub fn offered_dir(&self) -> PathBuf {
+        self.base().join("recovery-offered")
+    }
+
+    fn base(&self) -> PathBuf {
         match self {
-            DataDir::App => paths::data_dir().join("recovery"),
-            DataDir::At(dir) => dir.join("recovery"),
+            DataDir::App => paths::data_dir().clone(),
+            DataDir::At(dir) => dir.clone(),
         }
     }
 }
@@ -71,6 +91,7 @@ enum Op {
 }
 
 pub struct RecoveryStore {
+    data_dir: DataDir,
     tracked: HashMap<BufferId, Tracked>,
     ops: mpsc::UnboundedSender<Op>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -96,8 +117,13 @@ pub(crate) fn init(data_dir: DataDir, cx: &mut App) {
     let store = cx.new(|cx| {
         let (ops, receiver) = mpsc::unbounded();
         let before_rename = Arc::new(Mutex::new(None));
-        let writer = cx.background_spawn(run_writer(data_dir, receiver, before_rename.clone()));
+        let writer = cx.background_spawn(run_writer(
+            data_dir.clone(),
+            receiver,
+            before_rename.clone(),
+        ));
         RecoveryStore {
+            data_dir,
             tracked: HashMap::default(),
             ops,
             before_rename,
@@ -203,6 +229,16 @@ impl RecoveryStore {
         for buffer in buffers {
             self.write_now(&buffer, cx);
         }
+        self.written()
+    }
+
+    /// The data directory the store writes under.
+    pub fn data_dir(&self) -> &DataDir {
+        &self.data_dir
+    }
+
+    /// Resolves once every write and removal queued so far finished (or failed, which is logged).
+    pub fn written(&self) -> impl Future<Output = ()> + use<> {
         let (done, finished) = oneshot::channel();
         self.send(Op::Barrier(done));
         async move {
@@ -276,7 +312,8 @@ fn recovery_key(buffer: &Buffer, cx: &App) -> String {
         Some(path) => format!("path:{}", path.to_string_lossy()),
         // Buffer ids start over in every run, so this key can name a file a crashed run left
         // behind for a different buffer. Restoring recovery files must run before any buffer is
-        // tracked, or tracking an untitled buffer can overwrite or remove that file.
+        // tracked, or tracking an untitled buffer can overwrite or remove that file: that is why
+        // [`set_aside_leftovers`] moves them out of the directory before the first window opens.
         None => format!("buffer:{}", buffer.remote_id().to_proto()),
     };
     let digest = Sha256::digest(source.as_bytes());
@@ -372,4 +409,365 @@ fn write_file(
         log::warn!("could not sync the recovery directory {dir:?}: {error}");
     }
     Ok(())
+}
+
+/// The recovery files an earlier run left behind, set aside in [`DataDir::offered_dir`] until the
+/// first window offers them.
+pub struct Leftovers {
+    dir: PathBuf,
+}
+
+impl Leftovers {
+    /// The directory the files wait in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// Sets aside the recovery files an earlier run left in the store's recovery directory, which
+/// only a run that crashed or was ended by a signal leaves behind, so the first window can offer
+/// them. Call it once, in the process that took the instance lock free, before any window opens:
+/// no buffer of this run is tracked yet, so none can overwrite one of the files, and once they are
+/// moved none ever can. Files an earlier offer left unanswered are offered again.
+///
+/// Returns `None`, and touches nothing, while the server is off.
+pub fn set_aside_leftovers(cx: &App) -> Option<Leftovers> {
+    if !ServerSettings::get_global(cx).enabled {
+        return None;
+    }
+    let store = RecoveryStore::global(cx)?;
+    set_aside(store.read(cx).data_dir())
+}
+
+fn set_aside(data_dir: &DataDir) -> Option<Leftovers> {
+    let recovery = data_dir.recovery_dir();
+    let offered = data_dir.offered_dir();
+    match std::fs::read_dir(&recovery) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let from = entry.path();
+                if !is_record_file(&from) {
+                    continue;
+                }
+                if let Err(error) = std::fs::create_dir_all(&offered) {
+                    log::error!("could not create {offered:?}: {error}");
+                    break;
+                }
+                let to = free_name(&offered, &entry.file_name().to_string_lossy());
+                if let Err(error) = std::fs::rename(&from, &to) {
+                    log::error!("could not set aside the recovery file {from:?}: {error}");
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log::error!("could not read {recovery:?}: {error}"),
+    }
+    let waiting = std::fs::read_dir(&offered)
+        .map(|entries| entries.flatten().any(|entry| is_record_file(&entry.path())))
+        .unwrap_or(false);
+    waiting.then_some(Leftovers { dir: offered })
+}
+
+fn is_record_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "json")
+        && path.is_file()
+}
+
+/// `name` in `dir`, or a numbered variant of it when a file of that name already waits there.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    (1..)
+        .map(|n| dir.join(format!("{stem}-{n}.json")))
+        .find(|candidate| !candidate.exists())
+        .expect("an unused name")
+}
+
+/// The question the recovery offer asks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecoveryQuestion {
+    /// One label per buffer offered: its path, or `untitled`, followed by `(file changed since)`
+    /// when the file changed on disk after the copy's base was read.
+    pub labels: Vec<String>,
+}
+
+impl RecoveryQuestion {
+    /// The line the person answers.
+    pub fn text(&self) -> String {
+        let count = self.labels.len();
+        let noun = if count == 1 { "buffer" } else { "buffers" };
+        format!(
+            "Recover {count} unsaved {noun}? [{}] ",
+            self.labels.join(", ")
+        )
+    }
+}
+
+/// Asks the recovery question; resolves to the answer, or `None` when it was never answered (the
+/// window closed).
+pub type AskRecovery =
+    Box<dyn FnOnce(RecoveryQuestion, &mut AsyncApp) -> LocalBoxFuture<'static, Option<bool>>>;
+
+/// The minibuffer host of the recovery question.
+const OFFER_HOST: &str = "recovery_offer";
+
+/// One leftover file that parsed, read before the question.
+struct Offered {
+    file: PathBuf,
+    record: RecoveryRecord,
+    changed: bool,
+}
+
+/// Offers `leftovers` in the first window: the first-window hook of a start, which the app calls
+/// once the restored windows are open (or, when none is open yet, once the first one opens).
+/// Other offers of the first window go after this one.
+pub fn offer_recovery_at_first_window(leftovers: Leftovers, fs: Arc<dyn fs::Fs>, cx: &mut App) {
+    let window = cx
+        .active_window()
+        .and_then(|window| window.downcast::<MultiWorkspace>())
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<MultiWorkspace>())
+        });
+    if let Some(window) = window {
+        cx.spawn(async move |cx| offer_recovery(leftovers, window, fs, cx).await)
+            .detach();
+        return;
+    }
+    let pending = Rc::new(RefCell::new(Some((leftovers, fs))));
+    cx.observe_new(move |_: &mut MultiWorkspace, window, cx| {
+        let Some(window) = window else {
+            return;
+        };
+        let Some(handle) = window.window_handle().downcast::<MultiWorkspace>() else {
+            return;
+        };
+        if let Some((leftovers, fs)) = pending.borrow_mut().take() {
+            cx.spawn(async move |_, cx| offer_recovery(leftovers, handle, fs, cx).await)
+                .detach();
+        }
+    })
+    .detach();
+}
+
+/// Offers `leftovers` in `window` with the minibuffer's yes-or-no question.
+pub async fn offer_recovery(
+    leftovers: Leftovers,
+    window: WindowHandle<MultiWorkspace>,
+    fs: Arc<dyn fs::Fs>,
+    cx: &mut AsyncApp,
+) {
+    offer_recovery_with(leftovers, window, fs, ask_in_minibuffer(window), cx).await
+}
+
+/// Asks in the active workspace of `window`. RET and C-g answer yes, which loses nothing.
+fn ask_in_minibuffer(window: WindowHandle<MultiWorkspace>) -> AskRecovery {
+    Box::new(move |question, cx| {
+        let (answer, answered) = oneshot::channel();
+        let asked = window.update(cx, |multi_workspace, window, cx| {
+            multi_workspace.workspace().update(cx, |workspace, cx| {
+                bongos_minibuffer::yes_or_no(
+                    workspace,
+                    OFFER_HOST,
+                    question.text(),
+                    true,
+                    move |yes, _, _| {
+                        answer.send(yes).ok();
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        if let Err(error) = asked {
+            log::error!("could not ask about the recovery files: {error:#}");
+        }
+        async move { answered.await.ok() }.boxed_local()
+    })
+}
+
+/// Offers every leftover file that parses. Yes opens each one's text as an unsaved buffer in the
+/// active workspace of `window` and deletes the file once the buffer has its own recovery file;
+/// no deletes them. A file is only deleted after the answer, so a crash or quit before it leaves
+/// every file for the next start, and a file that cannot be read, does not parse or does not open
+/// stays where it is.
+pub(crate) async fn offer_recovery_with(
+    leftovers: Leftovers,
+    window: WindowHandle<MultiWorkspace>,
+    fs: Arc<dyn fs::Fs>,
+    ask: AskRecovery,
+    cx: &mut AsyncApp,
+) {
+    let dir = leftovers.dir;
+    let records = cx
+        .background_spawn(async move { read_leftovers(&dir) })
+        .await;
+    if records.is_empty() {
+        return;
+    }
+    let mut offered = Vec::with_capacity(records.len());
+    for (file, record) in records {
+        let changed = changed_since(&record, fs.as_ref()).await;
+        offered.push(Offered {
+            file,
+            record,
+            changed,
+        });
+    }
+    let question = RecoveryQuestion {
+        labels: offered.iter().map(label).collect(),
+    };
+    match ask(question, cx).await {
+        None => {}
+        Some(false) => {
+            for offered in &offered {
+                delete(&offered.file);
+            }
+        }
+        Some(true) => {
+            for offered in &offered {
+                match restore(&offered.record, window, cx).await {
+                    Ok(protected) => {
+                        protected.await;
+                        delete(&offered.file);
+                    }
+                    Err(error) => {
+                        log::error!(
+                            "could not recover {:?}, kept for the next start: {error:#}",
+                            offered.file
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The records of the leftover files in `dir`, oldest name first. A file that cannot be read or
+/// does not parse is logged and left alone.
+fn read_leftovers(dir: &Path) -> Vec<(PathBuf, RecoveryRecord)> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                log::error!("could not read {dir:?}: {error}");
+            }
+            return Vec::new();
+        }
+    };
+    let mut files = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| is_record_file(path))
+        .collect::<Vec<_>>();
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let contents = std::fs::read(&file)
+                .inspect_err(|error| log::error!("could not read {file:?}: {error}"))
+                .ok()?;
+            let record = serde_json::from_slice::<RecoveryRecord>(&contents)
+                .inspect_err(|error| log::error!("skipping the unreadable {file:?}: {error}"))
+                .ok()?;
+            Some((file, record))
+        })
+        .collect()
+}
+
+/// Whether the record's file changed on disk after the copy's base was read.
+async fn changed_since(record: &RecoveryRecord, fs: &dyn fs::Fs) -> bool {
+    let (Some(path), Some(base)) = (&record.path, record.base_mtime) else {
+        return false;
+    };
+    match fs.metadata(path).await {
+        Ok(Some(metadata)) => metadata.mtime != base,
+        _ => false,
+    }
+}
+
+fn label(offered: &Offered) -> String {
+    let name = match &offered.record.path {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => "untitled".to_string(),
+    };
+    if offered.changed {
+        format!("{name} (file changed since)")
+    } else {
+        name
+    }
+}
+
+fn delete(file: &Path) {
+    match std::fs::remove_file(file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log::error!("could not delete the recovery file {file:?}: {error}"),
+    }
+}
+
+/// Opens `record`'s text as an unsaved buffer in an editor tab of the active workspace of
+/// `window`: its file with the text in place of the file's, or an untitled buffer. Resolves to a
+/// future that finishes once the buffer's own recovery file was written, or at once when the
+/// server holds no buffers.
+async fn restore(
+    record: &RecoveryRecord,
+    window: WindowHandle<MultiWorkspace>,
+    cx: &mut AsyncApp,
+) -> Result<LocalBoxFuture<'static, ()>> {
+    let (workspace, project) = window.read_with(cx, |multi_workspace, cx| {
+        let workspace = multi_workspace.workspace().clone();
+        let project = workspace.read(cx).project().clone();
+        (workspace, project)
+    })?;
+    let buffer = match &record.path {
+        Some(path) => {
+            project
+                .update(cx, |project, cx| project.open_local_buffer(path, cx))
+                .await?
+        }
+        None => project.update(cx, |project, cx| {
+            anyhow::ensure!(
+                project.is_local(),
+                "an untitled buffer needs a local project"
+            );
+            Ok(project.create_local_buffer("", None, true, cx))
+        })?,
+    };
+    let text = record.text.clone();
+    buffer.update(cx, |buffer, cx| {
+        buffer.set_text(text, cx);
+    });
+    window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let pane = workspace.active_pane().clone();
+            workspace.open_project_item::<Editor>(
+                pane,
+                buffer.clone(),
+                true,
+                true,
+                false,
+                false,
+                window,
+                cx,
+            );
+        });
+    })?;
+    let protected = cx.update(|cx| {
+        let enabled = Session::global(cx).is_some_and(|session| session.read(cx).is_enabled());
+        match RecoveryStore::global(cx) {
+            Some(store) if enabled => store.update(cx, |store, cx| {
+                store.track(&buffer, cx);
+                store.write_now(&buffer, cx);
+                store.written().boxed_local()
+            }),
+            _ => futures::future::ready(()).boxed_local(),
+        }
+    });
+    Ok(protected)
 }
