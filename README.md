@@ -2193,6 +2193,14 @@ sticky an agent wrote at the same time is never overwritten.
 | `diagram.palette` | `true` | the tool palette shows when a sketch opens |
 | `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
 | `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
+| `diagram.suggestions.enabled` | `false` | autocomplete suggestions on |
+| `diagram.suggestions.call_cap` | `300` | the most model calls suggestions make |
+| `diagram.suggestions.model` | `claude-haiku-5-5` | the model that makes suggestions |
+| `diagram.suggestions.local_endpoint` | `null` | a local model endpoint; null uses the hosted model |
+| `diagram.suggestions.idle_ms` | `600` | milliseconds after the last edit before a suggestion is asked for |
+| `diagram.suggestions.turns_per_process` | `30` | suggestions one model process answers before a new one starts |
+| `diagram.suggestions.silence_after` | `20` | suggestions shown before going quiet when too few are accepted |
+| `diagram.suggestions.silence_min_accepted` | `1` | the fewest accepted among the last `silence_after` |
 
 They are also on the settings page under Diagrams.
 
