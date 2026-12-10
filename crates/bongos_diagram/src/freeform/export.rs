@@ -30,11 +30,11 @@ use crate::DiagramSettings;
 use crate::actions::{Export, NO_DIAGRAM_MESSAGE, show_toast};
 use crate::freeform::outline_file::{VisibilityCheck, check_visibility};
 use crate::freeform::select;
-use crate::store::artifacts::{DIAGRAM_AUTHOR, hide_draft};
 use crate::paint::{
     self, BORDER_WIDTH, CanvasColors, CanvasScene, Decorations, DrawCommand, EDGE_WIDTH, PaintPlan,
     ViewportTransform, dim,
 };
+use crate::store::artifacts::{DIAGRAM_AUTHOR, hide_draft};
 use crate::view::DiagramView;
 
 /// The room around what is exported, in diagram units.

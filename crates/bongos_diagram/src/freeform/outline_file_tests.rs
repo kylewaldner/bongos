@@ -604,9 +604,7 @@ async fn hidden_notes_lists_the_notes_the_manifest_makes_human_only(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn an_export_of_a_human_only_diagram_is_hidden_before_it_is_written(
-    cx: &mut TestAppContext,
-) {
+async fn an_export_of_a_human_only_diagram_is_hidden_before_it_is_written(cx: &mut TestAppContext) {
     use crate::freeform::export::{ExportFormat, export_to};
 
     init(cx, true);
@@ -621,7 +619,14 @@ async fn an_export_of_a_human_only_diagram_is_hidden_before_it_is_written(
     let (_, view, cx) = open_tab(cx, &temp, &task, work);
     let path = task.join("exports").join("flow.svg");
     let written = cx.update(|_, cx| {
-        export_to(&view, ExportFormat::Svg, "<svg/>".to_string(), 1, path.clone(), cx)
+        export_to(
+            &view,
+            ExportFormat::Svg,
+            "<svg/>".to_string(),
+            1,
+            path.clone(),
+            cx,
+        )
     });
     written.await.unwrap();
 
