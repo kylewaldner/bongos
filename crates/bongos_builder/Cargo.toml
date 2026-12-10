@@ -16,20 +16,25 @@ doctest = false
 anyhow.workspace = true
 bongos_builder_model.workspace = true
 bongos_chat.workspace = true
+bongos_mcp.workspace = true
+bongos_mcp_model.workspace = true
 bongos_project_repo.workspace = true
 bongos_prompts.workspace = true
 bongos_work.workspace = true
 command_palette_hooks.workspace = true
 editor.workspace = true
 fs.workspace = true
+futures.workspace = true
 gpui.workspace = true
 language.workspace = true
 log.workspace = true
 menu.workspace = true
 paths.workspace = true
 project.workspace = true
+serde_json.workspace = true
 settings.workspace = true
 ui.workspace = true
+uuid.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
@@ -38,7 +43,6 @@ bongos_work_model = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
-futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 # Like bongos_prompts: `project` and `workspace` are only lint-clean together under test-support.
@@ -47,7 +51,6 @@ release_channel.workspace = true
 remote = { workspace = true, features = ["test-support"] }
 rpc = { workspace = true, features = ["test-support"] }
 semver.workspace = true
-serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 terminal = { workspace = true, features = ["test-support"] }

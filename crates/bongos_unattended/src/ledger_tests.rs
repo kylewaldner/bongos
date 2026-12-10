@@ -167,6 +167,7 @@ pub(crate) fn rebuild(ledger: &Ledger, id: &str, created: &str, events: &[Event]
                 policy_logs: &logs,
                 refusal_retention_days: 90,
                 task: None,
+                graph_cannot_arrive: None,
             },
         )
         .unwrap()

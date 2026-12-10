@@ -152,7 +152,9 @@ fn the_shipped_set_has_its_definitions_and_every_file_belongs_to_one() {
             "babysit PR",
             "explain PR",
             "PR risk findings",
-            "full PR review"
+            "full PR review",
+            "explain and diagram PR",
+            "diagram code"
         ]
     );
     let paths: BTreeSet<_> = FILES.iter().map(|file| file.path).collect();
@@ -922,7 +924,7 @@ fn a_project_layer_rebalance_overrides_the_shipped_one() {
 }
 
 #[test]
-fn only_eight_shipped_workflows_run_programs_or_waits() {
+fn only_nine_shipped_workflows_run_programs_or_waits() {
     let mut running = BTreeSet::new();
     for file in FILES
         .iter()
@@ -945,6 +947,7 @@ fn only_eight_shipped_workflows_run_programs_or_waits() {
         running,
         [
             "babysit-pr",
+            "explain-diagram-pr",
             "explain-pr",
             "full-pr-review",
             "heal",

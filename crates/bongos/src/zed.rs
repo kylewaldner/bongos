@@ -9,6 +9,8 @@ mod buffers_keymap_tests;
 mod builder_keymap_tests;
 #[cfg(test)]
 mod chat_keymap_tests;
+#[cfg(test)]
+mod diagram_keymap_tests;
 pub mod edit_prediction_registry;
 #[cfg(test)]
 mod emacs_ghost_tests;
@@ -43,6 +45,8 @@ mod linear_keymap_tests;
 mod mark_keymap_tests;
 #[cfg(test)]
 mod markdown_keymap_tests;
+#[cfg(test)]
+mod mcp_keymap_tests;
 #[cfg(test)]
 mod meanings_tests;
 #[cfg(test)]
@@ -836,6 +840,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
         bongos_review::register(workspace);
+        bongos_diagram::register(workspace);
         bongos_lanes::register(workspace);
         bongos_scratch::register(workspace);
         bongos_notes::register(workspace);
@@ -851,6 +856,10 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
+        #[cfg(unix)]
+        bongos_mcp::register_workspace(workspace, cx);
+        #[cfg(unix)]
+        let mcp_status = cx.new(bongos_mcp::status::McpStatus::new);
         let prompts_mode_line = cx.new(|_| bongos_prompts::PromptsModeLine::new());
         let inbox_badge = cx.new(bongos_inbox::InboxBadge::new);
 
@@ -870,6 +879,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(extension_build_status, window, cx);
             status_bar.add_left_item(work_focus, window, cx);
             status_bar.add_left_item(workflow_status, window, cx);
+            #[cfg(unix)]
+            status_bar.add_left_item(mcp_status, window, cx);
             status_bar.add_left_item(prompts_mode_line, window, cx);
             status_bar.add_left_item(diagnostic_summary, window, cx);
             status_bar.add_left_item(active_file_name, window, cx);
@@ -5975,6 +5986,7 @@ mod tests {
                 "decision",
                 "dev",
                 "diagnostics",
+                "diagram",
                 "edit_prediction",
                 "editor",
                 "emacs",
@@ -6011,6 +6023,7 @@ mod tests {
                 "linear",
                 "lsp_tool",
                 "markdown",
+                "mcp",
                 "menu",
                 "minibuffer",
                 "multi_workspace",

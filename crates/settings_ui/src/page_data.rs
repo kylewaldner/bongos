@@ -88,6 +88,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         ),
         project_repository_page(),
         review_page(),
+        diagram_page(),
         chats_page(),
         developer_page(cx),
     ]
@@ -2658,7 +2659,7 @@ fn review_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Workflows",
-                description: "Names of the workflows offered to run on a review. Edit in settings.json. Default: [\"explain PR\", \"PR risk findings\", \"full PR review\"].",
+                description: "Names of the workflows offered to run on a review. Edit in settings.json. Default: [\"explain PR\", \"PR risk findings\", \"full PR review\", \"explain and diagram PR\"].",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -2694,6 +2695,194 @@ fn review_page() -> SettingsPage {
 
     SettingsPage {
         title: "Review mode",
+        items: concat_sections!(@vec, settings_section()).into(),
+    }
+}
+
+/// The Diagrams page: every `diagram.*` setting with its default in the description.
+fn diagram_page() -> SettingsPage {
+    macro_rules! freeform_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("diagram.", stringify!($key))),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.$key.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn settings_section() -> [SettingsPageItem; 14] {
+        [
+            SettingsPageItem::SectionHeader("Diagrams"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Diagrams",
+                description: "Whether diagrams are on. While it is off every diagram command is hidden and only says that diagrams are off. Default: true.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.enabled"),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Direction",
+                description: "Which way a new diagram flows: right or down. Default: \"right\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.direction"),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.direction.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().direction = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Minimap",
+                description: "Whether the minimap is shown. Default: false.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.minimap"),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.minimap.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().minimap = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Review Click Mode",
+                description: "What clicking a box in a review opens: diff, code or ask. The default of each task. Default: \"diff\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.review_click_mode"),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .review_click_mode
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .review_click_mode = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Rebind Debounce Milliseconds",
+                description: "Milliseconds to wait after a change before code bindings are looked up again. Default: 1000.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.rebind_debounce_ms"),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .rebind_debounce_ms
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .rebind_debounce_ms = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Maximum Boxes",
+                description: "The most boxes a diagram shows. Default: 2000.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.max_boxes"),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.max_boxes.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().max_boxes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Generate Workflow",
+                description: "The name of the workflow that generates a diagram. Default: \"diagram code\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.generate_workflow"),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .generate_workflow
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .generate_workflow = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            freeform_item!(
+                "Enable Freeform Diagrams",
+                "Whether freeform diagrams (sketches drawn by hand) are on. While they are off their commands are hidden and a freeform file opens read-only. Default: true.",
+                freeform
+            ),
+            freeform_item!(
+                "Freeform Grid Size",
+                "The snap grid of a freeform diagram, in diagram units. Default: 16.",
+                grid_size
+            ),
+            freeform_item!(
+                "Freeform Snap",
+                "Whether moving and resizing snap to the grid and to nearby boxes. Default: true.",
+                snap
+            ),
+            freeform_item!(
+                "Freeform Palette",
+                "Whether the tool palette shows on a freeform diagram. Default: true.",
+                palette
+            ),
+            freeform_item!(
+                "Freeform Handoff Prompt",
+                "The prompt `diagram: send to chat` starts with on a freeform diagram. Default: \"Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.\".",
+                handoff_prompt
+            ),
+            freeform_item!(
+                "Export Scale",
+                "How many pixels a diagram unit is in a PNG export. Default: 2.",
+                export_scale
+            ),
+        ]
+    }
+
+    SettingsPage {
+        title: "Diagrams",
         items: concat_sections!(@vec, settings_section()).into(),
     }
 }
@@ -13552,6 +13741,45 @@ mod tests {
                 .find(|(listed, _)| *listed == path)
                 .unwrap_or_else(|| panic!("no item for {path}"));
             let default_text = format!("Default: {}.", shown(value));
+            assert!(
+                description.contains(&default_text),
+                "{path}: {description:?} lacks {default_text:?}"
+            );
+        }
+        assert_eq!(keys["enabled"], serde_json::json!(true));
+    }
+
+    /// The Diagrams page has an item for every `diagram.*` key of `default.json`, and each
+    /// description names the default.
+    #[test]
+    fn test_diagram_page_lists_every_key_with_its_default() {
+        let page = diagram_page();
+        assert_eq!(page.title, "Diagrams");
+        let items: Vec<(&str, &str)> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    Some((item.field.json_path()?, item.description))
+                }
+                _ => None,
+            })
+            .collect();
+        let (default, _) = settings::parse_json::<serde_json::Value>(&settings::default_settings());
+        let default = default.expect("default.json parses");
+        let keys = default["diagram"].as_object().unwrap();
+        assert_eq!(items.len(), keys.len(), "{items:?}");
+        for (key, value) in keys {
+            let path = format!("diagram.{key}");
+            let (_, description) = items
+                .iter()
+                .find(|(listed, _)| *listed == path)
+                .unwrap_or_else(|| panic!("no item for {path}"));
+            let shown = match value {
+                serde_json::Value::String(text) => format!("\"{text}\""),
+                other => other.to_string(),
+            };
+            let default_text = format!("Default: {shown}.");
             assert!(
                 description.contains(&default_text),
                 "{path}: {description:?} lacks {default_text:?}"

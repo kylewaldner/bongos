@@ -22,6 +22,14 @@ pub struct RevealTarget {
     pub hunk: Option<usize>,
 }
 
+/// The chip a Review tab shows while it follows a box of a diagram: its title and the places of
+/// the box's hunks, in the order `n` and `p` step through them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeChip {
+    pub title: String,
+    pub hunks: Vec<RevealTarget>,
+}
+
 /// Why a place cannot be revealed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RevealError {

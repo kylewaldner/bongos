@@ -1537,6 +1537,21 @@ mod tests {
     use proto::TypedEnvelope;
 
     #[test]
+    fn url_scheme_is_not_the_stock_zed_scheme() {
+        assert_ne!(BONGOS_URL_SCHEME, "zed");
+        let bundle_script = include_str!("../../../script/bongos/bundle-mac");
+        assert!(
+            bundle_script.contains(&format!("url_scheme=\"{BONGOS_URL_SCHEME}\"")),
+            "script/bongos/bundle-mac must register the {BONGOS_URL_SCHEME} scheme"
+        );
+        let desktop_entry = include_str!("../../../script/bongos/packaging/bongos.desktop.in");
+        assert!(
+            !desktop_entry.contains("x-scheme-handler/zed"),
+            "the desktop entry must not claim the stock zed scheme"
+        );
+    }
+
+    #[test]
     fn linux_desktop_entry_claims_bongos_url_scheme() {
         let template = include_str!("../../../script/bongos/packaging/bongos.desktop.in");
         let mime_line = template

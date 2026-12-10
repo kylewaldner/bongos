@@ -39,7 +39,8 @@ pub use error::{Error, ErrorKind, Result};
 pub use facts::TaskFacts;
 pub use inject::{
     CHAT_ID_LABEL, HandoffParent, RenderInput, handoff_note, render_codex_instructions,
-    render_context, render_env, render_settings, render_system, shell_quote,
+    render_context, render_env, render_settings, render_settings_allowing, render_system,
+    shell_quote,
 };
 pub use list::{
     ChatEntry, ChatLists, chat_lists, display_order, forks_of, read_chats_dir, read_scope_chats,

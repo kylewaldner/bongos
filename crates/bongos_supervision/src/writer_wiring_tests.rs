@@ -3,6 +3,7 @@
 //! on and nothing while it is off, and its router finds the project's store. No run or lane is
 //! live, so no watcher host is started; each test writes only into its own `TempDir`.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_project_repo::{
@@ -11,6 +12,8 @@ use bongos_project_repo::{
 use bongos_supervision_model::alert::AlertLine;
 use bongos_supervision_model::snapshot::{Attention, Lifecycle, Snapshot};
 use bongos_supervision_model::watchers::Target;
+use bongos_wait_graph::WaitGraph;
+use bongos_wait_graph_model::{Edge, EdgeKind, Facts, ItemRef, Mode, Target as GraphTarget};
 use bongos_work::OpenProjectRepos;
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::record::Attention as RunAttention;
@@ -20,8 +23,9 @@ use tempfile::TempDir;
 
 use crate::SupervisionSettings;
 use crate::supervision_dump::dump_text;
+use crate::supervision_participant::SnapshotSource as _;
 use crate::watcher_host::HostPaths;
-use crate::writer_wiring::{SupervisionWriter, init_writer, lifecycle_of};
+use crate::writer_wiring::{EngineSnapshotSource, SupervisionWriter, init_writer, lifecycle_of};
 
 const PROJECT: &str = "project-1";
 
@@ -435,4 +439,77 @@ fn a_running_try_is_a_node_with_its_process_and_times() {
             .iter()
             .all(|node| node.last_output_at.is_none())
     );
+}
+
+/// A wait graph source that answers one task waiting on a running build.
+struct BuildSource;
+
+impl bongos_wait_graph::EdgeSource for BuildSource {
+    fn name(&self) -> String {
+        "fake".into()
+    }
+
+    fn collect(&self, _project: &str, cx: &mut gpui::App) -> gpui::Task<anyhow::Result<Facts>> {
+        let task = ItemRef::Task("a".into());
+        let facts = Facts {
+            items: vec![(task.clone(), "Task a".into())],
+            edges: vec![Edge {
+                from: task,
+                to: GraphTarget::Running {
+                    what: "build".into(),
+                },
+                kind: EdgeKind::Dependency,
+                mode: Mode::All,
+                why: String::new(),
+            }],
+        };
+        cx.spawn(async move |_| Ok(facts))
+    }
+}
+
+fn set_wait_graph(enabled: bool, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.wait_graph.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn observe_fills_arrivals_from_the_published_graph_and_leaves_them_empty_when_off(
+    cx: &mut TestAppContext,
+) {
+    settings(true, cx);
+    let _project = open_project(cx);
+    cx.update(|cx| {
+        WaitGraph::init_with_clock(Arc::new(|| 5_000), cx);
+        WaitGraph::register_source(Rc::new(BuildSource), cx);
+    });
+    set_wait_graph(false, cx);
+    cx.update(|cx| WaitGraph::poke(PROJECT, cx));
+    cx.run_until_parked();
+    let observed = cx.update(|cx| EngineSnapshotSource.observe(PROJECT, cx));
+    assert!(observed.arrivals.is_empty() && observed.cycles.is_empty());
+
+    set_wait_graph(true, cx);
+    let observed = cx.update(|cx| EngineSnapshotSource.observe(PROJECT, cx));
+    assert!(observed.arrivals.is_empty(), "nothing is published yet");
+
+    cx.update(|cx| WaitGraph::poke(PROJECT, cx));
+    cx.run_until_parked();
+    let observed = cx.update(|cx| EngineSnapshotSource.observe(PROJECT, cx));
+    assert!(observed.cycles.is_empty());
+    assert_eq!(observed.arrivals.len(), 1, "{:?}", observed.arrivals);
+    let arrival = &observed.arrivals[0];
+    assert_eq!(arrival.item, "task:a");
+    assert_eq!(arrival.label, "Task a");
+    assert_eq!(arrival.value, "will-arrive");
+    assert_eq!(arrival.tasks, vec!["a".to_string()]);
+
+    set_wait_graph(false, cx);
+    let observed = cx.update(|cx| EngineSnapshotSource.observe(PROJECT, cx));
+    assert!(observed.arrivals.is_empty() && observed.cycles.is_empty());
 }

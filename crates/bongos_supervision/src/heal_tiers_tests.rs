@@ -288,6 +288,8 @@ fn the_model_thresholds_default_to_the_settings_defaults(cx: &mut TestAppContext
         assert_eq!(th.repeat_minutes, watch.repeat_minutes);
         assert_eq!(th.debounce_seconds, watch.debounce.as_secs());
         assert_eq!(th.linger_minutes, watch.linger_minutes);
+        assert_eq!(th.starved_minutes, watch.starved_minutes);
+        assert_eq!(watch.starved_minutes, 60);
         assert_eq!(th.disk_min_bytes, watch.disk_floor.min_bytes);
         assert_eq!(th.disk_min_percent, u64::from(watch.disk_floor.min_percent));
         assert_eq!(th.disk_rearm_percent, u64::from(watch.disk_rearm_percent));

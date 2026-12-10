@@ -491,6 +491,7 @@
       "ctrl-c f S y": "decision::Accept",
       "ctrl-c f S Y": "decision::Overturn",
       "ctrl-c f S i": "supervision::ProgressReport",
+      "ctrl-c f S b": "wait::Explain",
       // Supervision (C-c f S): healing, watchers, rolling changes and overruns, beside the
       // unattended-runs keys above. `C-c f S` alone is bound to nothing.
       "ctrl-c f S S": "supervision::Show",
@@ -525,6 +526,9 @@
       "ctrl-c n o": "notes::OpenDefault",
       "ctrl-c n d": "notes::SetDefault",
       "ctrl-c n i": "notes::InsertReference",
+      // IDE MCP server (C-c m): the call log and the list of tools.
+      "ctrl-c m l": "mcp::ShowLog",
+      "ctrl-c m t": "mcp::ShowTools",
       // Review (C-c r): the commands act on the active Review tab.
       "ctrl-c r s": "review::Start", // start a review of a pull request
       "ctrl-c r o": "review::Open", // open the Review tab of the task
@@ -559,6 +563,20 @@
       "ctrl-c r ;": "review::ToggleAllFiles", // one file or all files in the diff
       "ctrl-c r e": "review::ExpandContext", // show more lines around the hunk
       "ctrl-c w r": "task::NewReview", // review a pull request of a new task
+      "ctrl-c r m": "review::SetNodeClick", // what clicking a box of a diagram opens
+      "ctrl-c r y": "review::ShowInDiagram", // show the file at the cursor in the diagram
+      // Diagrams (C-c d). The rest are in the command palette.
+      "ctrl-c d g": "diagram::Generate", // draw a diagram of the selection or the file
+      "ctrl-c d G": "diagram::Regenerate", // draw the open diagram again, keeping its notes
+      "ctrl-c d o": "diagram::Open", // open a diagram
+      "ctrl-c d l": "diagram::List", // the diagrams of the task
+      "ctrl-c d c": "diagram::SendToChat", // send the diagram's notes to the task's chat
+      "ctrl-c d f": "diagram::RevealFiles", // the diagram's files in the file manager
+      "ctrl-c d h": "diagram::ToggleHumanOnly", // keep the diagram from chat sessions, or share it
+      "ctrl-c d n": "diagram::NewFreeform", // a new empty freeform diagram
+      "ctrl-c d r": "diagram::ConvertToReview", // turn a freeform diagram into a review diagram
+      "ctrl-c d e": "diagram::Export", // export the diagram as SVG or PNG
+      "ctrl-c d b": "diagram::Rebind", // rebind a box of the diagram to the code at point
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
     },
   },
@@ -586,6 +604,150 @@
     "bindings": {
       "ctrl-c ctrl-c": "review::SaveInput",
       "ctrl-c ctrl-k": "review::CancelInput",
+    },
+  },
+  {
+    // The tab of a diagram: the canvas owns the single letters. Keep this block after the
+    // `Workspace` block above.
+    "context": "DiagramCanvas",
+    "bindings": {
+      "tab": "diagram::SelectNextBox",
+      "shift-tab": "diagram::SelectPreviousBox",
+      "up": "diagram::SelectUp",
+      "down": "diagram::SelectDown",
+      "left": "diagram::SelectLeft",
+      "right": "diagram::SelectRight",
+      "f": "diagram::FollowEdgeOut",
+      "B": "diagram::FollowEdgeIn",
+      "^": "diagram::SelectParent",
+      "v": "diagram::SelectFirstChild",
+      "+": "diagram::Expand",
+      "-": "diagram::Collapse",
+      "*": "diagram::ExpandAll",
+      "_": "diagram::CollapseAll",
+      "o": "diagram::OpenCode",
+      "O": "diagram::OpenDiff",
+      "enter": "diagram::Focus",
+      "n": "diagram::AddNote",
+      "N": "diagram::ShowNotes",
+      "L": "diagram::AutoLayout", // C-u L clears the pins
+      "0": "diagram::Fit",
+      ".": "diagram::FitSelection",
+      "ctrl-s": "diagram::SearchBoxes",
+      "m": "diagram::ToggleMinimap",
+      "t": "diagram::ToggleDirection",
+      "!": "diagram::ListStale",
+      "b": "diagram::Rebind", // C-u b rebinds every moved box
+      "P": "diagram::AcceptProposals",
+      "ctrl-b": "diagram::PanLeft",
+      "ctrl-f": "diagram::PanRight",
+      "ctrl-p": "diagram::PanUp",
+      "ctrl-n": "diagram::PanDown",
+      "ctrl-shift-b": "diagram::PanLargeLeft",
+      "ctrl-shift-f": "diagram::PanLargeRight",
+      "ctrl-shift-p": "diagram::PanLargeUp",
+      "ctrl-shift-n": "diagram::PanLargeDown",
+      "ctrl-+": "diagram::ZoomIn",
+      "ctrl-=": "diagram::ZoomIn",
+      "ctrl--": "diagram::ZoomOut",
+      "escape": "diagram::ClearSelection",
+      "q": "diagram::Close",
+    },
+  },
+  {
+    // A freeform diagram: the canvas keys of a sketch. Keep this block after the `DiagramCanvas`
+    // block, which it outranks (`b` is a new box here and a rebind in a review diagram).
+    "context": "DiagramCanvas && freeform",
+    "bindings": {
+      "v": "diagram::SelectTool",
+      "t": "diagram::TextTool",
+      "a": "diagram::ArrowTool",
+      "g": "diagram::Group", // group the selected boxes
+      "n": "diagram::NoteTool",
+      "b": "diagram::NewBox", // a new box, and the box tool stays active
+      "p": "diagram::TogglePalette",
+      "k": "diagram::SetKind",
+      "l": "diagram::EditLabel",
+      "y": "diagram::ArrowStyle",
+      "r": "diagram::ReverseArrow",
+      "c": "diagram::Connect",
+      "C": "diagram::Disconnect",
+      "-": "diagram::Collapse",
+      "+": "diagram::Expand",
+      "L": "diagram::AutoLayout",
+      "0": "diagram::Fit",
+      ";": "diagram::ToggleSnap",
+      "ctrl-enter": "diagram::NewBox",
+      "tab": "diagram::NewConnectedBox",
+      "ctrl-tab": "diagram::NewBranchBox",
+      "shift-tab": "diagram::ReturnToSource",
+      "delete": "diagram::DeleteSelection",
+      "backspace": "diagram::DeleteSelection",
+      "ctrl-a": "diagram::SelectAll",
+      "alt-w": "diagram::CopySelection",
+      "ctrl-w": "diagram::CutSelection",
+      "ctrl-y": "diagram::PasteClipboard",
+      "ctrl-d": "diagram::DuplicateSelection",
+      "ctrl-/": "diagram::UndoEdit",
+      "ctrl-?": "diagram::RedoEdit",
+      "ctrl-x u": "diagram::UndoTree",
+      "shift-up": "diagram::ResizeUp",
+      "shift-down": "diagram::ResizeDown",
+      "shift-left": "diagram::ResizeLeft",
+      "shift-right": "diagram::ResizeRight",
+      "ctrl-shift-up": "diagram::FineResizeUp",
+      "ctrl-shift-down": "diagram::FineResizeDown",
+      "ctrl-shift-left": "diagram::FineResizeLeft",
+      "ctrl-shift-right": "diagram::FineResizeRight",
+      "enter": "diagram::EditTitle",
+      "escape": "diagram::ClearSelection", // back to the select tool, and nothing selected
+      "ctrl-c d a l": "diagram::AlignLeft",
+      "ctrl-c d a r": "diagram::AlignRight",
+      "ctrl-c d a t": "diagram::AlignTop",
+      "ctrl-c d a b": "diagram::AlignBottom",
+      "ctrl-c d a c": "diagram::AlignCenter",
+      "ctrl-c d d h": "diagram::DistributeHorizontal",
+      "ctrl-c d d v": "diagram::DistributeVertical",
+    },
+  },
+  {
+    // The title of a box being typed in a freeform diagram: Tab, C-Tab, Up and Down commit it and
+    // make the next box, Esc commits it and C-k picks the kind. The editor inside is named so these
+    // outrank its own keys.
+    "context": "DiagramTitleEdit > Editor",
+    "bindings": {
+      "escape": "diagram::ClearSelection",
+      "tab": "diagram::NewConnectedBox",
+      "ctrl-tab": "diagram::NewBranchBox",
+      "shift-tab": "diagram::ReturnToSource",
+      "up": "diagram::NewSiblingUp",
+      "down": "diagram::NewSiblingDown",
+      "ctrl-k": "diagram::SetKind",
+    },
+  },
+  {
+    // The canvas while focus mode is on (the strip or the whole diagram next to the code and the
+    // note). Keep this block after the `DiagramCanvas` block, which it outranks.
+    "context": "DiagramCanvas && DiagramFocus",
+    "bindings": {
+      "]": "diagram::FocusNext",
+      "[": "diagram::FocusPrevious",
+      "^": "diagram::FocusParent",
+      "v": "diagram::FocusChild",
+      "s": "diagram::ToggleStrip",
+      "escape": "diagram::ExitFocus",
+    },
+  },
+  {
+    // The prompt of a search of the boxes of a diagram: C-s and C-r go to the next and the previous
+    // match, M-r switches between a plain and a regular expression search. RET and C-g are the
+    // minibuffer's. The prompt is in the minibuffer strip or a centered modal, so the context does
+    // not name `Minibuffer`.
+    "context": "DiagramSearch > Editor",
+    "bindings": {
+      "ctrl-s": "diagram::SearchNext",
+      "ctrl-r": "diagram::SearchPrevious",
+      "alt-r": "diagram::ToggleSearchRegexp",
     },
   },
   {

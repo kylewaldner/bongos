@@ -21,7 +21,7 @@ use futures::channel::mpsc;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use settings::Settings as _;
 use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, v_flex};
@@ -30,7 +30,7 @@ use workspace::item::{Item, ItemEvent};
 
 use crate::LanesSettings;
 use crate::lane_control::{LanesStatus, status_from_read};
-use crate::lanes_rows::{LanesViewRows, RowFacts, lanes_view_rows, time_in_job};
+use crate::lanes_rows::{LanesViewRows, RowFacts, lanes_view_rows_with, time_in_job};
 use crate::read_modes::{load, read_pick_state};
 use crate::wait_text::{WaitTextFn, WaitTextFormatters};
 
@@ -58,6 +58,10 @@ pub trait LanesViewSection {
     /// The view's point moved to row `row` of this section, or left it (`None`), so a handler
     /// attached in [`Self::decorate`] knows which row it acts on.
     fn point_at(&self, _row: Option<usize>) {}
+    /// The key of the wait-graph item row `row` stands for, which `wait: explain` explains.
+    fn explain_item(&self, _row: usize) -> Option<String> {
+        None
+    }
 }
 
 /// What a key on a section's row asks for.
@@ -201,6 +205,11 @@ pub trait LanesSource {
     fn exemption_text(&self, _exemption: &bongos_lanes_model::AreaExemption, _cx: &App) -> String {
         String::new()
     }
+    /// What the wait graph says of a task, appended to its lane's wait. `None` for a source with
+    /// no graph, with the graph off, or for a task the graph does not know.
+    fn arrival(&self, _task: &TaskId, _cx: &App) -> Option<bongos_work::ItemArrival> {
+        None
+    }
     /// A stream that yields whenever the lanes' state changed, so the view reads again. `None`
     /// for a source that cannot tell.
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
@@ -246,6 +255,10 @@ impl LanesSource for StoreLanes {
             Some(graph) => exemption.text(&graph),
             None => format!("allowed in area `{}`", exemption.tag),
         }
+    }
+
+    fn arrival(&self, task: &TaskId, cx: &App) -> Option<bongos_work::ItemArrival> {
+        bongos_work::task_arrival(&self.repo.location().id, &task.0, cx)
     }
 
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
@@ -312,6 +325,9 @@ pub struct LanesView {
     clock: Rc<dyn Fn() -> DateTime<Utc>>,
     _dry_task: Option<Task<()>>,
     _changes_task: Option<Task<()>>,
+    /// Rebuilds the rows when the wait graph publishes, so an arrival changes within one update
+    /// even when no lanes event comes (a pool release).
+    _graph_subscription: Option<Subscription>,
 }
 
 impl LanesView {
@@ -345,8 +361,13 @@ impl LanesView {
             clock,
             _dry_task: None,
             _changes_task: None,
+            _graph_subscription: None,
         };
         view.refresh(cx);
+        let this = cx.weak_entity();
+        view._graph_subscription = bongos_wait_graph::WaitGraph::observe(cx, move |cx| {
+            this.update(cx, |this, cx| this.rebuild(cx)).ok();
+        });
         cx.observe_global::<SectionsChanged>(|this, cx| this.refresh(cx))
             .detach();
         view._changes_task = view.source.changes().map(|mut changes| {
@@ -416,7 +437,7 @@ impl LanesView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         if let Some(status) = &self.status {
             let source = &self.source;
-            let mut rows = lanes_view_rows(
+            let mut rows = lanes_view_rows_with(
                 status,
                 &RowFacts {
                     goal: &|task| source.goal(task, cx),
@@ -425,6 +446,7 @@ impl LanesView {
                 },
                 self.dry.as_ref(),
                 &WaitTextFormatters::global(cx),
+                &|task| source.arrival(task, cx),
             );
             let now = (self.clock)();
             for row in &mut rows.rows {
@@ -464,6 +486,46 @@ impl LanesView {
             rows.extend((0..section.rows.len()).map(|row| PointRow::Section(index, row)));
         }
         rows
+    }
+
+    /// The wait-graph item key of the row the point is on, if the row stands for one.
+    pub fn point_item(&self) -> Option<String> {
+        use bongos_wait_graph::ItemRef;
+        let rows = self.rows.as_ref();
+        match self.point()? {
+            PointRow::Lane(index) => {
+                let row = rows?.rows.get(index)?;
+                Some(match (&row.task, &row.run) {
+                    (Some(task), _) => ItemRef::Task(task.0.clone()),
+                    (None, Some(run)) => ItemRef::Run(run.clone()),
+                    (None, None) => ItemRef::Lane(row.id.to_string()),
+                })
+                .map(|item| item.key())
+            }
+            PointRow::NeedsYou(index) => {
+                let row = rows?.needs_you.get(index)?;
+                Some(match &row.task {
+                    Some(task) => ItemRef::Task(task.0.clone()),
+                    None => ItemRef::Lane(row.lane.to_string()),
+                })
+                .map(|item| item.key())
+            }
+            PointRow::Section(section, row) => {
+                self.sections.get(section)?.section.explain_item(row)
+            }
+        }
+    }
+
+    /// `wait: explain` on the row the point is on; a row that is no item lets the workspace ask.
+    fn explain_point(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if bongos_wait_graph::explain_requested(cx) {
+            cx.propagate();
+            return;
+        }
+        match self.point_item() {
+            Some(item) => bongos_wait_graph::request_explain(item, window, cx),
+            None => cx.propagate(),
+        }
     }
 
     /// The row the point is on.
@@ -719,6 +781,11 @@ impl Render for LanesView {
             .on_action(cx.listener(|this, _: &lanes_view::OpenRun, _, cx| this.open_run(cx)))
             .on_action(cx.listener(|this, _: &lanes_view::DryRun, _, cx| this.dry_run(cx)))
             .on_action(cx.listener(|this, _: &lanes_view::Refresh, _, cx| this.refresh(cx)))
+            .on_action(
+                cx.listener(|this, _: &bongos_wait_graph::Explain, window, cx| {
+                    this.explain_point(window, cx)
+                }),
+            )
             .size_full()
             .overflow_y_scroll()
             .children(lines)

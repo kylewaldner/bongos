@@ -244,6 +244,39 @@ launch.
   the archive and keeps it. Only `chat: delete` removes a record, and the CLIs' own transcripts are
   never touched.
 
+## IDE MCP server
+
+bongos runs an MCP server that lets agent sessions call back into the IDE: eleven tools to read the
+session's context, list and create tasks, move a task's stage, add and read notes, list chats,
+read and annotate diagrams, propose tasks (`propose_tasks`), and (workflow steps only) report a
+step's outcome. It is on by default;
+set `mcp.enabled` to `false` to turn it off (no socket is opened, and agent sessions get no IDE
+tools).
+
+- **Local only.** Each bongos process listens on one Unix socket and never on TCP:
+  `$XDG_RUNTIME_DIR/bongos/mcp-<pid>.sock`, else `<data dir>/run/mcp-<pid>.sock` (always the
+  latter with `--user-data-dir`). The directory is mode `0700` (refused if it is a symlink or open
+  to others), the socket is mode `0600`, a connection from another user is dropped, and every
+  connection must present a session token. Two instances never share a socket, a log or a token.
+- **Sessions get it for free.** A chat is launched with `--mcp-config` naming a `bongos-mcp.json`
+  in its launch directory, and a workflow agent node gets the same, each with its own token, so
+  writes are attributed to that chat or step.
+- **Attaching another client.** `mcp: show setup` prints the command, for example
+  `claude mcp add bongos -- <path to bongos> --mcp-bridge`. The bridge relays MCP over stdio to the
+  socket: it takes the single running instance's socket and the manual token from
+  `<data dir>/mcp/manual-token` (mode `0600`, made by the first `mcp: show setup`), or
+  `BONGOS_MCP_SOCKET` and `BONGOS_MCP_TOKEN` when set; with several instances running, set those
+  or add `--user-data-dir <dir>` before `--mcp-bridge`. A wrong token is refused and logged. A task
+  such a client creates in a project repository is a proposed change until you approve it with
+  `project: approve`.
+- **Call log and toggles.** Every call, refusal and refused connection is logged, in memory and in
+  `<data dir>/mcp/log.jsonl` (mode `0600`, the last 1000 entries). `C-c m l` (`mcp: show log`)
+  opens it, as does the `MCP <clients>` item in the status bar. `C-c m t` (`mcp: show tools`)
+  lists each tool, read or write, and what it does. In the command palette only,
+  `mcp: toggle write tools` refuses or allows the write tools until the next start, and
+  `mcp: restart server` restarts the server, keeping the socket path so bridges reconnect. The
+  `C-c m` keys are in the Emacs keymap; other profiles have their own (see `docs/keybindings.md`).
+
 ## Prompt editor
 
 `prompts.txt`, the file beside a task or project that its chat reads prompts from, gets an editing
@@ -302,11 +335,15 @@ A new task starts with one todo, `plan`. A plan chat looks at the task and write
 text file that lays out the tasks below it; you read it one level at a time, edit it, preview it and
 apply it. It is on by default; `task_builder.enabled` set to `false` turns it off (new tasks get their
 kind's todos as before, nothing is added to a chat's context, nothing applies on its own, and the
-commands are hidden). Proposals are plain files, so they can still be written and edited.
+commands are hidden). Proposals are plain files, so they can still be written and edited. The
+agent in a chat or workflow step proposes through the `propose_tasks` tool, which takes the task
+tree as JSON and saves it as the next proposal; a cycle or other error comes back as the tool's
+error, naming the tasks, and nothing is saved. A chat can still write a proposal as a text file; see
+`task_builder.chat_text_proposals` below.
 
 ```text
 <task dir>/proposals/<n>.proposal.txt     proposal n for that task (the root), numbered from 1, never overwritten
-~/.bongos/task-builder/format.txt         the format, written by bongos for chats to read
+~/.bongos/task-builder/format.txt         the format, written by bongos for editing a proposal by hand
 ```
 
 ```text
@@ -333,11 +370,13 @@ task billing: implement proration for billing | id 0196f1c2-7c1e-7a8b-9d55-2f6c0
   task; anything on the way to that result (implement, review, tests, CI) is a todo of that task. A
   leaf names one result, so two `result` lines on a leaf are an error, a group has no todos, and
   more than `task_builder.todo_warning` (default 8) todos on a leaf is a warning. A plan chat is
-  told the test, the format and the task's tree; any other chat gets a pointer to the format.
+  told the test, the rules, to use `propose_tasks` and the task's tree; any other chat gets a short
+  note that it can propose.
 - **Keys (Emacs keymap only).** `C-c w b` plans the task at point (starts its plan chat, or shows
-  the one it has, and pastes "Plan this task and write proposal <n>"), `C-c w B` proposes: it writes
-  the next proposal for the shown chat's task, pre-filled with the task's tree, and pastes a line
-  into the chat for you to finish (it also works in a chat terminal), `C-c w v` shows the proposal
+  the one it has, and pastes "Plan this task and propose it with the propose_tasks tool"), `C-c w B` proposes: with a chat
+  shown (it also works in a chat terminal) it pastes a line telling the chat to use `propose_tasks`
+  and writes no file; without one it writes the next proposal for the task at point, pre-filled
+  with the task's tree, to edit by hand, `C-c w v` shows the proposal
   one level at a time (`enter` goes into a task, `^` goes up), `C-c w V` opens the file, `C-c w A`
   previews and applies it and `C-c w X` rejects it. `task: new without plan` and `task: toggle auto
   apply` have no key; find them in the command palette.
@@ -352,9 +391,13 @@ task billing: implement proration for billing | id 0196f1c2-7c1e-7a8b-9d55-2f6c0
 - **Safe re-apply.** A proposal applied as it is cannot be applied twice. Edit the file and it is
   pending again. Tasks are matched by `id` (a line without one is new), so edit the tree `C-c w B` prints, which carries every `id`, rather than a copy that lacks them.
   Reject keeps the file and records it, so it stops waiting; an applied proposal cannot be rejected.
-- **Auto-apply.** A proposal whose header says `by chat <id>` applies on its own, and is logged in
-  the root's history and a toast, when that chat's task is the root or an ancestor of it, the root's
-  plan is done, it has no error, and it only adds or edits: no `drop`, move, kept line, rename of
+- **Text proposals.** `task_builder.chat_text_proposals` is what happens to a proposal a chat
+  writes as a text file instead of calling the tool: `accept` (the default) reads it, shows it and
+  waits for you to apply it, and `refuse` rejects it with an error. A text file never applies on
+  its own, whatever its `by` header says: the header grants nothing.
+- **Auto-apply.** A proposal made with `propose_tasks` applies on its own, and is logged in
+  the root's history and a toast, when the root lies in the calling chat's own subtree (the chat's
+  task is the root or an ancestor of it), the root's plan is done, it has no error, and it only adds or edits: no `drop`, move, kept line, rename of
   the root or split without a marked keeper. Anything else, and every proposal by you or a
   workflow, waits and shows as "needs you" on the root and its ancestors. `task_builder.auto_apply`
   (default `true`) is the switch, and `task: toggle auto apply` sets `auto_apply_proposals` in the
@@ -1056,10 +1099,37 @@ Commands under `C-c f S`, in the Emacs keymap:
 | `C-c f S y` | Accept a decision (`decision::Accept`) |
 | `C-c f S Y` | Overturn a decision (`decision::Overturn`) |
 | `C-c f S i` | Run the progress report (`supervision::ProgressReport`) |
+| `C-c f S b` | Explain why an item waits (`wait::Explain`) |
 
 Keys in the Ledger view: `tab` and `shift-tab` move between tabs, `enter` opens a row (expands a job),
 `e` probes the wait now, `a` answers the question the run waits on, `y` accepts a decision, `Y`
 overturns it, and `g` refreshes.
+
+## Wait graph and starvation
+
+The wait graph records what every waiting thing waits on: tasks, runs, lanes, pool holds and requests,
+and queue items. It reads the lane picker, the pools and the runs, and says for each waiting item
+whether what it waits for will arrive:
+
+- **will arrive**: it waits for running work, a timer or a run that can still finish.
+- **needs you**: the chain ends at a person, such as a gate, a question or a halted task.
+- **cannot arrive**: nothing can finish it, for example a cycle of waits, a pin to a lane that is not in
+  the lane table, or a task no dispatch rule gives a workflow. The row says why and names the chain.
+
+The verdict shows beside the wait text in the Blockers buffer, the Lanes view, the Runs panel and
+`bongos lanes status`. `C-c f S b` (`wait: explain`) opens the full chain of one item in a read-only
+buffer, and `bongos wait explain <item>` prints the same (`--json` for data). In the Blockers buffer it
+explains the blocker at point. A cycle lists the commands that break it, such as `task: drop` on the
+holder, an `[[exempt]]` entry in the lane table, or `pool: release`; bongos only names them and never
+runs one.
+
+The `starved` watcher (see "Watchers") raises one alert for a cycle, and one for an item that cannot
+arrive for over `supervision.watch.starved_minutes` (60 by default) or that needs you for longer than
+its run should. The alert names the item, its chain and its age, and comes again after
+`supervision.watch.repeat_minutes` while it holds. An item that will arrive never raises it.
+
+`wait_graph.enabled` turns the graph on. It is on by default; with `"wait_graph": { "enabled": false }`
+nothing is collected, the rows keep their plain wait text and `wait: explain` says the graph is off.
 
 ## Supervision
 
@@ -2026,6 +2096,150 @@ saves the summary as a draft and `C-g` closes it.
 
 **Privacy.** bongos itself contacts GitHub only through `gh` and git: every `gh api` call names
 `github.com`, `GH_HOST` is ignored, and bongos never reads or stores a token.
+
+## Diagrams
+
+A diagram is a canvas of boxes and arrows, each box bound to code. It opens as a tab.
+
+- `C-c d g` draws a diagram of the selection, else the symbol or file at point. It runs the
+  `diagram code` workflow (`diagram.generate_workflow`). `C-u C-c d g` asks for a prompt first.
+- `C-c d G` draws the open diagram again from its saved prompt and scope. Notes, pins and collapsed
+  state of boxes that still exist are kept; notes of boxes that vanished move to Unattached.
+- `C-c d o` opens a diagram, `C-c d l` lists the task's diagrams, `C-c d c` sends its notes to the
+  task's chat, `C-c d f` shows its files, `C-c d h` keeps it from chat sessions or shares it.
+
+### Canvas keys
+
+| Keys | Action |
+| --- | --- |
+| `Tab` `S-Tab` | next, previous box |
+| arrows | select the box above, below, left, right |
+| `f` `B` | follow an arrow out of, into the box |
+| `^` `v` | parent, first child |
+| `+` `-` `*` `_` | expand, collapse, expand all, collapse all |
+| `o` `O` | open the box's code, its diff |
+| `RET` | focus mode |
+| `n` `N` | add a note, show the notes |
+| `L` | auto layout (`C-u L` clears the pins) |
+| `0` `.` | fit the diagram, fit the selection |
+| `C-s` | search the boxes; in the prompt `C-s` `C-r` next and previous, `M-r` plain or regexp |
+| `m` `t` | minimap, flip the direction |
+| `!` `b` | list moved and stale boxes, rebind a box to its moved code (`C-u b`: every moved box) |
+| `P` | accept an agent's proposals |
+| `C-b` `C-f` `C-p` `C-n` | pan (with `Shift`, a large step) |
+| `C-+` `C--` | zoom in, out |
+| `Esc` `q` | clear the selection, close |
+
+### Focus mode
+
+`RET` puts the box's code and its note next to the diagram (or a strip of it). `]` `[` go to the
+next and previous box, `^` `v` to the parent and child, `s` toggles the strip, `n` writes the box's
+note and puts the cursor in it in the note pane, and `Esc` leaves.
+
+### Notes
+
+A note is a Markdown file, `notes/<slug>/<box-id>.md` in the task directory. It starts with a
+`# Title` heading and a header line (`diagram: ... · box: ... · code: path:1-9`); only that line is
+ever rewritten. A note whose box is gone is never deleted: it lists under Unattached.
+
+### Files
+
+Diagrams live in the task directory as `diagrams/<slug>.canvas`, a [JSON Canvas](https://jsoncanvas.org)
+file. Other tools see plain boxes and arrows; a `bongos` object on the file and on each box holds
+the title, direction, how it was generated, and per box its code (path, lines, symbol, snippet and
+whether it is `ok`, `moved` or `stale`), PR hunks, parent, pin and note. Keys bongos does not know
+are kept. Writes are atomic and re-read the file first, so edits made outside survive. An agent
+proposes boxes in `diagrams/<slug>.proposed.json`; they show dimmed, and `P` adds them as ordinary
+boxes without touching the ones you have (a proposal whose id is taken is skipped).
+
+### In a review
+
+The review start dialog lists `explain and diagram PR` as row 4 (key `4`) in the default
+`review.workflows`. It explains the PR and writes `diagrams/pr-structure.canvas`. The Review tab
+shows a chip `from diagram: <title>` while it follows a box, and `n` `p` step through that box's
+hunks. What a click on a box opens is `diagram.review_click_mode`: `diff` (default), `code` or
+`ask` (which currently shows the diff). `C-c r m` cycles the mode for the task and `C-c r y` shows
+the box for the hunk at the cursor.
+
+### Privacy
+
+Diagrams, notes and proposals are files on your machine; the diagram code makes no network
+calls (workflow agents still reach their model provider). `C-c d h` makes a diagram, its notes
+and the drafts the workflow wrote for it (`diagram-draft-<slug>.json`) human-only: an agent asking for it gets the answer it would get for a diagram that does not exist, and
+`C-c d c` refuses to send it. Of a shared diagram an agent sees only the shared notes. Human-only
+files are left out of the artifact list given to agents. `diagram.enabled: false` hides every
+diagram command, which then says "Diagrams are off (diagram.enabled)", and stops review diagrams.
+The other `diagram` settings are `direction`, `minimap`, `rebind_debounce_ms` and `max_boxes`.
+
+## Freeform diagrams
+
+A freeform diagram is a sketch drawn by hand: boxes, arrows and groups on an empty canvas, with no
+code behind them. `C-c d n` asks for a title and opens a new one in the current task
+(`diagrams/<slug>.canvas`, with `kind: freeform`). It is the same JSON Canvas file as a review
+diagram. `C-c d b` binds the selected box to the lines selected in a code editor, and `C-c d r`
+turns the sketch into a review diagram once a box is bound (it says so when none is).
+
+### Keys
+
+These work on a freeform canvas. The other keys of a review diagram work there too, except `v` `t` `n` `b` `RET` `Tab` and `S-Tab`, which a freeform canvas takes for itself.
+
+| Keys | Action |
+| --- | --- |
+| `v` `t` `a` `g` `n` | select, text, arrow, group, note tool (`g` with boxes selected wraps them in a group) |
+| `b` `C-RET` | new box, which also makes the box tool active; `C-RET` beside the selected box |
+| `Tab` `C-Tab` `S-Tab` | new box connected from the selected one, a branch across the flow, back to the source (its title is edited, so `Up` and `Down` make a sibling of it) |
+| `Up` `Down` in a title | on the first or last line, a sibling box across the flow; `C-k` asks the kind of the box, `Esc` ends the edit |
+| `p` | show or hide the tool palette |
+| `k` `l` `y` `r` | set the kind, edit the label of an arrow, arrow style, reverse the arrow |
+| `c` `C` | connect, disconnect two boxes |
+| `RET` | edit the title |
+| `-` `+` | collapse, expand a group |
+| `L` `0` `;` | auto layout, fit, snap on or off |
+| `M-w` `C-w` `C-y` `C-d` | copy, cut, paste, duplicate (a paste keeps the arrows among the boxes copied) |
+| `C-/` `C-?` `C-x u` | undo, redo, the undo tree |
+| `S-` arrows, `C-S-` arrows | resize by a grid step, by one unit |
+| `C-c d a` `l` `r` `t` `b` `c` | align left, right, top, bottom, center |
+| `C-c d d` `h` `v` | distribute horizontally, vertically |
+| `Esc` | the select tool, nothing selected |
+| `Delete` `Backspace` | delete the selection |
+
+The mouse works with the tools of the palette: a drag with the box or group tool draws one, a drag
+from box to box with the arrow tool draws an arrow, a double click on an arrow asks for its label.
+Dragging a box keeps its arrows attached, and moving a group moves its boxes. The note tool on a box
+adds the box's note (`notes/<slug>/<box-id>.md`); on empty canvas it writes a sticky note,
+`notes/<slug>/sticky-<n>.md`, which takes the first number not used by a file in the folder, so a
+sticky an agent wrote at the same time is never overwritten.
+
+### Settings
+
+| Setting | Default | |
+| --- | --- | --- |
+| `diagram.freeform` | `true` | freeform diagrams on; off hides their commands |
+| `diagram.grid_size` | `16` | the snap grid, in diagram units |
+| `diagram.snap` | `true` | moving and resizing snap to the grid and to nearby boxes |
+| `diagram.palette` | `true` | the tool palette shows when a sketch opens |
+| `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
+| `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
+
+They are also on the settings page under Diagrams.
+
+### Export
+
+`C-c d e` exports the diagram in view (a review diagram too) as SVG or PNG: it asks for the format,
+for the whole diagram or the selection when something is selected, and for a path
+(`exports/<slug>.svg` or `.png` in the task directory first); a file that exists asks before it is
+replaced. The picture covers the boxes and arrows with a margin of 16 units, and a PNG is the SVG
+at `diagram.export_scale` times its size.
+
+### Send to chat
+
+`C-c d c` on a sketch asks which of the task's running chats gets it, or starts a new Claude or
+Codex session, and then asks for the message: the path of the canvas, of its outline and of its
+notes, followed by `diagram.handoff_prompt`. `RET` sends and submits it. The outline,
+`diagrams/<slug>.outline.md`, is written from the canvas whenever it changes (it says so on its first
+line and is never to be edited): every box, arrow, group and note, with kinds, labels and the
+decisions a box still needs. A human-only sketch (`C-c d h`) is refused, and its outline and sticky
+notes are human-only from the moment they exist.
 
 ## Rich markdown
 

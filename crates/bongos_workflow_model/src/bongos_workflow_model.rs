@@ -27,7 +27,9 @@ pub mod template;
 pub mod unsandboxed;
 pub mod validate;
 
-pub use definition::{Definition, ParseError, ResultMode, Risk, StepKind, Warning, parse};
+pub use definition::{
+    Definition, McpScope, OutcomeChannel, ParseError, ResultMode, Risk, StepKind, Warning, parse,
+};
 pub use env::{EnvEdit, SecretEnvValue};
 pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failure_key};
 pub use inputs::{InputValue, resolve};

@@ -2931,6 +2931,9 @@
     "auto_apply": true,
     // The number of todos on a task after which the builder suggests splitting it.
     "todo_warning": 8,
+    // What to do with a proposal a chat wrote as a text file: "accept" reads it, shows it and
+    // waits for you to apply it; "refuse" rejects it with an error.
+    "chat_text_proposals": "accept",
   },
   "linear": {
     // Whether the Linear sync is on. It is on by default, and a task that is not linked to
@@ -3056,6 +3059,11 @@
     "enabled": true,
     // Whether a tray icon shows while the server runs without a window.
     "tray": true,
+  },
+  "mcp": {
+    // Whether the IDE MCP server is on. On by default. While it is off, no socket is opened
+    // and agent sessions get no IDE tools.
+    "enabled": true,
   },
   "lanes": {
     // Whether lanes are on. On by default. While it is off, no engine host starts and it only
@@ -3193,10 +3201,41 @@
     // Glob patterns of generated files, which start collapsed.
     "generated_patterns": ["*.lock", "package-lock.json", "*.min.js", "*.snap"],
     // Names of the workflows offered to run on a review.
-    "workflows": ["explain PR", "PR risk findings", "full PR review"],
+    "workflows": ["explain PR", "PR risk findings", "full PR review", "explain and diagram PR"],
     // The folder holding the git mirrors of reviewed repositories. Null means the review
     // folder under the data directory.
     "mirror_dir": null,
+  },
+  "diagram": {
+    // Whether diagrams are on. While false every diagram command is hidden and only says
+    // "Diagrams are off (diagram.enabled)".
+    "enabled": true,
+    // Which way a diagram flows: "right" or "down".
+    "direction": "right",
+    // Whether the minimap is shown.
+    "minimap": false,
+    // What clicking a box in a review opens: "diff", "code" or "ask". It is the default of each
+    // task; `review: set node click` keeps a choice per task. Outside a review a click opens code.
+    "review_click_mode": "diff",
+    // Milliseconds to wait after a change before code bindings are looked up again.
+    "rebind_debounce_ms": 1000,
+    // The most boxes a diagram shows.
+    "max_boxes": 2000,
+    // The name of the workflow that generates a diagram.
+    "generate_workflow": "diagram code",
+    // Whether freeform diagrams (sketches drawn by hand) are on. While false their commands are
+    // hidden and only say "Freeform diagrams are off (diagram.freeform)".
+    "freeform": true,
+    // The snap grid of a freeform diagram, in diagram units.
+    "grid_size": 16,
+    // Whether moving and resizing snap to the grid and to nearby boxes.
+    "snap": true,
+    // Whether the tool palette shows on a freeform diagram.
+    "palette": true,
+    // The prompt `diagram: send to chat` starts with on a freeform diagram.
+    "handoff_prompt": "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.",
+    // How many pixels a diagram unit is in a PNG export.
+    "export_scale": 2,
   },
   "unattended_runs": {
     // Whether unattended runs are on. While false, runs behave as without this feature.
@@ -3279,6 +3318,11 @@
       "samplers": [],
     },
   },
+  // The wait graph: what every waiting thing is waiting on.
+  "wait_graph": {
+    // Whether the wait graph is on.
+    "enabled": true,
+  },
   // Supervision: healing failed runs, watching the lanes and rolling out an update.
   "supervision": {
     // Whether supervision is on. It is on by default: it enables the supervision commands,
@@ -3349,6 +3393,9 @@
       // Hours a stuck owner with no estimate keeps something others wait for before it is
       // reported.
       "stuck_hold_hours": 4,
+      // Minutes something waits with nothing in front of it moving before it is reported as
+      // starved.
+      "starved_minutes": 60,
       // Earlier finished jobs an estimated duration is taken from.
       "estimate_history": 20,
       // Fewest earlier jobs that give an estimate; with fewer there is none.

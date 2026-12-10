@@ -600,6 +600,11 @@ impl Toast {
         self
     }
 
+    /// The text the toast shows.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     pub fn autohide(mut self) -> Self {
         self.autohide = true;
         self

@@ -315,6 +315,26 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
         "file list of the review tab; its only key is a bare `t` list/tree toggle, not a focus path users type Emacs keys in",
     ),
     (
+        "DiagramCanvas",
+        "tab of a diagram; the canvas owns its single letters and arrows, not a focus path users type Emacs keys in",
+    ),
+    (
+        "DiagramFocus",
+        "focus mode of the diagram canvas, only named together with `DiagramCanvas`",
+    ),
+    (
+        "DiagramTitleEdit",
+        "title being typed on a freeform diagram canvas, named with its `Editor`; its rows are Esc, Tab, C-Tab, S-Tab, Up, Down and C-k",
+    ),
+    (
+        "freeform",
+        "freeform mode of the diagram canvas, only named together with `DiagramCanvas`",
+    ),
+    (
+        "DiagramSearch",
+        "prompt of a diagram box search, a minibuffer whose rows are C-s, C-r and M-r for the next, previous and regexp switch",
+    ),
+    (
         "agent_diff",
         "named only negated (`!agent_diff`); every stack models it absent, as in a plain editor",
     ),

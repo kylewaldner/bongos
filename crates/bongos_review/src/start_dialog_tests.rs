@@ -26,6 +26,7 @@ use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
+use crate::settings::ReviewSettings;
 use crate::start_dialog::{
     NONE_LABEL, Row, StartDialog, StartInput, Started, WorktreeCheck, WorktreeMove, check_worktree,
     move_back, move_worktree, rows,
@@ -34,7 +35,14 @@ use crate::store::PrData;
 use crate::store_tests::pull_request;
 
 pub(crate) const TASK: &str = "review-leaf";
-const CONFIGURED: [&str; 3] = ["explain PR", "PR risk findings", "full PR review"];
+const CONFIGURED: [&str; 4] = [
+    "explain PR",
+    "PR risk findings",
+    "full PR review",
+    "explain and diagram PR",
+];
+/// The fourth default workflow, which has a diagram.
+const DIAGRAM_WORKFLOW: &str = "explain and diagram PR";
 
 const DEFINITION: &str = r#"
 schema = 1
@@ -389,10 +397,23 @@ fn data(head: &str) -> Arc<PrData> {
 }
 
 fn dialog(world: &World, cx: &mut VisualTestContext) -> Entity<StartDialog> {
+    dialog_for(
+        world,
+        CONFIGURED.iter().map(|name| name.to_string()).collect(),
+        cx,
+    )
+}
+
+/// The dialog of a review whose `review.workflows` is `configured`.
+fn dialog_for(
+    world: &World,
+    configured: Vec<String>,
+    cx: &mut VisualTestContext,
+) -> Entity<StartDialog> {
     let input = StartInput {
         task_id: TASK.to_string(),
         data: Some(data(&world.repo.second)),
-        configured: CONFIGURED.iter().map(|name| name.to_string()).collect(),
+        configured,
         engine: Some(world.engine.clone()),
         writes: world.writes.clone(),
     };
@@ -435,7 +456,7 @@ fn rows_keep_the_workflows_that_exist_in_order_then_none() {
 }
 
 #[gpui::test]
-async fn the_dialog_lists_the_three_review_workflows_and_none(cx: &mut TestAppContext) {
+async fn the_dialog_lists_the_four_review_workflows_and_none(cx: &mut TestAppContext) {
     let world = world(true, cx);
     let cx = cx.add_empty_window();
 
@@ -449,11 +470,45 @@ async fn the_dialog_lists_the_three_review_workflows_and_none(cx: &mut TestAppCo
                 "explain PR",
                 "PR risk findings",
                 "full PR review",
+                "explain and diagram PR",
                 NONE_LABEL
             ]
         );
         assert_eq!(dialog.selected(), 0);
     });
+}
+
+/// The names `review.workflows` has in the settings of `cx`.
+fn configured_workflows(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|_, cx| ReviewSettings::get_global(cx).workflows.clone())
+}
+
+#[gpui::test]
+async fn by_default_the_diagram_workflow_is_row_four_and_none_is_row_five(cx: &mut TestAppContext) {
+    let world = world(true, cx);
+    let cx = cx.add_empty_window();
+
+    let configured = configured_workflows(cx);
+    let dialog = dialog_for(&world, configured.clone(), cx);
+
+    assert_eq!(configured, CONFIGURED);
+    dialog.read_with(cx, |dialog, _| {
+        let labels: Vec<&str> = dialog.rows().iter().map(Row::label).collect();
+        assert_eq!(labels[3], DIAGRAM_WORKFLOW);
+        assert_eq!(labels[4], NONE_LABEL);
+        assert_eq!(labels.len(), 5);
+    });
+    assert!(press(&dialog, "4", cx).await);
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.selected_row().clone()),
+        Row::Workflow(DIAGRAM_WORKFLOW.to_string())
+    );
+    assert!(press(&dialog, "5", cx).await);
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.selected_row().clone()),
+        Row::None
+    );
+    assert!(!press(&dialog, "6", cx).await);
 }
 
 #[gpui::test]
@@ -462,7 +517,7 @@ async fn none_skips_prepare_and_starts_no_run(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let dialog = dialog(&world, cx);
 
-    assert!(press(&dialog, "4", cx).await);
+    assert!(press(&dialog, "5", cx).await);
     let started = start(&dialog, cx).await;
 
     assert_eq!(started, Some(Started::Skipped));
@@ -489,7 +544,7 @@ async fn keys_one_to_four_pick_a_row_and_the_selected_workflow_starts(cx: &mut T
     assert!(press(&dialog, "3", cx).await);
     assert_eq!(dialog.read_with(cx, |dialog, _| dialog.selected()), 2);
     assert!(press(&dialog, "1", cx).await);
-    assert!(!press(&dialog, "5", cx).await, "there is no fifth row");
+    assert!(!press(&dialog, "6", cx).await, "there is no sixth row");
     assert!(!press(&dialog, "x", cx).await);
     assert_eq!(dialog.read_with(cx, |dialog, _| dialog.selected()), 0);
     assert!(press(&dialog, "2", cx).await);
@@ -604,7 +659,7 @@ async fn with_no_worktree_workflows_are_refused_with_the_reason_and_none_works(
     assert!(error.unwrap().contains("no worktree yet"));
     assert_eq!(active_workflow(&world, cx), None);
 
-    assert!(press(&dialog, "4", cx).await);
+    assert!(press(&dialog, "5", cx).await);
     assert_eq!(start(&dialog, cx).await, Some(Started::Skipped));
     assert_eq!(world.writes.todos()[0].1, TodoState::Skipped);
 }

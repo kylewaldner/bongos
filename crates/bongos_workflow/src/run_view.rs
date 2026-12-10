@@ -43,6 +43,7 @@ use crate::node_status::{NodeStatus, NodeStatusSources};
 use crate::outcomes::{self, RunOutcome};
 use crate::runner_claude::STREAM_FILE;
 use crate::runner_program::{STDERR_FILE, STDOUT_FILE};
+use crate::wait_arrival::{self, RunArrival, with_arrival};
 use crate::worktrees::Git;
 
 /// How many log lines the detail pane shows.
@@ -270,6 +271,15 @@ impl Snapshot {
     /// Builds the snapshot of `data` with `selected` in the detail pane (the first row when it is
     /// `None` or not in the run).
     pub fn build(data: &RunData, selected: Option<&Selection>) -> Self {
+        Self::build_with(data, selected, None)
+    }
+
+    /// [`Self::build`] with the wait graph's verdict on the run appended to its wait text.
+    pub fn build_with(
+        data: &RunData,
+        selected: Option<&Selection>,
+        arrival: Option<&RunArrival>,
+    ) -> Self {
         let state = &data.state;
         let graph = layout(&data.definition, state);
         let rows = rows(state, &graph, &data.node_status);
@@ -333,7 +343,7 @@ impl Snapshot {
             failure,
             failure_class,
             refusal,
-            env_wait: crate::runs_panel::env_wait_text(state),
+            env_wait: with_arrival(crate::runs_panel::env_wait_text(state), arrival),
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             detail,
             selected,
@@ -803,8 +813,9 @@ impl RunView {
         let limit = crate::WorkflowsSettings::get_global(cx)
             .limits
             .session_limit();
+        let arrival = wait_arrival::read(&self.engine, &self.run, cx);
         self.snapshot = RunData::read(&self.engine, &self.run, limit, cx)
-            .map(|data| Snapshot::build(&data, self.selected.as_ref()));
+            .map(|data| Snapshot::build_with(&data, self.selected.as_ref(), arrival.as_ref()));
         if let Some(snapshot) = &self.snapshot {
             self.selected = snapshot.selected.clone();
         }
@@ -1582,7 +1593,10 @@ pub(crate) fn register(workspace: &mut Workspace) {
         let text = match workspace.active_item_as::<RunView>(cx) {
             Some(view) => view.read(cx).text(),
             None => match RunData::read(&engine, &run, 0, cx) {
-                Some(data) => Snapshot::build(&data, None).text(Mode::List),
+                Some(data) => {
+                    let arrival = wait_arrival::read(&engine, &run, cx);
+                    Snapshot::build_with(&data, None, arrival.as_ref()).text(Mode::List)
+                }
                 None => "The run is no longer known".to_string(),
             },
         };

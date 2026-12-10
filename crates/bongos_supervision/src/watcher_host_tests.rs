@@ -378,7 +378,7 @@ fn first_use_runs_every_shipped_declaration() {
     ran.sort();
     let mut shipped = shipped_names();
     shipped.sort();
-    assert_eq!(shipped.len(), 10);
+    assert_eq!(shipped.len(), 11);
     assert_eq!(ran, shipped);
     let record: crate::watcher_host::HostRecord = serde_json::from_str(
         &std::fs::read_to_string(fixture.paths.host_json()).expect("host.json"),
@@ -392,7 +392,7 @@ fn first_use_runs_every_shipped_declaration() {
 fn the_shipped_layer_holds_every_shipped_declaration() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let layer = watcher_folder::shipped_layer_dir(dir.path(), "1.2.3");
-    assert_eq!(watcher_folder::write_shipped_layer(&layer), Ok(10));
+    assert_eq!(watcher_folder::write_shipped_layer(&layer), Ok(11));
     for name in shipped_names() {
         let path = layer.join("watchers").join(format!("{name}.toml"));
         let text = std::fs::read_to_string(&path).expect("the shipped declaration");

@@ -236,6 +236,20 @@ fn main() {
         process::exit(0);
     }
 
+    // `bongos --mcp-bridge` relays an agent's MCP stdio to the IDE's MCP socket, before any
+    // settings, logging, database or UI work.
+    #[cfg(not(target_os = "windows"))]
+    if args.mcp_bridge {
+        let custom = args.user_data_dir.is_some();
+        if let Some(dir) = &args.user_data_dir {
+            paths::set_custom_data_dir(dir);
+        }
+        process::exit(bongos_mcp_model::bridge::main(
+            paths::data_dir().clone(),
+            custom,
+        ));
+    }
+
     #[cfg(target_os = "windows")]
     if args.record_etw_trace {
         let zed_pid = args
@@ -285,6 +299,7 @@ fn main() {
     if let Some(dir) = bongos_server_model::data_dir_override(args.user_data_dir.as_deref()) {
         paths::set_custom_data_dir(&dir);
     }
+    let custom_data_dir = args.user_data_dir.is_some();
 
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
@@ -323,7 +338,7 @@ fn main() {
             None if args.probe => engine_host::Mode::Probe,
             None => engine_host::Mode::Host,
         };
-        engine_host::run(project_id, mode);
+        engine_host::run(project_id, mode, custom_data_dir);
     }
 
     // The watcher host never opens a window either, and runs beside the app.
@@ -687,8 +702,16 @@ fn main() {
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
         bongos_review::init(cx);
+        bongos_diagram::init(cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
+        bongos_mcp::init(
+            bongos_mcp::McpDirs {
+                data_dir: paths::data_dir().clone(),
+                custom_data_dir,
+            },
+            cx,
+        );
         bongos_notes::init(cx);
         bongos_scratch::init_notes(
             bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
@@ -816,6 +839,7 @@ fn main() {
         bongos_supervision::init_heal_palette(cx);
         bongos_emacs::init_palette(cx);
         bongos_review::init_palette(cx);
+        bongos_diagram::init_palette(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)
                 .edit_predictions
@@ -1853,6 +1877,12 @@ struct Args {
         value_names = ["MODE", "ARGS"]
     )]
     chat_report: Option<Vec<String>>,
+
+    /// Relays an agent's MCP stdio to the IDE's MCP server socket. The socket and token come from
+    /// `BONGOS_MCP_SOCKET` and `BONGOS_MCP_TOKEN`.
+    #[cfg(not(target_os = "windows"))]
+    #[arg(long, hide = true)]
+    mcp_bridge: bool,
 
     #[arg(long, hide = true)]
     dump_all_actions: bool,

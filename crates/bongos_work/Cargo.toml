@@ -22,6 +22,7 @@ bongos_approvals_model.workspace = true
 bongos_minibuffer.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
+bongos_wait_graph.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
 chrono.workspace = true
 command_palette_hooks.workspace = true
@@ -49,6 +50,7 @@ which.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_wait_graph_model.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

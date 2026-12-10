@@ -305,6 +305,9 @@ pub struct SettingsContent {
     /// Settings for task notes: notes attached to tasks and projects.
     pub notes: Option<NotesSettingsContent>,
 
+    /// Settings for the IDE MCP server: lets agent sessions call back into the IDE.
+    pub mcp: Option<McpSettingsContent>,
+
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
 
@@ -332,11 +335,17 @@ pub struct SettingsContent {
     /// update.
     pub supervision: Option<SupervisionSettingsContent>,
 
+    /// Settings for the wait graph: what every waiting thing is waiting on.
+    pub wait_graph: Option<WaitGraphSettingsContent>,
+
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
 
     /// Settings for Review mode: reviewing a pull request in the editor.
     pub review: Option<ReviewSettingsContent>,
+
+    /// Settings for diagrams: the box-and-edge picture of a codebase.
+    pub diagram: Option<DiagramSettingsContent>,
 
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
@@ -1773,6 +1782,24 @@ pub struct TaskBuilderSettingsContent {
     ///
     /// Default: 8
     pub todo_warning: Option<u32>,
+    /// What to do with a proposal written as a text file by a chat. `accept` reads it, shows it
+    /// and waits for you to apply it; `refuse` rejects it with an error.
+    ///
+    /// Default: accept
+    pub chat_text_proposals: Option<ChatTextProposals>,
+}
+
+/// How a text proposal written by a chat is treated.
+#[derive(
+    Copy, Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatTextProposals {
+    /// Read the proposal, show it and wait for you to apply it.
+    #[default]
+    Accept,
+    /// Reject the proposal with an error.
+    Refuse,
 }
 
 /// Settings for the Linear sync.
@@ -1842,6 +1869,17 @@ pub struct ServerSettingsContent {
     ///
     /// Default: true
     pub tray: Option<bool>,
+}
+
+/// Settings for the IDE MCP server.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct McpSettingsContent {
+    /// Whether the IDE MCP server is on. While it is off, no socket is opened and agent
+    /// sessions get no IDE tools.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
 }
 
 /// Settings for lanes.
@@ -2299,6 +2337,16 @@ pub struct UnattendedSamplerContent {
     pub run: String,
 }
 
+/// Settings for the wait graph.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct WaitGraphSettingsContent {
+    /// Whether the wait graph is on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
 /// Settings for supervision.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -2450,6 +2498,11 @@ pub struct SupervisionWatchSettingsContent {
     ///
     /// Default: 4
     pub stuck_hold_hours: Option<u64>,
+    /// Minutes something waits with nothing in front of it moving before it is reported as
+    /// starved.
+    ///
+    /// Default: 60
+    pub starved_minutes: Option<u64>,
     /// Earlier finished jobs an estimated duration is taken from.
     ///
     /// Default: 20
@@ -2897,13 +2950,125 @@ pub struct ReviewSettingsContent {
     pub generated_patterns: Option<Vec<String>>,
     /// Names of the workflows offered to run on a review.
     ///
-    /// Default: ["explain PR", "PR risk findings", "full PR review"]
+    /// Default: ["explain PR", "PR risk findings", "full PR review", "explain and diagram PR"]
     pub workflows: Option<Vec<String>>,
     /// The folder holding the git mirrors of reviewed repositories. Null means the review
     /// folder under the data directory.
     ///
     /// Default: null
     pub mirror_dir: Option<String>,
+}
+
+/// Which way a diagram flows.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramDirection {
+    /// Left to right.
+    #[default]
+    Right,
+    /// Top to bottom.
+    Down,
+}
+
+/// What clicking a box of a diagram opens.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramReviewClickMode {
+    /// The diff of the box's code.
+    #[default]
+    Diff,
+    /// The code itself.
+    Code,
+    /// Ask which.
+    Ask,
+}
+
+/// Settings for diagrams (user level only).
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct DiagramSettingsContent {
+    /// Whether diagrams are on. While false every diagram command is hidden and only says
+    /// "Diagrams are off (diagram.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Which way a diagram flows.
+    ///
+    /// Default: right
+    pub direction: Option<DiagramDirection>,
+    /// Whether the minimap is shown.
+    ///
+    /// Default: false
+    pub minimap: Option<bool>,
+    /// What clicking a box in a review opens. The default of each task: `review: set node click`
+    /// keeps a choice per task. Outside a review a click opens the code.
+    ///
+    /// Default: diff
+    pub review_click_mode: Option<DiagramReviewClickMode>,
+    /// Milliseconds to wait after a change before code bindings are looked up again.
+    ///
+    /// Default: 1000
+    pub rebind_debounce_ms: Option<u32>,
+    /// The most boxes a diagram shows.
+    ///
+    /// Default: 2000
+    pub max_boxes: Option<u32>,
+    /// The name of the workflow that generates a diagram.
+    ///
+    /// Default: "diagram code"
+    pub generate_workflow: Option<String>,
+    /// Whether freeform diagrams (sketches drawn by hand) are on. While false their commands are
+    /// hidden and only say "Freeform diagrams are off (diagram.freeform)", and a freeform file opens
+    /// read-only like a review diagram.
+    ///
+    /// Default: true
+    pub freeform: Option<bool>,
+    /// The snap grid of a freeform diagram, in diagram units.
+    ///
+    /// Default: 16
+    pub grid_size: Option<u32>,
+    /// Whether moving and resizing snap to the grid and to nearby boxes.
+    ///
+    /// Default: true
+    pub snap: Option<bool>,
+    /// Whether the tool palette shows on a freeform diagram.
+    ///
+    /// Default: true
+    pub palette: Option<bool>,
+    /// The prompt `diagram: send to chat` starts with on a freeform diagram.
+    ///
+    /// Default: "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
+    pub handoff_prompt: Option<String>,
+    /// How many pixels a diagram unit is in a PNG export.
+    ///
+    /// Default: 2
+    pub export_scale: Option<u32>,
 }
 
 /// Settings for confining jobs to their job tree, scratch directory and declared directories.

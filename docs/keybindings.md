@@ -51,6 +51,29 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `decision::Accept` (`f shift-s y`) | `ctrl-c f shift-s y` / `ctrl-c f shift-s y` | `ctrl-k b f shift-s y`, `space f shift-s y` / `cmd-k b f shift-s y`, `space f shift-s y` | `ctrl-k b f shift-s y` / `cmd-k b f shift-s y` |
 | `decision::Overturn` (`f shift-s shift-y`) | `ctrl-c f shift-s shift-y` / `ctrl-c f shift-s shift-y` | `ctrl-k b f shift-s shift-y`, `space f shift-s shift-y` / `cmd-k b f shift-s shift-y`, `space f shift-s shift-y` | `ctrl-k b f shift-s shift-y` / `cmd-k b f shift-s shift-y` |
 
+## diagram
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `diagram::AlignBottom` (`d a b`, in `DiagramCanvas && freeform`) | `ctrl-c d a b` / `ctrl-c d a b` | `ctrl-k b d a b`, `space d a b` / `cmd-k b d a b`, `space d a b` | `ctrl-k b d a b` / `cmd-k b d a b` |
+| `diagram::AlignCenter` (`d a c`, in `DiagramCanvas && freeform`) | `ctrl-c d a c` / `ctrl-c d a c` | `ctrl-k b d a c`, `space d a c` / `cmd-k b d a c`, `space d a c` | `ctrl-k b d a c` / `cmd-k b d a c` |
+| `diagram::AlignLeft` (`d a l`, in `DiagramCanvas && freeform`) | `ctrl-c d a l` / `ctrl-c d a l` | `ctrl-k b d a l`, `space d a l` / `cmd-k b d a l`, `space d a l` | `ctrl-k b d a l` / `cmd-k b d a l` |
+| `diagram::AlignRight` (`d a r`, in `DiagramCanvas && freeform`) | `ctrl-c d a r` / `ctrl-c d a r` | `ctrl-k b d a r`, `space d a r` / `cmd-k b d a r`, `space d a r` | `ctrl-k b d a r` / `cmd-k b d a r` |
+| `diagram::AlignTop` (`d a t`, in `DiagramCanvas && freeform`) | `ctrl-c d a t` / `ctrl-c d a t` | `ctrl-k b d a t`, `space d a t` / `cmd-k b d a t`, `space d a t` | `ctrl-k b d a t` / `cmd-k b d a t` |
+| `diagram::ConvertToReview` (`d r`) | `ctrl-c d r` / `ctrl-c d r` | `ctrl-k b d r`, `space d r` / `cmd-k b d r`, `space d r` | `ctrl-k b d r` / `cmd-k b d r` |
+| `diagram::DistributeHorizontal` (`d d h`, in `DiagramCanvas && freeform`) | `ctrl-c d d h` / `ctrl-c d d h` | `ctrl-k b d d h`, `space d d h` / `cmd-k b d d h`, `space d d h` | `ctrl-k b d d h` / `cmd-k b d d h` |
+| `diagram::DistributeVertical` (`d d v`, in `DiagramCanvas && freeform`) | `ctrl-c d d v` / `ctrl-c d d v` | `ctrl-k b d d v`, `space d d v` / `cmd-k b d d v`, `space d d v` | `ctrl-k b d d v` / `cmd-k b d d v` |
+| `diagram::Export` (`d e`) | `ctrl-c d e` / `ctrl-c d e` | `ctrl-k b d e`, `space d e` / `cmd-k b d e`, `space d e` | `ctrl-k b d e` / `cmd-k b d e` |
+| `diagram::Generate` (`d g`) | `ctrl-c d g` / `ctrl-c d g` | `ctrl-k b d g`, `space d g` / `cmd-k b d g`, `space d g` | `ctrl-k b d g` / `cmd-k b d g` |
+| `diagram::List` (`d l`) | `ctrl-c d l` / `ctrl-c d l` | `ctrl-k b d l`, `space d l` / `cmd-k b d l`, `space d l` | `ctrl-k b d l` / `cmd-k b d l` |
+| `diagram::NewFreeform` (`d n`) | `ctrl-c d n` / `ctrl-c d n` | `ctrl-k b d n`, `space d n` / `cmd-k b d n`, `space d n` | `ctrl-k b d n` / `cmd-k b d n` |
+| `diagram::Open` (`d o`) | `ctrl-c d o` / `ctrl-c d o` | `ctrl-k b d o`, `space d o` / `cmd-k b d o`, `space d o` | `ctrl-k b d o` / `cmd-k b d o` |
+| `diagram::Rebind` (`d b`) | `ctrl-c d b` / `ctrl-c d b` | `ctrl-k b d b`, `space d b` / `cmd-k b d b`, `space d b` | `ctrl-k b d b` / `cmd-k b d b` |
+| `diagram::Regenerate` (`d shift-g`) | `ctrl-c d shift-g` / `ctrl-c d shift-g` | `ctrl-k b d shift-g`, `space d shift-g` / `cmd-k b d shift-g`, `space d shift-g` | `ctrl-k b d shift-g` / `cmd-k b d shift-g` |
+| `diagram::RevealFiles` (`d f`) | `ctrl-c d f` / `ctrl-c d f` | `ctrl-k b d f`, `space d f` / `cmd-k b d f`, `space d f` | `ctrl-k b d f` / `cmd-k b d f` |
+| `diagram::SendToChat` (`d c`) | `ctrl-c d c` / `ctrl-c d c` | `ctrl-k b d c`, `space d c` / `cmd-k b d c`, `space d c` | `ctrl-k b d c` / `cmd-k b d c` |
+| `diagram::ToggleHumanOnly` (`d h`) | `ctrl-c d h` / `ctrl-c d h` | `ctrl-k b d h`, `space d h` / `cmd-k b d h`, `space d h` | `ctrl-k b d h` / `cmd-k b d h` |
+
 ## graph
 
 | Command | Emacs | Vim | VS Code |
@@ -111,6 +134,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `markdown::MoveBlockUp` (`shift-m p`) | `ctrl-c shift-m p` / `ctrl-c shift-m p` | `ctrl-k b shift-m p`, `space shift-m p` / `cmd-k b shift-m p`, `space shift-m p` | `ctrl-k b shift-m p` / `cmd-k b shift-m p` |
 | `markdown::ToggleCheckbox` (`shift-m x`) | `ctrl-c shift-m x` / `ctrl-c shift-m x` | `ctrl-k b shift-m x`, `space shift-m x` / `cmd-k b shift-m x`, `space shift-m x` | `ctrl-k b shift-m x` / `cmd-k b shift-m x` |
 | `markdown::ToggleLiveView` (`shift-m v`) | `ctrl-c shift-m v` / `ctrl-c shift-m v` | `ctrl-k b shift-m v`, `space shift-m v` / `cmd-k b shift-m v`, `space shift-m v` | `ctrl-k b shift-m v` / `cmd-k b shift-m v` |
+
+## mcp
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `mcp::ShowLog` (`m l`) | `ctrl-c m l` / `ctrl-c m l` | `ctrl-k b m l`, `space m l` / `cmd-k b m l`, `space m l` | `ctrl-k b m l` / `cmd-k b m l` |
+| `mcp::ShowTools` (`m t`) | `ctrl-c m t` / `ctrl-c m t` | `ctrl-k b m t`, `space m t` / `cmd-k b m t`, `space m t` | `ctrl-k b m t` / `cmd-k b m t` |
 
 ## notes
 
@@ -239,7 +269,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `review::ResolveThread` (`r shift-x`) | `ctrl-c r shift-x` / `ctrl-c r shift-x` | `ctrl-k b r shift-x`, `space r shift-x` / `cmd-k b r shift-x`, `space r shift-x` | `ctrl-k b r shift-x` / `cmd-k b r shift-x` |
 | `review::RunWorkflow` (`r w`) | `ctrl-c r w` / `ctrl-c r w` | `ctrl-k b r w`, `space r w` / `cmd-k b r w`, `space r w` | `ctrl-k b r w` / `cmd-k b r w` |
 | `review::SaveInput` (`ctrl-c`, in `ReviewInput`) | `ctrl-c ctrl-c` / `ctrl-c ctrl-c` | `ctrl-k b ctrl-c`, `space ctrl-c` / `cmd-k b ctrl-c`, `space ctrl-c` | `ctrl-k b ctrl-c` / `cmd-k b ctrl-c` |
+| `review::SetNodeClick` (`r m`) | `ctrl-c r m` / `ctrl-c r m` | `ctrl-k b r m`, `space r m` / `cmd-k b r m`, `space r m` | `ctrl-k b r m` / `cmd-k b r m` |
 | `review::ShowArtifacts` (`r i`) | `ctrl-c r i` / `ctrl-c r i` | `ctrl-k b r i`, `space r i` / `cmd-k b r i`, `space r i` | `ctrl-k b r i` / `cmd-k b r i` |
+| `review::ShowInDiagram` (`r y`) | `ctrl-c r y` / `ctrl-c r y` | `ctrl-k b r y`, `space r y` / `cmd-k b r y`, `space r y` | `ctrl-k b r y` / `cmd-k b r y` |
 | `review::ShowThreads` (`r shift-t`) | `ctrl-c r shift-t` / `ctrl-c r shift-t` | `ctrl-k b r shift-t`, `space r shift-t` / `cmd-k b r shift-t`, `space r shift-t` | `ctrl-k b r shift-t` / `cmd-k b r shift-t` |
 | `review::Start` (`r s`) | `ctrl-c r s` / `ctrl-c r s` | `ctrl-k b r s`, `space r s` / `cmd-k b r s`, `space r s` | `ctrl-k b r s` / `cmd-k b r s` |
 | `review::Submit` (`ctrl-c`, in `ReviewSubmitDialog > Editor`) | `ctrl-c ctrl-c` / `ctrl-c ctrl-c` | `ctrl-k b ctrl-c`, `space ctrl-c` / `cmd-k b ctrl-c`, `space ctrl-c` | `ctrl-k b ctrl-c` / `cmd-k b ctrl-c` |
@@ -337,6 +369,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
+| `wait::Explain` (`f shift-s b`) | `ctrl-c f shift-s b` / `ctrl-c f shift-s b` | `ctrl-k b f shift-s b`, `space f shift-s b` / `cmd-k b f shift-s b`, `space f shift-s b` | `ctrl-k b f shift-s b` / `cmd-k b f shift-s b` |
 | `wait::ProbeNow` (`f shift-s e`) | `ctrl-c f shift-s e` / `ctrl-c f shift-s e` | `ctrl-k b f shift-s e`, `space f shift-s e` / `cmd-k b f shift-s e`, `space f shift-s e` | `ctrl-k b f shift-s e` / `cmd-k b f shift-s e` |
 
 ## watch

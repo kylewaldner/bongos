@@ -54,7 +54,23 @@ pub const TEMPLATES: &[Template] = &[
         dir: "full-pr-review",
         description: "Explain a pull request and list its risks as review notes; each part has a toggle",
     },
+    Template {
+        name: EXPLAIN_AND_DIAGRAM,
+        dir: "explain-diagram-pr",
+        description: "Explain a pull request and draw its structure as a diagram; each part has a toggle",
+    },
+    Template {
+        name: DIAGRAM_CODE,
+        dir: "diagram-code",
+        description: "Draw a diagram of some code as a draft the diagram canvas checks, lays out and opens",
+    },
 ];
+
+/// The name of the shipped review workflow that also draws a diagram of the pull request.
+pub const EXPLAIN_AND_DIAGRAM: &str = "explain and diagram PR";
+
+/// The name of the shipped workflow `diagram: generate` starts by default.
+pub const DIAGRAM_CODE: &str = "diagram code";
 
 /// The shipped dispatcher definitions. They are in the shipped layer like the others, but are not
 /// templates: `workflow: new` never copies one, and no run is started on a task with one.
@@ -161,6 +177,13 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("full-pr-review", "findings.md"),
     shipped_file!("full-pr-review", "gate-explain.py"),
     shipped_file!("full-pr-review", "gate-findings.py"),
+    shipped_file!("explain-diagram-pr", "workflow.toml"),
+    shipped_file!("explain-diagram-pr", "explain.md"),
+    shipped_file!("explain-diagram-pr", "diagram.md"),
+    shipped_file!("explain-diagram-pr", "gate-explain.py"),
+    shipped_file!("explain-diagram-pr", "gate-diagram.py"),
+    shipped_file!("diagram-code", "workflow.toml"),
+    shipped_file!("diagram-code", "draft.md"),
     shipped_file!("lanes", "workflow.toml"),
     shipped_file!("review-graph-edit", "workflow.toml"),
     shipped_file!("review-graph-edit", "review.md"),

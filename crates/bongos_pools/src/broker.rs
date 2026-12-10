@@ -37,7 +37,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use bongos_pools_model::{
     CycleLink, Grant, GuardCheck, GuardReadings, GuardValue, Hold, Holder, HolderLabel, HostRef,
-    Level, Need, NeedMode, OwnerKey, PoolKind, PoolScope, PoolState, PoolTable, ProcRef,
+    Level, Need, NeedMode, OwnerEdge, OwnerKey, PoolKind, PoolScope, PoolState, PoolTable, ProcRef,
     Refused as ModelRefused, Request as ModelRequest, RequestId, Timestamp,
     WaitStatus as ModelWaitStatus, admit_now, judge, wait_status,
 };
@@ -148,9 +148,10 @@ impl fmt::Display for Refused {
             Refused::Deadlock { cycle } => {
                 let links: Vec<String> = cycle
                     .iter()
-                    .map(|link| match &link.waits_for {
-                        Some(pool) => format!("{} waits for {pool}", link.label.0),
-                        None => link.label.0.clone(),
+                    .map(|link| match (&link.waits_for, &link.through) {
+                        (Some(pool), _) => format!("{} waits for {pool}", link.label.0),
+                        (None, Some(through)) => format!("{} waits on {through}", link.label.0),
+                        (None, None) => link.label.0.clone(),
                     })
                     .collect();
                 write!(f, "would deadlock: {}", links.join("; "))
@@ -514,7 +515,12 @@ struct Shared {
     listeners: RefCell<Vec<Rc<dyn Fn(&PoolsEvent)>>>,
     /// Called after every drain, undrain and start.
     writer_listeners: RefCell<Vec<Rc<dyn Fn()>>>,
+    /// The owner edges outside the pools the deadlock check counts; none is no edges.
+    extra_edges: RefCell<Option<ExtraEdges>>,
 }
+
+/// Supplies the owner edges one enqueue transaction reads (once, before judging).
+pub type ExtraEdges = Arc<dyn Fn() -> Vec<OwnerEdge> + Send + Sync>;
 
 /// Request ids are unique in this process, so no two brokers (or a broker and its successor)
 /// ever share one.
@@ -552,6 +558,7 @@ impl PoolBroker {
             state: RefCell::new(State::default()),
             listeners: RefCell::new(Vec::new()),
             writer_listeners: RefCell::new(Vec::new()),
+            extra_edges: RefCell::new(None),
         });
         // Prunes the machine store before the first grant (the project store pruned at open).
         shared.push(Op::Poll);
@@ -687,6 +694,12 @@ impl PoolBroker {
         let mut guards = self.shared.guards.borrow_mut();
         guards.definitions = definitions;
         guards.pin = pin;
+    }
+
+    /// The deadlock check counts the owner edges `supplier` returns, read once per enqueue
+    /// transaction and copied into it. A supplier that panics counts as no edges.
+    pub fn set_extra_edges(&self, supplier: ExtraEdges) {
+        *self.shared.extra_edges.borrow_mut() = Some(supplier);
     }
 
     /// The definitions guard scripts run from now.
@@ -979,6 +992,11 @@ pub struct StatusSource {
 }
 
 impl StatusSource {
+    /// The request this source answers for.
+    pub fn request(&self) -> RequestId {
+        self.request
+    }
+
     pub fn status(&self) -> WaitStatus51 {
         let fallback = WaitStatus51 {
             pool: self.first_pool.clone(),
@@ -1471,6 +1489,7 @@ fn enqueue_in(
     project: Option<&mut PoolTable>,
     request: &ModelRequest,
     machine_pools: &BTreeSet<String>,
+    extra: &[OwnerEdge],
     now: Timestamp,
 ) -> Result<Enqueued> {
     let satisfied = {
@@ -1487,7 +1506,7 @@ fn enqueue_in(
                 return Ok(Enqueued::Refused(refused));
             }
         }
-        match judge(&tables, request) {
+        match judge(&tables, request, extra) {
             Ok(satisfied) => satisfied,
             Err(ModelRefused::OwnHold { pool }) => {
                 return Ok(Enqueued::Refused(own_hold(&tables, request, &pool)));
@@ -1608,6 +1627,17 @@ impl Shared {
                 _ => Stores::of(StoreKind::Project),
             })
         })
+    }
+
+    /// The owner edges of this transaction: the supplier's, read once; none when there is no
+    /// supplier or it panics.
+    fn extra_edges(&self) -> Vec<OwnerEdge> {
+        let supplier = self.extra_edges.borrow().clone();
+        supplier
+            .and_then(|supplier| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| supplier())).ok()
+            })
+            .unwrap_or_default()
     }
 
     fn machine_pools(&self) -> BTreeSet<String> {
@@ -2409,12 +2439,13 @@ impl Shared {
             }
             (pending.request.clone(), pending.needs_stores)
         };
+        let extra = self.extra_edges();
         // Covered whole by the holds of enclosing holders (this broker's own grants, so the last
         // tables it read show them): granted at once, without touching a store.
         let covered = {
             let state = self.state.borrow();
             let tables = [&state.project_table, &state.machine_table];
-            judge(&tables, &request)
+            judge(&tables, &request, &extra)
                 .ok()
                 .filter(|satisfied| satisfied.remaining(&request).needs.is_empty())
         };
@@ -2426,6 +2457,7 @@ impl Shared {
             self.deliver(id);
             return;
         }
+        let edges = extra;
         let extra: BTreeSet<String> = request.needs.iter().map(|need| need.pool.clone()).collect();
         let machine_pools = self.machine_pools();
         let now = self.context.now();
@@ -2434,7 +2466,7 @@ impl Shared {
                 needs_stores,
                 extra,
                 Box::new(move |machine, project| {
-                    enqueue_in(machine, project, &request, &machine_pools, now)
+                    enqueue_in(machine, project, &request, &machine_pools, &edges, now)
                 }),
             )
             .await;
