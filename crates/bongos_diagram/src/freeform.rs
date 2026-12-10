@@ -166,6 +166,12 @@ pub fn overlays(view: &DiagramView, cx: &Context<DiagramView>) -> Vec<AnyElement
     .collect()
 }
 
+/// The retry button of the error banner: an undo or redo whose write failed is tried again, else
+/// the batches not written yet are sent again. False when there was nothing to try.
+pub fn retry(view: &mut DiagramView, cx: &mut Context<DiagramView>) -> bool {
+    undo::retry(view, cx) || commit::retry(view, cx)
+}
+
 /// Runs the workspace's part of the freeform action `action` (the canvas ones are the tab's, through
 /// [`bind`]). True when a part took it.
 pub fn handle(

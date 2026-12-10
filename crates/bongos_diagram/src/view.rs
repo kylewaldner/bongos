@@ -460,6 +460,7 @@ impl DiagramView {
                 this.reload_waiting = true;
                 return;
             }
+            crate::freeform::commit::settle(this, store.read(cx));
             let diagram = store.read(cx).diagram(&this.task_dir, &this.row.slug);
             // A diagram that is gone from the store leaves the view empty, but a load that
             // has not finished (or has failed) has nothing to clear.
@@ -1680,7 +1681,9 @@ impl Render for DiagramView {
                 .text_sm()
                 .child(notice)
         });
-        let retry = freeform && self.freeform.commit.unwritten() > 0;
+        let retry = freeform
+            && (self.freeform.commit.unwritten() > 0
+                || crate::freeform::undo::has_failed(self, cx));
         let error = self.error.clone().map(|error| {
             let status = cx.theme().status();
             let banner = div()
@@ -1705,7 +1708,7 @@ impl Render for DiagramView {
                         .font_weight(FontWeight::BOLD)
                         .child("Retry")
                         .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                            crate::freeform::commit::retry(this, cx);
+                            crate::freeform::retry(this, cx);
                         })),
                 )
             } else {

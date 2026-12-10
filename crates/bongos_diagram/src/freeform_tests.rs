@@ -451,10 +451,14 @@ async fn deleting_two_boxes_removes_their_arrows_in_one_step_that_one_undo_resto
     assert_eq!(history.borrow().len(), before + 1, "one step");
     assert_eq!(history.borrow().undo_label(), Some("delete"));
 
-    let mut fresh = on_disk(&task);
-    history.borrow_mut().undo(&mut fresh).unwrap();
-    assert_eq!(fresh.nodes.len(), 4);
-    assert_eq!(fresh.edges.len(), 3);
+    // One undo, through the funnel's store write, brings back both boxes and all three arrows.
+    cx.dispatch_action(crate::actions::UndoEdit);
+    cx.run_until_parked();
+    let restored = on_disk(&task);
+    assert_eq!(restored.nodes.len(), 4);
+    assert_eq!(restored.edges.len(), 3);
+    view.read_with(cx, |view, _| assert_eq!(**view.shown().unwrap(), restored));
+    assert_eq!(history.borrow().undo_label(), Some("add"));
 }
 
 #[gpui::test]
@@ -1931,4 +1935,810 @@ async fn arrange_toggle_snap_flips_the_tab_and_says_so(cx: &mut TestAppContext) 
     cx.dispatch_action(ToggleSnap);
     assert!(on(&view, cx));
     assert_eq!(notice_of(&view, cx).as_deref(), Some("Snap is on"));
+}
+
+// Clipboard, undo and redo.
+
+use super::{clipboard, undo};
+use crate::actions::{
+    CopySelection, CutSelection, DistributeVertical, DuplicateSelection, PasteClipboard, RedoEdit,
+    UndoEdit, UndoTree,
+};
+use crate::history::History;
+use crate::store::edit::EditError;
+use editor::kill_ring;
+
+/// A store on a fake file system watching nothing, for tabs opened with [`tab`].
+fn new_store(cx: &mut TestAppContext, temp: &TempDir) -> Entity<DiagramStore> {
+    let fs = FakeFs::new(cx.executor());
+    let state = temp.path().join("state");
+    cx.new(|_| {
+        let mut store = DiagramStore::new(fs);
+        store.set_state_dir(state);
+        store
+    })
+}
+
+/// A tab on the diagram `slug` of `task` in a window of its own, focused and drawn.
+fn tab(
+    cx: &mut TestAppContext,
+    task: &Path,
+    store: &Entity<DiagramStore>,
+    slug: &str,
+) -> (Entity<DiagramView>, VisualTestContext) {
+    let (view, vcx) = cx.add_window_view({
+        let (task, store, slug) = (task.to_path_buf(), store.clone(), slug.to_string());
+        move |_, cx| DiagramView::new(ViewRow::new("l1", slug), task, store, cx)
+    });
+    let mut vcx = vcx.clone();
+    view.update_in(&mut vcx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx)
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear());
+    (view, vcx)
+}
+
+fn shown_of(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Diagram {
+    view.read_with(cx, |view, _| (**view.shown().unwrap()).clone())
+}
+
+fn node_ids_of(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |view, _| {
+        view.shown()
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|node| node.id.clone())
+            .collect()
+    })
+}
+
+fn current_step(task: &Path, cx: &mut VisualTestContext) -> usize {
+    let history = cx.update(|_, cx| commit::history(task, "flow", cx));
+    let current = history.borrow().current();
+    current
+}
+
+fn undo_notice(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, _| undo::notice(view).map(str::to_string))
+}
+
+#[gpui::test]
+async fn clipboard_copy_of_two_connected_boxes_puts_their_outline_on_the_kill_ring_and_pastes_with_fresh_ids(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    add_arrow(&view, "a", "b", cx);
+    select_boxes(&view, &["a", "b"], cx);
+    key_action(cx, CopySelection);
+
+    let newest = cx.update(|_, cx| {
+        kill_ring::read(cx)
+            .and_then(|ring| ring.newest())
+            .map(|entry| entry.text.clone())
+    });
+    let newest = newest.expect("the copy is on the kill ring");
+    assert!(newest.contains("copied fragment"), "{newest}");
+    assert!(newest.contains("2 boxes, 1 arrows"), "{newest}");
+    assert!(
+        newest.contains("Box a") && newest.contains("Box b"),
+        "{newest}"
+    );
+    assert_eq!(history_len(&task, cx), 1, "a copy is not a step");
+
+    key_action(cx, PasteClipboard);
+    let shown = shown_of(&view, cx);
+    assert_eq!(shown.nodes.len(), 4);
+    assert_eq!(shown.edges.len(), 2);
+    let new: Vec<&Node> = shown
+        .nodes
+        .iter()
+        .filter(|node| node.id != "a" && node.id != "b")
+        .collect();
+    assert_eq!(new.len(), 2, "two boxes with fresh ids");
+    let arrow = shown.edges.iter().find(|edge| edge.id != "e1").unwrap();
+    assert_eq!(
+        (arrow.from_node.as_str(), arrow.to_node.as_str()),
+        (new[0].id.as_str(), new[1].id.as_str()),
+        "the arrow joins the pasted boxes"
+    );
+    assert_eq!(new[0].x(), 16.0, "one grid step away");
+    assert_eq!(history_len(&task, cx), 2, "the paste is one step");
+    assert_eq!(on_disk(&task), shown);
+    let mut selected = view.read_with(cx, |view, _| select::node_ids(view));
+    selected.sort();
+    let mut expected = vec![new[0].id.clone(), new[1].id.clone()];
+    expected.sort();
+    assert_eq!(selected, expected, "the pasted boxes are selected");
+
+    // A second paste goes one more step away.
+    key_action(cx, PasteClipboard);
+    assert_eq!(box_count(&view, cx), 6);
+    assert_eq!(history_len(&task, cx), 3);
+}
+
+#[gpui::test]
+async fn clipboard_paste_in_another_sketchs_view_works(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed(temp.path(), true);
+    let mut other = Diagram::new_freeform("Other", Direction::Right);
+    other.nodes = vec![boxed("x", 0)];
+    std::fs::write(canvas_path(&task, "other"), render(&other)).unwrap();
+    let store = new_store(cx, &temp);
+    let (flow, mut flow_cx) = tab(cx, &task, &store, "flow");
+    let (sketch, mut sketch_cx) = tab(cx, &task, &store, "other");
+
+    flow.update(&mut flow_cx, |view, cx| {
+        select::select(view, "a", cx);
+        select::toggle(view, "b", cx);
+    });
+    key_action(&mut flow_cx, CopySelection);
+    key_action(&mut sketch_cx, PasteClipboard);
+
+    let ids = node_ids_of(&sketch, &mut sketch_cx);
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    let written = parse(
+        "other",
+        &std::fs::read_to_string(canvas_path(&task, "other")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(written.nodes.len(), 3);
+    assert_eq!(
+        on_disk(&task).nodes.len(),
+        2,
+        "the source sketch is unchanged"
+    );
+    let history = sketch_cx.update(|_, cx| commit::history(&task, "other", cx));
+    assert_eq!(history.borrow().len(), 1);
+}
+
+#[gpui::test]
+async fn clipboard_after_an_unrelated_kill_paste_inserts_that_text_as_one_label(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    select_boxes(&view, &["a"], cx);
+    key_action(cx, CopySelection);
+    // A kill in an editor: the ring and the clipboard get the text.
+    cx.update(|_, cx| {
+        kill_ring::push_plain_text("call the billing team".to_string(), cx);
+        kill_ring::write_newest_to_clipboard(cx);
+    });
+
+    key_action(cx, PasteClipboard);
+    let shown = shown_of(&view, cx);
+    assert_eq!(shown.nodes.len(), 3, "one label, not the copied box");
+    let label = shown
+        .nodes
+        .iter()
+        .find(|node| node.id != "a" && node.id != "b")
+        .unwrap();
+    assert_eq!(label.text.as_deref(), Some("call the billing team"));
+    assert_eq!(
+        label.bongos.as_ref().and_then(|meta| meta.role.clone()),
+        Some(bongos_diagram_model::NodeRole::Label)
+    );
+    assert_eq!(history_len(&task, cx), 1);
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+}
+
+#[gpui::test]
+async fn clipboard_paste_with_an_empty_kill_ring_and_undo_with_no_history_say_there_is_nothing(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    key_action(cx, PasteClipboard);
+    assert_eq!(
+        view.read_with(cx, |view, _| clipboard::notice(view).map(str::to_string)),
+        Some(clipboard::NOTHING_TO_PASTE.to_string())
+    );
+    key_action(cx, UndoEdit);
+    assert_eq!(
+        undo_notice(&view, cx),
+        Some(undo::NOTHING_TO_UNDO.to_string())
+    );
+    key_action(cx, RedoEdit);
+    assert_eq!(
+        undo_notice(&view, cx),
+        Some(undo::NOTHING_TO_REDO.to_string())
+    );
+    key_action(cx, UndoTree);
+    assert_eq!(
+        undo_notice(&view, cx),
+        Some(undo::NOTHING_TO_UNDO.to_string())
+    );
+    assert_eq!(box_count(&view, cx), 2);
+    assert_eq!(history_len(&task, cx), 0);
+}
+
+#[gpui::test]
+async fn clipboard_cut_then_paste_puts_the_box_back_in_place(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    let cut = node_of(&view, "a", cx);
+    select_ids(&view, &["a"], cx);
+    key_action(cx, CutSelection);
+    assert_eq!(node_ids_of(&view, cx), ["b"]);
+    assert_eq!(history_len(&task, cx), 1, "the cut is one step");
+
+    key_action(cx, PasteClipboard);
+    let shown = shown_of(&view, cx);
+    let pasted = shown
+        .nodes
+        .iter()
+        .find(|node| node.id != "b")
+        .expect("the pasted box");
+    assert_eq!(pasted.text, cut.text);
+    assert_eq!(
+        (pasted.x(), pasted.y()),
+        (cut.x(), cut.y()),
+        "the first paste after a cut lands where the box was"
+    );
+    assert_eq!(history_len(&task, cx), 2, "the paste is one step");
+    assert_eq!(on_disk(&task), shown);
+}
+
+/// Runs `action` on the sketch, checks it made exactly one step, and keeps the file it wrote.
+fn step(
+    task: &Path,
+    snapshots: &mut Vec<Diagram>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    action: impl FnOnce(&mut VisualTestContext),
+) {
+    action(cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(history_len(task, cx), snapshots.len(), "{what} is one step");
+    let written = on_disk(task);
+    assert_ne!(
+        Some(&written),
+        snapshots.last(),
+        "{what} changed the sketch"
+    );
+    snapshots.push(written);
+}
+
+#[gpui::test]
+async fn undo_every_editing_kind_undoes_and_redoes_one_by_one_back_to_an_empty_sketch(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_sketch(cx, &temp);
+    let mut snapshots = vec![on_disk(&task)];
+    assert!(snapshots[0].nodes.is_empty());
+    let escape = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+    };
+
+    step(&task, &mut snapshots, cx, "new box", |cx| {
+        key_action(cx, NewBox);
+        escape(cx);
+        key_action(cx, SelectTool);
+    });
+    step(&task, &mut snapshots, cx, "edit title", |cx| {
+        start_edit(&view, "n1", cx);
+        type_text(&view, "Auth service", cx);
+        escape(cx);
+    });
+    step(&task, &mut snapshots, cx, "new connected box", |cx| {
+        view.update(cx, |view, cx| select::select(view, "n1", cx));
+        key_action(cx, NewConnectedBox);
+        escape(cx);
+    });
+    step(&task, &mut snapshots, cx, "new branch box", |cx| {
+        view.update(cx, |view, cx| select::select(view, "n1", cx));
+        key_action(cx, NewBranchBox);
+        escape(cx);
+        key_action(cx, SelectTool);
+    });
+    step(&task, &mut snapshots, cx, "move", |cx| {
+        let node = node_of(&view, "n1", cx);
+        let (x, y) = (node.x() + 10.0, node.y() + 10.0);
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::none()
+        };
+        drag_between(&view, (x, y), (x - 40.0, y - 70.0), alt, cx);
+    });
+    step(&task, &mut snapshots, cx, "resize", |cx| {
+        select_boxes(&view, &["n1"], cx);
+        cx.dispatch_action(ResizeRight { count: Some(2) });
+    });
+    step(&task, &mut snapshots, cx, "connect", |cx| {
+        view.update(cx, |view, cx| {
+            assert!(arrows::connect(view, "n2", "n3", cx));
+        });
+    });
+    step(&task, &mut snapshots, cx, "arrow label", |cx| {
+        view.update(cx, |view, cx| arrows::set_label(view, "e1", "calls", cx));
+    });
+    step(&task, &mut snapshots, cx, "arrow style", |cx| {
+        view.update(cx, |view, cx| {
+            arrows::set_style(view, "e1", EdgeStyle::Async, cx)
+        });
+    });
+    step(&task, &mut snapshots, cx, "reverse", |cx| {
+        view.update(cx, |view, cx| arrows::reverse(view, "e1", cx));
+    });
+    step(&task, &mut snapshots, cx, "disconnect", |cx| {
+        select_boxes(&view, &["n2", "n3"], cx);
+        view.update(cx, |view, cx| arrows::disconnect(view, cx));
+    });
+    step(&task, &mut snapshots, cx, "kind", |cx| {
+        select_ids(&view, &["n1"], cx);
+        pick_index(&view, 2, cx);
+        key_action(cx, SetKind);
+    });
+    step(&task, &mut snapshots, cx, "align", |cx| {
+        select_boxes(&view, &["n1", "n2", "n3"], cx);
+        key_action(cx, AlignLeft);
+    });
+    step(&task, &mut snapshots, cx, "distribute", |cx| {
+        select_boxes(&view, &["n1", "n2", "n3"], cx);
+        key_action(cx, DistributeVertical);
+    });
+    step(&task, &mut snapshots, cx, "auto-layout", |cx| {
+        view.update(cx, |view, cx| select::clear(view, cx));
+        key_action(cx, AutoLayout);
+    });
+    step(&task, &mut snapshots, cx, "group", |cx| {
+        select_ids(&view, &["n2", "n3"], cx);
+        key_action(cx, Group);
+        escape(cx);
+    });
+    step(&task, &mut snapshots, cx, "duplicate", |cx| {
+        select_ids(&view, &["n1"], cx);
+        key_action(cx, DuplicateSelection);
+    });
+    step(&task, &mut snapshots, cx, "paste", |cx| {
+        select_ids(&view, &["n1"], cx);
+        key_action(cx, CopySelection);
+        key_action(cx, PasteClipboard);
+    });
+    step(&task, &mut snapshots, cx, "cut", |cx| {
+        select_ids(&view, &["n1"], cx);
+        key_action(cx, CutSelection);
+    });
+    step(&task, &mut snapshots, cx, "delete", |cx| {
+        select_ids(&view, &["n2"], cx);
+        key_action(cx, DeleteSelection);
+    });
+
+    // The pick names what each step changed.
+    let history = cx.update(|_, cx| commit::history(&task, "flow", cx));
+    let labels: Vec<String> = undo::entries(&history.borrow())
+        .into_iter()
+        .map(|entry| entry.label.trim().trim_end_matches(" (now)").to_string())
+        .collect();
+    for expected in ["edit title Auth service", "move 1 box", "delete 1 box"] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "{expected}: {labels:?}"
+        );
+    }
+
+    // Back to the empty sketch, one undo per step, each one write.
+    for at in (0..snapshots.len() - 1).rev() {
+        key_action(cx, UndoEdit);
+        assert_eq!(current_step(&task, cx), at, "undo to step {at}");
+        assert_eq!(on_disk(&task), snapshots[at], "the file after undo to {at}");
+        assert_eq!(
+            shown_of(&view, cx),
+            snapshots[at],
+            "shown after undo to {at}"
+        );
+    }
+    assert!(on_disk(&task).nodes.is_empty());
+    key_action(cx, UndoEdit);
+    assert_eq!(
+        undo_notice(&view, cx),
+        Some(undo::NOTHING_TO_UNDO.to_string())
+    );
+
+    // And forward again, one redo per step.
+    for at in 1..snapshots.len() {
+        key_action(cx, RedoEdit);
+        assert_eq!(current_step(&task, cx), at, "redo to step {at}");
+        assert_eq!(on_disk(&task), snapshots[at], "the file after redo to {at}");
+        assert_eq!(
+            shown_of(&view, cx),
+            snapshots[at],
+            "shown after redo to {at}"
+        );
+    }
+    view.read_with(cx, |view, _| assert_eq!(view.error(), None));
+}
+
+#[gpui::test]
+async fn undo_a_pick_in_the_tree_jumps_to_another_branch(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    add_box(&view, "c", 440, cx);
+    let add_d = current_step(&task, cx) + 1;
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "add d",
+            vec![DiagramEdit::AddNode(boxed("d", 660))],
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    key_action(cx, UndoEdit);
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "add e",
+            vec![DiagramEdit::AddNode(boxed("e", 880))],
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(node_ids_of(&view, cx), ["a", "b", "c", "e"]);
+
+    // The pick lists every state, newest first, indented by depth, the current one marked.
+    let history = cx.update(|_, cx| commit::history(&task, "flow", cx));
+    let labels: Vec<String> = undo::entries(&history.borrow())
+        .into_iter()
+        .map(|entry| entry.label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "    add e (now)",
+            "    add d",
+            "  add box",
+            undo::START_LABEL
+        ]
+    );
+
+    view.update(cx, |view, _| {
+        view.set_edge_picker(Some(Box::new(|choices| {
+            choices
+                .iter()
+                .position(|choice| choice.label.trim() == "add d")
+        })));
+    });
+    key_action(cx, UndoTree);
+    assert_eq!(current_step(&task, cx), add_d);
+    assert_eq!(node_ids_of(&view, cx), ["a", "b", "c", "d"]);
+    let ids: Vec<String> = on_disk(&task).nodes.into_iter().map(|n| n.id).collect();
+    assert_eq!(ids, ["a", "b", "c", "d"]);
+    assert_eq!(history.borrow().len(), 3, "both branches stay");
+    assert_eq!(history.borrow().depth(add_d), 2);
+    assert_eq!(History::ROOT, 0);
+}
+
+#[gpui::test]
+async fn undo_refused_after_an_outside_change_says_why(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    view.update(cx, |view, cx| {
+        let edit = DiagramEdit::MoveTo {
+            id: "a".to_string(),
+            x: 0,
+            y: 300,
+        };
+        commit(view, "move 1 box", vec![edit], cx).unwrap();
+    });
+    cx.run_until_parked();
+    // Another tool deletes the box.
+    let mut outside = on_disk(&task);
+    outside.nodes.retain(|node| node.id != "a");
+    std::fs::write(canvas_path(&task, "flow"), render(&outside)).unwrap();
+
+    key_action(cx, UndoEdit);
+    let notice = undo_notice(&view, cx).unwrap();
+    assert!(notice.contains("move 1 box"), "{notice}");
+    assert!(notice.contains("no box a"), "{notice}");
+    assert_eq!(current_step(&task, cx), 1, "the history did not move");
+    assert_eq!(on_disk(&task), outside, "the file was not written");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.error(), Some(notice.as_str()))
+    });
+    assert!(!view.update(cx, |view, cx| undo::has_failed(view, cx)));
+}
+
+#[gpui::test]
+async fn undo_whose_write_fails_leaves_the_position_and_the_diagram_and_retry_moves_it(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, store, view, cx) = open(cx, &temp, true);
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "add box",
+            vec![DiagramEdit::AddNode(boxed("c", 440))],
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(|_| Err(std::io::Error::other("read-only")))))
+    });
+
+    key_action(cx, UndoEdit);
+    assert_eq!(current_step(&task, cx), 1, "the position stays");
+    assert_eq!(box_count(&view, cx), 3, "the diagram shown stays");
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+    view.read_with(cx, |view, _| {
+        assert!(view.error().unwrap().contains("read-only"));
+    });
+    assert!(view.update(cx, |view, cx| undo::has_failed(view, cx)));
+    store.read_with(cx, |store, _| {
+        assert!(
+            store.pending(&task).is_empty(),
+            "the undo is not kept for the next commit"
+        )
+    });
+
+    // Still failing: nothing moves.
+    assert!(view.update(cx, |view, cx| super::retry(view, cx)));
+    cx.run_until_parked();
+    assert_eq!(current_step(&task, cx), 1);
+    assert_eq!(box_count(&view, cx), 3);
+
+    // Access is back: the retry completes the undo.
+    store.update(cx, |store, _| store.set_before_compare(None));
+    assert!(view.update(cx, |view, cx| super::retry(view, cx)));
+    cx.run_until_parked();
+    assert_eq!(current_step(&task, cx), History::ROOT);
+    assert_eq!(box_count(&view, cx), 2);
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    view.read_with(cx, |view, _| assert_eq!(view.error(), None));
+    assert!(!view.update(cx, |view, cx| undo::has_failed(view, cx)));
+}
+
+#[gpui::test]
+async fn undo_in_one_tab_is_seen_by_another_tab_on_the_same_sketch(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed(temp.path(), true);
+    let store = new_store(cx, &temp);
+    let (first, mut first_cx) = tab(cx, &task, &store, "flow");
+    let (second, mut second_cx) = tab(cx, &task, &store, "flow");
+    first.update(&mut first_cx, |view, cx| {
+        let edits = ["a", "b"]
+            .into_iter()
+            .map(|id| DiagramEdit::MoveTo {
+                id: id.to_string(),
+                x: 500,
+                y: 500,
+            })
+            .collect();
+        commit(view, "move 2 boxes", edits, cx).unwrap();
+    });
+    first_cx.run_until_parked();
+    assert_eq!(node_of(&second, "a", &mut second_cx).y(), 500.0);
+
+    key_action(&mut second_cx, UndoEdit);
+    first_cx.run_until_parked();
+    assert_eq!(node_of(&first, "a", &mut first_cx).y(), 0.0);
+    assert_eq!(node_of(&second, "b", &mut second_cx).x(), 220.0);
+    assert_eq!(current_step(&task, &mut first_cx), History::ROOT);
+    assert_eq!(on_disk(&task).nodes[0].y(), 0.0);
+
+    key_action(&mut first_cx, RedoEdit);
+    second_cx.run_until_parked();
+    assert_eq!(node_of(&second, "a", &mut second_cx).y(), 500.0);
+}
+
+#[gpui::test]
+async fn undo_a_change_while_an_undo_is_being_written_is_refused_in_every_tab(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed(temp.path(), true);
+    let store = new_store(cx, &temp);
+    let (first, mut first_cx) = tab(cx, &task, &store, "flow");
+    let (second, mut second_cx) = tab(cx, &task, &store, "flow");
+    let add = |id: &str, x: i64| vec![DiagramEdit::AddNode(boxed(id, x))];
+    first.update(&mut first_cx, |view, cx| {
+        commit(view, "add c", add("c", 440), cx).unwrap();
+    });
+    first_cx.run_until_parked();
+    second_cx.run_until_parked();
+
+    // The undo is queued, not written yet: a change in either tab is refused.
+    first.update_in(&mut first_cx, |view, window, cx| {
+        undo::undo(view, Some(window), cx);
+        assert_eq!(
+            commit(view, "add d", add("d", 660), cx),
+            Err(EditError::Saving)
+        );
+    });
+    second.update(&mut second_cx, |view, cx| {
+        assert_eq!(
+            commit(view, "add e", add("e", 880), cx),
+            Err(EditError::Saving)
+        );
+        assert_eq!(view.error(), Some(undo::STILL_SAVING));
+    });
+    first_cx.run_until_parked();
+    second_cx.run_until_parked();
+
+    // The undo landed alone: the history and the file agree, and the redo is still there.
+    assert_eq!(current_step(&task, &mut first_cx), History::ROOT);
+    assert_eq!(history_len(&task, &mut first_cx), 1);
+    let ids: Vec<String> = on_disk(&task).nodes.into_iter().map(|n| n.id).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(
+        undo_notice(&first, &mut first_cx).as_deref(),
+        Some("Undid add c")
+    );
+    first.read_with(&mut first_cx, |view, _| assert_eq!(view.error(), None));
+    second.read_with(&mut second_cx, |view, _| {
+        assert_eq!(
+            view.error(),
+            None,
+            "the refused change's banner goes with the undo"
+        )
+    });
+    key_action(&mut second_cx, RedoEdit);
+    assert_eq!(current_step(&task, &mut second_cx), 1);
+    assert_eq!(node_ids_of(&second, &mut second_cx), ["a", "b", "c"]);
+}
+
+#[gpui::test]
+async fn undo_while_a_change_is_being_written_is_refused_in_every_tab(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed(temp.path(), true);
+    let store = new_store(cx, &temp);
+    let (first, mut first_cx) = tab(cx, &task, &store, "flow");
+    let (second, mut second_cx) = tab(cx, &task, &store, "flow");
+
+    // The change is queued, not written yet: an undo, a redo or a pick in either tab is refused.
+    first.update(&mut first_cx, |view, cx| {
+        commit(
+            view,
+            "add c",
+            vec![DiagramEdit::AddNode(boxed("c", 440))],
+            cx,
+        )
+        .unwrap();
+    });
+    for (view, cx) in [(&first, &mut first_cx), (&second, &mut second_cx)] {
+        view.update_in(cx, |view, window, cx| {
+            undo::undo(view, Some(window), cx);
+            assert_eq!(undo::notice(view), Some(undo::CHANGE_SAVING));
+            undo::go_to(view, History::ROOT, Some(window), cx);
+            assert_eq!(undo::notice(view), Some(undo::CHANGE_SAVING));
+        });
+    }
+    first_cx.run_until_parked();
+    second_cx.run_until_parked();
+    assert_eq!(current_step(&task, &mut first_cx), 1, "nothing moved");
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+
+    // Once it is written, the undo goes through.
+    key_action(&mut second_cx, UndoEdit);
+    first_cx.run_until_parked();
+    assert_eq!(current_step(&task, &mut second_cx), History::ROOT);
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    assert_eq!(node_ids_of(&first, &mut first_cx), ["a", "b"]);
+}
+
+#[gpui::test]
+async fn undo_after_a_failed_change_is_refused_until_its_retry_is_written(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, store, view, cx) = open(cx, &temp, true);
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(|_| Err(std::io::Error::other("read-only")))))
+    });
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "add c",
+            vec![DiagramEdit::AddNode(boxed("c", 440))],
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    key_action(cx, UndoEdit);
+    assert_eq!(undo_notice(&view, cx).as_deref(), Some(undo::UNSAVED_FIRST));
+
+    // The retry is in flight: the pending batch left the store, and the undo still waits for it.
+    store.update(cx, |store, _| store.set_before_compare(None));
+    view.update_in(cx, |view, window, cx| {
+        assert!(super::retry(view, cx));
+        undo::undo(view, Some(window), cx);
+        assert_eq!(undo::notice(view), Some(undo::CHANGE_SAVING));
+    });
+    cx.run_until_parked();
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+
+    key_action(cx, UndoEdit);
+    assert_eq!(current_step(&task, cx), History::ROOT);
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    assert_eq!(
+        box_count(&view, cx),
+        2,
+        "the undone change does not come back"
+    );
+}
+
+#[gpui::test]
+async fn undo_while_a_structured_tab_retries_a_failed_change_of_the_sketch_is_refused(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed(temp.path(), true);
+    // A structured diagram of the same task, with a group to collapse.
+    let mut review = Diagram::default();
+    review.nodes = vec![boxed("g", 0), boxed("x", 220)];
+    crate::store::edit::apply_all(
+        &mut review,
+        &[DiagramEdit::SetParent {
+            id: "x".to_string(),
+            parent: Some("g".to_string()),
+        }],
+    )
+    .unwrap();
+    std::fs::write(canvas_path(&task, "review"), render(&review)).unwrap();
+    let store = new_store(cx, &temp);
+    let (sketch, mut sketch_cx) = tab(cx, &task, &store, "flow");
+    let (structured, mut structured_cx) = tab(cx, &task, &store, "review");
+
+    // The sketch's change fails and is pending.
+    let flow = canvas_path(&task, "flow");
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(move |path| {
+            if path == flow {
+                Err(std::io::Error::other("read-only"))
+            } else {
+                Ok(())
+            }
+        })))
+    });
+    sketch.update(&mut sketch_cx, |view, cx| {
+        commit(
+            view,
+            "add c",
+            vec![DiagramEdit::AddNode(boxed("c", 440))],
+            cx,
+        )
+        .unwrap();
+    });
+    sketch_cx.run_until_parked();
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+
+    // A change in the structured tab retries the sketch's batch: the undo waits for it.
+    store.update(cx, |store, _| store.set_before_compare(None));
+    structured.update(&mut structured_cx, |view, cx| {
+        view.set_all_collapsed(true, cx);
+    });
+    sketch.update_in(&mut sketch_cx, |view, window, cx| {
+        undo::undo(view, Some(window), cx);
+        assert_eq!(undo::notice(view), Some(undo::CHANGE_SAVING));
+    });
+    sketch_cx.run_until_parked();
+    structured_cx.run_until_parked();
+    assert_eq!(current_step(&task, &mut sketch_cx), 1, "nothing moved");
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+
+    // Once written, the undo goes through and the change does not come back.
+    key_action(&mut sketch_cx, UndoEdit);
+    sketch_cx.run_until_parked();
+    assert_eq!(current_step(&task, &mut sketch_cx), History::ROOT);
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    assert_eq!(box_count(&sketch, &mut sketch_cx), 2);
+    assert!(store.read_with(cx, |store, _| store.pending(&task).is_empty()));
 }

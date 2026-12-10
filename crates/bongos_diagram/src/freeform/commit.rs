@@ -60,6 +60,22 @@ impl State {
     }
 }
 
+/// The store changed: drops the batches of the tab whose write is over, when no write of the
+/// diagram is in flight and the store does not keep them pending. Another tab's retry of the
+/// pending batches (a structured tab of the task retries them all) settles them so.
+pub fn settle(view: &mut DiagramView, store: &crate::store::DiagramStore) {
+    let (task_dir, slug) = (view.task_dir().clone(), view.row().slug);
+    if view.freeform.commit.unwritten.is_empty() || store.is_writing(&task_dir, &slug) {
+        return;
+    }
+    let pending = store.pending(&task_dir);
+    view.freeform.commit.unwritten.retain(|batch| {
+        pending
+            .iter()
+            .any(|pending| pending.slug == slug && pending.edits == batch.edits)
+    });
+}
+
 /// The histories of the diagrams opened this session.
 #[derive(Default)]
 struct Histories(HashMap<(PathBuf, String), Rc<RefCell<History>>>);
@@ -101,12 +117,18 @@ pub fn commit(
     let Some(before) = view.shown().cloned() else {
         return Err(EditError::NoItem("the diagram is not loaded".to_string()));
     };
+    let (task_dir, slug) = (view.task_dir().clone(), view.row().slug);
+    // An undo or redo being written changes the file under the diagram shown: a step computed now
+    // would not fit the history once it lands.
+    if super::undo::is_moving(&task_dir, &slug, cx) {
+        super::undo::refuse_change(view, cx);
+        return Err(EditError::Saving);
+    }
     let inverse = invert_all(&edits, &before)?;
     let forward = guard_all(&edits, &before)?;
     // Check the edits fit before anything is recorded or shown.
     apply_all(&mut (*before).clone(), &forward)?;
 
-    let (task_dir, slug) = (view.task_dir().clone(), view.row().slug);
     let step = history(&task_dir, &slug, cx)
         .borrow_mut()
         .record(label, forward.clone(), inverse);

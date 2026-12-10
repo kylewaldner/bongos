@@ -138,6 +138,9 @@ pub enum EditError {
     /// The box has an arrow that the edit did not account for, drawn after the step: removing the
     /// box would lose it.
     HasOtherArrows(String),
+    /// An undo or redo of the diagram is being written: a change made now would be computed
+    /// against the diagram before it.
+    Saving,
 }
 
 impl fmt::Display for EditError {
@@ -151,6 +154,7 @@ impl fmt::Display for EditError {
                 f,
                 "the box {id} has arrows that were added since; delete them first"
             ),
+            EditError::Saving => write!(f, "the last undo or redo is still being saved"),
         }
     }
 }
