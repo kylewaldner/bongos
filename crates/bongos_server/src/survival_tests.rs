@@ -49,7 +49,7 @@ pub(crate) fn wire(cx: &mut TestAppContext) -> Wiring {
 }
 
 /// Closes `window` as the `CloseWindow` action does, through the close-window hook.
-fn close_window(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+pub(crate) fn close_window(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
     window
         .update(cx, |multi_workspace, window, cx| {
             multi_workspace.close_window(&CloseWindow, window, cx)
@@ -68,7 +68,7 @@ fn no_fallback(_: &mut gpui::App) -> Task<anyhow::Result<()>> {
 }
 
 /// A fallback that opens an empty window and counts its calls.
-fn empty_window_fallback(
+pub(crate) fn empty_window_fallback(
     app_state: &Arc<AppState>,
     calls: &Rc<Cell<usize>>,
 ) -> impl FnOnce(&mut gpui::App) -> Task<anyhow::Result<()>> + 'static {
@@ -99,7 +99,7 @@ async fn ensure_window(
     task.await
 }
 
-fn only_window(cx: &mut TestAppContext) -> WindowHandle<MultiWorkspace> {
+pub(crate) fn only_window(cx: &mut TestAppContext) -> WindowHandle<MultiWorkspace> {
     let windows = cx.update(|cx| cx.windows());
     assert_eq!(windows.len(), 1, "exactly one window is open");
     windows[0].downcast::<MultiWorkspace>().unwrap()

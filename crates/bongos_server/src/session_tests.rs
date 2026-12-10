@@ -79,7 +79,7 @@ pub(crate) async fn init_harness(cx: &mut TestAppContext) -> (Arc<AppState>, Har
     let data_dir = DataDir::At(harness.data_dir.path().to_path_buf());
     cx.update(|cx| {
         editor::init(cx);
-        crate::init_with(data_dir, Some(hooks), cx);
+        crate::init_with(data_dir, Some(hooks), None, cx);
     });
     app_state
         .fs

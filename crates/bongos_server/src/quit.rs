@@ -99,7 +99,7 @@ pub fn set_host(host: Rc<dyn QuitHost>, cx: &mut App) {
     cx.set_global(GlobalQuitHost(host));
 }
 
-fn host(cx: &App) -> Option<Rc<dyn QuitHost>> {
+pub(crate) fn host(cx: &App) -> Option<Rc<dyn QuitHost>> {
     cx.try_global::<GlobalQuitHost>()
         .map(|global| global.0.clone())
 }

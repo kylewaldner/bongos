@@ -5,7 +5,8 @@
 //! `SIGHUP` without losing one, and outlives its last window ([`survival`]). While it is off (the
 //! default) nothing here acts, and a `--wait` open waits as it always did. The [`windows`] commands
 //! open another window on the same project and close windows without asking about unsaved buffers.
-//! [`quit::Quit`] lists what quitting would lose and asks once about all of it.
+//! [`quit::Quit`] lists what quitting would lose and asks once about all of it. The [`tray`] icon
+//! offers New Window and Quit while the server runs, on Linux.
 
 mod kill;
 mod login;
@@ -15,6 +16,7 @@ mod session;
 mod settings;
 mod signals;
 pub mod survival;
+pub mod tray;
 mod wait;
 pub mod windows;
 
@@ -34,6 +36,7 @@ pub use session::Session;
 pub use settings::ServerSettings;
 pub use signals::{Signal, SignalSource};
 pub use survival::ensure_window;
+pub use tray::{TrayHost, TrayItem, TrayState};
 pub use wait::{
     Abort, BUSY, Finish, KEY_CONTEXT as WAIT_BUFFER_CONTEXT, NOT_WAITED, WaitBuffer, WaitRegistry,
     WaiterId, close_buffer_everywhere,
@@ -44,14 +47,20 @@ use gpui::App;
 /// Creates the global [`Session`], which follows the `server.enabled` setting, its
 /// [`RecoveryStore`] under the app's data directory, the signal handling, and the
 /// [`WaitRegistry`] with the `buffer` finish and abort actions, the `buffer` kill action and the
-/// `window` actions.
+/// `window` actions, and the tray icon where the desktop has a tray.
 pub fn init(cx: &mut App) {
-    init_with(DataDir::App, signals::SignalHooks::system(), cx);
+    init_with(
+        DataDir::App,
+        signals::SignalHooks::system(),
+        tray::system_host(),
+        cx,
+    );
 }
 
 pub(crate) fn init_with(
     data_dir: DataDir,
     signal_hooks: Option<signals::SignalHooks>,
+    tray_host: Option<std::rc::Rc<dyn TrayHost>>,
     cx: &mut App,
 ) {
     recovery::init(data_dir, cx);
@@ -64,6 +73,9 @@ pub(crate) fn init_with(
     login::init(cx);
     if let Some(hooks) = signal_hooks {
         signals::init(hooks, cx);
+    }
+    if let Some(host) = tray_host {
+        tray::init(host, cx);
     }
 }
 
@@ -102,6 +114,8 @@ mod session_tests;
 mod signals_tests;
 #[cfg(test)]
 mod survival_tests;
+#[cfg(test)]
+mod tray_tests;
 #[cfg(test)]
 mod wait_tests;
 #[cfg(test)]

@@ -206,13 +206,19 @@ pub fn ensure_window(
     })
 }
 
-/// The open window focused most recently, if any.
+/// The open window focused most recently, if any. The platform's active window counts only while
+/// it is still open: a platform may report the last window after it closed.
 pub(crate) fn most_recent_window(cx: &App) -> Option<gpui::WindowHandle<MultiWorkspace>> {
     let by_recency = Session::global(cx)
         .and_then(|session| session.read(cx).windows_by_recency(cx).first().copied());
+    let open = cx.windows();
     by_recency
         .or_else(|| {
             cx.active_window()
+                .filter(|active| {
+                    open.iter()
+                        .any(|window| window.window_id() == active.window_id())
+                })
                 .and_then(|window| window.downcast::<MultiWorkspace>())
         })
         .or_else(|| {
