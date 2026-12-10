@@ -45,7 +45,7 @@ use crate::text_cache::{TextCache, ZoomBucket, bucket_zoom, zoom_bucket};
 /// Below this zoom titles are painted as bars and boxes have no icon.
 pub const TITLE_MIN_ZOOM: f64 = 0.5;
 /// The size of a title at zoom 1, in pixels.
-const TITLE_FONT_SIZE: f64 = 13.0;
+pub(crate) const TITLE_FONT_SIZE: f64 = 13.0;
 /// The room between a box's border and what is inside it, in diagram units.
 const PADDING: f64 = 8.0;
 const ICON_SIZE: f64 = 14.0;
