@@ -1777,7 +1777,15 @@ impl Render for DiagramView {
             }))
             .on_action(cx.listener(|this, _: &ToggleDirection, _, cx| this.toggle_direction(cx)))
             .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.fit_selection(cx)))
-            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
+            .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                // Esc in a title edit commits the title and gives the canvas its keys back.
+                if this.mode == CanvasMode::Freeform
+                    && crate::freeform::title_edit::commit_focus(this, window, cx)
+                {
+                    return;
+                }
+                this.clear_selection(cx)
+            }))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, _: &AddNote, window, cx| {
                 this.add_note(window, cx).detach();

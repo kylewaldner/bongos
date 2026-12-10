@@ -285,10 +285,13 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
     let notes = view.notes().clone();
     let path = outline_path(&task_dir, &slug);
     view.freeform.outline_file.run = Some(cx.spawn(async move |this, cx| {
+        let mut hide_failed = false;
         let result = async {
             if let Some(hide) = hide {
-                hide.await
-                    .map_err(|error| format!("could not hide the outline from agents: {error}"))?;
+                hide.await.map_err(|error| {
+                    hide_failed = true;
+                    format!("could not hide the outline from agents: {error}")
+                })?;
             }
             cx.background_spawn(async move {
                 let notes = outline_notes(&task_dir, &notes);
@@ -297,8 +300,15 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
             .await
         }
         .await;
-        this.update(cx, |view, cx| finish(view, batch, result, cx))
-            .ok();
+        this.update(cx, |view, cx| {
+            finish(view, batch, result, cx);
+            // A hide that failed (the work store was still landing it) is tried again when the
+            // store changes; the outline stays unwritten until then.
+            if hide_failed && let Some(work) = work {
+                retry_on_change(view, work, cx);
+            }
+        })
+        .ok();
     }));
 }
 

@@ -996,7 +996,7 @@ async fn pointer_escape_during_a_drag_puts_the_box_back_and_commits_nothing(
 // Keyboard creation.
 
 use super::keyflow::TabHook;
-use crate::actions::{NewBox, NewBranchBox, NewConnectedBox, NewSibling, ReturnToSource};
+use crate::actions::{NewBox, NewBranchBox, NewConnectedBox, NewSiblingDown, ReturnToSource};
 
 /// Opens an empty freeform sketch with the view at zoom 1 and the origin 100 pixels in.
 fn open_sketch<'a>(
@@ -1130,11 +1130,16 @@ async fn keyflow_tab_twice_makes_a_chain_of_three_and_s_tab_returns(cx: &mut Tes
     assert_eq!(editing_id(&view, cx).as_deref(), Some("n3"));
 
     key_action(cx, ReturnToSource);
-    assert_eq!(editing_id(&view, cx), None);
+    assert_eq!(
+        editing_id(&view, cx).as_deref(),
+        Some("n2"),
+        "the source is edited"
+    );
     assert_eq!(selected_id(&view, cx).as_deref(), Some("n2"));
     key_action(cx, ReturnToSource);
-    assert_eq!(selected_id(&view, cx).as_deref(), Some("n1"));
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n1"));
     key_action(cx, ReturnToSource);
+    assert_eq!(editing_id(&view, cx), None, "no source, the edit ends");
     assert_eq!(
         selected_id(&view, cx).as_deref(),
         Some("n1"),
@@ -1152,7 +1157,7 @@ async fn keyflow_down_from_a_title_makes_a_sibling_connected_from_the_source(
     key_action(cx, NewBox);
     key_action(cx, NewConnectedBox);
     key_action(cx, NewConnectedBox);
-    key_action(cx, NewSibling);
+    key_action(cx, NewSiblingDown);
 
     assert_eq!(box_count(&view, cx), 4);
     let (third, sibling) = (node_of(&view, "n3", cx), node_of(&view, "n4", cx));
@@ -1166,11 +1171,32 @@ async fn keyflow_down_from_a_title_makes_a_sibling_connected_from_the_source(
 }
 
 #[gpui::test]
+async fn keyflow_s_tab_then_down_makes_a_sibling_of_the_source_box(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+    key_action(cx, NewConnectedBox);
+    key_action(cx, NewConnectedBox);
+    key_action(cx, ReturnToSource);
+    key_action(cx, NewSiblingDown);
+
+    assert_eq!(box_count(&view, cx), 4);
+    let (second, sibling) = (node_of(&view, "n2", cx), node_of(&view, "n4", cx));
+    assert_eq!(sibling.x(), second.x());
+    assert_eq!(sibling.y(), second.y() + second.height() + 48.0);
+    assert_eq!(
+        arrows(&view, cx),
+        vec![pair("n1", "n2"), pair("n2", "n3"), pair("n1", "n4")]
+    );
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n4"));
+}
+
+#[gpui::test]
 async fn keyflow_a_sibling_of_a_box_without_a_source_has_no_arrow(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (_, view, cx) = open_sketch(cx, &temp);
     key_action(cx, NewBox);
-    key_action(cx, NewSibling);
+    key_action(cx, NewSiblingDown);
     assert_eq!(box_count(&view, cx), 2);
     assert!(arrows(&view, cx).is_empty());
 }
@@ -1229,8 +1255,8 @@ async fn keyflow_scenario_two_builds_six_boxes_without_the_pointer(cx: &mut Test
     key_action(cx, NewConnectedBox);
     key_action(cx, ReturnToSource);
     key_action(cx, NewBranchBox);
-    key_action(cx, NewSibling);
-    key_action(cx, NewSibling);
+    key_action(cx, NewSiblingDown);
+    key_action(cx, NewSiblingDown);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
@@ -2741,4 +2767,82 @@ async fn undo_while_a_structured_tab_retries_a_failed_change_of_the_sketch_is_re
     assert_eq!(on_disk(&task).nodes.len(), 2);
     assert_eq!(box_count(&sketch, &mut sketch_cx), 2);
     assert!(store.read_with(cx, |store, _| store.pending(&task).is_empty()));
+}
+
+// The bundled Emacs keymap in a title edit.
+
+/// Binds the keys of the bundled Emacs keymap, as the app does.
+fn bind_emacs_keymap(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        let content = include_str!("../../../assets/keymaps/linux/emacs.json");
+        let bindings = match settings::KeymapFile::load(content, cx) {
+            settings::KeymapFileLoadResult::Success { key_bindings }
+            | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => key_bindings,
+            _ => panic!("the emacs keymap did not load"),
+        };
+        cx.bind_keys(bindings);
+    });
+}
+
+#[gpui::test]
+async fn keymap_escape_in_a_title_edit_commits_the_title_and_frees_the_canvas_keys(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_sketch(cx, &temp);
+    bind_emacs_keymap(cx);
+    key_action(cx, NewBox);
+    type_text(&view, "gateway", cx);
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(editing_id(&view, cx), None);
+    assert_eq!(text_of(&view, "n1", cx).as_deref(), Some("gateway"));
+    assert_eq!(on_disk(&task).nodes[0].text.as_deref(), Some("gateway"));
+    let focused = view.update_in(cx, |view, window, cx| {
+        view.focus_handle(cx).contains_focused(window, cx)
+    });
+    assert!(focused, "the canvas has the focus again");
+}
+
+#[gpui::test]
+async fn keymap_c_k_in_a_title_edit_commits_the_title_and_sets_the_kind_of_that_box(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_sketch(cx, &temp);
+    bind_emacs_keymap(cx);
+    key_action(cx, NewBox);
+    type_text(&view, "Users db", cx);
+    // The pick answers `db`, the third choice.
+    pick_index(&view, 2, cx);
+
+    cx.simulate_keystrokes("ctrl-k");
+    cx.run_until_parked();
+    assert_eq!(editing_id(&view, cx), None);
+    assert_eq!(text_of(&view, "n1", cx).as_deref(), Some("Users db"));
+    assert_eq!(kind_of(&node_of(&view, "n1", cx)), Some(Kind::Db));
+}
+
+#[gpui::test]
+async fn keymap_up_and_down_in_a_multi_line_title_move_the_cursor_until_an_edge(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_sketch(cx, &temp);
+    bind_emacs_keymap(cx);
+    key_action(cx, NewBox);
+    type_text(&view, "one\ntwo", cx);
+
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert_eq!(box_count(&view, cx), 1, "Up from the second line moves");
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n1"));
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert_eq!(
+        box_count(&view, cx),
+        2,
+        "Up on the first line makes a sibling"
+    );
 }

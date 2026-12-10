@@ -405,6 +405,45 @@ async fn the_outline_of_a_human_only_canvas_is_hidden_before_it_is_written(
 }
 
 #[gpui::test]
+async fn a_failed_hide_ends_the_run_unwritten_and_is_retried_when_the_work_store_changes(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    hide_canvas(&task);
+    let work = work_store(cx, &root);
+    loaded(&work, cx).await;
+    // The manifest cannot be written (a directory is in its place): the hide fails.
+    let manifest = layout::artifacts_file(&task);
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::create_dir(&manifest).unwrap();
+
+    let (_, view, cx) = open_tab(cx, &temp, &task, work.clone());
+    let refusal = view.update(cx, |view, cx| outline_file::ensure_current(view, cx));
+    let reason = refusal.await.unwrap_err();
+    assert!(reason.contains("could not hide the outline"), "{reason}");
+    assert!(!outline_path(&task, "flow").exists());
+
+    // The manifest is back and the work store changes: the run is tried again and writes.
+    std::fs::remove_dir(&manifest).unwrap();
+    hide_canvas(&task);
+    work.update(cx, |_, cx| cx.notify());
+    for _ in 0..50 {
+        if outline_path(&task, "flow").exists() {
+            break;
+        }
+        cx.run_until_parked();
+    }
+    assert!(outline(&task).contains("- a "));
+    assert_eq!(
+        visibility_of(&task, "diagrams/flow.outline.md"),
+        Some(Visibility::HumanOnly)
+    );
+}
+
+#[gpui::test]
 async fn no_outline_is_written_until_the_work_store_is_loaded(cx: &mut TestAppContext) {
     init(cx, true);
     cx.update(|cx| set_work(cx, false));
