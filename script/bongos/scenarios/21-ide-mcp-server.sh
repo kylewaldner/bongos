@@ -12,7 +12,7 @@
 #   1. First use: A's data directory does not exist before launch; after it the server listens on
 #      <data>/run/mcp-<pid>.sock (socket 0600, directory 0700) and <data>/mcp/log.jsonl exists with
 #      mode 0600 (directory 0700). `mcp: show setup` mints the manual token, mode 0600.
-#   2. `mcp: show tools` (copied out through A's terminal) lists the same ten tools, in the same
+#   2. `mcp: show tools` (copied out through A's terminal) lists the same eleven tools, in the same
 #      order and with the same descriptions, as `tools/list` through the bridge.
 #   3. B is launched the same way: two sockets, each named after its own pid.
 #   4. create_task through A's bridge, with no project and project repositories on (the default),
@@ -270,7 +270,7 @@ step "MCP 2: tools/list through the bridge matches mcp: show tools"
 mcp_call tools "$MCP_A_DATA" 1 '[{"method": "tools/list"}]'
 [ "$(jq_py "$MCP_OUT/tools.json" 'd["bridges"][0]["exit"]')" = 0 ] || fail "the bridge exited with $(jq_py "$MCP_OUT/tools.json" 'd["bridges"][0]')"
 TOOL_COUNT=$(jq_py "$MCP_OUT/tools.json" 'len(d["bridges"][0]["answers"]["1"]["result"]["tools"])')
-[ "$TOOL_COUNT" = 10 ] || fail "tools/list returned $TOOL_COUNT tools, not 10"
+[ "$TOOL_COUNT" = 11 ] || fail "tools/list returned $TOOL_COUNT tools, not 11"
 palette "mcp: show tools"
 # The command opens the list in a buffer; it goes to a file through the terminal's paste.
 keys ctrl+a ctrl+c
@@ -281,6 +281,7 @@ keys Return
 keys ctrl+shift+v
 keys ctrl+d
 assert_file "$MCP_OUT/show-tools.txt" '^report_outcome \(write\): '
+assert_file "$MCP_OUT/show-tools.txt" '^propose_tasks \(write\): '
 python3 -I -c 'import json, sys
 tools = json.load(open(sys.argv[1]))["bridges"][0]["answers"]["1"]["result"]["tools"]
 shown = [line for line in open(sys.argv[2]).read().splitlines() if line.strip()]
@@ -336,7 +337,7 @@ a_lists_task() {
 }
 poll 60 "task $TASK_ID in A's list_tasks after the approval" a_lists_task
 tool_result "$MCP_OUT/list-a.json" 0 1 | grep -qF -- "\"$MCP_TITLE\"" || fail "A's list_tasks has $TASK_ID without its title"
-grep -rqF -- "$MCP_TITLE" "$MCP_A_HOME/project" "$MCP_A_HOME/.bongos" 2>/dev/null || fail "A's files do not have the task $TASK_ID"
+grep -rqF -- "$MCP_TITLE" "$MCP_A_HOME/project" "$MCP_A_HOME/.bongos" "$MCP_A_DATA/projects" 2>/dev/null || fail "A's files do not have the task $TASK_ID"
 shot mcp-approved
 CONN_A=$(jq_py "$MCP_OUT/list-a.json" "d['connections']['$SOCK_A']")
 CONN_B=$(jq_py "$MCP_OUT/list-a.json" "d['connections']['$SOCK_B']")

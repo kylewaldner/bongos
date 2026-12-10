@@ -8,6 +8,7 @@ mod chats;
 mod diagrams;
 mod notes;
 mod outcome;
+mod proposals;
 mod tasks_read;
 mod tasks_write;
 
@@ -26,6 +27,7 @@ use serde_json::Value;
 pub use chats::ChatLiveness;
 pub use diagrams::{DiagramSource, DiagramSourceGlobal, NO_DIAGRAMS_TEXT};
 pub use outcome::OutcomeReporter;
+pub use proposals::{ProposalSink, ProposalSinkGlobal};
 pub use tasks_write::BatchHook;
 
 /// What a handler may read: the work store snapshot and the session that called.
@@ -134,6 +136,10 @@ pub fn writes() -> Vec<WriteToolHandler> {
         WriteToolHandler {
             name: "report_outcome",
             run: outcome::report_outcome,
+        },
+        WriteToolHandler {
+            name: "propose_tasks",
+            run: proposals::propose_tasks,
         },
     ]
 }
@@ -334,6 +340,8 @@ fn timestamp(millis: i64) -> Timestamp {
 mod notes_tests;
 #[cfg(all(test, unix))]
 mod outcome_tests;
+#[cfg(all(test, unix))]
+mod proposals_tests;
 #[cfg(test)]
 mod tasks_read_tests;
 #[cfg(all(test, unix))]

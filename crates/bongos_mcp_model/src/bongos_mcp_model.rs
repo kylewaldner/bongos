@@ -8,6 +8,7 @@ mod dispatch;
 mod handshake;
 mod identity;
 mod log;
+pub mod propose;
 pub mod scope;
 #[cfg(unix)]
 mod socket;
@@ -18,6 +19,7 @@ pub use dispatch::*;
 pub use handshake::*;
 pub use identity::*;
 pub use log::*;
+pub use propose::*;
 pub use scope::ScopeTarget;
 #[cfg(unix)]
 pub use socket::*;

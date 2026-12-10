@@ -1776,6 +1776,24 @@ pub struct TaskBuilderSettingsContent {
     ///
     /// Default: 8
     pub todo_warning: Option<u32>,
+    /// What to do with a proposal written as a text file by a chat. `accept` reads it, shows it
+    /// and waits for you to apply it; `refuse` rejects it with an error.
+    ///
+    /// Default: accept
+    pub chat_text_proposals: Option<ChatTextProposals>,
+}
+
+/// How a text proposal written by a chat is treated.
+#[derive(
+    Copy, Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatTextProposals {
+    /// Read the proposal, show it and wait for you to apply it.
+    #[default]
+    Accept,
+    /// Reject the proposal with an error.
+    Refuse,
 }
 
 /// Settings for the Linear sync.
