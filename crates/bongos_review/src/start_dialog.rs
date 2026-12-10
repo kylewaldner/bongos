@@ -1,5 +1,5 @@
-//! The start dialog of a review and `review: run workflow`: four radio rows (the workflows of
-//! `review.workflows` that exist, then `None, just review`), picked with the keys 1 to 4 and
+//! The start dialog of a review and `review: run workflow`: five radio rows (the workflows of
+//! `review.workflows` that exist, then `None, just review`), picked with the keys 1 to 5 and
 //! confirmed with `Start`.
 //!
 //! `None, just review` skips the `prepare` todo of the review leaf (`todo: skip`). A workflow

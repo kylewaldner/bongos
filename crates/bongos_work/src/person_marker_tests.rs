@@ -50,6 +50,8 @@ const ALLOWED: &[&str] = &[
     "bongos_notion/src/bridge.rs",
     // `docs home` writes the setting as the person who chose the home.
     "bongos_notion/src/docs_home.rs",
+    // `diagram: toggle human-only` hides or shares the diagram as the person who pressed the key.
+    "bongos_diagram/src/actions.rs",
 ];
 
 /// The one file that defines `from_action`.

@@ -10,6 +10,7 @@ mod artifacts;
 mod backup_commands;
 mod blockers;
 mod changes;
+mod code_root;
 mod commands;
 mod convert_commands;
 mod detail;
@@ -63,6 +64,7 @@ pub use blockers::{
     BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
 };
 pub use changes::CHANGES_INTERVAL;
+pub use code_root::code_root;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};
 pub use detail::{
@@ -226,6 +228,8 @@ mod artifact_tests;
 mod blockers_tests;
 #[cfg(test)]
 mod branch_start_tests;
+#[cfg(test)]
+mod code_root_tests;
 #[cfg(test)]
 mod command_tests;
 #[cfg(test)]

@@ -2070,6 +2070,80 @@ saves the summary as a draft and `C-g` closes it.
 **Privacy.** bongos itself contacts GitHub only through `gh` and git: every `gh api` call names
 `github.com`, `GH_HOST` is ignored, and bongos never reads or stores a token.
 
+## Diagrams
+
+A diagram is a canvas of boxes and arrows, each box bound to code. It opens as a tab.
+
+- `C-c d g` draws a diagram of the selection, else the symbol or file at point. It runs the
+  `diagram code` workflow (`diagram.generate_workflow`). `C-u C-c d g` asks for a prompt first.
+- `C-c d G` draws the open diagram again from its saved prompt and scope. Notes, pins and collapsed
+  state of boxes that still exist are kept; notes of boxes that vanished move to Unattached.
+- `C-c d o` opens a diagram, `C-c d l` lists the task's diagrams, `C-c d c` sends its notes to the
+  task's chat, `C-c d f` shows its files, `C-c d h` keeps it from chat sessions or shares it.
+
+### Canvas keys
+
+| Keys | Action |
+| --- | --- |
+| `Tab` `S-Tab` | next, previous box |
+| arrows | select the box above, below, left, right |
+| `f` `B` | follow an arrow out of, into the box |
+| `^` `v` | parent, first child |
+| `+` `-` `*` `_` | expand, collapse, expand all, collapse all |
+| `o` `O` | open the box's code, its diff |
+| `RET` | focus mode |
+| `n` `N` | add a note, show the notes |
+| `L` | auto layout (`C-u L` clears the pins) |
+| `0` `.` | fit the diagram, fit the selection |
+| `C-s` | search the boxes; in the prompt `C-s` `C-r` next and previous, `M-r` plain or regexp |
+| `m` `t` | minimap, flip the direction |
+| `!` `b` | list moved and stale boxes, rebind a box to its moved code (`C-u b`: every moved box) |
+| `P` | accept an agent's proposals |
+| `C-b` `C-f` `C-p` `C-n` | pan (with `Shift`, a large step) |
+| `C-+` `C--` | zoom in, out |
+| `Esc` `q` | clear the selection, close |
+
+### Focus mode
+
+`RET` puts the box's code and its note next to the diagram (or a strip of it). `]` `[` go to the
+next and previous box, `^` `v` to the parent and child, `s` toggles the strip, `n` writes the box's
+note and puts the cursor in it in the note pane, and `Esc` leaves.
+
+### Notes
+
+A note is a Markdown file, `notes/<slug>/<box-id>.md` in the task directory. It starts with a
+`# Title` heading and a header line (`diagram: ... · box: ... · code: path:1-9`); only that line is
+ever rewritten. A note whose box is gone is never deleted: it lists under Unattached.
+
+### Files
+
+Diagrams live in the task directory as `diagrams/<slug>.canvas`, a [JSON Canvas](https://jsoncanvas.org)
+file. Other tools see plain boxes and arrows; a `bongos` object on the file and on each box holds
+the title, direction, how it was generated, and per box its code (path, lines, symbol, snippet and
+whether it is `ok`, `moved` or `stale`), PR hunks, parent, pin and note. Keys bongos does not know
+are kept. Writes are atomic and re-read the file first, so edits made outside survive. An agent
+proposes boxes in `diagrams/<slug>.proposed.json`; they show dimmed, and `P` adds them as ordinary
+boxes without touching the ones you have (a proposal whose id is taken is skipped).
+
+### In a review
+
+The review start dialog lists `explain and diagram PR` as row 4 (key `4`) in the default
+`review.workflows`. It explains the PR and writes `diagrams/pr-structure.canvas`. The Review tab
+shows a chip `from diagram: <title>` while it follows a box, and `n` `p` step through that box's
+hunks. What a click on a box opens is `diagram.review_click_mode`: `diff` (default), `code` or
+`ask` (which currently shows the diff). `C-c r m` cycles the mode for the task and `C-c r y` shows
+the box for the hunk at the cursor.
+
+### Privacy
+
+Diagrams, notes and proposals are files on your machine; the diagram code makes no network
+calls (workflow agents still reach their model provider). `C-c d h` makes a diagram, its notes
+and the drafts the workflow wrote for it (`diagram-draft-<slug>.json`) human-only: an agent asking for it gets the answer it would get for a diagram that does not exist, and
+`C-c d c` refuses to send it. Of a shared diagram an agent sees only the shared notes. Human-only
+files are left out of the artifact list given to agents. `diagram.enabled: false` hides every
+diagram command, which then says "Diagrams are off (diagram.enabled)", and stops review diagrams.
+The other `diagram` settings are `direction`, `minimap`, `rebind_debounce_ms` and `max_boxes`.
+
 ## Rich markdown
 
 A markdown file (`.md`) opens in the live view: the text is set in the UI font at 16 px (it follows

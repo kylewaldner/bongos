@@ -4,7 +4,7 @@
 
 use gpui::{App, Context, Entity, EntityId, Focusable as _, Window};
 use util::ResultExt as _;
-use workspace::{Pane, Workspace, item::ItemHandle};
+use workspace::{Member, Pane, PaneAxis, Workspace, item::ItemHandle};
 
 use crate::actions::{BalancePanes, MoveBufferToPane, SwapPanes};
 use crate::picker::pick_pane;
@@ -23,6 +23,66 @@ pub(crate) fn balance_panes(
         workspace.unzoom(window, cx);
     }
     workspace.reset_pane_sizes(cx);
+}
+
+/// The split of the center that holds `pane` directly: each member's pane (`None` for a nested
+/// split) and its flex, in order. `None` when `pane` is the whole center or not in it.
+pub fn split_flexes(
+    workspace: &Workspace,
+    pane: &Entity<Pane>,
+) -> Option<Vec<(Option<EntityId>, f32)>> {
+    let axis = axis_holding(&workspace.center_group().root, pane)?;
+    let flexes = axis.flexes.lock().clone();
+    Some(
+        axis.members
+            .iter()
+            .zip(flexes)
+            .map(|(member, flex)| match member {
+                Member::Pane(pane) => (Some(pane.entity_id()), flex),
+                Member::Axis(_) => (None, flex),
+            })
+            .collect(),
+    )
+}
+
+/// Sets the flexes of the split of the center that holds `pane` directly, scaled so they keep
+/// the split's total. False, changing nothing, when there is no such split, `flexes` has another
+/// length, or a flex is not a positive number.
+pub fn set_split_flexes(
+    workspace: &mut Workspace,
+    pane: &Entity<Pane>,
+    flexes: &[f32],
+    cx: &mut Context<Workspace>,
+) -> bool {
+    let Some(axis) = axis_holding(&workspace.center_group().root, pane) else {
+        return false;
+    };
+    let sum: f32 = flexes.iter().sum();
+    if flexes.len() != axis.members.len()
+        || flexes.iter().any(|flex| !(flex.is_finite() && *flex > 0.0))
+    {
+        return false;
+    }
+    let scale = flexes.len() as f32 / sum;
+    *axis.flexes.lock() = flexes.iter().map(|flex| flex * scale).collect();
+    cx.notify();
+    true
+}
+
+fn axis_holding<'a>(member: &'a Member, pane: &Entity<Pane>) -> Option<&'a PaneAxis> {
+    let Member::Axis(axis) = member else {
+        return None;
+    };
+    if axis
+        .members
+        .iter()
+        .any(|member| matches!(member, Member::Pane(held) if held == pane))
+    {
+        return Some(axis);
+    }
+    axis.members
+        .iter()
+        .find_map(|member| axis_holding(member, pane))
 }
 
 /// Un-zooms, then swaps the focused center window with the next one in tree order (wrapping),
