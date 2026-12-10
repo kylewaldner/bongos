@@ -3056,7 +3056,7 @@ pub struct DiagramSettingsContent {
     ///
     /// Default: true
     pub publish: Option<bool>,
-    /// Whether a published diagram keeps one link across republishes.
+    /// Whether a box bound to code links to its lines on GitHub, at the repository's HEAD, on a page.
     ///
     /// Default: false
     pub publish_permalinks: Option<bool>,

@@ -2885,7 +2885,7 @@ fn diagram_page() -> SettingsPage {
             ),
             freeform_item!(
                 "Publish Permalinks",
-                "Whether a published diagram keeps one link across republishes. Default: false.",
+                "Whether a box bound to code links to its lines on GitHub, at the repository's HEAD, on an exported or published page. Default: false.",
                 publish_permalinks
             ),
             SettingsPageItem::SettingItem(SettingItem {
@@ -2899,7 +2899,10 @@ fn diagram_page() -> SettingsPage {
                             settings_content.diagram.as_ref()?.publish_hosts.as_ref()
                         },
                         write: |settings_content, value, _| {
-                            settings_content.diagram.get_or_insert_default().publish_hosts = value;
+                            settings_content
+                                .diagram
+                                .get_or_insert_default()
+                                .publish_hosts = value;
                         },
                     }
                     .unimplemented(),

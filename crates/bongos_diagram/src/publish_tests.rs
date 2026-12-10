@@ -83,7 +83,9 @@ fn dispatch(
 }
 
 #[gpui::test]
-async fn publish_commands_show_by_default_and_are_hidden_while_publishing_is_off(cx: &mut TestAppContext) {
+async fn publish_commands_show_by_default_and_are_hidden_while_publishing_is_off(
+    cx: &mut TestAppContext,
+) {
     let app_state = init(cx);
     let project = Project::test(app_state.fs.clone(), [], cx).await;
     let window: WindowHandle<MultiWorkspace> =
