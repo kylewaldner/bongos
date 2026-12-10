@@ -13,17 +13,19 @@
 # for. No request leaves the machine.
 #   1. Select a function of SettlementFlow.kt, `C-c d g`: the diagram opens with five boxes, all
 #      bound and ok in the dump.
-#   2. Tab visits every box, `+` expands one, RET enters focus mode (the code pane at the box's range,
-#      the note pane), `n`, text and a save write the note, `]` moves both panes, Esc leaves.
+#   2. Tab visits every box; `+` and `-` open and shut the group of a small diagram made here; RET
+#      enters focus mode (the code pane at the box's range, the note pane, the keys on the canvas),
+#      `n` writes the note into the note pane, text and a save fill it, `]` moves both panes, Esc
+#      leaves.
 #   3. A dragged box keeps its nudge, and the zoom and pan, after `q` and a reopen; `L` keeps the nudge.
 #   4. An edit above the ranges moves the boxes; `b` accepts one; its note keeps its text.
-#   5. `C-c d G` with a draft that drops a box: the notes are kept, the dropped box's note is
-#      Unattached in the dump and on disk.
-#   Carry-over: the live search prompt (typing, C-s, C-r, RET, C-g) and the minimap (`m`).
+#   5. `C-c d G` with a draft that drops a box: the notes and the pin are kept, the dropped box's
+#      note is Unattached in the dump and on disk.
+#   Carry-over: the live search prompt (typing, M-r, C-s, C-r, RET, C-g) and the minimap (`m`).
 #   6. Review #418 with "explain and diagram PR": the diagram chip is in the strip; a click on a box
 #      shows the diff chip; `C-c r m` then a click opens code; quit and relaunch keep the mode.
 #   7. The head of #418 moves: the diagram reads stale.
-#   8. `C-c d h`: a new review chat's context lacks the diagram.
+#   8. `C-c d h`: a new review chat's context lacks the diagram and its draft.
 #   9. A diagram of 500 boxes (made here, not checked in) opens, `0` fits, keys pan it.
 # Not covered: smoothness of panning and zooming (looked at by hand).
 # The scenario leaves the app quit, restores settings.json and never writes final.png.
@@ -567,6 +569,16 @@ reopen_flow() {
   wait_d reopened "len(bx) > 0 and v['slug'] == '$FLOW_SLUG'" 30
 }
 
+# tab_closed <slug>: no tab shows the diagram <slug>. The dump names the diagram tab in view or of
+# the active diagram; with no diagram open at all it writes nothing ("No diagram is open").
+tab_closed() {
+  rm -f "$DIAGRAM_STATE"
+  keys ctrl+c d j
+  poll 5 "a diagram state dump" file_has "$DIAGRAM_STATE" 2>/dev/null || return 0
+  cp "$DIAGRAM_STATE" "$DUMP_LAST"
+  [ "$(dval "(d.get('view') or {}).get('slug')")" != "$1" ]
+}
+
 # The directory of the task whose goal is <$1>.
 task_dir_of() {
   python3 -I -c 'import os, sys, tomllib
@@ -596,7 +608,6 @@ focus_task() {
 
 # ---------------------------------------------------------------------------------------------
 step "Setup: the world, the fake gh, the fake Claude, the project Billing and a task with a code root"
-PROXY_LINES_BEFORE=$(wc -l <"$RUN/proxy.log")
 fresh_home home-diagram
 make_world "$RUN"
 write_settings "$FIXTURE_GH"
@@ -613,11 +624,9 @@ choose Settle
 poll 15 "the worktree line in $FLOW_TASK_DIR/task.toml" worktree_of "$FLOW_TASK_DIR" >/dev/null
 FLOW_TREE=$(worktree_of "$FLOW_TASK_DIR")
 poll 15 "the worktree $FLOW_TREE" test -d "$FLOW_TREE"
-# HOME is a symlink here (/tmp/h), and the editor names the real path of a file: the task file
-# names the worktree by its real path too, so the two compare equal.
-FLOW_TREE_REAL=$(realpath "$FLOW_TREE")
-sed -i "s|^worktree = .*|worktree = \"$FLOW_TREE_REAL\"|" "$FLOW_TASK_DIR/task.toml"
-wait_for_settled
+# HOME is a symlink here (/tmp/h): the task file names the worktree through it, the editor names
+# the file by its real path, and C-c d g takes them for the same place.
+[ "$FLOW_TREE" != "$(realpath "$FLOW_TREE")" ] || say "smoke: the worktree path has no link in it here"
 focus_task Settle
 act keys ctrl+x ctrl+f
 act type_text "SettlementFlow.kt"
@@ -661,42 +670,67 @@ act keys Tab
 ddump first
 NOTE_BOX=$(dval "v['selected']")
 say "smoke: the first box is $NOTE_BOX"
+# `+` and `-` on a group: a small diagram whose group starts collapsed (made here, not checked in).
+python3 -I - "$FLOW_TASK_DIR/diagrams/grouped-steps.canvas" <<'PY'
+import json
+import sys
+
+def box(id, x, y, parent=None, collapsed=None):
+    meta = {"kind": "step"}
+    if parent:
+        meta["parent"] = parent
+    if collapsed is not None:
+        meta["collapsed"] = collapsed
+    return {"id": id, "type": "text", "x": x, "y": y, "width": 200, "height": 80,
+            "text": "# " + id, "bongos": meta}
+
+json.dump({"nodes": [box("outer", 0, 0, collapsed=True), box("inner-a", 20, 120, "outer"),
+                     box("inner-b", 260, 120, "outer")],
+           "edges": [{"id": "e1", "fromNode": "inner-a", "toNode": "inner-b"}],
+           "bongos": {"version": 1, "title": "Grouped steps", "kind": "review"}},
+          open(sys.argv[1], "w"))
+PY
+act keys ctrl+c d o
+act type_text "Grouped steps"
+act keys Return
+wait_d grouped "v['slug'] == 'grouped-steps' and 'outer' in bx" 30
+tab_to outer || fail "Tab did not reach the group outer: $(cat "$DUMP_LAST")"
+check_d groupshut "bx['outer']['collapsed'] == True"
 act keys plus
-check_d expanded "bx['$NOTE_BOX']['collapsed'] == False"
+wait_d groupopen "bx['outer']['collapsed'] == False and 'inner-a' in bx and bx['inner-a']['visible']" 30
+act keys minus
+wait_d groupshut2 "bx['outer']['collapsed'] == True" 30
+say "smoke: + expanded the group outer and - collapsed it again"
+act keys q
+poll 15 "the diagram tab grouped-steps to close" tab_closed grouped-steps
+reopen_flow
+check_d backtoflow "v['selected'] == '$NOTE_BOX'"
 act keys Return
 wait_d focus "f is not None and f['code_pane'] and f['note_pane'] and f['box'] == '$NOTE_BOX'" 60
 wait_d focus "f['code_rows'] == [[bx['$NOTE_BOX']['start_line'], bx['$NOTE_BOX']['end_line']]]" 30
-check_d focus "f['code_path'].endswith('$FLOW')"
+check_d focus "f['code_path'].endswith('$FLOW') and f['note_placeholder'] and d['keyboard']['canvas']"
 shot diagram-focus
-# The canvas pane (the strip) takes the keys again after a click on its empty part.
+# The canvas keeps the keys after RET: `n` writes the note and shows it in the note pane, which
+# takes the keys.
 NOTE_PATH="notes/$FLOW_SLUG/$NOTE_BOX.md"
-add_note_keys() {
-  local try
-  for try in 1 2 3; do
-    reopen_flow
-    act keys n
-    poll 8 "the note file $NOTE_PATH" test -f "$FLOW_TASK_DIR/$NOTE_PATH" 2>/dev/null && return 0
-  done
-  return 1
-}
-add_note_keys || { ddump nfailed; fail "n wrote no note $NOTE_PATH: $(cat "$DUMP_LAST")"; }
-shot diagram-focus-n
+act keys n
+poll 15 "the note file $NOTE_PATH" test -f "$FLOW_TASK_DIR/$NOTE_PATH" || { ddump nfailed; fail "n wrote no note $NOTE_PATH: $(cat "$DUMP_LAST")"; }
+wait_d focusnote "f['note_path'] == '$NOTE_PATH' and not f['note_placeholder'] and not d['keyboard']['canvas']" 30
 shot diagram-focus-note
 NOTE_TEXT="the settle loop awaits each step in order"
 act type_text "$NOTE_TEXT"
 act keys ctrl+x ctrl+s
 assert_file "$FLOW_TASK_DIR/$NOTE_PATH" "$NOTE_TEXT"
-wait_d noted "bx['$NOTE_BOX']['notes'] == 1 and bx['$NOTE_BOX']['note'] == '$NOTE_PATH'" 30
-say "smoke: the note $NOTE_PATH holds the text and the box links to it"
-act keys ctrl+x k
-shot diagram-focus-note-closed
+wait_d noted "bx['$NOTE_BOX']['notes'] == 1 and bx['$NOTE_BOX']['note'] == '$NOTE_PATH' and '$NOTE_TEXT' in f['note_text']" 30
+say "smoke: n put the note $NOTE_PATH in the note pane; it holds the text and the box links to it"
+# C-c d o on the open diagram gives the canvas the keys back.
 reopen_flow
 act keys bracketright
-wait_d next "f['box'] != '$NOTE_BOX' and f['code_rows'] != [[bx['$NOTE_BOX']['start_line'], bx['$NOTE_BOX']['end_line']]]" 30
+wait_d next "f['box'] != '$NOTE_BOX' and f['code_rows'] != [[bx['$NOTE_BOX']['start_line'], bx['$NOTE_BOX']['end_line']]] and (f['note_placeholder'] or f['note_path'] != '$NOTE_PATH')" 30
 check_d next "f['code_pane'] and f['note_pane'] and v['selected'] == f['box']"
 shot diagram-focus-next
 act keys bracketleft
-wait_d back "f['box'] == '$NOTE_BOX' and f['note_path'] == '$NOTE_PATH'" 30
+wait_d back "f['box'] == '$NOTE_BOX' and f['note_path'] == '$NOTE_PATH' and '$NOTE_TEXT' in f['note_text']" 30
 shot diagram-focus-back
 act keys Escape
 wait_d exited "f is None" 30
@@ -713,19 +747,22 @@ wait_for_settled
 wait_d dragged "abs(bx['load']['x'] - $DRAG_X0) > 5 and bx['load']['pinned']" 30
 NUDGED_X=$(dval "bx['load']['x']")
 shot diagram-dragged
+ddump beforezoom
+ZOOM0=$(dval "v['zoom']")
 act keys ctrl+equal ctrl+equal
-act keys ctrl+f ctrl+f ctrl+n
-ddump view
+wait_d zoomed "abs(v['zoom'] - $ZOOM0) > 1e-6" 15
 ZOOM=$(dval "v['zoom']")
+PAN0=$(dval "(v['pan']['x'], v['pan']['y'])")
+act keys ctrl+f ctrl+f ctrl+n
+wait_d panned "(v['pan']['x'], v['pan']['y']) != $PAN0 and abs(v['zoom'] - $ZOOM) < 1e-6" 15
 PAN=$(dval "(v['pan']['x'], v['pan']['y'])")
-[ "$ZOOM" != 1.0 ] || fail "the zoom keys did not change the zoom: $(cat "$DUMP_LAST")"
-say "smoke: load nudged from $DRAG_X0 to $NUDGED_X; zoom $ZOOM, pan $PAN"
+say "smoke: load nudged from $DRAG_X0 to $NUDGED_X; C-= zoomed $ZOOM0 to $ZOOM, C-f C-n panned $PAN0 to $PAN"
 poll 20 "the nudge on disk" sh -c 'python3 -I -c "
 import json, sys
 n = {x[\"id\"]: x for x in json.load(open(sys.argv[1]))[\"nodes\"]}
 sys.exit(0 if abs(float(n[\"load\"][\"x\"]) - float(sys.argv[2])) < 1 else 1)" "$1" "$2"' _ "$FLOW_TASK_DIR/diagrams/$FLOW_SLUG.canvas" "$NUDGED_X"
 act keys q
-poll 15 "the diagram tab to close" sh -c '! ls "$1" >/dev/null 2>&1 || true'
+poll 15 "the diagram tab $FLOW_SLUG to close" tab_closed "$FLOW_SLUG"
 reopen_flow
 check_d reopened "abs(bx['load']['x'] - $NUDGED_X) < 0.5 and abs(v['zoom'] - $ZOOM) < 1e-6 and (v['pan']['x'], v['pan']['y']) == $PAN"
 shot diagram-reopened
@@ -778,38 +815,34 @@ shot diagram-regenerate-started
 wait_d regenerated "len(bx) == 4 and 'notify' not in bx" 120
 wait_d unattached "any(p.endswith('/notify.md') for p in v['unattached'])" 30
 check_d unattached "bx['$NOTE_BOX']['notes'] == 1"
+check_d pinkept "bx['load']['pinned'] and abs(bx['load']['x'] - $NUDGED_X) < 0.5"
 [ -f "$FLOW_TASK_DIR/$DROPPED_PATH" ] || fail "the note of the dropped box is gone from disk"
 grep -q "notify is dropped" "$FLOW_TASK_DIR/$DROPPED_PATH" || fail "the dropped box's note lost its text"
 grep -q "$NOTE_TEXT" "$FLOW_TASK_DIR/$NOTE_PATH" || fail "the kept note lost its text"
 shot diagram-regenerated
-say "smoke: the regenerated diagram has four boxes; $NOTE_BOX keeps its note; $DROPPED_PATH is Unattached and on disk"
+say "smoke: the regenerated diagram has four boxes; $NOTE_BOX keeps its note and load its pin; $DROPPED_PATH is Unattached and on disk"
 
 # ---------------------------------------------------------------------------------------------
 step "Search: C-s opens the prompt in the DiagramSearch context; typing, C-s, C-r, RET and C-g"
 check_d beforesearch "True"
 BEFORE_SEARCH=$(dval "v.get('selected')")
 act keys ctrl+s
-act type_text "SettlementFlow"
+# Each box's line of the search has its kind once (the note of settle names the file again,
+# so a search for the file would find a second match in the same box).
+act type_text "function"
 shot diagram-search
-wait_d typed "v['search'] is not None and v['search']['string'] == 'SettlementFlow' and not v['search']['failing'] and v['search']['current_box'] is not None" 30
+wait_d typed "v['search'] is not None and v['search']['string'] == 'function' and not v['search']['failing'] and v['search']['current_box'] is not None" 30
 FIRST_HIT=$(dval "v['search']['current_box']")
 check_d typed "v['selected'] == '$FIRST_HIT'"
-# The keys of the DiagramSearch context (C-s, C-r, M-r) are bound under "Minibuffer > DiagramSearch >
-# Editor". In this build the inline prompt does not deliver them (the dump does not change), so this
-# part reports the gap and goes on; when the keys work it checks them for real.
 act keys alt+r
-if wait_d regexp "v['search']['regexp']" 8 2>/dev/null; then
-  act keys alt+r
-  wait_d plain "not v['search']['regexp']" 10
-  act keys ctrl+s
-  wait_d next "v['search']['current_box'] not in (None, '$FIRST_HIT') and v['selected'] == v['search']['current_box']" 15
-  act keys ctrl+r
-  wait_d previous "v['search']['current_box'] == '$FIRST_HIT'" 15
-  say "smoke: M-r, C-s and C-r work in the search prompt"
-else
-  say "smoke: KNOWN GAP: M-r, C-s and C-r do nothing in the search prompt (the keys bound under \"Minibuffer > DiagramSearch > Editor\" are not delivered by the inline prompt)"
-  shot diagram-search-keys-gap
-fi
+wait_d regexp "v['search']['regexp']" 15
+act keys alt+r
+wait_d plain "not v['search']['regexp']" 15
+act keys ctrl+s
+wait_d next "v['search']['current_box'] not in (None, '$FIRST_HIT') and v['selected'] == v['search']['current_box']" 15
+act keys ctrl+r
+wait_d previous "v['search']['current_box'] == '$FIRST_HIT'" 15
+say "smoke: M-r switched to a regexp search and back; C-s went to the next box and C-r back"
 act type_text "zzz"
 wait_d failing "v['search']['failing']" 30
 act keys BackSpace BackSpace BackSpace
@@ -905,7 +938,6 @@ act keys 0
 wait_d prfit "all(b['screen']['x'] > 0 for b in bx.values())" 30
 read -r PX PY < <(box_xy rounding-total)
 click_xy "$PX" "$PY"
-click_at 1 2 1 10
 wait_dump chip '^node chip: from diagram: ' 30
 shot review-diff-chip
 say "smoke: the click showed: $(grep '^node chip: ' "$REVIEW_STATE")"
@@ -936,7 +968,8 @@ src add -A
 src commit -q -m "explain how tax rounds"
 src push -q -f "$FAKE_GH_SRC/acme/billing.git" invoice-rounding-2 invoice-rounding-2:refs/pull/418/head
 # The code the click opened is the active tab after the relaunch: bring the diagram back, then show
-# the Review tab with a click in diff mode (C-c r m twice goes code, ask, diff).
+# the Review tab with a click on a box in diff mode (C-c r m twice goes code, ask, diff); the dump
+# right after the click reads the chip of the Review tab the click made active.
 act keys ctrl+c d l
 act type_text "Invoice rounding"
 act keys Return
@@ -948,7 +981,6 @@ act keys 0
 wait_d prfit3 "all(b['screen']['x'] > 0 for b in bx.values())" 30
 read -r PX PY < <(box_xy rounding-total)
 click_xy "$PX" "$PY"
-click_at 1 2 1 10
 wait_dump chip2 '^node chip: from diagram: ' 30
 kk ctrl+c r g
 wait_dump moved '^banner: The head moved from ' 60
@@ -957,7 +989,7 @@ shot review-head-moved
 act keys ctrl+c d l
 act type_text "Invoice rounding"
 act keys Return
-wait_d stalebox "any(b['live'] in ('stale', 'moved') for b in bx.values() if b['id'] in ('rounding-total', 'totals-grand', 'half-even-tests'))" 60
+wait_d stalebox "any(b['live'] == 'stale' for b in bx.values())" 60
 shot review-diagram-stale
 say "smoke: after the head moved the diagram chip is stale and the boxes read: $(dval "[(b['id'], b['live']) for b in bx.values()]")"
 
@@ -978,13 +1010,12 @@ review_tab_up() {
   wait_d prfit4 "all(b['screen']['x'] > 0 for b in bx.values())" 30
   read -r PX PY < <(box_xy totals-grand)
   click_xy "$PX" "$PY"
-  click_at 1 2 1 10
   wait_dump chip3 '^node chip: from diagram: ' 30
 }
 review_tab_up
 SHARED_CONTEXT=$(new_chat_context)
 [ -n "$SHARED_CONTEXT" ] || fail "no context.md for the first review chat"
-grep -q 'pr-structure\.canvas' "$SHARED_CONTEXT" || fail "the context.md of a chat before C-c d h does not name the diagram: $(cat "$SHARED_CONTEXT")"
+grep -q 'pr-structure' "$SHARED_CONTEXT" || fail "the context.md of a chat before C-c d h does not name the diagram: $(cat "$SHARED_CONTEXT")"
 palette "workspace: close all docks"
 act keys ctrl+c d l
 act type_text "Invoice rounding"
@@ -997,9 +1028,10 @@ poll 20 "the diagram human-only in a manifest" sh -c 'grep -rqs "human-only" "$1
 review_tab_up
 HIDDEN_CONTEXT=$(new_chat_context)
 [ -n "$HIDDEN_CONTEXT" ] || fail "no context.md for the second review chat"
-if grep -q 'pr-structure\.canvas' "$HIDDEN_CONTEXT"; then fail "the context.md of a chat after C-c d h names the diagram: $(cat "$HIDDEN_CONTEXT")"; fi
+# Nothing of the diagram is left: not the canvas, not the draft the workflow wrote (diagram-draft-pr-structure.json).
+if grep -q 'pr-structure' "$HIDDEN_CONTEXT"; then fail "the context.md of a chat after C-c d h names the diagram or its draft: $(cat "$HIDDEN_CONTEXT")"; fi
 shot review-chat-without-diagram
-say "smoke: the chat before C-c d h had the diagram in its context.md; the one after has not"
+say "smoke: the chat before C-c d h had the diagram in its context.md; the one after has neither it nor its draft"
 
 # ---------------------------------------------------------------------------------------------
 step "Large diagram: 500 boxes open, 0 fits them and keys pan them"

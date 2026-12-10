@@ -2036,8 +2036,8 @@ A diagram is a canvas of boxes and arrows, each box bound to code. It opens as a
 ### Focus mode
 
 `RET` puts the box's code and its note next to the diagram (or a strip of it). `]` `[` go to the
-next and previous box, `^` `v` to the parent and child, `s` toggles the strip, `n` adds a note and
-`Esc` leaves.
+next and previous box, `^` `v` to the parent and child, `s` toggles the strip, `n` writes the box's
+note and puts the cursor in it in the note pane, and `Esc` leaves.
 
 ### Notes
 
@@ -2067,8 +2067,8 @@ the box for the hunk at the cursor.
 ### Privacy
 
 Diagrams, notes and proposals are files on your machine; the diagram code makes no network
-calls (workflow agents still reach their model provider). `C-c d h` makes a diagram human-only:
-an agent asking for it gets the answer it would get for a diagram that does not exist, and
+calls (workflow agents still reach their model provider). `C-c d h` makes a diagram, its notes
+and the drafts the workflow wrote for it (`diagram-draft-<slug>.json`) human-only: an agent asking for it gets the answer it would get for a diagram that does not exist, and
 `C-c d c` refuses to send it. Of a shared diagram an agent sees only the shared notes. Human-only
 files are left out of the artifact list given to agents. `diagram.enabled: false` hides every
 diagram command, which then says "Diagrams are off (diagram.enabled)", and stops review diagrams.
