@@ -460,6 +460,7 @@ impl DiagramView {
                 this.reload_waiting = true;
                 return;
             }
+            crate::freeform::commit::settle(this, store.read(cx));
             let diagram = store.read(cx).diagram(&this.task_dir, &this.row.slug);
             // A diagram that is gone from the store leaves the view empty, but a load that
             // has not finished (or has failed) has nothing to clear.

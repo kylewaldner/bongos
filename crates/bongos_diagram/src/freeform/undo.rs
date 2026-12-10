@@ -13,16 +13,18 @@
 //! no longer apply (a box it needs was deleted outside this tab) is refused with the reason.
 //!
 //! Moves and changes of one diagram do not overlap, in any tab: a move is refused while a change
-//! is being written ([`commit::is_writing`]), and a change while a move is ([`is_moving`]).
+//! is being written ([`DiagramStore::is_writing`]), and a change while a move is ([`is_moving`]).
+//! A refused change says so in the banner of its tab ([`refuse_change`]) until the move is written.
 //!
 //! [`DiagramStore::edit_once`]: crate::store::DiagramStore::edit_once
+//! [`DiagramStore::is_writing`]: crate::store::DiagramStore::is_writing
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bongos_diagram_model::Diagram;
-use gpui::{AnyElement, App, Context, Div, Global, Window};
+use gpui::{AnyElement, App, Context, Div, Global, WeakEntity, Window};
 use workspace::Workspace;
 
 use super::{commit, pointer};
@@ -91,9 +93,10 @@ impl Goal {
     }
 }
 
-/// The diagrams with a move being written, so a second one waits for the first.
+/// The diagrams with a move being written, so a second one waits for the first, each with the tabs
+/// whose change it refused, whose banner it clears once written.
 #[derive(Default)]
-struct Moving(HashSet<(PathBuf, String)>);
+struct Moving(HashMap<(PathBuf, String), Vec<WeakEntity<DiagramView>>>);
 
 impl Global for Moving {}
 
@@ -102,7 +105,19 @@ impl Global for Moving {}
 pub fn is_moving(task_dir: &Path, slug: &str, cx: &mut App) -> bool {
     cx.default_global::<Moving>()
         .0
-        .contains(&(task_dir.to_path_buf(), slug.to_string()))
+        .contains_key(&(task_dir.to_path_buf(), slug.to_string()))
+}
+
+/// Refuses a change of the tab's diagram while a move of it is being written: says so in the
+/// tab's banner, which the move clears once it is written.
+pub fn refuse_change(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
+    let key = (view.task_dir().clone(), view.row().slug);
+    let this = cx.weak_entity();
+    if let Some(refused) = cx.default_global::<Moving>().0.get_mut(&key) {
+        refused.push(this);
+    }
+    view.error = Some(STILL_SAVING.to_string());
+    cx.notify();
 }
 
 /// Registers this part at start-up.
@@ -348,13 +363,13 @@ fn go(
     }
     let (task_dir, slug) = (view.task_dir().clone(), view.row().slug);
     let key = (task_dir.clone(), slug.clone());
-    if cx.default_global::<Moving>().0.contains(&key) {
+    if cx.default_global::<Moving>().0.contains_key(&key) {
         say(view, STILL_SAVING.to_string(), window, cx);
         return;
     }
     // A change still being written may fail and come back as pending, to be replayed on top of
     // the state this move goes to.
-    if commit::is_writing(&task_dir, &slug, cx) {
+    if view.store.read(cx).is_writing(&task_dir, &slug) {
         say(view, CHANGE_SAVING.to_string(), window, cx);
         return;
     }
@@ -404,13 +419,26 @@ fn go(
         to,
         steps: tree.len(),
     };
-    cx.default_global::<Moving>().0.insert(key.clone());
+    cx.default_global::<Moving>()
+        .0
+        .insert(key.clone(), Vec::new());
     let write = view
         .store
         .update(cx, |store, cx| store.edit_once(&task_dir, &slug, edits, cx));
     cx.spawn(async move |this, cx| {
         let written = write.await;
-        cx.update(|cx| cx.default_global::<Moving>().0.remove(&key));
+        cx.update(|cx| {
+            let refused = cx.default_global::<Moving>().0.remove(&key);
+            for tab in refused.into_iter().flatten() {
+                tab.update(cx, |tab, cx| {
+                    if tab.error.as_deref() == Some(STILL_SAVING) {
+                        tab.error = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        });
         this.update(cx, |view, cx| {
             finish(view, goal, failed, walked, label, written, cx)
         })

@@ -2581,6 +2581,13 @@ async fn undo_a_change_while_an_undo_is_being_written_is_refused_in_every_tab(
         Some("Undid add c")
     );
     first.read_with(&mut first_cx, |view, _| assert_eq!(view.error(), None));
+    second.read_with(&mut second_cx, |view, _| {
+        assert_eq!(
+            view.error(),
+            None,
+            "the refused change's banner goes with the undo"
+        )
+    });
     key_action(&mut second_cx, RedoEdit);
     assert_eq!(current_step(&task, &mut second_cx), 1);
     assert_eq!(node_ids_of(&second, &mut second_cx), ["a", "b", "c"]);
@@ -2665,4 +2672,73 @@ async fn undo_after_a_failed_change_is_refused_until_its_retry_is_written(cx: &m
         2,
         "the undone change does not come back"
     );
+}
+
+#[gpui::test]
+async fn undo_while_a_structured_tab_retries_a_failed_change_of_the_sketch_is_refused(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed(temp.path(), true);
+    // A structured diagram of the same task, with a group to collapse.
+    let mut review = Diagram::default();
+    review.nodes = vec![boxed("g", 0), boxed("x", 220)];
+    crate::store::edit::apply_all(
+        &mut review,
+        &[DiagramEdit::SetParent {
+            id: "x".to_string(),
+            parent: Some("g".to_string()),
+        }],
+    )
+    .unwrap();
+    std::fs::write(canvas_path(&task, "review"), render(&review)).unwrap();
+    let store = new_store(cx, &temp);
+    let (sketch, mut sketch_cx) = tab(cx, &task, &store, "flow");
+    let (structured, mut structured_cx) = tab(cx, &task, &store, "review");
+
+    // The sketch's change fails and is pending.
+    let flow = canvas_path(&task, "flow");
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(move |path| {
+            if path == flow {
+                Err(std::io::Error::other("read-only"))
+            } else {
+                Ok(())
+            }
+        })))
+    });
+    sketch.update(&mut sketch_cx, |view, cx| {
+        commit(
+            view,
+            "add c",
+            vec![DiagramEdit::AddNode(boxed("c", 440))],
+            cx,
+        )
+        .unwrap();
+    });
+    sketch_cx.run_until_parked();
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+
+    // A change in the structured tab retries the sketch's batch: the undo waits for it.
+    store.update(cx, |store, _| store.set_before_compare(None));
+    structured.update(&mut structured_cx, |view, cx| {
+        view.set_all_collapsed(true, cx);
+    });
+    sketch.update_in(&mut sketch_cx, |view, window, cx| {
+        undo::undo(view, Some(window), cx);
+        assert_eq!(undo::notice(view), Some(undo::CHANGE_SAVING));
+    });
+    sketch_cx.run_until_parked();
+    structured_cx.run_until_parked();
+    assert_eq!(current_step(&task, &mut sketch_cx), 1, "nothing moved");
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+
+    // Once written, the undo goes through and the change does not come back.
+    key_action(&mut sketch_cx, UndoEdit);
+    sketch_cx.run_until_parked();
+    assert_eq!(current_step(&task, &mut sketch_cx), History::ROOT);
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    assert_eq!(box_count(&sketch, &mut sketch_cx), 2);
+    assert!(store.read_with(cx, |store, _| store.pending(&task).is_empty()));
 }
