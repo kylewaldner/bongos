@@ -657,3 +657,24 @@ fn the_workflow_is_shipped_as_files_and_listed_as_a_template() {
     assert!(manifest.contains("allowed_tools = [\"Read\", \"Glob\", \"Grep\", \"Write\"]"));
     assert!(!manifest.contains("kind = \"program\""));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_under_a_root_named_through_a_link_is_in_scope() {
+    let dir = TempDir::new().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join("src")).unwrap();
+    std::fs::write(real.join("src/a.rs"), "fn a() {}\n").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let real = real.canonicalize().unwrap();
+    assert_eq!(
+        path_under(&real.join("src/a.rs"), &link).as_deref(),
+        Some("src/a.rs")
+    );
+    assert_eq!(
+        path_under(&link.join("src/a.rs"), &link).as_deref(),
+        Some("src/a.rs")
+    );
+    assert_eq!(path_under(&dir.path().join("other.rs"), &link), None);
+}

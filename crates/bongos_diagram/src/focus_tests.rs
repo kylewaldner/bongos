@@ -26,7 +26,7 @@ use workspace::{AppState, MultiWorkspace, Pane, SplitDirection, Workspace};
 
 use super::*;
 use crate::DiagramSettings;
-use crate::actions::{ExitFocus, Focus, FocusNext, FocusPrevious, ToggleStrip};
+use crate::actions::{AddNote, ExitFocus, Focus, FocusNext, FocusPrevious, ToggleStrip};
 use crate::store::DiagramStore;
 use crate::store::artifacts::describe_with;
 use crate::store::disk::canvas_path;
@@ -645,6 +645,54 @@ async fn a_box_without_a_note_gets_it_on_the_first_keystroke(cx: &mut TestAppCon
         );
         let pane = info.note_pane.as_ref().unwrap().read(cx);
         assert_eq!(pane.items_len(), 1, "the empty editor gave way");
+    });
+}
+
+#[gpui::test]
+async fn n_on_the_canvas_in_focus_mode_writes_the_note_into_the_note_pane(cx: &mut TestAppContext) {
+    let (setup, mut cx) = setup(cx, true).await;
+    let cx = &mut cx;
+    // A file was open in the canvas pane before the diagram, so the splits clone it.
+    open_in(&setup, &setup.canvas, "other.rs", cx).await;
+    setup.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&setup.view, true, true, window, cx);
+    });
+    cx.run_until_parked();
+    enter_on(&setup, "save", cx).await;
+    cx.update(|window, cx| window.draw(cx).clear());
+    let canvas_has_keys = setup.view.update_in(cx, |view, window, cx| {
+        view.focus_handle(cx).contains_focused(window, cx)
+    });
+    assert!(canvas_has_keys, "the canvas keeps the keys after RET");
+    let key = "notes/flow/save.md";
+    let before = focus_info(&setup, cx);
+    assert!(before.note_placeholder.is_some());
+
+    cx.dispatch_action(AddNote);
+    until(&setup, cx, |workspace, cx| {
+        info(workspace, cx).is_some_and(|info| info.note_editor.is_some())
+    })
+    .await;
+    assert!(setup.task.join(key).is_file());
+    let info = focus_info(&setup, cx);
+    let (editor, shown) = info.note_editor.clone().unwrap();
+    assert_eq!(shown, key);
+    assert_eq!(info.note_pane, before.note_pane, "the note pane, not a new tab");
+    let note_has_keys = editor.update_in(cx, |editor, window, cx| {
+        editor.focus_handle(cx).contains_focused(window, cx)
+    });
+    assert!(note_has_keys, "the note takes the keys");
+    cx.read(|cx| {
+        assert_eq!(info.note_pane.as_ref().unwrap().read(cx).items_len(), 1);
+        assert!(
+            setup
+                .canvas
+                .read(cx)
+                .items()
+                .filter_map(|item| item.downcast::<Editor>())
+                .all(|editor| file_of(&editor, cx).as_deref() != Some("save.md")),
+            "the note did not open in the canvas pane"
+        );
     });
 }
 

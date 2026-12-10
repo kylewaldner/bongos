@@ -548,7 +548,10 @@ pub fn enter_on(
             let strip_shown = saved.strip_shown;
             view.update(cx, |view, cx| view.set_focus_strip(Some(strip_shown), cx));
             show_box(workspace, id, window, cx);
-            window.focus(&canvas.focus_handle(cx), cx);
+            // The diagram tab itself takes the keys, not its pane: after the two splits, focusing
+            // the canvas pane could leave the keys on the bare pane, where the canvas keys (`n`,
+            // `]`, ...) do nothing.
+            window.focus(&view.focus_handle(cx), cx);
         })
         .ok();
     })
@@ -1127,6 +1130,70 @@ fn create_note(
         .ok();
     })
     .detach();
+}
+
+/// `n` in focus mode, once the note `key` (the file `file`) of the box `box_id` of the diagram tab
+/// `view_id` is written: when that box is the one in focus, shows the note in the note pane with
+/// the cursor at `at` (row and column) and gives it the keys, and is true. False when focus mode is
+/// off or on another diagram or box, where the note opens as any file does.
+pub(crate) fn show_written_note(
+    workspace: &Entity<Workspace>,
+    view_id: EntityId,
+    box_id: &str,
+    file: PathBuf,
+    key: String,
+    at: (u32, u32),
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let workspace_id = workspace.entity_id();
+    let Some(session) = session_of(cx, workspace_id) else {
+        return false;
+    };
+    if session.view.entity_id() != view_id || session.box_id != box_id {
+        return false;
+    }
+    let generation = session.generation;
+    workspace.update(cx, |workspace, cx| {
+        let project = workspace.project().clone();
+        let open = project.update(cx, |project, cx| project.open_local_buffer(file, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let buffer = match open.await {
+                Ok(buffer) => buffer,
+                Err(error) => {
+                    log::warn!("could not open the note {key}: {error}");
+                    return;
+                }
+            };
+            this.update_in(cx, |workspace, window, cx| {
+                if session_of(cx, workspace_id).is_none_or(|session| session.generation != generation)
+                {
+                    return;
+                }
+                show_note(workspace, NoteShown::File { buffer, key }, window, cx);
+                let Some(NoteItem::Editor { editor, .. }) =
+                    session_of(cx, workspace_id).and_then(|session| session.note.as_ref())
+                else {
+                    return;
+                };
+                let editor = editor.clone();
+                editor.update(cx, |editor, cx| {
+                    let end = editor.buffer().read(cx).snapshot(cx).max_point();
+                    let place = TextPoint::new(at.0, at.1).min(end);
+                    editor.change_selections(
+                        SelectionEffects::scroll(Autoscroll::center()),
+                        window,
+                        cx,
+                        |selections| selections.select_ranges([place..place]),
+                    );
+                });
+                window.focus(&editor.focus_handle(cx), cx);
+            })
+            .ok();
+        })
+        .detach();
+    });
+    true
 }
 
 /// `Esc`: leaves focus mode. See the module documentation.

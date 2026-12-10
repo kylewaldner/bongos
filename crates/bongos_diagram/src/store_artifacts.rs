@@ -1,7 +1,7 @@
 //! A diagram as artifacts of its task: the canvas and the notes of its boxes. Their descriptions
 //! and visibility are written into the task's `artifacts.toml` through the work store's writer,
 //! never directly. A description write leaves visibility alone; [`toggle_human_only`] hides or
-//! shares the canvas and every note of the diagram in one write, and a new note of a human-only
+//! shares the canvas, its drafts and every note of the diagram in one write, and a new note of a human-only
 //! diagram gets its human-only entry before its file appears.
 
 use std::path::{Path, PathBuf};
@@ -63,9 +63,17 @@ pub fn task_default(task: &WorkTask) -> Visibility {
         .map_or(Visibility::HumanOnly, |file| file.default_visibility)
 }
 
+/// Whether the manifest key `key` is a draft the diagram workflow wrote for the diagram `slug`
+/// (`diagram-draft-<slug>.json` or `diagram-draft-<slug>-<n>.json` in the task's directory).
+fn is_draft_of(key: &str, slug: &str) -> bool {
+    key.strip_suffix(".json").is_some_and(|stem| {
+        crate::generate::draft_number(stem, &format!("diagram-draft-{slug}")).is_some()
+    })
+}
+
 /// The manifest keys of the diagram `slug` of `task`: its canvas, the files under its notes
-/// folder and the notes `box_notes` its boxes name, each once. Paths that can never be artifacts
-/// are left out.
+/// folder, its drafts and the notes `box_notes` its boxes name, each once. Paths that can never be
+/// artifacts are left out.
 pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<String> {
     let prefix = notes_prefix(slug);
     let mut keys = vec![canvas_key(slug)];
@@ -73,7 +81,7 @@ pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<St
         task.files
             .keys()
             .filter_map(|path| artifact_key(path))
-            .filter(|key| key.starts_with(&prefix)),
+            .filter(|key| key.starts_with(&prefix) || is_draft_of(key, slug)),
     );
     keys.extend(box_notes.iter().cloned());
     let mut seen = Vec::new();
