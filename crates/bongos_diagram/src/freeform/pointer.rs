@@ -28,7 +28,7 @@ use settings::Settings as _;
 use theme::ActiveTheme as _;
 
 use super::tools::{self, Tool};
-use super::{ToolGesture, arrows, select, title_edit};
+use super::{ToolGesture, arrange, arrows, select, title_edit};
 use crate::DiagramSettings;
 use crate::paint::CanvasScene;
 use crate::store::edit::DiagramEdit;
@@ -229,9 +229,10 @@ pub(super) fn spanning(a: Point, b: Point) -> Rect {
     }
 }
 
-/// Whether this drag snaps: the setting is on and Alt is not held.
-fn snapping(event: &MouseMoveEvent, cx: &Context<DiagramView>) -> bool {
-    DiagramSettings::get_global(cx).snap && !event.modifiers.alt
+/// Whether this drag snaps: snapping is on for the tab (`diagram.snap`, or `toggle snap`) and Alt
+/// is not held.
+fn snapping(view: &DiagramView, event: &MouseMoveEvent, cx: &Context<DiagramView>) -> bool {
+    arrange::snap_enabled(view, cx) && !event.modifiers.alt
 }
 
 /// Moves the boxes of the shown scene to `places`, in place; the diagram, the store and the history
@@ -569,7 +570,7 @@ impl ToolGesture for SelectGesture {
     ) {
         let transform = view.transform();
         let grid = f64::from(DiagramSettings::get_global(cx).grid_size);
-        let snap_on = snapping(event, cx);
+        let snap_on = snapping(view, event, cx);
         match &mut self.mode {
             Mode::Idle => {}
             Mode::Move {
