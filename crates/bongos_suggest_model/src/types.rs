@@ -101,6 +101,10 @@ pub struct SuggestRequest {
     /// Model to use; `None` takes the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The view that asks. A backend keeps at most one waiting request per view, the newest;
+    /// requests with no view share one slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<u64>,
 }
 
 /// The reply to a suggestion request: `{ "proposals": [...] }`.
@@ -160,6 +164,9 @@ pub struct SuggestStatus {
     pub spend_usd: f64,
     /// The user is not logged in to the service.
     pub login_missing: bool,
+    /// Why suggestions cannot be fetched (no program, logged out, the process kept failing), for
+    /// the status line; `None` while they can.
+    pub note: Option<String>,
 }
 
 #[cfg(test)]

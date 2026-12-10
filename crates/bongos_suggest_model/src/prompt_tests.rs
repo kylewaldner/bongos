@@ -82,17 +82,29 @@ fn candidates(origin: CandidateOrigin, titles: &[&str]) -> Candidates {
 #[test]
 fn prompt_never_contains_a_note_not_passed_in() {
     let diagram = freeform("Flow", &[("a", "Parser"), ("b", "Lexer")]);
-    let shared = [OutlineNote {
-        anchor: "a".into(),
-        text: "shared note text".into(),
-    }];
-    let prompt = prompt_of(&input(&diagram, &shared));
+    // The diagram has two notes; the caller drops the human-only one and passes the other.
+    let all_notes = [
+        OutlineNote {
+            anchor: "a".into(),
+            text: "shared note text".into(),
+        },
+        OutlineNote {
+            anchor: "b".into(),
+            text: "hidden note text".into(),
+        },
+    ];
+    let shared = &all_notes[..1];
+    let with_both = prompt_of(&input(&diagram, &all_notes));
+    assert!(with_both.contains("hidden note text"));
+
+    let prompt = prompt_of(&input(&diagram, shared));
     assert!(prompt.contains("shared note text"));
     assert!(!prompt.contains("hidden note text"));
 
     let none: [OutlineNote; 0] = [];
     let prompt = prompt_of(&input(&diagram, &none));
     assert!(!prompt.contains("shared note text"));
+    assert!(!prompt.contains("hidden note text"));
 }
 
 #[test]
@@ -195,6 +207,18 @@ fn no_candidates_is_tier_zero_and_one_only() {
     let prompt = prompt_of(&turn);
     assert!(prompt.contains("# Project"));
     assert!(!prompt.contains("# Candidates"));
+}
+
+#[test]
+fn review_turn_without_candidates_states_the_box_limit() {
+    let diagram = review(&[("a", "Server"), ("b", "Db")]);
+    let prompt = prompt_of(&input(&diagram, &[]));
+    assert!(prompt.contains(MODEL_ONLY_LIMIT));
+    let limit = prompt.find(MODEL_ONLY_LIMIT).unwrap();
+    assert!(limit < prompt.find("# Outline").unwrap());
+
+    let freeform = freeform("Flow", &[("a", "Parser")]);
+    assert!(!prompt_of(&input(&freeform, &[])).contains(MODEL_ONLY_LIMIT));
 }
 
 #[test]
