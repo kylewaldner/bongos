@@ -2565,6 +2565,7 @@ dependencies = [
  "usvg",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]

@@ -449,7 +449,13 @@ impl ToolGesture for ArrowGesture {
             return;
         }
         if let Some(target) = view.box_at(event.position) {
-            connect(view, &source, &target, cx);
+            let id = view.shown().map(|shown| fresh_edge_id(shown));
+            // The arrow drawn is the one selected, so `l` and the rest act on it.
+            if connect(view, &source, &target, cx)
+                && let Some(id) = id
+            {
+                selection::select_edge(view, &id, cx);
+            }
         }
     }
 

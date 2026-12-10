@@ -804,7 +804,14 @@ fn target_view(workspace: &Workspace, cx: &App) -> Option<Entity<DiagramView>> {
 fn editor_lines(editor: &Entity<Editor>, root: &Path, cx: &mut App) -> Option<(String, u32, u32)> {
     editor.update(cx, |editor, cx| {
         let absolute = editor.target_file_abs_path(cx)?;
-        let relative = absolute.strip_prefix(root).ok()?;
+        // The editor names the file by its real path; the root may be named through a link.
+        let relative = match absolute.strip_prefix(root) {
+            Ok(relative) => relative.to_path_buf(),
+            Err(_) => absolute
+                .strip_prefix(std::fs::canonicalize(root).ok()?)
+                .ok()?
+                .to_path_buf(),
+        };
         let names: Option<Vec<&str>> = relative
             .components()
             .map(|component| component.as_os_str().to_str())

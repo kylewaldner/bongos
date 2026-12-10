@@ -405,6 +405,45 @@ async fn the_outline_of_a_human_only_canvas_is_hidden_before_it_is_written(
 }
 
 #[gpui::test]
+async fn a_failed_hide_ends_the_run_unwritten_and_is_retried_when_the_work_store_changes(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    hide_canvas(&task);
+    let work = work_store(cx, &root);
+    loaded(&work, cx).await;
+    // The manifest cannot be written (a directory is in its place): the hide fails.
+    let manifest = layout::artifacts_file(&task);
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::create_dir(&manifest).unwrap();
+
+    let (_, view, cx) = open_tab(cx, &temp, &task, work.clone());
+    let refusal = view.update(cx, |view, cx| outline_file::ensure_current(view, cx));
+    let reason = refusal.await.unwrap_err();
+    assert!(reason.contains("could not hide the outline"), "{reason}");
+    assert!(!outline_path(&task, "flow").exists());
+
+    // The manifest is back and the work store changes: the run is tried again and writes.
+    std::fs::remove_dir(&manifest).unwrap();
+    hide_canvas(&task);
+    work.update(cx, |_, cx| cx.notify());
+    for _ in 0..50 {
+        if outline_path(&task, "flow").exists() {
+            break;
+        }
+        cx.run_until_parked();
+    }
+    assert!(outline(&task).contains("- a "));
+    assert_eq!(
+        visibility_of(&task, "diagrams/flow.outline.md"),
+        Some(Visibility::HumanOnly)
+    );
+}
+
+#[gpui::test]
 async fn no_outline_is_written_until_the_work_store_is_loaded(cx: &mut TestAppContext) {
     init(cx, true);
     cx.update(|cx| set_work(cx, false));
@@ -444,4 +483,60 @@ async fn no_outline_is_written_until_the_work_store_is_loaded(cx: &mut TestAppCo
     view.read_with(cx, |view, _| {
         assert_eq!(view.freeform.outline_file.failure(), None);
     });
+}
+
+#[gpui::test]
+async fn the_outline_is_retried_when_a_work_store_appears_after_a_refusal_with_none(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    cx.update(|cx| set_work(cx, true));
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    hide_canvas(&task);
+    // No work store, given or global: the outline is refused with nothing to watch.
+    let fs = FakeFs::new(cx.executor());
+    let store = cx.new(|_| {
+        let mut store = DiagramStore::new(fs);
+        store.set_state_dir(temp.path().join("state"));
+        store
+    });
+    let (view, cx) = cx.add_window_view({
+        let (task, store) = (task.clone(), store.clone());
+        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx)
+    });
+    cx.run_until_parked();
+    assert!(!outline_path(&task, "flow").exists());
+    view.read_with(cx, |view, _| {
+        let failure = view.freeform.outline_file.failure().unwrap_or_default();
+        assert!(
+            failure.contains("the work store is not available"),
+            "{failure}"
+        );
+    });
+    let before = runs(&view, cx);
+
+    // A work store appears and the view is given it: the run is tried again.
+    cx.executor().allow_parking();
+    let dirs = WorkDirs::for_test(root.clone());
+    let work = cx.update(|_, cx| {
+        let fs = Arc::new(RealFs::new(None, cx.background_executor().clone()));
+        let work = cx.new(|cx| WorkStore::new(fs, dirs, cx));
+        view.update(cx, |view, _| view.set_work_store(Some(work.clone())));
+        work
+    });
+    loaded(&work, cx).await;
+    cx.run_until_parked();
+    assert!(runs(&view, cx) > before);
+    for _ in 0..50 {
+        if outline_path(&task, "flow").exists() {
+            break;
+        }
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        visibility_of(&task, "diagrams/flow.outline.md"),
+        Some(Visibility::HumanOnly)
+    );
 }

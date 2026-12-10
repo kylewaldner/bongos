@@ -204,6 +204,22 @@ fn retry_on_change(view: &mut DiagramView, work: Entity<WorkStore>, cx: &mut Con
     }));
 }
 
+/// Tries the outline again once a work store appears, when there was none to watch.
+fn retry_on_new_store(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
+    let this = cx.weak_entity();
+    view.freeform.outline_file.retry = Some(cx.observe_new::<WorkStore>(move |_, _, store_cx| {
+        let this = this.clone();
+        // The store is made before it is installed; look once the installing code is done.
+        store_cx.defer(move |cx| {
+            this.update(cx, |view, cx| {
+                view.freeform.outline_file.retry = None;
+                request(view, true, None, cx);
+            })
+            .ok();
+        });
+    }));
+}
+
 fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
     let state = &mut view.freeform.outline_file;
     if state.running {
@@ -226,11 +242,31 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
     let work = view.work_store(cx);
     let hide = match check_visibility(work.clone(), &task_id, &slug, cx) {
         VisibilityCheck::Write => None,
-        VisibilityCheck::Hide => work.and_then(|work| {
+        VisibilityCheck::Hide => {
             let ctx =
                 bongos_work_model::commands::Context::new(DIAGRAM_AUTHOR, bongos_work_model::now());
-            hide_draft(&work, ctx, &task_id, &slug, &outline_key(&slug), cx)
-        }),
+            let hide = work
+                .as_ref()
+                .and_then(|work| hide_draft(work, ctx, &task_id, &slug, &outline_key(&slug), cx));
+            if hide.is_none() {
+                // No hide could be queued: never write the outline unhidden.
+                finish(
+                    view,
+                    batch,
+                    Err(
+                        "the outline was not written: it could not be hidden from agents"
+                            .to_string(),
+                    ),
+                    cx,
+                );
+                match work {
+                    Some(work) => retry_on_change(view, work, cx),
+                    None => retry_on_new_store(view, cx),
+                }
+                return;
+            }
+            hide
+        }
         VisibilityCheck::Refuse(reason, watch) => {
             finish(
                 view,
@@ -238,8 +274,9 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
                 Err(format!("the outline was not written: {reason}")),
                 cx,
             );
-            if let Some(work) = watch {
-                retry_on_change(view, work, cx);
+            match watch {
+                Some(work) => retry_on_change(view, work, cx),
+                None => retry_on_new_store(view, cx),
             }
             return;
         }
@@ -248,10 +285,13 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
     let notes = view.notes().clone();
     let path = outline_path(&task_dir, &slug);
     view.freeform.outline_file.run = Some(cx.spawn(async move |this, cx| {
+        let mut hide_failed = false;
         let result = async {
             if let Some(hide) = hide {
-                hide.await
-                    .map_err(|error| format!("could not hide the outline from agents: {error}"))?;
+                hide.await.map_err(|error| {
+                    hide_failed = true;
+                    format!("could not hide the outline from agents: {error}")
+                })?;
             }
             cx.background_spawn(async move {
                 let notes = outline_notes(&task_dir, &notes);
@@ -260,8 +300,15 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
             .await
         }
         .await;
-        this.update(cx, |view, cx| finish(view, batch, result, cx))
-            .ok();
+        this.update(cx, |view, cx| {
+            finish(view, batch, result, cx);
+            // A hide that failed (the work store was still landing it) is tried again when the
+            // store changes; the outline stays unwritten until then.
+            if hide_failed && let Some(work) = work {
+                retry_on_change(view, work, cx);
+            }
+        })
+        .ok();
     }));
 }
 

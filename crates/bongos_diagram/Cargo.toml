@@ -50,6 +50,7 @@ ui.workspace = true
 usvg.workspace = true
 util.workspace = true
 workspace.workspace = true
+zed_actions.workspace = true
 
 [dev-dependencies]
 bongos_review_model.workspace = true

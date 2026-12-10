@@ -2263,7 +2263,7 @@ async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut Test
         assert_eq!(settings.rebind_debounce_ms, 1000);
         assert_eq!(settings.max_boxes, 2000);
         assert_eq!(settings.generate_workflow, "diagram code");
-        assert!(!settings.freeform, "freeform diagrams start off");
+        assert!(settings.freeform, "freeform diagrams start on");
         assert_eq!(settings.grid_size, 16);
         assert!(settings.snap);
         assert!(settings.palette);
@@ -2310,7 +2310,8 @@ async fn freeform_diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
             "diagram::NewBox",
             "diagram::NewConnectedBox",
             "diagram::NewBranchBox",
-            "diagram::NewSibling",
+            "diagram::NewSiblingUp",
+            "diagram::NewSiblingDown",
             "diagram::ReturnToSource",
             "diagram::EditTitle",
             "diagram::EditLabel",
@@ -2386,7 +2387,7 @@ async fn freeform_diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
     });
 }
 
-/// With `diagram.freeform` off (its default) and `diagram.enabled` on, the freeform commands are
+/// With `diagram.freeform` off and `diagram.enabled` on, the freeform commands are
 /// hidden from the palette, find a handler by name and say freeform diagrams are off; the other
 /// diagram commands show. Turned on, they show and no longer toast.
 #[gpui::test]
@@ -2400,6 +2401,12 @@ async fn freeform_diagram_commands_are_hidden_and_toast_while_off(cx: &mut TestA
 
     let app_state = super::tests::init_test(cx);
     cx.update(|cx| {
+        // Freeform diagrams are on by default; this test starts with them off.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().freeform = Some(false);
+            });
+        });
         bongos_diagram::init(cx);
         bongos_diagram::init_palette(cx);
         let settings = bongos_diagram::DiagramSettings::get_global(cx);

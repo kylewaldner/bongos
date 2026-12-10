@@ -288,6 +288,15 @@ pub fn dump_state(workspace: &mut Workspace, window: &Window, cx: &mut Context<W
     let mut dump = state_json(view.as_ref().map(|view| view.read(cx)), active.as_ref());
     dump["focus"] = focus_json(cx);
     dump["freeform_setting"] = json!(DiagramSettings::get_global(cx).freeform);
+    if let Some(view) = view.as_ref().map(|view| view.read(cx)) {
+        // What a freeform tab keeps beyond the scene: the tool, the palette and the whole selection.
+        dump["tool"] = json!(crate::freeform::tools::active(view).label());
+        dump["palette"] = json!(crate::freeform::palette::visible(view, cx));
+        dump["selection"] = json!({
+            "nodes": crate::freeform::select::node_ids(view),
+            "edges": crate::freeform::select::edge_ids(view),
+        });
+    }
     // Where the keys go: whether the diagram tab has the keyboard and the key contexts of what has.
     dump["keyboard"] = json!({
         "canvas": view
