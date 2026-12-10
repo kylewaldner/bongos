@@ -389,8 +389,12 @@ fn main() {
     let instance_guard = match claim_single_instance(&args) {
         SingleInstance::Skipped => None,
         SingleInstance::Primary(guard) => Some(guard),
-        SingleInstance::AlreadyRunning => {
-            println!("bongos is already running");
+        // The running instance has this launch; it says nothing more on success, and a failed
+        // hand-over already said why.
+        SingleInstance::AlreadyRunning { handed_over } => {
+            if !handed_over {
+                process::exit(1);
+            }
             return;
         }
     };
@@ -1903,8 +1907,9 @@ enum SingleInstance {
     Skipped,
     /// This process is the instance.
     Primary(bongos_server_model::InstanceGuard),
-    /// Another process is the instance and was handed this launch's paths and URLs.
-    AlreadyRunning,
+    /// Another process is the instance and was handed this launch's paths and URLs, or failed to
+    /// take them.
+    AlreadyRunning { handed_over: bool },
 }
 
 /// Takes the channel's instance lock before the app starts, or hands the paths and URLs of this
@@ -1926,10 +1931,9 @@ fn claim_single_instance(args: &Args) -> SingleInstance {
         .and_then(|location| Ok(bongos_server_model::claim(&location, &RealClock::new())?));
     match claimed {
         Ok(Claim::Primary(guard)) => SingleInstance::Primary(guard),
-        Ok(Claim::Secondary(socket)) => {
-            hand_launch_to_instance(&socket, args);
-            SingleInstance::AlreadyRunning
-        }
+        Ok(Claim::Secondary(socket)) => SingleInstance::AlreadyRunning {
+            handed_over: hand_launch_to_instance(&socket, args),
+        },
         Err(error) => {
             log::error!("single instance check failed: {error:#}");
             eprintln!("bongos could not start: {error:#}");
@@ -1946,25 +1950,31 @@ const HAND_OVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 /// request carrying the paths, URLs and diffs, so a bare launch raises a window and a diff is
 /// opened as one. A launch that already holds a command line client's handshake address (the client
 /// started this process and lost the race for the instance lock) passes that address on as is, and
-/// the client finishes the exchange itself.
+/// the client finishes the exchange itself. Returns whether the hand-over went through; a failure
+/// is logged and printed.
 #[cfg(unix)]
-fn hand_launch_to_instance(socket: &std::os::unix::net::UnixDatagram, args: &Args) {
+fn hand_launch_to_instance(socket: &std::os::unix::net::UnixDatagram, args: &Args) -> bool {
     if args
         .paths_or_urls
         .iter()
         .any(|arg| arg.starts_with("bongos-cli://"))
     {
+        let mut handed_over = true;
         for arg in &args.paths_or_urls {
             if let Err(error) = socket.send(parse_url_arg(arg).as_bytes()) {
                 log::error!("could not hand {arg} to the running bongos: {error}");
+                eprintln!("bongos could not reach the running instance: {error}");
+                handed_over = false;
             }
         }
-        return;
+        return handed_over;
     }
     if let Err(error) = send_open_request(socket, args) {
         log::error!("could not hand this launch to the running bongos: {error:#}");
         eprintln!("bongos could not reach the running instance: {error:#}");
+        return false;
     }
+    true
 }
 
 #[cfg(unix)]

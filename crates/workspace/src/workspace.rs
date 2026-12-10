@@ -2181,6 +2181,51 @@ impl Workspace {
         })
     }
 
+    /// Opens a new window with one workspace over `project`, a project another window may
+    /// already show, on a fresh database row, so the two windows never share a row. `init` runs
+    /// on the new workspace before the window first renders. The window is activated. When the
+    /// window cannot be opened nothing is claimed, and the error is returned.
+    pub fn new_window_on_project(
+        project: Entity<Project>,
+        app_state: Arc<AppState>,
+        init: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<OpenResult>> {
+        let db = WorkspaceDb::global(cx);
+        cx.spawn(async move |cx| {
+            let workspace_id = db.next_id().await?;
+            let options = cx.update(|cx| (app_state.build_window_options)(None, cx));
+            let window = cx.open_window(options, {
+                let project = project.clone();
+                move |window, cx| {
+                    let workspace = cx.new(|cx| {
+                        let mut workspace =
+                            Workspace::new(Some(workspace_id), project, app_state, window, cx);
+                        init(&mut workspace, window, cx);
+                        workspace
+                    });
+                    cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
+                }
+            })?;
+            let workspace =
+                window.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())?;
+            cx.update(|cx| {
+                SessionProjects::claim_row(&project, workspace_id, cx);
+                SessionProjects::bind_row(&project, workspace_id, workspace.downgrade(), cx);
+            });
+            notify_if_database_failed(window, cx);
+            window.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.update_history(cx));
+                window.activate_window();
+            })?;
+            Ok(OpenResult {
+                window,
+                workspace,
+                opened_items: Vec::new(),
+            })
+        })
+    }
+
     pub fn project_group_key(&self, cx: &App) -> ProjectGroupKey {
         self.project.read(cx).project_group_key(cx)
     }
