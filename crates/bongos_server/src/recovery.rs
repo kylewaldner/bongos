@@ -558,8 +558,27 @@ struct Offered {
 
 /// Offers `leftovers` in the first window: the first-window hook of a start, which the app calls
 /// once the restored windows are open (or, when none is open yet, once the first one opens).
-/// Other offers of the first window go after this one.
-pub fn offer_recovery_at_first_window(leftovers: Leftovers, fs: Arc<dyn fs::Fs>, cx: &mut App) {
+/// Other offers of the first window go after this one: the returned receiver resolves once the
+/// offer is over.
+pub fn offer_recovery_at_first_window(
+    leftovers: Leftovers,
+    fs: Arc<dyn fs::Fs>,
+    cx: &mut App,
+) -> oneshot::Receiver<()> {
+    at_first_window(
+        move |window, mut cx| async move { offer_recovery(leftovers, window, fs, &mut cx).await },
+        cx,
+    )
+}
+
+/// Runs `run` in the active window, or in the first one to open when none is open yet. The
+/// receiver resolves once `run` finished.
+pub(crate) fn at_first_window<F, Fut>(run: F, cx: &mut App) -> oneshot::Receiver<()>
+where
+    F: FnOnce(WindowHandle<MultiWorkspace>, AsyncApp) -> Fut + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
+    let (done, finished) = oneshot::channel();
     let window = cx
         .active_window()
         .and_then(|window| window.downcast::<MultiWorkspace>())
@@ -569,11 +588,14 @@ pub fn offer_recovery_at_first_window(leftovers: Leftovers, fs: Arc<dyn fs::Fs>,
                 .find_map(|window| window.downcast::<MultiWorkspace>())
         });
     if let Some(window) = window {
-        cx.spawn(async move |cx| offer_recovery(leftovers, window, fs, cx).await)
-            .detach();
-        return;
+        cx.spawn(async move |cx| {
+            run(window, cx.clone()).await;
+            done.send(()).ok();
+        })
+        .detach();
+        return finished;
     }
-    let pending = Rc::new(RefCell::new(Some((leftovers, fs))));
+    let pending = Rc::new(RefCell::new(Some((run, done))));
     cx.observe_new(move |_: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
             return;
@@ -581,12 +603,16 @@ pub fn offer_recovery_at_first_window(leftovers: Leftovers, fs: Arc<dyn fs::Fs>,
         let Some(handle) = window.window_handle().downcast::<MultiWorkspace>() else {
             return;
         };
-        if let Some((leftovers, fs)) = pending.borrow_mut().take() {
-            cx.spawn(async move |_, cx| offer_recovery(leftovers, handle, fs, cx).await)
-                .detach();
+        if let Some((run, done)) = pending.borrow_mut().take() {
+            cx.spawn(async move |_, cx| {
+                run(handle, cx.clone()).await;
+                done.send(()).ok();
+            })
+            .detach();
         }
     })
     .detach();
+    finished
 }
 
 /// Offers `leftovers` in `window` with the minibuffer's yes-or-no question.
@@ -742,14 +768,25 @@ fn read_leftovers(dir: &Path) -> Vec<(PathBuf, RecoveryRecord)> {
 
 /// For each record, whether another one holds a newer copy of the same path: a later `saved_at`,
 /// or the same one and a later name.
-fn older_copies(records: &[(PathBuf, RecoveryRecord)]) -> Vec<bool> {
+/// Paths compare by where they resolve to, so two spellings of one file (through a symlink) count
+/// as one; a path that does not resolve compares as written.
+pub(crate) fn older_copies(records: &[(PathBuf, RecoveryRecord)]) -> Vec<bool> {
+    let resolved = records
+        .iter()
+        .map(|(_, record)| {
+            record
+                .path
+                .as_ref()
+                .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        })
+        .collect::<Vec<_>>();
     records
         .iter()
         .enumerate()
         .map(|(index, (_, record))| {
-            record.path.as_ref().is_some_and(|path| {
+            resolved[index].as_ref().is_some_and(|path| {
                 records.iter().enumerate().any(|(other_index, (_, other))| {
-                    other.path.as_ref() == Some(path)
+                    resolved[other_index].as_ref() == Some(path)
                         && (other.saved_at, other_index) > (record.saved_at, index)
                 })
             })
@@ -758,7 +795,7 @@ fn older_copies(records: &[(PathBuf, RecoveryRecord)]) -> Vec<bool> {
 }
 
 /// Whether `file` is a recovery file holding `text`.
-fn holds_text(file: &Path, text: &str) -> bool {
+pub(crate) fn holds_text(file: &Path, text: &str) -> bool {
     std::fs::read(file)
         .ok()
         .and_then(|contents| serde_json::from_slice::<RecoveryRecord>(&contents).ok())
@@ -867,7 +904,12 @@ async fn restore(
             Some(store) if enabled => store.update(cx, |store, cx| {
                 let snapshot = buffer.read(cx);
                 if !snapshot.is_dirty() {
-                    return Protection::Clean;
+                    // A read-only buffer is never dirty, so its text is not the file's.
+                    return if snapshot.read_only() {
+                        Protection::Unprotected
+                    } else {
+                        Protection::Clean
+                    };
                 }
                 let file =
                     recovery_file(&store.data_dir.recovery_dir(), &recovery_key(snapshot, cx));

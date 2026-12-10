@@ -8,6 +8,7 @@
 //! [`quit::Quit`] lists what quitting would lose and asks once about all of it.
 
 mod kill;
+mod login;
 pub mod quit;
 mod recovery;
 mod session;
@@ -18,6 +19,11 @@ mod wait;
 pub mod windows;
 
 pub use kill::{CANCEL_KEY, DISCARD_KEY, Kill, SAVE_KEY};
+pub use login::{
+    LOGIN_OFFERED_KEY, LOGIN_QUESTION, LoginConfig, LoginHost, Platform, SystemLoginHost, Systemctl,
+    ToggleStartAtLogin, offer_login_at_first_window, set_login, set_setup as set_login_setup,
+    state_text as login_state_text, toggle_login,
+};
 pub use quit::{Quit, QuitHost};
 pub use recovery::{
     AskRecovery, DataDir, Leftovers, RECOVERY_DEBOUNCE, RecoveryQuestion, RecoveryRecord,
@@ -55,6 +61,7 @@ pub(crate) fn init_with(
     survival::init(cx);
     windows::init(cx);
     quit::init(cx);
+    login::init(cx);
     if let Some(hooks) = signal_hooks {
         signals::init(hooks, cx);
     }
@@ -81,6 +88,8 @@ pub mod test_support {
 
 #[cfg(test)]
 mod kill_tests;
+#[cfg(test)]
+mod login_tests;
 #[cfg(test)]
 mod offer_tests;
 #[cfg(test)]
