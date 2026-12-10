@@ -510,17 +510,6 @@ async fn open_list(
     ([first, second, third], first_workspace.unwrap(), in_first)
 }
 
-/// Raising a window as a preview moves the input to it, so a test gives it back to the window
-/// the list is open in, as the user does by clicking it, before it sends keys.
-fn return_to_list(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
-    window
-        .update(cx, |_, window, _| {
-            window.activate_window();
-        })
-        .unwrap();
-    cx.run_until_parked();
-}
-
 fn init_work(app_state: &std::sync::Arc<workspace::AppState>, cx: &mut TestAppContext) {
     cx.update(|cx| {
         bongos_minibuffer::init(cx);
@@ -588,12 +577,15 @@ async fn test_list_enter_focuses_the_chosen_window(cx: &mut TestAppContext) {
     init_work(&app_state, cx);
     set_server_enabled(true, cx);
     let (windows, _workspace, mut in_first) = open_list(&app_state, cx).await;
-    let [first, _second, third] = windows;
+    let [first, second, third] = windows;
 
-    // The second row is selected first; the next one is the third window.
-    return_to_list(first, cx);
+    // The second row is selected first; the next one is the third window. Browsing raises
+    // nothing and leaves the recency order alone.
+    let active = cx.update(|cx| cx.active_window());
     in_first.dispatch_action(minibuffer::SelectNext);
     in_first.run_until_parked();
+    assert_eq!(recency(cx), vec![first, second, third], "highlighting keeps the order");
+    assert_eq!(cx.update(|cx| cx.active_window()), active, "and the active window");
     in_first.dispatch_action(minibuffer::Confirm);
     in_first.run_until_parked();
 
@@ -612,7 +604,6 @@ async fn test_list_m_o_close_closes_the_chosen_window(cx: &mut TestAppContext) {
     let [first, second, third] = windows;
 
     // The second row is selected first.
-    return_to_list(first, cx);
     in_first.dispatch_action(minibuffer::Actions);
     in_first.run_until_parked();
     in_first.simulate_keystrokes("c");

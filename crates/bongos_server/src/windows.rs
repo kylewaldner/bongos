@@ -24,8 +24,10 @@
 //! [`List`] lists the windows in recency order in the minibuffer, one row per window labeled
 //! "<active item> — <focused task>". The task is the one the work view has focused, which is shared
 //! by every window, so every row shows the same task; a row says "no task" when none is focused.
-//! The window under the cursor is raised as a preview, RET focuses the chosen window, and `M-o`
-//! offers to close it. Cancelling goes back to the window the list was opened in.
+//! The window under the cursor is previewed in the panel under the list (its active item and the
+//! focused task) without raising it, so the keys keep going to the list and the recency order does
+//! not change while browsing. RET focuses the chosen window, and `M-o` offers to close it.
+//! Cancelling changes nothing.
 //!
 //! The commands act only while the server is on (`server.enabled`); while it is off they say so
 //! and do nothing, and the command palette does not show them.
@@ -34,7 +36,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_emacs::prefix_arg::{self, Meaning};
-use bongos_minibuffer::{Candidate, Outcome, Preview, Source as RowSource, Value};
+use bongos_minibuffer::{Candidate, Outcome, Source as RowSource, Value};
 use bongos_work::{Focus, WorkStore, breadcrumb};
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{
@@ -378,6 +380,37 @@ pub(crate) fn rows(
         .collect()
 }
 
+/// The text of the panel under the list for each window: its active item and the focused task.
+/// Taken when the list opens, as the window the list is in is being updated and cannot be read
+/// later.
+fn previews(
+    current: AnyWindowHandle,
+    current_workspace: &Workspace,
+    cx: &App,
+) -> Vec<(AnyWindowHandle, SharedString)> {
+    let task = focused_task(cx).unwrap_or_else(|| NO_TASK.to_string());
+    recency_from(current, cx)
+        .into_iter()
+        .map(|window| {
+            let item = if window.window_id() == current.window_id() {
+                item_title(current_workspace, cx)
+            } else {
+                window
+                    .downcast::<MultiWorkspace>()
+                    .and_then(|handle| {
+                        handle
+                            .read_with(cx, |multi_workspace, cx| {
+                                item_title(multi_workspace.workspace().read(cx), cx)
+                            })
+                            .ok()
+                    })
+                    .unwrap_or_else(|| SharedString::new_static("empty"))
+            };
+            (window, format!("Item: {item}\nTask: {task}").into())
+        })
+        .collect()
+}
+
 fn window_of(value: &Value) -> Option<AnyWindowHandle> {
     value.downcast_ref::<AnyWindowHandle>().copied()
 }
@@ -389,21 +422,19 @@ fn list(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
     }
     let origin = window.window_handle();
     let rows = rows(origin, workspace, cx);
+    let previews = previews(origin, workspace, cx);
     // The second row is the window `Other` would go to.
     let selected = usize::from(rows.len() > 1);
     let prompt = bongos_minibuffer::Session::completing_read(HOST, "Window: ")
         .source(RowSource::Fixed(rows))
         .initial_selection(selected)
         .no_history()
-        .on_preview(move |event, _, cx| match event {
-            Preview::Highlight(value) => {
-                if let Some(target) = window_of(&value) {
-                    // Deferred: the window that raises it is being updated.
-                    cx.defer(move |cx| focus_window(target, cx));
-                }
-            }
-            Preview::Cancelled => cx.defer(move |cx| focus_window(origin, cx)),
-            Preview::NoCandidate | Preview::Confirmed => {}
+        .detail(move |value, _| {
+            let target = window_of(value)?;
+            previews
+                .iter()
+                .find(|(window, _)| window.window_id() == target.window_id())
+                .map(|(_, text)| text.clone())
         })
         .on_confirm(move |outcome, _, cx| {
             if let Outcome::Candidate(value) = outcome
@@ -416,15 +447,9 @@ fn list(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
             let Some(target) = window_of(&value) else {
                 return;
             };
-            cx.defer(move |cx| {
-                // The preview raised the chosen window: go back first, then close it.
-                if target.window_id() != origin.window_id() {
-                    focus_window(origin, cx);
-                }
-                if let Some(target) = target.downcast::<MultiWorkspace>() {
-                    close_window(target, cx);
-                }
-            });
+            if let Some(target) = target.downcast::<MultiWorkspace>() {
+                cx.defer(move |cx| close_window(target, cx));
+            }
         });
     bongos_minibuffer::open(workspace, prompt, window, cx);
 }
