@@ -100,6 +100,7 @@ pub fn after_use(_view: &mut DiagramView, _cx: &mut Context<DiagramView>) {}
 
 /// Esc: back to the select tool.
 pub fn cancel(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
+    super::pointer::cancel(view, cx);
     activate(view, Tool::Select, cx);
 }
 

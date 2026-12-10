@@ -780,11 +780,16 @@ impl DiagramView {
 
     /// A press of the left button on a box starts a click or a drag of the box. A press on empty
     /// canvas, or the middle button anywhere, starts a drag that pans.
-    pub fn on_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    pub fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mode == CanvasMode::Freeform
             && event.button == MouseButton::Left
             && (crate::freeform::tools::pan_with_space(self, event, cx)
-                || crate::freeform::pointer::press(self, event, cx))
+                || crate::freeform::pointer::press(self, event, window, cx))
         {
             return;
         }
@@ -850,8 +855,15 @@ impl DiagramView {
         self.set_transform(pan_by(&self.transform, -dx, -dy), cx);
     }
 
-    pub fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        if self.mode == CanvasMode::Freeform && crate::freeform::pointer::release(self, event, cx) {
+    pub fn on_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode == CanvasMode::Freeform
+            && crate::freeform::pointer::release(self, event, window, cx)
+        {
             return;
         }
         if let Some(press) = self.press.take() {
@@ -1582,7 +1594,16 @@ impl DiagramView {
             }
             (_, shown) => shown,
         };
-        let scene = shown.as_deref().map(CanvasScene::new).unwrap_or_default();
+        let scene = shown
+            .as_deref()
+            .map(|shown| {
+                if self.mode == CanvasMode::Freeform {
+                    CanvasScene::freeform(shown)
+                } else {
+                    CanvasScene::new(shown)
+                }
+            })
+            .unwrap_or_default();
         let ids: std::collections::HashSet<SharedString> = scene
             .boxes
             .iter()
@@ -1817,7 +1838,7 @@ impl Render for DiagramView {
                     if on_box.is_some() {
                         window.prevent_default();
                     }
-                    this.on_mouse_down(event, cx);
+                    this.on_mouse_down(event, window, cx);
                     this.flush_click(window, cx);
                     // A double click on a box enters focus mode on it.
                     if event.click_count == 2
@@ -1835,7 +1856,7 @@ impl Render for DiagramView {
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(|this, event, _, cx| this.on_mouse_down(event, cx)),
+                cx.listener(|this, event, window, cx| this.on_mouse_down(event, window, cx)),
             )
             .on_mouse_move(cx.listener(|this, event, window, cx| {
                 this.on_mouse_move(event, cx);
@@ -1844,18 +1865,18 @@ impl Render for DiagramView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
-                    this.on_mouse_up(event, cx);
+                    this.on_mouse_up(event, window, cx);
                     this.flush_click(window, cx);
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)),
+                cx.listener(|this, event, window, cx| this.on_mouse_up(event, window, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
-                    this.on_mouse_up(event, cx);
+                    this.on_mouse_up(event, window, cx);
                     this.flush_click(window, cx);
                 }),
             )

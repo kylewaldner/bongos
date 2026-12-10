@@ -58,24 +58,11 @@ pub fn register(_cx: &mut App) {}
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
     use gpui::InteractiveElement as _;
+    // A click outside the editor (the editor stops its own) ends the edit; the pointer part does
+    // that, and the text tool's click, as it takes the press (see `pointer::press`).
     root.on_action(
         cx.listener(|this, _: &crate::actions::EditTitle, window, cx| {
             begin_selected(this, window, cx);
-        }),
-    )
-    .on_mouse_down(
-        MouseButton::Left,
-        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-            // A click outside the editor (the editor stops its own) ends the edit.
-            if is_editing(this) {
-                commit_focus(this, window, cx);
-            }
-            if tools::active(this) == Tool::Text
-                && !tools::space_held(this)
-                && this.box_at(event.position).is_none()
-            {
-                text_tool_click(this, event.position, window, cx);
-            }
         }),
     )
 }
@@ -328,10 +315,7 @@ pub fn text_tool_click(
     let on_canvas = position - view.viewport.get().origin;
     let x = (transform.pan.x + f64::from(on_canvas.x) / transform.zoom).round() as i64;
     let y = (transform.pan.y + f64::from(on_canvas.y) / transform.zoom).round() as i64;
-    let id = (1..)
-        .map(|n| format!("n{n}"))
-        .find(|id| shown.nodes.iter().all(|node| &node.id != id))
-        .unwrap_or_default();
+    let id = fresh_id(&shown);
     let mut node = Node::new(&id, NodeType::Text, x, y, NEW_TEXT_SIZE.0, NEW_TEXT_SIZE.1);
     node.bongos = Some(NodeMeta {
         role: Some(NodeRole::Label),
@@ -342,4 +326,12 @@ pub fn text_tool_click(
     }
     tools::after_use(view, cx);
     begin(view, &id, window, cx)
+}
+
+/// An id no box of `diagram` has: `n1`, `n2` and so on.
+pub fn fresh_id(diagram: &bongos_diagram_model::Diagram) -> String {
+    (1..)
+        .map(|n| format!("n{n}"))
+        .find(|id| diagram.nodes.iter().all(|node| &node.id != id))
+        .unwrap_or_default()
 }
