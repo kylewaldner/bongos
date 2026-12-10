@@ -258,7 +258,10 @@ pub fn toggle_human_only(
 /// is shared or the task is not loaded: nothing is written. The diagram's visibility is checked
 /// again on the writer's turn, so a toggle queued before this write is not undone: when the diagram
 /// is shared by then, nothing is written and the task resolves `Ok`. An entry that only waits to
-/// land resolves with an error, as the entry is not applied yet.
+/// land resolves with an error, as the entry is not applied yet. The diagram's visibility is the
+/// one a published page follows ([`crate::publish::snapshot::ShareRules`]), so a diagram whose
+/// manifest cannot be read counts as human-only; its task refuses writes, so the task resolves
+/// with that refusal and the caller writes nothing.
 pub fn hide_draft(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -269,7 +272,7 @@ pub fn hide_draft(
 ) -> Option<Task<Result<(), WriteError>>> {
     let tree = work.read(cx).snapshot()?;
     let task = tree.task_by_id(task_id)?;
-    if diagram_visibility(task, slug) != Visibility::HumanOnly {
+    if shared_visibility(task, slug) != Visibility::HumanOnly {
         return None;
     }
     let (id, slug, key) = (task_id.to_string(), slug.to_string(), name.to_string());
@@ -280,7 +283,7 @@ pub fn hide_draft(
                 let task = tree
                     .task_by_id(&id)
                     .ok_or_else(|| format!("no task {id} is loaded"))?;
-                if diagram_visibility(task, &slug) != Visibility::HumanOnly {
+                if shared_visibility(task, &slug) != Visibility::HumanOnly {
                     return Err(DIAGRAM_SHARED.to_string());
                 }
                 set_visibility(
@@ -304,6 +307,13 @@ pub fn hide_draft(
             other => other.map(|_| ()),
         }
     }))
+}
+
+/// The visibility of the diagram `slug` of `task` under the rules a published page and the
+/// writers of its files follow: human-only when its `artifacts.toml` has an error badge or never
+/// parsed, or when its `task.toml` has an error badge and the manifest does not list the canvas.
+fn shared_visibility(task: &WorkTask, slug: &str) -> Visibility {
+    crate::publish::snapshot::ShareRules::of_task(task, slug).diagram_visibility()
 }
 
 /// The refusal the first request of [`write_box_note`] answers when the diagram is shared: there

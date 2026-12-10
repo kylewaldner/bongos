@@ -195,6 +195,12 @@ pub(crate) fn check_visibility(
         ))
     {
         VisibilityCheck::Write
+    } else if let Err(refused) = task.check_writable() {
+        // The task's files have error badges, so no entry can hide the file: never write it.
+        VisibilityCheck::Refuse(
+            format!("it could not be hidden from agents: {refused}"),
+            Some(work),
+        )
     } else {
         VisibilityCheck::Hide
     }
