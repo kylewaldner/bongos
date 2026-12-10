@@ -683,3 +683,308 @@ async fn a_text_node_edits_its_text_without_a_border(cx: &mut TestAppContext) {
     });
     assert_eq!(history_len(&task, cx), 2, "the box, then its text");
 }
+
+// Pointer gestures.
+
+use super::pointer;
+use crate::paint::ViewportTransform;
+use bongos_diagram_model::geometry::Axis;
+use bongos_diagram_model::layout::Point as World;
+
+/// Opens the freeform tab with the view at zoom 1 and the origin of the diagram 100 pixels in.
+fn open_flat<'a>(
+    cx: &'a mut TestAppContext,
+    temp: &TempDir,
+) -> (PathBuf, Entity<DiagramView>, &'a mut VisualTestContext) {
+    init(cx, true);
+    let (task, _, view, cx) = open(cx, temp, true);
+    view.update(cx, |view, cx| {
+        view.set_transform(ViewportTransform::new(World::new(-100.0, -100.0), 1.0), cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    (task, view, cx)
+}
+
+/// Where the diagram point (`x`, `y`) is in the window.
+fn at(
+    view: &Entity<DiagramView>,
+    x: f64,
+    y: f64,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    view.read_with(cx, |view, _| {
+        view.viewport.get().origin + view.transform().to_screen(World::new(x, y))
+    })
+}
+
+/// Presses at (`from`), moves to (`to`) and releases there, with `modifiers` held.
+fn drag_between(
+    view: &Entity<DiagramView>,
+    from: (f64, f64),
+    to: (f64, f64),
+    modifiers: Modifiers,
+    cx: &mut VisualTestContext,
+) {
+    press_and_move(view, from, to, modifiers, cx);
+    let up = at(view, to.0, to.1, cx);
+    cx.simulate_mouse_up(up, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+}
+
+fn press_and_move(
+    view: &Entity<DiagramView>,
+    from: (f64, f64),
+    to: (f64, f64),
+    modifiers: Modifiers,
+    cx: &mut VisualTestContext,
+) {
+    let (start, end) = (at(view, from.0, from.1, cx), at(view, to.0, to.1, cx));
+    cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+}
+
+fn node_of(view: &Entity<DiagramView>, id: &str, cx: &mut VisualTestContext) -> Node {
+    view.read_with(cx, |view, _| {
+        view.shown()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap()
+            .clone()
+    })
+}
+
+fn scene_x(view: &Entity<DiagramView>, id: &str, cx: &mut VisualTestContext) -> f64 {
+    view.read_with(cx, |view, _| {
+        view.scene
+            .boxes
+            .iter()
+            .find(|scene_box| scene_box.id.as_ref() == id)
+            .unwrap()
+            .rect
+            .x
+    })
+}
+
+#[gpui::test]
+async fn pointer_a_drag_with_the_box_tool_makes_a_box_of_that_size_in_edit_mode(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    cx.dispatch_action(BoxTool);
+    drag_between(&view, (300.0, 150.0), (500.0, 250.0), Modifiers::none(), cx);
+
+    assert!(view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    let id = view.read_with(cx, |view, _| title_edit::editing(view).unwrap().to_string());
+    let node = node_of(&view, &id, cx);
+    assert_eq!((node.x(), node.y()), (300.0, 150.0));
+    assert_eq!((node.width(), node.height()), (200.0, 100.0));
+    assert_eq!(history_len(&task, cx), 1);
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+    assert_eq!(
+        active_tool(&view, cx),
+        tools::Tool::Box,
+        "the tool is sticky"
+    );
+}
+
+#[gpui::test]
+async fn pointer_a_click_with_the_box_tool_makes_the_default_size(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    cx.dispatch_action(BoxTool);
+    drag_between(&view, (400.0, 200.0), (400.0, 200.0), Modifiers::none(), cx);
+
+    assert!(view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    let id = view.read_with(cx, |view, _| title_edit::editing(view).unwrap().to_string());
+    let node = node_of(&view, &id, cx);
+    assert_eq!((node.width(), node.height()), (160.0, 60.0));
+    assert_eq!(
+        (node.x(), node.y()),
+        (320.0, 170.0),
+        "centered on the click"
+    );
+    assert_eq!(history_len(&task, cx), 1);
+}
+
+#[gpui::test]
+async fn pointer_moving_near_another_box_snaps_with_a_guide_and_alt_does_not(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    // `a` is 160 wide: 57 to the right puts its right edge 3 from the left edge of `b` (220).
+    press_and_move(&view, (10.0, 10.0), (67.0, 10.0), Modifiers::none(), cx);
+    assert_eq!(scene_x(&view, "a", cx), 60.0, "snapped to the edge of b");
+    view.read_with(cx, |view, _| {
+        let guides = pointer::guides(view);
+        assert!(
+            guides.iter().any(|guide| guide.axis == Axis::X
+                && guide.position == 220.0
+                && guide.source == "b"),
+            "{guides:?}"
+        );
+    });
+    let up = at(&view, 67.0, 10.0, cx);
+    cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(node_of(&view, "a", cx).x(), 60.0);
+    assert!(view.read_with(cx, |view, _| pointer::guides(view).is_empty()));
+
+    // The same move with Alt held goes where the pointer is.
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    };
+    press_and_move(&view, (70.0, 10.0), (127.0, 10.0), alt, cx);
+    assert_eq!(scene_x(&view, "a", cx), 117.0);
+    assert!(view.read_with(cx, |view, _| pointer::guides(view).is_empty()));
+    let up = at(&view, 127.0, 10.0, cx);
+    cx.simulate_mouse_up(up, MouseButton::Left, alt);
+    cx.run_until_parked();
+    assert_eq!(node_of(&view, "a", cx).x(), 117.0);
+    assert_eq!(history_len(&task, cx), 2);
+}
+
+#[gpui::test]
+async fn pointer_a_rubber_band_selects_the_boxes_inside(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_flat(cx, &temp);
+    drag_between(&view, (-20.0, -20.0), (200.0, 100.0), Modifiers::none(), cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| select::node_ids(view)),
+        vec!["a".to_string()]
+    );
+
+    drag_between(&view, (-20.0, -20.0), (400.0, 100.0), Modifiers::none(), cx);
+    let mut both = view.read_with(cx, |view, _| select::node_ids(view));
+    both.sort();
+    assert_eq!(both, vec!["a".to_string(), "b".to_string()]);
+}
+
+#[gpui::test]
+async fn pointer_a_drop_into_a_group_sets_parent_in_one_step(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    let mut group = Node::new("g", NodeType::Group, 0, 200, 400, 200);
+    group.label = Some("Group".to_string());
+    view.update(cx, |view, cx| {
+        commit(view, "add group", vec![DiagramEdit::AddNode(group)], cx).unwrap();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let before = history_len(&task, cx);
+
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    };
+    drag_between(&view, (10.0, 10.0), (110.0, 260.0), alt, cx);
+    let node = node_of(&view, "a", cx);
+    assert_eq!(
+        node.bongos.as_ref().and_then(|meta| meta.parent.clone()),
+        Some("g".to_string())
+    );
+    assert_eq!((node.x(), node.y()), (100.0, 250.0));
+    assert_eq!(
+        history_len(&task, cx),
+        before + 1,
+        "the move and the join are one step"
+    );
+
+    // Dragging it out again leaves the group.
+    drag_between(&view, (110.0, 260.0), (10.0, 10.0), alt, cx);
+    let node = node_of(&view, "a", cx);
+    assert_eq!(
+        node.bongos.as_ref().and_then(|meta| meta.parent.clone()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn pointer_a_move_of_two_boxes_is_one_history_step(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    view.update(cx, |view, cx| select::select_all(view, cx));
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    };
+    drag_between(&view, (10.0, 10.0), (40.0, 50.0), alt, cx);
+    assert_eq!(history_len(&task, cx), 1);
+    let (a, b) = (node_of(&view, "a", cx), node_of(&view, "b", cx));
+    assert_eq!((a.x(), a.y()), (30.0, 40.0));
+    assert_eq!((b.x(), b.y()), (250.0, 40.0));
+    let written = on_disk(&task);
+    assert_eq!(
+        written.nodes.iter().find(|n| n.id == "b").unwrap().x(),
+        250.0
+    );
+}
+
+#[gpui::test]
+async fn pointer_a_resize_keeps_the_minimum_size_and_is_one_step(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    view.update(cx, |view, cx| select::select(view, "a", cx));
+    // The east edge of `a` is at 160; drag it far to the left of the west edge.
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    };
+    drag_between(&view, (160.0, 30.0), (-60.0, 30.0), alt, cx);
+    let node = node_of(&view, "a", cx);
+    assert_eq!((node.width(), node.height()), (48.0, 60.0));
+    assert_eq!(node.x(), 0.0, "the opposite edge stays");
+    assert_eq!(history_len(&task, cx), 1);
+}
+
+#[gpui::test]
+async fn pointer_no_store_change_shows_during_a_drag(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    let shown = view.read_with(cx, |view, _| view.shown().unwrap().clone());
+    let scene = view.read_with(cx, |view, _| std::rc::Rc::as_ptr(&view.scene) as usize);
+
+    press_and_move(&view, (10.0, 10.0), (90.0, 40.0), Modifiers::none(), cx);
+    assert!(view.read_with(cx, |view, _| pointer::is_active(view)));
+    assert_ne!(scene_x(&view, "a", cx), 0.0, "the box moved on screen");
+    view.read_with(cx, |view, _| {
+        assert!(
+            Arc::ptr_eq(view.shown().unwrap(), &shown),
+            "the diagram shown is the one from before"
+        );
+        assert_eq!(view.freeform.commit.unwritten(), 0);
+    });
+    assert_eq!(
+        view.read_with(cx, |view, _| std::rc::Rc::as_ptr(&view.scene) as usize),
+        scene,
+        "the scene moved in place, it was not made again"
+    );
+    assert_eq!(history_len(&task, cx), 0);
+    assert_eq!(on_disk(&task).nodes[0].x(), 0.0);
+
+    let up = at(&view, 90.0, 40.0, cx);
+    cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| pointer::is_active(view)));
+    assert_eq!(history_len(&task, cx), 1);
+    assert_ne!(on_disk(&task).nodes[0].x(), 0.0);
+}
+
+#[gpui::test]
+async fn pointer_escape_during_a_drag_puts_the_box_back_and_commits_nothing(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    press_and_move(&view, (10.0, 10.0), (90.0, 40.0), Modifiers::none(), cx);
+    assert_ne!(scene_x(&view, "a", cx), 0.0);
+    cx.dispatch_action(ClearSelection);
+    assert!(!view.read_with(cx, |view, _| pointer::is_active(view)));
+    assert_eq!(scene_x(&view, "a", cx), 0.0);
+    assert_eq!(history_len(&task, cx), 0);
+}

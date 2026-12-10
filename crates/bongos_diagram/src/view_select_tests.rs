@@ -189,7 +189,7 @@ fn inside(
 }
 
 fn press(view: &Entity<DiagramView>, cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
-    view.update(cx, |view, cx| {
+    view.update_in(cx, |view, window, cx| {
         view.on_mouse_down(
             &MouseDownEvent {
                 button: MouseButton::Left,
@@ -198,6 +198,7 @@ fn press(view: &Entity<DiagramView>, cx: &mut VisualTestContext, at: gpui::Point
                 click_count: 1,
                 first_mouse: false,
             },
+            window,
             cx,
         )
     });
@@ -217,7 +218,7 @@ fn move_to(view: &Entity<DiagramView>, cx: &mut VisualTestContext, at: gpui::Poi
 }
 
 fn release(view: &Entity<DiagramView>, cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
-    view.update(cx, |view, cx| {
+    view.update_in(cx, |view, window, cx| {
         view.on_mouse_up(
             &MouseUpEvent {
                 button: MouseButton::Left,
@@ -225,6 +226,7 @@ fn release(view: &Entity<DiagramView>, cx: &mut VisualTestContext, at: gpui::Poi
                 modifiers: Modifiers::default(),
                 click_count: 1,
             },
+            window,
             cx,
         )
     });
