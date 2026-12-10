@@ -120,6 +120,17 @@ pub struct SkillJob {
 /// Runs the skill for a job; resolves to the raw bytes of the result file.
 pub trait SkillRunner {
     fn run(&self, job: SkillJob, cx: &mut App) -> Task<Result<Vec<u8>, RunError>>;
+
+    /// Whether a run could start Claude now; a publish asks before anything else is done.
+    fn claude_ready(&self, _cx: &App) -> bool {
+        true
+    }
+
+    /// Whether the skill a run would use is new enough ([`RunError::SkillTooOld`] when it is
+    /// not), read without writing anything; a publish asks before anything else is done.
+    fn check_skill(&self, _cx: &App) -> Result<(), RunError> {
+        Ok(())
+    }
 }
 
 /// Where skills are looked up: the types root, then `<claude_home>/skills`.
@@ -176,25 +187,42 @@ impl ChatPort for AppChatPort {
     }
 }
 
-/// The diagrams being published, keyed by task directory and slug.
-static RUNNING: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+type Places = LazyLock<Mutex<HashSet<(PathBuf, String)>>>;
 
-/// Holds one diagram's place in [`RUNNING`] until dropped, whatever way the run ends.
+/// The diagrams whose skill is running, keyed by task directory and slug.
+static RUNNING: Places = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The diagrams going through a publish, from its first check to its record, keyed the same way.
+/// Apart from [`RUNNING`], so the publish holds its place while its own skill run takes one.
+static PUBLISHING: Places = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Holds one diagram's place in [`RUNNING`] (or [`PUBLISHING`]) until dropped, whatever way the run
+/// ends.
 pub(crate) struct RunGuard {
     key: (PathBuf, String),
+    places: &'static Places,
 }
 
 impl RunGuard {
     /// Takes the place of the diagram `slug` of `task_dir`; `None` while another run holds it.
     pub(crate) fn acquire(task_dir: &Path, slug: &str) -> Option<Self> {
+        Self::acquire_in(&RUNNING, task_dir, slug)
+    }
+
+    /// Takes the place of a whole publish of the diagram `slug` of `task_dir`; `None` while another
+    /// publish of it holds it.
+    pub(crate) fn acquire_publish(task_dir: &Path, slug: &str) -> Option<Self> {
+        Self::acquire_in(&PUBLISHING, task_dir, slug)
+    }
+
+    fn acquire_in(places: &'static Places, task_dir: &Path, slug: &str) -> Option<Self> {
         let key = (task_dir.to_path_buf(), slug.to_string());
-        let inserted = RUNNING
+        let inserted = places
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(key.clone());
         // The lock is released before a guard exists, so no guard is ever dropped under it.
-        inserted.then(|| Self { key })
+        inserted.then(|| Self { key, places })
     }
 
     /// Whether a run of the diagram `slug` of `task_dir` holds its place.
@@ -209,7 +237,8 @@ impl RunGuard {
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
-        let mut running = RUNNING
+        let mut running = self
+            .places
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         running.remove(&self.key);
@@ -283,6 +312,35 @@ impl SkillRunner for ChatSkillRunner {
             Err(RunError::Timeout { secs })
         })
     }
+
+    fn claude_ready(&self, cx: &App) -> bool {
+        self.port.claude_healthy(cx) && self.port.roots(cx).is_some()
+    }
+
+    fn check_skill(&self, cx: &App) -> Result<(), RunError> {
+        let Some(roots) = self.port.roots(cx) else {
+            return Err(RunError::ClaudeOnly);
+        };
+        // No skill yet: the run installs the shipped one, which is new enough.
+        match find_skill(SKILL_NAME, &roots.types_root, &roots.claude_home) {
+            Some(skill) => check_version(&skill.dir, &skill.text),
+            None => Ok(()),
+        }
+    }
+}
+
+/// [`RunError::SkillTooOld`] when the skill in `dir` with the text `text` is older than
+/// [`MIN_SKILL_VERSION`] or has no version.
+fn check_version(dir: &Path, text: &str) -> Result<(), RunError> {
+    let version = skill_version(text).unwrap_or(0);
+    if version < MIN_SKILL_VERSION {
+        return Err(RunError::SkillTooOld {
+            path: dir.join("SKILL.md"),
+            version,
+            min: MIN_SKILL_VERSION,
+        });
+    }
+    Ok(())
 }
 
 /// Seeds the types and the skill, checks the skill's version, and writes the request. Returns the
@@ -296,14 +354,7 @@ fn prepare(
     install_skill(&roots.types_root)?;
     let skill = find_skill(SKILL_NAME, &roots.types_root, &roots.claude_home)
         .ok_or_else(|| RunError::Io(format!("the {SKILL_NAME} skill could not be read")))?;
-    let version = skill_version(&skill.text).unwrap_or(0);
-    if version < MIN_SKILL_VERSION {
-        return Err(RunError::SkillTooOld {
-            path: skill.dir.join("SKILL.md"),
-            version,
-            min: MIN_SKILL_VERSION,
-        });
-    }
+    check_version(&skill.dir, &skill.text)?;
     let io = |path: &Path, error: io::Error| RunError::Io(format!("{}: {error}", path.display()));
     fs::create_dir_all(job_dir).map_err(|error| io(job_dir, error))?;
     // A result left by an earlier run must not be read as this run's answer.
@@ -349,9 +400,10 @@ fn read_result(path: &Path) -> Option<Vec<u8>> {
 /// A runner that answers from a queue, for the flows' tests.
 #[cfg(test)]
 pub(crate) mod fake {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
+    use futures::channel::oneshot;
     use gpui::{App, Task};
 
     use super::{RunError, SkillJob, SkillRunner};
@@ -362,19 +414,49 @@ pub(crate) mod fake {
         pub jobs: RefCell<Vec<SkillJob>>,
         /// The answers, in order; once empty every run times out.
         pub answers: RefCell<VecDeque<Result<Vec<u8>, RunError>>>,
+        /// When set, the next run answers only once this is sent (a dropped sender times out).
+        pub gate: RefCell<Option<oneshot::Receiver<Result<Vec<u8>, RunError>>>>,
+        /// Claude counts as not usable.
+        pub claude_missing: Cell<bool>,
+        /// The skill counts as too old.
+        pub skill_too_old: Cell<bool>,
+    }
+
+    fn timeout() -> RunError {
+        RunError::Timeout {
+            secs: super::DEFAULT_TIMEOUT_SECS,
+        }
     }
 
     impl SkillRunner for FakeSkillRunner {
-        fn run(&self, job: SkillJob, _cx: &mut App) -> Task<Result<Vec<u8>, RunError>> {
+        fn run(&self, job: SkillJob, cx: &mut App) -> Task<Result<Vec<u8>, RunError>> {
             self.jobs.borrow_mut().push(job);
+            if let Some(gate) = self.gate.borrow_mut().take() {
+                return cx
+                    .foreground_executor()
+                    .spawn(async move { gate.await.unwrap_or_else(|_| Err(timeout())) });
+            }
             let answer = self
                 .answers
                 .borrow_mut()
                 .pop_front()
-                .unwrap_or(Err(RunError::Timeout {
-                    secs: super::DEFAULT_TIMEOUT_SECS,
-                }));
+                .unwrap_or_else(|| Err(timeout()));
             Task::ready(answer)
+        }
+
+        fn claude_ready(&self, _cx: &App) -> bool {
+            !self.claude_missing.get()
+        }
+
+        fn check_skill(&self, _cx: &App) -> Result<(), RunError> {
+            if self.skill_too_old.get() {
+                return Err(RunError::SkillTooOld {
+                    path: "/skills/publish-diagram/SKILL.md".into(),
+                    version: 0,
+                    min: bongos_diagram_share::result::MIN_SKILL_VERSION,
+                });
+            }
+            Ok(())
         }
     }
 }
