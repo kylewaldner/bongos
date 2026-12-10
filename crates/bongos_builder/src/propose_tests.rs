@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use crate::actions::LastToast;
 use crate::auto_apply::{auto_apply_allowed, effective_auto_apply, toggled_message};
 use crate::propose::{
-    LastPaste, hint, is_untouched, prefilled, propose_on, propose_with, tool_hint, write_next,
+    LastPaste, hint, is_untouched, prefilled, propose_with, tool_hint, write_next,
 };
 use crate::view_tests::{LAYERS, dispatch, harness, proposal, snapshot, wait_for_in};
 

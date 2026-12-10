@@ -120,7 +120,6 @@ struct Harness {
     _temp: TempDir,
     log: PathBuf,
     runtime_root: PathBuf,
-    format_path: PathBuf,
     /// The directory of the task `t1`.
     scope: PathBuf,
     /// The directory of the group `big`.
@@ -252,7 +251,6 @@ async fn harness(
             _temp: temp,
             log,
             runtime_root,
-            format_path: dirs.format_path(),
             scope,
             big,
         },
