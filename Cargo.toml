@@ -235,6 +235,7 @@ members = [
     "crates/bongos_review",
     "crates/bongos_review_model",
     "crates/bongos_scratch_model",
+    "crates/bongos_server",
     "crates/bongos_server_model",
     "crates/bongos_minibuffer",
     "crates/bongos_minibuffer_model",
@@ -547,6 +548,7 @@ bongos_query_replace_model = { path = "crates/bongos_query_replace_model" }
 bongos_review = { path = "crates/bongos_review" }
 bongos_review_model = { path = "crates/bongos_review_model" }
 bongos_scratch_model = { path = "crates/bongos_scratch_model" }
+bongos_server = { path = "crates/bongos_server" }
 bongos_server_model = { path = "crates/bongos_server_model" }
 bongos_minibuffer = { path = "crates/bongos_minibuffer" }
 bongos_minibuffer_model = { path = "crates/bongos_minibuffer_model" }

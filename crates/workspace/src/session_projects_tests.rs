@@ -104,6 +104,14 @@ impl Item for BufferView {
         self.buffer.read(cx).is_dirty()
     }
 
+    fn can_save(&self, _: &App) -> bool {
+        true
+    }
+
+    fn buffer_kind(&self, _: &App) -> crate::item::ItemBufferKind {
+        crate::item::ItemBufferKind::Singleton
+    }
+
     fn for_each_project_item(
         &self,
         cx: &App,
@@ -130,7 +138,8 @@ async fn test_disabled_registry_opens_separate_projects(cx: &mut TestAppContext)
 #[gpui::test]
 async fn test_enabled_registry_shares_project_and_buffers(cx: &mut TestAppContext) {
     let app_state = init_test(cx).await;
-    cx.update(|cx| SessionProjects::set_enabled(true, cx));
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
 
     // Both opens start in the same frame, before either has awaited anything.
     let first = open_root(&app_state, cx);
@@ -158,7 +167,8 @@ async fn test_enabled_registry_shares_project_and_buffers(cx: &mut TestAppContex
 #[gpui::test]
 async fn test_second_workspace_on_shared_project_gets_new_row(cx: &mut TestAppContext) {
     let app_state = init_test(cx).await;
-    cx.update(|cx| SessionProjects::set_enabled(true, cx));
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
 
     let first = open_root(&app_state, cx).await.unwrap();
     flush(&first, cx).await;
@@ -175,7 +185,8 @@ async fn test_second_workspace_on_shared_project_gets_new_row(cx: &mut TestAppCo
 #[gpui::test]
 async fn test_saving_shared_windows_keeps_both_rows(cx: &mut TestAppContext) {
     let app_state = init_test(cx).await;
-    cx.update(|cx| SessionProjects::set_enabled(true, cx));
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
 
     cx.update(|cx| crate::register_serializable_item::<TestItem>(cx));
 
@@ -226,7 +237,8 @@ fn item_count(group: &SerializedPaneGroup) -> usize {
 #[gpui::test]
 async fn test_restore_reads_every_shared_window_row(cx: &mut TestAppContext) {
     let app_state = init_test(cx).await;
-    cx.update(|cx| SessionProjects::set_enabled(true, cx));
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
 
     let first = open_root(&app_state, cx).await.unwrap();
     let second = open_root(&app_state, cx).await.unwrap();
@@ -253,7 +265,8 @@ async fn test_restore_reads_every_shared_window_row(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_rows_of_older_sessions_are_still_cleared(cx: &mut TestAppContext) {
     let app_state = init_test(cx).await;
-    cx.update(|cx| SessionProjects::set_enabled(true, cx));
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
 
     let first = open_root(&app_state, cx).await.unwrap();
     let second = open_root(&app_state, cx).await.unwrap();
@@ -286,7 +299,8 @@ async fn test_rows_of_older_sessions_are_still_cleared(cx: &mut TestAppContext) 
 #[gpui::test]
 async fn test_closing_one_shared_window_keeps_dirty_buffer(cx: &mut TestAppContext) {
     let app_state = init_test(cx).await;
-    cx.update(|cx| SessionProjects::set_enabled(true, cx));
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
 
     let first = open_root(&app_state, cx).await.unwrap();
     let second = open_root(&app_state, cx).await.unwrap();
@@ -358,7 +372,8 @@ async fn test_closing_one_shared_window_keeps_dirty_buffer(cx: &mut TestAppConte
 #[gpui::test]
 async fn test_project_outlives_its_last_workspace(cx: &mut TestAppContext) {
     let app_state = init_test(cx).await;
-    cx.update(|cx| SessionProjects::set_enabled(true, cx));
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
 
     let only = open_root(&app_state, cx).await.unwrap();
     let weak_project = project_of(&only, cx).downgrade();
@@ -385,7 +400,271 @@ async fn test_project_outlives_its_last_workspace(cx: &mut TestAppContext) {
     assert_eq!(project_of(&reopened, cx), project);
 
     cx.update(|cx| {
-        assert_eq!(SessionProjects::remove(&paths, cx), Some(project.clone()));
+        assert_eq!(
+            SessionProjects::remove(&paths, cx),
+            Ok(Some(project.clone()))
+        );
         assert!(SessionProjects::project_for_paths(&paths, cx).is_none());
     });
+}
+
+fn show_buffer(result: &OpenResult, buffer: &Entity<Buffer>, cx: &mut TestAppContext) {
+    let workspace = result.workspace.clone();
+    let buffer = buffer.clone();
+    result
+        .window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let view = cx.new(|cx| BufferView {
+                    buffer,
+                    focus_handle: cx.focus_handle(),
+                });
+                workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+            })
+        })
+        .unwrap();
+}
+
+fn start_close(
+    result: &OpenResult,
+    intent: CloseIntent,
+    cx: &mut TestAppContext,
+) -> gpui::Task<anyhow::Result<bool>> {
+    let workspace = result.workspace.clone();
+    result
+        .window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.prepare_to_close(intent, window, cx)
+            })
+        })
+        .unwrap()
+}
+
+fn remove_window(result: OpenResult, cx: &mut TestAppContext) {
+    result
+        .window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    drop(result);
+    cx.run_until_parked();
+}
+
+async fn edited_root_buffer(project: &Entity<Project>, cx: &mut TestAppContext) -> Entity<Buffer> {
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(PathBuf::from(path!("/root/a.txt")), cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "edited ")], None, cx));
+    buffer
+}
+
+/// Two windows on `/root`; the first showed an edited `a.txt` and closed, so the registry keeps
+/// the dirty buffer. Returns the second window, the shared project and the buffer.
+async fn keep_dirty_buffer(
+    app_state: &Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> (OpenResult, Entity<Project>, Entity<Buffer>) {
+    let first = open_root(app_state, cx).await.unwrap();
+    let second = open_root(app_state, cx).await.unwrap();
+    let project = project_of(&first, cx);
+    let buffer = edited_root_buffer(&project, cx).await;
+    show_buffer(&first, &buffer, cx);
+    let close = start_close(&first, CloseIntent::CloseWindow, cx);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(close.await.unwrap());
+    remove_window(first, cx);
+    cx.update(|cx| assert!(SessionProjects::kept_buffers(&project, cx).contains(&buffer)));
+    (second, project, buffer)
+}
+
+#[gpui::test]
+async fn test_disabling_is_refused_while_a_kept_buffer_is_dirty(cx: &mut TestAppContext) {
+    let app_state = init_test(cx).await;
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let (_second, project, buffer) = keep_dirty_buffer(&app_state, cx).await;
+    let paths = [PathBuf::from(path!("/root"))];
+
+    cx.update(|cx| {
+        assert_eq!(
+            SessionProjects::set_enabled(false, cx),
+            Err(UnsavedBuffers(vec![buffer.clone()]))
+        );
+        assert!(SessionProjects::enabled(cx));
+        assert_eq!(
+            SessionProjects::remove(&paths, cx),
+            Err(UnsavedBuffers(vec![buffer.clone()]))
+        );
+        assert_eq!(
+            SessionProjects::project_for_paths(&paths, cx),
+            Some(project.clone())
+        );
+        assert!(SessionProjects::kept_buffers(&project, cx).contains(&buffer));
+    });
+
+    // Once saved, nothing is lost by letting go.
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+    cx.update(|cx| {
+        assert_eq!(
+            SessionProjects::remove(&paths, cx),
+            Ok(Some(project.clone()))
+        );
+        assert_eq!(SessionProjects::set_enabled(false, cx), Ok(()));
+        assert!(!SessionProjects::enabled(cx));
+    });
+}
+
+#[gpui::test]
+async fn test_closing_the_last_window_of_a_project_prompts_for_kept_buffers(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init_test(cx).await;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/other"), json!({ "b.txt": "two" }))
+        .await;
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let other = cx
+        .update(|cx| {
+            Workspace::new_local(
+                vec![PathBuf::from(path!("/other"))],
+                app_state.clone(),
+                None,
+                None,
+                None,
+                OpenMode::NewWindow,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let (second, _project, buffer) = keep_dirty_buffer(&app_state, cx).await;
+
+    // The second window shows nothing dirty, but it is the last one on `/root`: the window on
+    // `/other` cannot reach the kept buffer, so closing must ask about it.
+    let close = start_close(&second, CloseIntent::CloseWindow, cx);
+    cx.run_until_parked();
+    assert!(
+        cx.has_pending_prompt(),
+        "a kept dirty buffer is asked about"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    assert!(!close.await.unwrap(), "cancel keeps the window");
+    buffer.read_with(cx, |buffer, _| assert!(buffer.is_dirty()));
+
+    let close = start_close(&second, CloseIntent::CloseWindow, cx);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Save All");
+    assert!(close.await.unwrap());
+    buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
+    let saved = app_state
+        .fs
+        .load(path!("/root/a.txt").as_ref())
+        .await
+        .unwrap();
+    assert_eq!(saved, "edited one");
+    drop(other);
+}
+
+#[gpui::test]
+async fn test_closing_the_only_window_of_a_project_prompts_for_its_dirty_items(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init_test(cx).await;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/other"), json!({ "b.txt": "two" }))
+        .await;
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let _other = cx
+        .update(|cx| {
+            Workspace::new_local(
+                vec![PathBuf::from(path!("/other"))],
+                app_state.clone(),
+                None,
+                None,
+                None,
+                OpenMode::NewWindow,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let only = open_root(&app_state, cx).await.unwrap();
+    let project = project_of(&only, cx);
+    let buffer = edited_root_buffer(&project, cx).await;
+    show_buffer(&only, &buffer, cx);
+
+    // Another window is open, but not on this project: the session must not swallow the edit.
+    let close = start_close(&only, CloseIntent::CloseWindow, cx);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "the usual save prompt runs");
+    cx.simulate_prompt_answer("Cancel");
+    assert!(!close.await.unwrap());
+    cx.update(|cx| assert!(SessionProjects::kept_buffers(&project, cx).is_empty()));
+}
+
+#[gpui::test]
+async fn test_restore_gives_each_shared_window_its_own_row(cx: &mut TestAppContext) {
+    let app_state = init_test(cx).await;
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+
+    let first = open_root(&app_state, cx).await.unwrap();
+    let second = open_root(&app_state, cx).await.unwrap();
+    flush(&first, cx).await;
+    flush(&second, cx).await;
+    let mut expected = vec![database_id(&first, cx), database_id(&second, cx)];
+    expected.sort();
+    assert_ne!(expected[0], expected[1]);
+    remove_window(first, cx);
+    remove_window(second, cx);
+
+    let session_id = cx.update(|cx| app_state.session.read(cx).id().to_owned());
+    let db = cx.update(|cx| WorkspaceDb::global(cx));
+    let locations = db
+        .last_session_workspace_locations(&session_id, None, app_state.fs.as_ref())
+        .await
+        .unwrap();
+    let multi_workspaces = cx.update(|cx| crate::read_serialized_multi_workspaces(locations, cx));
+    assert_eq!(multi_workspaces.len(), 2);
+
+    let mut windows = Vec::new();
+    for multi_workspace in multi_workspaces {
+        let app_state = app_state.clone();
+        let window = cx
+            .update(|cx| {
+                cx.spawn(async move |cx| {
+                    crate::restore_multiworkspace(multi_workspace, app_state, cx).await
+                })
+            })
+            .await
+            .unwrap();
+        windows.push(window);
+    }
+    assert_ne!(windows[0], windows[1]);
+
+    let mut restored = windows
+        .iter()
+        .map(|window| {
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    multi_workspace.workspace().read(cx).database_id().unwrap()
+                })
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    restored.sort();
+    assert_eq!(restored, expected, "each window is back on its own row");
 }

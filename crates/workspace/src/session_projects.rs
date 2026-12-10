@@ -21,6 +21,22 @@ use project::Project;
 
 use crate::{AppState, PathList, Workspace, WorkspaceId, item::ItemHandle};
 
+/// Buffers with unsaved edits that stopped a session change: dropping them
+/// would lose the edits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnsavedBuffers(pub Vec<Entity<Buffer>>);
+
+impl std::fmt::Display for UnsavedBuffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.len() {
+            1 => write!(f, "a kept buffer has unsaved changes"),
+            count => write!(f, "{count} kept buffers have unsaved changes"),
+        }
+    }
+}
+
+impl std::error::Error for UnsavedBuffers {}
+
 #[derive(Default)]
 pub struct SessionProjects {
     enabled: bool,
@@ -44,14 +60,48 @@ impl SessionProjects {
     }
 
     /// Turns sharing on or off. Turning it off drops every registry entry, so
-    /// projects no longer shown by any window are released.
-    pub fn set_enabled(enabled: bool, cx: &mut App) {
+    /// projects no longer shown by any window are released. Turning it off is
+    /// refused, and the registry left as it was, while a buffer it keeps has
+    /// unsaved edits: dropping it would lose them.
+    pub fn set_enabled(enabled: bool, cx: &mut App) -> Result<(), UnsavedBuffers> {
+        if !enabled {
+            let dirty = Self::dirty_kept_buffers(cx);
+            if !dirty.is_empty() {
+                return Err(UnsavedBuffers(dirty));
+            }
+        }
         let session_projects = cx.default_global::<Self>();
         session_projects.enabled = enabled;
         if !enabled {
             session_projects.projects.clear();
             session_projects.rows.clear();
             session_projects.kept_buffers.clear();
+        }
+        Ok(())
+    }
+
+    /// Every buffer the registry keeps, of any project, that has unsaved edits.
+    pub fn dirty_kept_buffers(cx: &App) -> Vec<Entity<Buffer>> {
+        cx.try_global::<Self>()
+            .map(|session_projects| {
+                session_projects
+                    .kept_buffers
+                    .values()
+                    .flatten()
+                    .filter(|buffer| buffer.read(cx).is_dirty())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Stops keeping `buffers`, after the user chose to discard their edits.
+    pub(crate) fn forget_kept_buffers(buffers: &[Entity<Buffer>], cx: &mut App) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        for kept in cx.global_mut::<Self>().kept_buffers.values_mut() {
+            kept.retain(|buffer| !buffers.contains(buffer));
         }
     }
 
@@ -74,15 +124,34 @@ impl SessionProjects {
     }
 
     /// Drops the registry entry for these folders, returning its project.
-    pub fn remove(paths: &[PathBuf], cx: &mut App) -> Option<Entity<Project>> {
-        if !cx.has_global::<Self>() {
-            return None;
+    /// Refused, with the entry kept, while a buffer the registry keeps for that
+    /// project has unsaved edits.
+    pub fn remove(
+        paths: &[PathBuf],
+        cx: &mut App,
+    ) -> Result<Option<Entity<Project>>, UnsavedBuffers> {
+        let Some(session_projects) = cx.try_global::<Self>() else {
+            return Ok(None);
+        };
+        let Some(project) = session_projects.projects.get(&registry_key(paths)).cloned() else {
+            return Ok(None);
+        };
+        let dirty = session_projects
+            .kept_buffers
+            .get(&project.entity_id())
+            .into_iter()
+            .flatten()
+            .filter(|buffer| buffer.read(cx).is_dirty())
+            .cloned()
+            .collect::<Vec<_>>();
+        if !dirty.is_empty() {
+            return Err(UnsavedBuffers(dirty));
         }
         let session_projects = cx.global_mut::<Self>();
-        let project = session_projects.projects.remove(&registry_key(paths))?;
+        session_projects.projects.remove(&registry_key(paths));
         session_projects.rows.remove(&project.entity_id());
         session_projects.kept_buffers.remove(&project.entity_id());
-        Some(project)
+        Ok(Some(project))
     }
 
     /// Whether the session keeps this project alive after its windows close.
