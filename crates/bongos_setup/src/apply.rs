@@ -4,29 +4,31 @@
 //!
 //! Every step is idempotent, so resuming after a crash between two writes runs them all again
 //! and adds nothing that is already there. Nothing existing is overwritten or removed: settings
-//! keys are set only when they differ, repository entries are only appended, and a project
-//! folder that exists is left alone. One apply runs at a time per app; a second one waits for
-//! the first to finish and then runs.
+//! keys are set only when they differ, repository entries are only appended into the file's
+//! text (an existing list is never rewritten, and one with an entry that is not a name and a
+//! path is not touched at all), and a project folder that exists is left alone. A failure that
+//! a later start cannot get past (an unusable pick, an existing folder) is reported as skipped,
+//! so the marker can say `done`. One apply runs at a time per app; a second one waits for the
+//! first to finish and then runs.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use anyhow::Context as _;
 use bongos_minibuffer::MinibufferSettings;
 use bongos_project_repo::{
     CreateError, Git, GitError, ProjectRepo, ProjectRepositorySettings, RepositoryLocations,
 };
 use bongos_setup_model::{
-    AddRefusal, ExistingEntry, KeymapChoice, Marker, MarkerRead, PromptStyleChoice, SetupAnswers,
-    normalize, plan_add, read_marker, write_marker,
+    AddRefusal, ExistingEntry, KeymapChoice, Marker, MarkerRead, PathProblem, PromptStyleChoice,
+    SetupAnswers, normalize, plan_add, read_marker, write_marker,
 };
-use bongos_work::WorkStore;
+use bongos_work::{OldFormatCreateError, WorkStore};
 use fs::Fs;
 use gpui::{App, AppContext as _, AsyncApp, Global, Task};
-use settings::{
-    BaseKeymap, Settings as _, SettingsContent, WorkRepositoryContent,
-    update_settings_file_with_completion,
-};
+use serde_json::Value;
+use settings::{BaseKeymap, Settings as _, SettingsStore, update_settings_text_with_completion};
 
 use crate::controls::{keymap_from_content, keymap_to_content, style_to_content};
 
@@ -93,6 +95,9 @@ pub enum Skipped {
     ProjectNamesRepository { name: String },
     /// The folder of the project for the repository `name` already exists.
     FolderExists { name: String, folder: PathBuf },
+    /// The picked `path` cannot be added (blank, relative, not UTF-8 or not found), for
+    /// `reason`; it is not tried again.
+    UnusablePick { path: PathBuf, reason: String },
 }
 
 impl fmt::Display for Skipped {
@@ -108,6 +113,7 @@ impl fmt::Display for Skipped {
                     "A folder for {name} already exists; nothing was overwritten"
                 )
             }
+            Skipped::UnusablePick { reason, .. } => f.write_str(reason),
         }
     }
 }
@@ -117,9 +123,10 @@ impl fmt::Display for Skipped {
 pub enum FailedStep {
     /// Writing the setup marker.
     Marker,
-    /// The settings write; nothing after it ran.
+    /// The settings write, or a refusal to touch the settings file's repository list; nothing
+    /// after it ran.
     Settings,
-    /// A picked folder that cannot be used.
+    /// A picked folder that could not be read this time.
     Repository(PathBuf),
     /// Reading which repositories the projects name; no project was made.
     Projects,
@@ -209,6 +216,18 @@ struct SettingsOutcome {
     style: Option<PromptStyleChoice>,
     /// Each usable pick with the name its entry has in the settings, and whether it was added.
     entries: Vec<(PathBuf, String, bool)>,
+    /// Why the repository list was left alone and nothing was written.
+    refusal: Option<String>,
+}
+
+/// What a pick is, checked before the settings write.
+enum PickCheck {
+    /// The canonical path to write.
+    Usable(PathBuf),
+    /// Never usable; skipped with this reason.
+    Unusable(String),
+    /// Could not be read this time; a later start tries again.
+    Unreadable(String),
 }
 
 async fn run(env: &ApplyEnv, answers: SetupAnswers, cx: &mut AsyncApp) -> ApplyReport {
@@ -226,9 +245,20 @@ async fn run(env: &ApplyEnv, answers: SetupAnswers, cx: &mut AsyncApp) -> ApplyR
 
     let mut picks = Vec::new();
     for pick in &answers.repositories {
-        match usable_path(&pick.path) {
-            Ok(path) => picks.push(path),
-            Err(message) => report.fail(FailedStep::Repository(pick.path.clone()), message),
+        let home = env.home.clone();
+        let path = pick.path.clone();
+        let checked = cx
+            .background_spawn(async move { check_pick(&path, &home) })
+            .await;
+        match checked {
+            PickCheck::Usable(path) => picks.push(path),
+            PickCheck::Unusable(reason) => report.skipped.push(Skipped::UnusablePick {
+                path: pick.path.clone(),
+                reason,
+            }),
+            PickCheck::Unreadable(message) => {
+                report.fail(FailedStep::Repository(pick.path.clone()), message)
+            }
         }
     }
 
@@ -246,28 +276,29 @@ async fn run(env: &ApplyEnv, answers: SetupAnswers, cx: &mut AsyncApp) -> ApplyR
             let keymap = answers.keymap;
             let style = answers.prompt_style;
             let picks = picks.clone();
-            update_settings_file_with_completion(env.fs.clone(), cx, move |content, cx| {
-                let decided = update_content(content, keymap, style, &picks, &home, cx);
+            update_settings_text_with_completion(env.fs.clone(), cx, move |text, store, cx| {
+                let mut decided = SettingsOutcome::default();
+                let text = update_text(text, store, keymap, style, &picks, &home, cx, &mut decided);
                 *outcome.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(decided);
+                text
             })
         });
-        let error = match written.await {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(format!("{error:#}")),
-            Err(_) => Some("the settings write was cancelled".to_string()),
-        };
-        if let Some(error) = error {
-            report.fail(
-                FailedStep::Settings,
-                format!("Could not write the settings: {error}"),
-            );
-            return report;
-        }
+        let written = written.await;
         let decided = outcome
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .unwrap_or_default();
+        let error = match (written, decided.refusal.clone()) {
+            (_, Some(refusal)) => Some(refusal),
+            (Ok(Ok(())), None) => None,
+            (Ok(Err(error)), None) => Some(format!("Could not write the settings: {error:#}")),
+            (Err(_), None) => Some("Could not write the settings: the write was cancelled".into()),
+        };
+        if let Some(error) = error {
+            report.fail(FailedStep::Settings, error);
+            return report;
+        }
         if let Some(keymap) = decided.keymap {
             report.written.push(Written::Keymap(keymap));
         }
@@ -318,21 +349,38 @@ async fn write_marker_in_background(
         .await
 }
 
-/// A picked path as written to the settings: never blank, absolute and in UTF-8.
-fn usable_path(path: &Path) -> Result<PathBuf, String> {
+/// A picked path as written to the settings: never blank, absolute, in UTF-8 and canonical, so a
+/// pick through a symlink or a `..` matches the entry of the folder it stands for.
+fn check_pick(path: &Path, home: &Path) -> PickCheck {
     let Some(text) = path.to_str() else {
-        return Err(format!(
+        return PickCheck::Unusable(format!(
             "{} is not a UTF-8 path; it was not added",
             path.display()
         ));
     };
+    // Blank text is never normalized: it would stand for the current folder.
     if text.trim().is_empty() {
-        return Err("An empty folder path was not added".to_string());
+        return PickCheck::Unusable("An empty folder path was not added".to_string());
     }
     if !path.is_absolute() {
-        return Err(format!("{text} is not an absolute path; it was not added"));
+        return PickCheck::Unusable(format!("{text} is not an absolute path; it was not added"));
     }
-    Ok(path.to_path_buf())
+    let canonical = match normalize(text, home, home) {
+        Ok(canonical) => canonical,
+        Err(PathProblem::NotFound) => {
+            return PickCheck::Unusable(format!("{text} was not found; it was not added"));
+        }
+        Err(problem) => {
+            return PickCheck::Unreadable(format!("{text} could not be read: {problem}"));
+        }
+    };
+    if canonical.to_str().is_none() {
+        return PickCheck::Unusable(format!(
+            "{} is not a UTF-8 path; it was not added",
+            canonical.display()
+        ));
+    }
+    PickCheck::Usable(canonical)
 }
 
 fn current_keymap(cx: &App) -> KeymapChoice {
@@ -346,57 +394,122 @@ fn current_style(cx: &App) -> PromptStyleChoice {
     }
 }
 
-/// The change to the settings file's own content: the keymap and the style only when they differ
-/// from the current values, and an entry appended for each pick not listed yet, planned against
-/// the entries the file holds now so an entry added meanwhile is never duplicated.
-fn update_content(
-    content: &mut SettingsContent,
+/// The settings file's new text: the keymap and the style only when they differ from the current
+/// values, and an entry appended for each pick not listed yet, planned against the entries the
+/// file holds now so an entry added meanwhile is never duplicated. What it decided goes in
+/// `outcome`.
+#[allow(clippy::too_many_arguments)]
+fn update_text(
+    text: String,
+    store: &SettingsStore,
     keymap: KeymapChoice,
     style: PromptStyleChoice,
     picks: &[PathBuf],
     home: &Path,
     cx: &App,
-) -> SettingsOutcome {
-    let mut outcome = SettingsOutcome::default();
-    if current_keymap(cx) != keymap {
-        content.base_keymap = Some(keymap_to_content(keymap));
-        outcome.keymap = Some(keymap);
+    outcome: &mut SettingsOutcome,
+) -> anyhow::Result<String> {
+    let change_keymap = current_keymap(cx) != keymap;
+    let change_style = current_style(cx) != style;
+    let mut text = if change_keymap || change_style {
+        store.new_text_for_update(text, |content| {
+            if change_keymap {
+                content.base_keymap = Some(keymap_to_content(keymap));
+            }
+            if change_style {
+                content.minibuffer.get_or_insert_default().style = Some(style_to_content(style));
+            }
+        })?
+    } else {
+        text
+    };
+    outcome.keymap = change_keymap.then_some(keymap);
+    outcome.style = change_style.then_some(style);
+    if !picks.is_empty() {
+        append_repositories(&mut text, picks, home, outcome)?;
     }
-    if current_style(cx) != style {
-        content.minibuffer.get_or_insert_default().style = Some(style_to_content(style));
-        outcome.style = Some(style);
+    Ok(text)
+}
+
+const REPOSITORIES_KEY_PATH: [&str; 2] = ["work", "repositories"];
+
+/// Refuses to touch the repository list, for `why`: nothing is written.
+fn refuse(outcome: &mut SettingsOutcome, why: &str) -> anyhow::Error {
+    let message = format!(
+        "{why}, so nothing was written; fix it in the settings file and setup adds the folders \
+         on the next start"
+    );
+    outcome.refusal = Some(message.clone());
+    anyhow::anyhow!(message)
+}
+
+/// Appends an entry to `work.repositories` in `text` for each pick not listed yet. The list is
+/// edited as text, so its comments, its other entries and their other fields stay byte for byte;
+/// it is made only when the key is absent. A list that is not one, or that has an entry without a
+/// text `name` and `path`, is refused rather than guessed at.
+fn append_repositories(
+    text: &mut String,
+    picks: &[PathBuf],
+    home: &Path,
+    outcome: &mut SettingsOutcome,
+) -> anyhow::Result<()> {
+    let document: Value = if text.trim().is_empty() {
+        Value::Object(Default::default())
+    } else {
+        settings::parse_json_with_comments(text)
+            .context("Settings file could not be parsed. Fix syntax errors before updating.")?
+    };
+    let listed = match document.get("work") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(work)) => match work.get("repositories") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(entries)) => Some(entries),
+            Some(_) => {
+                return Err(refuse(
+                    outcome,
+                    "work.repositories in the settings file is not a list",
+                ));
+            }
+        },
+        Some(_) => {
+            return Err(refuse(
+                outcome,
+                "work in the settings file is not an object",
+            ));
+        }
+    };
+    if listed.is_some()
+        && settings::value_range_in_json_text(text, &REPOSITORIES_KEY_PATH).is_none()
+    {
+        return Err(refuse(
+            outcome,
+            "work.repositories appears more than once in the settings file",
+        ));
     }
-    if picks.is_empty() {
-        return outcome;
+    let mut existing = Vec::new();
+    for entry in listed.into_iter().flatten() {
+        let name = entry.get("name").and_then(Value::as_str);
+        let path = entry.get("path").and_then(Value::as_str);
+        let (Some(name), Some(path)) = (name, path) else {
+            return Err(refuse(
+                outcome,
+                "work.repositories in the settings file has an entry without a text name and path",
+            ));
+        };
+        existing.push(ExistingEntry {
+            name: name.to_string(),
+            path: saved_path(path, home),
+        });
     }
-    let mut existing: Vec<ExistingEntry> = content
-        .work
-        .as_ref()
-        .and_then(|work| work.repositories.as_ref())
-        .into_iter()
-        .flatten()
-        .map(|entry| ExistingEntry {
-            name: entry.name.clone(),
-            path: saved_path(&entry.path, home),
-        })
-        .collect();
+
+    let mut added = Vec::new();
     for pick in picks {
         match plan_add(&existing, pick) {
             Ok(entry) => {
-                content
-                    .work
-                    .get_or_insert_default()
-                    .repositories
-                    .get_or_insert_default()
-                    .push(WorkRepositoryContent {
-                        name: entry.name.clone(),
-                        path: entry.path.to_string_lossy().into_owned(),
-                        setup_command: None,
-                        merge_is_ship: None,
-                        deployments: None,
-                        branch_template: None,
-                        worktree_root: None,
-                    });
+                added.push(serde_json::json!({
+                    "name": entry.name,
+                    "path": entry.path.to_string_lossy(),
+                }));
                 outcome
                     .entries
                     .push((pick.clone(), entry.name.clone(), true));
@@ -410,7 +523,40 @@ fn update_content(
             }
         }
     }
-    outcome
+    if added.is_empty() {
+        return Ok(());
+    }
+
+    let tab_size = settings::infer_json_indent_size(text);
+    if listed.is_none() {
+        let (range, replacement) = settings::replace_value_in_json_text(
+            text,
+            &REPOSITORIES_KEY_PATH,
+            tab_size,
+            Some(&Value::Array(added)),
+            None,
+        );
+        text.replace_range(range, &replacement);
+        return Ok(());
+    }
+    for entry in &added {
+        let Some(list) = settings::value_range_in_json_text(text, &REPOSITORIES_KEY_PATH) else {
+            return Err(refuse(
+                outcome,
+                "work.repositories could not be found in the settings file's text",
+            ));
+        };
+        let (range, replacement) = settings::append_top_level_array_value_in_json_text(
+            &text[list.clone()],
+            entry,
+            tab_size,
+        );
+        text.replace_range(
+            list.start + range.start..list.start + range.end,
+            &replacement,
+        );
+    }
+    Ok(())
 }
 
 /// A saved repository path as the canonical path it stands for, so a pick matches it however it
@@ -507,6 +653,12 @@ async fn make_projects(
                         folder,
                     });
                     named.insert(name.clone());
+                }
+                Err(OldFormatCreateError::Exists(folder)) => {
+                    report.skipped.push(Skipped::FolderExists {
+                        name: name.clone(),
+                        folder,
+                    });
                 }
                 Err(error) => report.fail(
                     FailedStep::Project(name.clone()),

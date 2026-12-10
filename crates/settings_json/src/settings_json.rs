@@ -619,6 +619,44 @@ pub fn append_top_level_array_value_in_json_text(
     }
 }
 
+/// The byte range of the value at `key_path` in `text`, found by following object keys down from
+/// the top-level object. `None` when a key on the way is missing or appears more than once, or a
+/// value on the way is not an object.
+pub fn value_range_in_json_text(text: &str, key_path: &[&str]) -> Option<Range<usize>> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_json::LANGUAGE.into())
+        .ok()?;
+    let tree = parser.parse(text, None)?;
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let mut node = root
+        .named_children(&mut cursor)
+        .find(|child| child.kind() != TS_COMMENT_KIND)?;
+    for key in key_path {
+        if node.kind() != "object" {
+            return None;
+        }
+        let wanted = serde_json::to_string(key).ok()?;
+        let mut cursor = node.walk();
+        let values: Vec<_> = node
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() == "pair")
+            .filter(|pair| {
+                pair.child_by_field_name("key")
+                    .and_then(|key| text.get(key.byte_range()))
+                    == Some(wanted.as_str())
+            })
+            .filter_map(|pair| pair.child_by_field_name("value"))
+            .collect();
+        let [value] = values.as_slice() else {
+            return None;
+        };
+        node = *value;
+    }
+    Some(node.byte_range())
+}
+
 /// Infers the indentation size used in JSON text by analyzing the tree structure.
 /// Returns the detected indent size, or a default of 2 if no indentation is found.
 pub fn infer_json_indent_size(text: &str) -> usize {

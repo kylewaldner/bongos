@@ -102,12 +102,16 @@ pub fn create_request(
 /// (never from the store's snapshot, which may not be loaded yet): the `project.toml` of every
 /// old-format project under the work root `root`, and the definitions of every project
 /// repository in the locations record at `locations_path`. A project whose file cannot be read
-/// is left out; a locations record that cannot be read is an error.
+/// is left out, with a warning in the log when the file exists; a locations record that cannot
+/// be read is an error.
 pub fn named_repositories(root: &Path, locations_path: &Path) -> anyhow::Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    let mut add = |path: &Path| {
-        if let Ok(file) = bongos_work_model::read_project(path) {
-            names.extend(file.repositories);
+    let mut add = |path: &Path| match bongos_work_model::read_project(path) {
+        Ok(file) => names.extend(file.repositories),
+        Err(error) => {
+            if path.is_file() {
+                log::warn!("left out {}, which cannot be read: {error}", path.display());
+            }
         }
     };
     if let Ok(entries) = std::fs::read_dir(layout::projects_dir(root)) {
@@ -132,7 +136,7 @@ pub fn create_old_format_project(
     root: &Path,
     title: &str,
     repositories: Vec<String>,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, OldFormatCreateError> {
     let tree = bongos_work_model::store::load(root);
     let ctx = model::Context::new("setup", bongos_work_model::now());
     let change = model::project_new(
@@ -142,16 +146,36 @@ pub fn create_old_format_project(
             title: title.to_string(),
             repositories,
         },
-    )?;
+    )
+    .map_err(OldFormatCreateError::Other)?;
     // The slug is unique among the project folders; a file with that name is never replaced.
     if change.dir.symlink_metadata().is_ok() {
-        return Err(format!(
-            "{} already exists; nothing was overwritten",
-            change.dir.display()
-        ));
+        return Err(OldFormatCreateError::Exists(change.dir));
     }
-    model::apply(root, &change).map_err(|error| error.to_string())?;
+    model::apply(root, &change).map_err(|error| OldFormatCreateError::Other(error.to_string()))?;
     Ok(change.dir)
+}
+
+/// Why [`create_old_format_project`] made no project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OldFormatCreateError {
+    /// Something already exists where the project's folder would go; it was left alone.
+    Exists(PathBuf),
+    /// Any other error.
+    Other(String),
+}
+
+impl std::fmt::Display for OldFormatCreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OldFormatCreateError::Exists(folder) => write!(
+                f,
+                "{} already exists; nothing was overwritten",
+                folder.display()
+            ),
+            OldFormatCreateError::Other(message) => f.write_str(message),
+        }
+    }
 }
 
 /// Opens a project repository made while the app runs and serves it in the Work view, as

@@ -496,7 +496,7 @@ async fn without_a_settings_file_the_write_creates_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_project_error_is_reported_and_the_others_continue(cx: &mut TestAppContext) {
+async fn an_existing_old_format_folder_is_skipped_and_the_others_continue(cx: &mut TestAppContext) {
     let harness = harness(cx);
     let alpha = harness.repository("alpha");
     let beta = harness.repository("beta");
@@ -505,16 +505,42 @@ async fn a_project_error_is_reported_and_the_others_continue(cx: &mut TestAppCon
     std::fs::create_dir_all(&projects).unwrap();
     std::fs::write(projects.join("alpha"), "not a project").unwrap();
     let report = run(&harness, defaults_with(&[&alpha, &beta]), cx).await;
-    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed.is_empty(), "{report:?}");
     assert_eq!(
-        report.failed[0].step,
-        FailedStep::Project("alpha".to_string())
+        report.skipped,
+        vec![Skipped::FolderExists {
+            name: "alpha".to_string(),
+            folder: projects.join("alpha"),
+        }]
     );
     assert_eq!(
         std::fs::read_to_string(projects.join("alpha")).unwrap(),
         "not a project"
     );
     assert_eq!(harness.projects_naming("beta"), ["beta"]);
+    assert_eq!(
+        harness.marker_state(),
+        Some(MarkerState::Done),
+        "a folder that exists is not tried again"
+    );
+}
+
+#[gpui::test]
+async fn a_project_write_error_is_reported_and_leaves_applying(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let alpha = harness.repository("alpha");
+    // A file where the projects folder would go, so no project can be written under it.
+    std::fs::create_dir_all(&harness.env.work_root).unwrap();
+    let projects = harness.env.work_root.join("projects");
+    std::fs::write(&projects, "not a folder").unwrap();
+    let report = run(&harness, defaults_with(&[&alpha]), cx).await;
+    let steps: Vec<_> = report.failed.iter().map(|failed| &failed.step).collect();
+    assert_eq!(steps, [&FailedStep::Project("alpha".to_string())]);
+    assert_eq!(std::fs::read_to_string(&projects).unwrap(), "not a folder");
+    assert_eq!(
+        entries(&harness).await,
+        vec![("alpha".to_string(), text_of(&alpha))]
+    );
     assert_eq!(
         harness.marker_state(),
         Some(MarkerState::Applying),
@@ -563,27 +589,195 @@ async fn an_applying_marker_is_resumed_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_blank_or_relative_pick_is_never_written(cx: &mut TestAppContext) {
+async fn a_blank_relative_or_missing_pick_is_skipped_and_never_written(cx: &mut TestAppContext) {
     let harness = harness(cx);
+    let missing = harness.path().join("code").join("gone");
     let report = run(
         &harness,
-        defaults_with(&[Path::new(""), Path::new("relative/alpha")]),
+        defaults_with(&[Path::new(""), Path::new("relative/alpha"), &missing]),
         cx,
     )
     .await;
-    let steps: Vec<_> = report
-        .failed
+    assert!(report.failed.is_empty(), "{report:?}");
+    let skipped: Vec<_> = report
+        .skipped
         .iter()
-        .map(|failed| failed.step.clone())
+        .map(|skipped| match skipped {
+            Skipped::UnusablePick { path, .. } => path.clone(),
+            other => panic!("unexpected {other:?}"),
+        })
         .collect();
     assert_eq!(
-        steps,
-        [
-            FailedStep::Repository(PathBuf::new()),
-            FailedStep::Repository(PathBuf::from("relative/alpha")),
-        ]
+        skipped,
+        [PathBuf::new(), PathBuf::from("relative/alpha"), missing]
+    );
+    assert_eq!(
+        report.skipped[0].to_string(),
+        "An empty folder path was not added"
     );
     assert_eq!(harness.settings_text().await, None);
     assert_eq!(harness.project_count(), 0);
-    assert_eq!(harness.marker_state(), Some(MarkerState::Applying));
+    assert_eq!(
+        harness.marker_state(),
+        Some(MarkerState::Done),
+        "a pick that can never be used is not retried"
+    );
+}
+
+/// Puts `text` in the settings file and in the store, whatever errors its fields have.
+async fn set_settings_file_with_errors(harness: &Harness, text: &str, cx: &mut TestAppContext) {
+    harness
+        .fs
+        .save(paths::settings_file(), &text.into(), Default::default())
+        .await
+        .unwrap();
+    cx.update(|cx| {
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            let _ = store.set_user_settings(text, cx);
+        })
+    });
+}
+
+/// The settings file as a plain JSON value, read leniently.
+async fn settings_value(harness: &Harness) -> serde_json::Value {
+    let text = harness.settings_text().await.unwrap();
+    settings::parse_json_with_comments(&text).unwrap()
+}
+
+#[gpui::test]
+async fn a_malformed_repository_entry_refuses_the_write_and_keeps_every_byte(
+    cx: &mut TestAppContext,
+) {
+    let alpha_name = "alpha";
+    for entry in [
+        "{ \"name\": \"no-path\" }",
+        "{ \"name\": \"number\", \"path\": 1 }",
+        "\"just text\"",
+    ] {
+        let harness = harness(cx);
+        let alpha = harness.repository(alpha_name);
+        let existing = format!(
+            "{{\n  \"work\": {{\n    \"repositories\": [\n      {{ \"name\": \"old\", \"path\": \"~/old\" }},\n      {entry}\n    ]\n  }}\n}}\n"
+        );
+        set_settings_file_with_errors(&harness, &existing, cx).await;
+        let report = run(
+            &harness,
+            answers(KeymapChoice::Vim, PromptStyleChoice::Modal, &[&alpha]),
+            cx,
+        )
+        .await;
+        let steps: Vec<_> = report.failed.iter().map(|failed| &failed.step).collect();
+        assert_eq!(steps, [&FailedStep::Settings], "{entry}: {report:?}");
+        assert!(
+            report.failed[0].message.contains("nothing was written"),
+            "{report:?}"
+        );
+        assert!(report.written.is_empty(), "{report:?}");
+        assert_eq!(
+            harness.settings_text().await.as_deref(),
+            Some(existing.as_str()),
+            "{entry}: every byte is kept"
+        );
+        assert_eq!(harness.project_count(), 0);
+        assert_eq!(harness.marker_state(), Some(MarkerState::Applying));
+    }
+}
+
+#[gpui::test]
+async fn an_append_keeps_comments_and_unknown_fields_in_the_list(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let alpha = harness.repository("alpha");
+    let kept_entry = "{ \"name\": \"old\", \"path\": \"~/old\", \"future_field\": { \"x\": 1 }, \"setup_command\": 7 }";
+    let existing = format!(
+        "{{\n  \"work\": {{\n    \"repositories\": [\n      // my main checkout\n      {kept_entry}\n      /* trailing note */\n    ]\n  }}\n}}\n"
+    );
+    set_settings_file_with_errors(&harness, &existing, cx).await;
+    let report = run(&harness, defaults_with(&[&alpha]), cx).await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    let text = harness.settings_text().await.unwrap();
+    for kept in ["// my main checkout", kept_entry, "/* trailing note */"] {
+        assert!(text.contains(kept), "{kept} is kept: {text}");
+    }
+    let value = settings_value(&harness).await;
+    let list = value["work"]["repositories"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{text}");
+    assert_eq!(list[0]["future_field"]["x"], 1);
+    assert_eq!(list[0]["setup_command"], 7);
+    assert_eq!(list[1]["name"], "alpha");
+    assert_eq!(list[1]["path"], text_of(&alpha).as_str());
+    assert_eq!(harness.marker_state(), Some(MarkerState::Done));
+}
+
+#[gpui::test]
+async fn an_unrelated_field_error_does_not_fail_the_write(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let alpha = harness.repository("alpha");
+    let existing = "{\n  \"tab_size\": \"wide\"\n}\n";
+    let (parsed, status) =
+        settings::fallible_options::parse_json::<settings::UserSettingsContent>(existing);
+    assert!(
+        parsed.is_some() && matches!(status, settings::ParseStatus::Failed { .. }),
+        "the file parses with a field error"
+    );
+    set_settings_file_with_errors(&harness, existing, cx).await;
+    let report = run(
+        &harness,
+        answers(KeymapChoice::Vim, PromptStyleChoice::Modal, &[&alpha]),
+        cx,
+    )
+    .await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    let value = settings_value(&harness).await;
+    assert_eq!(value["tab_size"], "wide", "the bad field is kept");
+    assert_eq!(value["base_keymap"], "Vim");
+    assert_eq!(value["work"]["repositories"][0]["name"], "alpha");
+    assert_eq!(harness.projects_naming("alpha"), ["alpha"]);
+    assert_eq!(harness.marker_state(), Some(MarkerState::Done));
+
+    let report = run(
+        &harness,
+        answers(KeymapChoice::Vim, PromptStyleChoice::Modal, &[&alpha]),
+        cx,
+    )
+    .await;
+    assert!(report.failed.is_empty(), "{report:?}");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_pick_through_a_symlink_or_dots_is_written_canonical(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let alpha = harness.repository("alpha");
+    let links = harness.path().join("links");
+    std::fs::create_dir_all(&links).unwrap();
+    let link = links.join("alpha-link");
+    std::os::unix::fs::symlink(&alpha, &link).unwrap();
+    let report = run(&harness, defaults_with(&[&link]), cx).await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(
+        entries(&harness).await,
+        vec![("alpha".to_string(), text_of(&alpha))]
+    );
+
+    let dotted = harness
+        .path()
+        .join("code")
+        .join("alpha")
+        .join("..")
+        .join("alpha");
+    let report = run(&harness, defaults_with(&[&dotted]), cx).await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(
+        report.skipped,
+        vec![
+            Skipped::AlreadyListed {
+                name: "alpha".to_string(),
+                path: alpha.clone(),
+            },
+            Skipped::ProjectNamesRepository {
+                name: "alpha".to_string()
+            },
+        ]
+    );
+    assert_eq!(entries(&harness).await.len(), 1);
 }

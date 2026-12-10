@@ -3369,6 +3369,7 @@ dependencies = [
 name = "bongos_setup"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_setup_model",
@@ -3383,6 +3384,7 @@ dependencies = [
  "project",
  "release_channel",
  "semver",
+ "serde_json",
  "settings",
  "tempfile",
  "ui",

@@ -80,8 +80,8 @@ pub use project_repos::{
     watch_landings,
 };
 pub use projects::{
-    create_old_format_project, create_request, locations_path, named_repositories,
-    open_created_project,
+    OldFormatCreateError, create_old_format_project, create_request, locations_path,
+    named_repositories, open_created_project,
 };
 pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};
