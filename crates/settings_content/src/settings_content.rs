@@ -1867,7 +1867,8 @@ pub struct LanesSettingsContent {
     /// Default: ask
     pub on_interruption: Option<LanesOnInterruption>,
     /// What closing the last window does while lanes run in it: ask, keep them running in an
-    /// engine host, or stop them.
+    /// engine host, or stop them. It applies only while the server is off; while
+    /// `server.enabled` is on, the process outlives its windows and the runs keep running in it.
     ///
     /// Default: ask
     pub on_last_window_close: Option<LanesOnLastWindowClose>,

@@ -1342,9 +1342,9 @@ impl SerializableItem for Editor {
                             .context("Failed to open path in project")?;
 
                         if let Some(contents) = contents {
-                            buffer.update(cx, |buffer, cx| {
-                                restore_serialized_buffer_contents(buffer, contents, mtime, cx);
-                            });
+                            cx.update(|_, cx| {
+                                restore_serialized_buffer_contents(&buffer, contents, mtime, cx);
+                            })?;
                         }
 
                         cx.update(|window, cx| {
@@ -1366,9 +1366,11 @@ impl SerializableItem for Editor {
                                 })?;
 
                             if let Some(contents) = contents {
-                                buffer.update(cx, |buffer, cx| {
-                                    restore_serialized_buffer_contents(buffer, contents, mtime, cx);
-                                });
+                                cx.update(|_, cx| {
+                                    restore_serialized_buffer_contents(
+                                        &buffer, contents, mtime, cx,
+                                    );
+                                })?;
                             }
 
                             cx.update(|window, cx| {
@@ -2209,21 +2211,30 @@ fn path_for_file<'a>(
 /// This is somewhat wasteful since we load the whole buffer from disk then overwrite it,
 /// but keeps implementation simple as we don't need to persist all metadata from loading
 /// (git diff base, etc.).
+///
+/// Nothing is restored into a buffer a long-lived session holds: its window closed while the
+/// process kept running, so the live buffer, which may have changed since, is newer than the
+/// saved contents.
 fn restore_serialized_buffer_contents(
-    buffer: &mut Buffer,
+    buffer: &Entity<Buffer>,
     contents: String,
     mtime: Option<MTime>,
-    cx: &mut Context<Buffer>,
+    cx: &mut App,
 ) {
-    // If we did restore an mtime, store it on the buffer so that
-    // the next edit will mark the buffer as dirty/conflicted.
-    if mtime.is_some() {
-        buffer.did_reload(buffer.version(), buffer.line_ending(), mtime, cx);
+    if workspace::session_buffers_by_recency(cx).contains(buffer) {
+        return;
     }
-    buffer.set_text(contents, cx);
-    if let Some(entry) = buffer.peek_undo_stack() {
-        buffer.forget_transaction(entry.transaction_id());
-    }
+    buffer.update(cx, |buffer, cx| {
+        // If we did restore an mtime, store it on the buffer so that
+        // the next edit will mark the buffer as dirty/conflicted.
+        if mtime.is_some() {
+            buffer.did_reload(buffer.version(), buffer.line_ending(), mtime, cx);
+        }
+        buffer.set_text(contents, cx);
+        if let Some(entry) = buffer.peek_undo_stack() {
+            buffer.forget_transaction(entry.transaction_id());
+        }
+    });
 }
 
 fn serialize_path_key(path_key: &PathKey) -> proto::PathKey {
