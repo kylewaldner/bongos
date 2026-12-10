@@ -39,8 +39,6 @@ mod lanes_view_keymap_tests;
 mod ledger_keymap_tests;
 #[cfg(test)]
 mod linear_keymap_tests;
-#[cfg(target_os = "macos")]
-pub(crate) mod mac_only_instance;
 #[cfg(test)]
 mod mark_keymap_tests;
 #[cfg(test)]

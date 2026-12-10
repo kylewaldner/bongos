@@ -33,7 +33,7 @@ pub struct LocationInputs {
     pub channel: String,
     /// The `--user-data-dir` flag, when given.
     pub user_data_dir_flag: Option<PathBuf>,
-    /// `$BONGOS_DATA_DIR`, when set and not empty.
+    /// `$BONGOS_DATA_DIR`, when set to a non-empty UTF-8 value (as [`crate::env_data_dir`] reads it).
     pub env_data_dir: Option<PathBuf>,
 }
 
@@ -46,9 +46,7 @@ impl LocationInputs {
             uid: nix::unistd::geteuid().as_raw(),
             channel: release_channel::RELEASE_CHANNEL.dev_name().to_string(),
             user_data_dir_flag,
-            env_data_dir: std::env::var_os("BONGOS_DATA_DIR")
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from),
+            env_data_dir: crate::env_data_dir().map(PathBuf::from),
         }
     }
 }
@@ -75,6 +73,9 @@ impl InstanceLocation {
             .or_else(|| inputs.env_data_dir.clone());
         let mut causes = Vec::new();
         let candidates = match &data_dir {
+            // The only candidate: a data directory long enough to push the socket path over
+            // `MAX_SOCKET_PATH_BYTES` leaves no usable location, and the error says so. Falling
+            // back to a default directory would let the override meet the default instance.
             Some(data_dir) => vec![Ok(data_dir.join("run"))],
             None => default_candidates(inputs),
         };
