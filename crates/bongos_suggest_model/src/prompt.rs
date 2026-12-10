@@ -62,7 +62,9 @@ pub fn is_review(diagram: &Diagram) -> bool {
     !diagram.is_freeform()
 }
 
-/// The request for one turn, or `None` for a human-only diagram, which is never sent.
+/// The request for one turn, or `None` for a human-only diagram, which is never sent. A review
+/// turn with no candidates at all states the same limit as a [`CandidateOrigin::ModelOnly`] one.
+/// The request names no view; the caller sets [`SuggestRequest::view`].
 pub fn build_request(input: &PromptInput, model: Option<String>) -> Option<SuggestRequest> {
     if input.visibility == Visibility::HumanOnly {
         return None;
@@ -71,10 +73,15 @@ pub fn build_request(input: &PromptInput, model: Option<String>) -> Option<Sugge
     if let Some(context) = input.context {
         prompt.push_str(&context_section(context));
     }
-    if is_review(input.diagram)
-        && let Some(candidates) = input.candidates
-    {
-        prompt.push_str(&candidates_section(candidates));
+    if is_review(input.diagram) {
+        match input.candidates {
+            Some(candidates) => prompt.push_str(&candidates_section(candidates)),
+            // No candidates at all: validation drops every new box, so the turn says so too.
+            None => {
+                prompt.push('\n');
+                prompt.push_str(MODEL_ONLY_LIMIT);
+            }
+        }
     }
     prompt.push('\n');
     prompt.push_str(&outline::render(
@@ -90,7 +97,11 @@ pub fn build_request(input: &PromptInput, model: Option<String>) -> Option<Sugge
         Some(id) => prompt.push_str(&format!("Selected box: {id}\n")),
         None => prompt.push_str("No box is selected.\n"),
     }
-    Some(SuggestRequest { prompt, model })
+    Some(SuggestRequest {
+        prompt,
+        model,
+        view: None,
+    })
 }
 
 /// Tier 1: the task goal, plan headings, module names and other diagrams' titles. Empty when the

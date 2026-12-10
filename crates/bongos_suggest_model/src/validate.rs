@@ -139,7 +139,7 @@ fn resolve(
         }
         SuggestOp::SetKind { id, kind } => {
             let kind = kind.trim().to_string();
-            let node = diagram.nodes.iter().find(|node| node.id == id)?;
+            let node = find_box(diagram, &id)?;
             if !known_kind(&kind) {
                 return None;
             }
@@ -189,8 +189,17 @@ fn non_empty(text: Option<String>) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+/// The box `id`: a node that is not a group. A group frames boxes; it is never an anchor or an
+/// arrow end of a suggestion, and its kind is not set.
+fn find_box<'a>(diagram: &'a Diagram, id: &str) -> Option<&'a Node> {
+    diagram
+        .nodes
+        .iter()
+        .find(|node| node.id == id && node.node_type != NodeType::Group)
+}
+
 fn has_box(diagram: &Diagram, id: &str) -> bool {
-    diagram.nodes.iter().any(|node| node.id == id)
+    find_box(diagram, id).is_some()
 }
 
 /// Whether `name` is one of [`Kind`]'s names.
@@ -216,7 +225,7 @@ pub fn to_edits(op: &SuggestOp, diagram: &Diagram) -> Vec<SuggestEdit> {
             edge_label,
             binding,
         } => {
-            let Some(from) = diagram.nodes.iter().find(|node| &node.id == anchor) else {
+            let Some(from) = find_box(diagram, anchor) else {
                 return Vec::new();
             };
             let occupied: Vec<Rect> = diagram.nodes.iter().map(rect_of).collect();
