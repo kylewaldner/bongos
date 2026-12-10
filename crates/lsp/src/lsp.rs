@@ -891,6 +891,9 @@ impl LanguageServer {
                     ..WorkspaceClientCapabilities::default()
                 }),
                 text_document: Some(TextDocumentClientCapabilities {
+                    call_hierarchy: Some(CallHierarchyClientCapabilities {
+                        dynamic_registration: Some(false),
+                    }),
                     definition: Some(GotoCapability {
                         link_support: Some(true),
                         dynamic_registration: Some(true),
