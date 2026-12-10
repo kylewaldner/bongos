@@ -646,9 +646,9 @@ fn a_refused_start_shows_its_fix() {
 }
 
 #[test]
-fn the_workflow_is_shipped_as_files_but_not_yet_a_template() {
+fn the_workflow_is_shipped_as_files_and_listed_as_a_template() {
     assert!(
-        !bongos_workflow::shipped::TEMPLATES
+        bongos_workflow::shipped::TEMPLATES
             .iter()
             .any(|template| template.name == WORKFLOW)
     );

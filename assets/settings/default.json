@@ -3185,7 +3185,7 @@
     // Glob patterns of generated files, which start collapsed.
     "generated_patterns": ["*.lock", "package-lock.json", "*.min.js", "*.snap"],
     // Names of the workflows offered to run on a review.
-    "workflows": ["explain PR", "PR risk findings", "full PR review"],
+    "workflows": ["explain PR", "PR risk findings", "full PR review", "explain and diagram PR"],
     // The folder holding the git mirrors of reviewed repositories. Null means the review
     // folder under the data directory.
     "mirror_dir": null,
@@ -3193,7 +3193,7 @@
   "diagram": {
     // Whether diagrams are on. While false every diagram command is hidden and only says
     // "Diagrams are off (diagram.enabled)".
-    "enabled": false,
+    "enabled": true,
     // Which way a diagram flows: "right" or "down".
     "direction": "right",
     // Whether the minimap is shown.

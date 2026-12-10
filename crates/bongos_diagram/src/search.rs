@@ -419,6 +419,7 @@ impl DiagramView {
         };
         let view = cx.entity().downgrade();
         let session = Session::completing_read("diagram", search.prompt())
+            .key_context("DiagramSearch")
             .inline()
             .source(Source::Fixed(Vec::new()))
             .free_input(true)

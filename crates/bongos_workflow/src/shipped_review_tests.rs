@@ -19,7 +19,7 @@ use smol::process::Command;
 use tempfile::TempDir;
 
 use crate::definitions::{SHIPPED_FILES, materialize, validate_definitions};
-use crate::shipped::{EXPLAIN_AND_DIAGRAM, FILES, REVIEW_WORKFLOWS, template};
+use crate::shipped::{EXPLAIN_AND_DIAGRAM, FILES, template};
 
 const DIRS: [&str; 3] = ["explain-pr", "pr-risk-findings", "full-pr-review"];
 
@@ -380,10 +380,8 @@ fn run_explain_and_diagram(explain: &str, diagram: &str) -> Option<(FakeRunner, 
 }
 
 #[test]
-fn explain_and_diagram_validates_and_materializes_without_a_template_row() {
-    assert!(template(DIAGRAM_DIR).is_none());
-    assert_eq!(REVIEW_WORKFLOWS.len(), 1);
-    assert_eq!(REVIEW_WORKFLOWS[0].dir, DIAGRAM_DIR);
+fn explain_and_diagram_validates_and_materializes_from_its_template_row() {
+    assert_eq!(template(DIAGRAM_DIR).unwrap().name, EXPLAIN_AND_DIAGRAM);
     let temp = TempDir::new().unwrap();
     let shipped = temp.path().join("shipped");
     materialize(&shipped, SHIPPED_FILES).unwrap();

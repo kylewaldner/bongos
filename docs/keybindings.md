@@ -44,6 +44,18 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `decision::Accept` (`f shift-s y`) | `ctrl-c f shift-s y` / `ctrl-c f shift-s y` | `ctrl-k b f shift-s y`, `space f shift-s y` / `cmd-k b f shift-s y`, `space f shift-s y` | `ctrl-k b f shift-s y` / `cmd-k b f shift-s y` |
 | `decision::Overturn` (`f shift-s shift-y`) | `ctrl-c f shift-s shift-y` / `ctrl-c f shift-s shift-y` | `ctrl-k b f shift-s shift-y`, `space f shift-s shift-y` / `cmd-k b f shift-s shift-y`, `space f shift-s shift-y` | `ctrl-k b f shift-s shift-y` / `cmd-k b f shift-s shift-y` |
 
+## diagram
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `diagram::Generate` (`d g`) | `ctrl-c d g` / `ctrl-c d g` | `ctrl-k b d g`, `space d g` / `cmd-k b d g`, `space d g` | `ctrl-k b d g` / `cmd-k b d g` |
+| `diagram::List` (`d l`) | `ctrl-c d l` / `ctrl-c d l` | `ctrl-k b d l`, `space d l` / `cmd-k b d l`, `space d l` | `ctrl-k b d l` / `cmd-k b d l` |
+| `diagram::Open` (`d o`) | `ctrl-c d o` / `ctrl-c d o` | `ctrl-k b d o`, `space d o` / `cmd-k b d o`, `space d o` | `ctrl-k b d o` / `cmd-k b d o` |
+| `diagram::Regenerate` (`d shift-g`) | `ctrl-c d shift-g` / `ctrl-c d shift-g` | `ctrl-k b d shift-g`, `space d shift-g` / `cmd-k b d shift-g`, `space d shift-g` | `ctrl-k b d shift-g` / `cmd-k b d shift-g` |
+| `diagram::RevealFiles` (`d f`) | `ctrl-c d f` / `ctrl-c d f` | `ctrl-k b d f`, `space d f` / `cmd-k b d f`, `space d f` | `ctrl-k b d f` / `cmd-k b d f` |
+| `diagram::SendToChat` (`d c`) | `ctrl-c d c` / `ctrl-c d c` | `ctrl-k b d c`, `space d c` / `cmd-k b d c`, `space d c` | `ctrl-k b d c` / `cmd-k b d c` |
+| `diagram::ToggleHumanOnly` (`d h`) | `ctrl-c d h` / `ctrl-c d h` | `ctrl-k b d h`, `space d h` / `cmd-k b d h`, `space d h` | `ctrl-k b d h` / `cmd-k b d h` |
+
 ## graph
 
 | Command | Emacs | Vim | VS Code |
@@ -232,7 +244,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `review::ResolveThread` (`r shift-x`) | `ctrl-c r shift-x` / `ctrl-c r shift-x` | `ctrl-k b r shift-x`, `space r shift-x` / `cmd-k b r shift-x`, `space r shift-x` | `ctrl-k b r shift-x` / `cmd-k b r shift-x` |
 | `review::RunWorkflow` (`r w`) | `ctrl-c r w` / `ctrl-c r w` | `ctrl-k b r w`, `space r w` / `cmd-k b r w`, `space r w` | `ctrl-k b r w` / `cmd-k b r w` |
 | `review::SaveInput` (`ctrl-c`, in `ReviewInput`) | `ctrl-c ctrl-c` / `ctrl-c ctrl-c` | `ctrl-k b ctrl-c`, `space ctrl-c` / `cmd-k b ctrl-c`, `space ctrl-c` | `ctrl-k b ctrl-c` / `cmd-k b ctrl-c` |
+| `review::SetNodeClick` (`r m`) | `ctrl-c r m` / `ctrl-c r m` | `ctrl-k b r m`, `space r m` / `cmd-k b r m`, `space r m` | `ctrl-k b r m` / `cmd-k b r m` |
 | `review::ShowArtifacts` (`r i`) | `ctrl-c r i` / `ctrl-c r i` | `ctrl-k b r i`, `space r i` / `cmd-k b r i`, `space r i` | `ctrl-k b r i` / `cmd-k b r i` |
+| `review::ShowInDiagram` (`r y`) | `ctrl-c r y` / `ctrl-c r y` | `ctrl-k b r y`, `space r y` / `cmd-k b r y`, `space r y` | `ctrl-k b r y` / `cmd-k b r y` |
 | `review::ShowThreads` (`r shift-t`) | `ctrl-c r shift-t` / `ctrl-c r shift-t` | `ctrl-k b r shift-t`, `space r shift-t` / `cmd-k b r shift-t`, `space r shift-t` | `ctrl-k b r shift-t` / `cmd-k b r shift-t` |
 | `review::Start` (`r s`) | `ctrl-c r s` / `ctrl-c r s` | `ctrl-k b r s`, `space r s` / `cmd-k b r s`, `space r s` | `ctrl-k b r s` / `cmd-k b r s` |
 | `review::Submit` (`ctrl-c`, in `ReviewSubmitDialog > Editor`) | `ctrl-c ctrl-c` / `ctrl-c ctrl-c` | `ctrl-k b ctrl-c`, `space ctrl-c` / `cmd-k b ctrl-c`, `space ctrl-c` | `ctrl-k b ctrl-c` / `cmd-k b ctrl-c` |

@@ -21,8 +21,7 @@ use crate::definitions::{
 };
 use crate::shipped::{
     DISPATCHERS, FILES, HEAL, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
-    PROJECT_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, REVIEW_WORKFLOWS, TEMPLATES, Template,
-    files_of, template,
+    PROJECT_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template, files_of, template,
 };
 
 /// The templates and the workflows landing checks start: every shipped definition with nodes.
@@ -31,7 +30,6 @@ fn with_nodes() -> impl Iterator<Item = &'static Template> {
         .iter()
         .chain(LANDING_WORKFLOWS)
         .chain(PROJECT_WORKFLOWS)
-        .chain(REVIEW_WORKFLOWS)
 }
 
 fn contents(dir: &str, file: &str) -> &'static str {
@@ -154,7 +152,9 @@ fn the_shipped_set_has_its_definitions_and_every_file_belongs_to_one() {
             "babysit PR",
             "explain PR",
             "PR risk findings",
-            "full PR review"
+            "full PR review",
+            "explain and diagram PR",
+            "diagram code"
         ]
     );
     let paths: BTreeSet<_> = FILES.iter().map(|file| file.path).collect();
@@ -186,11 +186,7 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     let report = validate_definitions(&dirs, None).unwrap();
     assert_eq!(
         report.definitions.len(),
-        TEMPLATES.len()
-            + DISPATCHERS.len()
-            + LANDING_WORKFLOWS.len()
-            + PROJECT_WORKFLOWS.len()
-            + REVIEW_WORKFLOWS.len()
+        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len() + PROJECT_WORKFLOWS.len()
     );
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());

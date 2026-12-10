@@ -142,7 +142,12 @@ fn review_default_settings_are_on_with_the_documented_values(cx: &mut TestAppCon
         );
         assert_eq!(
             settings.workflows,
-            ["explain PR", "PR risk findings", "full PR review"]
+            [
+                "explain PR",
+                "PR risk findings",
+                "full PR review",
+                "explain and diagram PR"
+            ]
         );
         assert_eq!(settings.mirror_dir, None);
     });

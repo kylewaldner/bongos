@@ -548,6 +548,16 @@
       "ctrl-c r ;": "review::ToggleAllFiles", // one file or all files in the diff
       "ctrl-c r e": "review::ExpandContext", // show more lines around the hunk
       "ctrl-c w r": "task::NewReview", // review a pull request of a new task
+      "ctrl-c r m": "review::SetNodeClick", // what clicking a box of a diagram opens
+      "ctrl-c r y": "review::ShowInDiagram", // show the file at the cursor in the diagram
+      // Diagrams (C-c d). The rest are in the command palette.
+      "ctrl-c d g": "diagram::Generate", // draw a diagram of the selection or the file
+      "ctrl-c d G": "diagram::Regenerate", // draw the open diagram again, keeping its notes
+      "ctrl-c d o": "diagram::Open", // open a diagram
+      "ctrl-c d l": "diagram::List", // the diagrams of the task
+      "ctrl-c d c": "diagram::SendToChat", // send the diagram's notes to the task's chat
+      "ctrl-c d f": "diagram::RevealFiles", // the diagram's files in the file manager
+      "ctrl-c d h": "diagram::ToggleHumanOnly", // keep the diagram from chat sessions, or share it
     },
   },
   {
@@ -574,6 +584,78 @@
     "bindings": {
       "ctrl-c ctrl-c": "review::SaveInput",
       "ctrl-c ctrl-k": "review::CancelInput",
+    },
+  },
+  {
+    // The tab of a diagram: the canvas owns the single letters. Keep this block after the
+    // `Workspace` block above.
+    "context": "DiagramCanvas",
+    "bindings": {
+      "tab": "diagram::SelectNextBox",
+      "shift-tab": "diagram::SelectPreviousBox",
+      "up": "diagram::SelectUp",
+      "down": "diagram::SelectDown",
+      "left": "diagram::SelectLeft",
+      "right": "diagram::SelectRight",
+      "f": "diagram::FollowEdgeOut",
+      "B": "diagram::FollowEdgeIn",
+      "^": "diagram::SelectParent",
+      "v": "diagram::SelectFirstChild",
+      "+": "diagram::Expand",
+      "-": "diagram::Collapse",
+      "*": "diagram::ExpandAll",
+      "_": "diagram::CollapseAll",
+      "o": "diagram::OpenCode",
+      "O": "diagram::OpenDiff",
+      "enter": "diagram::Focus",
+      "n": "diagram::AddNote",
+      "N": "diagram::ShowNotes",
+      "L": "diagram::AutoLayout", // C-u L clears the pins
+      "0": "diagram::Fit",
+      ".": "diagram::FitSelection",
+      "ctrl-s": "diagram::SearchBoxes",
+      "m": "diagram::ToggleMinimap",
+      "t": "diagram::ToggleDirection",
+      "!": "diagram::ListStale",
+      "b": "diagram::Rebind", // C-u b rebinds every moved box
+      "P": "diagram::AcceptProposals",
+      "ctrl-b": "diagram::PanLeft",
+      "ctrl-f": "diagram::PanRight",
+      "ctrl-p": "diagram::PanUp",
+      "ctrl-n": "diagram::PanDown",
+      "ctrl-shift-b": "diagram::PanLargeLeft",
+      "ctrl-shift-f": "diagram::PanLargeRight",
+      "ctrl-shift-p": "diagram::PanLargeUp",
+      "ctrl-shift-n": "diagram::PanLargeDown",
+      "ctrl-+": "diagram::ZoomIn",
+      "ctrl-=": "diagram::ZoomIn",
+      "ctrl--": "diagram::ZoomOut",
+      "escape": "diagram::ClearSelection",
+      "q": "diagram::Close",
+    },
+  },
+  {
+    // The canvas while focus mode is on (the strip or the whole diagram next to the code and the
+    // note). Keep this block after the `DiagramCanvas` block, which it outranks.
+    "context": "DiagramCanvas && DiagramFocus",
+    "bindings": {
+      "]": "diagram::FocusNext",
+      "[": "diagram::FocusPrevious",
+      "^": "diagram::FocusParent",
+      "v": "diagram::FocusChild",
+      "s": "diagram::ToggleStrip",
+      "escape": "diagram::ExitFocus",
+    },
+  },
+  {
+    // The prompt of a search of the boxes of a diagram: C-s and C-r go to the next and the previous
+    // match, M-r switches between a plain and a regular expression search. RET and C-g are the
+    // minibuffer's.
+    "context": "Minibuffer > DiagramSearch > Editor",
+    "bindings": {
+      "ctrl-s": "diagram::SearchNext",
+      "ctrl-r": "diagram::SearchPrevious",
+      "alt-r": "diagram::ToggleSearchRegexp",
     },
   },
   {

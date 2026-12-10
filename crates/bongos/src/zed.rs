@@ -9,6 +9,8 @@ mod buffers_keymap_tests;
 mod builder_keymap_tests;
 #[cfg(test)]
 mod chat_keymap_tests;
+#[cfg(test)]
+mod diagram_keymap_tests;
 pub mod edit_prediction_registry;
 #[cfg(test)]
 mod emacs_ghost_tests;

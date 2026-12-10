@@ -3,8 +3,8 @@
 //! the box's code, or a question which. The mode is kept per task in the view state file, with
 //! `diagram.review_click_mode` as the default. `review: set node click` cycles it, `o` and `O`
 //! (`diagram: open code` and `diagram: open diff`) open the other one for once, and `review: show
-//! in diagram` selects the box that shows the hunk at the cursor of the Review tab. No key is
-//! bound to any of them yet.
+//! in diagram` selects the box that shows the hunk at the cursor of the Review tab (`C-c r m` and
+//! `C-c r y`).
 
 use std::any::Any;
 use std::ops::Range;

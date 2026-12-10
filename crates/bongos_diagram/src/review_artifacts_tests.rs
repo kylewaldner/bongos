@@ -280,7 +280,7 @@ async fn run_review(
     use bongos_work::{WorkDirs, WorkSettings, WorkStore};
     use bongos_work_model::layout;
     use bongos_workflow::scripted::ScriptedEngine;
-    use bongos_workflow::shipped::{EXPLAIN_AND_DIAGRAM, REVIEW_WORKFLOWS};
+    use bongos_workflow::shipped::{EXPLAIN_AND_DIAGRAM, TEMPLATES};
     use bongos_workflow::{RunStatus, StartRequest};
     use bongos_workflow_model::InputValue;
     use serde_json::json;
@@ -352,7 +352,10 @@ async fn run_review(
     let state_store = ViewStateStore::new(base.join("tab-state"));
     let session = rig.session.clone();
     let review = cx.new(|cx| ReviewView::new(session, state_store, clock, cx));
-    let templates: Vec<_> = REVIEW_WORKFLOWS.iter().collect();
+    let templates: Vec<_> = TEMPLATES
+        .iter()
+        .filter(|template| template.name == EXPLAIN_AND_DIAGRAM)
+        .collect();
     let scripted = cx.update(|cx| {
         ScriptedEngine::install(
             &base.join("engine"),
