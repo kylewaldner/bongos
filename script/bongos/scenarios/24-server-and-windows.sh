@@ -278,6 +278,9 @@ wait_for_settled
 keys ctrl+x 5 o
 WIN=$WIN1
 poll 10 "the first window to hold the X focus" test "$(xdo getwindowfocus)" = "$WIN1"
+# Xvfb has no window manager, so focusing a window never raises it: the second window, opened
+# later, stays on top of the first. Raise the first, or the screen shows none of its question.
+xdo windowraise "$WIN1"
 keys ctrl+End
 type_text QUITMARK
 act keys ctrl+x ctrl+c
