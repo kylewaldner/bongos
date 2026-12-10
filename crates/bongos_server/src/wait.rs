@@ -534,13 +534,13 @@ fn editor_created(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 /// The buffer of the workspace's active editor, when it shows one.
-fn active_buffer(workspace: &Workspace, cx: &App) -> Option<Entity<Buffer>> {
+pub(crate) fn active_buffer(workspace: &Workspace, cx: &App) -> Option<Entity<Buffer>> {
     workspace
         .active_item(cx)
         .and_then(|item| editor_buffer(item.as_ref(), cx))
 }
 
-fn buffer_name(buffer: &Entity<Buffer>, cx: &App) -> String {
+pub(crate) fn buffer_name(buffer: &Entity<Buffer>, cx: &App) -> String {
     buffer
         .read(cx)
         .file()
@@ -548,11 +548,16 @@ fn buffer_name(buffer: &Entity<Buffer>, cx: &App) -> String {
         .unwrap_or_else(|| "untitled".to_string())
 }
 
-fn echo(window: &mut Window, cx: &mut App, text: &str, kind: MinibufferMessageKind) {
+pub(crate) fn echo(window: &mut Window, cx: &mut App, text: &str, kind: MinibufferMessageKind) {
     MinibufferRouting::message(window, cx, text, kind);
 }
 
-fn echo_in(window: AnyWindowHandle, text: String, kind: MinibufferMessageKind, cx: &mut AsyncApp) {
+pub(crate) fn echo_in(
+    window: AnyWindowHandle,
+    text: String,
+    kind: MinibufferMessageKind,
+    cx: &mut AsyncApp,
+) {
     cx.update_window(window, |_, window, cx| echo(window, cx, &text, kind))
         .ok();
 }

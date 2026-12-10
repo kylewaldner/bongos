@@ -5,6 +5,7 @@
 //! `SIGHUP` without losing one, and outlives its last window ([`survival`]). While it is off (the
 //! default) nothing here acts, and a `--wait` open waits as it always did.
 
+mod kill;
 mod recovery;
 mod session;
 mod settings;
@@ -12,6 +13,7 @@ mod signals;
 pub mod survival;
 mod wait;
 
+pub use kill::{CANCEL_KEY, DISCARD_KEY, Kill, SAVE_KEY};
 pub use recovery::{DataDir, RECOVERY_DEBOUNCE, RecoveryRecord, RecoveryStore, recovery_file};
 pub use session::Session;
 pub use settings::ServerSettings;
@@ -26,7 +28,7 @@ use gpui::App;
 
 /// Creates the global [`Session`], which follows the `server.enabled` setting, its
 /// [`RecoveryStore`] under the app's data directory, the signal handling, and the
-/// [`WaitRegistry`] with the `buffer` finish and abort actions.
+/// [`WaitRegistry`] with the `buffer` finish and abort actions, and the `buffer` kill action.
 pub fn init(cx: &mut App) {
     init_with(DataDir::App, signals::SignalHooks::system(), cx);
 }
@@ -39,12 +41,15 @@ pub(crate) fn init_with(
     recovery::init(data_dir, cx);
     session::init(cx);
     wait::init(cx);
+    kill::init(cx);
     survival::init(cx);
     if let Some(hooks) = signal_hooks {
         signals::init(hooks, cx);
     }
 }
 
+#[cfg(test)]
+mod kill_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
