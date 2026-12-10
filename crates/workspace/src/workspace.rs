@@ -7425,9 +7425,24 @@ impl Workspace {
 
         let bounds_task = self.save_window_bounds(window, cx);
         let serialize_task = self.serialize_workspace_internal(window, cx);
+        let item_handles: Vec<_> = self
+            .panes()
+            .iter()
+            .flat_map(|pane| pane.read(cx).items().cloned().collect::<Vec<_>>())
+            .collect();
+        let item_tasks: Vec<_> = item_handles
+            .into_iter()
+            .filter_map(|item| {
+                item.to_serializable_item_handle(cx)
+                    .and_then(|handle| handle.serialize(self, false, window, cx))
+            })
+            .collect();
         cx.spawn(async move |_| {
             bounds_task.await;
             serialize_task.await;
+            for task in item_tasks {
+                task.await.log_err();
+            }
         })
     }
 

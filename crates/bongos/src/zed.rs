@@ -2794,7 +2794,7 @@ fn dock_menu(cx: &App) -> Vec<gpui::MenuItem> {
     if cfg!(target_os = "macos") && bongos_server::survival::keeps_running(cx) {
         return vec![
             gpui::MenuItem::action("New Window", bongos_server::survival::EnsureWindow),
-            gpui::MenuItem::action("Quit", zed_actions::Quit),
+            gpui::MenuItem::action("Quit", bongos_server::Quit),
         ];
     }
     vec![gpui::MenuItem::action("New Window", workspace::NewWindow)]
