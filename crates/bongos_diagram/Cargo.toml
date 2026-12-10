@@ -39,6 +39,7 @@ language.workspace = true
 log.workspace = true
 paths.workspace = true
 project.workspace = true
+resvg.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -46,6 +47,7 @@ settings.workspace = true
 text.workspace = true
 theme.workspace = true
 ui.workspace = true
+usvg.workspace = true
 util.workspace = true
 workspace.workspace = true
 

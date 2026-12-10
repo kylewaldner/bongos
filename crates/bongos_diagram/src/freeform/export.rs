@@ -1,8 +1,51 @@
-//! Export of a freeform diagram to SVG or PNG. A stub: a later step fills this file, so `view.rs` and `freeform.rs` do not change.
+//! Export of a diagram to SVG or PNG.
+//!
+//! `diagram: export` asks for SVG or PNG, for the whole diagram or the selection (when something is
+//! selected), and for a path (`<task dir>/exports/<slug>.svg` or `.png` first; an existing file asks
+//! before it is replaced). Review diagrams export too: the action works on whatever scene the tab
+//! paints.
+//!
+//! [`svg_of`] writes the SVG from the same [`PaintPlan`] the canvas paints, at zoom 1 over the
+//! bounds of what is exported, with the theme's [`CanvasColors`]: a box is one `rect`, an edge one
+//! `path` per stretch carrying the dash array of its stroke, titles and labels are `text` in the
+//! buffer font family, and icons are the asset SVGs inlined. [`png_of`] rasterizes that SVG with
+//! `resvg` and the system fonts. Files go through `write_atomic`.
 
-use gpui::{AnyElement, App, Context, Div};
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
 
+use bongos_diagram_model::layout::Point;
+use bongos_diagram_model::{Diagram, Edge};
+use bongos_work_model::files::write_atomic;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, Pixels, Rgba, SharedString,
+    Window, px, size,
+};
+use settings::Settings as _;
+use ui::IconName;
+use workspace::Workspace;
+
+use crate::DiagramSettings;
+use crate::actions::{Export, NO_DIAGRAM_MESSAGE, show_toast};
+use crate::freeform::select;
+use crate::paint::{
+    self, BORDER_WIDTH, CanvasColors, CanvasScene, Decorations, DrawCommand, EDGE_WIDTH, PaintPlan,
+    ViewportTransform, dim,
+};
 use crate::view::DiagramView;
+
+/// The room around what is exported, in diagram units.
+const MARGIN: f64 = 16.0;
+
+/// The dash of an external box's border.
+const BORDER_DASH: &str = "4 3";
+
+/// The toast when there is nothing to export.
+pub const NOTHING_TO_EXPORT: &str = "Nothing to export";
+
+/// The largest PNG scale: a bigger one asks for a picture too large to hold.
+const MAX_SCALE: u32 = 8;
 
 /// What every freeform tab keeps for this part.
 #[derive(Default)]
@@ -11,7 +54,8 @@ pub struct State;
 /// Registers this part at start-up.
 pub fn register(_cx: &mut App) {}
 
-/// Adds this part's actions and listeners to the root `div` of a freeform tab.
+/// Adds this part's actions and listeners to the root `div` of a freeform tab. `diagram: export` is
+/// the workspace's ([`handle`]), so there is nothing to add.
 pub fn bind(root: Div, _cx: &Context<DiagramView>) -> Div {
     root
 }
@@ -20,3 +64,828 @@ pub fn bind(root: Div, _cx: &Context<DiagramView>) -> Div {
 pub fn overlay(_view: &DiagramView, _cx: &Context<DiagramView>) -> Option<AnyElement> {
     None
 }
+
+/// The file format of an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Svg,
+    Png,
+}
+
+impl ExportFormat {
+    /// The extension of a file of this format.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Png => "png",
+        }
+    }
+}
+
+/// What of a diagram is exported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportScope {
+    /// Every box and arrow.
+    Whole,
+    /// The selected boxes and the arrows between two of them.
+    Selection {
+        boxes: Vec<String>,
+        edges: Vec<String>,
+    },
+}
+
+impl ExportScope {
+    /// The selection of the boxes `boxes` of `diagram`: those boxes and the arrows of `diagram`
+    /// with both ends among them.
+    pub fn selection(diagram: &Diagram, boxes: Vec<String>) -> Self {
+        let edges = diagram
+            .edges
+            .iter()
+            .filter(|edge: &&Edge| boxes.contains(&edge.from_node) && boxes.contains(&edge.to_node))
+            .map(|edge| edge.id.clone())
+            .collect();
+        Self::Selection { boxes, edges }
+    }
+}
+
+/// An SVG and its size in pixels, which is also the size of the diagram bounds plus the margin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SvgExport {
+    pub svg: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// How a path chosen for an export stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Nothing is there: write.
+    Free,
+    /// A file is there: ask before replacing it.
+    Replaces,
+    /// A directory is there: refuse.
+    Directory,
+}
+
+/// `<task dir>/exports/<slug>.<extension>`.
+pub fn default_path(task_dir: &Path, slug: &str, format: ExportFormat) -> PathBuf {
+    task_dir
+        .join("exports")
+        .join(format!("{slug}.{}", format.extension()))
+}
+
+/// The path typed `text`: relative to the task's directory unless absolute, with the extension of
+/// `format` when it has none.
+pub fn resolve_path(task_dir: &Path, text: &str, format: ExportFormat) -> PathBuf {
+    let typed = Path::new(text.trim());
+    let path = if typed.is_absolute() {
+        typed.to_path_buf()
+    } else {
+        task_dir.join(typed)
+    };
+    if path.extension().is_none() {
+        path.with_extension(format.extension())
+    } else {
+        path
+    }
+}
+
+/// What is at `path`: decides whether the export asks before writing.
+pub fn check_target(path: &Path) -> Target {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Target::Directory,
+        Ok(_) => Target::Replaces,
+        Err(_) => Target::Free,
+    }
+}
+
+/// The ids of the boxes and edges of `scene` that `scope` exports.
+fn included<'a>(
+    scene: &'a CanvasScene,
+    scope: &ExportScope,
+) -> (HashSet<&'a str>, HashSet<&'a str>) {
+    let keep = |ids: &[String], id: &str| ids.iter().any(|kept| kept == id);
+    match scope {
+        ExportScope::Whole => (
+            scene.boxes.iter().map(|b| b.id.as_ref()).collect(),
+            scene.edges.iter().map(|e| e.id.as_ref()).collect(),
+        ),
+        ExportScope::Selection { boxes, edges } => (
+            scene
+                .boxes
+                .iter()
+                .map(|b| b.id.as_ref())
+                .filter(|id| keep(boxes, id))
+                .collect(),
+            scene
+                .edges
+                .iter()
+                .map(|e| e.id.as_ref())
+                .filter(|id| keep(edges, id))
+                .collect(),
+        ),
+    }
+}
+
+/// The id a command belongs to, and whether it is an edge's. Overlays (selection outlines, handles,
+/// guides, the rubber band) belong to nothing and are not exported.
+fn owner(command: &DrawCommand) -> Option<(&SharedString, bool)> {
+    match command {
+        DrawCommand::Edge { id, .. }
+        | DrawCommand::Arrowhead { id, .. }
+        | DrawCommand::EdgeLabel { id, .. } => Some((id, true)),
+        DrawCommand::Box { id, .. }
+        | DrawCommand::Icon { id, .. }
+        | DrawCommand::Title { id, .. }
+        | DrawCommand::TitleBar { id, .. }
+        | DrawCommand::BoundBy { id, .. }
+        | DrawCommand::NoteBadge { id, .. }
+        | DrawCommand::NoteCount { id, .. }
+        | DrawCommand::BindingMarker { id, .. } => Some((id, false)),
+        DrawCommand::Selection { .. }
+        | DrawCommand::SnapGuide { .. }
+        | DrawCommand::RubberBand { .. }
+        | DrawCommand::ResizeHandle { .. } => None,
+    }
+}
+
+/// The SVG of what `scope` exports from `scene`, painted from the same plan the canvas paints at
+/// zoom 1. `decorations` are the notes badges, binding markers and dimming of the tab (selection
+/// outlines are left out), `colors` the theme's, `font_family` the buffer font and `icons` the
+/// asset SVG of an icon. `None` when the scope holds nothing.
+pub fn svg_of(
+    scene: &CanvasScene,
+    decorations: &Decorations,
+    scope: &ExportScope,
+    colors: &CanvasColors,
+    font_family: &str,
+    icons: &dyn Fn(IconName) -> Option<String>,
+) -> Option<SvgExport> {
+    let (boxes, edges) = included(scene, scope);
+    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    let mut grow = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        bounds = Some(match bounds {
+            None => (x0, y0, x1, y1),
+            Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
+        });
+    };
+    for scene_box in scene.boxes.iter().filter(|b| boxes.contains(b.id.as_ref())) {
+        let rect = scene_box.rect;
+        grow(rect.x, rect.y, rect.right(), rect.bottom());
+    }
+    for edge in scene.edges.iter().filter(|e| edges.contains(e.id.as_ref())) {
+        for point in &edge.points {
+            grow(point.x, point.y, point.x, point.y);
+        }
+    }
+    let (min_x, min_y, max_x, max_y) = bounds?;
+    let width = ((max_x - min_x) + 2.0 * MARGIN).ceil().max(1.0) as u32;
+    let height = ((max_y - min_y) + 2.0 * MARGIN).ceil().max(1.0) as u32;
+    let transform = ViewportTransform::new(Point::new(min_x - MARGIN, min_y - MARGIN), 1.0);
+    let mut decorations = decorations.clone();
+    for decoration in decorations.values_mut() {
+        decoration.selected = false;
+    }
+    let plan = paint::plan(
+        scene,
+        &transform,
+        size(px(width as f32), px(height as f32)),
+        &decorations,
+    );
+    let mut writer = Writer {
+        out: String::new(),
+        colors,
+        font_family,
+        icons,
+        clips: 0,
+    };
+    writer.out.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n"
+    ));
+    writer.out.push_str(&format!(
+        "<rect class=\"background\" width=\"{width}\" height=\"{height}\"{}/>\n",
+        fill_attr("fill", colors.label_background)
+    ));
+    writer.write_plan(&plan, &boxes, &edges);
+    writer.out.push_str("</svg>\n");
+    Some(SvgExport {
+        svg: writer.out,
+        width,
+        height,
+    })
+}
+
+/// Renders `svg` to a PNG `scale` times its size, with the system fonts.
+pub fn png_of(svg: &str, scale: u32) -> Result<Vec<u8>, String> {
+    let scale = scale.clamp(1, MAX_SCALE);
+    let mut options = usvg::Options::default();
+    options.fontdb_mut().load_system_fonts();
+    let tree = usvg::Tree::from_str(svg, &options).map_err(|error| error.to_string())?;
+    let width = (tree.size().width() * scale as f32).ceil() as u32;
+    let height = (tree.size().height() * scale as f32).ceil() as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| format!("a {width} by {height} picture is too large"))?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale as f32, scale as f32),
+        &mut pixmap.as_mut(),
+    );
+    pixmap.encode_png().map_err(|error| error.to_string())
+}
+
+/// Writes `svg` (or its PNG at `scale`) to `path`, atomically, making the folder first.
+pub fn write_export(path: &Path, format: ExportFormat, svg: &str, scale: u32) -> io::Result<()> {
+    let bytes = match format {
+        ExportFormat::Svg => svg.as_bytes().to_vec(),
+        ExportFormat::Png => png_of(svg, scale).map_err(io::Error::other)?,
+    };
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    write_atomic(path, &bytes)
+}
+
+struct Writer<'a> {
+    out: String,
+    colors: &'a CanvasColors,
+    font_family: &'a str,
+    icons: &'a dyn Fn(IconName) -> Option<String>,
+    clips: usize,
+}
+
+/// A number with at most two decimals.
+fn num(value: f32) -> String {
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn px_num(value: Pixels) -> String {
+    num(f32::from(value))
+}
+
+/// `#rrggbb` and the opacity of `color`.
+fn hex(color: Hsla) -> (String, f32) {
+    let rgba = Rgba::from(color);
+    let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            byte(rgba.r),
+            byte(rgba.g),
+            byte(rgba.b)
+        ),
+        rgba.a,
+    )
+}
+
+/// ` fill="#rrggbb" fill-opacity="a"` (or `stroke`), `none` for a clear color.
+fn fill_attr(name: &str, color: Hsla) -> String {
+    let (color, alpha) = hex(color);
+    if alpha <= 0.0 {
+        format!(" {name}=\"none\"")
+    } else if alpha < 1.0 {
+        format!(" {name}=\"{color}\" {name}-opacity=\"{}\"", num(alpha))
+    } else {
+        format!(" {name}=\"{color}\"")
+    }
+}
+
+/// `text` for an XML attribute or element.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+impl Writer<'_> {
+    fn write_plan(&mut self, plan: &PaintPlan, boxes: &HashSet<&str>, edges: &HashSet<&str>) {
+        for command in &plan.commands {
+            let Some((id, is_edge)) = owner(command) else {
+                continue;
+            };
+            let kept = if is_edge { edges } else { boxes };
+            if kept.contains(id.as_ref()) {
+                self.write_command(command);
+            }
+        }
+    }
+
+    fn write_command(&mut self, command: &DrawCommand) {
+        let colors = self.colors;
+        match command {
+            DrawCommand::Edge { id, stroke, runs } => {
+                let dash = stroke.dash();
+                for run in runs {
+                    let mut d = String::new();
+                    for (i, p) in run.iter().enumerate() {
+                        d.push_str(&format!(
+                            "{}{} {}",
+                            if i == 0 { "M" } else { " L" },
+                            px_num(p.x),
+                            px_num(p.y)
+                        ));
+                    }
+                    let dashes = if dash.is_empty() {
+                        String::new()
+                    } else {
+                        let list: Vec<String> = dash.iter().map(|d| num(*d)).collect();
+                        format!(" stroke-dasharray=\"{}\"", list.join(" "))
+                    };
+                    self.out.push_str(&format!(
+                        "<path class=\"edge\" data-id=\"{}\" d=\"{d}\" fill=\"none\"{} stroke-width=\"{}\"{dashes}/>\n",
+                        escape(id),
+                        fill_attr("stroke", colors.edge),
+                        num(EDGE_WIDTH),
+                    ));
+                }
+            }
+            DrawCommand::Arrowhead { id, points } => {
+                let list: Vec<String> = points
+                    .iter()
+                    .map(|p| format!("{},{}", px_num(p.x), px_num(p.y)))
+                    .collect();
+                self.out.push_str(&format!(
+                    "<polygon class=\"arrowhead\" data-id=\"{}\" points=\"{}\"{}/>\n",
+                    escape(id),
+                    list.join(" "),
+                    fill_attr("fill", colors.edge),
+                ));
+            }
+            DrawCommand::Box {
+                id,
+                bounds,
+                corner_radius,
+                header,
+                dashed_border,
+                end_caps,
+                filled,
+                dimmed,
+                bordered,
+                card,
+                strip,
+                cylinder,
+                ..
+            } => {
+                let background = if *card {
+                    dim(colors.sticky, *dimmed)
+                } else if *filled {
+                    dim(colors.box_fill, *dimmed)
+                } else {
+                    gpui::transparent_black()
+                };
+                let border = dim(colors.border, *dimmed);
+                let stroke = if *bordered {
+                    format!(
+                        "{} stroke-width=\"{}\"{}",
+                        fill_attr("stroke", border),
+                        num(BORDER_WIDTH),
+                        if *dashed_border {
+                            format!(" stroke-dasharray=\"{BORDER_DASH}\"")
+                        } else {
+                            String::new()
+                        }
+                    )
+                } else {
+                    " stroke=\"none\"".to_string()
+                };
+                self.out.push_str(&format!(
+                    "<rect class=\"box\" data-id=\"{}\" {} rx=\"{}\"{}{stroke}/>\n",
+                    escape(id),
+                    rect_attrs(*bounds),
+                    px_num(*corner_radius),
+                    fill_attr("fill", background),
+                ));
+                if let Some(strip) = strip {
+                    self.rect(*strip, "strip", dim(colors.header, *dimmed), None);
+                }
+                if let Some(depth) = cylinder {
+                    self.caps(cylinder_caps(*bounds, *depth), border);
+                }
+                if let Some(header) = header {
+                    self.rect(*header, "header", dim(colors.header, *dimmed), None);
+                }
+                if let Some(depth) = end_caps {
+                    self.caps(queue_caps(*bounds, *depth), border);
+                }
+            }
+            DrawCommand::Icon {
+                icon,
+                bounds,
+                dimmed,
+                ..
+            } => {
+                let color = dim(colors.icon, *dimmed);
+                if let Some(raw) = (self.icons)(*icon)
+                    && let Some(inline) = inline_icon(&raw, *bounds, color)
+                {
+                    self.out.push_str(&inline);
+                }
+            }
+            DrawCommand::Title {
+                id,
+                text,
+                font_size,
+                origin,
+                line_height,
+                clip,
+                dimmed,
+                ..
+            } => {
+                let clip_id = self.clips;
+                self.clips += 1;
+                self.out.push_str(&format!(
+                    "<clipPath id=\"clip{clip_id}\"><rect {}/></clipPath>\n",
+                    rect_attrs(*clip)
+                ));
+                self.text(
+                    "title",
+                    Some(id),
+                    text,
+                    f32::from(origin.x),
+                    baseline(
+                        f32::from(origin.y) + f32::from(*line_height) / 2.0,
+                        *font_size,
+                    ),
+                    *font_size,
+                    "start",
+                    dim(colors.text, *dimmed),
+                    Some(clip_id),
+                );
+            }
+            DrawCommand::TitleBar { bounds, dimmed, .. } => {
+                let radius = f32::from(bounds.size.height) / 2.0;
+                self.rect(
+                    *bounds,
+                    "title-bar",
+                    dim(colors.title_bar, *dimmed),
+                    Some(radius),
+                );
+            }
+            DrawCommand::BoundBy {
+                id,
+                text,
+                font_size,
+                origin,
+                line_height,
+                ..
+            } => {
+                self.text(
+                    "bound-by",
+                    Some(id),
+                    text,
+                    f32::from(origin.x),
+                    baseline(
+                        f32::from(origin.y) + f32::from(*line_height) / 2.0,
+                        *font_size,
+                    ),
+                    *font_size,
+                    "start",
+                    dim(colors.title_bar, true),
+                    None,
+                );
+            }
+            DrawCommand::NoteBadge { bounds, .. } => {
+                let radius = f32::from(bounds.size.height) / 2.0;
+                self.rect(*bounds, "badge", colors.badge, Some(radius));
+            }
+            DrawCommand::NoteCount { id, text, bounds } => {
+                let font_size = bounds.size.height * 0.7;
+                if f32::from(font_size) >= 5.0 {
+                    let middle = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0;
+                    self.text(
+                        "note-count",
+                        Some(id),
+                        text,
+                        f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0,
+                        baseline(middle, font_size),
+                        font_size,
+                        "middle",
+                        colors.box_fill,
+                        None,
+                    );
+                }
+            }
+            DrawCommand::BindingMarker { state, bounds, .. } => {
+                self.rect(*bounds, "binding", binding_color(colors, state), Some(1.0));
+            }
+            DrawCommand::EdgeLabel {
+                id,
+                text,
+                font_size,
+                center,
+                bounds,
+            } => {
+                self.rect(
+                    *bounds,
+                    "edge-label-background",
+                    colors.label_background,
+                    Some(3.0),
+                );
+                self.text(
+                    "edge-label",
+                    Some(id),
+                    text,
+                    f32::from(center.x),
+                    baseline(f32::from(center.y), *font_size),
+                    *font_size,
+                    "middle",
+                    colors.text,
+                    None,
+                );
+            }
+            DrawCommand::Selection { .. }
+            | DrawCommand::SnapGuide { .. }
+            | DrawCommand::RubberBand { .. }
+            | DrawCommand::ResizeHandle { .. } => {}
+        }
+    }
+
+    fn rect(
+        &mut self,
+        bounds: gpui::Bounds<Pixels>,
+        class: &str,
+        color: Hsla,
+        radius: Option<f32>,
+    ) {
+        let radius = radius
+            .map(|r| format!(" rx=\"{}\"", num(r)))
+            .unwrap_or_default();
+        self.out.push_str(&format!(
+            "<rect class=\"{class}\" {}{radius}{}/>\n",
+            rect_attrs(bounds),
+            fill_attr("fill", color),
+        ));
+    }
+
+    fn caps(&mut self, d: String, color: Hsla) {
+        self.out.push_str(&format!(
+            "<path class=\"caps\" d=\"{d}\" fill=\"none\"{} stroke-width=\"{}\"/>\n",
+            fill_attr("stroke", color),
+            num(BORDER_WIDTH),
+        ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        class: &str,
+        id: Option<&SharedString>,
+        text: &str,
+        x: f32,
+        y: f32,
+        font_size: Pixels,
+        anchor: &str,
+        color: Hsla,
+        clip: Option<usize>,
+    ) {
+        let id = id
+            .map(|id| format!(" data-id=\"{}\"", escape(id)))
+            .unwrap_or_default();
+        let clip = clip
+            .map(|clip| format!(" clip-path=\"url(#clip{clip})\""))
+            .unwrap_or_default();
+        self.out.push_str(&format!(
+            "<text class=\"{class}\"{id} x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{}\" text-anchor=\"{anchor}\"{}{clip}>{}</text>\n",
+            num(x),
+            num(y),
+            escape(self.font_family),
+            px_num(font_size),
+            fill_attr("fill", color),
+            escape(text),
+        ));
+    }
+}
+
+/// The baseline of a line of `font_size` whose middle is at `middle`.
+fn baseline(middle: f32, font_size: Pixels) -> f32 {
+    middle + f32::from(font_size) * 0.35
+}
+
+fn binding_color(colors: &CanvasColors, state: &bongos_diagram_model::BindingState) -> Hsla {
+    use bongos_diagram_model::BindingState;
+    match state {
+        BindingState::Ok => colors.binding_ok,
+        BindingState::Moved => colors.binding_moved,
+        BindingState::Stale | BindingState::Other(_) => colors.binding_stale,
+    }
+}
+
+fn rect_attrs(bounds: gpui::Bounds<Pixels>) -> String {
+    format!(
+        "x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+        px_num(bounds.origin.x),
+        px_num(bounds.origin.y),
+        px_num(bounds.size.width),
+        px_num(bounds.size.height),
+    )
+}
+
+/// The two round ends of a queue, as the canvas paints them.
+fn queue_caps(body: gpui::Bounds<Pixels>, depth: Pixels) -> String {
+    let (x, y) = (f32::from(body.origin.x), f32::from(body.origin.y));
+    let (w, h) = (f32::from(body.size.width), f32::from(body.size.height));
+    let d = f32::from(depth);
+    let (rx, ry) = (num(d), num(h / 2.0));
+    let (left, right) = (num(x + d), num(x + w - d));
+    let (top, bottom) = (num(y), num(y + h));
+    format!(
+        "M{left} {top} A{rx} {ry} 0 0 0 {left} {bottom} A{rx} {ry} 0 0 0 {left} {top} M{right} {top} A{rx} {ry} 0 0 1 {right} {bottom}"
+    )
+}
+
+/// The two round ends of a database, as the canvas paints them.
+fn cylinder_caps(body: gpui::Bounds<Pixels>, depth: Pixels) -> String {
+    let (x, y) = (f32::from(body.origin.x), f32::from(body.origin.y));
+    let (w, h) = (f32::from(body.size.width), f32::from(body.size.height));
+    let d = f32::from(depth);
+    let (rx, ry) = (num(w / 2.0), num(d));
+    let (left, right) = (num(x), num(x + w));
+    let (top, bottom) = (num(y + d), num(y + h - d));
+    format!(
+        "M{left} {top} A{rx} {ry} 0 0 1 {right} {top} A{rx} {ry} 0 0 1 {left} {top} M{left} {bottom} A{rx} {ry} 0 0 0 {right} {bottom}"
+    )
+}
+
+/// The asset SVG `raw` placed at `bounds` in `color`: a nested `svg` holding its drawing, with the
+/// black or white (or `currentColor`) the asset paints with replaced.
+fn inline_icon(raw: &str, bounds: gpui::Bounds<Pixels>, color: Hsla) -> Option<String> {
+    let open = raw.find("<svg")?;
+    let open_end = open + raw[open..].find('>')? + 1;
+    let close = raw.rfind("</svg>")?;
+    if close < open_end {
+        return None;
+    }
+    let tag = &raw[open..open_end];
+    let view_box = tag
+        .find("viewBox=\"")
+        .and_then(|at| {
+            let rest = &tag[at + "viewBox=\"".len()..];
+            rest.find('"').map(|end| rest[..end].to_string())
+        })
+        .unwrap_or_else(|| "0 0 16 16".to_string());
+    let (color, alpha) = hex(color);
+    let mut inner = raw[open_end..close].to_string();
+    for name in ["white", "black", "currentColor"] {
+        inner = inner.replace(&format!("=\"{name}\""), &format!("=\"{color}\""));
+    }
+    Some(format!(
+        "<g class=\"icon\" opacity=\"{}\"><svg {} viewBox=\"{}\">{inner}</svg></g>\n",
+        num(alpha),
+        rect_attrs(bounds),
+        escape(&view_box),
+    ))
+}
+
+/// What `diagram: export` is asked: the workspace's action, run when the diagram feature allows it.
+/// True when `action` is this part's.
+pub fn handle(
+    workspace: &mut Workspace,
+    action: &dyn std::any::Any,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    if !action.is::<Export>() {
+        return false;
+    }
+    export(workspace, window, cx);
+    true
+}
+
+/// `diagram: export`: asks for the format, the scope, the path, then writes the file.
+pub fn export(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(view) = workspace.active_item_as::<DiagramView>(cx) else {
+        show_toast(workspace, NO_DIAGRAM_MESSAGE.to_string(), cx);
+        return;
+    };
+    bongos_work::pick(
+        workspace,
+        "Export as",
+        vec!["SVG".to_string(), "PNG".to_string()],
+        0,
+        Box::new(move |index, workspace, window, cx| {
+            let format = if index == 1 {
+                ExportFormat::Png
+            } else {
+                ExportFormat::Svg
+            };
+            let selected = view.read_with(cx, |view, _| select::node_ids(view));
+            if selected.is_empty() {
+                ask_path(workspace, view, format, ExportScope::Whole, window, cx);
+                return;
+            }
+            bongos_work::pick(
+                workspace,
+                "Export",
+                vec!["Whole diagram".to_string(), "Selection".to_string()],
+                0,
+                Box::new(move |index, workspace, window, cx| {
+                    let scope = match (index, view.read(cx).shown()) {
+                        (1, Some(diagram)) => ExportScope::selection(diagram, selected),
+                        _ => ExportScope::Whole,
+                    };
+                    ask_path(workspace, view, format, scope, window, cx);
+                }),
+                window,
+                cx,
+            );
+        }),
+        window,
+        cx,
+    );
+}
+
+/// Asks for the path of the export, then asks before replacing a file.
+fn ask_path(
+    workspace: &mut Workspace,
+    view: Entity<DiagramView>,
+    format: ExportFormat,
+    scope: ExportScope,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let (task_dir, slug) = view.read_with(cx, |view, _| (view.task_dir().clone(), view.row().slug));
+    let initial = default_path(&task_dir, &slug, format);
+    bongos_work::ask(
+        workspace,
+        "Export to",
+        &initial.to_string_lossy(),
+        false,
+        Box::new(move |text, workspace, window, cx| {
+            let path = resolve_path(&task_dir, &text, format);
+            match check_target(&path) {
+                Target::Free => write(workspace, view, format, scope, path, cx),
+                Target::Directory => {
+                    show_toast(workspace, format!("{} is a folder", path.display()), cx)
+                }
+                Target::Replaces => bongos_work::pick(
+                    workspace,
+                    format!("{} exists", path.display()),
+                    vec!["Cancel".to_string(), "Replace".to_string()],
+                    0,
+                    Box::new(move |index, workspace, _window, cx| {
+                        if index == 1 {
+                            write(workspace, view, format, scope, path, cx);
+                        }
+                    }),
+                    window,
+                    cx,
+                ),
+            }
+        }),
+        window,
+        cx,
+    );
+}
+
+/// Makes the SVG of the tab and writes it (or its PNG) to `path` in the background; a toast says
+/// how it went.
+fn write(
+    workspace: &mut Workspace,
+    view: Entity<DiagramView>,
+    format: ExportFormat,
+    scope: ExportScope,
+    path: PathBuf,
+    cx: &mut Context<Workspace>,
+) {
+    let colors = CanvasColors::from_theme(cx);
+    let font_family = theme::theme_settings(cx).buffer_font(cx).family.to_string();
+    let svg = {
+        let view = view.read(cx);
+        let app: &App = cx;
+        let icons = |icon: IconName| {
+            let bytes = app.asset_source().load(&icon.path()).ok().flatten()?;
+            String::from_utf8(bytes.into_owned()).ok()
+        };
+        svg_of(
+            view.scene(),
+            view.decorations(),
+            &scope,
+            &colors,
+            &font_family,
+            &icons,
+        )
+    };
+    let Some(export) = svg else {
+        show_toast(workspace, NOTHING_TO_EXPORT.to_string(), cx);
+        return;
+    };
+    let scale = DiagramSettings::get_global(cx).export_scale;
+    let target = path.clone();
+    let written =
+        cx.background_spawn(async move { write_export(&target, format, &export.svg, scale) });
+    cx.spawn(async move |workspace, cx| {
+        let written = written.await;
+        workspace
+            .update(cx, |workspace, cx| match written {
+                Ok(()) => show_toast(workspace, format!("Exported to {}", path.display()), cx),
+                Err(error) => show_toast(workspace, format!("Could not export: {error}"), cx),
+            })
+            .ok();
+    })
+    .detach();
+}
+
+#[cfg(test)]
+#[path = "export_tests.rs"]
+mod tests;

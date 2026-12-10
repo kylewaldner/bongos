@@ -181,6 +181,7 @@ pub fn handle(
     cx: &mut Context<Workspace>,
 ) -> bool {
     lifecycle::handle(workspace, action, window, cx)
+        || export::handle(workspace, action, window, cx)
 }
 
 #[cfg(test)]
