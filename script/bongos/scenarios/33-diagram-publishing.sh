@@ -329,18 +329,25 @@ open_diagram() {
   wait_d "open-$2" "v['slug'] == '$2'" 60
 }
 
-# send_publish <title filter> <slug>: shows the diagram's tab (the summary tab of an earlier export or
-# publish stays open and in front, and the commands act on a diagram tab), then C-c d p and the Publish
-# row of the summary's question.
-send_publish() {
-  open_diagram "$1" "$2"
-  act keys ctrl+c d p
-  sleep 2
+# wait_screen_change: waits until the screen differs from the one when it was last taken (the
+# summary tab and its question are drawn), then until it settles.
+wait_screen_change() {
+  poll 30 "the screen to change" screen_changed
   wait_for_settled
+}
+
+# send_publish: C-c d p on the diagram in view, then the Publish row of the summary's question. The
+# diagram's tab is in front again afterwards.
+send_publish() {
+  LAST_SCREEN=$(screen_hash)
+  act keys ctrl+c d p
+  wait_screen_change
   act type_text Publish
   act keys Return
   wait_for_settled
 }
+
+has_result_json() { [ -n "$(find "$TASK_DIR/exports" -name result.json 2>/dev/null)" ]; }
 
 # read_clip <name>: the text on the clipboard, through a new scratch buffer saved to $RUN/clip-<name>.txt.
 # The diagram's tab is left behind; open it again.
@@ -366,9 +373,9 @@ export_html() {
   open_diagram "$TITLE  " "$SLUG"
   act keys ctrl+c d e
   act type_text HTML
+  LAST_SCREEN=$(screen_hash)
   act keys Return
-  sleep 2
-  wait_for_settled
+  wait_screen_change
   act type_text Export
   act keys Return
   wait_for_settled
@@ -463,7 +470,7 @@ os.makedirs(os.path.join(task, "notes", slug), exist_ok=True)
 with open(os.path.join(task, "diagrams", slug + ".canvas"), "w") as f:
     json.dump(canvas, f, indent=2)
 notes = {
-    "f1": ("# Price\n\n## Why\n%s\n" % agent, "shared"),
+    "f1": ("# Price\n\n## Why\nhuman text\n\n## 2026-01-02 (agent)\n%s\n" % agent, "shared"),
     "st1": ("# Settle\n\n## Why\n%s\n" % shared, "shared"),
     "h1": ("# Review\n\n## Why\n%s\n" % hidden, "human-only"),
     "sticky-1": ("%s\n" % sticky, "human-only"),
@@ -517,6 +524,8 @@ for needle in (hidden, sticky):
 for needle in (shared, agent):
     if needle not in html:
         problems.append("the page lacks the shared note text " + needle)
+if '"agent":true' not in html:
+    problems.append("the page marks no agent section")
 if re.search(r"\b(src|href)\s*=", html):
     problems.append("a src or href attribute")
 if "@import" in html or "<link" in html or "<image" in html:
@@ -536,7 +545,7 @@ say "smoke: $PAGE is $(wc -c <"$PAGE") bytes, self-contained, with the shared no
 # ---------------------------------------------------------------------------------------------
 step "Publish 2: C-c d p, Publish records the page, copies its url and uses no other"
 URL1=$(fake_url "$SLUG")
-send_publish "$TITLE  " "$SLUG"
+send_publish
 poll 90 "the record of $URL1 in $SLUG.canvas" url_recorded "$SLUG" "$URL1"
 poll 30 "the fake to log the create" fake_logged "^create $SLUG " 1
 read_clip first
@@ -555,7 +564,7 @@ X1_BEFORE=$(canvas_val "$SLUG" "nodes['x1']['x']")
 drag "$BX" "$BY" $((FX + 100)) $((FY + 40))
 settle_writes
 [ "$(canvas_val "$SLUG" "nodes['x1']['x']")" != "$X1_BEFORE" ] || fail "x1 did not move"
-send_publish "$TITLE  " "$SLUG"
+send_publish
 poll 90 "the fake to log the update" fake_logged "^update $SLUG $URL1\$" 1
 url_recorded "$SLUG" "$URL1" || fail "the record is $(recorded_url "$SLUG"), not $URL1 after a republish"
 [ "$(fake_lines "^create $SLUG ")" = 1 ] || fail "the fake was asked to create $SLUG more than once"
@@ -566,10 +575,9 @@ step "Publish 4: a malformed result fails, keeps the record and leaves the diagr
 touch "$PUBLISH_DIR/malformed"
 SUM_BEFORE=$(canvas_sum "$SLUG")
 UPDATES=$(fake_lines "^update $SLUG ")
-send_publish "$TITLE  " "$SLUG"
+send_publish
 poll 90 "the fake to be asked again" fake_logged "^update $SLUG " $((UPDATES + 1))
-wait_for_settled
-sleep 4
+poll 60 "the job directory with the malformed result" has_result_json
 wait_for_settled
 shot publish-malformed
 frame_has_ui publish-malformed
@@ -588,7 +596,7 @@ wait_d copy "v['slug'] == '$COPY_SLUG'" 60
 [ -z "$(recorded_url "$COPY_SLUG")" ] || fail "the copy names a page: $(recorded_url "$COPY_SLUG")"
 URL2=$(fake_url "$COPY_SLUG")
 [ "$URL1" != "$URL2" ] || fail "the fake gives one url to two diagrams"
-send_publish copy "$COPY_SLUG"
+send_publish
 poll 90 "the record of $URL2 in $COPY_SLUG.canvas" url_recorded "$COPY_SLUG" "$URL2"
 poll 30 "the fake to log the create of the copy" fake_logged "^create $COPY_SLUG " 1
 [ "$(canvas_sum "$SLUG")" = "$SUM_ORIGINAL" ] || fail "publishing the copy changed the original's file"
@@ -650,9 +658,9 @@ focus_task Ship
 open_diagram "$TITLE  " "$SLUG"
 SUM_BEFORE=$(canvas_sum "$SLUG")
 LOGGED=$(wc -l <"$PUBLISH_DIR/publish.log")
+LAST_SCREEN=$(screen_hash)
 act keys ctrl+c d p
-wait_for_settled
-sleep 2
+wait_screen_change
 shot publish-codex-only
 frame_has_ui publish-codex-only
 [ "$(wc -l <"$PUBLISH_DIR/publish.log")" = "$LOGGED" ] || fail "the fake was asked something with no Claude agent"
