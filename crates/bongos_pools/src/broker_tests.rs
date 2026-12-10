@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bongos_pools_model::{
     Blocked, GuardCheck, GuardValue, Holder, HolderLabel, HolderPath, HostRef, Level, Need,
-    NeedMode, OwnerKey, PoolKind, PoolTable,
+    NeedMode, OwnerEdge, OwnerKey, PoolKind, PoolTable,
 };
 use bongos_project_repo::Location;
 use bongos_workflow::process::ProcessRecord;
@@ -1507,5 +1507,92 @@ fn guard_scripts_run_from_the_latest_commits_definitions(cx: &mut TestAppContext
         a.readers.script_dirs.lock().unwrap().last(),
         Some(&Some(pinned)),
         "the next reading runs in the new commit's copy"
+    );
+}
+
+fn owner_edge(project: &str) -> OwnerEdge {
+    OwnerEdge {
+        project: project.to_string(),
+        from: OwnerKey("A".to_string()),
+        to: OwnerKey("B".to_string()),
+        through: "prerequisite A -> B".to_string(),
+    }
+}
+
+/// A holds x, C holds z and B waits for z: C asking for x closes a cycle only if A waits on B.
+fn owner_edge_world(cx: &mut TestAppContext) -> (World, Project, Vec<Lease>, Waiting) {
+    let world = World::new();
+    let a = world.project(
+        cx,
+        "a",
+        host(1),
+        vec![pool("x", PoolKind::Mutex, 1), pool("z", PoolKind::Mutex, 1)],
+        vec![],
+    );
+    let held_x = watch(cx, a.broker.acquire(ask("A", &[need("x")])));
+    let held_z = watch(cx, a.broker.acquire(ask("C", &[need("z")])));
+    cx.run_until_parked();
+    let leases = vec![lease(&held_x), lease(&held_z)];
+    let waiting = a.broker.acquire(ask("B", &[need("z")]));
+    cx.run_until_parked();
+    (world, a, leases, waiting)
+}
+
+#[gpui::test]
+fn a_request_closing_a_cycle_through_an_owner_edge_is_refused_naming_the_link(
+    cx: &mut TestAppContext,
+) {
+    let (_world, a, _leases, _b) = owner_edge_world(cx);
+    let reads = Arc::new(AtomicU64::new(0));
+    let counted = reads.clone();
+    a.broker.set_extra_edges(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        vec![owner_edge("a")]
+    }));
+    let closing = watch(cx, a.broker.acquire(ask("C", &[need("x")])));
+    cx.run_until_parked();
+    match closing.borrow_mut().take() {
+        Some(Err(refused @ Refused::Deadlock { .. })) => {
+            let Refused::Deadlock { cycle } = &refused else {
+                unreachable!()
+            };
+            assert!(
+                cycle
+                    .iter()
+                    .any(|link| link.through.as_deref() == Some("prerequisite A -> B")),
+                "{cycle:?}"
+            );
+            assert!(
+                refused.to_string().contains("prerequisite A -> B"),
+                "{refused}"
+            );
+        }
+        other => panic!("expected a deadlock, got {other:?}"),
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "read once per transaction");
+    assert_eq!(
+        waiters(&read(&a).0, "x"),
+        Vec::<String>::new(),
+        "nothing written"
+    );
+}
+
+#[gpui::test]
+fn an_ended_or_panicking_edge_supplier_refuses_nothing(cx: &mut TestAppContext) {
+    let (_world, a, _leases, _b) = owner_edge_world(cx);
+    a.broker.set_extra_edges(Arc::new(Vec::new));
+    let waits = watch(cx, a.broker.acquire(ask("C", &[need("x")])));
+    cx.run_until_parked();
+    assert!(waits.borrow().is_none(), "an ended edge: it only waits");
+    drop(waits);
+    cx.run_until_parked();
+
+    a.broker
+        .set_extra_edges(Arc::new(|| panic!("a supplier that fails")));
+    let waits = watch(cx, a.broker.acquire(ask("C", &[need("x")])));
+    cx.run_until_parked();
+    assert!(
+        waits.borrow().is_none(),
+        "a panicking supplier counts as none"
     );
 }

@@ -302,6 +302,9 @@ pub struct SettingsContent {
     /// Settings for task notes: notes attached to tasks and projects.
     pub notes: Option<NotesSettingsContent>,
 
+    /// Settings for the IDE MCP server: lets agent sessions call back into the IDE.
+    pub mcp: Option<McpSettingsContent>,
+
     /// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
 
@@ -328,6 +331,9 @@ pub struct SettingsContent {
     /// Settings for supervision: healing a failed run, watching the lanes and rolling out an
     /// update.
     pub supervision: Option<SupervisionSettingsContent>,
+
+    /// Settings for the wait graph: what every waiting thing is waiting on.
+    pub wait_graph: Option<WaitGraphSettingsContent>,
 
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
@@ -1773,6 +1779,24 @@ pub struct TaskBuilderSettingsContent {
     ///
     /// Default: 8
     pub todo_warning: Option<u32>,
+    /// What to do with a proposal written as a text file by a chat. `accept` reads it, shows it
+    /// and waits for you to apply it; `refuse` rejects it with an error.
+    ///
+    /// Default: accept
+    pub chat_text_proposals: Option<ChatTextProposals>,
+}
+
+/// How a text proposal written by a chat is treated.
+#[derive(
+    Copy, Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatTextProposals {
+    /// Read the proposal, show it and wait for you to apply it.
+    #[default]
+    Accept,
+    /// Reject the proposal with an error.
+    Refuse,
 }
 
 /// Settings for the Linear sync.
@@ -1828,6 +1852,17 @@ pub struct NotesSettingsContent {
     ///
     /// Default: true
     pub open_default_with_chat: Option<bool>,
+}
+
+/// Settings for the IDE MCP server.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct McpSettingsContent {
+    /// Whether the IDE MCP server is on. While it is off, no socket is opened and agent
+    /// sessions get no IDE tools.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
 }
 
 /// Settings for lanes.
@@ -2284,6 +2319,16 @@ pub struct UnattendedSamplerContent {
     pub run: String,
 }
 
+/// Settings for the wait graph.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct WaitGraphSettingsContent {
+    /// Whether the wait graph is on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
 /// Settings for supervision.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -2435,6 +2480,11 @@ pub struct SupervisionWatchSettingsContent {
     ///
     /// Default: 4
     pub stuck_hold_hours: Option<u64>,
+    /// Minutes something waits with nothing in front of it moving before it is reported as
+    /// starved.
+    ///
+    /// Default: 60
+    pub starved_minutes: Option<u64>,
     /// Earlier finished jobs an estimated duration is taken from.
     ///
     /// Default: 20

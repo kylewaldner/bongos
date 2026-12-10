@@ -357,6 +357,7 @@ fn a_job_row_shows_its_task_goal_and_the_throughput_report_reads_the_ledger(
                         goal: "LIMIT cart totals".to_string(),
                         work_kind: Some("limit".to_string()),
                     }),
+                    graph_cannot_arrive: None,
                 },
             )
             .unwrap();

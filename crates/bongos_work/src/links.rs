@@ -17,7 +17,7 @@ use workspace::Workspace;
 
 use crate::WorkSettings;
 use crate::actions::task;
-use crate::blockers::{BLOCKERS_TITLE, BlockerSources, blockers_text};
+use crate::blockers::{BLOCKERS_TITLE, BlockerSources, blockers_text_with};
 use crate::commands::{ready, show_toast, submit, with_task};
 use crate::modals::{self, Then};
 
@@ -441,9 +441,12 @@ fn show_blockers(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
                 .unwrap_or_default();
             let text = {
                 let app: &gpui::App = cx;
-                blockers_text(&tree, &id, &|project, task, top| {
-                    sources.standing(project, task, top, app)
-                })
+                blockers_text_with(
+                    &tree,
+                    &id,
+                    &|project, task, top| sources.standing(project, task, top, app),
+                    &|project, task| crate::wait_arrival::task_arrival(project, task, app),
+                )
             };
             open_blockers_buffer(text, workspace, window, cx);
         }),

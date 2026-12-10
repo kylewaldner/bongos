@@ -22,6 +22,8 @@ bongos_lanes_model.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_work.workspace = true
+bongos_wait_graph.workspace = true
+bongos_wait_graph_model.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true

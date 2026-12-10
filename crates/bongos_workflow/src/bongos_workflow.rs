@@ -24,6 +24,7 @@ pub mod env_waits;
 pub mod gates;
 pub mod graph_edits;
 pub mod landing;
+pub mod launch_extras;
 pub mod lifecycle;
 pub mod mcp;
 pub mod merge_repos;
@@ -58,6 +59,7 @@ pub mod status_item;
 pub mod summary;
 pub mod task_link;
 pub mod tool_policy;
+pub mod wait_arrival;
 pub mod workflow_tests;
 pub mod worktrees;
 

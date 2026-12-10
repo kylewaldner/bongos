@@ -18,6 +18,7 @@ pub enum Builtin {
     WaitingTooLong,
     StuckHolder,
     Overrun,
+    Starved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -71,7 +72,7 @@ pub struct BuiltinInfo {
     pub threshold_keys: &'static [&'static str],
 }
 
-pub const BUILTINS: [BuiltinInfo; 10] = [
+pub const BUILTINS: [BuiltinInfo; 11] = [
     BuiltinInfo {
         builtin: Builtin::Stall,
         name: "stall",
@@ -130,6 +131,12 @@ pub const BUILTINS: [BuiltinInfo; 10] = [
         builtin: Builtin::Overrun,
         name: "overrun",
         watches: &[Watches::Run],
+        threshold_keys: &[],
+    },
+    BuiltinInfo {
+        builtin: Builtin::Starved,
+        name: "starved",
+        watches: &[Watches::Project],
         threshold_keys: &[],
     },
 ];

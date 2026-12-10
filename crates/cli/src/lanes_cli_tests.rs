@@ -1765,3 +1765,28 @@ fn wait_answer_and_unblock_take_a_key_and_never_name_a_person() {
     assert_eq!(fake.run("wait unblock").code, EXIT_USAGE);
     assert!(fake.sent().is_empty());
 }
+
+// `bongos wait explain <item>` sends the item to the writer and prints its text; with `--json` it
+// prints the structured answer instead.
+#[test]
+fn wait_explain_prints_the_text_or_the_json() {
+    let reply = json!({
+        "message": "Task one\n\nEnds at: a person\n",
+        "explain": { "item": "task:t1", "waiting": true, "end": "Person" },
+    });
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(move |_| Ok(reply.clone()));
+    let text = fake.run("wait explain task:t1");
+    assert_eq!(text.code, EXIT_DONE, "{text:?}");
+    assert_eq!(text.stdout, "Task one\n\nEnds at: a person\n");
+    let structured = fake.run("wait explain task:t1 --json");
+    assert_eq!(structured.code, EXIT_DONE, "{structured:?}");
+    let printed: Value = serde_json::from_str(&structured.stdout).unwrap();
+    assert_eq!(
+        printed,
+        json!({ "item": "task:t1", "waiting": true, "end": "Person" })
+    );
+    let sent = json!({ "extension": { "namespace": "wait", "payload": { "verb": "explain", "item": "task:t1" } } });
+    assert_eq!(fake.sent(), [sent.clone(), sent]);
+}

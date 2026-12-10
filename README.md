@@ -244,6 +244,39 @@ launch.
   the archive and keeps it. Only `chat: delete` removes a record, and the CLIs' own transcripts are
   never touched.
 
+## IDE MCP server
+
+bongos runs an MCP server that lets agent sessions call back into the IDE: eleven tools to read the
+session's context, list and create tasks, move a task's stage, add and read notes, list chats,
+read and annotate diagrams, propose tasks (`propose_tasks`), and (workflow steps only) report a
+step's outcome. It is on by default;
+set `mcp.enabled` to `false` to turn it off (no socket is opened, and agent sessions get no IDE
+tools).
+
+- **Local only.** Each bongos process listens on one Unix socket and never on TCP:
+  `$XDG_RUNTIME_DIR/bongos/mcp-<pid>.sock`, else `<data dir>/run/mcp-<pid>.sock` (always the
+  latter with `--user-data-dir`). The directory is mode `0700` (refused if it is a symlink or open
+  to others), the socket is mode `0600`, a connection from another user is dropped, and every
+  connection must present a session token. Two instances never share a socket, a log or a token.
+- **Sessions get it for free.** A chat is launched with `--mcp-config` naming a `bongos-mcp.json`
+  in its launch directory, and a workflow agent node gets the same, each with its own token, so
+  writes are attributed to that chat or step.
+- **Attaching another client.** `mcp: show setup` prints the command, for example
+  `claude mcp add bongos -- <path to bongos> --mcp-bridge`. The bridge relays MCP over stdio to the
+  socket: it takes the single running instance's socket and the manual token from
+  `<data dir>/mcp/manual-token` (mode `0600`, made by the first `mcp: show setup`), or
+  `BONGOS_MCP_SOCKET` and `BONGOS_MCP_TOKEN` when set; with several instances running, set those
+  or add `--user-data-dir <dir>` before `--mcp-bridge`. A wrong token is refused and logged. A task
+  such a client creates in a project repository is a proposed change until you approve it with
+  `project: approve`.
+- **Call log and toggles.** Every call, refusal and refused connection is logged, in memory and in
+  `<data dir>/mcp/log.jsonl` (mode `0600`, the last 1000 entries). `C-c m l` (`mcp: show log`)
+  opens it, as does the `MCP <clients>` item in the status bar. `C-c m t` (`mcp: show tools`)
+  lists each tool, read or write, and what it does. In the command palette only,
+  `mcp: toggle write tools` refuses or allows the write tools until the next start, and
+  `mcp: restart server` restarts the server, keeping the socket path so bridges reconnect. The
+  `C-c m` keys are in the Emacs keymap; other profiles have their own (see `docs/keybindings.md`).
+
 ## Prompt editor
 
 `prompts.txt`, the file beside a task or project that its chat reads prompts from, gets an editing
@@ -302,11 +335,15 @@ A new task starts with one todo, `plan`. A plan chat looks at the task and write
 text file that lays out the tasks below it; you read it one level at a time, edit it, preview it and
 apply it. It is on by default; `task_builder.enabled` set to `false` turns it off (new tasks get their
 kind's todos as before, nothing is added to a chat's context, nothing applies on its own, and the
-commands are hidden). Proposals are plain files, so they can still be written and edited.
+commands are hidden). Proposals are plain files, so they can still be written and edited. The
+agent in a chat or workflow step proposes through the `propose_tasks` tool, which takes the task
+tree as JSON and saves it as the next proposal; a cycle or other error comes back as the tool's
+error, naming the tasks, and nothing is saved. A chat can still write a proposal as a text file; see
+`task_builder.chat_text_proposals` below.
 
 ```text
 <task dir>/proposals/<n>.proposal.txt     proposal n for that task (the root), numbered from 1, never overwritten
-~/.bongos/task-builder/format.txt         the format, written by bongos for chats to read
+~/.bongos/task-builder/format.txt         the format, written by bongos for editing a proposal by hand
 ```
 
 ```text
@@ -333,11 +370,13 @@ task billing: implement proration for billing | id 0196f1c2-7c1e-7a8b-9d55-2f6c0
   task; anything on the way to that result (implement, review, tests, CI) is a todo of that task. A
   leaf names one result, so two `result` lines on a leaf are an error, a group has no todos, and
   more than `task_builder.todo_warning` (default 8) todos on a leaf is a warning. A plan chat is
-  told the test, the format and the task's tree; any other chat gets a pointer to the format.
+  told the test, the rules, to use `propose_tasks` and the task's tree; any other chat gets a short
+  note that it can propose.
 - **Keys (Emacs keymap only).** `C-c w b` plans the task at point (starts its plan chat, or shows
-  the one it has, and pastes "Plan this task and write proposal <n>"), `C-c w B` proposes: it writes
-  the next proposal for the shown chat's task, pre-filled with the task's tree, and pastes a line
-  into the chat for you to finish (it also works in a chat terminal), `C-c w v` shows the proposal
+  the one it has, and pastes "Plan this task and propose it with the propose_tasks tool"), `C-c w B` proposes: with a chat
+  shown (it also works in a chat terminal) it pastes a line telling the chat to use `propose_tasks`
+  and writes no file; without one it writes the next proposal for the task at point, pre-filled
+  with the task's tree, to edit by hand, `C-c w v` shows the proposal
   one level at a time (`enter` goes into a task, `^` goes up), `C-c w V` opens the file, `C-c w A`
   previews and applies it and `C-c w X` rejects it. `task: new without plan` and `task: toggle auto
   apply` have no key; find them in the command palette.
@@ -352,9 +391,13 @@ task billing: implement proration for billing | id 0196f1c2-7c1e-7a8b-9d55-2f6c0
 - **Safe re-apply.** A proposal applied as it is cannot be applied twice. Edit the file and it is
   pending again. Tasks are matched by `id` (a line without one is new), so edit the tree `C-c w B` prints, which carries every `id`, rather than a copy that lacks them.
   Reject keeps the file and records it, so it stops waiting; an applied proposal cannot be rejected.
-- **Auto-apply.** A proposal whose header says `by chat <id>` applies on its own, and is logged in
-  the root's history and a toast, when that chat's task is the root or an ancestor of it, the root's
-  plan is done, it has no error, and it only adds or edits: no `drop`, move, kept line, rename of
+- **Text proposals.** `task_builder.chat_text_proposals` is what happens to a proposal a chat
+  writes as a text file instead of calling the tool: `accept` (the default) reads it, shows it and
+  waits for you to apply it, and `refuse` rejects it with an error. A text file never applies on
+  its own, whatever its `by` header says: the header grants nothing.
+- **Auto-apply.** A proposal made with `propose_tasks` applies on its own, and is logged in
+  the root's history and a toast, when the root lies in the calling chat's own subtree (the chat's
+  task is the root or an ancestor of it), the root's plan is done, it has no error, and it only adds or edits: no `drop`, move, kept line, rename of
   the root or split without a marked keeper. Anything else, and every proposal by you or a
   workflow, waits and shows as "needs you" on the root and its ancestors. `task_builder.auto_apply`
   (default `true`) is the switch, and `task: toggle auto apply` sets `auto_apply_proposals` in the
@@ -1056,10 +1099,37 @@ Commands under `C-c f S`, in the Emacs keymap:
 | `C-c f S y` | Accept a decision (`decision::Accept`) |
 | `C-c f S Y` | Overturn a decision (`decision::Overturn`) |
 | `C-c f S i` | Run the progress report (`supervision::ProgressReport`) |
+| `C-c f S b` | Explain why an item waits (`wait::Explain`) |
 
 Keys in the Ledger view: `tab` and `shift-tab` move between tabs, `enter` opens a row (expands a job),
 `e` probes the wait now, `a` answers the question the run waits on, `y` accepts a decision, `Y`
 overturns it, and `g` refreshes.
+
+## Wait graph and starvation
+
+The wait graph records what every waiting thing waits on: tasks, runs, lanes, pool holds and requests,
+and queue items. It reads the lane picker, the pools and the runs, and says for each waiting item
+whether what it waits for will arrive:
+
+- **will arrive**: it waits for running work, a timer or a run that can still finish.
+- **needs you**: the chain ends at a person, such as a gate, a question or a halted task.
+- **cannot arrive**: nothing can finish it, for example a cycle of waits, a pin to a lane that is not in
+  the lane table, or a task no dispatch rule gives a workflow. The row says why and names the chain.
+
+The verdict shows beside the wait text in the Blockers buffer, the Lanes view, the Runs panel and
+`bongos lanes status`. `C-c f S b` (`wait: explain`) opens the full chain of one item in a read-only
+buffer, and `bongos wait explain <item>` prints the same (`--json` for data). In the Blockers buffer it
+explains the blocker at point. A cycle lists the commands that break it, such as `task: drop` on the
+holder, an `[[exempt]]` entry in the lane table, or `pool: release`; bongos only names them and never
+runs one.
+
+The `starved` watcher (see "Watchers") raises one alert for a cycle, and one for an item that cannot
+arrive for over `supervision.watch.starved_minutes` (60 by default) or that needs you for longer than
+its run should. The alert names the item, its chain and its age, and comes again after
+`supervision.watch.repeat_minutes` while it holds. An item that will arrive never raises it.
+
+`wait_graph.enabled` turns the graph on. It is on by default; with `"wait_graph": { "enabled": false }`
+nothing is collected, the rows keep their plain wait text and `wait: explain` says the graph is off.
 
 ## Supervision
 

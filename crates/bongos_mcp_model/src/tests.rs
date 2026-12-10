@@ -1,0 +1,480 @@
+use serde_json::{Value, json};
+
+use crate::*;
+
+fn tool(name: &str) -> &'static ToolSpec {
+    TOOLS
+        .iter()
+        .find(|tool| tool.name == name)
+        .expect("the tool is in the catalog")
+}
+
+#[test]
+fn inputs_reject_unknown_and_mistyped_fields() {
+    // (tool, a field of its input, a valid object for it)
+    let table: [(&str, Option<&str>); 11] = [
+        ("get_context", None),
+        ("list_tasks", Some("blocked")),
+        ("create_task", Some("title")),
+        ("update_task_stage", Some("stage")),
+        ("add_note", Some("body")),
+        ("list_notes", Some("note")),
+        ("list_chats", Some("include_archived")),
+        ("read_diagram", Some("diagram")),
+        ("annotate_diagram_node", Some("text")),
+        ("report_outcome", Some("kind")),
+        ("propose_tasks", Some("why")),
+    ];
+    for (name, field) in table {
+        let spec = tool(name);
+        let mut arguments = match name {
+            "create_task" => json!({ "title": "t" }),
+            "update_task_stage" => json!({ "stage": "plan" }),
+            "add_note" => json!({ "title": "t", "body": "b" }),
+            "annotate_diagram_node" => json!({ "diagram": "d", "node": "n", "text": "x" }),
+            "report_outcome" => json!({ "kind": "none" }),
+            "propose_tasks" => json!({ "root": { "label": "a", "goal": "g" } }),
+            _ => json!({}),
+        };
+        assert_eq!(spec.validate_input(arguments.clone()), Ok(()), "{name}");
+
+        let mut unknown = arguments.clone();
+        unknown["surprise_field"] = json!(1);
+        let error = spec
+            .validate_input(unknown)
+            .expect_err("an unknown field is rejected");
+        assert!(error.contains("surprise_field"), "{name}: {error}");
+
+        if let Some(field) = field {
+            arguments[field] = json!({ "wrong": [] });
+            let error = spec
+                .validate_input(arguments)
+                .expect_err("a wrong type is rejected");
+            assert!(error.contains(field), "{name}: {error}");
+        }
+    }
+}
+
+#[test]
+fn tools_are_eleven_with_unique_names() {
+    assert_eq!(TOOLS.len(), 11);
+    let mut names: Vec<_> = TOOLS.iter().map(|tool| tool.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 11);
+}
+
+#[test]
+fn only_report_outcome_is_for_steps() {
+    for tool in &TOOLS {
+        let expected = if tool.name == "report_outcome" {
+            Callers::Step
+        } else {
+            Callers::Any
+        };
+        assert_eq!(tool.callers, expected, "{}", tool.name);
+    }
+}
+
+#[test]
+fn write_flags_match_the_catalog() {
+    let writes = [
+        "create_task",
+        "update_task_stage",
+        "add_note",
+        "annotate_diagram_node",
+        "report_outcome",
+        "propose_tasks",
+    ];
+    for tool in &TOOLS {
+        assert_eq!(tool.write, writes.contains(&tool.name), "{}", tool.name);
+    }
+}
+
+fn chat() -> SessionIdentity {
+    SessionIdentity {
+        id: "session-chat".into(),
+        kind: SessionKind::Chat {
+            chat_id: "chat-1".into(),
+        },
+        project: Some("proj-a".into()),
+        task: Some("task-1".into()),
+        label: "chat".into(),
+    }
+}
+
+fn step(scope: Scope) -> SessionIdentity {
+    SessionIdentity {
+        id: "session-step".into(),
+        kind: SessionKind::Step {
+            run: "run-1".into(),
+            node: "node-1".into(),
+            workflow: "wf".into(),
+            scope,
+        },
+        project: Some("proj-a".into()),
+        task: Some("task-1".into()),
+        label: "step".into(),
+    }
+}
+
+const READY: DispatchFlags = DispatchFlags {
+    writes_disabled: false,
+    initialized: true,
+};
+
+fn call_line(id: u64, name: &str, arguments: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    })
+    .to_string()
+}
+
+fn reply_of(dispatch: Dispatch) -> Value {
+    match dispatch {
+        Dispatch::Reply(line) | Dispatch::Initialized(line) => {
+            serde_json::from_str(&line).expect("a reply is one JSON line")
+        }
+        other => panic!("expected a reply, got {other:?}"),
+    }
+}
+
+fn tool_error_text(dispatch: Dispatch) -> String {
+    let reply = reply_of(dispatch);
+    assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .expect("a tool error has text")
+        .to_string()
+}
+
+#[test]
+fn tools_need_initialize_unless_resumed() {
+    let line = call_line(1, "get_context", json!({}));
+    let fresh = DispatchFlags {
+        writes_disabled: false,
+        initialized: false,
+    };
+    let reply = reply_of(dispatch(&line, &chat(), &fresh));
+    assert_eq!(reply["id"], json!(1));
+    let message = reply["error"]["message"].as_str().expect("an error");
+    assert!(message.contains("call initialize first"), "{message}");
+
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string();
+    assert!(reply_of(dispatch(&list, &chat(), &fresh))["error"].is_object());
+
+    // A resumed connection is built initialized and is served at once.
+    assert!(matches!(
+        dispatch(&line, &chat(), &READY),
+        Dispatch::Call { tool, .. } if tool.name == "get_context"
+    ));
+}
+
+#[test]
+fn write_toggle_refuses_writes_before_parsing() {
+    let flags = DispatchFlags {
+        writes_disabled: true,
+        initialized: true,
+    };
+    let identity = step(Scope::Task);
+    for tool in TOOLS.iter().filter(|tool| tool.write) {
+        let line = call_line(7, tool.name, json!("garbage, not an object"));
+        let text = tool_error_text(dispatch(&line, &identity, &flags));
+        assert_eq!(
+            text, "writes are disabled (mcp: toggle write tools)",
+            "{}",
+            tool.name
+        );
+    }
+    for tool in TOOLS.iter().filter(|tool| !tool.write) {
+        let line = call_line(7, tool.name, json!({}));
+        match dispatch(&line, &identity, &flags) {
+            Dispatch::Call {
+                id,
+                tool: called,
+                input,
+            } => {
+                assert_eq!(id, json!(7));
+                assert_eq!(called.name, tool.name);
+                assert_eq!(input, json!({}));
+            }
+            other => panic!("{} was not served: {other:?}", tool.name),
+        }
+    }
+}
+
+#[test]
+fn chat_calling_report_outcome_is_refused() {
+    let line = call_line(3, "report_outcome", json!({ "kind": "none" }));
+    let text = tool_error_text(dispatch(&line, &chat(), &READY));
+    assert_eq!(text, "report_outcome is for workflow steps");
+    assert!(matches!(
+        dispatch(&line, &step(Scope::Task), &READY),
+        Dispatch::Call { .. }
+    ));
+}
+
+#[test]
+fn step_outside_its_scope_is_refused_and_project_scope_widens() {
+    let target = |project: &str, chain: &[&str]| ScopeTarget {
+        project: Some(project.into()),
+        task: chain.first().map(|task| task.to_string()),
+        task_ancestors: chain.iter().map(|task| task.to_string()).collect(),
+    };
+    let own = target("proj-a", &["task-1"]);
+    let child = target("proj-a", &["task-1a", "task-1"]);
+    let project_notes = target("proj-a", &[]);
+    let sibling = target("proj-a", &["task-2"]);
+    let elsewhere = target("proj-b", &["task-9"]);
+
+    let narrow = step(Scope::Task);
+    for allowed in [&own, &child, &project_notes] {
+        assert_eq!(scope::check(&narrow, allowed), Ok(()), "{allowed:?}");
+    }
+    for refused in [&sibling, &elsewhere, &target("proj-b", &[])] {
+        let error = scope::check(&narrow, refused).expect_err("outside the task scope");
+        assert!(error.contains("task scope"), "{error}");
+        assert!(error.contains("`task-1`"), "{error}");
+        assert!(error.contains("mcp_scope = \"project\""), "{error}");
+    }
+
+    let wide = step(Scope::Project);
+    assert_eq!(scope::check(&wide, &sibling), Ok(()));
+    let error = scope::check(&wide, &elsewhere).expect_err("another project");
+    assert!(error.contains("project scope"), "{error}");
+    assert!(error.contains("`proj-a`"), "{error}");
+
+    assert_eq!(scope::check(&chat(), &elsewhere), Ok(()));
+    let mut unbound = step(Scope::Task);
+    unbound.task = None;
+    unbound.project = None;
+    assert!(scope::check(&unbound, &own).is_err());
+}
+
+#[test]
+fn unknown_field_names_it_and_makes_no_call() {
+    let line = call_line(4, "list_tasks", json!({ "surprise_field": 1 }));
+    let text = tool_error_text(dispatch(&line, &chat(), &READY));
+    assert!(text.contains("surprise_field"), "{text}");
+}
+
+#[test]
+fn wrong_type_missing_field_and_unknown_tool_are_named() {
+    let wrong = call_line(5, "list_tasks", json!({ "blocked": "yes" }));
+    let text = tool_error_text(dispatch(&wrong, &chat(), &READY));
+    assert!(text.contains("blocked"), "{text}");
+
+    let missing = json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": { "name": "create_task" },
+    })
+    .to_string();
+    let text = tool_error_text(dispatch(&missing, &chat(), &READY));
+    assert!(text.contains("title"), "{text}");
+
+    let unknown = call_line(7, "launch_rockets", json!({}));
+    let text = tool_error_text(dispatch(&unknown, &chat(), &READY));
+    assert_eq!(text, "unknown tool `launch_rockets`; call tools/list");
+}
+
+#[test]
+fn malformed_line_is_a_parse_error_and_the_connection_goes_on() {
+    let reply = reply_of(dispatch(
+        "{\"jsonrpc\": \"2.0\", \"id\": 1,",
+        &chat(),
+        &READY,
+    ));
+    assert_eq!(reply["id"], Value::Null);
+    assert_eq!(reply["error"]["code"], json!(PARSE_ERROR));
+
+    let ping = json!({ "jsonrpc": "2.0", "id": "p-1", "method": "ping" }).to_string();
+    let reply = reply_of(dispatch(&ping, &chat(), &READY));
+    assert_eq!(reply["id"], json!("p-1"));
+    assert_eq!(reply["result"], json!({}));
+}
+
+#[test]
+fn initialize_ping_and_tools_list_answer() {
+    let fresh = DispatchFlags::default();
+    let initialize = |version: &str| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": version, "capabilities": {} },
+        })
+        .to_string()
+    };
+    for version in SUPPORTED_PROTOCOL_VERSIONS {
+        let answer = dispatch(&initialize(version), &chat(), &fresh);
+        assert!(matches!(answer, Dispatch::Initialized(_)));
+        let reply = reply_of(answer);
+        assert_eq!(reply["result"]["protocolVersion"], json!(version));
+        assert_eq!(reply["result"]["capabilities"], json!({ "tools": {} }));
+        assert_eq!(reply["result"]["serverInfo"]["name"], json!("bongos"));
+    }
+    let reply = reply_of(dispatch(&initialize("1999-01-01"), &chat(), &fresh));
+    assert_eq!(reply["result"]["protocolVersion"], json!("2025-06-18"));
+
+    let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    assert!(matches!(
+        dispatch(&initialized.to_string(), &chat(), &fresh),
+        Dispatch::Ignore
+    ));
+
+    let ping = json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }).to_string();
+    assert_eq!(
+        reply_of(dispatch(&ping, &chat(), &fresh))["result"],
+        json!({})
+    );
+
+    let list = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }).to_string();
+    let reply = reply_of(dispatch(&list, &chat(), &READY));
+    let listed = reply["result"]["tools"].as_array().expect("a tool list");
+    assert_eq!(listed.len(), TOOLS.len());
+    for (entry, tool) in listed.iter().zip(&TOOLS) {
+        assert_eq!(entry["name"], json!(tool.name));
+        assert_eq!(entry["description"], json!(tool.description));
+        assert_eq!(entry["inputSchema"], tool.input_schema());
+    }
+
+    let unknown = json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" }).to_string();
+    assert_eq!(
+        reply_of(dispatch(&unknown, &chat(), &READY))["error"]["code"],
+        json!(METHOD_NOT_FOUND)
+    );
+}
+
+#[test]
+fn config_renders_the_client_entry() {
+    let config = McpConfig {
+        socket: "/run/bongos/mcp.sock".into(),
+        token: "secret-token".into(),
+        exe: "/opt/bongos/bin/bongos".into(),
+    };
+    let value: Value = serde_json::from_str(&config.render()).expect("the output is JSON");
+    let server = &value["mcpServers"]["bongos"];
+    assert_eq!(server["command"], "/opt/bongos/bin/bongos");
+    assert_eq!(server["args"], json!(["--mcp-bridge"]));
+    assert_eq!(server["env"]["BONGOS_MCP_SOCKET"], "/run/bongos/mcp.sock");
+    assert_eq!(server["env"]["BONGOS_MCP_TOKEN"], "secret-token");
+}
+
+fn proposal(root: Value) -> Value {
+    json!({ "root": root })
+}
+
+#[test]
+fn propose_input_refuses_bad_fields_naming_the_path() {
+    let child = |extra: Value| {
+        let mut child = json!({ "label": "a", "goal": "do a" });
+        child
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        child
+    };
+    let root = |child: Value| proposal(json!({ "label": "r", "goal": "g", "children": [child] }));
+
+    let ok = parse_input::<ProposeTasksInput>(root(child(json!({}))));
+    assert!(ok.is_ok(), "{ok:?}");
+
+    let unknown = parse_input::<ProposeTasksInput>(root(child(json!({ "surprise": 1 }))));
+    assert!(unknown.unwrap_err().contains("surprise"));
+
+    let wrong = parse_input::<ProposeTasksInput>(root(child(json!({ "keeps_work": "yes" }))));
+    assert!(wrong.unwrap_err().contains("root.children[0].keeps_work"));
+
+    let missing = parse_input::<ProposeTasksInput>(root(json!({ "label": "a" })));
+    let error = missing.unwrap_err();
+    assert!(
+        error.contains("root.children[0]") && error.contains("`goal`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn propose_result_must_be_one_string() {
+    let arguments = proposal(json!({ "label": "r", "goal": "g", "result": ["a", "b"] }));
+    let error = parse_input::<ProposeTasksInput>(arguments).unwrap_err();
+    assert!(error.contains("root.result"), "{error}");
+}
+
+#[test]
+fn propose_schema_serializes_with_a_recursive_children_ref() {
+    let schema = PROPOSE_TASKS.input_schema();
+    let text = serde_json::to_string(&schema).unwrap();
+    let task = &schema["$defs"]["ProposedTask"];
+    assert_eq!(
+        task["properties"]["children"]["items"]["$ref"], "#/$defs/ProposedTask",
+        "{text}"
+    );
+}
+
+#[test]
+fn propose_tasks_is_a_write_tool_for_any_caller_and_the_last_of_the_catalog() {
+    assert_eq!(PROPOSE_TASKS.name, "propose_tasks");
+    assert!(PROPOSE_TASKS.write);
+    assert_eq!(PROPOSE_TASKS.callers, Callers::Any);
+    assert_eq!(TOOLS.len(), 11);
+    assert_eq!(TOOLS[10].name, PROPOSE_TASKS.name);
+}
+
+#[test]
+fn tools_list_includes_propose_tasks_with_its_recursive_schema() {
+    let list = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }).to_string();
+    let reply = reply_of(dispatch(&list, &chat(), &READY));
+    let listed = reply["result"]["tools"].as_array().expect("a tool list");
+    let entry = listed
+        .iter()
+        .find(|entry| entry["name"] == "propose_tasks")
+        .expect("propose_tasks is listed");
+    let schema = &entry["inputSchema"];
+    assert_eq!(schema["required"], json!(["root"]));
+    assert_eq!(
+        schema["$defs"]["ProposedTask"]["properties"]["children"]["items"]["$ref"],
+        "#/$defs/ProposedTask",
+        "{schema}"
+    );
+}
+
+#[test]
+fn write_toggle_refuses_propose_tasks_without_parsing_it() {
+    let flags = DispatchFlags {
+        writes_disabled: true,
+        initialized: true,
+    };
+    for identity in [chat(), step(Scope::Task)] {
+        let line = call_line(
+            8,
+            "propose_tasks",
+            json!({ "root": { "label": "a", "goal": "g" } }),
+        );
+        let text = tool_error_text(dispatch(&line, &identity, &flags));
+        assert_eq!(text, "writes are disabled (mcp: toggle write tools)");
+    }
+}
+
+#[test]
+fn dispatch_routes_propose_tasks_to_its_handler_for_chats_and_steps() {
+    let arguments = json!({ "why": "split", "root": { "label": "a", "goal": "g" } });
+    for identity in [chat(), step(Scope::Task)] {
+        let line = call_line(9, "propose_tasks", arguments.clone());
+        match dispatch(&line, &identity, &READY) {
+            Dispatch::Call { id, tool, input } => {
+                assert_eq!(id, json!(9));
+                assert_eq!(tool.name, "propose_tasks");
+                assert_eq!(input, arguments);
+            }
+            other => panic!("expected a call, got {other:?}"),
+        }
+    }
+    let bad = call_line(10, "propose_tasks", json!({ "root": { "label": "a" } }));
+    let text = tool_error_text(dispatch(&bad, &chat(), &READY));
+    assert!(text.contains("root") && text.contains("`goal`"), "{text}");
+}

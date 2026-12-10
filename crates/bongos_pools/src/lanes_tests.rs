@@ -865,6 +865,34 @@ async fn a_stop_before_the_run_started_releases_the_job_hold(cx: &mut TestAppCon
     assert_eq!(jobs_rows(&project).0, ["release-run"]);
 }
 
+// The wait graph names a waiting job's request by the host and id the broker queued it under.
+#[gpui::test]
+async fn a_waiting_job_reports_its_pending_request(cx: &mut TestAppContext) {
+    let world = World::new();
+    let (project, jobs, _) = pools_with_table(&world, cx, &shared_jobs(1));
+    let writer = watch(cx, project.broker.acquire(release_check()));
+    cx.run_until_parked();
+    let _writer_lease = lease(&writer);
+    let bench = LaneBench::new("p", &shared_jobs(1), &["a"]);
+    let _started = bench.start(cx).await;
+    let run = reserved_run(&bench);
+
+    let pending = jobs.pending_requests(&run);
+
+    let (table, _) = project.broker.tables();
+    let queued: Vec<_> = table
+        .pools
+        .values()
+        .flat_map(|pool| &pool.waiters)
+        .filter(|waiter| waiter.holder.path.owner.0 == run)
+        .map(|waiter| (waiter.holder.host, waiter.request))
+        .collect();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending, queued[..1]);
+    assert_eq!(pending[0].0, project.broker.host());
+    assert!(jobs.pending_requests("no-such-run").is_empty());
+}
+
 // A lane stopped while its job still waits for its pools: the wait is dropped, nothing is held,
 // and the next request is granted as if it never asked.
 #[gpui::test]

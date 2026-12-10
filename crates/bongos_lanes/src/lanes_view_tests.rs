@@ -611,3 +611,163 @@ fn the_time_in_job_reads_from_the_given_clock() {
     );
     assert_eq!(time_in_job("yesterday", now), None);
 }
+
+fn cannot_arrive(text: &str) -> bongos_work::ItemArrival {
+    bongos_work::ItemArrival {
+        value: "cannot_arrive",
+        text: format!("cannot arrive: {text} (as of 4 s ago)"),
+        chain: Some("Usage events waits for a gate".to_string()),
+        since: 1_000,
+        as_of: 6_000,
+    }
+}
+
+fn stub_arrival(task: &TaskId) -> Option<bongos_work::ItemArrival> {
+    (task.0 == "usage" || task.0 == "invoice").then(|| cannot_arrive("stuck"))
+}
+
+#[test]
+fn the_status_arrival_object_has_every_key_and_is_absent_without_a_graph() {
+    let status = status_with_pool_wait();
+    let formatters = WaitTextFormatters::default();
+    let facts = StatusFacts {
+        project: "p",
+        split: None,
+        goal: &|_| None,
+        run_lifecycle: &|_| None,
+        waits_on_landing: &|_| false,
+    };
+    let doc =
+        crate::status_doc::status_doc_with_arrivals(&status, &facts, &formatters, &stub_arrival);
+    assert_eq!(doc["schema"], "lanes-status 1");
+    let arrival = doc["lanes"][0]["arrival"].as_object().unwrap();
+    let mut keys: Vec<&str> = arrival.keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["as_of", "chain", "since", "text", "value"]);
+    assert_eq!(arrival["value"], "cannot_arrive");
+    assert_eq!(arrival["text"], "cannot arrive: stuck (as of 4 s ago)");
+    assert_eq!(arrival["chain"], "Usage events waits for a gate");
+    assert_eq!(arrival["since"], 1_000);
+    assert_eq!(arrival["as_of"], 6_000);
+
+    // No graph, or the setting off: the key is absent, not null.
+    let plain = status_doc_with(&status, &facts, &formatters);
+    assert!(
+        !plain["lanes"][0]
+            .as_object()
+            .unwrap()
+            .contains_key("arrival")
+    );
+    let unknown =
+        crate::status_doc::status_doc_with_arrivals(&status, &facts, &formatters, &|_| None);
+    assert_eq!(unknown, plain);
+}
+
+#[test]
+fn the_rows_append_the_arrival_to_a_waiting_lane_and_an_idle_lane_and_are_unchanged_without() {
+    let fixture = fixture();
+    let dry = explain(
+        &fixture.graph,
+        &fixture.state,
+        &fixture.table,
+        &fixture.options,
+    );
+    let formatters = WaitTextFormatters::default();
+    let mut status = status_with_pool_wait();
+    status.lanes.push(LaneStatus {
+        id: LaneId::new("build", 3),
+        state: LaneState::Idle,
+        reason: None,
+        task: None,
+        pause_requested: false,
+        stop_requested: false,
+        asked: None,
+        job: None,
+        jobs_done: 0,
+    });
+    let facts = RowFacts {
+        goal: &|_| None,
+        run_lifecycle: &|_| None,
+        exemption: &|_| String::new(),
+    };
+    let plain = lanes_view_rows(&status, &facts, Some(&dry), &formatters);
+    let with = crate::lanes_rows::lanes_view_rows_with(
+        &status,
+        &facts,
+        Some(&dry),
+        &formatters,
+        &stub_arrival,
+    );
+    let none =
+        crate::lanes_rows::lanes_view_rows_with(&status, &facts, Some(&dry), &formatters, &|_| {
+            None
+        });
+    assert_eq!(none, plain);
+    let waiting = with.rows[0].reason.clone().unwrap();
+    assert_eq!(
+        waiting,
+        format!(
+            "{} - cannot arrive: stuck (as of 4 s ago)\nUsage events waits for a gate",
+            plain.rows[0].reason.as_deref().unwrap()
+        )
+    );
+    let idle = with.rows[1].reason.clone().unwrap();
+    assert!(
+        idle.starts_with(plain.rows[1].reason.as_deref().unwrap()),
+        "{idle}"
+    );
+    assert!(idle.ends_with("\nUsage events waits for a gate"), "{idle}");
+}
+
+#[test]
+fn the_idle_reason_shows_the_worst_arrival_not_the_first() {
+    let waiting = |task: &str| bongos_lanes_model::Waiting {
+        task: TaskId(task.to_string()),
+        reason: WaitReason::Dependency {
+            on: TaskId("base".to_string()),
+            progress: String::new(),
+        },
+    };
+    let reasons = [waiting("early"), waiting("late")];
+    let arrivals = |task: &TaskId| match task.0.as_str() {
+        "early" => Some(bongos_work::ItemArrival {
+            value: "will_arrive",
+            text: "will arrive: base runs (as of 4 s ago)".to_string(),
+            chain: None,
+            since: 1_000,
+            as_of: 6_000,
+        }),
+        "late" => Some(cannot_arrive("late is stuck")),
+        _ => None,
+    };
+    let reason =
+        crate::dry_run::nothing_reason_with(&reasons, &WaitTextFormatters::default(), &arrivals);
+    assert_eq!(
+        reason,
+        "nothing eligible: 2 tasks wait for dependencies - cannot arrive: late is stuck \
+         (as of 4 s ago)\nUsage events waits for a gate"
+    );
+}
+
+#[test]
+fn the_dry_run_appends_the_arrival_under_each_waiting_task() {
+    let fixture = fixture();
+    let dry = explain(
+        &fixture.graph,
+        &fixture.state,
+        &fixture.table,
+        &fixture.options,
+    );
+    let formatters = WaitTextFormatters::default();
+    let plain = dry_run_text(&fixture.graph, &dry, &[], &formatters);
+    let with =
+        crate::dry_run::dry_run_text_with(&fixture.graph, &dry, &[], &formatters, &stub_arrival);
+    let none = crate::dry_run::dry_run_text_with(&fixture.graph, &dry, &[], &formatters, &|_| None);
+    assert_eq!(none, plain);
+    assert!(
+        with.contains(
+            " - cannot arrive: stuck (as of 4 s ago)\n    Usage events waits for a gate\n"
+        ),
+        "{with}"
+    );
+}

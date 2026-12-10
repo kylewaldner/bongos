@@ -2931,6 +2931,9 @@
     "auto_apply": true,
     // The number of todos on a task after which the builder suggests splitting it.
     "todo_warning": 8,
+    // What to do with a proposal a chat wrote as a text file: "accept" reads it, shows it and
+    // waits for you to apply it; "refuse" rejects it with an error.
+    "chat_text_proposals": "accept",
   },
   "linear": {
     // Whether the Linear sync is on. It is on by default, and a task that is not linked to
@@ -3050,6 +3053,11 @@
     "enabled": true,
     // Whether opening a chat also opens the task's or project's default note beside it.
     "open_default_with_chat": true,
+  },
+  "mcp": {
+    // Whether the IDE MCP server is on. On by default. While it is off, no socket is opened
+    // and agent sessions get no IDE tools.
+    "enabled": true,
   },
   "lanes": {
     // Whether lanes are on. On by default. While it is off, no engine host starts and it only
@@ -3289,6 +3297,11 @@
       "samplers": [],
     },
   },
+  // The wait graph: what every waiting thing is waiting on.
+  "wait_graph": {
+    // Whether the wait graph is on.
+    "enabled": true,
+  },
   // Supervision: healing failed runs, watching the lanes and rolling out an update.
   "supervision": {
     // Whether supervision is on. It is on by default: it enables the supervision commands,
@@ -3359,6 +3372,9 @@
       // Hours a stuck owner with no estimate keeps something others wait for before it is
       // reported.
       "stuck_hold_hours": 4,
+      // Minutes something waits with nothing in front of it moving before it is reported as
+      // starved.
+      "starved_minutes": 60,
       // Earlier finished jobs an estimated duration is taken from.
       "estimate_history": 20,
       // Fewest earlier jobs that give an estimate; with fewer there is none.

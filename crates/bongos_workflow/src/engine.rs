@@ -1717,14 +1717,24 @@ impl WorkflowEngine {
     }
 
     /// Records an outcome feature 21 reports for `run` from `key`: the same records as an
-    /// outcome field, delivered now. Resolves to what it left on the task.
+    /// outcome field, delivered now. Resolves to what it left on the task. The report marks the
+    /// key as having reported, which a node declaring `outcome_channel` needs for its try to
+    /// succeed; a `None` outcome (kind `none`) records that mark and delivers nothing.
     pub fn report_outcome(
         &self,
         run: &RunId,
         key: &NodeKey,
-        outcome: RunOutcome,
+        outcome: Option<RunOutcome>,
         cx: &mut App,
-    ) -> gpui::Task<Result<Delivered, String>> {
+    ) -> gpui::Task<Result<Option<Delivered>, String>> {
+        let marked = self
+            .lifecycle()
+            .runtime_mut()
+            .mark_reported(run, key)
+            .map_err(|error| error.to_string());
+        let Some(outcome) = outcome else {
+            return gpui::Task::ready(marked.map(|()| None));
+        };
         let reported = Reported {
             key: key.clone(),
             outcome,
@@ -1733,7 +1743,7 @@ impl WorkflowEngine {
             return gpui::Task::ready(Err(format!("No run {run} is loaded.")));
         };
         let engine = self.clone();
-        cx.spawn(async move |cx| engine.deliver(&context, &reported, cx).await)
+        cx.spawn(async move |cx| engine.deliver(&context, &reported, cx).await.map(Some))
     }
 
     pub fn pause(&self, run: &RunId, cx: &mut App) -> Result<(), Refusal> {

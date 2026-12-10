@@ -42,7 +42,7 @@ const SUPERVISION_KEYS: &[(&str, &str)] = &[
 ];
 
 /// The keys of unattended runs under the same prefix.
-const UNATTENDED_KEYS: &[&str] = &["e", "o", "g", "T", "y", "Y", "i"];
+const UNATTENDED_KEYS: &[&str] = &["e", "o", "g", "T", "y", "Y", "i", "b"];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> Vec<KeyBinding> {
     cx.update(|cx| {
@@ -117,5 +117,16 @@ async fn the_supervision_keys_resolve_to_their_actions_and_clash_with_nothing(
             "{}: {seen:?}",
             paths[1]
         );
+    }
+}
+
+#[gpui::test]
+async fn wait_explain_is_bound_to_c_c_f_s_b_in_both_emacs_profiles(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for paths in PROFILES {
+        let keymap = Keymap::new(load(&paths, cx));
+        let (names, pending) = resolve(&keymap, "ctrl-c f S b", &["Workspace", "Pane"]);
+        assert_eq!(names, ["wait::Explain"], "{}", paths[1]);
+        assert!(!pending, "{}", paths[1]);
     }
 }

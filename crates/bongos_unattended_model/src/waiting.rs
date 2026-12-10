@@ -80,6 +80,9 @@ pub struct WaitingRow {
     /// How its arrival stands: "will wait", "needs you: ..." or "cannot arrive: ...".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrival: Option<String>,
+    /// With the wait graph on, the chain of waits the target is in, as one sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
     /// How many items it stands for (the pending decisions).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -110,6 +113,7 @@ impl WaitingRow {
             point: None,
             needs: None,
             arrival: None,
+            chain: None,
             count: None,
         }
     }

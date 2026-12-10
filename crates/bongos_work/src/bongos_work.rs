@@ -45,6 +45,8 @@ mod structure;
 mod text_views;
 mod verify_commands;
 mod view;
+mod wait_arrival;
+mod wait_explain;
 mod working_copy_commands;
 mod worktrees;
 
@@ -58,7 +60,9 @@ use gpui::{App, AppContext as _, Entity, Global};
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
-pub use blockers::{BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text};
+pub use blockers::{
+    BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
+};
 pub use changes::CHANGES_INTERVAL;
 pub use code_root::code_root;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
@@ -72,6 +76,7 @@ pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_
 pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
+pub use oneoffs::{ensure_oneoffs_project_headless, oneoffs_project_top};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
 pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
@@ -106,13 +111,14 @@ pub use store::{
     WorkStoreEvent, WriteError,
 };
 pub use text_views::{open_file_at_line, open_following_text};
+pub use wait_arrival::{ItemArrival, item_arrival, task_arrival};
 pub use working_copy_commands::{
     change_at_point, edit_in_working_copy, land_with_mark, working_copy_open_path,
     working_copy_to_edit,
 };
 pub use worktrees::{
-    BranchStart, REVIEW_HEAD_FILE, exclude_for, expand_home, github_repository, make_branch,
-    plan_branch_start, probe_writable, pull_request, start_task,
+    BranchStart, REVIEW_HEAD_FILE, StartRecord, exclude_for, expand_home, github_repository,
+    make_branch, plan_branch_start, probe_writable, pull_request, start_task, start_task_headless,
 };
 
 /// Where the work tree lives. The app passes `~/.bongos`; tests pass a temporary directory, so no
