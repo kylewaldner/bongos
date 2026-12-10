@@ -706,3 +706,78 @@ fn an_empty_object_is_not_freeform() {
     assert!(!diagram.is_freeform());
     assert!(!parse("diagrams/o.canvas", FOREIGN).unwrap().is_freeform());
 }
+
+const PUBLISHED_FILE: &str = r#"{"nodes": [], "edges": [], "bongos": {"version": 1, "title": "T", "published": {"url": "https://x.example/a", "at": "2026-12-10T12:00:00Z", "task": "t1", "slug": "a", "extra": [1]}}}"#;
+
+#[test]
+fn published_round_trips_byte_identically() {
+    let diagram = parse("diagrams/a.canvas", PUBLISHED_FILE).unwrap();
+    let once = render(&diagram);
+    assert_eq!(render(&parse("diagrams/a.canvas", &once).unwrap()), once);
+    let published = diagram.bongos.as_ref().unwrap().published.as_ref().unwrap();
+    assert_eq!(published.extra["extra"], json!([1]));
+    assert!(published.record().is_some());
+    assert_kept(PUBLISHED_FILE);
+}
+
+#[test]
+fn a_file_without_published_renders_unchanged() {
+    let text = r#"{"nodes": [], "edges": [], "bongos": {"version": 1, "title": "T"}}"#;
+    let diagram = parse("diagrams/a.canvas", text).unwrap();
+    assert!(diagram.bongos.as_ref().unwrap().published.is_none());
+    let rendered = assert_kept(text);
+    assert!(!rendered.contains("published"));
+}
+
+#[test]
+fn unknown_keys_inside_published_survive() {
+    let text = r#"{"nodes": [], "edges": [], "bongos": {"published": {"url": "u", "zeta": {"b": 1, "a": 2}, "alpha": null}}}"#;
+    assert_kept(text);
+}
+
+#[test]
+fn published_applies_only_to_its_own_task_and_slug() {
+    let diagram = parse("diagrams/a.canvas", PUBLISHED_FILE).unwrap();
+    let published = diagram.bongos.unwrap().published.unwrap();
+    assert!(published.applies_to("t1", "a"));
+    assert!(!published.applies_to("t2", "a"));
+    assert!(!published.applies_to("t1", "b"));
+    let incomplete = Published {
+        url: Some("u".into()),
+        task: Some("t1".into()),
+        slug: Some("a".into()),
+        ..Published::default()
+    };
+    assert!(incomplete.record().is_none());
+    assert!(!incomplete.applies_to("t1", "a"));
+}
+
+#[test]
+fn an_empty_null_or_wrong_typed_published_opens_and_round_trips() {
+    for published in [
+        "{}",
+        "null",
+        r#"{"url": 3}"#,
+        r#"{"url": null, "at": ["x"], "task": {"a": 1}, "slug": false}"#,
+    ] {
+        let text =
+            format!(r#"{{"nodes": [], "edges": [], "bongos": {{"published": {published}}}}}"#);
+        let diagram = parse("diagrams/a.canvas", &text).unwrap();
+        let record = diagram
+            .bongos
+            .as_ref()
+            .unwrap()
+            .published
+            .as_ref()
+            .and_then(Published::record);
+        assert!(record.is_none());
+        assert_kept(&text);
+    }
+}
+
+#[test]
+fn format_rfc3339_writes_a_fixed_instant_in_utc_seconds() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let t = UNIX_EPOCH + Duration::from_secs(1_796_904_000);
+    assert_eq!(format_rfc3339(t), "2026-12-10T12:00:00Z");
+}

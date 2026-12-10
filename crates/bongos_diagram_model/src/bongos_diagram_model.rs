@@ -18,5 +18,5 @@ pub mod route;
 pub use format::{
     BindingState, CodeBinding, Diagram, DiagramKind, DiagramMeta, Direction, Edge, EdgeMeta,
     EdgeStyle, GeneratedFrom, HunkBinding, HunkRef, Kind, Node, NodeMeta, NodeRole, NodeType,
-    ParseError, parse, render,
+    ParseError, PublishRecord, Published, format_rfc3339, parse, render,
 };

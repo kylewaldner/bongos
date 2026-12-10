@@ -406,6 +406,9 @@ pub struct DiagramMeta {
     /// A note about the diagram.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Where the diagram was last published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<Published>,
     /// Keys this model does not know.
     #[serde(flatten)]
     pub extra: Extra,
@@ -430,9 +433,83 @@ impl Default for DiagramMeta {
             direction: None,
             generated_from: None,
             note: None,
+            published: None,
             extra: Extra::new(),
         }
     }
+}
+
+/// Where a diagram was last published. Every field is optional and a field of the wrong type is
+/// kept in `extra`, so a hand-edited or partial record still opens and is written back as read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Published {
+    /// The address of the published page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// When it was published, as an RFC 3339 string.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The task the diagram was published for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The diagram's slug on the published site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    /// Keys this model does not know, and known keys with a value of the wrong type.
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl<'de> Deserialize<'de> for Published {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = Extra::deserialize(deserializer)?;
+        let mut take = |key: &str| match map.get(key) {
+            Some(Value::String(_)) => match map.remove(key) {
+                Some(Value::String(text)) => Some(text),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(Self {
+            url: take("url"),
+            at: take("at"),
+            task: take("task"),
+            slug: take("slug"),
+            extra: map,
+        })
+    }
+}
+
+/// A complete publish record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishRecord {
+    pub url: String,
+    pub at: String,
+    pub task: String,
+    pub slug: String,
+}
+
+impl Published {
+    /// The record with every field present; `None` when it is incomplete.
+    pub fn record(&self) -> Option<PublishRecord> {
+        Some(PublishRecord {
+            url: self.url.clone()?,
+            at: self.at.clone()?,
+            task: self.task.clone()?,
+            slug: self.slug.clone()?,
+        })
+    }
+
+    /// Whether this is a complete record of a publish for `task` under `slug`.
+    pub fn applies_to(&self, task: &str, slug: &str) -> bool {
+        self.record()
+            .is_some_and(|record| record.task == task && record.slug == slug)
+    }
+}
+
+/// Formats a time as RFC 3339 in UTC to the second, such as `2026-12-10T12:00:00Z`.
+pub fn format_rfc3339(t: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// What generated a diagram.
@@ -728,6 +805,7 @@ enum Context {
     Edge,
     DiagramMeta,
     GeneratedFrom,
+    Published,
     NodeMeta,
     EdgeMeta,
     Code,
@@ -758,7 +836,9 @@ impl Context {
                 "direction",
                 "generatedFrom",
                 "note",
+                "published",
             ],
+            Context::Published => &["url", "at", "task", "slug"],
             Context::GeneratedFrom => &["workflow", "run", "prompt"],
             Context::NodeMeta => &[
                 "kind",
@@ -798,6 +878,7 @@ impl Context {
             (Context::Node, "bongos") => Context::NodeMeta,
             (Context::Edge, "bongos") => Context::EdgeMeta,
             (Context::DiagramMeta, "generatedFrom") => Context::GeneratedFrom,
+            (Context::DiagramMeta, "published") => Context::Published,
             (Context::NodeMeta, "code") => Context::Code,
             (Context::NodeMeta, "hunks") => Context::Hunks,
             (Context::Hunks, "hunks") => Context::HunkRefs,
