@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bongos_diagram_model::Diagram;
 use bongos_diagram_model::notes::note_path;
 use bongos_review::strip::describe_artifacts;
-use bongos_work::{WorkStore, WriteError};
+use bongos_work::{WorkStore, WriteError, WriteOutcome};
 use bongos_work_model::artifacts::{artifact_key, manifest_visibility, normalize};
 use bongos_work_model::commands::{Change, Context as WorkContext, Outcome, Write};
 use bongos_work_model::files::write_atomic;
@@ -215,7 +215,8 @@ pub fn toggle_human_only(
 /// draft is never shared; the entry may be written before the file exists. `None` when the diagram
 /// is shared or the task is not loaded: nothing is written. The diagram's visibility is checked
 /// again on the writer's turn, so a toggle queued before this write is not undone: when the diagram
-/// is shared by then, nothing is written and the task resolves `Ok`.
+/// is shared by then, nothing is written and the task resolves `Ok`. An entry that only waits to
+/// land resolves with an error, as the entry is not applied yet.
 pub fn hide_draft(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -231,7 +232,7 @@ pub fn hide_draft(
     }
     let (id, slug, key) = (task_id.to_string(), slug.to_string(), name.to_string());
     let write = work.update(cx, |work, cx| {
-        work.write(
+        work.write_outcome(
             ctx,
             move |tree, ctx| {
                 let task = tree
@@ -254,6 +255,10 @@ pub fn hide_draft(
     Some(cx.background_spawn(async move {
         match write.await {
             Err(WriteError::Refused(reason)) if reason == DIAGRAM_SHARED => Ok(()),
+            // The entry only waits to land: the file would be written before it applies.
+            Ok(WriteOutcome::Landing { .. }) => Err(WriteError::Failed(
+                "the human-only entry is not applied yet".to_string(),
+            )),
             other => other.map(|_| ()),
         }
     }))

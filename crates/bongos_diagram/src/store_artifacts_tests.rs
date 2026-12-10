@@ -471,6 +471,38 @@ async fn a_draft_of_a_human_only_diagram_is_hidden_before_it_exists(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn a_draft_is_not_hidden_before_the_work_store_is_loaded(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    let name = "diagram-draft-flow-3.json";
+    // Nothing is loaded yet: no write is queued, so the caller refuses and tries again.
+    assert!(
+        cx.update(|cx| hide_draft(&work, keyboard(), "l1", "flow", name, cx))
+            .is_none()
+    );
+    assert_eq!(manifest_entry(&task, name), None);
+}
+
+#[gpui::test]
+async fn a_draft_of_a_task_that_is_not_loaded_is_not_hidden(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let name = "diagram-draft-flow-3.json";
+    assert!(
+        cx.update(|cx| hide_draft(&work, keyboard(), "nope", "flow", name, cx))
+            .is_none()
+    );
+    assert_eq!(manifest_entry(&task, name), None);
+}
+
+#[gpui::test]
 async fn human_only_hides_the_canvas_the_notes_and_the_outline_from_the_session_context(
     cx: &mut TestAppContext,
 ) {

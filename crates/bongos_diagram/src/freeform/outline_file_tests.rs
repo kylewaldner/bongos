@@ -445,3 +445,59 @@ async fn no_outline_is_written_until_the_work_store_is_loaded(cx: &mut TestAppCo
         assert_eq!(view.freeform.outline_file.failure(), None);
     });
 }
+
+#[gpui::test]
+async fn the_outline_is_retried_when_a_work_store_appears_after_a_refusal_with_none(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    cx.update(|cx| set_work(cx, true));
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    hide_canvas(&task);
+    // No work store, given or global: the outline is refused with nothing to watch.
+    let fs = FakeFs::new(cx.executor());
+    let store = cx.new(|_| {
+        let mut store = DiagramStore::new(fs);
+        store.set_state_dir(temp.path().join("state"));
+        store
+    });
+    let (view, cx) = cx.add_window_view({
+        let (task, store) = (task.clone(), store.clone());
+        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx)
+    });
+    cx.run_until_parked();
+    assert!(!outline_path(&task, "flow").exists());
+    view.read_with(cx, |view, _| {
+        let failure = view.freeform.outline_file.failure().unwrap_or_default();
+        assert!(
+            failure.contains("the work store is not available"),
+            "{failure}"
+        );
+    });
+    let before = runs(&view, cx);
+
+    // A work store appears and the view is given it: the run is tried again.
+    cx.executor().allow_parking();
+    let dirs = WorkDirs::for_test(root.clone());
+    let work = cx.update(|_, cx| {
+        let fs = Arc::new(RealFs::new(None, cx.background_executor().clone()));
+        let work = cx.new(|cx| WorkStore::new(fs, dirs, cx));
+        view.update(cx, |view, _| view.set_work_store(Some(work.clone())));
+        work
+    });
+    loaded(&work, cx).await;
+    cx.run_until_parked();
+    assert!(runs(&view, cx) > before);
+    for _ in 0..50 {
+        if outline_path(&task, "flow").exists() {
+            break;
+        }
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        visibility_of(&task, "diagrams/flow.outline.md"),
+        Some(Visibility::HumanOnly)
+    );
+}
