@@ -551,6 +551,11 @@ impl ToolGesture for SelectGesture {
             };
             return true;
         }
+        if !shift && let Some(edge) = arrows::edge_at(view, event.position) {
+            // A click on an arrow selects it.
+            select::select_edge(view, &edge, cx);
+            return true;
+        }
         let base = if shift {
             select::node_ids(view)
         } else {

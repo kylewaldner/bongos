@@ -5,7 +5,7 @@
 //! connected box (Tab) goes beside the current box in the flow direction of the diagram and gets
 //! an arrow from the current box; the branch (C-Tab) goes across the flow; a sibling (Up and Down
 //! from a title being edited) goes across the flow and is connected from the source of the current
-//! box. Back (S-Tab) selects the box the current one was made from. Each creation is one step of
+//! box. Back (S-Tab) selects the box the current one was made from and edits its title. Each creation is one step of
 //! the commit funnel, and an open title edit is committed first.
 //!
 //! A [`TabHook`] lets another part accept a suggestion before Tab creates a box.
@@ -20,7 +20,7 @@ use gpui::{AnyElement, App, Context, Div, Global, Window};
 
 use super::tools::{self, Tool};
 use super::{select, title_edit};
-use crate::actions::{NewBox, NewBranchBox, NewConnectedBox, NewSibling, ReturnToSource};
+use crate::actions::{NewBox, NewBranchBox, NewConnectedBox, NewSiblingDown, NewSiblingUp, ReturnToSource};
 use crate::store::edit::DiagramEdit;
 use crate::view::DiagramView;
 
@@ -81,7 +81,17 @@ pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
         .on_action(cx.listener(|this, _: &NewBranchBox, window, cx| {
             connected(this, Flow::Across, window, cx);
         }))
-        .on_action(cx.listener(|this, _: &NewSibling, window, cx| sibling(this, window, cx)))
+        .on_action(cx.listener(|this, _: &NewSiblingUp, window, cx| {
+            // Up inside a multi-line title moves the cursor; on the first line it makes a sibling.
+            if !title_edit::move_inside(this, true, window, cx) {
+                sibling(this, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &NewSiblingDown, window, cx| {
+            if !title_edit::move_inside(this, false, window, cx) {
+                sibling(this, window, cx);
+            }
+        }))
         .on_action(cx.listener(|this, _: &ReturnToSource, window, cx| {
             return_to_source(this, window, cx);
         }))
@@ -314,7 +324,8 @@ fn sibling(view: &mut DiagramView, window: &mut Window, cx: &mut Context<Diagram
     create(view, node, source, window, cx);
 }
 
-/// S-Tab: selects the box the current one was made from. False when it has none.
+/// S-Tab: selects the box the current one was made from and edits its title. False when it has
+/// none.
 pub fn return_to_source(
     view: &mut DiagramView,
     window: &mut Window,
@@ -326,6 +337,8 @@ pub fn return_to_source(
         return false;
     };
     select::select(view, &source, cx);
-    view.select_box(Some(source), true, cx);
+    view.select_box(Some(source.clone()), true, cx);
+    // The source's title is edited, so Up and Down make a sibling of it, as after Tab.
+    title_edit::begin(view, &source, window, cx);
     true
 }

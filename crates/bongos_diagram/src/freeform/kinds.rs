@@ -34,7 +34,12 @@ pub fn register(_cx: &mut App) {}
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
 pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
     use gpui::InteractiveElement as _;
-    root.on_action(cx.listener(|this, _: &SetKind, window, cx| ask(this, None, window, cx)))
+    root.on_action(cx.listener(|this, _: &SetKind, window, cx| {
+        // C-k in a title edit commits the title and asks for the kind of that box.
+        if !from_title_edit(this, window, cx) {
+            ask(this, None, window, cx);
+        }
+    }))
 }
 
 /// What this part adds to the paint of a freeform tab: nothing, the pick is the minibuffer's.

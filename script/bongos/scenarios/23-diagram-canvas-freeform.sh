@@ -149,20 +149,33 @@ check_d() {
 # box_xy <id>: the screen point of the middle of the box in the last dump, as two integers.
 box_xy() { dval "' '.join(str(round(c)) for c in (bx['$1']['screen']['x'], bx['$1']['screen']['y']))"; }
 
-# free_xy: a point of the canvas at least 120 pixels from every box and 140 from the edges of the view.
+# free_xy [<width> <height>]: a point of the canvas where a rectangle of that size (a point when none is
+# given) is at least 30 pixels from every box (a group counts as the whole of its frame) and 60 from
+# the top and 140 from the other edges of the view, and left of the dump panel.
 free_xy() {
   python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
+w, h = float(sys.argv[2]), float(sys.argv[3])
 v = d["view"]
 vp = v["viewport"]
-pts = [(b["screen"]["x"], b["screen"]["y"]) for b in v["box_list"] if b["screen"]]
-for y in [vp["y"] + vp["height"] - 140 - 40 * i for i in range(12)]:
+zoom = v["zoom"]
+rects = []
+for b in v["box_list"]:
+    if b["screen"]:
+        cx, cy = b["screen"]["x"], b["screen"]["y"]
+        rects.append((cx - b["width"] * zoom / 2, cy - b["height"] * zoom / 2, cx + b["width"] * zoom / 2, cy + b["height"] * zoom / 2))
+margin = 30
+for y in [vp["y"] + vp["height"] - 140 - 40 * i for i in range(24)]:
+    if y < vp["y"] + 60:
+        break
     for x in [vp["x"] + 160 + 120 * j for j in range(6)]:
-        if x < 860 and all((x - px) ** 2 + (y - py) ** 2 > 120 ** 2 for px, py in pts):
+        if x + w < 860 and y + h < vp["y"] + vp["height"] - 60 and all(
+            x + w + margin < r0 or x - margin > r2 or y + h + margin < r1 or y - margin > r3 for r0, r1, r2, r3 in rects
+        ):
             print(int(x), int(y))
             sys.exit(0)
-sys.exit(1)' "$DUMP_LAST"
+sys.exit(1)' "$DUMP_LAST" "${1:-0}" "${2:-0}"
 }
 
 # The canvas of the diagram <$1> as the python name `c`, evaluated by <$2>.
@@ -186,7 +199,7 @@ box_with() { canvas_val "$SLUG" "next(n['id'] for n in c['nodes'] if (n.get('tex
 # drag <x0> <y0> <x1> <y1>: a press at the first point, the pointer moved in steps, a release at the last.
 drag() {
   local dx=$(( ($3 - $1) / 4 )) dy=$(( ($4 - $2) / 4 ))
-  xdo mousemove --window "$WIN" "$1" "$2" mousedown 1 mousemove_relative "$dx" "$dy" mousemove_relative "$dx" "$dy" mousemove_relative "$dx" "$dy" mousemove --window "$WIN" "$3" "$4" mouseup 1
+  xdo mousemove --window "$WIN" "$1" "$2" mousedown 1 mousemove_relative -- "$dx" "$dy" mousemove_relative -- "$dx" "$dy" mousemove_relative -- "$dx" "$dy" mousemove --window "$WIN" "$3" "$4" mouseup 1
   wait_for_settled
 }
 
@@ -374,93 +387,72 @@ act keys Tab
 act type_text "Auth service"
 act keys Tab
 act type_text "Orders service"
+# S-Tab goes back to Auth service with its title in edit mode; Down there makes a sibling across the
+# flow, connected from the source of the box; C-k asks the kind of the box edited.
 act keys shift+Tab
 wait_for_settled
-# C-RET makes a box beside the selected one and edits its title; Down in the title makes a sibling
-# across the flow, connected from the source of the box; C-k asks the kind of the box edited.
-act keys ctrl+Return
-wait_d newbox "len(bx) == 4 and d['selection']['nodes'] == ['n4']" 30
+act keys Down
+wait_d sibling "len(bx) == 4 and d['selection']['nodes'] == ['n4']" 30
 wait_for_settled
 act type_text "Users db"
-act keys Down
-wait_d sibling "len(bx) == 5 and d['selection']['nodes'] == ['n5'] and bx['n4']['title'] == 'Users db'" 30
-wait_for_settled
-act type_text "Event queue"
 act keys ctrl+k
 wait_for_settled
-act type_text "queue"
+act type_text "db"
 act keys Return
-wait_d queue "bx['n5']['title'] == 'Event queue'" 30
-act keys Escape
+wait_canvas "$SLUG" "nodes['n4'].get('bongos', {}).get('kind')" db 30
 settle_writes
-shot freeform-keyboard
-# The kind of a box set from the canvas: select it, `k`, pick.
-act keys v
-wait_d seltool "d['tool'] == 'Select'" 30
 act keys L
 settle_writes
 act keys 0
-wait_d kinds "all(v['viewport']['x'] < b['screen']['x'] < v['viewport']['x'] + v['viewport']['width'] and v['viewport']['y'] < b['screen']['y'] < v['viewport']['y'] + v['viewport']['height'] for b in bx.values())" 30
-read -r PX PY < <(box_xy n4)
-say "smoke: clicking n4 at $PX $PY"
-click_xy "$PX" "$PY"
-act keys k
-act type_text db
-act keys Return
-wait_canvas "$SLUG" "nodes['n4'].get('bongos', {}).get('kind')" db 30
+wait_d fitted "all(v['viewport']['x'] < b['screen']['x'] < v['viewport']['x'] + v['viewport']['width'] and v['viewport']['y'] < b['screen']['y'] < v['viewport']['y'] + v['viewport']['height'] for b in bx.values())" 30
 shot freeform-keyboard-laid-out
 say "smoke: the canvas: $(canvas_val "$SLUG" "[(n['id'], n.get('text'), n.get('bongos', {}).get('kind')) for n in c['nodes']]") arrows $(canvas_val "$SLUG" "[(e['fromNode'], e['toNode']) for e in edges]")"
-check_d keyboard "len(bx) == 5 and v['edges'] == $(canvas_val "$SLUG" "len(edges)")"
+check_d keyboard "len(bx) == 4 and v['edges'] == 3"
+canvas_is "$SLUG" "sorted((e['fromNode'], e['toNode']) for e in edges)" "[('n1', 'n2'), ('n1', 'n4'), ('n2', 'n3')]" || fail "the arrows of the keyboard flow are wrong: $(cat "$CANVAS_DIR/$SLUG.canvas")"
 
 # ---------------------------------------------------------------------------------------------
 step "Freeform 3: the mouse draws a box and an arrow; l labels it; a dragged box keeps its arrow attached"
 click_xy 35 113
 wait_d boxtool2 "d['tool'] == 'Box'" 30
 ddump free1
-read -r FX FY < <(free_xy)
+read -r FX FY < <(free_xy 160 60)
 drag "$FX" "$FY" $((FX + 160)) $((FY + 60))
-wait_d mousebox "len(bx) == 6" 30
+wait_d mousebox "len(bx) == 5" 30
 wait_for_settled
-act type_text "Notifier"
-# Esc makes the Select tool active; a click on empty canvas then commits the title.
+act type_text "Event queue"
 act keys Escape
-click_xy 640 640
-wait_canvas "$SLUG" "any((n.get('text') or '') == 'Notifier' for n in c['nodes'])" True 30
+wait_canvas "$SLUG" "any((n.get('text') or '') == 'Event queue' for n in c['nodes'])" True 30
 settle_writes
-NOTIFIER=$(box_with Notifier)
+QUEUE=$(box_with "Event queue")
+[ "$QUEUE" = "n5" ] || fail "the box drawn is $QUEUE, not n5"
+act keys v
+wait_d seltool2 "d['tool'] == 'Select'" 30
+ddump free2
+read -r PX PY < <(box_xy n5)
+click_xy "$PX" "$PY"
+act keys k
+act type_text queue
+act keys Return
+wait_canvas "$SLUG" "nodes['n5'].get('bongos', {}).get('kind')" queue 30
 act keys a
 wait_d arrowtool "d['tool'] == 'Arrow'" 30
-ddump free2
-read -r AX AY < <(box_xy "$NOTIFIER")
+ddump free3
+read -r AX AY < <(box_xy n4)
 read -r BX BY < <(box_xy n5)
 EDGES_BEFORE=$(canvas_val "$SLUG" "len(edges)")
 drag "$AX" "$AY" "$BX" "$BY"
 settle_writes
 wait_canvas "$SLUG" "len(edges)" $((EDGES_BEFORE + 1)) 30
 shot freeform-mouse
-say "smoke: the mouse drew $NOTIFIER and an arrow; selection $(dval "d['selection']")"
-
-# l on the arrow: select it with a click on its middle, then label it.
-ARROW=$(canvas_val "$SLUG" "next(e['id'] for e in edges if e['fromNode'] == '$NOTIFIER')")
-ddump arrowmid
-read -r AX AY < <(box_xy "$NOTIFIER")
-read -r BX BY < <(box_xy n5)
-act keys v
-wait_d seltool2 "d['tool'] == 'Select'" 30
-ddump arrowmid2
-read -r AX AY < <(box_xy "$NOTIFIER")
-# A double click on an arrow selects it and asks for its label; C-g leaves the question, the arrow
-# stays selected and `l` asks it again.
-xdo mousemove --window "$WIN" "$AX" $((AY - 45)) click --repeat 2 --delay 120 1
-wait_for_settled
+# The arrow tool selects the arrow it drew, so `l` labels it at once.
+ARROW=$(canvas_val "$SLUG" "next(e['id'] for e in edges if (e['fromNode'], e['toNode']) == ('n4', 'n5'))")
 wait_d arrowsel "d['selection']['edges'] == ['$ARROW']" 30
-act keys ctrl+g
 act keys l
 wait_for_settled
 act type_text "enqueue"
 act keys Return
 wait_canvas "$SLUG" "next(e.get('label') for e in edges if e['id'] == '$ARROW')" enqueue 30
-say "smoke: l labeled the arrow $ARROW from $NOTIFIER to n5: enqueue"
+say "smoke: the mouse drew n5 and the arrow $ARROW from n4 to n5; l labeled it: enqueue"
 
 # arrows_attached <canvas slug>: every arrow joins two boxes of the canvas, and the straight line between
 # the middles of the two does not cross a third box (an arrow is drawn from where the boxes are).
@@ -503,6 +495,8 @@ PY
 
 arrows_attached "$SLUG" || fail "an arrow is not attached before the drag"
 FIRST=n1
+act keys v
+wait_d seltool4 "d['tool'] == 'Select'" 30
 ddump dragfirst
 read -r DX DY < <(box_xy "$FIRST")
 X0=$(canvas_val "$SLUG" "nodes['$FIRST']['x']")
@@ -511,7 +505,7 @@ drag "$DX" "$DY" 700 480
 settle_writes
 wait_canvas "$SLUG" "(nodes['$FIRST']['x'], nodes['$FIRST']['y']) != ($X0, $Y0)" True 30
 arrows_attached "$SLUG" || fail "after dragging $FIRST an arrow is detached or crosses a box: $(cat "$CANVAS_DIR/$SLUG.canvas")"
-canvas_is "$SLUG" "[(e['fromNode'], e['toNode']) for e in edges if '$FIRST' in (e['fromNode'], e['toNode'])]" "[('n1', 'n2')]" || fail "the arrow of $FIRST changed"
+canvas_is "$SLUG" "[(e['fromNode'], e['toNode']) for e in edges if '$FIRST' in (e['fromNode'], e['toNode'])]" "[('n1', 'n2'), ('n1', 'n4')]" || fail "the arrows of $FIRST changed"
 shot freeform-dragged
 say "smoke: $FIRST was dragged to $(canvas_val "$SLUG" "(nodes['$FIRST']['x'], nodes['$FIRST']['y'])"); its arrow stays attached and crosses no box"
 
@@ -524,20 +518,19 @@ read -r PX PY < <(box_xy n4)
 click_xy "$PX" "$PY"
 read -r PX PY < <(box_xy n5)
 shift_click_xy "$PX" "$PY"
-read -r PX PY < <(box_xy "$NOTIFIER")
+read -r PX PY < <(box_xy n3)
 shift_click_xy "$PX" "$PY"
-wait_d three "sorted(d['selection']['nodes']) == ['n4', 'n5', '$NOTIFIER']" 30
+wait_d three "sorted(d['selection']['nodes']) == ['n3', 'n4', 'n5']" 30
 act keys g
 wait_for_settled
 act type_text "Ingest"
 act keys Escape
-click_xy 640 700
 wait_canvas "$SLUG" "[n.get('label') for n in c['nodes'] if n['type'] == 'group']" "['Ingest']" 30
 settle_writes
 GROUP=$(canvas_val "$SLUG" "next(n['id'] for n in c['nodes'] if n['type'] == 'group')")
-canvas_is "$SLUG" "sorted(n['id'] for n in c['nodes'] if (n.get('bongos') or {}).get('parent') == '$GROUP')" "['n4', 'n5', '$NOTIFIER']" || fail "the group $GROUP does not hold the three boxes: $(cat "$CANVAS_DIR/$SLUG.canvas")"
+canvas_is "$SLUG" "sorted(n['id'] for n in c['nodes'] if (n.get('bongos') or {}).get('parent') == '$GROUP')" "['n3', 'n4', 'n5']" || fail "the group $GROUP does not hold the three boxes: $(cat "$CANVAS_DIR/$SLUG.canvas")"
 shot freeform-grouped
-say "smoke: g made the group $GROUP, Ingest, around n4 n5 $NOTIFIER"
+say "smoke: g made the group $GROUP, Ingest, around n3 n4 n5"
 act keys n
 wait_d notetool "d['tool'] == 'Note'" 30
 ddump onqueue

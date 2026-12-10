@@ -2154,14 +2154,14 @@ turns the sketch into a review diagram once a box is bound (it says so when none
 
 ### Keys
 
-These work on a freeform canvas, on top of the keys of a review diagram.
+These work on a freeform canvas. The other keys of a review diagram work there too, except `v` `t` `n` `b` `RET` `Tab` and `S-Tab`, which a freeform canvas takes for itself.
 
 | Keys | Action |
 | --- | --- |
 | `v` `t` `a` `g` `n` | select, text, arrow, group, note tool (`g` with boxes selected wraps them in a group) |
 | `b` `C-RET` | new box, which also makes the box tool active; `C-RET` beside the selected box |
-| `Tab` `C-Tab` `S-Tab` | new box connected from the selected one, a branch across the flow, back to the source |
-| `Up` `Down` in a title | a sibling box across the flow; `C-k` asks the kind of the box, `Esc` ends the edit |
+| `Tab` `C-Tab` `S-Tab` | new box connected from the selected one, a branch across the flow, back to the source (its title is edited, so `Up` and `Down` make a sibling of it) |
+| `Up` `Down` in a title | on the first or last line, a sibling box across the flow; `C-k` asks the kind of the box, `Esc` ends the edit |
 | `p` | show or hide the tool palette |
 | `k` `l` `y` `r` | set the kind, edit the label of an arrow, arrow style, reverse the arrow |
 | `c` `C` | connect, disconnect two boxes |

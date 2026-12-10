@@ -105,6 +105,36 @@ pub fn overlay(view: &DiagramView, cx: &Context<DiagramView>) -> Option<AnyEleme
     )
 }
 
+/// Moves the cursor of the title one line up or down when it is not on the first line (up) or the
+/// last (down). False when it is on that line, so the key goes on to make a sibling.
+pub fn move_inside(
+    view: &mut DiagramView,
+    up: bool,
+    window: &mut Window,
+    cx: &mut Context<DiagramView>,
+) -> bool {
+    let Some(editor) = editor(view) else {
+        return false;
+    };
+    editor.update(cx, |editor, cx| {
+        let display = editor.display_snapshot(cx);
+        let row = editor.selections.newest_display(&display).head().row().0;
+        let at_edge = if up {
+            row == 0
+        } else {
+            row >= display.max_point().row().0
+        };
+        if !at_edge {
+            if up {
+                editor.move_up(&zed_actions::editor::MoveUp, window, cx);
+            } else {
+                editor.move_down(&zed_actions::editor::MoveDown, window, cx);
+            }
+        }
+        !at_edge
+    })
+}
+
 /// Where the box `id` is, in diagram units.
 fn box_rect(view: &DiagramView, id: &str) -> Option<Rect> {
     view.scene
