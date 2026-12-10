@@ -988,3 +988,260 @@ async fn pointer_escape_during_a_drag_puts_the_box_back_and_commits_nothing(
     assert_eq!(scene_x(&view, "a", cx), 0.0);
     assert_eq!(history_len(&task, cx), 0);
 }
+
+// Keyboard creation.
+
+use super::keyflow::TabHook;
+use crate::actions::{NewBox, NewBranchBox, NewConnectedBox, NewSibling, ReturnToSource};
+
+/// Opens an empty freeform sketch with the view at zoom 1 and the origin 100 pixels in.
+fn open_sketch<'a>(
+    cx: &'a mut TestAppContext,
+    temp: &TempDir,
+) -> (PathBuf, Entity<DiagramView>, &'a mut VisualTestContext) {
+    init(cx, true);
+    let task = seed(temp.path(), true);
+    let empty = Diagram::new_freeform("Flow", Direction::Right);
+    std::fs::write(canvas_path(&task, "flow"), render(&empty)).unwrap();
+    let fs = FakeFs::new(cx.executor());
+    let state = temp.path().join("state");
+    let store = cx.new(|_| {
+        let mut store = DiagramStore::new(fs);
+        store.set_state_dir(state);
+        store
+    });
+    let (view, cx) = cx.add_window_view({
+        let (task, store) = (task.clone(), store);
+        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx)
+    });
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.set_transform(ViewportTransform::new(World::new(-100.0, -100.0), 1.0), cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    (task, view, cx)
+}
+
+/// Dispatches `action`, lets the deferred focus run and draws.
+fn key_action(cx: &mut VisualTestContext, action: impl gpui::Action) {
+    cx.dispatch_action(action);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+}
+
+fn editing_id(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, _| title_edit::editing(view).map(str::to_string))
+}
+
+fn selected_id(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, _| view.selected().map(str::to_string))
+}
+
+fn arrows(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    view.read_with(cx, |view, _| {
+        view.shown()
+            .unwrap()
+            .edges
+            .iter()
+            .map(|edge| (edge.from_node.clone(), edge.to_node.clone()))
+            .collect()
+    })
+}
+
+fn box_count(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |view, _| view.shown().unwrap().nodes.len())
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.to_string(), b.to_string())
+}
+
+#[gpui::test]
+async fn keyflow_new_box_on_an_empty_sketch_is_centered_edited_and_arms_the_box_tool(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+
+    assert_eq!(box_count(&view, cx), 1);
+    let id = editing_id(&view, cx).expect("the title is in edit mode");
+    let node = node_of(&view, &id, cx);
+    let (center_x, center_y) = view.read_with(cx, |view, _| {
+        let size = view.viewport.get().size;
+        (
+            -100.0 + f64::from(size.width) / 2.0,
+            -100.0 + f64::from(size.height) / 2.0,
+        )
+    });
+    assert!((node.x() + node.width() / 2.0 - center_x).abs() <= 1.0);
+    assert!((node.y() + node.height() / 2.0 - center_y).abs() <= 1.0);
+    assert_eq!(active_tool(&view, cx), tools::Tool::Box);
+    assert_eq!(history_len(&task, cx), 1);
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    assert_eq!(active_tool(&view, cx), tools::Tool::Box, "the tool stays");
+    drag_between(&view, (0.0, 0.0), (100.0, 60.0), Modifiers::none(), cx);
+    assert_eq!(box_count(&view, cx), 2);
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+}
+
+#[gpui::test]
+async fn keyflow_tab_makes_a_connected_box_to_the_right_in_edit_mode(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+    type_text(&view, "one", cx);
+    key_action(cx, NewConnectedBox);
+
+    assert_eq!(box_count(&view, cx), 2);
+    let (first, second) = (node_of(&view, "n1", cx), node_of(&view, "n2", cx));
+    assert_eq!(second.x(), first.x() + first.width() + 48.0);
+    assert_eq!(second.y(), first.y());
+    assert_eq!(arrows(&view, cx), vec![pair("n1", "n2")]);
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n2"));
+    assert_eq!(text_of(&view, "n1", cx).as_deref(), Some("one"));
+    assert_eq!(
+        history_len(&task, cx),
+        3,
+        "new box, its title, then one step"
+    );
+    assert_eq!(on_disk(&task).edges.len(), 1);
+}
+
+#[gpui::test]
+async fn keyflow_tab_twice_makes_a_chain_of_three_and_s_tab_returns(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+    key_action(cx, NewConnectedBox);
+    key_action(cx, NewConnectedBox);
+    assert_eq!(box_count(&view, cx), 3);
+    assert_eq!(arrows(&view, cx), vec![pair("n1", "n2"), pair("n2", "n3")]);
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n3"));
+
+    key_action(cx, ReturnToSource);
+    assert_eq!(editing_id(&view, cx), None);
+    assert_eq!(selected_id(&view, cx).as_deref(), Some("n2"));
+    key_action(cx, ReturnToSource);
+    assert_eq!(selected_id(&view, cx).as_deref(), Some("n1"));
+    key_action(cx, ReturnToSource);
+    assert_eq!(
+        selected_id(&view, cx).as_deref(),
+        Some("n1"),
+        "no source, no move"
+    );
+    assert_eq!(box_count(&view, cx), 3);
+}
+
+#[gpui::test]
+async fn keyflow_down_from_a_title_makes_a_sibling_connected_from_the_source(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+    key_action(cx, NewConnectedBox);
+    key_action(cx, NewConnectedBox);
+    key_action(cx, NewSibling);
+
+    assert_eq!(box_count(&view, cx), 4);
+    let (third, sibling) = (node_of(&view, "n3", cx), node_of(&view, "n4", cx));
+    assert_eq!(sibling.x(), third.x());
+    assert_eq!(sibling.y(), third.y() + third.height() + 48.0);
+    assert_eq!(
+        arrows(&view, cx),
+        vec![pair("n1", "n2"), pair("n2", "n3"), pair("n2", "n4")]
+    );
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n4"));
+}
+
+#[gpui::test]
+async fn keyflow_a_sibling_of_a_box_without_a_source_has_no_arrow(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+    key_action(cx, NewSibling);
+    assert_eq!(box_count(&view, cx), 2);
+    assert!(arrows(&view, cx).is_empty());
+}
+
+#[gpui::test]
+async fn keyflow_c_tab_branches_below_in_a_rightward_flow(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+    key_action(cx, NewBranchBox);
+
+    let (first, second) = (node_of(&view, "n1", cx), node_of(&view, "n2", cx));
+    assert_eq!(second.x(), first.x());
+    assert_eq!(second.y(), first.y() + first.height() + 48.0);
+    assert_eq!(arrows(&view, cx), vec![pair("n1", "n2")]);
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n2"));
+}
+
+#[gpui::test]
+async fn keyflow_a_hook_that_consumes_tab_creates_nothing(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+    let calls = Arc::new(AtomicUsize::new(0));
+    cx.update(|_, cx| {
+        let calls = calls.clone();
+        TabHook::set(cx, move |_, _, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+    });
+    key_action(cx, NewConnectedBox);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(box_count(&view, cx), 1);
+    assert!(arrows(&view, cx).is_empty());
+    assert_eq!(history_len(&task, cx), 1);
+
+    cx.update(|_, cx| {
+        TabHook::set(cx, |_, _, _| false);
+    });
+    key_action(cx, NewConnectedBox);
+    assert_eq!(
+        box_count(&view, cx),
+        2,
+        "a hook that declines lets Tab create"
+    );
+    cx.update(|_, cx| TabHook::clear(cx));
+}
+
+#[gpui::test]
+async fn keyflow_scenario_two_builds_six_boxes_without_the_pointer(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_sketch(cx, &temp);
+    key_action(cx, NewBox);
+    key_action(cx, NewConnectedBox);
+    key_action(cx, NewConnectedBox);
+    key_action(cx, ReturnToSource);
+    key_action(cx, NewBranchBox);
+    key_action(cx, NewSibling);
+    key_action(cx, NewSibling);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    assert_eq!(box_count(&view, cx), 6);
+    assert_eq!(
+        arrows(&view, cx),
+        vec![
+            pair("n1", "n2"),
+            pair("n2", "n3"),
+            pair("n2", "n4"),
+            pair("n2", "n5"),
+            pair("n2", "n6"),
+        ]
+    );
+    assert_eq!(on_disk(&task).nodes.len(), 6);
+    assert_eq!(on_disk(&task).edges.len(), 5);
+    assert_eq!(history_len(&task, cx), 6, "one step per creation");
+}
