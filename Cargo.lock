@@ -2080,6 +2080,7 @@ dependencies = [
  "bongos_query_replace",
  "bongos_review",
  "bongos_scratch",
+ "bongos_server",
  "bongos_supervision",
  "bongos_terraform",
  "bongos_unattended",
@@ -3524,6 +3525,27 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_server"
+version = "0.1.0"
+dependencies = [
+ "bongos_minibuffer",
+ "bongos_work",
+ "db",
+ "editor",
+ "fs",
+ "gpui",
+ "language",
+ "log",
+ "project",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "util",
+ "workspace",
 ]
 
 [[package]]

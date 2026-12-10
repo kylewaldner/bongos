@@ -6290,6 +6290,7 @@ mod tests {
             });
             initialize_workspace(app_state.clone(), cx);
             search::init(cx);
+            bongos_server::init(cx);
             cx.set_global(workspace::PaneSearchBarCallbacks {
                 setup_search_bar: |languages, toolbar, window, cx| {
                     let search_bar =
