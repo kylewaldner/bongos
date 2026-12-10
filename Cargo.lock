@@ -2080,6 +2080,7 @@ dependencies = [
  "bongos_query_replace",
  "bongos_review",
  "bongos_scratch",
+ "bongos_server_model",
  "bongos_supervision",
  "bongos_terraform",
  "bongos_unattended",
@@ -3530,6 +3531,7 @@ dependencies = [
 name = "bongos_server_model"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "nix 0.29.0",
  "release_channel",
  "serde",
@@ -4422,6 +4424,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "askpass",
+ "bongos_server_model",
  "bongos_version",
  "chrono",
  "clap",

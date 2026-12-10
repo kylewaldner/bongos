@@ -50,6 +50,7 @@ walkdir = "2.5"
 util = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+bongos_server_model.workspace = true
 exec.workspace = true
 fork.workspace = true
 

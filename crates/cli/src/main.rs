@@ -950,16 +950,16 @@ mod linux {
         }
 
         fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
-            let data_dir = user_data_dir
-                .map(PathBuf::from)
-                .unwrap_or_else(|| paths::data_dir().clone());
-
-            let sock_path = data_dir.join(format!(
-                "bongos-{}.sock",
-                *release_channel::RELEASE_CHANNEL_NAME
-            ));
+            // The running instance's socket, found by the same rules the app claims it with. With
+            // no usable location the app is started, and reports why.
+            let location = bongos_server_model::InstanceLocation::resolve(
+                &bongos_server_model::LocationInputs::from_env(user_data_dir.map(PathBuf::from)),
+            );
             let sock = UnixDatagram::unbound()?;
-            if sock.connect(&sock_path).is_err() {
+            let connected = location
+                .as_ref()
+                .is_ok_and(|location| sock.connect(&location.socket).is_ok());
+            if !connected {
                 self.boot_background(ipc_url, user_data_dir)?;
             } else {
                 sock.send(ipc_url.as_bytes())?;
