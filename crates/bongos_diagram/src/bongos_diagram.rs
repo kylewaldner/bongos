@@ -10,6 +10,7 @@ pub mod chat_send;
 pub mod focus;
 pub mod generate;
 pub mod grid_index;
+pub mod history;
 pub mod layout_run;
 pub mod minimap;
 pub mod nav_input;
@@ -29,8 +30,8 @@ pub mod text_cache;
 pub mod view;
 pub mod view_state;
 pub mod watcher;
-
 pub mod write_new;
+
 pub use actions::{DiagramToast, action_types, init_palette, register, review};
 pub use settings::DiagramSettings;
 pub use view::stale;

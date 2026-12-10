@@ -1,10 +1,20 @@
 //! The typed edits of a diagram. The store applies an edit to the file as it is on disk right
 //! before writing, and again to a fresh read when the file changed under it, so an edit names what
 //! it changes (a box by id, a field) and never holds a copy of the whole diagram.
+//!
+//! [`invert`] gives the edits that undo one edit, from the diagram as it was before. Applying an edit
+//! and then its inverse gives back the same file byte for byte, unknown keys and the difference
+//! between an absent and an empty `bongos` object included: an edit that creates a `bongos` object
+//! is undone by clearing the field and then dropping the object if nothing else is in it. A restored
+//! box or arrow is pushed at the end; [`render`](bongos_diagram_model::render) sorts boxes and
+//! arrows by id, so the position in the list does not change the file.
 
 use std::fmt;
 
-use bongos_diagram_model::{CodeBinding, Diagram, Direction, Edge, Node, NodeMeta};
+use bongos_diagram_model::{
+    CodeBinding, Diagram, DiagramKind, DiagramMeta, Direction, Edge, EdgeMeta, EdgeStyle, Kind,
+    Node, NodeMeta, NodeRole,
+};
 use serde_json::Number;
 
 /// One change to a diagram.
@@ -48,6 +58,64 @@ pub enum DiagramEdit {
     AddEdge(Edge),
     /// Removes the arrow `id`.
     RemoveEdge { id: String },
+    /// Sets or clears the text of the box `id`.
+    SetText { id: String, text: Option<String> },
+    /// Sets or clears the label of the box or arrow `id` (a box is looked for first).
+    SetLabel { id: String, label: Option<String> },
+    /// Sets or clears what the box `id` stands for.
+    SetKind { id: String, kind: Option<Kind> },
+    /// Sets or clears how the box `id` is drawn.
+    SetRole { id: String, role: Option<NodeRole> },
+    /// Sets or clears the group box the box `id` belongs to.
+    SetParent { id: String, parent: Option<String> },
+    /// Sets or clears who placed the box `id` and keeps it in place.
+    SetBoundBy {
+        id: String,
+        bound_by: Option<String>,
+    },
+    /// Sets or clears the style of the arrow `id`.
+    SetEdgeStyle {
+        id: String,
+        style: Option<EdgeStyle>,
+    },
+    /// Swaps the two ends of the arrow `id`: box, side and end shape.
+    ReverseEdge { id: String },
+    /// Sets or clears the shape at the start (`from`) and at the end (`to`) of the arrow `id`.
+    SetEdgeEnds {
+        id: String,
+        from: Option<String>,
+        to: Option<String>,
+    },
+    /// Sets or clears what the whole diagram is for.
+    SetDiagramKind { kind: Option<DiagramKind> },
+    /// Adds back a box that was removed, with every key it had. Fails when its id is taken.
+    Restore(Node),
+    /// Adds back an arrow that was removed, with every key it had. Fails when its id is taken or
+    /// when a box at either end is gone.
+    RestoreEdge(Edge),
+    /// Puts the box `id` at exactly `x`, `y`, as the numbers were written (an inverse of a move).
+    SetPosition { id: String, x: Number, y: Number },
+    /// Puts the box `id` at exactly this position and size, as the numbers were written (an inverse
+    /// of a layout).
+    SetBounds {
+        id: String,
+        x: Number,
+        y: Number,
+        width: Number,
+        height: Number,
+    },
+    /// Removes the `pinned` field of the box `id` (it was absent before it was set).
+    ClearPinned { id: String },
+    /// Removes the `collapsed` field of the box `id` (it was absent before it was set).
+    ClearCollapsed { id: String },
+    /// Removes the `bongos` object of the box `id` when nothing is in it. It ends an inverse that
+    /// undoes the creation of the object. It has no inverse of its own.
+    DropEmptyNodeMeta { id: String },
+    /// Removes the `bongos` object of the arrow `id` when nothing is in it. It has no inverse.
+    DropEmptyEdgeMeta { id: String },
+    /// Removes the `bongos` object of the diagram when it holds only what a new one holds. It has
+    /// no inverse.
+    DropEmptyDiagramMeta,
 }
 
 /// Why an edit could not be applied.
@@ -59,6 +127,8 @@ pub enum EditError {
     NoEdge(String),
     /// A box or arrow with this id is already there.
     Taken(String),
+    /// The diagram has neither a box nor an arrow with this id.
+    NoItem(String),
 }
 
 impl fmt::Display for EditError {
@@ -67,6 +137,7 @@ impl fmt::Display for EditError {
             EditError::NoBox(id) => write!(f, "the diagram has no box {id}"),
             EditError::NoEdge(id) => write!(f, "the diagram has no arrow {id}"),
             EditError::Taken(id) => write!(f, "the diagram already has {id}"),
+            EditError::NoItem(id) => write!(f, "the diagram has no box or arrow {id}"),
         }
     }
 }
@@ -81,6 +152,14 @@ fn node<'a>(diagram: &'a mut Diagram, id: &str) -> Result<&'a mut Node, EditErro
         .ok_or_else(|| EditError::NoBox(id.to_string()))
 }
 
+fn edge<'a>(diagram: &'a mut Diagram, id: &str) -> Result<&'a mut Edge, EditError> {
+    diagram
+        .edges
+        .iter_mut()
+        .find(|edge| edge.id == id)
+        .ok_or_else(|| EditError::NoEdge(id.to_string()))
+}
+
 fn meta(node: &mut Node) -> &mut NodeMeta {
     node.bongos.get_or_insert_with(NodeMeta::default)
 }
@@ -92,6 +171,26 @@ fn shift(value: &Number, delta: i64) -> Number {
     }
     let moved = value.as_f64().unwrap_or(0.0) + delta as f64;
     Number::from_f64(moved).unwrap_or_else(|| value.clone())
+}
+
+/// Sets (`Some`) or clears (`None`) one field of the `bongos` object of the box `id`. Clearing
+/// never creates the object.
+fn set_field<T: Clone>(
+    diagram: &mut Diagram,
+    id: &str,
+    value: &Option<T>,
+    field: fn(&mut NodeMeta) -> &mut Option<T>,
+) -> Result<(), EditError> {
+    let node = node(diagram, id)?;
+    match value {
+        Some(value) => *field(meta(node)) = Some(value.clone()),
+        None => {
+            if let Some(meta) = &mut node.bongos {
+                *field(meta) = None;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Applies `edit` to `diagram`. On an error the diagram is unchanged.
@@ -209,6 +308,120 @@ pub fn apply(diagram: &mut Diagram, edit: &DiagramEdit) -> Result<(), EditError>
                 return Err(EditError::NoEdge(id.clone()));
             }
         }
+        DiagramEdit::SetText { id, text } => node(diagram, id)?.text = text.clone(),
+        DiagramEdit::SetLabel { id, label } => {
+            if let Some(node) = diagram.nodes.iter_mut().find(|node| node.id == *id) {
+                node.label = label.clone();
+            } else if let Some(edge) = diagram.edges.iter_mut().find(|edge| edge.id == *id) {
+                edge.label = label.clone();
+            } else {
+                return Err(EditError::NoItem(id.clone()));
+            }
+        }
+        DiagramEdit::SetKind { id, kind } => set_field(diagram, id, kind, |meta| &mut meta.kind)?,
+        DiagramEdit::SetRole { id, role } => set_field(diagram, id, role, |meta| &mut meta.role)?,
+        DiagramEdit::SetParent { id, parent } => {
+            set_field(diagram, id, parent, |meta| &mut meta.parent)?
+        }
+        DiagramEdit::SetBoundBy { id, bound_by } => {
+            set_field(diagram, id, bound_by, |meta| &mut meta.bound_by)?
+        }
+        DiagramEdit::SetEdgeStyle { id, style } => {
+            let edge = edge(diagram, id)?;
+            match style {
+                Some(style) => {
+                    edge.bongos.get_or_insert_with(EdgeMeta::default).style = Some(style.clone())
+                }
+                None => {
+                    if let Some(meta) = &mut edge.bongos {
+                        meta.style = None;
+                    }
+                }
+            }
+        }
+        DiagramEdit::ReverseEdge { id } => {
+            let edge = edge(diagram, id)?;
+            std::mem::swap(&mut edge.from_node, &mut edge.to_node);
+            std::mem::swap(&mut edge.from_side, &mut edge.to_side);
+            std::mem::swap(&mut edge.from_end, &mut edge.to_end);
+        }
+        DiagramEdit::SetEdgeEnds { id, from, to } => {
+            let edge = edge(diagram, id)?;
+            edge.from_end = from.clone();
+            edge.to_end = to.clone();
+        }
+        DiagramEdit::SetDiagramKind { kind } => match kind {
+            Some(kind) => {
+                diagram.bongos.get_or_insert_with(Default::default).kind = Some(kind.clone())
+            }
+            None => {
+                if let Some(meta) = &mut diagram.bongos {
+                    meta.kind = None;
+                }
+            }
+        },
+        DiagramEdit::Restore(restored) => {
+            if diagram.nodes.iter().any(|node| node.id == restored.id) {
+                return Err(EditError::Taken(restored.id.clone()));
+            }
+            diagram.nodes.push(restored.clone());
+        }
+        DiagramEdit::RestoreEdge(restored) => {
+            if diagram.edges.iter().any(|edge| edge.id == restored.id) {
+                return Err(EditError::Taken(restored.id.clone()));
+            }
+            for end in [&restored.from_node, &restored.to_node] {
+                if !diagram.nodes.iter().any(|node| node.id == *end) {
+                    return Err(EditError::NoBox(end.clone()));
+                }
+            }
+            diagram.edges.push(restored.clone());
+        }
+        DiagramEdit::SetPosition { id, x, y } => {
+            let node = node(diagram, id)?;
+            node.x = x.clone();
+            node.y = y.clone();
+        }
+        DiagramEdit::SetBounds {
+            id,
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let node = node(diagram, id)?;
+            node.x = x.clone();
+            node.y = y.clone();
+            node.width = width.clone();
+            node.height = height.clone();
+        }
+        DiagramEdit::ClearPinned { id } => {
+            if let Some(meta) = &mut node(diagram, id)?.bongos {
+                meta.pinned = None;
+            }
+        }
+        DiagramEdit::ClearCollapsed { id } => {
+            if let Some(meta) = &mut node(diagram, id)?.bongos {
+                meta.collapsed = None;
+            }
+        }
+        DiagramEdit::DropEmptyNodeMeta { id } => {
+            let node = node(diagram, id)?;
+            if node.bongos.as_ref() == Some(&NodeMeta::default()) {
+                node.bongos = None;
+            }
+        }
+        DiagramEdit::DropEmptyEdgeMeta { id } => {
+            let edge = edge(diagram, id)?;
+            if edge.bongos.as_ref() == Some(&EdgeMeta::default()) {
+                edge.bongos = None;
+            }
+        }
+        DiagramEdit::DropEmptyDiagramMeta => {
+            if diagram.bongos.as_ref() == Some(&DiagramMeta::default()) {
+                diagram.bongos = None;
+            }
+        }
     }
     Ok(())
 }
@@ -222,3 +435,317 @@ pub fn apply_all(diagram: &mut Diagram, edits: &[DiagramEdit]) -> Result<(), Edi
     *diagram = edited;
     Ok(())
 }
+
+fn find_node<'a>(diagram: &'a Diagram, id: &str) -> Option<&'a Node> {
+    diagram.nodes.iter().find(|node| node.id == id)
+}
+
+fn find_edge<'a>(diagram: &'a Diagram, id: &str) -> Option<&'a Edge> {
+    diagram.edges.iter().find(|edge| edge.id == id)
+}
+
+/// The inverse of setting one `bongos` field of the box `id` to `value`: set it back to what it was,
+/// then drop the `bongos` object when the edit made it.
+fn field_inverse<T: Clone>(
+    before: &Diagram,
+    id: &str,
+    value: &Option<T>,
+    field: fn(&NodeMeta) -> &Option<T>,
+    make: fn(String, Option<T>) -> DiagramEdit,
+) -> Vec<DiagramEdit> {
+    let Some(node) = find_node(before, id) else {
+        return Vec::new();
+    };
+    let old = node.bongos.as_ref().and_then(|meta| field(meta).clone());
+    let mut inverse = vec![make(id.to_string(), old)];
+    if value.is_some() && node.bongos.is_none() {
+        inverse.push(DiagramEdit::DropEmptyNodeMeta { id: id.to_string() });
+    }
+    inverse
+}
+
+/// The inverse of a flag edit: the flag as it was (`restore`, or `clear` when it was absent), then
+/// the `bongos` object dropped when the edit made it.
+fn flag_inverse(
+    before: &Diagram,
+    id: &str,
+    old: impl Fn(&NodeMeta) -> Option<DiagramEdit>,
+    clear: DiagramEdit,
+) -> Vec<DiagramEdit> {
+    let Some(node) = find_node(before, id) else {
+        return Vec::new();
+    };
+    let restore = node.bongos.as_ref().and_then(old).unwrap_or(clear);
+    let mut inverse = vec![restore];
+    if node.bongos.is_none() {
+        inverse.push(DiagramEdit::DropEmptyNodeMeta { id: id.to_string() });
+    }
+    inverse
+}
+
+/// The edits that undo `edit`, given `before`, the diagram `edit` is applied to. Applying `edit` and
+/// then these gives back the same file byte for byte. Empty when `edit` would not apply to `before`
+/// (its target is missing or its id is taken) or changes nothing it could restore.
+pub fn invert(edit: &DiagramEdit, before: &Diagram) -> Vec<DiagramEdit> {
+    match edit {
+        DiagramEdit::Nudge { id, .. } | DiagramEdit::MoveTo { id, .. } => find_node(before, id)
+            .map_or_else(Vec::new, |node| {
+                vec![DiagramEdit::SetPosition {
+                    id: id.clone(),
+                    x: node.x.clone(),
+                    y: node.y.clone(),
+                }]
+            }),
+        DiagramEdit::Place { id, .. } | DiagramEdit::SetBounds { id, .. } => find_node(before, id)
+            .map_or_else(Vec::new, |node| {
+                vec![DiagramEdit::SetBounds {
+                    id: id.clone(),
+                    x: node.x.clone(),
+                    y: node.y.clone(),
+                    width: node.width.clone(),
+                    height: node.height.clone(),
+                }]
+            }),
+        DiagramEdit::SetPosition { id, .. } => {
+            find_node(before, id).map_or_else(Vec::new, |node| {
+                vec![DiagramEdit::SetPosition {
+                    id: id.clone(),
+                    x: node.x.clone(),
+                    y: node.y.clone(),
+                }]
+            })
+        }
+        DiagramEdit::SetCollapsed { id, .. } | DiagramEdit::ClearCollapsed { id } => {
+            let name = id.clone();
+            flag_inverse(
+                before,
+                id,
+                |meta| {
+                    meta.collapsed.map(|collapsed| DiagramEdit::SetCollapsed {
+                        id: name.clone(),
+                        collapsed,
+                    })
+                },
+                DiagramEdit::ClearCollapsed { id: id.clone() },
+            )
+        }
+        DiagramEdit::SetPinned { id, .. } | DiagramEdit::ClearPinned { id } => {
+            let name = id.clone();
+            flag_inverse(
+                before,
+                id,
+                |meta| {
+                    meta.pinned.map(|pinned| DiagramEdit::SetPinned {
+                        id: name.clone(),
+                        pinned,
+                    })
+                },
+                DiagramEdit::ClearPinned { id: id.clone() },
+            )
+        }
+        DiagramEdit::SetNote { id, note } => field_inverse(
+            before,
+            id,
+            note,
+            |meta| &meta.note,
+            |id, note| DiagramEdit::SetNote { id, note },
+        ),
+        DiagramEdit::Rebind { id, code } => field_inverse(
+            before,
+            id,
+            code,
+            |meta| &meta.code,
+            |id, code| DiagramEdit::Rebind { id, code },
+        ),
+        DiagramEdit::SetKind { id, kind } => field_inverse(
+            before,
+            id,
+            kind,
+            |meta| &meta.kind,
+            |id, kind| DiagramEdit::SetKind { id, kind },
+        ),
+        DiagramEdit::SetRole { id, role } => field_inverse(
+            before,
+            id,
+            role,
+            |meta| &meta.role,
+            |id, role| DiagramEdit::SetRole { id, role },
+        ),
+        DiagramEdit::SetParent { id, parent } => field_inverse(
+            before,
+            id,
+            parent,
+            |meta| &meta.parent,
+            |id, parent| DiagramEdit::SetParent { id, parent },
+        ),
+        DiagramEdit::SetBoundBy { id, bound_by } => field_inverse(
+            before,
+            id,
+            bound_by,
+            |meta| &meta.bound_by,
+            |id, bound_by| DiagramEdit::SetBoundBy { id, bound_by },
+        ),
+        DiagramEdit::SetText { id, .. } => find_node(before, id).map_or_else(Vec::new, |node| {
+            vec![DiagramEdit::SetText {
+                id: id.clone(),
+                text: node.text.clone(),
+            }]
+        }),
+        DiagramEdit::SetLabel { id, .. } => {
+            let old = match (find_node(before, id), find_edge(before, id)) {
+                (Some(node), _) => node.label.clone(),
+                (None, Some(edge)) => edge.label.clone(),
+                (None, None) => return Vec::new(),
+            };
+            vec![DiagramEdit::SetLabel {
+                id: id.clone(),
+                label: old,
+            }]
+        }
+        DiagramEdit::SetEdgeStyle { id, style } => {
+            let Some(edge) = find_edge(before, id) else {
+                return Vec::new();
+            };
+            let old = edge.bongos.as_ref().and_then(|meta| meta.style.clone());
+            let mut inverse = vec![DiagramEdit::SetEdgeStyle {
+                id: id.clone(),
+                style: old,
+            }];
+            if style.is_some() && edge.bongos.is_none() {
+                inverse.push(DiagramEdit::DropEmptyEdgeMeta { id: id.clone() });
+            }
+            inverse
+        }
+        DiagramEdit::ReverseEdge { id } => find_edge(before, id).map_or_else(Vec::new, |_| {
+            vec![DiagramEdit::ReverseEdge { id: id.clone() }]
+        }),
+        DiagramEdit::SetEdgeEnds { id, .. } => {
+            find_edge(before, id).map_or_else(Vec::new, |edge| {
+                vec![DiagramEdit::SetEdgeEnds {
+                    id: id.clone(),
+                    from: edge.from_end.clone(),
+                    to: edge.to_end.clone(),
+                }]
+            })
+        }
+        DiagramEdit::SetDirection { direction } => {
+            let old = before
+                .bongos
+                .as_ref()
+                .and_then(|meta| meta.direction.clone());
+            diagram_inverse(
+                before,
+                direction.is_some(),
+                DiagramEdit::SetDirection { direction: old },
+            )
+        }
+        DiagramEdit::SetTitle { title } => {
+            let old = before.bongos.as_ref().and_then(|meta| meta.title.clone());
+            diagram_inverse(
+                before,
+                title.is_some(),
+                DiagramEdit::SetTitle { title: old },
+            )
+        }
+        DiagramEdit::SetDiagramKind { kind } => {
+            let old = before.bongos.as_ref().and_then(|meta| meta.kind.clone());
+            diagram_inverse(
+                before,
+                kind.is_some(),
+                DiagramEdit::SetDiagramKind { kind: old },
+            )
+        }
+        DiagramEdit::RenameNote { old, new } => invert_rename(before, old, new),
+        DiagramEdit::AddNode(added) | DiagramEdit::Restore(added) => {
+            if find_node(before, &added.id).is_some() {
+                Vec::new()
+            } else {
+                vec![DiagramEdit::RemoveNode {
+                    id: added.id.clone(),
+                }]
+            }
+        }
+        DiagramEdit::AddEdge(added) | DiagramEdit::RestoreEdge(added) => {
+            if find_edge(before, &added.id).is_some() {
+                Vec::new()
+            } else {
+                vec![DiagramEdit::RemoveEdge {
+                    id: added.id.clone(),
+                }]
+            }
+        }
+        DiagramEdit::RemoveNode { id } => {
+            let Some(removed) = find_node(before, id) else {
+                return Vec::new();
+            };
+            let mut inverse = vec![DiagramEdit::Restore(removed.clone())];
+            inverse.extend(
+                before
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.from_node == *id || edge.to_node == *id)
+                    .cloned()
+                    .map(DiagramEdit::RestoreEdge),
+            );
+            inverse
+        }
+        DiagramEdit::RemoveEdge { id } => find_edge(before, id).map_or_else(Vec::new, |edge| {
+            vec![DiagramEdit::RestoreEdge(edge.clone())]
+        }),
+        DiagramEdit::DropEmptyNodeMeta { .. }
+        | DiagramEdit::DropEmptyEdgeMeta { .. }
+        | DiagramEdit::DropEmptyDiagramMeta => Vec::new(),
+    }
+}
+
+/// The inverse of an edit of the diagram's `bongos` object: `restore`, then the object dropped when
+/// the edit made it.
+fn diagram_inverse(before: &Diagram, sets: bool, restore: DiagramEdit) -> Vec<DiagramEdit> {
+    let mut inverse = vec![restore];
+    if sets && before.bongos.is_none() {
+        inverse.push(DiagramEdit::DropEmptyDiagramMeta);
+    }
+    inverse
+}
+
+/// The inverse of renaming the note `old` to `new`: the rename the other way, unless a box already
+/// had `new`, in which case each box that had `old` gets it back.
+fn invert_rename(before: &Diagram, old: &str, new: &str) -> Vec<DiagramEdit> {
+    let note_of = |node: &Node| node.bongos.as_ref().and_then(|meta| meta.note.clone());
+    let had_new = before
+        .nodes
+        .iter()
+        .any(|node| note_of(node).as_deref() == Some(new));
+    if !had_new {
+        return vec![DiagramEdit::RenameNote {
+            old: new.to_string(),
+            new: old.to_string(),
+        }];
+    }
+    before
+        .nodes
+        .iter()
+        .filter(|node| note_of(node).as_deref() == Some(old))
+        .map(|node| DiagramEdit::SetNote {
+            id: node.id.clone(),
+            note: Some(old.to_string()),
+        })
+        .collect()
+}
+
+/// The edits that undo `edits` applied in order to `before`: the inverse of each edit, last edit
+/// first. An error when an edit does not apply.
+pub fn invert_all(edits: &[DiagramEdit], before: &Diagram) -> Result<Vec<DiagramEdit>, EditError> {
+    let mut current = before.clone();
+    let mut inverses = Vec::new();
+    for edit in edits {
+        let inverse = invert(edit, &current);
+        apply(&mut current, edit)?;
+        inverses.push(inverse);
+    }
+    Ok(inverses.into_iter().rev().flatten().collect())
+}
+
+#[cfg(test)]
+#[path = "store_edit_tests.rs"]
+mod tests;
