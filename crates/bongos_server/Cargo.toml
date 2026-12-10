@@ -42,6 +42,9 @@ workspace.workspace = true
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
 [dev-dependencies]
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
