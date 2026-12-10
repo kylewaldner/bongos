@@ -21,6 +21,7 @@ pub mod path_link;
 mod persistence;
 pub mod searchable;
 pub mod security_modal;
+pub mod session_buffers;
 pub mod session_projects;
 mod status_bar;
 pub mod tasks;
@@ -42,7 +43,10 @@ pub use path_list::{PathList, SerializedPathList};
 pub use remote::{
     RemoteConnectionIdentity, remote_connection_identity, same_remote_connection_identity,
 };
-pub use session_projects::{SessionProjects, local_project};
+pub use session_buffers::{
+    SessionBuffers, session_buffers, session_buffers_by_recency, set_session_buffers,
+};
+pub use session_projects::{SessionProjects, UnsavedBuffers, local_project};
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -1869,7 +1873,34 @@ impl Workspace {
         open_mode: OpenMode,
         cx: &mut App,
     ) -> Task<anyhow::Result<OpenResult>> {
+        Self::new_local_on_row(
+            abs_paths,
+            None,
+            app_state,
+            requesting_window,
+            env,
+            init,
+            open_mode,
+            cx,
+        )
+    }
+
+    /// [`Workspace::new_local`] that, when the session shares the project of
+    /// these folders, restores the database row `row` instead of the latest
+    /// row for the folders, so several windows on the same folders each get
+    /// their own row back. Without sharing `row` is ignored.
+    pub(crate) fn new_local_on_row(
+        abs_paths: Vec<PathBuf>,
+        row: Option<WorkspaceId>,
+        app_state: Arc<AppState>,
+        requesting_window: Option<WindowHandle<MultiWorkspace>>,
+        env: Option<HashMap<String, String>>,
+        init: Option<Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send>>,
+        open_mode: OpenMode,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<OpenResult>> {
         let project_handle = session_projects::local_project(&abs_paths, &app_state, env, cx);
+        let row = row.filter(|_| SessionProjects::retains(&project_handle, cx));
 
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
@@ -1883,7 +1914,10 @@ impl Workspace {
                 }
             }
 
-            let mut serialized_workspace = db.workspace_for_roots(paths_to_open.as_slice());
+            let mut serialized_workspace = row
+                .and_then(|row| db.workspace_for_id(row))
+                .filter(|workspace| !workspace.paths.is_empty())
+                .or_else(|| db.workspace_for_roots(paths_to_open.as_slice()));
 
             // A window opened on a project that another live window shares
             // must not take over that window's row; it starts on a fresh row.
@@ -3500,13 +3534,65 @@ impl Workspace {
                     })
                     .unwrap_or(false);
 
+            // Unsaved buffers the session holds that no window will show once
+            // this one closes would be lost without a word: ask about them.
+            let quitting = close_intent == CloseIntent::Quit;
+            let orphans =
+                this.update(cx, |this, cx| this.orphaned_session_buffers(quitting, cx))?;
+            if !orphans.is_empty() {
+                let answer = this.update_in(cx, |_, window, cx| {
+                    let detail = orphans
+                        .iter()
+                        .map(|buffer| session_buffer_name(buffer, cx))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let message = if orphans.len() == 1 {
+                        "Save the changes to a buffer kept by the session?".to_string()
+                    } else {
+                        format!(
+                            "Save the changes to {} buffers kept by the session?",
+                            orphans.len()
+                        )
+                    };
+                    window.prompt(
+                        PromptLevel::Warning,
+                        &message,
+                        Some(&detail),
+                        &["Save All", "Discard", "Cancel"],
+                        cx,
+                    )
+                })?;
+                match answer.await {
+                    Ok(0) => {
+                        let saves = this.update(cx, |this, cx| {
+                            this.save_session_buffers(orphans.clone(), cx)
+                        })?;
+                        for save in saves {
+                            save.await?;
+                        }
+                    }
+                    Ok(1) => {
+                        cx.update(|_, cx| {
+                            SessionProjects::forget_kept_buffers(&orphans, cx);
+                            if let Some(provider) = session_buffers(cx) {
+                                provider.discard(&orphans, cx);
+                            }
+                        })?;
+                    }
+                    _ => return Ok(false),
+                }
+            }
+
             // Closing one window of a project the session keeps alive loses
-            // nothing: the session holds the dirty buffers, so there is no
-            // save prompt. The last window still goes through the usual path,
-            // so its edits are saved for the next launch.
+            // nothing while another open window shows the same project: the
+            // session holds the dirty buffers, so there is no save prompt.
+            // The project's last window still goes through the usual path,
+            // so its edits are saved, or kept by hot exit, for the next launch.
             let kept_by_session = close_intent == CloseIntent::CloseWindow
                 && !save_last_workspace
-                && this.update(cx, |this, cx| this.keep_dirty_items_in_session(cx))?;
+                && this.update(cx, |this, cx| {
+                    this.project_shown_elsewhere(cx) && this.keep_dirty_items_in_session(cx)
+                })?;
 
             let save_result = if kept_by_session {
                 Ok(true)
@@ -3534,6 +3620,126 @@ impl Workspace {
 
             save_result
         })
+    }
+
+    /// The other workspaces that stay open, of any window.
+    fn other_open_workspaces(&self, cx: &Context<Self>) -> Vec<Entity<Workspace>> {
+        let this = cx.entity_id();
+        self.app_state
+            .workspace_store
+            .read(cx)
+            .workspaces()
+            .filter_map(|workspace| workspace.upgrade())
+            .filter(|workspace| workspace.entity_id() != this && !workspace.read(cx).removing)
+            .collect()
+    }
+
+    /// Whether another workspace that stays open shows this workspace's project.
+    fn project_shown_elsewhere(&self, cx: &Context<Self>) -> bool {
+        self.other_open_workspaces(cx)
+            .iter()
+            .any(|workspace| workspace.read(cx).project == self.project)
+    }
+
+    /// The ids of the project items this workspace's items show.
+    fn shown_project_item_ids(&self, cx: &App) -> HashSet<EntityId> {
+        self.panes
+            .iter()
+            .flat_map(|pane| {
+                pane.read(cx)
+                    .items()
+                    .flat_map(|item| item.project_item_model_ids(cx))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Unsaved buffers held by the session (its kept buffers and the shared
+    /// projects' kept buffers) that nothing will offer to save once this
+    /// workspace closes: this workspace shows no item of them, and no other
+    /// workspace will either. When quitting every workspace closes, so only
+    /// buffers that another workspace's own save prompt covers are left out;
+    /// otherwise a buffer stays reachable through any workspace that stays open
+    /// on a project holding it. Empty while no session is active.
+    fn orphaned_session_buffers(
+        &self,
+        quitting: bool,
+        cx: &Context<Self>,
+    ) -> Vec<Entity<language::Buffer>> {
+        let mut orphans = SessionProjects::dirty_kept_buffers(cx);
+        for buffer in session_buffers_by_recency(cx) {
+            if buffer.read(cx).is_dirty() && !orphans.contains(&buffer) {
+                orphans.push(buffer);
+            }
+        }
+        if orphans.is_empty() {
+            return orphans;
+        }
+        let shown_here = self.shown_project_item_ids(cx);
+        orphans.retain(|buffer| !shown_here.contains(&buffer.entity_id()));
+        let others = self.other_open_workspaces(cx);
+        if quitting {
+            let shown_elsewhere = others
+                .iter()
+                .flat_map(|workspace| workspace.read(cx).shown_project_item_ids(cx))
+                .collect::<HashSet<_>>();
+            orphans.retain(|buffer| !shown_elsewhere.contains(&buffer.entity_id()));
+        } else {
+            let mut projects = Vec::<Entity<Project>>::new();
+            for workspace in &others {
+                let project = workspace.read(cx).project.clone();
+                if !projects.contains(&project) {
+                    projects.push(project);
+                }
+            }
+            let reachable = projects
+                .iter()
+                .flat_map(|project| project.read(cx).opened_buffers(cx))
+                .map(|buffer| buffer.entity_id())
+                .collect::<HashSet<_>>();
+            orphans.retain(|buffer| !reachable.contains(&buffer.entity_id()));
+        }
+        orphans
+    }
+
+    /// Saves session buffers through a project that holds them. A buffer that
+    /// no live project holds cannot be saved, and fails the close.
+    fn save_session_buffers(
+        &self,
+        buffers: Vec<Entity<language::Buffer>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<Result<()>>> {
+        let mut projects = vec![self.project.clone()];
+        for project in SessionProjects::projects(cx).into_iter().chain(
+            self.other_open_workspaces(cx)
+                .iter()
+                .map(|workspace| workspace.read(cx).project.clone()),
+        ) {
+            if !projects.contains(&project) {
+                projects.push(project);
+            }
+        }
+        buffers
+            .into_iter()
+            .map(|buffer| {
+                let project = projects.iter().find(|project| {
+                    project
+                        .read(cx)
+                        .opened_buffers(cx)
+                        .iter()
+                        .any(|opened| opened == &buffer)
+                });
+                match project {
+                    Some(project) => {
+                        project.update(cx, |project, cx| project.save_buffer(buffer, cx))
+                    }
+                    None => {
+                        let name = session_buffer_name(&buffer, cx);
+                        Task::ready(Err(anyhow!("no open project can save {name}")))
+                    }
+                }
+            })
+            .collect()
     }
 
     /// Hands this workspace's dirty items to the session when its project is
@@ -9393,6 +9599,16 @@ pub async fn last_session_workspace_locations(
         .log_err()
 }
 
+/// How a save prompt names a buffer the session keeps: its path, or
+/// "untitled" for a buffer with no file.
+fn session_buffer_name(buffer: &Entity<language::Buffer>, cx: &App) -> String {
+    buffer
+        .read(cx)
+        .file()
+        .map(|file| file.full_path(cx).to_string_lossy().into_owned())
+        .unwrap_or_else(|| "untitled".to_string())
+}
+
 pub async fn restore_multiworkspace(
     multi_workspace: SerializedMultiWorkspace,
     app_state: Arc<AppState>,
@@ -9409,9 +9625,12 @@ pub async fn restore_multiworkspace(
         })
         .await
     } else {
+        // With shared projects, two windows of the last session on the same
+        // folders each come back on their own row.
         cx.update(|cx| {
-            Workspace::new_local(
+            Workspace::new_local_on_row(
                 active_workspace.paths.paths().to_vec(),
+                Some(active_workspace.workspace_id),
                 app_state.clone(),
                 None,
                 None,
