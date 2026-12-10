@@ -1400,6 +1400,308 @@ async fn arrows_stay_attached_when_a_box_moves(cx: &mut TestAppContext) {
     );
 }
 
+// Kinds and groups.
+
+use crate::actions::{Collapse, SetKind};
+use crate::paint::Shape;
+use bongos_diagram_model::Kind;
+
+/// Makes the pick of the tab answer with the choice at `index`.
+fn pick_index(view: &Entity<DiagramView>, index: usize, cx: &mut VisualTestContext) {
+    view.update(cx, |view, _| {
+        view.set_edge_picker(Some(Box::new(move |_| Some(index))));
+    });
+}
+
+fn kind_of(node: &Node) -> Option<Kind> {
+    node.bongos.as_ref().and_then(|meta| meta.kind.clone())
+}
+
+fn parent_id(node: &Node) -> Option<String> {
+    node.bongos.as_ref().and_then(|meta| meta.parent.clone())
+}
+
+fn shape_of(view: &Entity<DiagramView>, id: &str, cx: &mut VisualTestContext) -> Shape {
+    view.read_with(cx, |view, _| {
+        view.scene
+            .boxes
+            .iter()
+            .find(|scene_box| scene_box.id.as_ref() == id)
+            .unwrap()
+            .shape
+    })
+}
+
+/// Adds a box `id` at `x` in the tab.
+fn add_box(view: &Entity<DiagramView>, id: &str, x: i64, cx: &mut VisualTestContext) {
+    let node = boxed(id, x);
+    view.update(cx, |view, cx| {
+        commit(view, "add box", vec![DiagramEdit::AddNode(node)], cx).unwrap();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+}
+
+fn select_ids(view: &Entity<DiagramView>, ids: &[&str], cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        select::clear(view, cx);
+        for id in ids {
+            select::toggle(view, id, cx);
+        }
+    });
+}
+
+#[gpui::test]
+async fn kinds_setting_db_changes_the_shape_and_writes_kind(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    assert_eq!(shape_of(&view, "a", cx), Shape::Plain);
+    select_ids(&view, &["a"], cx);
+    pick_index(&view, 2, cx);
+    key_action(cx, SetKind);
+
+    assert_eq!(shape_of(&view, "a", cx), Shape::Db);
+    assert_eq!(kind_of(&node_of(&view, "a", cx)), Some(Kind::Db));
+    let written = on_disk(&task);
+    let node = written.nodes.iter().find(|node| node.id == "a").unwrap();
+    assert_eq!(kind_of(node), Some(Kind::Db));
+    assert_eq!(history_len(&task, cx), 1);
+}
+
+#[gpui::test]
+async fn kinds_none_clears_the_kind(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    select_ids(&view, &["a"], cx);
+    pick_index(&view, 2, cx);
+    key_action(cx, SetKind);
+    pick_index(&view, 5, cx);
+    key_action(cx, SetKind);
+
+    assert_eq!(kind_of(&node_of(&view, "a", cx)), None);
+    assert_eq!(shape_of(&view, "a", cx), Shape::Plain);
+    let written = on_disk(&task);
+    let node = written.nodes.iter().find(|node| node.id == "a").unwrap();
+    assert_eq!(kind_of(node), None);
+    assert_eq!(history_len(&task, cx), 2);
+}
+
+#[gpui::test]
+async fn kinds_ctrl_k_in_a_title_edit_commits_the_title_then_opens_the_pick(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    start_edit(&view, "a", cx);
+    type_text(&view, " one", cx);
+    pick_index(&view, 0, cx);
+    cx.simulate_keystrokes("ctrl-k");
+    cx.run_until_parked();
+
+    assert!(!view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    let node = node_of(&view, "a", cx);
+    assert_eq!(node.text.as_deref(), Some("# Box a one"));
+    assert_eq!(kind_of(&node), Some(Kind::Service));
+    assert_eq!(history_len(&task, cx), 2, "the title and the kind");
+    let written = on_disk(&task);
+    let node = written.nodes.iter().find(|node| node.id == "a").unwrap();
+    assert_eq!(kind_of(node), Some(Kind::Service));
+}
+
+/// Three boxes grouped by the action, the title of the group in edit mode.
+fn grouped<'a>(
+    cx: &'a mut TestAppContext,
+    temp: &TempDir,
+) -> (PathBuf, Entity<DiagramView>, &'a mut VisualTestContext) {
+    let (task, view, cx) = open_flat(cx, temp);
+    add_box(&view, "c", 440, cx);
+    select_ids(&view, &["a", "b", "c"], cx);
+    key_action(cx, Group);
+    (task, view, cx)
+}
+
+#[gpui::test]
+async fn groups_group_on_three_boxes_makes_a_group_containing_them(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = grouped(cx, &temp);
+
+    let group = node_of(&view, "n1", cx);
+    assert_eq!(group.node_type, NodeType::Group);
+    for id in ["a", "b", "c"] {
+        let member = node_of(&view, id, cx);
+        assert_eq!(parent_id(&member).as_deref(), Some("n1"), "{id}");
+        assert!(group.x() < member.x() && group.y() < member.y());
+        assert!(group.x() + group.width() > member.x() + member.width());
+        assert!(group.y() + group.height() > member.y() + member.height());
+    }
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n1"));
+    assert_eq!(
+        history_len(&task, cx),
+        2,
+        "the box c, then one step to group"
+    );
+    let written = on_disk(&task);
+    assert_eq!(
+        written
+            .nodes
+            .iter()
+            .filter(|node| parent_id(node).as_deref() == Some("n1"))
+            .count(),
+        3
+    );
+}
+
+#[gpui::test]
+async fn groups_group_with_nothing_selected_activates_the_group_tool(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_flat(cx, &temp);
+    key_action(cx, Group);
+    assert_eq!(active_tool(&view, cx), tools::Tool::Group);
+    assert_eq!(box_count(&view, cx), 2);
+}
+
+#[gpui::test]
+async fn groups_the_group_tool_drag_makes_a_group_of_the_boxes_inside(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    add_box(&view, "c", 440, cx);
+    key_action(cx, Group);
+    drag_between(&view, (-20.0, -50.0), (400.0, 100.0), Modifiers::none(), cx);
+
+    let (a, b, c) = (
+        node_of(&view, "a", cx),
+        node_of(&view, "b", cx),
+        node_of(&view, "c", cx),
+    );
+    assert_eq!(parent_id(&a).as_deref(), Some("n1"));
+    assert_eq!(parent_id(&b).as_deref(), Some("n1"));
+    assert_eq!(parent_id(&c), None, "a box outside stays out");
+    let group = node_of(&view, "n1", cx);
+    assert_eq!((group.x(), group.y()), (-20.0, -50.0));
+    assert_eq!(editing_id(&view, cx).as_deref(), Some("n1"));
+    assert_eq!(history_len(&task, cx), 2);
+}
+
+#[gpui::test]
+async fn groups_moving_the_group_moves_its_members_in_one_step(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = grouped(cx, &temp);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let before = history_len(&task, cx);
+    let (group, a) = (node_of(&view, "n1", cx), node_of(&view, "a", cx));
+
+    // Press in the title band of the group, which holds no member.
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    };
+    let (x, y) = (group.x() + 10.0, group.y() + 10.0);
+    drag_between(&view, (x, y), (x + 30.0, y + 40.0), alt, cx);
+
+    for id in ["n1", "a", "b", "c"] {
+        let before = if id == "n1" { &group } else { &a };
+        let moved = node_of(&view, id, cx);
+        if id == "n1" || id == "a" {
+            assert_eq!(moved.x(), before.x() + 30.0, "{id}");
+            assert_eq!(moved.y(), before.y() + 40.0, "{id}");
+        }
+    }
+    assert_eq!(node_of(&view, "b", cx).x(), 250.0);
+    assert_eq!(node_of(&view, "c", cx).x(), 470.0);
+    assert_eq!(history_len(&task, cx), before + 1);
+    assert_eq!(
+        parent_id(&node_of(&view, "a", cx)).as_deref(),
+        Some("n1"),
+        "the members stay members"
+    );
+}
+
+#[gpui::test]
+async fn groups_collapsing_hides_the_members_and_redirects_the_arrows(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    add_box(&view, "c", 440, cx);
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "connect",
+            vec![DiagramEdit::AddEdge(Edge::new("e1", "b", "c"))],
+            cx,
+        )
+        .unwrap();
+    });
+    select_ids(&view, &["a", "b"], cx);
+    key_action(cx, Group);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    select_ids(&view, &["n1"], cx);
+    view.update(cx, |view, cx| {
+        view.select_box(Some("n1".to_string()), false, cx)
+    });
+    key_action(cx, Collapse);
+
+    let (ids, edge_start, frame) = view.read_with(cx, |view, _| {
+        let ids: Vec<String> = view
+            .scene
+            .boxes
+            .iter()
+            .map(|scene_box| scene_box.id.to_string())
+            .collect();
+        let frame = view
+            .scene
+            .boxes
+            .iter()
+            .find(|scene_box| scene_box.id.as_ref() == "n1")
+            .unwrap()
+            .rect;
+        let edges = &view.scene.edges;
+        assert_eq!(edges.len(), 1, "the arrow stays");
+        (ids, edges[0].points[0], frame)
+    });
+    assert!(!ids.iter().any(|id| id == "a" || id == "b"));
+    assert!(ids.iter().any(|id| id == "n1") && ids.iter().any(|id| id == "c"));
+    assert!(
+        edge_start.x >= frame.x - 1.0 && edge_start.x <= frame.right() + 1.0,
+        "the arrow runs from the collapsed group"
+    );
+    let written = on_disk(&task);
+    let group = written.nodes.iter().find(|node| node.id == "n1").unwrap();
+    assert!(
+        group
+            .bongos
+            .as_ref()
+            .is_some_and(|meta| meta.is_collapsed())
+    );
+}
+
+#[gpui::test]
+async fn groups_a_third_nesting_level_is_refused(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_flat(cx, &temp);
+    select_ids(&view, &["a"], cx);
+    key_action(cx, Group);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    // The group n1 holds a. Wrap n1 and b in an outer group n2: n1 is one level in.
+    select_ids(&view, &["n1", "b"], cx);
+    key_action(cx, Group);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(parent_id(&node_of(&view, "n1", cx)).as_deref(), Some("n2"));
+    let count = box_count(&view, cx);
+
+    // Wrapping n2 would put n1 three deep; wrapping n1 would too, inside n2.
+    select_ids(&view, &["n2"], cx);
+    key_action(cx, Group);
+    assert_eq!(box_count(&view, cx), count, "n2 holds a group");
+    select_ids(&view, &["n1"], cx);
+    key_action(cx, Group);
+    assert_eq!(box_count(&view, cx), count, "n1 is nested already");
+    assert_eq!(parent_id(&node_of(&view, "n1", cx)).as_deref(), Some("n2"));
+    assert!(!view.read_with(cx, |view, _| title_edit::is_editing(view)));
+}
 // Arranging.
 
 use super::arrange;

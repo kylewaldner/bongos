@@ -113,6 +113,11 @@ pub fn overlay(view: &DiagramView, cx: &Context<DiagramView>) -> Option<AnyEleme
     Some(layer.into_any_element())
 }
 
+/// Draws `rect` as the frame of the gesture going on (a group being drawn).
+pub(super) fn show_preview(view: &mut DiagramView, rect: Rect) {
+    view.freeform.pointer.preview = Some(Preview { rect, band: false });
+}
+
 /// The guides of the snap going on.
 pub fn guides(view: &DiagramView) -> &[Guide] {
     &view.freeform.pointer.guides
@@ -139,7 +144,8 @@ pub fn press(
         Tool::Text if view.box_at(event.position).is_none() => Box::new(TextGesture),
         Tool::Select | Tool::Text => Box::new(SelectGesture::default()),
         Tool::Arrow => Box::new(arrows::ArrowGesture::default()),
-        Tool::Group | Tool::Note => return false,
+        Tool::Group => Box::new(super::groups::GroupGesture::default()),
+        Tool::Note => return false,
     };
     if !gesture.press(view, event, window, cx) {
         return false;
@@ -214,7 +220,7 @@ pub(super) fn past_threshold(start: gpui::Point<Pixels>, now: gpui::Point<Pixels
 }
 
 /// The rectangle with the corners `a` and `b`.
-fn spanning(a: Point, b: Point) -> Rect {
+pub(super) fn spanning(a: Point, b: Point) -> Rect {
     Rect {
         x: a.x.min(b.x),
         y: a.y.min(b.y),
@@ -267,7 +273,7 @@ fn neighbors(view: &DiagramView, except: &[String]) -> Vec<(String, Rect)> {
         .collect()
 }
 
-fn rounded(rect: Rect) -> (i64, i64, i64, i64) {
+pub(super) fn rounded(rect: Rect) -> (i64, i64, i64, i64) {
     (
         rect.x.round() as i64,
         rect.y.round() as i64,
@@ -775,6 +781,33 @@ fn drop_move(
                 x,
                 y,
             });
+        }
+    }
+    // What a collapsed group holds is not in the scene, and moves with it all the same.
+    for root in roots {
+        let before = origins.iter().find(|(id, _)| id == root);
+        let after = target.iter().find(|(id, _)| id == root);
+        let (Some((_, before)), Some((_, after))) = (before, after) else {
+            continue;
+        };
+        let (dx, dy) = (
+            rounded(*after).0 - rounded(*before).0,
+            rounded(*after).1 - rounded(*before).1,
+        );
+        if dx == 0 && dy == 0 {
+            continue;
+        }
+        for id in with_contents(&shown, std::slice::from_ref(root)) {
+            let hidden = !origins.iter().any(|(other, _)| *other == id);
+            if let Some(node) = shown.nodes.iter().find(|node| node.id == id)
+                && hidden
+            {
+                edits.push(DiagramEdit::MoveTo {
+                    id,
+                    x: node.x().round() as i64 + dx,
+                    y: node.y().round() as i64 + dy,
+                });
+            }
         }
     }
     // Group membership: what a root joins or leaves; a box inside a group that moves with it stays.
