@@ -68,3 +68,21 @@ pub fn outlives_windows(cx: &App) -> bool {
     cx.try_global::<OutlivesWindows>()
         .is_some_and(|outlives| outlives.0)
 }
+
+#[derive(Default)]
+struct QuitAnswered(bool);
+
+impl Global for QuitAnswered {}
+
+/// Says that the person already answered what quitting does with every unsaved buffer (saved
+/// them, discarded them, or chose to keep them in recovery files), so closing the workspaces for
+/// the quit asks nothing more.
+pub fn set_quit_answered(answered: bool, cx: &mut App) {
+    cx.default_global::<QuitAnswered>().0 = answered;
+}
+
+/// Whether the quit under way was already answered; false unless set.
+pub fn quit_answered(cx: &App) -> bool {
+    cx.try_global::<QuitAnswered>()
+        .is_some_and(|answered| answered.0)
+}

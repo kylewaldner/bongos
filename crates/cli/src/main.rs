@@ -100,7 +100,8 @@ struct Args {
     /// Ask the running bongos to quit
     #[arg(long, conflicts_with_all = ["daemon", "status"])]
     quit: bool,
-    /// With `--quit`, quit without asking about unsaved work or running tasks
+    /// With `--quit`, quit without asking about unsaved work or running tasks; unsaved changes
+    /// stay in recovery files
     #[arg(long, requires = "quit")]
     force: bool,
     /// Sets a custom directory for all user data (e.g., database, extensions, logs).
@@ -269,35 +270,53 @@ fn status_line(pid: u32, windows: usize) -> String {
     format!("bongos is running (pid {pid}, {windows} {noun})")
 }
 
-/// What quitting would lose, one line per kind.
+/// What quitting would lose, as the client prints it.
 fn quit_blockers_text(summary: &bongos_server_model::QuitSummary) -> String {
-    let mut lines = Vec::new();
-    if !summary.unsaved_buffers.is_empty() {
-        lines.push(format!(
-            "unsaved changes in: {}",
-            summary.unsaved_buffers.join(", ")
-        ));
-    }
-    if summary.running_tasks > 0 {
-        lines.push(format!("{} running task(s)", summary.running_tasks));
-    }
-    if summary.running_chats > 0 {
-        lines.push(format!("{} running chat(s)", summary.running_chats));
-    }
     format!(
-        "Quitting bongos ({} window(s)) would lose:\n  {}",
-        summary.windows,
-        lines.join("\n  ")
+        "bongos has work that quitting would lose: {}",
+        summary.text()
     )
 }
 
-/// Asks whether to quit anyway. `false` when no one can be asked.
-fn confirm_quit() -> bool {
-    dialoguer::Confirm::new()
-        .with_prompt("Quit anyway?")
-        .default(false)
+/// The choices of the terminal's quit question, in the order shown; the first is the default.
+const QUIT_CHOICES: [(&str, bongos_server_model::QuitChoice); 3] = [
+    ("Cancel", bongos_server_model::QuitChoice::Cancel),
+    (
+        "Save all and quit",
+        bongos_server_model::QuitChoice::SaveAll,
+    ),
+    (
+        "Quit discarding unsaved changes",
+        bongos_server_model::QuitChoice::Discard,
+    ),
+];
+
+/// The answer to the list: asked in an interactive terminal (cancel by default, and when the
+/// question fails), `None` when no one can be asked, so the client only prints the list and the
+/// instance answers with exit code 1.
+fn quit_answer(
+    interactive: bool,
+    ask: impl FnOnce() -> Option<usize>,
+) -> Option<bongos_server_model::QuitChoice> {
+    if !interactive {
+        return None;
+    }
+    let choice = ask()
+        .and_then(|index| QUIT_CHOICES.get(index))
+        .map_or(bongos_server_model::QuitChoice::Cancel, |(_, choice)| {
+            *choice
+        });
+    Some(choice)
+}
+
+/// Asks in the terminal what to do with the list; `None` when the question fails.
+fn ask_quit_choice() -> Option<usize> {
+    dialoguer::Select::new()
+        .with_prompt("Quit bongos?")
+        .items(&QUIT_CHOICES.map(|(label, _)| label))
+        .default(0)
         .interact()
-        .unwrap_or(false)
+        .ok()
 }
 
 /// Parses a path containing a position (e.g. `path:line:column`)
@@ -641,6 +660,25 @@ mod tests {
             })
         );
         assert!(Args::try_parse_from(["bongos", "--force"]).is_err());
+    }
+
+    #[test]
+    fn quit_list_is_asked_only_in_an_interactive_terminal_and_cancels_by_default() {
+        use bongos_server_model::{QuitChoice, QuitSummary};
+        let summary = QuitSummary {
+            unsaved: vec!["a.txt".into()],
+            ..QuitSummary::default()
+        };
+        assert!(quit_blockers_text(&summary).contains("Unsaved: a.txt"));
+        // Without a person to ask nothing is answered: the instance replies with exit code 1.
+        assert_eq!(
+            quit_answer(false, || panic!("a non-interactive client never asks")),
+            None
+        );
+        assert_eq!(quit_answer(true, || Some(0)), Some(QuitChoice::Cancel));
+        assert_eq!(quit_answer(true, || None), Some(QuitChoice::Cancel));
+        assert_eq!(quit_answer(true, || Some(1)), Some(QuitChoice::SaveAll));
+        assert_eq!(quit_answer(true, || Some(2)), Some(QuitChoice::Discard));
     }
 
     #[test]
@@ -1003,12 +1041,12 @@ fn run() -> Result<()> {
                         }
                         CliResponse::QuitBlockers(summary) => {
                             eprintln!("{}", quit_blockers_text(&summary));
-                            let choice = if interactive && confirm_quit() {
-                                bongos_server_model::QuitChoice::Quit
-                            } else {
-                                bongos_server_model::QuitChoice::Cancel
-                            };
-                            tx.send(CliRequest::QuitAnswer(choice))?;
+                            // The instance answers with the exit code. Without a person to ask
+                            // it is 1; the instance may also have its answer already (from its
+                            // window), so a failed send is not an error.
+                            if let Some(choice) = quit_answer(interactive, ask_quit_choice) {
+                                tx.send(CliRequest::QuitAnswer(choice)).ok();
+                            }
                         }
                     }
                 }

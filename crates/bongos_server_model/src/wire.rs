@@ -5,28 +5,49 @@ use serde::{Deserialize, Serialize};
 /// What quitting would lose, shown to the person who asked to quit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuitSummary {
-    /// Names of buffers with unsaved changes.
-    pub unsaved_buffers: Vec<String>,
-    /// How many tasks are running.
-    pub running_tasks: usize,
-    /// How many chats are running.
-    pub running_chats: usize,
-    /// How many windows are open.
-    pub windows: usize,
+    /// Names of the buffers with unsaved changes.
+    pub unsaved: Vec<String>,
+    /// Names of the running chats, which end with the app.
+    pub chats: Vec<String>,
+    /// Names of the live workflow runs.
+    pub runs: Vec<String>,
 }
 
 impl QuitSummary {
     /// Whether quitting would lose nothing.
     pub fn is_empty(&self) -> bool {
-        self.unsaved_buffers.is_empty() && self.running_tasks == 0 && self.running_chats == 0
+        self.unsaved.is_empty() && self.chats.is_empty() && self.runs.is_empty()
+    }
+
+    /// The list on one line, the kinds that have something separated by `; `: `Unsaved: a.txt,
+    /// b.txt; chats: review; runs: build`.
+    pub fn text(&self) -> String {
+        let mut parts = Vec::new();
+        for (label, names) in [
+            ("Unsaved", &self.unsaved),
+            ("chats", &self.chats),
+            ("runs", &self.runs),
+        ] {
+            if !names.is_empty() {
+                parts.push(format!("{label}: {}", names.join(", ")));
+            }
+        }
+        let text = parts.join("; ");
+        let mut chars = text.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect(),
+            None => text,
+        }
     }
 }
 
 /// The answer to a [`QuitSummary`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuitChoice {
-    /// Quit, losing what the summary lists.
-    Quit,
+    /// Save every unsaved buffer, then quit. A save that fails cancels the quit.
+    SaveAll,
+    /// Quit, discarding the unsaved changes.
+    Discard,
     /// Stay running.
     Cancel,
 }
@@ -61,6 +82,22 @@ impl WaitOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_summary_text_lists_what_it_has() {
+        let summary = QuitSummary {
+            unsaved: vec!["a.txt".into(), "b.txt".into()],
+            chats: Vec::new(),
+            runs: vec!["build".into()],
+        };
+        assert_eq!(summary.text(), "Unsaved: a.txt, b.txt; runs: build");
+        let chats_only = QuitSummary {
+            chats: vec!["review".into()],
+            ..QuitSummary::default()
+        };
+        assert_eq!(chats_only.text(), "Chats: review");
+        assert!(QuitSummary::default().is_empty());
+    }
 
     #[test]
     fn wait_outcome_exit_codes() {
