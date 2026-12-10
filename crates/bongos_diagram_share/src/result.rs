@@ -34,6 +34,16 @@ pub struct PublishRequest {
     pub html: String,
     /// Path the skill writes its result to.
     pub result: String,
+    /// When the run started, in seconds since the Unix epoch; a later run that finds the job
+    /// without a result tells its age by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
+    /// The task the diagram belongs to; a later run adopts the result only for the same task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The diagram's slug; a later run adopts the result only for the same diagram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
 }
 
 /// The message that starts the skill for a request file.
@@ -243,6 +253,9 @@ mod tests {
             mode,
             html: "/t/a.html".into(),
             result: "/t/r.json".into(),
+            started: None,
+            task: None,
+            slug: None,
         }
     }
 

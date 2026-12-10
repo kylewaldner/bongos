@@ -471,6 +471,43 @@ async fn a_draft_of_a_human_only_diagram_is_hidden_before_it_exists(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn a_draft_of_a_diagram_whose_manifest_never_parsed_is_hidden_or_refused(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let broken = "[[artifacts]\npath = \n";
+    write(&layout::artifacts_file(&task), broken);
+    let work = work_store(cx, &root);
+    // Waits for the first load; the write itself is refused, as the task has an error badge.
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .ok();
+    let loaded = cx.update(|cx| {
+        work.read(cx)
+            .snapshot()
+            .and_then(|tree| tree.task_by_id("l1").cloned())
+    });
+    let loaded = loaded.expect("the task is loaded");
+    assert!(loaded.artifacts.is_none(), "the manifest did not parse");
+
+    // The diagram counts as human-only, as its snapshot does: a hide is queued, never skipped as
+    // if the diagram were shared, and its refusal reaches the caller.
+    let name = "diagram-draft-flow-3.json";
+    let hide = cx
+        .update(|cx| hide_draft(&work, keyboard(), "l1", "flow", name, cx))
+        .expect("an unreadable manifest makes the diagram human-only");
+    let result = hide.await;
+    assert!(matches!(result, Err(WriteError::Refused(_))), "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(layout::artifacts_file(&task)).unwrap(),
+        broken,
+        "the broken manifest is left as it is"
+    );
+}
+
+#[gpui::test]
 async fn a_draft_is_not_hidden_before_the_work_store_is_loaded(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
