@@ -89,6 +89,8 @@ mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
 #[cfg(test)]
+mod server_restore_tests;
+#[cfg(test)]
 mod supervision_keymap_tests;
 #[cfg(test)]
 mod supervision_view_keymap_tests;
