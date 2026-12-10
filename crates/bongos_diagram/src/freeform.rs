@@ -167,14 +167,14 @@ pub fn overlays(view: &DiagramView, cx: &Context<DiagramView>) -> Vec<AnyElement
 }
 
 /// Runs the workspace's part of the freeform action `action` (the canvas ones are the tab's, through
-/// [`bind`]). True when a part took it; none does yet.
+/// [`bind`]). True when a part took it.
 pub fn handle(
-    _workspace: &mut Workspace,
-    _action: &dyn std::any::Any,
-    _window: &mut Window,
-    _cx: &mut Context<Workspace>,
+    workspace: &mut Workspace,
+    action: &dyn std::any::Any,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
 ) -> bool {
-    false
+    lifecycle::handle(workspace, action, window, cx)
 }
 
 #[cfg(test)]
