@@ -2,12 +2,12 @@
 //! stays active after use until another is chosen or Esc (the diagram's clear-selection action)
 //! goes back to select. Holding space pans with any tool.
 //!
-//! The group tool is the `Group` action's, which a later step may also use to group the selection;
-//! for now it only activates the tool.
+//! The group tool is the `Group` action's with nothing selected; the action itself lives in
+//! [`groups`](super::groups), which wraps a selection.
 
 use gpui::{AnyElement, App, Context, Div, MouseDownEvent};
 
-use crate::actions::{ArrowTool, BoxTool, Group, NoteTool, SelectTool, TextTool};
+use crate::actions::{ArrowTool, BoxTool, NoteTool, SelectTool, TextTool};
 use crate::view::DiagramView;
 
 /// A tool of the palette.
@@ -63,7 +63,6 @@ pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
         .on_action(cx.listener(|this, _: &BoxTool, _, cx| activate(this, Tool::Box, cx)))
         .on_action(cx.listener(|this, _: &TextTool, _, cx| activate(this, Tool::Text, cx)))
         .on_action(cx.listener(|this, _: &ArrowTool, _, cx| activate(this, Tool::Arrow, cx)))
-        .on_action(cx.listener(|this, _: &Group, _, cx| activate(this, Tool::Group, cx)))
         .on_action(cx.listener(|this, _: &NoteTool, _, cx| activate(this, Tool::Note, cx)))
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
             if event.keystroke.key == "space" {

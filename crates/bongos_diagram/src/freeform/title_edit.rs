@@ -90,6 +90,14 @@ pub fn overlay(view: &DiagramView, cx: &Context<DiagramView>) -> Option<AnyEleme
                 if event.keystroke.key == "escape" {
                     commit_focus(this, window, cx);
                     cx.stop_propagation();
+                } else if event.keystroke.key == "k"
+                    && event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.shift
+                {
+                    // C-k commits the title and opens the kind pick, instead of kill-line.
+                    super::kinds::from_title_edit(this, window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .child(session.editor.clone())
