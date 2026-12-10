@@ -485,9 +485,13 @@ async fn test_a_file_of_a_kept_project_opens_on_that_project(cx: &mut TestAppCon
         .await
         .unwrap();
     assert_ne!(project_of(&on_subfolder, cx), project);
-    let outside = open_paths_now(&[path!("/root/a.txt"), path!("/elsewhere/c.txt")], &app_state, cx)
-        .await
-        .unwrap();
+    let outside = open_paths_now(
+        &[path!("/root/a.txt"), path!("/elsewhere/c.txt")],
+        &app_state,
+        cx,
+    )
+    .await
+    .unwrap();
     assert_ne!(project_of(&outside, cx), project);
 }
 
