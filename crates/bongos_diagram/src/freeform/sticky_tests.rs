@@ -131,7 +131,13 @@ fn open_tab<'a>(
     let (view, cx) = cx.add_window_view({
         let task = task.to_path_buf();
         move |_, cx| {
-            let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx);
+            let mut view = DiagramView::new(
+                ViewRow::new("l1", "flow"),
+                task,
+                store,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            );
             view.set_clock(clock);
             view.set_work_store(work);
             view

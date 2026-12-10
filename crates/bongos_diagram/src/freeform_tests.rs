@@ -82,7 +82,15 @@ fn open<'a>(
     });
     let (view, cx) = cx.add_window_view({
         let (task, store) = (task.clone(), store.clone());
-        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx)
+        move |_, cx| {
+            DiagramView::new(
+                ViewRow::new("l1", "flow"),
+                task,
+                store,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            )
+        }
     });
     view.update_in(cx, |view, window, cx| {
         window.focus(&view.focus_handle(cx), cx)
@@ -1016,7 +1024,15 @@ fn open_sketch<'a>(
     });
     let (view, cx) = cx.add_window_view({
         let (task, store) = (task.clone(), store);
-        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx)
+        move |_, cx| {
+            DiagramView::new(
+                ViewRow::new("l1", "flow"),
+                task,
+                store,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            )
+        }
     });
     view.update_in(cx, |view, window, cx| {
         window.focus(&view.focus_handle(cx), cx)
@@ -2033,7 +2049,15 @@ fn tab(
 ) -> (Entity<DiagramView>, VisualTestContext) {
     let (view, vcx) = cx.add_window_view({
         let (task, store, slug) = (task.to_path_buf(), store.clone(), slug.to_string());
-        move |_, cx| DiagramView::new(ViewRow::new("l1", slug), task, store, cx)
+        move |_, cx| {
+            DiagramView::new(
+                ViewRow::new("l1", slug),
+                task,
+                store,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            )
+        }
     });
     let mut vcx = vcx.clone();
     view.update_in(&mut vcx, |view, window, cx| {
