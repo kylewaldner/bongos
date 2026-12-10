@@ -3,7 +3,8 @@
 //! The instance is the process holding an exclusive `flock` on the location's lock file. It keeps
 //! the lock for its whole life (a crash releases it through the kernel), and only the lock holder
 //! removes a socket file left behind and binds the location's datagram socket. A socket file on its
-//! own is never trusted: whether an instance runs is decided by the lock alone.
+//! own never makes an instance: a lock holder only defers to a socket that answers, which covers a
+//! lock file removed while its instance lives.
 //!
 //! A process that finds the lock held connects to the socket, retrying until [`CONNECT_DEADLINE`]
 //! for the holder to bind it (the app and a command line launch can start at the same moment). No
@@ -12,7 +13,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -104,23 +105,30 @@ pub enum Presence {
 
 /// Makes this process the instance at `location`, or connects to the one that is.
 ///
-/// Creates the directory (`0700`) when missing. The lock holder removes a stale socket file and
-/// binds the socket; a bind failure is returned and the lock is freed. Otherwise the socket is
+/// Creates the directory (`0700`) when missing. A lock taken on a file no longer at the lock path is
+/// dropped and the file there now is locked instead. The lock holder connects to a socket that
+/// answers (an instance whose lock file was removed), else removes a stale socket file and binds
+/// the socket; a bind failure is returned and the lock is freed. Otherwise the socket is
 /// connected, retrying until [`CONNECT_DEADLINE`] on `clock`; meanwhile a lock freed by an exiting
 /// instance is taken.
 pub fn claim(location: &InstanceLocation, clock: &dyn Clock) -> io::Result<Claim> {
     create_dir(&location.dir)?;
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&location.lock)?;
+    let mut lock = open_lock(&location.lock)?;
     let deadline = clock.now() + CONNECT_DEADLINE;
     loop {
         if try_lock(&lock)? {
+            // A lock on a file no longer at the path (removed or replaced after it was opened)
+            // guards nothing: open whatever is there now and take that one's lock instead.
+            if !is_at(&lock, &location.lock)? {
+                lock = open_lock(&location.lock)?;
+                continue;
+            }
+            // A lock file removed while its holder lives lets a newcomer lock a fresh file, so a
+            // socket that answers is a live instance: hand off to it rather than replace it.
+            let live = UnixDatagram::unbound()?;
+            if live.connect(&location.socket).is_ok() {
+                return Ok(Claim::Secondary(live));
+            }
             let socket = bind(&location.socket)?;
             return Ok(Claim::Primary(InstanceGuard {
                 socket,
@@ -182,6 +190,27 @@ fn create_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
+fn open_lock(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// Whether `file` is still the file at `path` (same device and inode). `false` when `path` is gone.
+fn is_at(file: &File, path: &Path) -> io::Result<bool> {
+    let open = file.metadata()?;
+    match fs::symlink_metadata(path) {
+        Ok(current) => Ok(open.dev() == current.dev() && open.ino() == current.ino()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Removes whatever is at `path` (only the lock holder calls this) and binds the socket there.
 fn bind(path: &Path) -> io::Result<UnixDatagram> {
     match fs::remove_file(path) {
@@ -222,7 +251,7 @@ mod tests {
     use super::*;
     use crate::location::LocationInputs;
     use std::cell::Cell;
-    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    use std::os::unix::fs::FileTypeExt as _;
     use std::sync::{Arc, Barrier, Condvar, Mutex};
 
     fn location(root: &Path) -> InstanceLocation {
@@ -266,10 +295,16 @@ mod tests {
 
         fn pause(&self, step: Duration) {
             let (bound, changed) = &*self.bound;
-            let mut bound = bound.lock().unwrap();
-            while !*bound {
-                bound = changed.wait(bound).unwrap();
-            }
+            // The timeout is only a hang guard: the primary's bind event normally comes at once.
+            let (bound, timeout) = changed
+                .wait_timeout_while(bound.lock().unwrap(), Duration::from_secs(30), |bound| {
+                    !*bound
+                })
+                .unwrap();
+            assert!(
+                !timeout.timed_out() || *bound,
+                "no primary bound its socket within 30 s"
+            );
             self.now.set(self.now.get() + step);
         }
     }
@@ -439,6 +474,24 @@ mod tests {
         assert_eq!(guards.len(), 1);
         assert_eq!(clients.len(), 1);
         assert_answers(&guards[0], &clients[0]);
+    }
+
+    #[test]
+    fn removed_lock_file_never_yields_a_second_primary() {
+        let root = tempfile::tempdir().unwrap();
+        let location = location(root.path());
+        let guard = primary(claim(&location, &StepClock::default()));
+        fs::remove_file(&location.lock).unwrap();
+        let client = secondary(claim(&location, &StepClock::default()));
+        assert_answers(&guard, &client);
+
+        // A lock on a file that was removed, or replaced by another, guards nothing.
+        let open = File::open(&location.lock).unwrap();
+        assert!(is_at(&open, &location.lock).unwrap());
+        fs::remove_file(&location.lock).unwrap();
+        assert!(!is_at(&open, &location.lock).unwrap());
+        File::create(&location.lock).unwrap();
+        assert!(!is_at(&open, &location.lock).unwrap());
     }
 
     #[test]

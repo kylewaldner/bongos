@@ -280,9 +280,10 @@ fn main() {
         return;
     }
 
-    // Set custom data directory.
-    if let Some(dir) = &args.user_data_dir {
-        paths::set_custom_data_dir(dir);
+    // Set custom data directory: `--user-data-dir`, else `$BONGOS_DATA_DIR`, the same choice the
+    // single instance location makes, so its lock always guards the data directory in use.
+    if let Some(dir) = bongos_server_model::data_dir_override(args.user_data_dir.as_deref()) {
+        paths::set_custom_data_dir(&dir);
     }
 
     // The job roots registry lives in the data directory, so it is opened once that is known.

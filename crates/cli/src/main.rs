@@ -527,8 +527,9 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    // Set custom data directory before any path operations
-    let user_data_dir = args.user_data_dir.clone();
+    // Set custom data directory before any path operations: `--user-data-dir`, else
+    // `$BONGOS_DATA_DIR`, forwarded as `--user-data-dir` to the app this starts.
+    let user_data_dir = bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
     if let Some(dir) = &user_data_dir {
         paths::set_custom_data_dir(dir);
     }
