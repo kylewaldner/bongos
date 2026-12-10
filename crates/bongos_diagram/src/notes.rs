@@ -398,7 +398,7 @@ fn sticky_number(stem: &str) -> Option<u32> {
 }
 
 /// How many numbers a sticky creation tries past the first before giving up.
-const STICKY_TRIES: u32 = 1000;
+pub(crate) const STICKY_TRIES: u32 = 1000;
 
 /// A sticky note just created.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,31 +411,13 @@ pub struct Sticky {
     pub text: String,
 }
 
-/// Creates a new sticky note of the diagram `slug` of the task in `task_dir`:
-/// `notes/<slug>/sticky-<n>.md`, `<n>` one past the highest sticky number listed in the notes
-/// folder or used as a box id in `taken`, with the header of a box note (its box is `sticky-<n>`,
-/// so [`read_notes`] gives it to the box with that id). The folder is made when it is missing.
-///
-/// The file is written by [`write_new`](crate::write_new::write_new), which never replaces a
-/// file: when another writer (a second tab, an agent) took `<n>` after the listing, the write
-/// fails with `AlreadyExists` and the next number is tried, so no note is ever replaced. Any
-/// other failure leaves no note and no temporary file. Reads and writes the disk; call it off the
-/// main thread.
-pub fn create_sticky(task_dir: &Path, slug: &str, taken: &[String]) -> io::Result<Sticky> {
-    create_sticky_with(task_dir, slug, taken, &|| Ok(()), &|path, bytes| {
-        crate::write_new::write_new(path, bytes)
-    })
-}
-
-/// [`create_sticky`] with seams for tests: `after_listing` runs once the folder is listed, before
-/// any write, and `write` is the no-replace write.
-pub(crate) fn create_sticky_with(
+/// The notes folder of the diagram `slug` and the highest sticky number listed in it or used as a
+/// box id in `taken` (0 when there is none). A missing folder lists nothing. Reads the disk.
+pub(crate) fn list_stickies(
     task_dir: &Path,
     slug: &str,
     taken: &[String],
-    after_listing: &dyn Fn() -> io::Result<()>,
-    write: &dyn Fn(&Path, &[u8]) -> io::Result<()>,
-) -> io::Result<Sticky> {
+) -> io::Result<(PathBuf, u32)> {
     let folder_key = format!("{NOTES_DIR}/{slug}");
     let folder = note_file(task_dir, &folder_key).ok_or_else(|| {
         io::Error::new(
@@ -463,11 +445,15 @@ pub(crate) fn create_sticky_with(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    after_listing()?;
-    std::fs::create_dir_all(&folder)?;
-    let diagram = crate::store::disk::canvas_key(slug);
-    let mut number = highest;
-    for _ in 0..=STICKY_TRIES {
+    Ok((folder, highest))
+}
+
+/// The first sticky note of the diagram `slug` numbered past `after` whose id is not in `taken`:
+/// its number and the note to write, with the header of a box note (its box is `sticky-<n>`, so
+/// [`read_notes`] gives it to the box with that id).
+pub(crate) fn next_sticky(slug: &str, after: u32, taken: &[String]) -> io::Result<(u32, Sticky)> {
+    let mut number = after;
+    loop {
         number = number
             .checked_add(1)
             .ok_or_else(|| io::Error::other("no sticky note number is left"))?;
@@ -475,24 +461,65 @@ pub(crate) fn create_sticky_with(
         if taken.contains(&id) {
             continue;
         }
-        let path = note_path(slug, &id);
         let header = NoteHeader {
-            diagram: diagram.clone(),
+            diagram: crate::store::disk::canvas_key(slug),
             box_id: id.clone(),
             code: None,
             hunks: Vec::new(),
         };
         let text = new_note(&format!("Sticky {number}"), &header);
-        match write(&folder.join(format!("{id}.md")), text.as_bytes()) {
-            Ok(()) => return Ok(Sticky { id, path, text }),
+        let path = note_path(slug, &id);
+        return Ok((number, Sticky { id, path, text }));
+    }
+}
+
+/// The error of a sticky creation that tried [`STICKY_TRIES`] numbers past the first, all taken.
+pub(crate) fn stickies_taken() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "every sticky note number tried was taken",
+    )
+}
+
+/// Creates a new sticky note of the diagram `slug` of the task in `task_dir`, with no manifest
+/// entry: `notes/<slug>/sticky-<n>.md`, `<n>` one past the highest sticky number listed in the
+/// notes folder or used as a box id in `taken` (see [`next_sticky`]). The folder is made when it
+/// is missing. The tab writes its sticky notes through the work store instead, so a note of a
+/// human-only diagram is hidden before it appears; this is the same numbering on its own.
+///
+/// The file is written by [`write_new`](crate::write_new::write_new), which never replaces a
+/// file: when another writer (a second tab, an agent) took `<n>` after the listing, the write
+/// fails with `AlreadyExists` and the next number is tried, so no note is ever replaced. Any
+/// other failure leaves no note and no temporary file. Reads and writes the disk; call it off the
+/// main thread.
+pub fn create_sticky(task_dir: &Path, slug: &str, taken: &[String]) -> io::Result<Sticky> {
+    create_sticky_with(task_dir, slug, taken, &|| Ok(()), &|path, bytes| {
+        crate::write_new::write_new(path, bytes)
+    })
+}
+
+/// [`create_sticky`] with seams for tests: `after_listing` runs once the folder is listed, before
+/// any write, and `write` is the no-replace write.
+pub(crate) fn create_sticky_with(
+    task_dir: &Path,
+    slug: &str,
+    taken: &[String],
+    after_listing: &dyn Fn() -> io::Result<()>,
+    write: &dyn Fn(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<Sticky> {
+    let (folder, mut number) = list_stickies(task_dir, slug, taken)?;
+    after_listing()?;
+    std::fs::create_dir_all(&folder)?;
+    for _ in 0..=STICKY_TRIES {
+        let (next, sticky) = next_sticky(slug, number, taken)?;
+        number = next;
+        match write(&folder.join(format!("{}.md", sticky.id)), sticky.text.as_bytes()) {
+            Ok(()) => return Ok(sticky),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "every sticky note number tried was taken",
-    ))
+    Err(stickies_taken())
 }
 
 /// The row and column (both from 0, the column in bytes) of the byte offset `at` of `text`.
