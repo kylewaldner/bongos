@@ -15,7 +15,7 @@ use workspace::{AppState, MinibufferRouting, MultiWorkspace};
 use super::commands::NOT_AVAILABLE_MESSAGE;
 use crate::DiagramSettings;
 use crate::actions::publish::{OpenPublished, Publish, Unpublish};
-use crate::actions::{OFF_MESSAGE, PUBLISH_OFF_MESSAGE};
+use crate::actions::{NO_DIAGRAM_MESSAGE, OFF_MESSAGE, PUBLISH_OFF_MESSAGE};
 
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
@@ -122,9 +122,15 @@ async fn publish_commands_are_hidden_and_toast_while_publishing_is_off(cx: &mut 
     for action in actions() {
         assert!(!hidden(action.as_ref(), cx), "{} shows", action.name());
         let name = action.name();
+        // Publishing needs a diagram tab; the other two are not built yet.
+        let expected = if name == Publish.name() {
+            NO_DIAGRAM_MESSAGE
+        } else {
+            NOT_AVAILABLE_MESSAGE
+        };
         assert_eq!(
             dispatch(action, &seen, cx),
-            [NOT_AVAILABLE_MESSAGE],
+            [expected],
             "{name} reaches its handler"
         );
     }

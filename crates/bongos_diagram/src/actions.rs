@@ -420,14 +420,19 @@ fn register_freeform_action<A: gpui::Action>(workspace: &mut Workspace) {
 /// [`crate::publish::commands`]).
 fn register_publish_action<A: gpui::Action>(workspace: &mut Workspace) {
     workspace.register_action(
-        |workspace, action: &A, _: &mut Window, cx: &mut Context<Workspace>| {
+        |workspace, action: &A, window: &mut Window, cx: &mut Context<Workspace>| {
             let settings = DiagramSettings::get_global(cx);
             if !settings.enabled {
                 show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             } else if !settings.publish {
                 show_toast(workspace, PUBLISH_OFF_MESSAGE.to_string(), cx);
             } else {
-                crate::publish::commands::handle(workspace, action as &dyn std::any::Any, cx);
+                crate::publish::commands::handle(
+                    workspace,
+                    action as &dyn std::any::Any,
+                    window,
+                    cx,
+                );
             }
         },
     );
