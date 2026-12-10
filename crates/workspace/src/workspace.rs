@@ -9938,7 +9938,18 @@ pub async fn find_existing_workspace(
 
     if open_options.workspace_matching != WorkspaceMatching::None {
         cx.update(|cx| {
-            for window in workspace_windows_for_location(location, cx) {
+            // The active window goes first, so when several windows show a project holding the
+            // paths (windows sharing one project), the paths open in the one in use.
+            let mut windows = workspace_windows_for_location(location, cx);
+            if let Some(active) = cx
+                .active_window()
+                .and_then(|window| window.downcast::<MultiWorkspace>())
+                && let Some(ix) = windows.iter().position(|window| *window == active)
+            {
+                let active = windows.remove(ix);
+                windows.insert(0, active);
+            }
+            for window in windows {
                 if let Ok(multi_workspace) = window.read(cx) {
                     for workspace in multi_workspace.workspaces() {
                         let project = workspace.read(cx).project.read(cx);
@@ -9951,6 +9962,7 @@ pub async fn find_existing_workspace(
                             existing = Some((window, workspace.clone()));
                             best_match = m;
                         } else if best_match.is_none()
+                            && existing.is_none()
                             && open_options.workspace_matching
                                 == WorkspaceMatching::MatchSubdirectory
                         {
