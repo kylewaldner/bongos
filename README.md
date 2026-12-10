@@ -2193,7 +2193,7 @@ sticky an agent wrote at the same time is never overwritten.
 | `diagram.palette` | `true` | the tool palette shows when a sketch opens |
 | `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
 | `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
-| `diagram.publish` | `false` | publishing a diagram as a web page on; off hides its commands |
+| `diagram.publish` | `true` | publishing a diagram as a web page on; off hides its commands |
 | `diagram.publish_permalinks` | `false` | a published diagram keeps one link across republishes |
 | `diagram.publish_hosts` | `["claude.ai"]` | the hosts a diagram may be published to |
 | `diagram.publish_timeout_secs` | `600` | seconds a publish may take before it gives up |
@@ -2207,6 +2207,31 @@ for the whole diagram or the selection when something is selected, and for a pat
 (`exports/<slug>.svg` or `.png` in the task directory first); a file that exists asks before it is
 replaced. The picture covers the boxes and arrows with a margin of 16 units, and a PNG is the SVG
 at `diagram.export_scale` times its size.
+
+### Publishing diagrams
+
+`C-c d p` publishes the diagram in view as a self-contained web page and copies its address. The
+page loads nothing from outside. Before anything is sent a summary tab lists what the page holds
+and asks Cancel or Publish. The page goes up through a Claude chat that runs the `publish-diagram`
+skill, so publishing needs a Claude agent command (`chats.agents.claude.command`); with Codex alone
+it refuses, and `C-c d e` still writes the page as an HTML file (the third format it offers).
+
+- `C-c d p` publishes, or republishes: a diagram that was published before is updated in place and
+  keeps its address. The address and time are recorded in the diagram's file.
+- `C-c d w` opens the published page in the browser.
+- `C-c d u` unpublishes: it clears the record, then asks whether to delete the page ("Delete the
+  artifact") or keep it live, unlinked.
+- `C-c d l` marks a published diagram's row with "published" and its date.
+
+The settings are `diagram.publish` (on by default; off hides the commands), `diagram.publish_hosts`
+(the hosts an address may be on, `claude.ai` by default), `diagram.publish_permalinks` (bindings
+link to GitHub at the current commit) and `diagram.publish_timeout_secs`. In the Vim and VS Code
+keymaps the commands follow the usual rule (`space d p`, `ctrl-k b d p`; `cmd-k b d p` on macOS).
+
+Privacy: only what an agent may already read is published. A human-only diagram (`C-c d h`) is
+refused, and a human-only note or sticky is never in the page, whatever the export or publish asks
+for. A copy made by `diagram: duplicate diagram` is as private as its original, and does not
+inherit its page.
 
 ### Send to chat
 

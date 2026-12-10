@@ -1,0 +1,90 @@
+#!/bin/sh
+# A stand-in for the Claude CLI of the diagram publishing smoke scenario. Probes (--version, --help,
+# auth) are answered like the fake Claude of the chat tests. A session reads its terminal until the
+# request line the publish flow sends ("Use the publish-diagram skill with the request file <path>.")
+# has arrived, reads that request file and writes the result file it names, the way the skill does:
+#   create  a result with a fake url, the same url for the same diagram (its slug) every time and
+#           another url for another diagram
+#   update  the same result with the recorded url
+#   delete  the result with the recorded url, and a line `delete <url>` in the log
+# Whatever the session prints, it also prints a decoy url that no result may ever carry.
+# Environment: FAKE_PUBLISH_DIR, the directory of the log (publish.log, one line per request:
+# `<mode> <slug> <url>`) and of a copy of each page it was asked to publish (page-<n>-<slug>.html).
+# A file named `malformed` in that directory makes every result a file that is not valid JSON.
+here=$(cd "$(dirname "$0")" && pwd)
+case "${1:-}" in
+  --version | -v | --help | -h | auth)
+    exec "$here/../../../crates/bongos_chat/test-fixtures/fake-claude" "$@"
+    ;;
+esac
+: "${FAKE_PUBLISH_DIR:?FAKE_PUBLISH_DIR names the directory of the log}"
+mkdir -p "$FAKE_PUBLISH_DIR"
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+stty raw -echo 2>/dev/null
+printf '\033[?2004h'
+printf 'ready\r\n'
+# The program is an argument, not stdin, which stays the terminal.
+program=$(cat <<'PY'
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+
+DECOY = "https://claude.ai/decoy/must-never-be-used"
+LINE = re.compile(rb"request file (/[^\s\x1b]*?\.json)\.")
+directory = os.environ["FAKE_PUBLISH_DIR"]
+
+
+def log(text):
+    with open(os.path.join(directory, "publish.log"), "a") as out:
+        out.write(text + "\n")
+
+
+def answer(path):
+    with open(path) as handle:
+        request = json.load(handle)
+    mode = request["mode"]["kind"]
+    slug = request.get("slug") or os.path.basename(os.path.dirname(request["html"]))
+    url = request["mode"].get("url") or "https://claude.ai/public/fake-" + hashlib.sha256(slug.encode()).hexdigest()[:16]
+    log(f"{mode} {slug} {url}")
+    # Every request is one line of the log, so the number is the same across the sessions of a run.
+    with open(os.path.join(directory, "publish.log")) as handle:
+        count = sum(1 for _ in handle)
+    if mode != "delete" and os.path.exists(request["html"]):
+        shutil.copyfile(request["html"], os.path.join(directory, f"page-{count}-{slug}.html"))
+    result = request["result"]
+    temp = result + ".tmp"
+    if os.path.exists(os.path.join(directory, "malformed")):
+        body = '{"schema": 1, "skill_version": 1, "nonce": '
+    else:
+        body = json.dumps({
+            "schema": 1,
+            "skill_version": 1,
+            "nonce": request["nonce"],
+            "status": "ok",
+            "action": {"create": "created", "update": "updated", "delete": "deleted"}[mode],
+            "url": url,
+        })
+    with open(temp, "w") as handle:
+        handle.write(body)
+    os.rename(temp, result)
+    sys.stdout.write(f"Published it at {DECOY} (not the answer)\r\n")
+    sys.stdout.flush()
+
+
+seen = b""
+while True:
+    block = os.read(0, 65536)
+    if not block:
+        break
+    seen += block
+    found = LINE.search(seen)
+    if found:
+        seen = seen[found.end():]
+        answer(found.group(1).decode())
+PY
+)
+exec python3 -I -c "$program"
