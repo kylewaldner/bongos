@@ -20,6 +20,7 @@ pub mod open;
 pub mod paint;
 pub mod palette_cmds;
 pub mod proposals;
+pub mod publish;
 pub mod review_artifacts;
 pub mod review_clicks;
 pub mod review_mode;
@@ -34,7 +35,8 @@ pub mod watcher;
 pub mod write_new;
 
 pub use actions::{
-    DiagramToast, action_types, freeform_action_types, init_palette, register, review,
+    DiagramToast, action_types, freeform_action_types, init_palette, publish_action_types,
+    register, review,
 };
 pub use settings::DiagramSettings;
 pub use view::stale;
@@ -56,7 +58,10 @@ pub fn init(cx: &mut App) {
     for name in actions::FREEFORM_COUNTED {
         declare(cx, name, Meaning::CountField);
     }
-    for name in actions::FREEFORM_IGNORED {
+    for name in actions::FREEFORM_IGNORED
+        .iter()
+        .chain(actions::publish::NAMES)
+    {
         declare(cx, name, Meaning::Ignored);
     }
     register_parts(cx);

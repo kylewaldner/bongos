@@ -2193,6 +2193,10 @@ sticky an agent wrote at the same time is never overwritten.
 | `diagram.palette` | `true` | the tool palette shows when a sketch opens |
 | `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
 | `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
+| `diagram.publish` | `false` | publishing a diagram as a web page on; off hides its commands |
+| `diagram.publish_permalinks` | `false` | a published diagram keeps one link across republishes |
+| `diagram.publish_hosts` | `["claude.ai"]` | the hosts a diagram may be published to |
+| `diagram.publish_timeout_secs` | `600` | seconds a publish may take before it gives up |
 
 They are also on the settings page under Diagrams.
 

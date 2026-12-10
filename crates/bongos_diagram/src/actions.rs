@@ -236,6 +236,29 @@ define_freeform_actions!(
     ],
 );
 
+/// The actions that publish a diagram as a web page, hidden and only saying that publishing is off
+/// while `diagram.publish` is false. None has a use for a prefix argument and none is bound to a key.
+pub mod publish {
+    gpui::actions!(
+        diagram,
+        [
+            /// Diagram: publish the diagram in view as a web page.
+            Publish,
+            /// Diagram: open the page the diagram in view was published to.
+            OpenPublished,
+            /// Diagram: take down the page the diagram in view was published to.
+            Unpublish,
+        ]
+    );
+
+    /// Names of these actions.
+    pub const NAMES: &[&str] = &[
+        "diagram::Publish",
+        "diagram::OpenPublished",
+        "diagram::Unpublish",
+    ];
+}
+
 /// The actions of the `review` namespace that belong to diagrams.
 pub mod review {
     gpui::actions!(
@@ -266,9 +289,19 @@ pub fn freeform_action_types() -> Vec<TypeId> {
     freeform_types()
 }
 
+/// Every action that publishes diagrams, for hiding them from the command palette while
+/// `diagram.publish` is false.
+pub fn publish_action_types() -> Vec<TypeId> {
+    vec![
+        TypeId::of::<publish::Publish>(),
+        TypeId::of::<publish::OpenPublished>(),
+        TypeId::of::<publish::Unpublish>(),
+    ]
+}
+
 /// Hides the actions of diagrams from the command palette while `diagram.enabled` is false and
-/// shows them while it is true; the actions of freeform diagrams also wait for `diagram.freeform`.
-/// Call after `command_palette_hooks::init`.
+/// shows them while it is true; the actions of freeform diagrams also wait for `diagram.freeform`,
+/// and the publish actions for `diagram.publish`. Call after `command_palette_hooks::init`.
 pub fn init_palette(cx: &mut App) {
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
@@ -276,9 +309,10 @@ pub fn init_palette(cx: &mut App) {
 
 fn sync_palette(cx: &mut App) {
     let settings = DiagramSettings::get_global(cx);
-    let (enabled, freeform) = (settings.enabled, settings.freeform);
+    let (enabled, freeform, publish) = (settings.enabled, settings.freeform, settings.publish);
     let types = action_types();
     let freeform_types = freeform_action_types();
+    let publish_types = publish_action_types();
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
             filter.show_action_types(&types);
@@ -289,6 +323,11 @@ fn sync_palette(cx: &mut App) {
             filter.show_action_types(&freeform_types);
         } else {
             filter.hide_action_types(&freeform_types);
+        }
+        if enabled && publish {
+            filter.show_action_types(&publish_types);
+        } else {
+            filter.hide_action_types(&publish_types);
         }
     });
 }
@@ -301,6 +340,9 @@ pub const OFF_MESSAGE: &str = "Diagrams are off (diagram.enabled)";
 
 /// The toast a freeform command shows while `diagram.freeform` is false.
 pub const FREEFORM_OFF_MESSAGE: &str = "Freeform diagrams are off (diagram.freeform)";
+
+/// The toast a publish command shows while `diagram.publish` is false.
+pub const PUBLISH_OFF_MESSAGE: &str = "Diagram publishing is off (diagram.publish)";
 
 pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
     workspace.show_toast(
@@ -373,6 +415,24 @@ fn register_freeform_action<A: gpui::Action>(workspace: &mut Workspace) {
     );
 }
 
+/// Registers the handler of the publish action `A` on the workspace: the off toast while
+/// `diagram.enabled` or `diagram.publish` is false, else what the action does (see
+/// [`crate::publish::commands`]).
+fn register_publish_action<A: gpui::Action>(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, action: &A, _: &mut Window, cx: &mut Context<Workspace>| {
+            let settings = DiagramSettings::get_global(cx);
+            if !settings.enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if !settings.publish {
+                show_toast(workspace, PUBLISH_OFF_MESSAGE.to_string(), cx);
+            } else {
+                crate::publish::commands::handle(workspace, action as &dyn std::any::Any, cx);
+            }
+        },
+    );
+}
+
 /// The context of a write the person at the keyboard asked for through an action of `window`: the
 /// note commands of the diagram tab write as the person who pressed the key.
 pub(crate) fn at_keyboard(window: &Window, cx: &App) -> WorkContext {
@@ -420,4 +480,7 @@ pub fn register(workspace: &mut Workspace) {
     register_freeform_handlers(workspace);
     register_action::<review::SetNodeClick>(workspace);
     register_action::<review::ShowInDiagram>(workspace);
+    register_publish_action::<publish::Publish>(workspace);
+    register_publish_action::<publish::OpenPublished>(workspace);
+    register_publish_action::<publish::Unpublish>(workspace);
 }

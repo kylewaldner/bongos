@@ -2272,6 +2272,10 @@ async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut Test
             "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
         );
         assert_eq!(settings.export_scale, 2);
+        assert!(!settings.publish, "publishing starts off");
+        assert!(!settings.publish_permalinks);
+        assert_eq!(settings.publish_hosts, vec!["claude.ai".to_string()]);
+        assert_eq!(settings.publish_timeout_secs, 600);
     });
 }
 

@@ -216,7 +216,8 @@ pub fn write_new_freeform(
 /// The notes under `notes/<slug>/` are copied to `notes/<new>/` first, each through [`write_new`],
 /// and the canvas last, naming the copies. A crash in between leaves stray notes at most, never a
 /// canvas whose notes are missing. A note that is not under the folder of the diagram is shared,
-/// not copied, and the copy keeps naming it.
+/// not copied, and the copy keeps naming it. The copy forgets where the diagram was published: its
+/// canvas is written once, without the record, so it never names the original's page.
 pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
     let text = std::fs::read_to_string(disk::canvas_path(task_dir, slug))?;
     let source = parse(slug, &text).map_err(io::Error::other)?;
@@ -230,6 +231,7 @@ pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
             let mut copy = source.clone();
             if let Some(meta) = copy.bongos.as_mut() {
                 meta.title = meta.title.as_ref().map(|title| format!("{title} copy"));
+                meta.published = None;
             }
             // Each source note is copied once per attempt; boxes sharing a note share the copy.
             let mut copied: HashMap<String, String> = HashMap::new();
