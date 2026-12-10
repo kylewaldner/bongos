@@ -251,9 +251,11 @@ async fn with_the_session_off_the_rows_are_as_today(cx: &mut TestAppContext) {
     let mut windows = setup(cx).await;
     let a = open(&windows.one, "a.txt", &mut windows.one_cx).await;
     let item = windows.one_cx.update(|_, cx| cx.new(TestItem::new));
-    windows.one.update_in(&mut windows.one_cx, |workspace, window, cx| {
-        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
-    });
+    windows
+        .one
+        .update_in(&mut windows.one_cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        });
     windows.one_cx.run_until_parked();
     // A provider that holds a buffer neither window shows has no effect once it is removed.
     let session = FakeSession::default();
@@ -261,7 +263,10 @@ async fn with_the_session_off_the_rows_are_as_today(cx: &mut TestAppContext) {
     install(&session, &mut windows.one_cx);
     windows.one_cx.update(|_, cx| set_session_buffers(None, cx));
 
-    assert_eq!(titles(&windows.two, &mut windows.two_cx), Vec::<String>::new());
+    assert_eq!(
+        titles(&windows.two, &mut windows.two_cx),
+        Vec::<String>::new()
+    );
     let rows = titles(&windows.one, &mut windows.one_cx);
     assert_eq!(rows.len(), 2);
     assert!(rows.contains(&"a.txt".to_string()));

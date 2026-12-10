@@ -255,9 +255,7 @@ fn open_buffer(
     window.defer(cx, move |window, cx| {
         let target = project_workspace(&current, &buffer, window, cx);
         let same = target == current;
-        if !same
-            && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten()
-        {
+        if !same && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
             multi_workspace.update(cx, |multi_workspace, cx| {
                 multi_workspace.activate(target.clone(), None, window, cx)
             });
@@ -405,14 +403,10 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
     }
     let mut rows: Vec<Candidate> = buffer_rows
         .into_iter()
-        .chain(
-            mru::order(stamps, current)
-                .into_iter()
-                .filter_map(|id| {
-                    let position = rows.iter().position(|(row_id, _)| *row_id == id)?;
-                    Some(rows.swap_remove(position).1)
-                }),
-        )
+        .chain(mru::order(stamps, current).into_iter().filter_map(|id| {
+            let position = rows.iter().position(|(row_id, _)| *row_id == id)?;
+            Some(rows.swap_remove(position).1)
+        }))
         .collect();
     rows.extend(
         extensions::hidden_rows(workspace, cx)
