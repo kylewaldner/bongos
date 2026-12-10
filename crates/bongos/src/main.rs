@@ -474,6 +474,12 @@ fn main() {
     });
     app.on_reopen(move |cx| {
         if let Some(app_state) = AppState::try_global(cx) {
+            // While the server is on, a dock click brings up a window and a failure leaves the
+            // process running.
+            if bongos_server::survival::keeps_running(cx) {
+                ensure_window(app_state, cx).detach();
+                return;
+            }
             cx.spawn({
                 async move |cx| {
                     if let Err(e) = restore_or_create_workspace(app_state, cx).await {
@@ -973,6 +979,12 @@ fn main() {
         cx.set_menus(menus);
 
         initialize_workspace(app_state.clone(), cx);
+        cx.on_action({
+            let app_state = app_state.clone();
+            move |_: &bongos_server::survival::EnsureWindow, cx| {
+                ensure_window(app_state.clone(), cx).detach();
+            }
+        });
 
         cx.activate(true);
 
@@ -1424,6 +1436,18 @@ async fn installation_id(db: KeyValueStore) -> Result<IdType> {
     db.write_kvp(key_name, installation_id.clone()).await?;
 
     Ok(IdType::New(installation_id))
+}
+
+/// Brings up a window through [`bongos_server::ensure_window`]: focuses the window used most
+/// recently, or opens one, with [`restore_or_create_workspace`] when the session kept no window.
+/// A failure is logged and returned; the process keeps running.
+pub(crate) fn ensure_window(app_state: Arc<AppState>, cx: &mut App) -> Task<Result<()>> {
+    let fallback_state = app_state.clone();
+    bongos_server::ensure_window(
+        app_state,
+        move |cx| cx.spawn(async move |cx| restore_or_create_workspace(fallback_state, cx).await),
+        cx,
+    )
 }
 
 pub(crate) async fn restore_or_create_workspace(

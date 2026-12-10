@@ -2,14 +2,15 @@
 //! is on, the session keeps every buffer a window opened until it is killed, remembers which
 //! buffers and windows were used last, and shares the projects of windows on the same folders.
 //! It also keeps a recovery file for every unsaved buffer it holds, and quits on `SIGTERM` or
-//! `SIGHUP` without losing one. While it is off (the default) nothing here acts, and a `--wait`
-//! open waits as it always did.
+//! `SIGHUP` without losing one, and outlives its last window ([`survival`]). While it is off (the
+//! default) nothing here acts, and a `--wait` open waits as it always did.
 
 mod kill;
 mod recovery;
 mod session;
 mod settings;
 mod signals;
+pub mod survival;
 mod wait;
 
 pub use kill::{CANCEL_KEY, DISCARD_KEY, Kill, SAVE_KEY};
@@ -17,6 +18,7 @@ pub use recovery::{DataDir, RECOVERY_DEBOUNCE, RecoveryRecord, RecoveryStore, re
 pub use session::Session;
 pub use settings::ServerSettings;
 pub use signals::{Signal, SignalSource};
+pub use survival::ensure_window;
 pub use wait::{
     Abort, BUSY, Finish, KEY_CONTEXT as WAIT_BUFFER_CONTEXT, NOT_WAITED, WaitBuffer, WaitRegistry,
     WaiterId, close_buffer_everywhere,
@@ -40,6 +42,7 @@ pub(crate) fn init_with(
     session::init(cx);
     wait::init(cx);
     kill::init(cx);
+    survival::init(cx);
     if let Some(hooks) = signal_hooks {
         signals::init(hooks, cx);
     }
@@ -53,5 +56,7 @@ mod recovery_tests;
 mod session_tests;
 #[cfg(test)]
 mod signals_tests;
+#[cfg(test)]
+mod survival_tests;
 #[cfg(test)]
 mod wait_tests;

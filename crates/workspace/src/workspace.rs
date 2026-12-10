@@ -44,7 +44,8 @@ pub use remote::{
     RemoteConnectionIdentity, remote_connection_identity, same_remote_connection_identity,
 };
 pub use session_buffers::{
-    SessionBuffers, session_buffers, session_buffers_by_recency, set_session_buffers,
+    SessionBuffers, outlives_windows, session_buffers, session_buffers_by_recency,
+    set_outlives_windows, set_session_buffers,
 };
 pub use session_projects::{SessionProjects, UnsavedBuffers, local_project};
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
@@ -3493,12 +3494,10 @@ impl Workspace {
                 }
             })?;
 
-            #[cfg(target_os = "macos")]
-            let save_last_workspace = false;
-
             // On Linux and Windows, closing the last window should restore the last workspace.
-            #[cfg(not(target_os = "macos"))]
-            let save_last_workspace = {
+            // On macOS too while the process outlives its windows, so the next window reopens it.
+            let outlives_windows = cx.update(|_window, cx| outlives_windows(cx))?;
+            let save_last_workspace = (cfg!(not(target_os = "macos")) || outlives_windows) && {
                 let remaining_workspaces = cx.update(|_window, cx| {
                     cx.windows()
                         .iter()
@@ -3536,9 +3535,17 @@ impl Workspace {
 
             // Unsaved buffers the session holds that no window will show once
             // this one closes would be lost without a word: ask about them.
+            // Not when the last window closes and the process keeps running:
+            // the session keeps them for the next window.
             let quitting = close_intent == CloseIntent::Quit;
-            let orphans =
-                this.update(cx, |this, cx| this.orphaned_session_buffers(quitting, cx))?;
+            let orphans = if outlives_windows
+                && save_last_workspace
+                && close_intent == CloseIntent::CloseWindow
+            {
+                Vec::new()
+            } else {
+                this.update(cx, |this, cx| this.orphaned_session_buffers(quitting, cx))?
+            };
             if !orphans.is_empty() {
                 let answer = this.update_in(cx, |_, window, cx| {
                     let detail = orphans
