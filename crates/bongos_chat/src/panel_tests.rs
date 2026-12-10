@@ -607,3 +607,179 @@ async fn test_the_header_has_no_tag_for_an_exact_state(cx: &mut TestAppContext) 
     assert!(text.contains(" (exact)\n"), "{text}");
     assert!(text.contains("\nchannel: live\n"), "{text}");
 }
+
+/// A new window with a workspace over the test task's directory and its Chats panel.
+async fn open_window(
+    h: &Harness,
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, VisualTestContext) {
+    cx.update(|cx| {
+        editor::init(cx);
+        ChatRuntime::set_global(h.runtime.clone(), cx);
+    });
+    let fs = Arc::new(RealFs::new(None, cx.executor()));
+    let project = Project::test(fs, [h.scope.as_path()], cx).await;
+    let window = cx.add_window(move |window, cx| {
+        let multi_workspace = MultiWorkspace::test_new(project, window, cx);
+        multi_workspace.workspace().update(cx, |workspace, cx| {
+            crate::register(workspace);
+            init_panel(workspace, window, cx);
+        });
+        multi_workspace
+    });
+    let multi_workspace = window.root(cx).expect("the window's root");
+    let window_cx = VisualTestContext::from_window(window.into(), cx);
+    window_cx.run_until_parked();
+    let workspace = multi_workspace.read_with(&window_cx, |multi, _| multi.workspace().clone());
+    (workspace, window_cx)
+}
+
+fn share_sessions(enabled: bool, cx: &mut TestAppContext) {
+    cx.update(|cx| workspace::SessionProjects::set_enabled(enabled, cx))
+        .expect("sharing switches");
+}
+
+fn has_terminal(session: &Entity<SessionView>, cx: &mut VisualTestContext) -> bool {
+    session.read_with(cx, |session, _| session.terminal_view().is_some())
+}
+
+fn placeholder(session: &Entity<SessionView>, cx: &mut VisualTestContext) -> Option<String> {
+    session.read_with(cx, |session, cx| session.placeholder_text(cx))
+}
+
+#[gpui::test]
+async fn test_showing_a_chat_in_window_two_gives_window_one_the_placeholder(
+    cx: &mut TestAppContext,
+) {
+    let h = harness(cx, true, 60, &[]).await;
+    let id = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &id, cx).await;
+    share_sessions(true, cx);
+    let (workspace_one, mut one) = open_window(&h, cx).await;
+    let (workspace_two, mut two) = open_window(&h, cx).await;
+    let panel_one = panel_of(&workspace_one, &mut one);
+    let panel_two = panel_of(&workspace_two, &mut two);
+
+    let session_one = show(&panel_one, &id, &mut one);
+    assert!(has_terminal(&session_one, &mut one));
+    assert_eq!(placeholder(&session_one, &mut one), None);
+
+    let session_two = show(&panel_two, &id, &mut two);
+    assert!(has_terminal(&session_two, &mut two));
+    assert_eq!(placeholder(&session_two, &mut two), None);
+    assert!(!has_terminal(&session_one, &mut one));
+    let text = placeholder(&session_one, &mut one).expect("the placeholder");
+    let name = read_record(&record_path(&h.scope, &id)).unwrap().name;
+    assert_eq!(text, format!("{}: {name}", crate::SHOWN_ELSEWHERE));
+}
+
+#[gpui::test]
+async fn test_showing_the_chat_again_in_window_one_moves_it_back(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let id = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &id, cx).await;
+    share_sessions(true, cx);
+    let (workspace_one, mut one) = open_window(&h, cx).await;
+    let (workspace_two, mut two) = open_window(&h, cx).await;
+    let panel_one = panel_of(&workspace_one, &mut one);
+    let panel_two = panel_of(&workspace_two, &mut two);
+
+    let session_one = show(&panel_one, &id, &mut one);
+    let session_two = show(&panel_two, &id, &mut two);
+    let session_one_again = show(&panel_one, &id, &mut one);
+    assert_eq!(session_one_again, session_one);
+
+    assert!(has_terminal(&session_one, &mut one));
+    assert_eq!(placeholder(&session_one, &mut one), None);
+    assert!(!has_terminal(&session_two, &mut two));
+    assert!(placeholder(&session_two, &mut two).is_some());
+}
+
+#[gpui::test]
+async fn test_the_terminal_keeps_one_input_path(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let id = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &id, cx).await;
+    share_sessions(true, cx);
+    let (workspace_one, mut one) = open_window(&h, cx).await;
+    let (workspace_two, mut two) = open_window(&h, cx).await;
+    let panel_one = panel_of(&workspace_one, &mut one);
+    let panel_two = panel_of(&workspace_two, &mut two);
+
+    let session_one = show(&panel_one, &id, &mut one);
+    let session_two = show(&panel_two, &id, &mut two);
+    let views = |one: &mut VisualTestContext, two: &mut VisualTestContext| {
+        usize::from(has_terminal(&session_one, one)) + usize::from(has_terminal(&session_two, two))
+    };
+    assert_eq!(views(&mut one, &mut two), 1);
+    show(&panel_one, &id, &mut one);
+    assert_eq!(views(&mut one, &mut two), 1);
+
+    // Input typed into the one view reaches the chat's terminal.
+    let view = session_one
+        .read_with(&one, |session, _| session.terminal_view().cloned())
+        .expect("the claiming window's view");
+    let terminal = view.read_with(&one, |view, _| view.terminal().clone());
+    let runtime_terminal = h.runtime.read_with(cx, |runtime, _| {
+        runtime.live(&id).unwrap().terminal().clone()
+    });
+    assert_eq!(terminal, runtime_terminal);
+    terminal.update(&mut one, |terminal, _| {
+        terminal.input(b"title Typed once\r".to_vec())
+    });
+    wait_for(cx, "the typed title", STARTUP, |cx| {
+        h.runtime.read_with(cx, |runtime, _| {
+            runtime.live(&id).unwrap().title() == Some("Typed once")
+        })
+    })
+    .await;
+    assert_eq!(views(&mut one, &mut two), 1);
+}
+
+#[gpui::test]
+async fn test_closing_window_two_leaves_the_chat_showable_in_window_one(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let id = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &id, cx).await;
+    share_sessions(true, cx);
+    let (workspace_one, mut one) = open_window(&h, cx).await;
+    let (workspace_two, mut two) = open_window(&h, cx).await;
+    let panel_one = panel_of(&workspace_one, &mut one);
+    let panel_two = panel_of(&workspace_two, &mut two);
+
+    let session_one = show(&panel_one, &id, &mut one);
+    show(&panel_two, &id, &mut two);
+    assert!(!has_terminal(&session_one, &mut one));
+
+    two.update(|window, _| window.remove_window());
+    drop((panel_two, workspace_two));
+    two.run_until_parked();
+    assert!(cx.update(|cx| crate::ChatViews::holder(&id, cx).is_none()));
+
+    let session_one = show(&panel_one, &id, &mut one);
+    assert!(has_terminal(&session_one, &mut one));
+    assert_eq!(placeholder(&session_one, &mut one), None);
+    assert!(
+        h.runtime
+            .read_with(cx, |runtime, _| runtime.live(&id).is_some())
+    );
+}
+
+#[gpui::test]
+async fn test_without_shared_sessions_each_window_keeps_its_own_view(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let id = h.start(Agent::Claude, cx).await;
+    wait_indexed(&h, &id, cx).await;
+    share_sessions(false, cx);
+    let (workspace_one, mut one) = open_window(&h, cx).await;
+    let (workspace_two, mut two) = open_window(&h, cx).await;
+    let panel_one = panel_of(&workspace_one, &mut one);
+    let panel_two = panel_of(&workspace_two, &mut two);
+
+    let session_one = show(&panel_one, &id, &mut one);
+    let session_two = show(&panel_two, &id, &mut two);
+    assert!(has_terminal(&session_one, &mut one));
+    assert!(has_terminal(&session_two, &mut two));
+    assert_eq!(placeholder(&session_one, &mut one), None);
+    assert_eq!(placeholder(&session_two, &mut two), None);
+}
