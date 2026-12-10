@@ -114,3 +114,30 @@ async fn results_are_bounded(cx: &mut TestAppContext) {
     let found = complete(&ProjectTitleSource::new(), &project, "item", cx).await;
     assert_eq!(found.len(), MAX_CANDIDATES);
 }
+
+#[test]
+fn a_prefix_returns_a_ranked_symbol_with_its_location() {
+    let symbols = vec![
+        located_candidate("DiagramViewState", "src/state.rs", 9),
+        located_candidate("DiagramView", "src/view.rs", 41),
+        located_candidate("diagram_helper", "src/view.rs", 3),
+    ];
+    let files = vec![TitleCandidate {
+        title: "DiagramView".into(),
+        detail: Some("src/DiagramView.md".into()),
+    }];
+    let titles = vec!["Diagram".to_string(), "DiagramView".to_string()];
+    let found = merge_and_rank("Diagram", symbols, files, titles);
+    let names: Vec<_> = found.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Diagram",
+            "DiagramView",
+            "DiagramViewState",
+            "diagram_helper"
+        ]
+    );
+    assert_eq!(found[1].detail.as_deref(), Some("src/view.rs:42"));
+    assert_eq!(found[0].detail, None);
+}

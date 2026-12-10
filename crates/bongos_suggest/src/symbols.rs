@@ -65,17 +65,48 @@ fn file_candidates(project: &Project, prefix: &str, cx: &App) -> Vec<TitleCandid
 }
 
 fn symbol_candidate(symbol: &project::Symbol) -> TitleCandidate {
-    let line = symbol.range.start.0.row + 1;
-    let detail = match &symbol.path {
-        SymbolLocation::InProject(path) => format!("{}:{line}", path.path.as_unix_str()),
-        SymbolLocation::OutsideProject { abs_path, .. } => {
-            format!("{}:{line}", abs_path.display())
-        }
+    let location = match &symbol.path {
+        SymbolLocation::InProject(path) => path.path.as_unix_str().to_string(),
+        SymbolLocation::OutsideProject { abs_path, .. } => abs_path.display().to_string(),
     };
+    located_candidate(&symbol.name, &location, symbol.range.start.0.row)
+}
+
+/// A candidate titled `name`, with the detail `location:line` for the zero-based `row`.
+fn located_candidate(name: &str, location: &str, row: u32) -> TitleCandidate {
     TitleCandidate {
-        title: symbol.name.clone(),
-        detail: Some(detail),
+        title: name.to_string(),
+        detail: Some(format!("{location}:{}", row + 1)),
     }
+}
+
+/// Merges the candidates of every source and ranks them for `prefix`, keeping at most
+/// [`MAX_CANDIDATES`].
+fn merge_and_rank(
+    prefix: &str,
+    symbols: Vec<TitleCandidate>,
+    files: Vec<TitleCandidate>,
+    titles: Vec<String>,
+) -> Vec<TitleCandidate> {
+    let mut candidates: Vec<(TitleKind, TitleCandidate)> = symbols
+        .into_iter()
+        .map(|symbol| (TitleKind::Symbol, symbol))
+        .collect();
+    candidates.extend(files.into_iter().map(|file| (TitleKind::File, file)));
+    candidates.extend(titles.into_iter().map(|title| {
+        (
+            TitleKind::Title,
+            TitleCandidate {
+                title,
+                detail: None,
+            },
+        )
+    }));
+    rank_titles(prefix, candidates)
+        .into_iter()
+        .take(MAX_CANDIDATES)
+        .map(|ranked| ranked.candidate)
+        .collect()
 }
 
 impl TitleSource for ProjectTitleSource {
@@ -105,25 +136,8 @@ impl TitleSource for ProjectTitleSource {
                 Some(task) => task.await.unwrap_or_default(),
                 None => Vec::new(),
             };
-            let mut candidates: Vec<(TitleKind, TitleCandidate)> = symbols
-                .iter()
-                .map(|symbol| (TitleKind::Symbol, symbol_candidate(symbol)))
-                .collect();
-            candidates.extend(files.into_iter().map(|file| (TitleKind::File, file)));
-            candidates.extend(titles.into_iter().map(|title| {
-                (
-                    TitleKind::Title,
-                    TitleCandidate {
-                        title,
-                        detail: None,
-                    },
-                )
-            }));
-            rank_titles(&prefix, candidates)
-                .into_iter()
-                .take(MAX_CANDIDATES)
-                .map(|ranked| ranked.candidate)
-                .collect()
+            let symbols = symbols.iter().map(symbol_candidate).collect();
+            merge_and_rank(&prefix, symbols, files, titles)
         })
     }
 }
