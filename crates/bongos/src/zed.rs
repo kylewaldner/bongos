@@ -529,15 +529,23 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
 }
 
 pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
-    let mut _on_close_subscription = bind_on_window_closed(cx);
-    cx.observe_global::<SettingsStore>(move |cx| {
-        // A 1.92 regression causes unused-assignment to trigger on this variable.
-        _ = _on_close_subscription.is_some();
-        _on_close_subscription = bind_on_window_closed(cx);
+    // Re-checked when the settings change and when the server's session turns on or off, since
+    // the session can stay on after `server.enabled` turned off.
+    let on_close_subscription =
+        std::rc::Rc::new(std::cell::RefCell::new(bind_on_window_closed(cx)));
+    let rebind = move |cx: &mut App| {
+        *on_close_subscription.borrow_mut() = bind_on_window_closed(cx);
         #[cfg(target_os = "macos")]
         cx.set_dock_menu(dock_menu(cx));
+    };
+    cx.observe_global::<SettingsStore>({
+        let rebind = rebind.clone();
+        move |cx| rebind(cx)
     })
     .detach();
+    if let Some(session) = bongos_server::Session::global(cx) {
+        cx.observe(&session, move |_, cx| rebind(cx)).detach();
+    }
 
     init_cursor_hide_mode(cx);
 
@@ -1957,6 +1965,32 @@ fn quit(_: &Quit, cx: &mut App) {
             .confirm_quit
             .then(|| "Are you sure you want to quit?".to_string())
     });
+
+    // With the server on and no window open (the dock menu's Quit), the prompts below have
+    // nowhere to show: bring up a window, then quit through it. When no window opens, quit
+    // anyway; the recovery store writes its files as the app quits.
+    if bongos_server::survival::quit_needs_window(question.is_some(), cx)
+        && let Some(app_state) = AppState::try_global(cx)
+    {
+        let open = crate::ensure_window(app_state, cx);
+        cx.spawn(async move |cx| {
+            let opened = open.await.is_ok();
+            cx.update(|cx| {
+                let has_window = cx
+                    .windows()
+                    .iter()
+                    .any(|window| window.downcast::<MultiWorkspace>().is_some());
+                if opened && has_window {
+                    quit(&Quit, cx);
+                } else {
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
+        return;
+    }
+
     cx.spawn(async move |cx| {
         let mut workspace_windows: Vec<WindowHandle<MultiWorkspace>> = cx.update(|cx| {
             cx.windows()

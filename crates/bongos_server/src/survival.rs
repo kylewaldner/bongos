@@ -5,7 +5,9 @@
 //! skipped ([`close_window_guard`]), so runs, chats, the session's buffers, the recovery store,
 //! the instance lock and its socket all stay. The last window stays in the workspace session on
 //! every platform, its row written before it goes, and [`ensure_window`] brings a window back:
-//! the dock icon, the command line with no paths and the tray's New Window all go through it.
+//! the dock icon, the command line with no paths and the macOS dock menu's New Window all go
+//! through it, and so does a quit with no window open that has something to ask
+//! ([`quit_needs_window`]), so its prompts show in that window.
 //! While the session is off, everything here does what the app did before.
 
 use std::sync::Arc;
@@ -102,6 +104,22 @@ pub fn close_window_guard(
     CloseWindowGuard(std::rc::Rc::new(move |multi_workspace, window, cx| {
         !keeps_running(cx) && after_lanes(multi_workspace, window, cx)
     }))
+}
+
+/// Whether a quit must bring up a window before it goes on: the process keeps running with no
+/// window open, and the quit has something to ask, `asks` (running chats, `confirm_quit`) or a
+/// buffer the session holds with unsaved edits. The quit prompts and the save prompt need a
+/// window to show in.
+pub fn quit_needs_window(asks: bool, cx: &App) -> bool {
+    let no_window = !cx
+        .windows()
+        .iter()
+        .any(|window| window.downcast::<MultiWorkspace>().is_some());
+    keeps_running(cx)
+        && no_window
+        && (asks
+            || Session::global(cx)
+                .is_some_and(|session| !session.read(cx).dirty_buffers(cx).is_empty()))
 }
 
 /// Brings up a window: focuses the window focused most recently, or, with none open, opens one.

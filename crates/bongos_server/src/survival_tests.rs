@@ -295,6 +295,80 @@ async fn test_two_ensure_windows_at_zero_windows_lose_no_buffer(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn test_an_edit_at_zero_windows_survives_the_reopened_window(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(true, cx);
+    let _wiring = wire(cx);
+
+    let window = open_window(&app_state, cx).await;
+    let (_editor, buffer) = open_editor(&window, "a.txt", cx).await;
+    // Dirty at the last close, so the close writes the editor's contents to the database.
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "unsaved ")], None, cx));
+    let handle = window.window;
+    drop(window);
+    close_window(handle, cx);
+    assert_eq!(window_count(cx), 0);
+
+    // A chat or a run edits the buffer while no window is open.
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "later ")], None, cx));
+
+    ensure_window(&app_state, no_fallback, cx).await.unwrap();
+    let reopened = only_window(cx);
+    let shown = reopened
+        .read_with(cx, |multi_workspace, cx| {
+            multi_workspace
+                .workspace()
+                .read(cx)
+                .active_item(cx)
+                .and_then(|item| crate::session::editor_buffer(item.as_ref(), cx))
+        })
+        .unwrap();
+    assert_eq!(
+        shown,
+        Some(buffer.clone()),
+        "the window shows the session's buffer"
+    );
+    assert_eq!(
+        buffer.read_with(cx, |buffer, _| buffer.text()),
+        "later unsaved alpha\nsecond\n",
+        "the edit made with no window open survives the reopen"
+    );
+}
+
+#[gpui::test]
+async fn test_a_quit_at_zero_windows_brings_up_a_window_to_ask_in(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    let needs_window =
+        |asks: bool, cx: &mut TestAppContext| cx.update(|cx| survival::quit_needs_window(asks, cx));
+    // With the server off, quitting does what it did before.
+    assert!(!needs_window(true, cx));
+
+    set_server_enabled(true, cx);
+    let _wiring = wire(cx);
+    let window = open_window(&app_state, cx).await;
+    let (_editor, buffer) = open_editor(&window, "a.txt", cx).await;
+    // With a window open, the quit asks in it.
+    assert!(!needs_window(true, cx));
+
+    let handle = window.window;
+    drop(window);
+    close_window(handle, cx);
+    assert_eq!(window_count(cx), 0);
+    // Nothing to ask and nothing unsaved: the quit goes on with no window.
+    assert!(!needs_window(false, cx));
+    // A running chat or `confirm_quit` asks.
+    assert!(needs_window(true, cx));
+    // Unsaved edits the session holds are asked about.
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "unsaved ")], None, cx));
+    assert!(needs_window(false, cx));
+
+    // The window it brings up is where the save prompt shows.
+    ensure_window(&app_state, no_fallback, cx).await.unwrap();
+    assert_eq!(window_count(cx), 1);
+    assert!(!needs_window(false, cx));
+}
+
+#[gpui::test]
 async fn test_a_chat_keeps_running_at_zero_windows(cx: &mut TestAppContext) {
     let (app_state, _harness) = init_harness(cx).await;
     set_server_enabled(true, cx);
