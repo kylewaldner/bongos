@@ -7,6 +7,8 @@
 //! * The text tool: a click makes a text node there and edits it.
 //! * The select tool: a press on a box moves the selection (shift-click toggles), a press on a
 //!   handle of the one selected box resizes it, and a press on empty canvas draws a rubber band.
+//! * The note tool: a click is a note on the box there, or a sticky note on empty canvas
+//!   ([`sticky`](super::sticky)).
 //!
 //! A drag moves the boxes in the shown scene in place and changes nothing else: the diagram shown,
 //! the store and the history stay as they were. The drop commits once through the funnel, so a
@@ -139,19 +141,21 @@ pub fn press(
     cancel(view, cx);
     title_edit::commit_focus(view, window, cx);
     let text_click = tools::active(view) == Tool::Text && view.box_at(event.position).is_none();
+    let click = text_click || tools::active(view) == Tool::Note;
     let mut gesture: Box<dyn ToolGesture> = match tools::active(view) {
         Tool::Box => Box::new(CreateGesture::default()),
         Tool::Text if view.box_at(event.position).is_none() => Box::new(TextGesture),
         Tool::Select | Tool::Text => Box::new(SelectGesture::default()),
         Tool::Arrow => Box::new(arrows::ArrowGesture::default()),
         Tool::Group => Box::new(super::groups::GroupGesture::default()),
-        Tool::Note => return false,
+        Tool::Note => Box::new(super::sticky::NoteGesture),
     };
     if !gesture.press(view, event, window, cx) {
         return false;
     }
-    // A click of the text tool is over at once; the other gestures go on until the release.
-    if !text_click {
+    // A click of the text or note tool is over at once; the other gestures go on until the
+    // release.
+    if !click {
         view.freeform.pointer.active = Some(gesture);
     }
     true
@@ -842,10 +846,15 @@ fn drop_move(
             height: height as f64,
         };
         let is_group = node.node_type == NodeType::Group;
-        let parent = match geometry::membership_after_drop(id, dropped, is_group, &frames) {
-            Membership::Join(group) => Some(group),
-            Membership::Leave => None,
-            Membership::Refused => continue,
+        // A sticky note dropped on a box anchors to it; elsewhere it goes by the groups.
+        let anchor = super::sticky::anchor_after_drop(view, node, dropped, &moving);
+        let parent = match anchor {
+            Some(anchor) => Some(anchor),
+            None => match geometry::membership_after_drop(id, dropped, is_group, &frames) {
+                Membership::Join(group) => Some(group),
+                Membership::Leave => None,
+                Membership::Refused => continue,
+            },
         };
         if parent.as_deref() != parent_of(node) {
             edits.push(DiagramEdit::SetParent {

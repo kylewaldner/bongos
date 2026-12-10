@@ -317,3 +317,91 @@ fn links_resolve_to_a_box_by_id_or_by_a_unique_title() {
     assert_eq!(row_and_column("ab\ncd\n", 4), (1, 1));
     assert_eq!(row_and_column("ab", 99), (0, 2));
 }
+
+#[test]
+fn sticky_the_first_makes_the_folder_and_read_notes_gives_it_to_its_node() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let sticky = create_sticky(dir, "flow", &[]).unwrap();
+    assert_eq!(sticky.id, "sticky-1");
+    assert_eq!(sticky.path, "notes/flow/sticky-1.md");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(&sticky.path)).unwrap(),
+        "# Sticky 1\ndiagram: diagrams/flow.canvas \u{b7} box: sticky-1\n"
+    );
+    assert_eq!(entries_of(&dir.join("notes/flow")), ["sticky-1.md"]);
+
+    let mut node = Node::new("sticky-1", NodeType::File, 0, 0, 200, 120);
+    node.file = Some(sticky.path);
+    let diagram = Diagram {
+        nodes: vec![node],
+        ..Diagram::default()
+    };
+    let found = read_notes(dir, "flow", &diagram);
+    assert_eq!(paths(found.of_box("sticky-1")), ["notes/flow/sticky-1.md"]);
+    assert!(found.unattached.is_empty());
+}
+
+#[test]
+fn sticky_numbers_go_past_the_highest_listed_file_and_box_id() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    write(dir, "notes/flow/sticky-4.md", "# Four\n");
+    write(dir, "notes/flow/sticky-x.md", "# Not a number\n");
+    write(dir, "notes/other/sticky-9.md", "# Another diagram\n");
+    let made = create_sticky(dir, "flow", &[]).unwrap();
+    assert_eq!(made.id, "sticky-5");
+    // A box id whose file is gone still holds its number: the new node must not take its id.
+    let made = create_sticky(dir, "flow", &["sticky-7".to_string()]).unwrap();
+    assert_eq!(made.id, "sticky-8");
+    assert_eq!(
+        read_text(&dir.join("notes/flow/sticky-4.md")).unwrap(),
+        "# Four\n"
+    );
+}
+
+#[test]
+fn sticky_a_file_written_after_the_listing_is_kept_and_the_next_number_is_taken() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    write(dir, "notes/flow/sticky-1.md", "# One\n");
+    let agent = "# The agent's note\nwritten between the listing and the write\n";
+    let made = create_sticky_with(
+        dir,
+        "flow",
+        &[],
+        &|| {
+            std::fs::write(dir.join("notes/flow/sticky-2.md"), agent)?;
+            Ok(())
+        },
+        &|path, bytes| crate::write_new::write_new(path, bytes),
+    )
+    .unwrap();
+    assert_eq!(made.id, "sticky-3");
+    assert_eq!(made.path, "notes/flow/sticky-3.md");
+    assert_eq!(
+        std::fs::read(dir.join("notes/flow/sticky-2.md")).unwrap(),
+        agent.as_bytes()
+    );
+    assert_eq!(
+        entries_of(&dir.join("notes/flow")),
+        ["sticky-1.md", "sticky-2.md", "sticky-3.md"],
+        "no temporary file is left"
+    );
+}
+
+#[test]
+fn sticky_a_failed_write_leaves_no_note_and_no_temporary_file() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let failed = create_sticky_with(dir, "flow", &[], &|| Ok(()), &|path, bytes| {
+        crate::write_new::write_new_with(path, bytes, |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "disk full",
+            ))
+        })
+    });
+    assert_eq!(failed.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+    assert!(entries_of(&dir.join("notes/flow")).is_empty());
+}
