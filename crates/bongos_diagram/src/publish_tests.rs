@@ -7,10 +7,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action, BorrowAppContext as _, TestAppContext, VisualTestContext};
+use gpui::{Action, BorrowAppContext as _, TestAppContext, VisualTestContext, WindowHandle};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
-use workspace::{AppState, MinibufferRouting, Workspace};
+use workspace::{AppState, MinibufferRouting, MultiWorkspace};
 
 use super::commands::NOT_AVAILABLE_MESSAGE;
 use crate::DiagramSettings;
@@ -87,10 +87,15 @@ fn dispatch(
 async fn publish_commands_are_hidden_and_toast_while_publishing_is_off(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let project = Project::test(app_state.fs.clone(), [], cx).await;
-    let (workspace, cx) = cx.add_window_view(|window, cx| {
-        Workspace::new(None, project.clone(), app_state.clone(), window, cx)
-    });
+    let window: WindowHandle<MultiWorkspace> =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
     workspace.update(cx, |workspace, _| crate::actions::register(workspace));
+    let mut owned = VisualTestContext::from_window(window.into(), cx);
+    let cx = &mut owned;
+    cx.run_until_parked();
     let seen = Rc::new(RefCell::new(Vec::<String>::new()));
     cx.update(|_, cx| {
         let seen = seen.clone();
