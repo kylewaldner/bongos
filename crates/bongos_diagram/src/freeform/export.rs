@@ -31,11 +31,13 @@ use crate::actions::{Export, NO_DIAGRAM_MESSAGE, show_toast};
 use crate::freeform::outline_file::{VisibilityCheck, check_visibility};
 use crate::freeform::select;
 use crate::paint::{
-    self, BORDER_WIDTH, CanvasColors, CanvasScene, Decorations, DrawCommand, EDGE_WIDTH, PaintPlan,
-    ViewportTransform, dim,
+    self, BORDER_WIDTH, CanvasColors, CanvasScene, DIMMED, Decorations, DrawCommand, EDGE_WIDTH,
+    PaintPlan, ViewportTransform, dim,
 };
 use crate::store::artifacts::{DIAGRAM_AUTHOR, hide_draft};
 use crate::view::DiagramView;
+use bongos_diagram_share::snapshot::ColorScheme;
+use theme::{ActiveTheme as _, Theme, ThemeRegistry};
 
 /// The room around what is exported, in diagram units.
 const MARGIN: f64 = 16.0;
@@ -223,6 +225,40 @@ pub fn svg_of(
     font_family: &str,
     icons: &dyn Fn(IconName) -> Option<String>,
 ) -> Option<SvgExport> {
+    svg_of_with(
+        scene,
+        decorations,
+        scope,
+        colors,
+        font_family,
+        icons,
+        ColorMode::Literal,
+    )
+}
+
+/// How the colors of an SVG are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorMode {
+    /// `fill="#rrggbb" fill-opacity="a"`: the theme's colors, for a file that stands alone.
+    Literal,
+    /// `style="fill:var(--bd-<field>)"`: every color is a CSS variable of the shared diagram's
+    /// scheme (see [`schemes`]), whose value carries the alpha, so there is no `*-opacity` and no
+    /// literal color. A dimmed element keeps its variable and adds `opacity:0.35` to its style (the
+    /// alpha of the variable multiplies with it, as in the literal mode). Icons paint with
+    /// `currentColor`, set by `color:var(--bd-icon)` on their group.
+    Variables,
+}
+
+/// [`svg_of`] with the colors written as `mode` says.
+pub fn svg_of_with(
+    scene: &CanvasScene,
+    decorations: &Decorations,
+    scope: &ExportScope,
+    colors: &CanvasColors,
+    font_family: &str,
+    icons: &dyn Fn(IconName) -> Option<String>,
+    mode: ColorMode,
+) -> Option<SvgExport> {
     let (boxes, edges) = included(scene, scope);
     let mut bounds: Option<(f64, f64, f64, f64)> = None;
     let mut grow = |x0: f64, y0: f64, x1: f64, y1: f64| {
@@ -260,13 +296,17 @@ pub fn svg_of(
         font_family,
         icons,
         clips: 0,
+        mode,
     };
     writer.out.push_str(&format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n"
     ));
+    let background = writer.attr(
+        "fill",
+        paint(colors.label_background, "--bd-label-background", false),
+    );
     writer.out.push_str(&format!(
-        "<rect class=\"background\" width=\"{width}\" height=\"{height}\"{}/>\n",
-        fill_attr("fill", colors.label_background)
+        "<rect class=\"background\" width=\"{width}\" height=\"{height}\"{background}/>\n"
     ));
     writer.write_plan(&plan, &boxes, &edges);
     writer.out.push_str("</svg>\n");
@@ -275,6 +315,54 @@ pub fn svg_of(
         width,
         height,
     })
+}
+
+/// The scheme of each appearance of the theme setting, `[light, dark]`, for a shared diagram. See
+/// [`schemes_of`] for the choice of themes.
+pub fn schemes(cx: &App) -> [ColorScheme; 2] {
+    use gpui::ReadGlobal as _;
+    use settings::SettingsStore;
+    let selection = SettingsStore::global(cx)
+        .merged_settings()
+        .theme
+        .theme
+        .clone();
+    let registry = ThemeRegistry::global(cx);
+    let current = cx.theme().clone();
+    schemes_of(
+        selection.as_ref(),
+        &|name| registry.get(name).ok(),
+        &current,
+    )
+}
+
+/// The `[light, dark]` schemes for `selection`. A dynamic setting names a light and a dark theme.
+/// A setting that names one theme only (static), or none, or a theme the registry does not have,
+/// falls back, for that appearance, to the bundled default light or dark theme; when that is
+/// missing too, to `current`.
+pub fn schemes_of(
+    selection: Option<&settings::ThemeSelection>,
+    lookup: &dyn Fn(&str) -> Option<std::sync::Arc<Theme>>,
+    current: &std::sync::Arc<Theme>,
+) -> [ColorScheme; 2] {
+    let (named_light, named_dark) = match selection {
+        Some(settings::ThemeSelection::Dynamic { light, dark, .. }) => {
+            (Some(light.0.as_ref()), Some(dark.0.as_ref()))
+        }
+        _ => (None, None),
+    };
+    let pick = |named: Option<&str>, default: &str| {
+        named
+            .and_then(lookup)
+            .or_else(|| lookup(default))
+            .unwrap_or_else(|| current.clone())
+    };
+    let light = pick(named_light, settings::DEFAULT_LIGHT_THEME);
+    let dark = pick(named_dark, settings::DEFAULT_DARK_THEME);
+    [
+        CanvasColors::from_theme_ref(&light).to_scheme(),
+        CanvasColors::from_theme_ref(&dark).to_scheme(),
+    ]
 }
 
 /// Renders `svg` to a PNG `scale` times its size, with the system fonts.
@@ -313,6 +401,33 @@ struct Writer<'a> {
     font_family: &'a str,
     icons: &'a dyn Fn(IconName) -> Option<String>,
     clips: usize,
+    mode: ColorMode,
+}
+
+/// A color of the paint plan with the scheme variable it comes from and whether it is dimmed (the
+/// color is already dimmed; the variable mode needs the flag).
+#[derive(Clone, Copy)]
+struct Paint {
+    color: Hsla,
+    var: Option<&'static str>,
+    dimmed: bool,
+}
+
+fn paint(color: Hsla, var: &'static str, dimmed: bool) -> Paint {
+    Paint {
+        color: dim(color, dimmed),
+        var: Some(var),
+        dimmed,
+    }
+}
+
+/// Nothing painted.
+fn clear() -> Paint {
+    Paint {
+        color: gpui::transparent_black(),
+        var: None,
+        dimmed: false,
+    }
 }
 
 /// A number with at most two decimals.
@@ -361,6 +476,38 @@ fn escape(text: &str) -> String {
 }
 
 impl Writer<'_> {
+    /// The color attributes for one property: the literal ones, or a `style` in variable mode.
+    fn attr(&self, name: &str, paint: Paint) -> String {
+        match self.mode {
+            ColorMode::Literal => fill_attr(name, paint.color),
+            ColorMode::Variables => self.style(&[(name, paint)]),
+        }
+    }
+
+    /// ` style="name:var(--bd-x);..."` of the properties with a variable, ` name="none"` for the
+    /// clear ones; `opacity:0.35` when any is dimmed.
+    fn style(&self, parts: &[(&str, Paint)]) -> String {
+        let mut out = String::new();
+        let mut declarations = Vec::new();
+        let mut dimmed = false;
+        for (name, paint) in parts {
+            match paint.var {
+                Some(var) => {
+                    declarations.push(format!("{name}:var({var})"));
+                    dimmed |= paint.dimmed;
+                }
+                None => out.push_str(&format!(" {name}=\"none\"")),
+            }
+        }
+        if dimmed {
+            declarations.push(format!("opacity:{}", num(DIMMED)));
+        }
+        if !declarations.is_empty() {
+            out.push_str(&format!(" style=\"{}\"", declarations.join(";")));
+        }
+        out
+    }
+
     fn write_plan(&mut self, plan: &PaintPlan, boxes: &HashSet<&str>, edges: &HashSet<&str>) {
         for command in &plan.commands {
             let Some((id, is_edge)) = owner(command) else {
@@ -397,7 +544,7 @@ impl Writer<'_> {
                     self.out.push_str(&format!(
                         "<path class=\"edge\" data-id=\"{}\" d=\"{d}\" fill=\"none\"{} stroke-width=\"{}\"{dashes}/>\n",
                         escape(id),
-                        fill_attr("stroke", colors.edge),
+                        self.attr("stroke", paint(colors.edge, "--bd-edge", false)),
                         num(EDGE_WIDTH),
                     ));
                 }
@@ -411,7 +558,7 @@ impl Writer<'_> {
                     "<polygon class=\"arrowhead\" data-id=\"{}\" points=\"{}\"{}/>\n",
                     escape(id),
                     list.join(" "),
-                    fill_attr("fill", colors.edge),
+                    self.attr("fill", paint(colors.edge, "--bd-edge", false)),
                 ));
             }
             DrawCommand::Box {
@@ -430,17 +577,29 @@ impl Writer<'_> {
                 ..
             } => {
                 let background = if *card {
-                    dim(colors.sticky, *dimmed)
+                    paint(colors.sticky, "--bd-sticky", *dimmed)
                 } else if *filled {
-                    dim(colors.box_fill, *dimmed)
+                    paint(colors.box_fill, "--bd-box-fill", *dimmed)
                 } else {
-                    gpui::transparent_black()
+                    clear()
                 };
-                let border = dim(colors.border, *dimmed);
+                let border = paint(colors.border, "--bd-border", *dimmed);
+                // One `style` holds both properties in variable mode.
+                let (fill_attrs, stroke_attrs) = match self.mode {
+                    ColorMode::Literal => (
+                        fill_attr("fill", background.color),
+                        fill_attr("stroke", border.color),
+                    ),
+                    ColorMode::Variables if *bordered => (
+                        self.style(&[("fill", background), ("stroke", border)]),
+                        String::new(),
+                    ),
+                    ColorMode::Variables => (self.style(&[("fill", background)]), String::new()),
+                };
                 let stroke = if *bordered {
                     format!(
                         "{} stroke-width=\"{}\"{}",
-                        fill_attr("stroke", border),
+                        stroke_attrs,
                         num(BORDER_WIDTH),
                         if *dashed_border {
                             format!(" stroke-dasharray=\"{BORDER_DASH}\"")
@@ -456,16 +615,26 @@ impl Writer<'_> {
                     escape(id),
                     rect_attrs(*bounds),
                     px_num(*corner_radius),
-                    fill_attr("fill", background),
+                    fill_attrs,
                 ));
                 if let Some(strip) = strip {
-                    self.rect(*strip, "strip", dim(colors.header, *dimmed), None);
+                    self.rect(
+                        *strip,
+                        "strip",
+                        paint(colors.header, "--bd-header", *dimmed),
+                        None,
+                    );
                 }
                 if let Some(depth) = cylinder {
                     self.caps(cylinder_caps(*bounds, *depth), border);
                 }
                 if let Some(header) = header {
-                    self.rect(*header, "header", dim(colors.header, *dimmed), None);
+                    self.rect(
+                        *header,
+                        "header",
+                        paint(colors.header, "--bd-header", *dimmed),
+                        None,
+                    );
                 }
                 if let Some(depth) = end_caps {
                     self.caps(queue_caps(*bounds, *depth), border);
@@ -477,9 +646,9 @@ impl Writer<'_> {
                 dimmed,
                 ..
             } => {
-                let color = dim(colors.icon, *dimmed);
+                let color = paint(colors.icon, "--bd-icon", *dimmed);
                 if let Some(raw) = (self.icons)(*icon)
-                    && let Some(inline) = inline_icon(&raw, *bounds, color)
+                    && let Some(inline) = inline_icon(&raw, *bounds, color, self.mode)
                 {
                     self.out.push_str(&inline);
                 }
@@ -511,7 +680,7 @@ impl Writer<'_> {
                     ),
                     *font_size,
                     "start",
-                    dim(colors.text, *dimmed),
+                    paint(colors.text, "--bd-text", *dimmed),
                     Some(clip_id),
                 );
             }
@@ -520,7 +689,7 @@ impl Writer<'_> {
                 self.rect(
                     *bounds,
                     "title-bar",
-                    dim(colors.title_bar, *dimmed),
+                    paint(colors.title_bar, "--bd-title-bar", *dimmed),
                     Some(radius),
                 );
             }
@@ -543,13 +712,18 @@ impl Writer<'_> {
                     ),
                     *font_size,
                     "start",
-                    dim(colors.title_bar, true),
+                    paint(colors.title_bar, "--bd-title-bar", true),
                     None,
                 );
             }
             DrawCommand::NoteBadge { bounds, .. } => {
                 let radius = f32::from(bounds.size.height) / 2.0;
-                self.rect(*bounds, "badge", colors.badge, Some(radius));
+                self.rect(
+                    *bounds,
+                    "badge",
+                    paint(colors.badge, "--bd-badge", false),
+                    Some(radius),
+                );
             }
             DrawCommand::NoteCount { id, text, bounds } => {
                 let font_size = bounds.size.height * 0.7;
@@ -563,13 +737,13 @@ impl Writer<'_> {
                         baseline(middle, font_size),
                         font_size,
                         "middle",
-                        colors.box_fill,
+                        paint(colors.box_fill, "--bd-box-fill", false),
                         None,
                     );
                 }
             }
             DrawCommand::BindingMarker { state, bounds, .. } => {
-                self.rect(*bounds, "binding", binding_color(colors, state), Some(1.0));
+                self.rect(*bounds, "binding", binding_paint(colors, state), Some(1.0));
             }
             DrawCommand::EdgeLabel {
                 id,
@@ -581,7 +755,7 @@ impl Writer<'_> {
                 self.rect(
                     *bounds,
                     "edge-label-background",
-                    colors.label_background,
+                    paint(colors.label_background, "--bd-label-background", false),
                     Some(3.0),
                 );
                 self.text(
@@ -592,7 +766,7 @@ impl Writer<'_> {
                     baseline(f32::from(center.y), *font_size),
                     *font_size,
                     "middle",
-                    colors.text,
+                    paint(colors.text, "--bd-text", false),
                     None,
                 );
             }
@@ -607,7 +781,7 @@ impl Writer<'_> {
         &mut self,
         bounds: gpui::Bounds<Pixels>,
         class: &str,
-        color: Hsla,
+        color: Paint,
         radius: Option<f32>,
     ) {
         let radius = radius
@@ -616,14 +790,14 @@ impl Writer<'_> {
         self.out.push_str(&format!(
             "<rect class=\"{class}\" {}{radius}{}/>\n",
             rect_attrs(bounds),
-            fill_attr("fill", color),
+            self.attr("fill", color),
         ));
     }
 
-    fn caps(&mut self, d: String, color: Hsla) {
+    fn caps(&mut self, d: String, color: Paint) {
         self.out.push_str(&format!(
             "<path class=\"caps\" d=\"{d}\" fill=\"none\"{} stroke-width=\"{}\"/>\n",
-            fill_attr("stroke", color),
+            self.attr("stroke", color),
             num(BORDER_WIDTH),
         ));
     }
@@ -638,7 +812,7 @@ impl Writer<'_> {
         y: f32,
         font_size: Pixels,
         anchor: &str,
-        color: Hsla,
+        color: Paint,
         clip: Option<usize>,
     ) {
         let id = id
@@ -653,7 +827,7 @@ impl Writer<'_> {
             num(y),
             escape(self.font_family),
             px_num(font_size),
-            fill_attr("fill", color),
+            self.attr("fill", color),
             escape(text),
         ));
     }
@@ -664,12 +838,14 @@ fn baseline(middle: f32, font_size: Pixels) -> f32 {
     middle + f32::from(font_size) * 0.35
 }
 
-fn binding_color(colors: &CanvasColors, state: &bongos_diagram_model::BindingState) -> Hsla {
+fn binding_paint(colors: &CanvasColors, state: &bongos_diagram_model::BindingState) -> Paint {
     use bongos_diagram_model::BindingState;
     match state {
-        BindingState::Ok => colors.binding_ok,
-        BindingState::Moved => colors.binding_moved,
-        BindingState::Stale | BindingState::Other(_) => colors.binding_stale,
+        BindingState::Ok => paint(colors.binding_ok, "--bd-binding-ok", false),
+        BindingState::Moved => paint(colors.binding_moved, "--bd-binding-moved", false),
+        BindingState::Stale | BindingState::Other(_) => {
+            paint(colors.binding_stale, "--bd-binding-stale", false)
+        }
     }
 }
 
@@ -711,7 +887,12 @@ fn cylinder_caps(body: gpui::Bounds<Pixels>, depth: Pixels) -> String {
 
 /// The asset SVG `raw` placed at `bounds` in `color`: a nested `svg` holding its drawing, with the
 /// black or white (or `currentColor`) the asset paints with replaced.
-fn inline_icon(raw: &str, bounds: gpui::Bounds<Pixels>, color: Hsla) -> Option<String> {
+fn inline_icon(
+    raw: &str,
+    bounds: gpui::Bounds<Pixels>,
+    color: Paint,
+    mode: ColorMode,
+) -> Option<String> {
     let open = raw.find("<svg")?;
     let open_end = open + raw[open..].find('>')? + 1;
     let close = raw.rfind("</svg>")?;
@@ -726,14 +907,29 @@ fn inline_icon(raw: &str, bounds: gpui::Bounds<Pixels>, color: Hsla) -> Option<S
             rest.find('"').map(|end| rest[..end].to_string())
         })
         .unwrap_or_else(|| "0 0 16 16".to_string());
-    let (color, alpha) = hex(color);
+    let (value, group) = match mode {
+        ColorMode::Literal => {
+            let (value, alpha) = hex(color.color);
+            (value, format!(" opacity=\"{}\"", num(alpha)))
+        }
+        ColorMode::Variables => {
+            let opacity = if color.dimmed {
+                format!(";opacity:{}", num(DIMMED))
+            } else {
+                String::new()
+            };
+            (
+                "currentColor".to_string(),
+                format!(" style=\"color:var(--bd-icon){opacity}\""),
+            )
+        }
+    };
     let mut inner = raw[open_end..close].to_string();
     for name in ["white", "black", "currentColor"] {
-        inner = inner.replace(&format!("=\"{name}\""), &format!("=\"{color}\""));
+        inner = inner.replace(&format!("=\"{name}\""), &format!("=\"{value}\""));
     }
     Some(format!(
-        "<g class=\"icon\" opacity=\"{}\"><svg {} viewBox=\"{}\">{inner}</svg></g>\n",
-        num(alpha),
+        "<g class=\"icon\"{group}><svg {} viewBox=\"{}\">{inner}</svg></g>\n",
         rect_attrs(bounds),
         escape(&view_box),
     ))
