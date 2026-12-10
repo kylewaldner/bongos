@@ -446,15 +446,15 @@ async fn a_drag_on_empty_canvas_pans_but_a_drag_on_a_box_does_not(cx: &mut TestA
 
     // Box `a` covers (0, 0) to (160, 60) of the diagram.
     let on_box = origin + point(px(20.0), px(20.0));
-    view.update(cx, |view, cx| {
-        view.on_mouse_down(&down(on_box), cx);
+    view.update_in(cx, |view, window, cx| {
+        view.on_mouse_down(&down(on_box), window, cx);
         view.on_mouse_move(&moved(on_box + point(px(30.0), px(30.0))), cx);
     });
     assert_eq!(transform_of(&view, cx), ViewportTransform::default());
 
     let empty = origin + point(px(400.0), px(400.0));
-    view.update(cx, |view, cx| {
-        view.on_mouse_down(&down(empty), cx);
+    view.update_in(cx, |view, window, cx| {
+        view.on_mouse_down(&down(empty), window, cx);
         view.on_mouse_move(&moved(empty + point(px(30.0), px(-10.0))), cx);
     });
     let dragged = transform_of(&view, cx);

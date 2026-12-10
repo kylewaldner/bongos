@@ -511,20 +511,38 @@ impl CanvasScene {
     /// or the boxes around it changed. Nothing is built again. Does nothing for a scene that is not
     /// freeform; ids not in the scene are skipped.
     pub fn move_boxes(&mut self, moves: &[(&str, Point)]) -> MoveReport {
+        let Some(routing) = self.routing.as_ref() else {
+            return MoveReport::default();
+        };
+        let rects: Vec<(&str, Rect)> = moves
+            .iter()
+            .filter_map(|(id, to)| {
+                let old = self.boxes[*routing.by_id.get(*id)?].rect;
+                Some((
+                    *id,
+                    Rect {
+                        x: to.x,
+                        y: to.y,
+                        ..old
+                    },
+                ))
+            })
+            .collect();
+        self.place_boxes(&rects)
+    }
+
+    /// Like [`CanvasScene::move_boxes`], with a new size as well: a resize drag.
+    pub fn place_boxes(&mut self, places: &[(&str, Rect)]) -> MoveReport {
         let Some(routing) = self.routing.as_mut() else {
             return MoveReport::default();
         };
         let mut report = MoveReport::default();
-        for (id, to) in moves {
+        for (id, new) in places {
+            let new = *new;
             let Some(&i) = routing.by_id.get(*id) else {
                 continue;
             };
             let old = self.boxes[i].rect;
-            let new = Rect {
-                x: to.x,
-                y: to.y,
-                ..old
-            };
             if new == old {
                 continue;
             }
