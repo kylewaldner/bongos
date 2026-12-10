@@ -201,6 +201,7 @@ bongos_prompts.workspace = true
 bongos_query_replace.workspace = true
 bongos_terraform.workspace = true
 bongos_undo_tree.workspace = true
+bongos_suggest.workspace = true
 bongos_supervision.workspace = true
 bongos_unattended.workspace = true
 bongos_unattended_model.workspace = true

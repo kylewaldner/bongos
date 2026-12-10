@@ -2083,6 +2083,7 @@ dependencies = [
  "bongos_query_replace",
  "bongos_review",
  "bongos_scratch",
+ "bongos_suggest",
  "bongos_supervision",
  "bongos_terraform",
  "bongos_unattended",
@@ -2537,6 +2538,7 @@ dependencies = [
  "bongos_notes_model",
  "bongos_review",
  "bongos_review_model",
+ "bongos_suggest_model",
  "bongos_window",
  "bongos_work",
  "bongos_work_model",
@@ -3633,6 +3635,45 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_suggest"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_chat",
+ "bongos_diagram",
+ "bongos_diagram_model",
+ "bongos_suggest_model",
+ "bongos_work",
+ "bongos_work_model",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "http_client",
+ "language",
+ "log",
+ "lsp",
+ "paths",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "ui",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_suggest_model"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_diagram_model",
+ "bongos_work_model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

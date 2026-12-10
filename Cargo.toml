@@ -272,6 +272,8 @@ members = [
     "crates/bongos_pools_model",
     "crates/bongos_project_profile",
     "crates/bongos_project_profile_model",
+    "crates/bongos_suggest",
+    "crates/bongos_suggest_model",
     "crates/bongos_supervision",
     "crates/bongos_supervision_model",
     "crates/bongos_wait_graph",
@@ -588,6 +590,8 @@ bongos_pools = { path = "crates/bongos_pools" }
 bongos_pools_model = { path = "crates/bongos_pools_model" }
 bongos_project_profile = { path = "crates/bongos_project_profile" }
 bongos_project_profile_model = { path = "crates/bongos_project_profile_model" }
+bongos_suggest = { path = "crates/bongos_suggest" }
+bongos_suggest_model = { path = "crates/bongos_suggest_model" }
 bongos_supervision = { path = "crates/bongos_supervision" }
 bongos_supervision_model = { path = "crates/bongos_supervision_model" }
 bongos_wait_graph = { path = "crates/bongos_wait_graph" }
