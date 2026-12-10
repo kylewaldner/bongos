@@ -40,6 +40,9 @@ workspace.workspace = true
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
 [dev-dependencies]
 bongos_work.workspace = true
 db = { workspace = true, features = ["test-support"] }

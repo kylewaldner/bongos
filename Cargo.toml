@@ -951,6 +951,7 @@ wgpu = { git = "https://github.com/zed-industries/wgpu.git", rev = "357a0c56e007
 windows-core = "0.61"
 yaml-rust2 = "0.8"
 yawc = "0.2.5"
+zbus = { version = "5.13.2", default-features = false, features = ["async-io"] }
 zeroize = "1.8"
 zstd = "0.11"
 

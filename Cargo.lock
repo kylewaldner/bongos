@@ -3558,6 +3558,7 @@ dependencies = [
  "theme_settings",
  "util",
  "workspace",
+ "zbus",
 ]
 
 [[package]]
