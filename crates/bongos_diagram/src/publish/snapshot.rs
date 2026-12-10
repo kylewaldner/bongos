@@ -86,7 +86,7 @@ impl ShareRules {
     }
 
     /// The visibility of the diagram itself under these rules.
-    fn diagram_visibility(&self) -> Visibility {
+    pub(crate) fn diagram_visibility(&self) -> Visibility {
         match &self.manifest {
             Ok(manifest) => {
                 manifest_visibility(manifest.as_ref(), &canvas_key(&self.slug), self.default)
