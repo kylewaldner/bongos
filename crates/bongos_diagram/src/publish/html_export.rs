@@ -328,6 +328,9 @@ pub fn confirm(
         SummaryMode::Export => format!("Export {slug} as shown"),
         SummaryMode::Publish { .. } => format!("Publish {slug} as shown"),
     };
+    // The tab that was active, shown again once the choice is made so the diagram's own commands
+    // still find their diagram.
+    let previous = workspace.active_item(cx);
     bongos_work::open_read_only_text(
         workspace,
         summary_title(slug),
@@ -339,6 +342,9 @@ pub fn confirm(
                 choices,
                 0,
                 Box::new(move |index, workspace, window, cx| {
+                    if let Some(previous) = &previous {
+                        workspace.activate_item(previous.as_ref(), true, true, window, cx);
+                    }
                     if index == 1 {
                         then((), workspace, window, cx);
                     }
