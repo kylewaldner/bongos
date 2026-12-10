@@ -376,6 +376,8 @@ pub struct DiagramView {
     _store_subscription: Subscription,
     _theme_subscription: Subscription,
     _settings_subscription: Subscription,
+    /// Makes this tab's diagram the active one when the tab gets the keyboard.
+    _focus_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<DiagramViewEvent> for DiagramView {}
@@ -543,6 +545,7 @@ impl DiagramView {
             _store_subscription: subscription,
             _theme_subscription: theme_subscription,
             _settings_subscription: settings_subscription,
+            _focus_subscription: None,
         }
     }
 
@@ -2058,6 +2061,29 @@ impl Item for DiagramView {
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         format!("Diagram {}", self.title()).into()
+    }
+
+    fn added_to_workspace(
+        &mut self,
+        _workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A tab already open becomes the active diagram when it is shown again, not only when it is made.
+        let focus_handle = self.focus_handle.clone();
+        self._focus_subscription = Some(cx.on_focus_in(&focus_handle, window, |this, _, cx| {
+            let ours = ActiveDiagram {
+                task_id: this.row.task_id.clone(),
+                task_dir: this.task_dir.clone(),
+                slug: this.row.slug.clone(),
+            };
+            let view_id = cx.entity_id();
+            this.store.update(cx, |store, _| {
+                if store.active() != Some(&ours) {
+                    store.attach_view(view_id, ours);
+                }
+            });
+        }));
     }
 }
 

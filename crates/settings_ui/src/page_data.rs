@@ -2784,7 +2784,26 @@ fn review_page() -> SettingsPage {
 
 /// The Diagrams page: every `diagram.*` setting with its default in the description.
 fn diagram_page() -> SettingsPage {
-    fn settings_section() -> [SettingsPageItem; 8] {
+    macro_rules! freeform_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("diagram.", stringify!($key))),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.$key.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn settings_section() -> [SettingsPageItem; 14] {
         [
             SettingsPageItem::SectionHeader("Diagrams"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -2912,6 +2931,36 @@ fn diagram_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            freeform_item!(
+                "Enable Freeform Diagrams",
+                "Whether freeform diagrams (sketches drawn by hand) are on. While they are off their commands are hidden and a freeform file opens read-only. Default: true.",
+                freeform
+            ),
+            freeform_item!(
+                "Freeform Grid Size",
+                "The snap grid of a freeform diagram, in diagram units. Default: 16.",
+                grid_size
+            ),
+            freeform_item!(
+                "Freeform Snap",
+                "Whether moving and resizing snap to the grid and to nearby boxes. Default: true.",
+                snap
+            ),
+            freeform_item!(
+                "Freeform Palette",
+                "Whether the tool palette shows on a freeform diagram. Default: true.",
+                palette
+            ),
+            freeform_item!(
+                "Freeform Handoff Prompt",
+                "The prompt `diagram: send to chat` starts with on a freeform diagram. Default: \"Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.\".",
+                handoff_prompt
+            ),
+            freeform_item!(
+                "Export Scale",
+                "How many pixels a diagram unit is in a PNG export. Default: 2.",
+                export_scale
+            ),
         ]
     }
 
