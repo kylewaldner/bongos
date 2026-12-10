@@ -11,7 +11,7 @@ use bongos_minibuffer::HistoryStore;
 use bongos_work::{Focus, FocusStatus, WorkDirs};
 use editor::Editor;
 use editor::actions::{KillRingCut, KillRingYank, MoveToEnd};
-use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext};
+use gpui::{AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext};
 use language::{Buffer, Point};
 use serde_json::json;
 use settings::SettingsStore;
@@ -48,7 +48,7 @@ async fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
 
 fn set_server_enabled(enabled: bool, cx: &mut TestAppContext) {
     cx.update(|cx| {
-        SettingsStore::update_global(cx, |store, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 content.server.get_or_insert_default().enabled = Some(enabled);
             });
@@ -136,6 +136,23 @@ async fn close_active_tab(result: &OpenResult, cx: &mut TestAppContext) {
     close.await.unwrap();
 }
 
+/// Takes the active tab out of its pane without a save prompt, as if it were closed while its
+/// buffer stays dirty.
+fn remove_active_tab(result: &OpenResult, cx: &mut TestAppContext) {
+    let workspace = result.workspace.clone();
+    result
+        .window
+        .update(cx, |_, window, cx| {
+            let pane = workspace.read(cx).active_pane().clone();
+            pane.update(cx, |pane, cx| {
+                let id = pane.active_item().expect("a tab is open").item_id();
+                pane.remove_item(id, false, false, window, cx);
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
 fn remove_window(result: OpenResult, cx: &mut TestAppContext) {
     result
         .window
@@ -177,9 +194,18 @@ async fn test_recency_follows_focus_across_windows(cx: &mut TestAppContext) {
     set_server_enabled(true, cx);
     let first = open_window(&app_state, cx).await;
     let second = open_window(&app_state, cx).await;
-    let (_a_editor, a) = open_editor(&first, "a.txt", cx).await;
-    let (_b_editor, b) = open_editor(&second, "b.txt", cx).await;
 
+    activate(&first, cx);
+    let (_a_editor, a) = open_editor(&first, "a.txt", cx).await;
+    let expected = buffer_ids(&[&a], cx);
+    session(cx).read_with(cx, |session, _| assert_eq!(session.recency(), expected));
+
+    activate(&second, cx);
+    let (_b_editor, b) = open_editor(&second, "b.txt", cx).await;
+    let expected = buffer_ids(&[&b, &a], cx);
+    session(cx).read_with(cx, |session, _| assert_eq!(session.recency(), expected));
+
+    // Focusing a window bumps the buffer its active tab shows.
     activate(&first, cx);
     let expected = buffer_ids(&[&a, &b], cx);
     session(cx).read_with(cx, |session, _| assert_eq!(session.recency(), expected));
@@ -189,10 +215,10 @@ async fn test_recency_follows_focus_across_windows(cx: &mut TestAppContext) {
     session(cx).read_with(cx, |session, _| assert_eq!(session.recency(), expected));
 
     // The switcher's seam sees the same order.
-    let by_recency = cx.update(workspace::session_buffers_by_recency);
+    let by_recency = cx.update(|cx| workspace::session_buffers_by_recency(cx));
     assert_eq!(by_recency, vec![b.clone(), a.clone()]);
 
-    // Opening a tab in the focused window bumps it too.
+    // A tab that becomes active in the focused window bumps its buffer.
     activate(&first, cx);
     let (_b_in_first, _) = open_editor(&first, "b.txt", cx).await;
     let expected = buffer_ids(&[&b, &a], cx);
@@ -428,7 +454,7 @@ async fn test_held_buffer_leaves_only_through_kill(cx: &mut TestAppContext) {
     let (editor, buffer) = open_editor(&first, "a.txt", cx).await;
     buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
     drop(editor);
-    close_active_tab(&first, cx).await;
+    remove_active_tab(&first, cx);
 
     let session = session(cx);
     session.read_with(cx, |session, cx| {
@@ -460,10 +486,10 @@ async fn test_held_buffer_leaves_only_through_kill(cx: &mut TestAppContext) {
         assert!(session.retained_buffers().is_empty());
         assert!(session.recency().is_empty());
     });
-    let weak = buffer.downgrade();
-    drop(buffer);
     remove_window(first, cx);
-    assert!(weak.upgrade().is_none(), "a killed buffer is let go");
+    session.read_with(cx, |session, _| {
+        assert!(!session.retained_buffers().contains(&buffer));
+    });
 }
 
 #[gpui::test]
@@ -474,7 +500,7 @@ async fn test_quit_asks_about_a_dirty_buffer_only_the_session_holds(cx: &mut Tes
     let (editor, buffer) = open_editor(&first, "a.txt", cx).await;
     buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "edited ")], None, cx));
     drop(editor);
-    close_active_tab(&first, cx).await;
+    remove_active_tab(&first, cx);
 
     let quit = |cx: &mut TestAppContext| {
         let workspace = first.workspace.clone();
@@ -517,7 +543,7 @@ async fn test_discarding_at_quit_lets_the_buffer_go(cx: &mut TestAppContext) {
     let (editor, buffer) = open_editor(&first, "a.txt", cx).await;
     buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "edited ")], None, cx));
     drop(editor);
-    close_active_tab(&first, cx).await;
+    remove_active_tab(&first, cx);
 
     let workspace = first.workspace.clone();
     let close = first

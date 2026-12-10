@@ -51,14 +51,13 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(GlobalSession(session.clone()));
 
     let weak = session.downgrade();
-    cx.observe_new(move |_: &mut Workspace, window, cx| {
-        let (Some(window), Some(session)) = (window, weak.upgrade()) else {
+    cx.observe_new(move |_: &mut Workspace, _, cx| {
+        let Some(session) = weak.upgrade() else {
             return;
         };
         let workspace = cx.entity();
         session.update(cx, |_, cx| {
-            cx.subscribe_in(&workspace, window, Session::workspace_event)
-                .detach();
+            cx.subscribe(&workspace, Session::workspace_event).detach();
         });
     })
     .detach();
@@ -286,9 +285,8 @@ impl Session {
 
     fn workspace_event(
         &mut self,
-        workspace: &Entity<Workspace>,
+        workspace: Entity<Workspace>,
         event: &workspace::Event,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.enabled {
@@ -301,8 +299,8 @@ impl Session {
                 }
             }
             workspace::Event::ActiveItemChanged => {
-                if window.is_window_active() {
-                    self.bump_active_item(workspace, cx);
+                if is_shown_in_focused_window(&workspace, cx) {
+                    self.bump_active_item(&workspace, cx);
                 }
             }
             _ => {}
@@ -335,6 +333,14 @@ impl Session {
         self.retained.retain(|held| !buffers.contains(held));
         cx.notify();
     }
+}
+
+/// Whether `workspace` is the one the focused window shows.
+fn is_shown_in_focused_window(workspace: &Entity<Workspace>, cx: &App) -> bool {
+    cx.active_window()
+        .and_then(|window| window.downcast::<MultiWorkspace>())
+        .and_then(|window| window.read(cx).ok())
+        .is_some_and(|multi_workspace| multi_workspace.workspace() == workspace)
 }
 
 /// The buffer an editor tab shows, when the item is an editor of one buffer.

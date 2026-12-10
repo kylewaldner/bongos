@@ -104,6 +104,10 @@ impl Item for BufferView {
         self.buffer.read(cx).is_dirty()
     }
 
+    fn can_save(&self, _: &App) -> bool {
+        true
+    }
+
     fn buffer_kind(&self, _: &App) -> crate::item::ItemBufferKind {
         crate::item::ItemBufferKind::Singleton
     }
