@@ -350,10 +350,7 @@ async fn test_quit_from_inside_the_window_asks_there(cx: &mut TestAppContext) {
     let (_, buffer) = open_editor(&window, "a.txt", cx).await;
     edit(&buffer, cx);
 
-    window
-        .window
-        .update(cx, |_, _, cx| quit::quit(cx))
-        .unwrap();
+    window.window.update(cx, |_, _, cx| quit::quit(cx)).unwrap();
     cx.run_until_parked();
 
     assert!(
