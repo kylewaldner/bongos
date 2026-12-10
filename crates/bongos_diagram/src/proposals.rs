@@ -12,7 +12,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use bongos_diagram_model::draft::{DEFAULT_MAX_BOXES, parse_draft, validate};
-use bongos_diagram_model::{Diagram, Edge, Node};
+use bongos_diagram_model::{CodeBinding, Diagram, Edge, Node};
 use gpui::App;
 
 use crate::layout_run::{self, RANKSEP};
@@ -21,6 +21,9 @@ use crate::store::edit::DiagramEdit;
 
 /// The end of the name of a proposal file.
 pub const SUFFIX: &str = ".proposed.json";
+
+/// The `boundBy` of a binding an agent proposed.
+pub const AGENT: &str = "agent";
 
 /// The most a proposal file may hold, in bytes.
 pub const MAX_BYTES: u64 = 1 << 20;
@@ -47,6 +50,8 @@ pub struct Merged {
     pub nodes: Vec<Node>,
     /// The proposed arrows, with ids not used by the canvas.
     pub edges: Vec<Edge>,
+    /// The code bindings proposed for boxes the canvas has already, by box id.
+    pub bindings: Vec<(String, CodeBinding)>,
     /// The text of the file these came from.
     pub text: String,
 }
@@ -57,10 +62,22 @@ impl Merged {
         self.nodes.iter().map(|node| node.id.as_str())
     }
 
+    /// The ids of the boxes of the canvas that get a proposed binding.
+    pub fn bound_ids(&self) -> impl Iterator<Item = &str> {
+        self.bindings.iter().map(|(id, _)| id.as_str())
+    }
+
     /// `base` with the proposed boxes and arrows added; what the canvas shows beside the dimmed
     /// boxes. A box or arrow whose id `base` has by now is left out.
     pub fn shown_with(&self, base: &Diagram) -> Diagram {
         let mut shown = base.clone();
+        for node in &mut shown.nodes {
+            if let Some((_, code)) = self.bindings.iter().find(|(id, _)| *id == node.id) {
+                let meta = node.bongos.get_or_insert_with(Default::default);
+                meta.code = Some(code.clone());
+                meta.bound_by = Some(AGENT.to_string());
+            }
+        }
         let taken: HashSet<&str> = base.nodes.iter().map(|node| node.id.as_str()).collect();
         shown.nodes.extend(
             self.nodes
@@ -80,10 +97,20 @@ impl Merged {
 
     /// The edits that make the proposal part of the canvas.
     pub fn edits(&self) -> Vec<DiagramEdit> {
-        self.nodes
-            .iter()
-            .cloned()
-            .map(DiagramEdit::AddNode)
+        let bindings = self.bindings.iter().flat_map(|(id, code)| {
+            [
+                DiagramEdit::Rebind {
+                    id: id.clone(),
+                    code: Some(code.clone()),
+                },
+                DiagramEdit::SetBoundBy {
+                    id: id.clone(),
+                    bound_by: None,
+                },
+            ]
+        });
+        bindings
+            .chain(self.nodes.iter().cloned().map(DiagramEdit::AddNode))
             .chain(self.edges.iter().cloned().map(DiagramEdit::AddEdge))
             .collect()
     }
@@ -148,14 +175,19 @@ pub fn load(task_dir: &Path, slug: &str, root: &Path, base: &Diagram) -> Proposa
         }
     }
     match check(&text, root, base) {
-        Ok((nodes, edges)) => ProposalState::Valid(Merged { nodes, edges, text }),
+        Ok((nodes, edges, bindings)) => ProposalState::Valid(Merged {
+            nodes,
+            edges,
+            bindings,
+            text,
+        }),
         Err(reasons) => ProposalState::Invalid(reasons),
     }
 }
 
 /// Validates `text` as a draft and places the diagram it builds below `base`, with ids that do
 /// not clash with `base`.
-fn check(text: &str, root: &Path, base: &Diagram) -> Result<(Vec<Node>, Vec<Edge>), Vec<String>> {
+fn check(text: &str, root: &Path, base: &Diagram) -> Result<Checked, Vec<String>> {
     let lines = |errors: Vec<bongos_diagram_model::draft::DraftError>| -> Vec<String> {
         errors.iter().map(ToString::to_string).collect()
     };
@@ -163,7 +195,30 @@ fn check(text: &str, root: &Path, base: &Diagram) -> Result<(Vec<Node>, Vec<Edge
     let mut proposed = validate(&draft, root, None, DEFAULT_MAX_BOXES).map_err(lines)?;
     layout_run::apply(&mut proposed)
         .map_err(|error| vec![format!("the proposal cannot be laid out: {error}")])?;
-    Ok(place_below(proposed, base))
+    let bindings = take_bindings(&mut proposed, base);
+    let (nodes, edges) = place_below(proposed, base);
+    Ok((nodes, edges, bindings))
+}
+
+/// What a proposal holds once checked: new boxes, new arrows, and bindings for existing boxes.
+type Checked = (Vec<Node>, Vec<Edge>, Vec<(String, CodeBinding)>);
+
+/// Takes the boxes of `proposed` that the canvas `base` has already and that carry a code binding
+/// out of it, as bindings for those boxes. Arrows to them then point at the box of the canvas.
+fn take_bindings(proposed: &mut Diagram, base: &Diagram) -> Vec<(String, CodeBinding)> {
+    let existing: HashSet<&str> = base.nodes.iter().map(|node| node.id.as_str()).collect();
+    let mut bindings = Vec::new();
+    proposed.nodes.retain(|node| {
+        let code = node.bongos.as_ref().and_then(|meta| meta.code.clone());
+        match code {
+            Some(code) if existing.contains(node.id.as_str()) => {
+                bindings.push((node.id.clone(), code));
+                false
+            }
+            _ => true,
+        }
+    });
+    bindings
 }
 
 /// The boxes and arrows of `proposed`, moved below the boxes of `base` and renamed where their ids

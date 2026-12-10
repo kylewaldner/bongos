@@ -1459,7 +1459,7 @@ impl DiagramView {
     /// Dims the proposed boxes and no others.
     fn dim_proposed(&mut self) {
         let proposed: std::collections::HashSet<&str> = match &self.proposal {
-            ProposalState::Valid(merged) => merged.ids().collect(),
+            ProposalState::Valid(merged) => merged.ids().chain(merged.bound_ids()).collect(),
             _ => Default::default(),
         };
         let decorations = Rc::make_mut(&mut self.decorations);
@@ -1557,6 +1557,7 @@ impl DiagramView {
         self.read_notes(cx);
         self.read_proposal(cx);
         self.bindings_changed(cx);
+        crate::freeform::outline_file::changed(self, cx);
         cx.emit(DiagramViewEvent::Updated);
     }
 

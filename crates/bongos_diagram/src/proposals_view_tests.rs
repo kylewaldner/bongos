@@ -186,3 +186,49 @@ async fn an_invalid_proposal_shows_its_reasons_and_adds_nothing(cx: &mut TestApp
     assert_eq!(box_count(&view, vcx), 1);
     assert!(view.read_with(vcx, |view, _| view.error().is_some()));
 }
+
+const BIND_WRITER: &str = r#"{
+  "schema": "bongos-diagram-draft/1",
+  "title": "Bind the writer",
+  "boxes": [
+    {"id": "writer", "title": "Writer", "code": {"path": "w.rs", "start_line": 1, "end_line": 2}}
+  ],
+  "edges": []
+}"#;
+
+#[gpui::test]
+async fn an_agent_binding_proposal_shows_bound_by_agent_dimmed_and_p_clears_it(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let task = seed(&temp);
+    std::fs::write(task.join("w.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+    let (view, vcx) = open_tab(cx, &temp, &task);
+
+    std::fs::write(proposal_path(&task, "flow"), BIND_WRITER).unwrap();
+    read_proposal(&view, vcx);
+
+    assert_eq!(box_count(&view, vcx), 1, "no box is added");
+    assert_eq!(dimmed(&view, vcx), ["writer"]);
+    let shown = view.read_with(vcx, |view, _| view.shown().cloned().unwrap());
+    let meta = shown.nodes[0].bongos.clone().unwrap();
+    assert_eq!(meta.bound_by.as_deref(), Some("agent"));
+    assert!(
+        bongos_diagram_model::render(&shown).contains("boundBy"),
+        "the shown box says who bound it"
+    );
+    assert!(
+        crate::paint::CanvasScene::freeform(&shown).boxes[0].agent_bound,
+        "a freeform canvas paints it dimmed as bound by the agent"
+    );
+    assert!(on_disk(&task).nodes[0].bongos.is_none());
+
+    accept(vcx);
+
+    let written = on_disk(&task).nodes[0].bongos.clone().unwrap();
+    assert_eq!(written.code.unwrap().path, "w.rs");
+    assert_eq!(written.bound_by, None, "accepting clears boundBy");
+    assert_eq!(dimmed(&view, vcx), Vec::<String>::new());
+    assert!(!proposal_path(&task, "flow").exists());
+}
