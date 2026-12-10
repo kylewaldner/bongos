@@ -1,8 +1,9 @@
-//! Export of a diagram to SVG or PNG.
+//! Export of a diagram to SVG or PNG (and HTML while `diagram.publish` is on).
 //!
 //! `diagram: export` asks for SVG or PNG, for the whole diagram or the selection (when something is
 //! selected), and for a path (`<task dir>/exports/<slug>.svg` or `.png` first; an existing file asks
-//! before it is replaced). Review diagrams export too: the action works on whatever scene the tab
+//! before it is replaced). HTML, offered only while `diagram.publish` is on, is the whole diagram's
+//! shareable page and goes through [`crate::publish::html_export`]. Review diagrams export too: the action works on whatever scene the tab
 //! paints.
 //!
 //! [`svg_of`] writes the SVG from the same [`PaintPlan`] the canvas paints, at zoom 1 over the
@@ -74,6 +75,9 @@ pub fn overlay(_view: &DiagramView, _cx: &Context<DiagramView>) -> Option<AnyEle
 pub enum ExportFormat {
     Svg,
     Png,
+    /// The shareable page of the diagram ([`crate::publish::html_export`]); the text written is
+    /// the page itself.
+    Html,
 }
 
 impl ExportFormat {
@@ -82,8 +86,21 @@ impl ExportFormat {
         match self {
             Self::Svg => "svg",
             Self::Png => "png",
+            Self::Html => "html",
         }
     }
+}
+
+/// The rows of the "Export as" pick: HTML only while `diagram.publish` is on.
+pub fn format_choices(publish: bool) -> Vec<(String, ExportFormat)> {
+    let mut choices = vec![
+        ("SVG".to_string(), ExportFormat::Svg),
+        ("PNG".to_string(), ExportFormat::Png),
+    ];
+    if publish {
+        choices.push(("HTML".to_string(), ExportFormat::Html));
+    }
+    choices
 }
 
 /// What of a diagram is exported.
@@ -383,10 +400,11 @@ pub fn png_of(svg: &str, scale: u32) -> Result<Vec<u8>, String> {
     pixmap.encode_png().map_err(|error| error.to_string())
 }
 
-/// Writes `svg` (or its PNG at `scale`) to `path`, atomically, making the folder first.
+/// Writes `svg` (or its PNG at `scale`) to `path`, atomically, making the folder first. For HTML,
+/// `svg` is the page and is written as it is.
 pub fn write_export(path: &Path, format: ExportFormat, svg: &str, scale: u32) -> io::Result<()> {
     let bytes = match format {
-        ExportFormat::Svg => svg.as_bytes().to_vec(),
+        ExportFormat::Svg | ExportFormat::Html => svg.as_bytes().to_vec(),
         ExportFormat::Png => png_of(svg, scale).map_err(io::Error::other)?,
     };
     if let Some(folder) = path.parent() {
@@ -956,17 +974,23 @@ pub fn export(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         show_toast(workspace, NO_DIAGRAM_MESSAGE.to_string(), cx);
         return;
     };
+    let choices = format_choices(DiagramSettings::get_global(cx).publish);
+    let labels = choices.iter().map(|(label, _)| label.clone()).collect();
     bongos_work::pick(
         workspace,
         "Export as",
-        vec!["SVG".to_string(), "PNG".to_string()],
+        labels,
         0,
         Box::new(move |index, workspace, window, cx| {
-            let format = if index == 1 {
-                ExportFormat::Png
-            } else {
-                ExportFormat::Svg
-            };
+            let format = choices
+                .get(index)
+                .map_or(ExportFormat::Svg, |(_, format)| *format);
+            if format == ExportFormat::Html {
+                // The whole diagram only: the page is the shared snapshot of all of it.
+                let probe = crate::publish::html_export::repo_probe(cx);
+                crate::publish::html_export::export_html(workspace, view, probe, window, cx);
+                return;
+            }
             let selected = view.read_with(cx, |view, _| select::node_ids(view));
             if selected.is_empty() {
                 ask_path(workspace, view, format, ExportScope::Whole, window, cx);
@@ -1002,6 +1026,28 @@ fn ask_path(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    ask_target(
+        workspace,
+        &view.clone(),
+        format,
+        Box::new(move |path, workspace, _window, cx| {
+            write(workspace, view, format, scope, path, cx)
+        }),
+        window,
+        cx,
+    );
+}
+
+/// Asks for the path of an export of the tab `view` in `format` (`<task dir>/exports/<slug>.<ext>`
+/// first), then asks before replacing a file and refuses a folder; `then` gets the path to write.
+pub(crate) fn ask_target(
+    workspace: &mut Workspace,
+    view: &Entity<DiagramView>,
+    format: ExportFormat,
+    then: bongos_work::Then<PathBuf>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let (task_dir, slug) = view.read_with(cx, |view, _| (view.task_dir().clone(), view.row().slug));
     let initial = default_path(&task_dir, &slug, format);
     bongos_work::ask(
@@ -1012,7 +1058,7 @@ fn ask_path(
         Box::new(move |text, workspace, window, cx| {
             let path = resolve_path(&task_dir, &text, format);
             match check_target(&path) {
-                Target::Free => write(workspace, view, format, scope, path, cx),
+                Target::Free => then(path, workspace, window, cx),
                 Target::Directory => {
                     show_toast(workspace, format!("{} is a folder", path.display()), cx)
                 }
@@ -1021,9 +1067,9 @@ fn ask_path(
                     format!("{} exists", path.display()),
                     vec!["Cancel".to_string(), "Replace".to_string()],
                     0,
-                    Box::new(move |index, workspace, _window, cx| {
+                    Box::new(move |index, workspace, window, cx| {
                         if index == 1 {
-                            write(workspace, view, format, scope, path, cx);
+                            then(path, workspace, window, cx);
                         }
                     }),
                     window,
@@ -1051,10 +1097,7 @@ fn write(
     let svg = {
         let view = view.read(cx);
         let app: &App = cx;
-        let icons = |icon: IconName| {
-            let bytes = app.asset_source().load(&icon.path()).ok().flatten()?;
-            String::from_utf8(bytes.into_owned()).ok()
-        };
+        let icons = |icon: IconName| asset_icon(app, icon);
         svg_of(
             view.scene(),
             view.decorations(),
@@ -1069,8 +1112,26 @@ fn write(
         return;
     };
     let scale = DiagramSettings::get_global(cx).export_scale;
+    write_reported(&view, format, export.svg, scale, path, cx);
+}
+
+/// The asset SVG of `icon`, inlined into an export.
+pub(crate) fn asset_icon(app: &App, icon: IconName) -> Option<String> {
+    let bytes = app.asset_source().load(&icon.path()).ok().flatten()?;
+    String::from_utf8(bytes.into_owned()).ok()
+}
+
+/// [`export_to`], then a toast says how it went.
+pub(crate) fn write_reported(
+    view: &Entity<DiagramView>,
+    format: ExportFormat,
+    content: String,
+    scale: u32,
+    path: PathBuf,
+    cx: &mut Context<Workspace>,
+) {
     let target = path.clone();
-    let written = export_to(&view, format, export.svg, scale, target, cx);
+    let written = export_to(view, format, content, scale, target, cx);
     cx.spawn(async move |workspace, cx| {
         let written = written.await;
         workspace

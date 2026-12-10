@@ -515,6 +515,28 @@ impl CanvasScene {
         &self.index
     }
 
+    /// A copy of this scene to paint once, with every box titled by `title` (a box it answers
+    /// `None` for is left untitled) and nothing kept to route again.
+    pub fn retitled(&self, title: impl Fn(&SceneBox) -> Option<SharedString>) -> Self {
+        let boxes: Vec<SceneBox> = self
+            .boxes
+            .iter()
+            .map(|scene_box| SceneBox {
+                title: title(scene_box).unwrap_or_default(),
+                ..scene_box.clone()
+            })
+            .collect();
+        let edges = self.edges.clone();
+        let index = Self::index_of(&boxes, &edges);
+        Self {
+            boxes,
+            edges,
+            index,
+            routing: None,
+            counters: SceneCounters::default(),
+        }
+    }
+
     pub fn counters(&self) -> SceneCounters {
         self.counters
     }
