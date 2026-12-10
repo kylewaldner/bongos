@@ -1903,11 +1903,7 @@ fn claim_single_instance(args: &Args) -> SingleInstance {
     match claimed {
         Ok(Claim::Primary(guard)) => SingleInstance::Primary(guard),
         Ok(Claim::Secondary(socket)) => {
-            for arg in &args.paths_or_urls {
-                if let Err(error) = socket.send(parse_url_arg(arg).as_bytes()) {
-                    log::error!("could not hand {arg} to the running bongos: {error}");
-                }
-            }
+            hand_launch_to_instance(&socket, args);
             SingleInstance::AlreadyRunning
         }
         Err(error) => {
@@ -1916,6 +1912,113 @@ fn claim_single_instance(args: &Args) -> SingleInstance {
             process::exit(1);
         }
     }
+}
+
+/// How long a secondary launch waits for the running instance to answer its request.
+#[cfg(unix)]
+const HAND_OVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Hands this launch to the running instance on the wire the command line client uses: an `Open`
+/// request carrying the paths, URLs and diffs, so a bare launch raises a window and a diff is
+/// opened as one. A launch that already holds a command line client's handshake address (the client
+/// started this process and lost the race for the instance lock) passes that address on as is, and
+/// the client finishes the exchange itself.
+#[cfg(unix)]
+fn hand_launch_to_instance(socket: &std::os::unix::net::UnixDatagram, args: &Args) {
+    if args
+        .paths_or_urls
+        .iter()
+        .any(|arg| arg.starts_with("bongos-cli://"))
+    {
+        for arg in &args.paths_or_urls {
+            if let Err(error) = socket.send(parse_url_arg(arg).as_bytes()) {
+                log::error!("could not hand {arg} to the running bongos: {error}");
+            }
+        }
+        return;
+    }
+    if let Err(error) = send_open_request(socket, args) {
+        log::error!("could not hand this launch to the running bongos: {error:#}");
+        eprintln!("bongos could not reach the running instance: {error:#}");
+    }
+}
+
+#[cfg(unix)]
+fn send_open_request(socket: &std::os::unix::net::UnixDatagram, args: &Args) -> anyhow::Result<()> {
+    use cli::{CliBehaviorSetting, CliRequest, CliResponse, IpcHandshake, ipc::IpcOneShotServer};
+
+    let absolute = |path: &str| {
+        std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_string())
+    };
+    let diff_all = args
+        .diff
+        .chunks(2)
+        .any(|pair| Path::new(&pair[0]).is_dir() || Path::new(&pair[1]).is_dir());
+    let request = CliRequest::Open {
+        paths: Vec::new(),
+        urls: args
+            .paths_or_urls
+            .iter()
+            .map(|arg| parse_url_arg(arg))
+            .collect(),
+        diff_paths: args
+            .diff
+            .chunks(2)
+            .map(|pair| [absolute(&pair[0]), absolute(&pair[1])])
+            .collect(),
+        diff_all,
+        wsl: None,
+        wait: false,
+        // The classic behavior never asks which one to use, which a launch with no one to ask
+        // would have to answer for the person.
+        open_behavior: cli::OpenBehavior::Classic,
+        env: None,
+        user_data_dir: args.user_data_dir.clone(),
+        dev_container: args.dev_container,
+        cwd: std::env::current_dir().ok(),
+        new_window: false,
+    };
+
+    let (server, server_name) =
+        IpcOneShotServer::<IpcHandshake>::new().context("handshake before the hand over")?;
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("HandOver".to_string())
+        .spawn(move || {
+            let exchange = || -> anyhow::Result<()> {
+                let (_, handshake) = server.accept().context("handshake after the hand over")?;
+                let (tx, rx) = (handshake.requests, handshake.responses);
+                tx.send(request)?;
+                while let Ok(response) = rx.recv() {
+                    match response {
+                        CliResponse::Stdout { message } => println!("{message}"),
+                        CliResponse::Stderr { message } => eprintln!("{message}"),
+                        CliResponse::Exit { .. } => break,
+                        CliResponse::PromptOpenBehavior => {
+                            tx.send(CliRequest::SetOpenBehavior {
+                                behavior: CliBehaviorSetting::ExistingWindow,
+                            })?;
+                        }
+                        CliResponse::Ping
+                        | CliResponse::Status { .. }
+                        | CliResponse::QuitBlockers(_) => {}
+                    }
+                }
+                Ok(())
+            };
+            done_tx.send(exchange()).ok();
+        })
+        .context("starting the hand over")?;
+
+    socket
+        .send(format!("bongos-cli://{server_name}").as_bytes())
+        .context("sending the hand over address")?;
+    done_rx
+        .recv_timeout(HAND_OVER_TIMEOUT)
+        .map_err(|_| anyhow::anyhow!("no answer within {} s", HAND_OVER_TIMEOUT.as_secs()))?
 }
 
 fn parse_url_arg(arg: &str) -> String {
