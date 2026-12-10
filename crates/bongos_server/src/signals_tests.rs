@@ -4,12 +4,16 @@
 
 use std::path::PathBuf;
 
-use gpui::TestAppContext;
+use editor::{Editor, MultiBuffer};
+use gpui::{AppContext as _, TestAppContext};
+use language::{Capability, Point};
 use util::path;
-use workspace::WorkspaceDb;
+use workspace::{CloseIntent, WorkspaceDb};
 
 use crate::Signal;
-use crate::session_tests::{Harness, init_harness, open_editor, open_window, set_server_enabled};
+use crate::session_tests::{
+    Harness, init_harness, open_editor, open_window, session, set_server_enabled,
+};
 
 /// The texts of the recovery files.
 fn recovered(harness: &Harness) -> Vec<String> {
@@ -97,6 +101,87 @@ async fn quit_on_signal(
 async fn test_sigterm_quits_and_keeps_unsaved_edits(cx: &mut TestAppContext) {
     let harness = quit_on_signal(Signal::Terminate, |_, _| {}, cx).await;
     assert!(harness.exits.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+async fn test_sigterm_keeps_an_edit_made_through_a_closed_multibuffer_tab(cx: &mut TestAppContext) {
+    let (app_state, harness) = init_harness(cx).await;
+    set_server_enabled(true, cx);
+    let _first = open_window(&app_state, cx).await;
+    let second = open_window(&app_state, cx).await;
+    let project = second
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(PathBuf::from(path!("/root/a.txt")), cx)
+        })
+        .await
+        .unwrap();
+
+    // Only a multibuffer tab of the second window shows the buffer, and the edit is made there.
+    let workspace = second.workspace.clone();
+    let excerpt_buffer = buffer.clone();
+    second
+        .window
+        .update(cx, |_, window, cx| {
+            let multibuffer = cx.new(|cx| {
+                let end = excerpt_buffer.read(cx).max_point();
+                let mut multibuffer = MultiBuffer::new(Capability::ReadWrite);
+                multibuffer.set_excerpts_for_buffer(excerpt_buffer, [Point::zero()..end], 0, cx);
+                multibuffer
+            });
+            let editor =
+                cx.new(|cx| Editor::for_multibuffer(multibuffer, Some(project), window, cx));
+            workspace.update(cx, |workspace, cx| {
+                workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+            });
+        })
+        .unwrap();
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "edited ")], None, cx));
+    cx.run_until_parked();
+
+    // Closing the second window hands the dirty buffer to the shared project, with no prompt.
+    let close = second
+        .window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.prepare_to_close(CloseIntent::CloseWindow, window, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(close.await.unwrap());
+    second
+        .window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    drop(second);
+    drop(workspace);
+    cx.run_until_parked();
+    session(cx).read_with(cx, |session, cx| {
+        assert!(!session.retained_buffers().contains(&buffer));
+        assert_eq!(session.dirty_buffers(cx), std::slice::from_ref(&buffer));
+    });
+
+    harness.signals.raise(Signal::Terminate);
+    cx.run_until_parked();
+    assert_eq!(harness.quits.get(), 1);
+    assert_eq!(
+        recovered(&harness),
+        ["edited alpha\nsecond\n"],
+        "the kept buffer gets a recovery file"
+    );
+    let on_disk = app_state
+        .fs
+        .load(path!("/root/a.txt").as_ref())
+        .await
+        .unwrap();
+    assert_eq!(
+        on_disk, "alpha\nsecond\n",
+        "the buffer is not saved to its file"
+    );
 }
 
 #[gpui::test]

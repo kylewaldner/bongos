@@ -1,6 +1,6 @@
 //! `SIGTERM` and `SIGHUP` while the server runs: the app quits at once, without a prompt and
-//! without saving buffers to their files. First every unsaved buffer the session holds is written
-//! to its recovery file and every window's workspace rows are flushed (what the quit action does
+//! without saving buffers to their files. First every unsaved buffer the session holds or a window
+//! shows is written to its recovery file and every window's workspace rows are flushed (what the quit action does
 //! after its prompts), then the app quits and its quit hooks run. A second signal while that runs
 //! exits the process at once.
 //!
@@ -16,7 +16,8 @@ use anyhow::Result;
 use futures::channel::mpsc;
 use futures::future::LocalBoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
-use gpui::{App, Global};
+use gpui::{App, Entity, Global, WindowHandle};
+use language::Buffer;
 use settings::{Settings as _, SettingsStore};
 use workspace::MultiWorkspace;
 
@@ -142,18 +143,27 @@ pub(crate) fn init(hooks: SignalHooks, cx: &mut App) {
     follow_settings(cx);
 }
 
-/// Writes every unsaved held buffer to its recovery file and flushes the workspace rows of every
-/// window, without asking anything.
+/// Writes every unsaved buffer the session holds or a window shows to its recovery file and
+/// flushes the workspace rows of every window, without asking anything.
 fn flush_before_quit(cx: &mut App) -> Vec<LocalBoxFuture<'static, ()>> {
     let mut flushes = Vec::new();
-    if let Some(store) = RecoveryStore::global(cx) {
-        flushes.push(store.update(cx, |store, cx| store.flush(cx)).boxed_local());
-    }
     let windows = cx
         .windows()
         .into_iter()
         .filter_map(|window| window.downcast::<MultiWorkspace>())
         .collect::<Vec<_>>();
+    if let Some(store) = RecoveryStore::global(cx) {
+        // No prompt offers to save what the open windows show either, a buffer behind a
+        // multibuffer tab for one, so those unsaved buffers get recovery files too.
+        let shown = dirty_buffers_of_windows(&windows, cx);
+        let flush = store.update(cx, |store, cx| {
+            for buffer in &shown {
+                store.track(buffer, cx);
+            }
+            store.flush(cx)
+        });
+        flushes.push(flush.boxed_local());
+    }
     for window in windows {
         let flushed = window.update(cx, |multi_workspace, window, cx| {
             let mut tasks = Vec::new();
@@ -172,6 +182,27 @@ fn flush_before_quit(cx: &mut App) -> Vec<LocalBoxFuture<'static, ()>> {
         }
     }
     flushes
+}
+
+/// The buffers with unsaved edits of the projects the windows' workspaces show.
+fn dirty_buffers_of_windows(
+    windows: &[WindowHandle<MultiWorkspace>],
+    cx: &App,
+) -> Vec<Entity<Buffer>> {
+    let mut dirty = Vec::new();
+    for window in windows {
+        let Ok(multi_workspace) = window.read(cx) else {
+            continue;
+        };
+        for workspace in multi_workspace.workspaces() {
+            for buffer in workspace.read(cx).project().read(cx).opened_buffers(cx) {
+                if buffer.read(cx).is_dirty() && !dirty.contains(&buffer) {
+                    dirty.push(buffer);
+                }
+            }
+        }
+    }
+    dirty
 }
 
 fn follow_settings(cx: &mut App) {
