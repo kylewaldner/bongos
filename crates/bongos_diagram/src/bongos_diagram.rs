@@ -27,6 +27,7 @@ pub mod search;
 pub mod select;
 mod settings;
 pub mod store;
+pub mod suggest;
 pub mod text_cache;
 pub mod view;
 pub mod view_state;

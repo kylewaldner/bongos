@@ -1,0 +1,49 @@
+[package]
+name = "bongos_suggest"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_suggest.rs"
+doctest = false
+
+[[bin]]
+name = "bongos-suggest-eval"
+path = "src/bin/eval.rs"
+
+[dependencies]
+anyhow.workspace = true
+bongos_chat.workspace = true
+bongos_diagram.workspace = true
+bongos_diagram_model.workspace = true
+bongos_suggest_model.workspace = true
+bongos_work.workspace = true
+bongos_work_model.workspace = true
+fs.workspace = true
+futures.workspace = true
+gpui.workspace = true
+http_client.workspace = true
+language.workspace = true
+log.workspace = true
+lsp.workspace = true
+paths.workspace = true
+project.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+settings.workspace = true
+smol.workspace = true
+ui.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+http_client = { workspace = true, features = ["test-support"] }
+lsp = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
