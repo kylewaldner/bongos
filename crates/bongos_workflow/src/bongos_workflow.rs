@@ -74,7 +74,7 @@ pub use admission::{
     register_admission,
 };
 pub use bongos_workflow_model::record::RepoTree;
-pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart, RunFacts};
+pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use definitions::{ValidationHook, ValidationHooks};
 pub use engine::{
@@ -100,7 +100,7 @@ pub use remote::{
 pub use reports::{Deletions, UnattendedRules};
 pub use run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
 pub use runs_panel::{RunsPanel, init_panel};
-pub use runtime::{ProcessOutput, ProcessRequest};
+pub use runtime::{ProcessOutput, ProcessRequest, RunFacts};
 pub use settings::WorkflowsSettings;
 pub use start_preflight::{
     ProjectId, REFUSAL as PROFILE_REFUSAL, StartPreflight, StartPreflights, refusal_text,

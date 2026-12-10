@@ -15,29 +15,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_workflow_model::definition::NodeKind;
-use bongos_workflow_model::record::StartedBy;
 use bongos_workflow_model::unsandboxed::{Mode, Permit};
 use bongos_workflow_model::{Definition, Event, Failure, NodeKey, RunState};
 use gpui::{App, Global};
 
-use crate::runtime::{Finish, RunBinding};
-
-/// What the runtime knows of a run that a built-in may decide by: whether it runs unattended and
-/// who started it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunFacts {
-    pub unattended: bool,
-    pub started_by: StartedBy,
-}
-
-impl Default for RunFacts {
-    fn default() -> Self {
-        Self {
-            unattended: false,
-            started_by: StartedBy::Person,
-        }
-    }
-}
+use crate::runtime::{Finish, RunBinding, RunFacts};
 
 /// What a built-in is told when one of its keys starts.
 #[derive(Debug, Clone)]

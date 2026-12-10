@@ -80,7 +80,7 @@ use serde_json::Value;
 
 use crate::WorkflowsSettings;
 use crate::admission::{Admission, NodeAdmission, NodeWait};
-use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart, RunFacts};
+use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
 use crate::env_waits::{NodeGo, StartGateQueue, WaitDue};
 use crate::graph_edits::{
@@ -704,16 +704,24 @@ impl LiveRun {
         self.events.push(event);
     }
 
-    /// What a built-in started for this run is told of it: whether it is unattended as
-    /// [`Runtime::set_unattended`] said, else as its binding's facts say.
+    /// What a built-in started for this run is told of it: its binding's facts, unattended as
+    /// [`Runtime::set_unattended`] said and started by whom [`Runtime::set_started_by`] said when
+    /// either was said. A run that was told neither and has no binding is a person's.
     fn facts(&self) -> RunFacts {
+        let bound = self
+            .binding
+            .as_ref()
+            .map(|binding| binding.setup.facts)
+            .unwrap_or_default();
+        let started_by = if self.started_by != StartedBy::Person {
+            Some(self.started_by)
+        } else {
+            bound.started_by.or(Some(StartedBy::Person))
+        };
         RunFacts {
-            unattended: self.unattended.unwrap_or_else(|| {
-                self.binding
-                    .as_ref()
-                    .is_some_and(|binding| binding.setup.facts.unattended)
-            }),
-            started_by: self.started_by,
+            unattended: self.unattended.unwrap_or(bound.unattended),
+            started_by,
+            test_mode: bound.test_mode,
         }
     }
 
@@ -1898,6 +1906,8 @@ impl<R: Runner> Runtime<R> {
             elapsed_ms: 0,
             session_id: None,
             confinement_refusals: Vec::new(),
+            tokens: None,
+            stop: Default::default(),
         });
         self.requeue(index);
         Ok(())

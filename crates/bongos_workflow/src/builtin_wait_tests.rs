@@ -418,7 +418,7 @@ kind = "success"
         key: &wait_key(),
         try_number: 1,
         binding: Some(&binding),
-        facts: crate::builtin_nodes::RunFacts::default(),
+        facts: crate::runtime::RunFacts::default(),
         permit,
         mode,
     })
@@ -634,7 +634,7 @@ kind = "success"
             key: &wait_key(),
             try_number: 1,
             binding: Some(&binding),
-            facts: crate::builtin_nodes::RunFacts::default(),
+            facts: crate::runtime::RunFacts::default(),
             permit: Permit::Refuse,
             mode: Mode::Ask,
         });
