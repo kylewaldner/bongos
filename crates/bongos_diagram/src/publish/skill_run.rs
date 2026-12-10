@@ -6,7 +6,7 @@
 //! ([`RunError::AlreadyRunning`]), the skill it would use is older than [`MIN_SKILL_VERSION`] or has
 //! no version ([`RunError::SkillTooOld`]). The shipped types and the shipped skill are seeded first;
 //! neither ever replaces a file that is there. Then it writes `request.json` in the job directory
-//! (the only file it writes), starts the chat, sends the request line and polls the result file
+//! (the only file it writes; it also deletes a result file left by an earlier run), starts the chat, sends the request line and polls the result file
 //! every [`POLL_INTERVAL`] until two checks in a row read the same bytes. The chat stays open after
 //! the run. Only the file's bytes are returned; nothing is ever read from the chat's prose.
 

@@ -25,6 +25,7 @@ struct FakePort {
     start_error: Option<String>,
     send_error: Option<String>,
     write_on_send: RefCell<Option<(String, Vec<u8>)>>,
+    result_existed_on_send: RefCell<Option<bool>>,
     starts: RefCell<Vec<String>>,
     sends: RefCell<Vec<(String, String)>>,
 }
@@ -48,6 +49,7 @@ impl ChatPort for FakePort {
 
     fn send(&self, chat_id: &str, text: String, _cx: &mut App) -> Task<Result<(), String>> {
         if let Some((path, bytes)) = &*self.write_on_send.borrow() {
+            *self.result_existed_on_send.borrow_mut() = Some(Path::new(path).exists());
             fs::write(path, bytes).unwrap();
         }
         self.sends.borrow_mut().push((chat_id.to_string(), text));
@@ -277,6 +279,7 @@ fn skill_run_stale_result_from_an_earlier_run_is_not_returned(cx: &mut TestAppCo
     let outcome = start(&fixture.runner(), job, cx);
     // The stale file was removed before the request was sent; the fresh one is not stable yet.
     assert!(outcome.borrow().is_none());
+    assert_eq!(*fixture.port.result_existed_on_send.borrow(), Some(false));
     assert_eq!(fs::read(&result).unwrap(), b"fresh");
 
     advance(cx, POLL_INTERVAL);
