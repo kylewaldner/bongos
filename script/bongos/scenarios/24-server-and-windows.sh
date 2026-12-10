@@ -8,7 +8,7 @@
 # the process table, never by a screenshot alone.
 #   1. `cli --daemon` starts the app with no window; `cli --status` reports it running.
 #   2. A second `cli --daemon` does nothing: same process, still no window.
-#   3. `cli <file>` opens the file in the running app, in a window.
+#   3. `cli <dir> <file>` opens the project and the file in the running app, in a window.
 #   4. C-x 5 2 opens a second window; an edit typed in one window and an edit typed in the other
 #      both land in the one shared buffer (the saved file holds both).
 #   5. A line killed in one window is yanked in the other.
@@ -17,7 +17,8 @@
 #   7. `git commit` with EDITOR="cli --wait": C-c C-c finishes (git commits), then again with
 #      C-c C-k (git aborts, no commit).
 #   8. C-x 5 1 leaves one window; C-x 5 0 closes the last window and the process stays alive.
-#   9. A new window shows the buffer again, with the edit typed before the window was closed.
+#   9. `cli <file>` opens a new window on the kept project: it shows the buffer again, with the
+#      edit typed before the window was closed.
 #  10. With two windows and an unsaved buffer, C-x C-c asks; c cancels, s saves all and quits.
 #  11. The next start restores both windows.
 # The scenario leaves the app quit and restores global_settings.json.
@@ -131,8 +132,10 @@ second_out=$("$CLI" --daemon 2>&1) || fail "the second cli --daemon failed: $sec
 status_is '0 windows' || fail "the second cli --daemon opened a window"
 
 # 3. A file opened from the client goes to the running app.
-step "Server and windows 3: cli <file> opens the file in the running app"
-"$CLI" "$MAIN"
+step "Server and windows 3: cli <dir> <file> opens the project and the file in the running app"
+# The window is on the project folder, as a user opens a project, so its session can be restored
+# (a window on a lone file is not). Later `cli <file>` calls open the file in that project.
+"$CLI" "$RUN/project" "$MAIN"
 wait_for_window
 wait_for_title 'Main\.kt'
 poll 60 "a rendered frame" ui_rendered
@@ -308,6 +311,9 @@ poll 60 "cli --status to report two windows" status_is 'pid [0-9]+, 2 windows\)'
 wait_for_window
 poll 60 "a rendered frame" ui_rendered
 wait_for_settled
+# Exactly the two windows open at the quit: no window closed earlier comes back with them.
+sleep 2
+window_count_is 2 || fail "the restart opened $(win_count) windows, not the two open at the quit"
 shot restored-windows
 say "smoke: screenshot $RUN/restored-windows.png"
 quit_app
