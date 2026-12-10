@@ -641,7 +641,11 @@ async fn test_cli_quit_while_the_app_quits_exits_0_at_once(cx: &mut TestAppConte
         );
     }
     start_quit(cx);
-    assert_eq!(open_question(&window, cx), None, "a window's quit is ignored");
+    assert_eq!(
+        open_question(&window, cx),
+        None,
+        "a window's quit is ignored"
+    );
     assert_eq!(test.host.quits.get(), 1, "the app's quit runs once");
 
     // The app's quit fails: the app keeps running and the next quit asks.
