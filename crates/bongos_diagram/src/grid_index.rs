@@ -60,6 +60,16 @@ fn finite(rect: &Rect) -> bool {
     rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite()
 }
 
+/// Removes `item` from the cell `cell`, and the cell when it is empty.
+fn remove_from<T: PartialEq>(cells: &mut HashMap<Cell, Vec<T>>, cell: Cell, item: &T) {
+    if let Some(items) = cells.get_mut(&cell) {
+        items.retain(|i| i != item);
+        if items.is_empty() {
+            cells.remove(&cell);
+        }
+    }
+}
+
 impl GridIndex {
     /// An empty index with cells of side `cell`.
     pub fn new(cell: f64) -> Self {
@@ -114,6 +124,42 @@ impl GridIndex {
                 }
             }
             None => self.oversize_segments.push(segment),
+        }
+    }
+
+    /// Takes box `index` out of the cells filed with `rect`, the rectangle it was inserted with.
+    pub fn remove_box(&mut self, index: usize, rect: Rect) {
+        if !finite(&rect) {
+            return;
+        }
+        match self.cell_range(&rect) {
+            Some((left, top, right, bottom)) => {
+                for x in left..=right {
+                    for y in top..=bottom {
+                        remove_from(&mut self.boxes, (x, y), &index);
+                    }
+                }
+            }
+            None => self.oversize_boxes.retain(|i| *i != index),
+        }
+    }
+
+    /// Takes `segment` out of the cells filed with the segment from `a` to `b`, the points it was
+    /// inserted with.
+    pub fn remove_segment(&mut self, segment: SegmentRef, a: Point, b: Point) {
+        let rect = segment_bounds(a, b);
+        if !finite(&rect) {
+            return;
+        }
+        match self.cell_range(&rect) {
+            Some((left, top, right, bottom)) => {
+                for x in left..=right {
+                    for y in top..=bottom {
+                        remove_from(&mut self.segments, (x, y), &segment);
+                    }
+                }
+            }
+            None => self.oversize_segments.retain(|s| *s != segment),
         }
     }
 
