@@ -75,9 +75,44 @@ pub fn history(task_dir: &Path, slug: &str, cx: &mut App) -> Rc<RefCell<History>
         .clone()
 }
 
+/// How many writes of changes are in flight per diagram, from every tab: commits and their retries.
+#[derive(Default)]
+struct Writing(HashMap<(PathBuf, String), usize>);
+
+impl Global for Writing {}
+
+/// Whether a change of the diagram `slug` of the task in `task_dir` is being written, from any tab.
+/// An undo waits for it: the write may still fail and come back as a pending change.
+pub fn is_writing(task_dir: &Path, slug: &str, cx: &mut App) -> bool {
+    cx.default_global::<Writing>()
+        .0
+        .get(&(task_dir.to_path_buf(), slug.to_string()))
+        .is_some_and(|count| *count > 0)
+}
+
+fn start_writing(keys: &[(PathBuf, String)], cx: &mut App) {
+    let writing = &mut cx.default_global::<Writing>().0;
+    for key in keys {
+        *writing.entry(key.clone()).or_default() += 1;
+    }
+}
+
+fn end_writing(keys: &[(PathBuf, String)], cx: &mut App) {
+    let writing = &mut cx.default_global::<Writing>().0;
+    for key in keys {
+        if let Some(count) = writing.get_mut(key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                writing.remove(key);
+            }
+        }
+    }
+}
+
 /// Registers this part at start-up.
 pub fn register(cx: &mut App) {
     cx.default_global::<Histories>();
+    cx.default_global::<Writing>();
 }
 
 /// Adds this part's actions and listeners to the root `div` of a freeform tab.
@@ -101,12 +136,19 @@ pub fn commit(
     let Some(before) = view.shown().cloned() else {
         return Err(EditError::NoItem("the diagram is not loaded".to_string()));
     };
+    let (task_dir, slug) = (view.task_dir().clone(), view.row().slug);
+    // An undo or redo being written changes the file under the diagram shown: a step computed now
+    // would not fit the history once it lands.
+    if super::undo::is_moving(&task_dir, &slug, cx) {
+        view.error = Some(super::undo::STILL_SAVING.to_string());
+        cx.notify();
+        return Err(EditError::Saving);
+    }
     let inverse = invert_all(&edits, &before)?;
     let forward = guard_all(&edits, &before)?;
     // Check the edits fit before anything is recorded or shown.
     apply_all(&mut (*before).clone(), &forward)?;
 
-    let (task_dir, slug) = (view.task_dir().clone(), view.row().slug);
     let step = history(&task_dir, &slug, cx)
         .borrow_mut()
         .record(label, forward.clone(), inverse);
@@ -125,12 +167,16 @@ pub fn commit(
         let retry = (!pending.is_empty()).then(|| (pending, store.retry_pending(&task_dir, cx)));
         (retry, store.edit(&task_dir, &slug, forward, cx))
     });
+    let mut keys = writing_keys(&task_dir, retry.as_ref().map(|(pending, _)| pending));
+    keys.push((task_dir.clone(), slug.clone()));
+    start_writing(&keys, cx);
     cx.spawn(async move |this, cx| {
         let retried = match retry {
             Some((pending, retry)) => Some((pending, retry.await)),
             None => None,
         };
         let written = write.await;
+        cx.update(|cx| end_writing(&keys, cx));
         this.update(cx, |view, cx| {
             finish(view, retried, Some((id, written)), cx)
         })
@@ -138,6 +184,18 @@ pub fn commit(
     })
     .detach();
     Ok(step)
+}
+
+/// The diagrams of `pending`, one entry per batch, for [`start_writing`].
+fn writing_keys(
+    task_dir: &Path,
+    pending: Option<&Vec<crate::store::PendingEdit>>,
+) -> Vec<(PathBuf, String)> {
+    pending
+        .into_iter()
+        .flatten()
+        .map(|pending| (task_dir.to_path_buf(), pending.slug.clone()))
+        .collect()
 }
 
 type Retried = (
@@ -158,8 +216,11 @@ pub fn retry(view: &mut DiagramView, cx: &mut Context<DiagramView>) -> bool {
     let Some(results) = results else {
         return false;
     };
+    let keys = writing_keys(&task_dir, Some(&pending));
+    start_writing(&keys, cx);
     cx.spawn(async move |this, cx| {
         let results = results.await;
+        cx.update(|cx| end_writing(&keys, cx));
         this.update(cx, |view, cx| {
             finish(view, Some((pending, results)), None, cx)
         })

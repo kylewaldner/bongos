@@ -1941,10 +1941,11 @@ async fn arrange_toggle_snap_flips_the_tab_and_says_so(cx: &mut TestAppContext) 
 
 use super::{clipboard, undo};
 use crate::actions::{
-    CopySelection, DistributeVertical, DuplicateSelection, PasteClipboard, RedoEdit, UndoEdit,
-    UndoTree,
+    CopySelection, CutSelection, DistributeVertical, DuplicateSelection, PasteClipboard, RedoEdit,
+    UndoEdit, UndoTree,
 };
 use crate::history::History;
+use crate::store::edit::EditError;
 use editor::kill_ring;
 
 /// A store on a fake file system watching nothing, for tabs opened with [`tab`].
@@ -2155,6 +2156,33 @@ async fn clipboard_paste_with_an_empty_kill_ring_and_undo_with_no_history_say_th
     assert_eq!(history_len(&task, cx), 0);
 }
 
+#[gpui::test]
+async fn clipboard_cut_then_paste_puts_the_box_back_in_place(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    let cut = node_of(&view, "a", cx);
+    select_ids(&view, &["a"], cx);
+    key_action(cx, CutSelection);
+    assert_eq!(node_ids_of(&view, cx), ["b"]);
+    assert_eq!(history_len(&task, cx), 1, "the cut is one step");
+
+    key_action(cx, PasteClipboard);
+    let shown = shown_of(&view, cx);
+    let pasted = shown
+        .nodes
+        .iter()
+        .find(|node| node.id != "b")
+        .expect("the pasted box");
+    assert_eq!(pasted.text, cut.text);
+    assert_eq!(
+        (pasted.x(), pasted.y()),
+        (cut.x(), cut.y()),
+        "the first paste after a cut lands where the box was"
+    );
+    assert_eq!(history_len(&task, cx), 2, "the paste is one step");
+    assert_eq!(on_disk(&task), shown);
+}
+
 /// Runs `action` on the sketch, checks it made exactly one step, and keeps the file it wrote.
 fn step(
     task: &Path,
@@ -2274,6 +2302,10 @@ async fn undo_every_editing_kind_undoes_and_redoes_one_by_one_back_to_an_empty_s
         select_ids(&view, &["n1"], cx);
         key_action(cx, CopySelection);
         key_action(cx, PasteClipboard);
+    });
+    step(&task, &mut snapshots, cx, "cut", |cx| {
+        select_ids(&view, &["n1"], cx);
+        key_action(cx, CutSelection);
     });
     step(&task, &mut snapshots, cx, "delete", |cx| {
         select_ids(&view, &["n2"], cx);
@@ -2502,4 +2534,135 @@ async fn undo_in_one_tab_is_seen_by_another_tab_on_the_same_sketch(cx: &mut Test
     key_action(&mut first_cx, RedoEdit);
     second_cx.run_until_parked();
     assert_eq!(node_of(&second, "a", &mut second_cx).y(), 500.0);
+}
+
+#[gpui::test]
+async fn undo_a_change_while_an_undo_is_being_written_is_refused_in_every_tab(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed(temp.path(), true);
+    let store = new_store(cx, &temp);
+    let (first, mut first_cx) = tab(cx, &task, &store, "flow");
+    let (second, mut second_cx) = tab(cx, &task, &store, "flow");
+    let add = |id: &str, x: i64| vec![DiagramEdit::AddNode(boxed(id, x))];
+    first.update(&mut first_cx, |view, cx| {
+        commit(view, "add c", add("c", 440), cx).unwrap();
+    });
+    first_cx.run_until_parked();
+    second_cx.run_until_parked();
+
+    // The undo is queued, not written yet: a change in either tab is refused.
+    first.update_in(&mut first_cx, |view, window, cx| {
+        undo::undo(view, Some(window), cx);
+        assert_eq!(
+            commit(view, "add d", add("d", 660), cx),
+            Err(EditError::Saving)
+        );
+    });
+    second.update(&mut second_cx, |view, cx| {
+        assert_eq!(
+            commit(view, "add e", add("e", 880), cx),
+            Err(EditError::Saving)
+        );
+        assert_eq!(view.error(), Some(undo::STILL_SAVING));
+    });
+    first_cx.run_until_parked();
+    second_cx.run_until_parked();
+
+    // The undo landed alone: the history and the file agree, and the redo is still there.
+    assert_eq!(current_step(&task, &mut first_cx), History::ROOT);
+    assert_eq!(history_len(&task, &mut first_cx), 1);
+    let ids: Vec<String> = on_disk(&task).nodes.into_iter().map(|n| n.id).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(
+        undo_notice(&first, &mut first_cx).as_deref(),
+        Some("Undid add c")
+    );
+    first.read_with(&mut first_cx, |view, _| assert_eq!(view.error(), None));
+    key_action(&mut second_cx, RedoEdit);
+    assert_eq!(current_step(&task, &mut second_cx), 1);
+    assert_eq!(node_ids_of(&second, &mut second_cx), ["a", "b", "c"]);
+}
+
+#[gpui::test]
+async fn undo_while_a_change_is_being_written_is_refused_in_every_tab(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let task = seed(temp.path(), true);
+    let store = new_store(cx, &temp);
+    let (first, mut first_cx) = tab(cx, &task, &store, "flow");
+    let (second, mut second_cx) = tab(cx, &task, &store, "flow");
+
+    // The change is queued, not written yet: an undo, a redo or a pick in either tab is refused.
+    first.update(&mut first_cx, |view, cx| {
+        commit(
+            view,
+            "add c",
+            vec![DiagramEdit::AddNode(boxed("c", 440))],
+            cx,
+        )
+        .unwrap();
+    });
+    for (view, cx) in [(&first, &mut first_cx), (&second, &mut second_cx)] {
+        view.update_in(cx, |view, window, cx| {
+            undo::undo(view, Some(window), cx);
+            assert_eq!(undo::notice(view), Some(undo::CHANGE_SAVING));
+            undo::go_to(view, History::ROOT, Some(window), cx);
+            assert_eq!(undo::notice(view), Some(undo::CHANGE_SAVING));
+        });
+    }
+    first_cx.run_until_parked();
+    second_cx.run_until_parked();
+    assert_eq!(current_step(&task, &mut first_cx), 1, "nothing moved");
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+
+    // Once it is written, the undo goes through.
+    key_action(&mut second_cx, UndoEdit);
+    first_cx.run_until_parked();
+    assert_eq!(current_step(&task, &mut second_cx), History::ROOT);
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    assert_eq!(node_ids_of(&first, &mut first_cx), ["a", "b"]);
+}
+
+#[gpui::test]
+async fn undo_after_a_failed_change_is_refused_until_its_retry_is_written(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, store, view, cx) = open(cx, &temp, true);
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(|_| Err(std::io::Error::other("read-only")))))
+    });
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "add c",
+            vec![DiagramEdit::AddNode(boxed("c", 440))],
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    key_action(cx, UndoEdit);
+    assert_eq!(undo_notice(&view, cx).as_deref(), Some(undo::UNSAVED_FIRST));
+
+    // The retry is in flight: the pending batch left the store, and the undo still waits for it.
+    store.update(cx, |store, _| store.set_before_compare(None));
+    view.update_in(cx, |view, window, cx| {
+        assert!(super::retry(view, cx));
+        undo::undo(view, Some(window), cx);
+        assert_eq!(undo::notice(view), Some(undo::CHANGE_SAVING));
+    });
+    cx.run_until_parked();
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+
+    key_action(cx, UndoEdit);
+    assert_eq!(current_step(&task, cx), History::ROOT);
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    assert_eq!(
+        box_count(&view, cx),
+        2,
+        "the undone change does not come back"
+    );
 }

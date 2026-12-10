@@ -12,10 +12,13 @@
 //! error banner of the tab, whose retry button tries the move again ([`retry`]). A move whose edits
 //! no longer apply (a box it needs was deleted outside this tab) is refused with the reason.
 //!
+//! Moves and changes of one diagram do not overlap, in any tab: a move is refused while a change
+//! is being written ([`commit::is_writing`]), and a change while a move is ([`is_moving`]).
+//!
 //! [`DiagramStore::edit_once`]: crate::store::DiagramStore::edit_once
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bongos_diagram_model::Diagram;
@@ -41,6 +44,14 @@ pub const UNSAVED_FIRST: &str = "A change of this diagram is not saved yet: retr
 
 /// What a move says while another one of the same diagram is being written.
 pub const STILL_SAVING: &str = "The last undo or redo is still being saved";
+
+/// What a move says while a change of the same diagram is being written, from any tab.
+pub const CHANGE_SAVING: &str = "A change of this diagram is still being saved: try again";
+
+/// What a move says when the history changed while its write was in flight, so the history and
+/// the file may not match.
+pub const HISTORY_CHANGED: &str =
+    "The history of this diagram changed while the change was saved; it may not match the file";
 
 /// The label of the start of the history in the pick list.
 pub const START_LABEL: &str = "start";
@@ -85,6 +96,14 @@ impl Goal {
 struct Moving(HashSet<(PathBuf, String)>);
 
 impl Global for Moving {}
+
+/// Whether an undo, redo or pick of the diagram `slug` of the task in `task_dir` is being written,
+/// from any tab. A commit waits for it: its step would be computed against the diagram before it.
+pub fn is_moving(task_dir: &Path, slug: &str, cx: &mut App) -> bool {
+    cx.default_global::<Moving>()
+        .0
+        .contains(&(task_dir.to_path_buf(), slug.to_string()))
+}
 
 /// Registers this part at start-up.
 pub fn register(cx: &mut App) {
@@ -333,6 +352,12 @@ fn go(
         say(view, STILL_SAVING.to_string(), window, cx);
         return;
     }
+    // A change still being written may fail and come back as pending, to be replayed on top of
+    // the state this move goes to.
+    if commit::is_writing(&task_dir, &slug, cx) {
+        say(view, CHANGE_SAVING.to_string(), window, cx);
+        return;
+    }
     let unsaved = view
         .store
         .read(cx)
@@ -416,14 +441,18 @@ fn finish(
                 }
                 unchanged
             };
+            view.freeform.undo.failed = None;
             if !moved {
                 log::warn!(
                     "the history of the diagram {} changed while a {} was written",
                     view.row().slug,
                     goal.verb()
                 );
+                view.freeform.undo.notice = Some(HISTORY_CHANGED.to_string());
+                view.error = Some(HISTORY_CHANGED.to_string());
+                view.rebuild(cx);
+                return;
             }
-            view.freeform.undo.failed = None;
             view.error = None;
             let done = match goal {
                 Goal::Undo => "Undid",
