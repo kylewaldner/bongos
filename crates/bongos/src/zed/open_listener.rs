@@ -543,7 +543,19 @@ pub async fn handle_cli_connection(
                 cwd,
                 new_window,
             } => {
-                // A new OS window of the shared session is today's always-new open.
+                // With the server on, `-n` is `window::New` from the most recent window, with the
+                // files opened in it.
+                if new_window && urls.is_empty() && diff_paths.is_empty() {
+                    cx.update(|cx| cx.activate(true));
+                    if let Some(status) =
+                        open_in_new_window(&paths, wait, &app_state, responses.as_ref(), cx).await
+                    {
+                        responses.send(CliResponse::Exit { status }).log_err();
+                        return;
+                    }
+                }
+                // Otherwise (the server off, no window to start from, a directory, a URL or a
+                // diff) it is an always-new open.
                 if new_window {
                     open_behavior = cli::OpenBehavior::AlwaysNew;
                 }
@@ -656,6 +668,125 @@ fn open_window_count(cx: &App) -> usize {
         .iter()
         .filter(|window| window.downcast::<MultiWorkspace>().is_some())
         .count()
+}
+
+/// Opens `paths` (files) in a new window opened by `window::New` from the most recent window, and
+/// returns the exit status. `None` when that does not apply and `-n` is an always-new open: the
+/// server is off, no window is open to start from, or a path is a directory (a window on that
+/// directory's project).
+async fn open_in_new_window(
+    paths: &[String],
+    wait: bool,
+    app_state: &Arc<AppState>,
+    responses: &dyn CliResponseSink,
+    cx: &mut AsyncApp,
+) -> Option<i32> {
+    let source = cx.update(|cx| {
+        if !bongos_server::survival::keeps_running(cx) {
+            return None;
+        }
+        let session = bongos_server::Session::global(cx)?;
+        let most_recent = session.read(cx).windows_by_recency(cx).first().copied();
+        most_recent.or_else(|| {
+            cx.active_window()
+                .and_then(|window| window.downcast::<MultiWorkspace>())
+        })
+    })?;
+    let paths_with_position =
+        derive_paths_with_position(app_state.fs.as_ref(), paths.to_vec()).await;
+    for path in &paths_with_position {
+        if app_state.fs.is_dir(&path.path).await {
+            return None;
+        }
+    }
+
+    let opened = match cx
+        .update(|cx| bongos_server::windows::open_new_window(source, cx))
+        .await
+    {
+        Ok(opened) => opened,
+        Err(error) => {
+            log::error!("opening a new window failed: {error:#}");
+            responses
+                .send(CliResponse::Stderr {
+                    message: format!("could not open a new window: {error:#}"),
+                })
+                .log_err();
+            return Some(1);
+        }
+    };
+    if paths_with_position.is_empty() {
+        return Some(0);
+    }
+
+    let abs_paths = paths_with_position
+        .iter()
+        .map(|path| path.path.clone())
+        .collect::<Vec<_>>();
+    let workspace = opened.workspace.clone();
+    let items = match opened.window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_paths(
+                abs_paths,
+                workspace::OpenOptions {
+                    visible: Some(workspace::OpenVisible::None),
+                    ..Default::default()
+                },
+                None,
+                window,
+                cx,
+            )
+        })
+    }) {
+        Ok(open) => open.await,
+        Err(error) => {
+            responses
+                .send(CliResponse::Stderr {
+                    message: format!("could not open the files: {error:#}"),
+                })
+                .log_err();
+            return Some(1);
+        }
+    };
+    let items = items
+        .into_iter()
+        .zip(&paths_with_position)
+        .map(|(item, path)| {
+            item.map(|item| item.with_context(|| format!("error opening {:?}", path.path)))
+        })
+        .collect::<Vec<_>>();
+    let items_for_navigation = items
+        .iter()
+        .map(|item| item.as_ref().and_then(|item| item.as_ref().ok()).cloned())
+        .collect::<Vec<_>>();
+    navigate_to_positions(
+        &opened.window,
+        items_for_navigation,
+        &paths_with_position,
+        cx,
+    );
+
+    if wait {
+        let waited = wait_on_buffers(items, responses, cx).await;
+        return Some(if waited.errored {
+            1
+        } else {
+            waited.wait_status
+        });
+    }
+    let mut status = 0;
+    for item in items {
+        if let Some(Err(error)) = item {
+            log::error!("{error:#}");
+            responses
+                .send(CliResponse::Stderr {
+                    message: format!("{error:#}"),
+                })
+                .log_err();
+            status = 1;
+        }
+    }
+    Some(status)
 }
 
 /// Resolves the CLI open behavior when no explicit flag (`-n`, `-e`, `--reuse`)
@@ -3259,6 +3390,61 @@ mod tests {
         );
         assert_eq!(responses.last(), Some(&CliResponse::Exit { status: 0 }));
         assert_eq!(workspace_windows(cx).len(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_cli_new_window_opens_the_paths_in_a_new_window(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/project"),
+                json!({ "a.txt": "alpha", "b.txt": "beta" }),
+            )
+            .await;
+        set_server_enabled(true, cx);
+        open_workspace_file(path!("/project"), Default::default(), app_state.clone(), cx).await;
+        let first = workspace_windows(cx);
+        assert_eq!(first.len(), 1);
+        let project_of = |window: gpui::WindowHandle<MultiWorkspace>, cx: &mut TestAppContext| {
+            window
+                .read_with(cx, |multi_workspace, cx| {
+                    multi_workspace.workspace().read(cx).project().clone()
+                })
+                .unwrap()
+        };
+
+        let mut request = make_cli_open_request(
+            vec![path!("/project/b.txt").to_string()],
+            cli::OpenBehavior::Default,
+        );
+        if let CliRequest::Open { new_window, .. } = &mut request {
+            *new_window = true;
+        }
+        let responses = run_cli_collecting(cx, app_state, request);
+        assert_eq!(responses.last(), Some(&CliResponse::Exit { status: 0 }));
+
+        let windows = workspace_windows(cx);
+        assert_eq!(windows.len(), 2, "a new window");
+        let opened = windows
+            .into_iter()
+            .find(|window| !first.contains(window))
+            .unwrap();
+        assert_eq!(
+            active_item_path(opened, cx),
+            Some(PathBuf::from(path!("/project/b.txt")))
+        );
+        assert_eq!(
+            project_of(opened, cx),
+            project_of(first[0], cx),
+            "the new window is on the same project"
+        );
+        assert_eq!(
+            active_item_path(first[0], cx),
+            None,
+            "the first window is as it was"
+        );
     }
 
     mod perf_tests {

@@ -122,6 +122,54 @@ pub fn quit_needs_window(asks: bool, cx: &App) -> bool {
                 .is_some_and(|session| !session.read(cx).dirty_buffers(cx).is_empty()))
 }
 
+/// Calls `f` each time [`keeps_running`] changes as the session turns on or off. The session
+/// notifies on every focus and buffer change, which leave it as it was.
+pub fn observe_keeps_running(f: impl Fn(&mut App) + 'static, cx: &mut App) -> Option<Subscription> {
+    let session = Session::global(cx)?;
+    let last = std::cell::Cell::new(keeps_running(cx));
+    Some(cx.observe(&session, move |_, cx| {
+        let now = keeps_running(cx);
+        if last.replace(now) != now {
+            f(cx);
+        }
+    }))
+}
+
+/// A quit that is bringing up a window to ask in.
+#[derive(Default)]
+struct QuitWindowPending(bool);
+
+impl Global for QuitWindowPending {}
+
+/// Brings up a window for a quit that needs one ([`quit_needs_window`]) through `ensure`, then
+/// calls `then` with whether one opened, so the quit goes on in it. Returns false, doing nothing,
+/// when the quit does not need a window. A second quit while the first one's window is still
+/// coming up is the same quit: it returns true and does nothing more.
+pub fn quit_through_window(
+    asks: bool,
+    ensure: impl FnOnce(&mut App) -> Task<Result<()>>,
+    then: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) -> bool {
+    if cx.default_global::<QuitWindowPending>().0 {
+        return true;
+    }
+    if !quit_needs_window(asks, cx) {
+        return false;
+    }
+    cx.default_global::<QuitWindowPending>().0 = true;
+    let open = ensure(cx);
+    cx.spawn(async move |cx| {
+        let opened = open.await.is_ok();
+        cx.update(|cx| {
+            cx.default_global::<QuitWindowPending>().0 = false;
+            then(opened, cx);
+        });
+    })
+    .detach();
+    true
+}
+
 /// Brings up a window: focuses the window focused most recently, or, with none open, opens one.
 /// That reopens the windows the session kept when its last window closed (the last layout);
 /// with none kept, `open_fallback` opens one (the app restores the last launch's layout, or
