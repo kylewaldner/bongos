@@ -158,11 +158,26 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
 
+/// `rect` grown by `by` on every side.
+fn inflate(rect: &Rect, by: f64) -> Rect {
+    Rect {
+        x: rect.x - by,
+        y: rect.y - by,
+        width: rect.width + 2.0 * by,
+        height: rect.height + 2.0 * by,
+    }
+}
+
 /// Where a ghost box of `width` by `height` goes beside `anchor`: the first spot of the right,
-/// below, left and above it, [`GHOST_GAP`] away and then a box further at a time, that overlaps
-/// none of `occupied`; else to the right of everything. It never overlaps `occupied`.
+/// below, left and above it, [`GHOST_GAP`] away and then a box further at a time, that is at least
+/// [`GHOST_GAP`] from every one of `occupied`; else to the right of everything, [`GHOST_GAP`]
+/// from the rightmost.
 pub fn place_ghost(anchor: Rect, width: f64, height: f64, occupied: &[Rect]) -> Rect {
-    let free = |rect: &Rect| !occupied.iter().any(|other| overlaps(rect, other));
+    let free = |rect: &Rect| {
+        !occupied
+            .iter()
+            .any(|other| overlaps(rect, &inflate(other, GHOST_GAP)))
+    };
     for ring in 0..PLACEMENT_RINGS {
         let across = GHOST_GAP + ring as f64 * (width + GHOST_GAP);
         let down = GHOST_GAP + ring as f64 * (height + GHOST_GAP);
@@ -344,6 +359,11 @@ pub fn overlay(view: &mut DiagramView, cx: &Context<DiagramView>) -> Option<AnyE
     view.validate_ghosts();
     let transform = view.transform();
     let layout = layout(&view.scene, &view.ghosts, view.selected());
+    if layout.is_none() && view.ghosts.is_showing() {
+        // The anchor is in the diagram but the scene cannot draw it: no invisible ghost keeps the
+        // `suggestion` key context.
+        view.ghosts.show(Vec::new(), 0);
+    }
     let title = title_layout(&view.scene, &view.ghosts);
     if layout.is_none() && title.is_none() {
         return None;

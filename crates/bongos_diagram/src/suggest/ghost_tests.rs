@@ -3,6 +3,7 @@
 //! selection, Esc and a paint after their boxes are gone. Real files in a temporary directory.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_diagram_model::layout::Rect;
@@ -16,9 +17,12 @@ use gpui::{
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use super::{GHOST_SIZE, GhostState, TitleGhost, key_context, layout, place_ghost, title_layout};
+use super::{
+    GHOST_GAP, GHOST_SIZE, GhostState, TitleGhost, key_context, layout, place_ghost, title_layout,
+};
 use crate::DiagramSettings;
 use crate::actions::ClearSelection;
+use crate::freeform::title_edit;
 use crate::paint::CanvasScene;
 use crate::store::DiagramStore;
 use crate::store::disk::canvas_path;
@@ -175,6 +179,15 @@ fn overlap(a: &Rect, b: &Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
 
+fn inflate(rect: &Rect, by: f64) -> Rect {
+    Rect {
+        x: rect.x - by,
+        y: rect.y - by,
+        width: rect.width + 2.0 * by,
+        height: rect.height + 2.0 * by,
+    }
+}
+
 #[test]
 fn a_ghost_box_is_placed_beside_its_anchor_and_never_over_a_box() {
     let anchor = rect(0.0, 0.0, 160.0, 60.0);
@@ -204,7 +217,7 @@ fn a_ghost_box_is_placed_beside_its_anchor_and_never_over_a_box() {
         assert_eq!((placed.width, placed.height), (width, height));
         for other in &occupied {
             assert!(
-                !overlap(&placed, other),
+                !overlap(&placed, &inflate(other, GHOST_GAP)),
                 "{count}: {placed:?} over {other:?}"
             );
         }
@@ -309,7 +322,17 @@ async fn showing_a_ghost_leaves_the_diagram_store_scene_and_file_alone(cx: &mut 
                 .iter()
                 .map(|b| (b.id.to_string(), b.rect))
                 .collect();
-            (view.shown().unwrap().clone(), stored, rects)
+            let everything = rect(-1.0e6, -1.0e6, 2.0e6, 2.0e6);
+            let mut boxes = view.scene().index().boxes_in(&everything);
+            boxes.sort_unstable();
+            let mut segments = view.scene().index().segments_in(&everything);
+            segments.sort_unstable();
+            (
+                view.shown().unwrap().clone(),
+                stored,
+                rects,
+                (boxes, segments),
+            )
         })
     };
     let before = snapshot(&view, cx);
@@ -329,6 +352,8 @@ async fn showing_a_ghost_leaves_the_diagram_store_scene_and_file_alone(cx: &mut 
         "the store's diagram is the same"
     );
     assert_eq!(before.2, after.2, "no box moved");
+    assert!(!before.3.0.is_empty(), "the index holds the boxes");
+    assert_eq!(before.3, after.3, "the grid index is unchanged");
     assert_eq!(after.0.nodes.len(), 2);
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
 
@@ -359,8 +384,63 @@ async fn saving_with_a_ghost_writes_the_same_bytes_as_without(cx: &mut TestAppCo
         written.push(std::fs::read(canvas_path(&task, "flow")).unwrap());
     }
     assert_eq!(written[0], written[1]);
+    let seeded = {
+        let temp = TempDir::new().unwrap();
+        let task = seed(temp.path(), two_boxes(), false);
+        std::fs::read(canvas_path(&task, "flow")).unwrap()
+    };
+    assert_ne!(written[0], seeded, "the write happened");
     let text = String::from_utf8(written[0].clone()).unwrap();
     assert!(!text.contains("Cache"), "no ghost in the file");
+}
+
+#[gpui::test]
+async fn typing_a_title_and_committing_it_clear_the_ghosts(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let (_, _, view, cx) = open(cx, &temp, two_boxes(), true);
+    let title_ghost = || {
+        Some(TitleGhost {
+            box_id: "a".to_string(),
+            text: "rest".to_string(),
+        })
+    };
+    view.update(cx, |view, cx| {
+        view.select_box(Some("a".to_string()), false, cx)
+    });
+    let began = view.update_in(cx, |view, window, cx| {
+        title_edit::begin(view, "a", window, cx)
+    });
+    assert!(began);
+    show(&view, vec![add_box("a")], cx);
+    view.update(cx, |view, cx| view.set_title_ghost(title_ghost(), cx));
+    assert!(showing(&view, cx));
+
+    let editor = view.read_with(cx, |view, _| title_edit::editor(view).unwrap());
+    editor.update_in(cx, |editor, window, cx| editor.insert("x", window, cx));
+    view.read_with(cx, |view, _| {
+        assert!(!view.ghosts().is_showing(), "typing dismisses the ghosts");
+        assert_eq!(view.ghosts().title(), None);
+    });
+
+    // Committing the edit clears a title ghost made since.
+    view.update(cx, |view, cx| view.set_title_ghost(title_ghost(), cx));
+    let committed = view.update(cx, |view, cx| title_edit::commit_edit(view, cx));
+    assert!(committed);
+    view.read_with(cx, |view, _| assert_eq!(view.ghosts().title(), None));
+}
+
+#[gpui::test]
+async fn a_ghost_the_scene_cannot_draw_is_cleared_on_the_paint(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let (_, _, view, cx) = open(cx, &temp, two_boxes(), false);
+    show(&view, vec![add_box("a")], cx);
+    // The anchor is in the diagram but not in the scene.
+    view.update(cx, |view, _| view.scene = Rc::new(CanvasScene::default()));
+    draw(cx);
+    assert!(!showing(&view, cx));
+    assert!(!has_context(cx, "suggestion"));
 }
 
 #[gpui::test]
