@@ -125,18 +125,48 @@ impl World {
         &self.fixture.fake
     }
 
-    fn add(&mut self, text: &str, unattended: bool) {
-        let spec = RunSpec {
+    fn spec(&self, text: &str) -> RunSpec {
+        RunSpec {
             id: RUN.to_string(),
             definition: parse(text).unwrap(),
             attempt_dir: self.logs.path().join(format!("runs/{RUN}/attempts/1")),
             loop_bound: 5,
-        };
-        self.runtime.add(spec).unwrap();
-        self.runtime.set_unattended(RUN, unattended);
-        if unattended {
-            self.runtime.set_started_by(RUN, StartedBy::Lane);
         }
+    }
+
+    fn add(&mut self, text: &str, unattended: bool) {
+        let started_by = if unattended {
+            StartedBy::Lane
+        } else {
+            StartedBy::Person
+        };
+        self.add_started(text, unattended, started_by);
+    }
+
+    fn add_started(&mut self, text: &str, unattended: bool, started_by: StartedBy) {
+        self.runtime.add(self.spec(text)).unwrap();
+        self.runtime.set_unattended(RUN, unattended);
+        self.runtime.set_started_by(RUN, started_by);
+    }
+
+    /// Quits and starts again: fresh built-ins that remember nothing, and a fresh runtime that
+    /// loads the run of `text` from its log, started by a lane as before.
+    fn restart(&mut self, text: &str, project: Option<&str>, cx: &mut TestAppContext) {
+        let project = project.map(str::to_string);
+        let project_of: ProjectOf = Arc::new(move |_: Option<&RunBinding>| project.clone());
+        let dir = self.fixture.dir.clone();
+        let nodes =
+            cx.update(|cx| SlackNodes::new(&self.fixture.service, dir, project_of, None, cx));
+        let builtins = BuiltinNodes::default();
+        builtins.insert("slack-read", nodes.read.clone());
+        builtins.insert("slack-post", nodes.post.clone());
+        let mut runtime = Runtime::new(Limits::default(), NoRunner);
+        runtime.set_builtins(builtins);
+        runtime.load(self.spec(text)).unwrap();
+        runtime.set_unattended(RUN, true);
+        runtime.set_started_by(RUN, StartedBy::Lane);
+        self.nodes = nodes;
+        self.runtime = runtime;
     }
 
     /// Ticks the runtime and lets the app run until nothing more happens.
@@ -491,7 +521,12 @@ async fn a_slack_post_interrupted_asks_on_its_next_try_even_when_allowed(cx: &mu
         binding: None,
         facts: RunFacts {
             unattended,
-            started_by: StartedBy::Lane,
+            started_by: Some(if unattended {
+                StartedBy::Lane
+            } else {
+                StartedBy::Person
+            }),
+            test_mode: false,
         },
         permit: Default::default(),
         mode: Default::default(),
@@ -566,7 +601,8 @@ fn attended_start<'a>(
         binding: None,
         facts: RunFacts {
             unattended: false,
-            started_by: StartedBy::Person,
+            started_by: Some(StartedBy::Person),
+            test_mode: false,
         },
         permit: Default::default(),
         mode: Default::default(),
@@ -909,4 +945,73 @@ async fn a_start_gate_opened_for_an_interrupted_post_is_never_lifted_without_an_
     world.approve("post");
     world.drive(cx);
     assert_eq!(posts(world.fake()), [post_of(GREEN)]);
+}
+
+#[gpui::test]
+async fn a_warning_gate_open_at_a_quit_is_not_lifted_after_two_restarts(cx: &mut TestAppContext) {
+    let mut world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    let text = post_only("C0REL", GREEN);
+    let key = NodeKey::new("post", 1);
+    world.nodes.post.recover(RUN, std::slice::from_ref(&key));
+    world.add(&text, true);
+    world.drive(cx);
+    assert!(question_starts_with_warning(world.gates().pop()));
+
+    // Each start after a quit has forgotten the interruption: the open gate still says it.
+    for _ in 0..2 {
+        world.restart(&text, Some(PROJECT), cx);
+        world.drive(cx);
+        assert!(
+            posts(world.fake()).is_empty(),
+            "the allowed list did not lift the warning gate"
+        );
+        assert!(world.state().open_gates.contains_key(&key));
+        assert_eq!(world.gates().len(), 1, "it did not ask again");
+    }
+
+    push_posted(world.fake());
+    world.approve("post");
+    world.drive(cx);
+    assert_eq!(posts(world.fake()), [post_of(GREEN)]);
+}
+
+#[gpui::test]
+async fn a_heal_run_post_to_an_allowed_channel_posts_without_a_gate(cx: &mut TestAppContext) {
+    let mut world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    push_posted(world.fake());
+    world.add_started(&post_only("C0REL", GREEN), false, StartedBy::Healer);
+    world.drive(cx);
+
+    assert!(world.gates().is_empty());
+    assert_eq!(posts(world.fake()), [post_of(GREEN)]);
+}
+
+#[gpui::test]
+async fn a_heal_run_post_to_a_channel_not_allowed_asks_a_person(cx: &mut TestAppContext) {
+    let mut world = world(Some(PROJECT), cx);
+    push_channels(world.fake());
+    world.add_started(&post_only("#releases", GREEN), false, StartedBy::Healer);
+    world.drive(cx);
+
+    assert_eq!(world.gates().len(), 1);
+    assert!(
+        world
+            .state()
+            .person_only_gates
+            .contains(&NodeKey::new("post", 1))
+    );
+    assert!(posts(world.fake()).is_empty(), "nothing is sent unasked");
+}
+
+#[gpui::test]
+async fn a_lane_run_post_not_marked_unattended_still_asks_a_person(cx: &mut TestAppContext) {
+    let mut world = world(Some(PROJECT), cx);
+    push_channels(world.fake());
+    world.add_started(&post_only("#releases", GREEN), false, StartedBy::Lane);
+    world.drive(cx);
+
+    assert_eq!(world.gates().len(), 1);
+    assert!(posts(world.fake()).is_empty(), "nothing is sent unasked");
 }

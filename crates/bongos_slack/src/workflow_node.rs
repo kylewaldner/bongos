@@ -43,6 +43,7 @@ use bongos_workflow::{
     BuiltinNode, BuiltinNodes, BuiltinStart, NodeStatus, NodeStatusSource, NodeStatusSources, RunId,
 };
 use bongos_workflow_model::definition::{SLACK_POST_PROGRAM, SLACK_READ_PROGRAM};
+use bongos_workflow_model::record::StartedBy;
 use bongos_workflow_model::template::{Scope, render as render_template};
 use bongos_workflow_model::validate::{SLACK_READ_DEFAULT_COUNT, SLACK_READ_MAX_COUNT};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey, RunState};
@@ -356,7 +357,10 @@ impl PostJob {
             .filter(|thread| !thread.trim().is_empty())
             .map(|thread| parse_thread(&thread))
             .transpose()?;
-        let origin = if start.facts.unattended {
+        // Only a run a person started and is attending posts as attended: a heal, a lane, a
+        // landing check or any other start without a person there posts as unattended.
+        let person_started = start.facts.started_by == Some(StartedBy::Person);
+        let origin = if start.facts.unattended || !person_started {
             Origin::UnattendedRun
         } else {
             Origin::AttendedRun
@@ -771,11 +775,19 @@ impl SlackPostNode {
             text: &job.text,
         }
         .text();
-        if shared
-            .interrupted
-            .contains(&(job.run.clone(), job.key.clone()))
+        let warning = previous_try_warning(&job.channel.label());
+        // The record keeps the warning once its gate is open: a quit while it waits leaves no
+        // interrupted key for the next start to recover, and the gate must still need a person.
+        let warned = start
+            .state
+            .open_gates
+            .get(start.key)
+            .is_some_and(|open| open.starts_with(&warning));
+        if warned
+            || shared
+                .interrupted
+                .contains(&(job.run.clone(), job.key.clone()))
         {
-            let warning = previous_try_warning(&job.channel.label());
             return Ask::Question(format!("{warning}\n\n{question}"));
         }
         if job.origin == Origin::AttendedRun {
