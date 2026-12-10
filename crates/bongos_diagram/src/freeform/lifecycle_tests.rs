@@ -235,6 +235,39 @@ fn a_stray_note_at_the_new_slug_is_kept_and_the_copy_takes_the_next_suffix() {
     assert!(!canvas_path(&task, "flow-copy").exists());
 }
 
+#[test]
+fn two_boxes_sharing_a_note_of_the_diagram_get_one_copy_and_the_first_free_slug() {
+    let temp = TempDir::new().unwrap();
+    let task = seed_with_notes(temp.path());
+    let path = canvas_path(&task, "flow");
+    let mut diagram = read(&task, "flow");
+    let mut twin = Node::new("c", NodeType::Text, 0, 0, 160, 60);
+    twin.bongos = Some(NodeMeta {
+        note: Some("notes/flow/a.md".to_string()),
+        ..NodeMeta::default()
+    });
+    diagram.nodes.push(twin);
+    std::fs::write(&path, render(&diagram)).unwrap();
+
+    let slug = copy_diagram(&task, "flow").unwrap();
+
+    assert_eq!(slug, "flow-copy");
+    let notes: Vec<_> = read(&task, &slug)
+        .nodes
+        .iter()
+        .map(|node| node.bongos.as_ref().unwrap().note.clone().unwrap())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "notes/flow-copy/a.md",
+            "notes/shared.md",
+            "notes/flow-copy/a.md"
+        ]
+    );
+    assert!(!task.join("notes/flow-copy-2").exists());
+}
+
 fn bound_box() -> Node {
     let mut node = Node::new("bound", NodeType::Text, 0, 0, 160, 60);
     node.bongos = Some(NodeMeta {

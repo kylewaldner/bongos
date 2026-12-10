@@ -11,7 +11,7 @@
 //! `new freeform` ran), the next suffix is tried. Nothing is locked and no marker is left.
 
 use std::any::Any;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +45,7 @@ const FALLBACK_SLUG: &str = "freeform";
 const SLUG_LIMIT: usize = 60;
 
 /// How many suffixes are tried before giving up: a directory this full is not a race.
-const MAX_ATTEMPTS: usize = 10_000;
+const MAX_ATTEMPTS: usize = 100;
 
 /// What every freeform tab keeps for this part.
 #[derive(Default)]
@@ -170,6 +170,8 @@ pub fn create_numbered(
         };
         after_listing(&slug);
         std::fs::create_dir_all(disk::diagrams_dir(task_dir))?;
+        // When the canvas loses the race here, the notes `prepare` copied stay as strays in the
+        // folder of the lost slug; nothing is deleted.
         match write_new(&disk::canvas_path(task_dir, &slug), &bytes) {
             Ok(()) => return Ok(slug),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -229,6 +231,8 @@ pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
             if let Some(meta) = copy.bongos.as_mut() {
                 meta.title = meta.title.as_ref().map(|title| format!("{title} copy"));
             }
+            // Each source note is copied once per attempt; boxes sharing a note share the copy.
+            let mut copied: HashMap<String, String> = HashMap::new();
             for node in &mut copy.nodes {
                 let Some(note) = node.bongos.as_mut().and_then(|meta| meta.note.as_mut()) else {
                     continue;
@@ -236,8 +240,13 @@ pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
                 let Some(rest) = note.strip_prefix(&old_prefix) else {
                     continue;
                 };
+                if let Some(target) = copied.get(note.as_str()) {
+                    *note = target.clone();
+                    continue;
+                }
                 let target = format!("{new_prefix}{rest}");
                 copy_note(task_dir, note, &target)?;
+                copied.insert(note.clone(), target.clone());
                 *note = target;
             }
             Ok(render(&copy).into_bytes())
