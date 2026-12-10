@@ -26,11 +26,18 @@ macro_rules! shipped_type {
     };
 }
 
-/// The five shipped types, in the order the picker offers them.
+/// The type of the session that publishes a diagram. It only runs the publish-diagram skill.
+pub const PUBLISH_TYPE: &str = "publish";
+
+/// Shipped types bongos starts itself; pickers never offer them.
+pub const HIDDEN_TYPES: &[&str] = &[PUBLISH_TYPE];
+
+/// The six shipped types, in the order the picker offers them (the hidden ones last).
 pub const SHIPPED_TYPES: &[ShippedType] = &[
     shipped_type!("plan"),
     shipped_type!("implement"),
     shipped_type!("review"),
     shipped_type!("thinking"),
     shipped_type!("free"),
+    shipped_type!("publish"),
 ];
