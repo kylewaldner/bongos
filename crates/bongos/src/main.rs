@@ -240,8 +240,10 @@ fn main() {
     // settings, logging, database or UI work.
     #[cfg(not(target_os = "windows"))]
     if args.mcp_bridge {
-        let custom = args.user_data_dir.is_some();
-        if let Some(dir) = &args.user_data_dir {
+        let data_dir_override =
+            bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
+        let custom = data_dir_override.is_some();
+        if let Some(dir) = &data_dir_override {
             paths::set_custom_data_dir(dir);
         }
         process::exit(bongos_mcp_model::bridge::main(
@@ -296,10 +298,11 @@ fn main() {
 
     // Set custom data directory: `--user-data-dir`, else `$BONGOS_DATA_DIR`, the same choice the
     // single instance location makes, so its lock always guards the data directory in use.
-    if let Some(dir) = bongos_server_model::data_dir_override(args.user_data_dir.as_deref()) {
-        paths::set_custom_data_dir(&dir);
+    let data_dir_override = bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
+    if let Some(dir) = &data_dir_override {
+        paths::set_custom_data_dir(dir);
     }
-    let custom_data_dir = args.user_data_dir.is_some();
+    let custom_data_dir = data_dir_override.is_some();
 
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
