@@ -23,8 +23,8 @@ use workspace::Workspace;
 
 use crate::connection::{self, ALLOWED_FILE, allowed_path, default_dir, write_atomic};
 use crate::read_buffer::{ConversationEntry, conversation_entries, picker_entries};
-use crate::service::{NOT_CONNECTED_MESSAGE, SlackService};
-use crate::token_prompt::show_toast;
+use crate::service::SlackService;
+use crate::token_prompt::{offer_connect, show_error, show_toast};
 
 /// The host name of the Slack prompts in the minibuffer.
 const HOST: &str = "slack";
@@ -385,7 +385,7 @@ fn pick_to_allow(
     cx: &mut Context<Workspace>,
 ) {
     let Some(service) = SlackService::global(cx) else {
-        show_toast(workspace, NOT_CONNECTED_MESSAGE.to_string(), cx);
+        offer_connect(workspace, window, cx);
         return;
     };
     let entries = conversation_entries(service, cx);
@@ -393,7 +393,7 @@ fn pick_to_allow(
         let result = entries.await;
         workspace
             .update_in(cx, |workspace, window, cx| match result {
-                Err(error) => show_toast(workspace, error.to_string(), cx),
+                Err(error) => show_error(workspace, error.to_string(), window, cx),
                 Ok(entries) => pick_and_change(
                     workspace,
                     format!("Allow for {project}: "),

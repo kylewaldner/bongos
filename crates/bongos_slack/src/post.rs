@@ -1,8 +1,8 @@
-//! `slack: post` and `slack: reply`: Kyle's own posts. The text is the active editor's selected
+//! `slack: post` and `slack: reply`: the user's own posts. The text is the active editor's selected
 //! region (else asked in the minibuffer), sent as typed with only `&`, `<` and `>` escaped. The
 //! destination is picked among the conversations and the threads shown in open read buffers
 //! (`slack: reply` takes the thread at point). Every post shows its first lines and asks yes or
-//! no before anything is sent: Kyle's posts are always confirmed (see
+//! no before anything is sent: the user's posts are always confirmed (see
 //! [`bongos_slack_model::approval`]). A text past Slack's limit, or a "no", sends nothing. A post
 //! whose answer never came is reported once and never sent again.
 //!
@@ -22,8 +22,8 @@ use crate::connection;
 use crate::read_buffer::{ConversationEntry, ReadSession, conversation_entries};
 use crate::read_commands::active_read_session;
 use crate::read_view::{reply_destination, threads_shown};
-use crate::service::{NOT_CONNECTED_MESSAGE, SlackError, SlackService};
-use crate::token_prompt::show_toast;
+use crate::service::{SlackError, SlackService};
+use crate::token_prompt::{offer_connect, show_error, show_toast};
 
 /// The host name of the Slack prompts in the minibuffer.
 const HOST: &str = "slack";
@@ -122,7 +122,7 @@ pub fn escaped_text(typed: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// A post Kyle is about to confirm.
+/// A post the user is about to confirm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostDraft {
     pub destination: Destination,
@@ -191,13 +191,13 @@ pub fn failure_message(draft: &PostDraft, error: &SlackError) -> String {
     }
 }
 
-/// Sends `draft` once, as Kyle, and answers the message to show. Never repeats a failed post.
+/// Sends `draft` once, as the user, and answers the message to show. Never repeats a failed post.
 pub fn send(service: &Entity<SlackService>, draft: PostDraft, cx: &mut App) -> Task<String> {
     let task = service.update(cx, |service, cx| {
         service.post(
             draft.destination.clone(),
             draft.text.clone(),
-            Origin::Kyle,
+            Origin::User,
             cx,
         )
     });
@@ -209,7 +209,7 @@ pub fn send(service: &Entity<SlackService>, draft: PostDraft, cx: &mut App) -> T
     })
 }
 
-/// Kyle's answer to the confirmation of `draft`: yes sends it (see [`send`]); no sends nothing
+/// The user's answer to the confirmation of `draft`: yes sends it (see [`send`]); no sends nothing
 /// and answers `None`.
 pub fn answer(
     service: &Entity<SlackService>,
@@ -236,7 +236,7 @@ fn selection_text(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<Strin
 /// confirmation.
 pub(crate) fn post(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(service) = SlackService::global(cx) else {
-        show_toast(workspace, NOT_CONNECTED_MESSAGE.to_string(), cx);
+        offer_connect(workspace, window, cx);
         return;
     };
     let selected = workspace
@@ -266,7 +266,7 @@ pub(crate) fn post(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 /// with no replies yet starts its thread).
 pub(crate) fn reply(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(service) = SlackService::global(cx) else {
-        show_toast(workspace, NOT_CONNECTED_MESSAGE.to_string(), cx);
+        offer_connect(workspace, window, cx);
         return;
     };
     let Some((_, session, row)) = active_read_session(workspace, cx) else {
@@ -332,7 +332,7 @@ fn pick_destination(
         let result = entries.await;
         workspace
             .update_in(cx, |workspace, window, cx| match result {
-                Err(error) => show_toast(workspace, error.to_string(), cx),
+                Err(error) => show_error(workspace, error.to_string(), window, cx),
                 Ok(entries) => {
                     let choices = destination_choices(&entries, &shown_threads(cx));
                     let candidates = choices
@@ -389,7 +389,7 @@ fn confirm(
         }
     };
     let Some(connection) = connection::current(cx) else {
-        show_toast(workspace, NOT_CONNECTED_MESSAGE.to_string(), cx);
+        offer_connect(workspace, window, cx);
         return;
     };
     let question = draft.question(&connection.workspace, &connection.user);

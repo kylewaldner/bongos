@@ -16,7 +16,7 @@ fn decide_follows_the_table() {
 
     // (origin, allowed destination, other destination, empty list)
     let table = [
-        (Origin::Kyle, Decision::Send, Decision::Send, Decision::Send),
+        (Origin::User, Decision::Send, Decision::Send, Decision::Send),
         (
             Origin::AttendedRun,
             Decision::Send,

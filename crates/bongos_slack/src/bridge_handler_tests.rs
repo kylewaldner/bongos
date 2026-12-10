@@ -211,7 +211,7 @@ async fn a_post_that_is_not_allowed_waits_and_nothing_is_sent(cx: &mut TestAppCo
     assert_eq!(
         reply,
         Reply::ok(format!(
-            "Waiting for Kyle's approval (pending s1-1): post to #team\n{text}"
+            "Waiting for your approval (pending s1-1): post to #team\n{text}"
         ))
     );
     assert!(posts(&fixture.fake).is_empty());
@@ -413,13 +413,13 @@ async fn no_request_reply_context_or_environment_holds_the_token(cx: &mut TestAp
     assert!(
         scanned
             .iter()
-            .any(|text| text.contains("Waiting for Kyle's approval")),
+            .any(|text| text.contains("Waiting for your approval")),
         "the replies were scanned"
     );
     let context = cx.update(|cx| context_section(cx)).unwrap();
     assert!(context.starts_with("## Slack\n"));
     assert!(context.contains(&format!("{COMMAND} post-status <id>")));
-    assert!(context.contains("waits for Kyle's approval"));
+    assert!(context.contains("waits for the user's approval"));
     let names: Vec<String> = read_names.into_inner();
     assert!(
         names.iter().all(|name| env.contains_key(name.as_str())),

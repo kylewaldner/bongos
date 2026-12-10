@@ -682,7 +682,7 @@ choose "implement:"
 poll 30 "a chat record of Ask the team" have_chat_record "$ASK_DIR" || fail "no chat record in $ASK_DIR/chats"
 : >"$AGENT_GO"
 poll 60 "the agent's bridge call" agent_answered || fail "the agent's bongos --slack call did not answer: $(cat "$AGENT_OUT" 2>/dev/null)"
-grep -qE "^Waiting for Kyle's approval \(pending [0-9a-f]+-1\): post to #team$" "$AGENT_OUT" ||
+grep -qE "^Waiting for your approval \(pending [0-9a-f]+-1\): post to #team$" "$AGENT_OUT" ||
   fail "the agent's post did not wait: $(cat "$AGENT_OUT")"
 [ "$(fake_count '^chat\.postMessage C0TEAM ')" = "$POSTS_BEFORE" ] || fail "the agent's post went out unasked: $(cat "$FAKE_LOG")"
 focus_center

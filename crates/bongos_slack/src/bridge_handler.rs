@@ -4,7 +4,7 @@
 //!
 //! - A post is decided with [`decide`] for [`Origin::ChatAgent`] against the allowed list of the
 //!   chat's task's project. An allowed post is sent at once; any other becomes a pending post and
-//!   nothing is sent until Kyle approves it in `slack: review pending posts`.
+//!   nothing is sent until the user approves it in `slack: review pending posts`.
 //! - Pending posts live in memory only ([`PendingPosts`]): a crash or a restart drops them
 //!   unposted, and `post-status` then answers that it does not know the id. An approval takes the
 //!   post out of the waiting state before it is sent, so it is sent once; a failed post shows its
@@ -625,7 +625,7 @@ fn link_of(destination: &Destination, ts: &Ts, cx: &App) -> String {
     )
 }
 
-/// Kyle approves the waiting post `id`: its exact stored text is sent once. Answers what to show.
+/// The user approves the waiting post `id`: its exact stored text is sent once. Answers what to show.
 pub fn approve(id: &str, cx: &mut App) -> Task<String> {
     let Some(post) = update_pending(cx, |pending| pending.take(id)).flatten() else {
         return Task::ready(format!(
@@ -668,7 +668,7 @@ pub fn approve(id: &str, cx: &mut App) -> Task<String> {
     })
 }
 
-/// Kyle rejects the waiting post `id`: it is dropped unsent. Answers what to show.
+/// The user rejects the waiting post `id`: it is dropped unsent. Answers what to show.
 pub fn reject(id: &str, cx: &mut App) -> String {
     match update_pending(cx, |pending| pending.reject(id)) {
         Some(true) => format!("Rejected Slack post {id}; nothing was sent"),
@@ -699,7 +699,7 @@ pub fn waiting_reason(post: &PendingPost) -> String {
     needs_you_reason(&post.name)
 }
 
-/// Every waiting post of a task needs Kyle.
+/// Every waiting post of a task needs the user.
 struct SlackNeedsYou;
 
 impl NeedsYouSource for SlackNeedsYou {

@@ -22,7 +22,9 @@ use ui::{
 use workspace::notifications::NotificationId;
 use workspace::{ModalView, Toast, Workspace};
 
+use crate::actions::slack;
 use crate::connection::{self, ConnectError};
+use crate::service::NOT_CONNECTED_MESSAGE;
 
 /// The host name of the Slack prompts in the minibuffer.
 const HOST: &str = "slack";
@@ -35,6 +37,45 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
         Toast::new(NotificationId::unique::<SlackToast>(), message),
         cx,
     );
+}
+
+/// The question that follows the not-connected toast.
+pub(crate) const OFFER_CONNECT: &str = "Connect Slack now?";
+
+/// Says Slack is not connected and offers `slack: connect`: yes runs it.
+pub(crate) fn offer_connect(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    show_toast(workspace, NOT_CONNECTED_MESSAGE.to_string(), cx);
+    bongos_minibuffer::yes_or_no(
+        workspace,
+        HOST,
+        OFFER_CONNECT,
+        false,
+        |yes, window, cx| {
+            if yes {
+                window.dispatch_action(Box::new(slack::Connect), cx);
+            }
+        },
+        window,
+        cx,
+    );
+}
+
+/// Shows `message`, offering `slack: connect` when it says Slack is not connected.
+pub(crate) fn show_error(
+    workspace: &mut Workspace,
+    message: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if message == NOT_CONNECTED_MESSAGE {
+        offer_connect(workspace, window, cx);
+    } else {
+        show_toast(workspace, message, cx);
+    }
 }
 
 fn toast(workspace: &WeakEntity<Workspace>, message: String, cx: &mut App) {

@@ -205,7 +205,7 @@ async fn text_over_the_limit_sends_nothing(cx: &mut TestAppContext) {
             service.post(
                 to_channel(),
                 crate::post::escaped_text(&"a".repeat(40_000)).unwrap() + "&",
-                Origin::Kyle,
+                Origin::User,
                 cx,
             )
         })

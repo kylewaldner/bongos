@@ -190,7 +190,7 @@ async fn not_connected_makes_no_call(cx: &mut TestAppContext) {
             service.post(
                 Destination::parse("C1").unwrap(),
                 "hello".to_string(),
-                Origin::Kyle,
+                Origin::User,
                 cx,
             )
         })
@@ -448,7 +448,7 @@ async fn posts_run_in_order_and_repeat_only_after_rate_limit(cx: &mut TestAppCon
     let post = |text: &str, cx: &mut TestAppContext| {
         let text = text.to_string();
         fixture.service.update(cx, |service, cx| {
-            service.post(Destination::parse("C1").unwrap(), text, Origin::Kyle, cx)
+            service.post(Destination::parse("C1").unwrap(), text, Origin::User, cx)
         })
     };
 
@@ -557,7 +557,7 @@ fn post_to_c1(
 ) -> gpui::Task<Result<PostedMessage, SlackError>> {
     let text = text.to_string();
     fixture.service.update(cx, |service, cx| {
-        service.post(Destination::parse("C1").unwrap(), text, Origin::Kyle, cx)
+        service.post(Destination::parse("C1").unwrap(), text, Origin::User, cx)
     })
 }
 

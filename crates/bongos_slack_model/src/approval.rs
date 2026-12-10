@@ -2,12 +2,12 @@
 //!
 //! | origin         | allowed destination | other destination |
 //! |----------------|---------------------|-------------------|
-//! | Kyle           | send (confirmed)    | send (confirmed)  |
+//! | user           | send (confirmed)    | send (confirmed)  |
 //! | attended run   | send                | send              |
 //! | unattended run | send                | ask               |
 //! | chat agent     | send                | ask               |
 //!
-//! Kyle's own posts are confirmed in the minibuffer before they reach [`decide`].
+//! The user's own posts are confirmed in the minibuffer before they reach [`decide`].
 
 use sha2::{Digest as _, Sha256};
 
@@ -17,9 +17,9 @@ use crate::types::Destination;
 /// Who asks for a post.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
-    /// Kyle, through a command (confirmed in the minibuffer first).
-    Kyle,
-    /// A workflow run Kyle is watching.
+    /// The user, through a command (confirmed in the minibuffer first).
+    User,
+    /// A workflow run the user is watching.
     AttendedRun,
     /// A workflow run nobody is watching.
     UnattendedRun,
@@ -31,7 +31,7 @@ pub enum Origin {
 pub enum Decision {
     /// Post now.
     Send,
-    /// Hold the post and ask Kyle first.
+    /// Hold the post and ask the user first.
     Ask,
 }
 
@@ -39,7 +39,7 @@ pub enum Decision {
 /// allows nothing.
 pub fn decide(origin: Origin, destination: &Destination, allowed: &AllowedList) -> Decision {
     match origin {
-        Origin::Kyle | Origin::AttendedRun => Decision::Send,
+        Origin::User | Origin::AttendedRun => Decision::Send,
         Origin::UnattendedRun | Origin::ChatAgent => {
             if allowed.allows(destination) {
                 Decision::Send
@@ -53,7 +53,7 @@ pub fn decide(origin: Origin, destination: &Destination, allowed: &AllowedList) 
 /// What a post question shows: where, as whom and the exact text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostSummary<'a> {
-    /// The destination as Kyle reads it, like `#releases` or `a thread in #releases`.
+    /// The destination as the user reads it, like `#releases` or `a thread in #releases`.
     pub destination: &'a str,
     /// The workspace name, like `Acme`.
     pub workspace: &'a str,

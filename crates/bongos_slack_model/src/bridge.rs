@@ -333,9 +333,9 @@ pub fn posted_text(name: &str, link: &str) -> String {
     format!("Posted to {name}: {link}")
 }
 
-/// `Waiting for Kyle's approval (pending <id>): post to #team`, then the exact text.
+/// `Waiting for your approval (pending <id>): post to #team`, then the exact text.
 pub fn waiting_text(id: &str, name: &str, text: &str) -> String {
-    format!("Waiting for Kyle's approval (pending {id}): post to {name}\n{text}")
+    format!("Waiting for your approval (pending {id}): post to {name}\n{text}")
 }
 
 /// The needs-you reason of a pending post to `name`.
@@ -361,8 +361,8 @@ pub fn context_section(command: &str) -> String {
          to post the exact text.\n\
          - `{command} post-status <id>` says what became of a post: pending, posted, rejected, \
          failed or unknown.\n\n\
-         A post to a channel this project has not allowed waits for Kyle's approval, and nothing \
-         is posted until he approves it. Do not post again while one waits; check it with \
+         A post to a channel this project has not allowed waits for the user's approval, and \
+         nothing is posted until they approve it. Do not post again while one waits; check it with \
          `post-status`.\n"
     )
 }

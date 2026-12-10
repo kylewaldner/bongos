@@ -14,8 +14,10 @@ use crate::read_buffer::{
     read_thread,
 };
 use crate::read_view::{MessageLink, buffer_title};
-use crate::service::{NOT_CONNECTED_MESSAGE, SlackService};
-use crate::token_prompt::{add_read_only_editor, open_text_buffer, show_toast};
+use crate::service::SlackService;
+use crate::token_prompt::{
+    add_read_only_editor, offer_connect, open_text_buffer, show_error, show_toast,
+};
 
 /// The host name of the Slack prompts in the minibuffer.
 const HOST: &str = "slack";
@@ -28,7 +30,7 @@ pub(crate) fn read_channel(
     cx: &mut Context<Workspace>,
 ) {
     let Some(service) = SlackService::global(cx) else {
-        show_toast(workspace, NOT_CONNECTED_MESSAGE.to_string(), cx);
+        offer_connect(workspace, window, cx);
         return;
     };
     let entries = conversation_entries(service.clone(), cx);
@@ -36,7 +38,7 @@ pub(crate) fn read_channel(
         let result = entries.await;
         workspace
             .update_in(cx, |workspace, window, cx| match result {
-                Err(error) => show_toast(workspace, error.to_string(), cx),
+                Err(error) => show_error(workspace, error.to_string(), window, cx),
                 Ok(entries) => {
                     let candidates = entries
                         .into_iter()
@@ -178,7 +180,7 @@ pub(crate) fn read_thread_command(
     cx: &mut Context<Workspace>,
 ) {
     let Some(service) = SlackService::global(cx) else {
-        show_toast(workspace, NOT_CONNECTED_MESSAGE.to_string(), cx);
+        offer_connect(workspace, window, cx);
         return;
     };
     if let Some((_, session, row)) = active_read_session(workspace, cx) {
