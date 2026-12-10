@@ -12,6 +12,9 @@ workspace = true
 path = "src/bongos_server.rs"
 doctest = false
 
+[features]
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 bongos_emacs.workspace = true
