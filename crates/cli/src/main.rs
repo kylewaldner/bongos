@@ -38,6 +38,12 @@ struct Detect;
 trait InstalledApp {
     fn version_string(&self) -> String;
     fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()>;
+    /// Hands `ipc_url` to the running instance and never starts the app. Only platforms with an
+    /// instance socket (Unix) have this.
+    fn connect(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+        _ = (ipc_url, user_data_dir);
+        anyhow::bail!("this command is not available on this platform yet")
+    }
     fn run_foreground(
         &self,
         ipc_url: String,
@@ -70,21 +76,33 @@ struct Args {
     /// When opening a directory, waits until the created window is closed.
     #[arg(short, long)]
     wait: bool,
+    /// Open in a new window of the running bongos session
+    #[arg(short = 'n', long = "new-window", alias = "new")]
+    new_window: bool,
     /// Add files to the currently open workspace
-    #[arg(short, long, overrides_with_all = ["new", "reuse", "existing", "classic"])]
+    #[arg(short, long, hide = true, overrides_with_all = ["reuse", "existing", "classic"])]
     add: bool,
-    /// Create a new workspace
-    #[arg(short, long, overrides_with_all = ["add", "reuse", "existing", "classic"])]
-    new: bool,
     /// Reuse an existing window, replacing its workspace
-    #[arg(short, long, overrides_with_all = ["add", "new", "existing", "classic"], hide = true)]
+    #[arg(short, long, overrides_with_all = ["add", "existing", "classic"], hide = true)]
     reuse: bool,
     /// Open in existing bongos window
-    #[arg(short = 'e', long = "existing", overrides_with_all = ["add", "new", "reuse", "classic"])]
+    #[arg(short = 'e', long = "existing", hide = true, overrides_with_all = ["add", "reuse", "classic"])]
     existing: bool,
     /// Use the classic open behavior: new window for directories, reuse for files
-    #[arg(long, hide = true, overrides_with_all = ["add", "new", "reuse", "existing"])]
+    #[arg(long, hide = true, overrides_with_all = ["add", "reuse", "existing"])]
     classic: bool,
+    /// Start bongos with no window and keep it running, or do nothing if it already runs
+    #[arg(long, conflicts_with_all = ["status", "quit"])]
+    daemon: bool,
+    /// Print the running bongos's process id and window count, and exit 1 if none runs
+    #[arg(long, conflicts_with_all = ["daemon", "quit"])]
+    status: bool,
+    /// Ask the running bongos to quit
+    #[arg(long, conflicts_with_all = ["daemon", "status"])]
+    quit: bool,
+    /// With `--quit`, quit without asking about unsaved work or running tasks
+    #[arg(long, requires = "quit")]
+    force: bool,
     /// Sets a custom directory for all user data (e.g., database, extensions, logs).
     /// This overrides the default platform-specific data directory location:
     #[cfg_attr(target_os = "macos", doc = "`~/Library/Application Support/bongos`.")]
@@ -153,6 +171,133 @@ struct Args {
     /// by having bongos act like netcat communicating over a Unix socket.
     #[arg(long, hide = true)]
     askpass: Option<String>,
+}
+
+impl Args {
+    /// The request of `--status`, `--daemon` or `--quit`, which carry no paths. `None` for a plain
+    /// open. `interactive` is whether a person can answer the instance's questions.
+    fn control_request(&self, interactive: bool) -> Option<CliRequest> {
+        if self.status {
+            Some(CliRequest::Status)
+        } else if self.daemon {
+            Some(CliRequest::Daemon)
+        } else if self.quit {
+            Some(CliRequest::Quit {
+                force: self.force,
+                interactive,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn open_behavior(&self) -> cli::OpenBehavior {
+        if self.add {
+            cli::OpenBehavior::Add
+        } else if self.existing {
+            cli::OpenBehavior::ExistingWindow
+        } else if self.classic {
+            cli::OpenBehavior::Classic
+        } else if self.reuse {
+            cli::OpenBehavior::Reuse
+        } else {
+            cli::OpenBehavior::Default
+        }
+    }
+}
+
+/// What to do about a control request before talking to the instance.
+#[derive(Debug, PartialEq)]
+enum Preflight {
+    /// Send the request (starting the app first when the request may).
+    Proceed,
+    /// Print `message` (when there is one) and exit with `status`, starting nothing.
+    Exit {
+        status: i32,
+        message: Option<&'static str>,
+    },
+}
+
+const NOT_RUNNING: &str = "bongos is not running";
+
+/// Decides from whether an instance runs. `--status` and `--quit` never start the app, so with
+/// none running they are answered here; `--daemon` with one running has nothing to do.
+#[cfg(unix)]
+fn preflight(
+    request: &CliRequest,
+    location: &bongos_server_model::InstanceLocation,
+) -> Result<Preflight> {
+    let presence = bongos_server_model::probe(location).with_context(|| {
+        format!(
+            "looking for a running bongos at {}",
+            location.lock.display()
+        )
+    })?;
+    Ok(match (request, presence) {
+        (CliRequest::Status | CliRequest::Quit { .. }, bongos_server_model::Presence::Absent) => {
+            Preflight::Exit {
+                status: 1,
+                message: Some(NOT_RUNNING),
+            }
+        }
+        (CliRequest::Daemon, bongos_server_model::Presence::Running) => Preflight::Exit {
+            status: 0,
+            message: None,
+        },
+        _ => Preflight::Proceed,
+    })
+}
+
+/// Whether the request is sent to a running instance only: starting the app for it would answer
+/// nothing.
+fn needs_running_instance(request: &CliRequest) -> bool {
+    matches!(request, CliRequest::Status | CliRequest::Quit { .. })
+}
+
+/// Where the instance of this launch lives, found by the rules the app claims it with.
+#[cfg(unix)]
+fn instance_location(
+    user_data_dir: Option<&str>,
+) -> Result<bongos_server_model::InstanceLocation, String> {
+    bongos_server_model::InstanceLocation::resolve(&bongos_server_model::LocationInputs::from_env(
+        user_data_dir.map(PathBuf::from),
+    ))
+}
+
+fn status_line(pid: u32, windows: usize) -> String {
+    let noun = if windows == 1 { "window" } else { "windows" };
+    format!("bongos is running (pid {pid}, {windows} {noun})")
+}
+
+/// What quitting would lose, one line per kind.
+fn quit_blockers_text(summary: &bongos_server_model::QuitSummary) -> String {
+    let mut lines = Vec::new();
+    if !summary.unsaved_buffers.is_empty() {
+        lines.push(format!(
+            "unsaved changes in: {}",
+            summary.unsaved_buffers.join(", ")
+        ));
+    }
+    if summary.running_tasks > 0 {
+        lines.push(format!("{} running task(s)", summary.running_tasks));
+    }
+    if summary.running_chats > 0 {
+        lines.push(format!("{} running chat(s)", summary.running_chats));
+    }
+    format!(
+        "Quitting bongos ({} window(s)) would lose:\n  {}",
+        summary.windows,
+        lines.join("\n  ")
+    )
+}
+
+/// Asks whether to quit anyway. `false` when no one can be asked.
+fn confirm_quit() -> bool {
+    dialoguer::Confirm::new()
+        .with_prompt("Quit anyway?")
+        .default(false)
+        .interact()
+        .unwrap_or(false)
 }
 
 /// Parses a path containing a position (e.g. `path:line:column`)
@@ -420,6 +565,97 @@ mod tests {
         .unwrap();
         assert_eq!(result, expected);
     }
+
+    fn parse(words: &[&str]) -> Args {
+        Args::try_parse_from(std::iter::once("bongos").chain(words.iter().copied())).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_asks_for_status_and_never_launches_when_absent() {
+        let args = parse(&["--status"]);
+        let request = args.control_request(false).unwrap();
+        assert_eq!(request, CliRequest::Status);
+        assert!(needs_running_instance(&request));
+
+        // No lock file at the location: nothing is running.
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run");
+        let location = bongos_server_model::InstanceLocation {
+            socket: dir.join("bongos-test.sock"),
+            lock: dir.join("bongos-test.lock"),
+            dir,
+            data_dir: None,
+        };
+        assert_eq!(
+            bongos_server_model::probe(&location).unwrap(),
+            bongos_server_model::Presence::Absent
+        );
+        assert_eq!(
+            preflight(&request, &location).unwrap(),
+            Preflight::Exit {
+                status: 1,
+                message: Some("bongos is not running"),
+            }
+        );
+        assert!(
+            !location.dir.exists(),
+            "status must not create the run directory"
+        );
+    }
+
+    #[test]
+    fn daemon_sends_daemon() {
+        let args = parse(&["--daemon"]);
+        assert_eq!(args.control_request(false), Some(CliRequest::Daemon));
+        assert!(!needs_running_instance(&CliRequest::Daemon));
+        assert_eq!(parse(&[]).control_request(false), None);
+    }
+
+    #[test]
+    fn short_n_and_new_window_parse_alike() {
+        let short = parse(&["-n", "some/file.rs"]);
+        let long = parse(&["--new-window", "some/file.rs"]);
+        assert!(short.new_window);
+        assert!(long.new_window);
+        assert_eq!(short.paths_with_position, long.paths_with_position);
+        assert_eq!(short.open_behavior(), long.open_behavior());
+        assert!(!parse(&["some/file.rs"]).new_window);
+    }
+
+    #[test]
+    fn quit_force_carries_both_flags() {
+        let forced = parse(&["--quit", "--force"]);
+        assert_eq!(
+            forced.control_request(true),
+            Some(CliRequest::Quit {
+                force: true,
+                interactive: true,
+            })
+        );
+        assert_eq!(
+            parse(&["--quit"]).control_request(false),
+            Some(CliRequest::Quit {
+                force: false,
+                interactive: false,
+            })
+        );
+        assert!(Args::try_parse_from(["bongos", "--force"]).is_err());
+    }
+
+    #[test]
+    fn path_with_line_and_column_still_parses() {
+        let args = parse(&["src/main.rs:12:3"]);
+        assert_eq!(args.paths_with_position, vec!["src/main.rs:12:3"]);
+
+        let temp_tree = TempTree::new(json!({
+            "file.txt": "",
+        }));
+        let expected = temp_tree.path().join("file.txt");
+        let argument = format!("{}:12:3", expected.display());
+        let result = parse_path_with_position(&argument).unwrap();
+        assert_eq!(result, format!("{}:12:3", expected.display()));
+    }
 }
 
 fn parse_path_in_wsl(source: &str, wsl: &str) -> Result<String> {
@@ -588,23 +824,30 @@ fn run() -> Result<()> {
         std::process::exit(status.code().unwrap_or(1));
     }
 
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let control_request = args.control_request(interactive);
+    if let Some(request) = &control_request {
+        #[cfg(unix)]
+        {
+            let location = instance_location(user_data_dir.as_deref())
+                .map_err(|reason| anyhow::anyhow!("cannot find the bongos instance: {reason}"))?;
+            if let Preflight::Exit { status, message } = preflight(request, &location)? {
+                if let Some(message) = message {
+                    println!("{message}");
+                }
+                std::process::exit(status);
+            }
+        }
+        #[cfg(not(unix))]
+        anyhow::bail!("{request:?} is not available on this platform yet");
+    }
+
     let (server, server_name) =
         IpcOneShotServer::<IpcHandshake>::new().context("Handshake before bongos spawn")?;
     let url = format!("bongos-cli://{server_name}");
 
-    let open_behavior = if args.new {
-        cli::OpenBehavior::AlwaysNew
-    } else if args.add {
-        cli::OpenBehavior::Add
-    } else if args.existing {
-        cli::OpenBehavior::ExistingWindow
-    } else if args.classic {
-        cli::OpenBehavior::Classic
-    } else if args.reuse {
-        cli::OpenBehavior::Reuse
-    } else {
-        cli::OpenBehavior::Default
-    };
+    let open_behavior = args.open_behavior();
+    let connect_only = control_request.as_ref().is_some_and(needs_running_instance);
 
     let env = {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -724,7 +967,7 @@ fn run() -> Result<()> {
                 #[cfg(not(target_os = "windows"))]
                 let wsl = None;
 
-                let open_request = CliRequest::Open {
+                let request = control_request.unwrap_or_else(|| CliRequest::Open {
                     paths,
                     urls,
                     diff_paths,
@@ -736,9 +979,10 @@ fn run() -> Result<()> {
                     user_data_dir: user_data_dir_for_thread,
                     dev_container: args.dev_container,
                     cwd: env::current_dir().ok(),
-                };
+                    new_window: args.new_window,
+                });
 
-                tx.send(open_request)?;
+                tx.send(request)?;
 
                 while let Ok(response) = rx.recv() {
                     match response {
@@ -753,6 +997,18 @@ fn run() -> Result<()> {
                             let behavior = prompt_open_behavior()
                                 .unwrap_or(cli::CliBehaviorSetting::ExistingWindow);
                             tx.send(CliRequest::SetOpenBehavior { behavior })?;
+                        }
+                        CliResponse::Status { pid, windows } => {
+                            println!("{}", status_line(pid, windows));
+                        }
+                        CliResponse::QuitBlockers(summary) => {
+                            eprintln!("{}", quit_blockers_text(&summary));
+                            let choice = if interactive && confirm_quit() {
+                                bongos_server_model::QuitChoice::Quit
+                            } else {
+                                bongos_server_model::QuitChoice::Cancel
+                            };
+                            tx.send(CliRequest::QuitAnswer(choice))?;
                         }
                     }
                 }
@@ -789,7 +1045,11 @@ fn run() -> Result<()> {
     if args.foreground {
         app.run_foreground(url, user_data_dir.as_deref())?;
     } else {
-        app.launch(url, user_data_dir.as_deref())?;
+        if connect_only {
+            app.connect(url, user_data_dir.as_deref())?;
+        } else {
+            app.launch(url, user_data_dir.as_deref())?;
+        }
         sender.join().unwrap()?;
         if let Some(handle) = stdin_pipe_handle {
             handle.join().unwrap()?;
@@ -951,21 +1211,25 @@ mod linux {
         }
 
         fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
-            // The running instance's socket, found by the same rules the app claims it with. With
-            // no usable location the app is started, and reports why.
-            let location = bongos_server_model::InstanceLocation::resolve(
-                &bongos_server_model::LocationInputs::from_env(user_data_dir.map(PathBuf::from)),
-            );
-            let sock = UnixDatagram::unbound()?;
-            let connected = location
-                .as_ref()
-                .is_ok_and(|location| sock.connect(&location.socket).is_ok());
-            if !connected {
-                self.boot_background(ipc_url, user_data_dir)?;
-            } else {
-                sock.send(ipc_url.as_bytes())?;
-            }
-            Ok(())
+            // With no usable location the app is started, and reports why.
+            let location = crate::instance_location(user_data_dir).ok();
+            cli::launch::launch_or_connect(
+                location.as_ref(),
+                &ipc_url,
+                &bongos_server_model::RealClock::new(),
+                || self.boot_background(ipc_url.clone(), user_data_dir),
+            )
+        }
+
+        fn connect(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+            let location = crate::instance_location(user_data_dir)
+                .map_err(|reason| anyhow!("cannot find the bongos instance: {reason}"))?;
+            cli::launch::launch_or_connect(
+                Some(&location),
+                &ipc_url,
+                &bongos_server_model::RealClock::new(),
+                || Err(anyhow!(crate::NOT_RUNNING)),
+            )
         }
 
         fn run_foreground(
@@ -1256,6 +1520,72 @@ mod mac_os {
         }
 
         fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+            // A running instance is reached on its socket, as on Linux; `open -a` (the app
+            // bundle's LaunchServices call) only starts it.
+            let location = crate::instance_location(user_data_dir).ok();
+            cli::launch::launch_or_connect(
+                location.as_ref(),
+                &url,
+                &bongos_server_model::RealClock::new(),
+                || self.start(&url, user_data_dir),
+            )
+        }
+
+        fn connect(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+            let location = crate::instance_location(user_data_dir)
+                .map_err(|reason| anyhow::anyhow!("cannot find the bongos instance: {reason}"))?;
+            cli::launch::launch_or_connect(
+                Some(&location),
+                &url,
+                &bongos_server_model::RealClock::new(),
+                || Err(anyhow::anyhow!(crate::NOT_RUNNING)),
+            )
+        }
+
+        fn run_foreground(
+            &self,
+            ipc_url: String,
+            user_data_dir: Option<&str>,
+        ) -> io::Result<ExitStatus> {
+            let path = match self {
+                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/bongos"),
+                Bundle::LocalPath { executable, .. } => executable.clone(),
+            };
+
+            let mut cmd = std::process::Command::new(path);
+            cmd.arg(ipc_url);
+            if let Some(dir) = user_data_dir {
+                cmd.arg("--user-data-dir").arg(dir);
+            }
+            cmd.status()
+        }
+
+        fn path(&self) -> PathBuf {
+            match self {
+                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/bongos"),
+                Bundle::LocalPath { executable, .. } => executable.clone(),
+            }
+        }
+    }
+
+    impl Bundle {
+        fn version(&self) -> String {
+            match self {
+                Self::App { plist, .. } => plist.bundle_short_version_string.clone(),
+                Self::LocalPath { .. } => "<development>".to_string(),
+            }
+        }
+
+        fn path(&self) -> &Path {
+            match self {
+                Self::App { app_bundle, .. } => app_bundle,
+                Self::LocalPath { executable, .. } => executable,
+            }
+        }
+
+        /// Starts the app with `url` as its first argument.
+        fn start(&self, url: &str, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+            let url = url.to_string();
             match self {
                 Self::App { app_bundle, .. } => {
                     let app_path = app_bundle;
@@ -1321,47 +1651,6 @@ mod mac_os {
             }
 
             Ok(())
-        }
-
-        fn run_foreground(
-            &self,
-            ipc_url: String,
-            user_data_dir: Option<&str>,
-        ) -> io::Result<ExitStatus> {
-            let path = match self {
-                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/bongos"),
-                Bundle::LocalPath { executable, .. } => executable.clone(),
-            };
-
-            let mut cmd = std::process::Command::new(path);
-            cmd.arg(ipc_url);
-            if let Some(dir) = user_data_dir {
-                cmd.arg("--user-data-dir").arg(dir);
-            }
-            cmd.status()
-        }
-
-        fn path(&self) -> PathBuf {
-            match self {
-                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/bongos"),
-                Bundle::LocalPath { executable, .. } => executable.clone(),
-            }
-        }
-    }
-
-    impl Bundle {
-        fn version(&self) -> String {
-            match self {
-                Self::App { plist, .. } => plist.bundle_short_version_string.clone(),
-                Self::LocalPath { .. } => "<development>".to_string(),
-            }
-        }
-
-        fn path(&self) -> &Path {
-            match self {
-                Self::App { app_bundle, .. } => app_bundle,
-                Self::LocalPath { executable, .. } => executable,
-            }
         }
     }
 
