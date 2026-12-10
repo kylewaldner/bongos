@@ -7,6 +7,9 @@
 //! command line goes. Activating it turns on project sharing ([`SessionProjects`]) and lends its
 //! buffers to the workspace through [`workspace::SessionBuffers`].
 //!
+//! Every buffer it holds is handed to the [`RecoveryStore`], which keeps a recovery file while
+//! the buffer has unsaved edits; a buffer that leaves the session loses its file.
+//!
 //! Turning it off is refused while a buffer it holds has unsaved edits; while off, nothing is
 //! held and none of its observers act.
 
@@ -20,7 +23,7 @@ use workspace::{
     MultiWorkspace, SessionBuffers, SessionProjects, UnsavedBuffers, Workspace, item::ItemHandle,
 };
 
-use crate::ServerSettings;
+use crate::{RecoveryStore, ServerSettings};
 
 pub struct Session {
     enabled: bool,
@@ -180,6 +183,7 @@ impl Session {
             return Err(UnsavedBuffers(vec![buffer.clone()]));
         }
         self.retained.retain(|held| held != buffer);
+        with_recovery(cx, |store, cx| store.remove(buffer, cx));
         cx.notify();
         Ok(())
     }
@@ -215,6 +219,7 @@ impl Session {
             SessionProjects::set_enabled(false, cx)?;
             self.enabled = false;
             self.retained.clear();
+            with_recovery(cx, |store, _| store.remove_all());
             self.recency.clear();
             self.windows.clear();
             workspace::set_session_buffers(None, cx);
@@ -249,13 +254,14 @@ impl Session {
                 .filter_map(|item| editor_buffer(item.as_ref(), cx))
                 .collect::<Vec<_>>();
             for buffer in buffers {
-                self.retain(buffer);
+                self.retain(buffer, cx);
             }
         }
     }
 
-    fn retain(&mut self, buffer: Entity<Buffer>) {
+    fn retain(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) {
         if !self.retained.contains(&buffer) {
+            with_recovery(cx, |store, cx| store.track(&buffer, cx));
             self.retained.push(buffer);
         }
     }
@@ -263,7 +269,7 @@ impl Session {
     /// Moves `buffer` to the front of the recency order, holding it if it is not held yet.
     fn bump(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) {
         let id = buffer.read(cx).remote_id();
-        self.retain(buffer);
+        self.retain(buffer, cx);
         if self.recency.first() == Some(&id) {
             return;
         }
@@ -295,7 +301,7 @@ impl Session {
         match event {
             workspace::Event::ItemAdded { item } => {
                 if let Some(buffer) = editor_buffer(item.as_ref(), cx) {
-                    self.retain(buffer);
+                    self.retain(buffer, cx);
                 }
             }
             workspace::Event::ActiveItemChanged => {
@@ -331,7 +337,19 @@ impl Session {
     /// Stops holding `buffers` without looking at their edits: the user chose to discard them.
     fn discard(&mut self, buffers: &[Entity<Buffer>], cx: &mut Context<Self>) {
         self.retained.retain(|held| !buffers.contains(held));
+        with_recovery(cx, |store, cx| {
+            for buffer in buffers {
+                store.remove(buffer, cx);
+            }
+        });
         cx.notify();
+    }
+}
+
+/// Runs `f` on the recovery store, when there is one.
+fn with_recovery(cx: &mut App, f: impl FnOnce(&mut RecoveryStore, &mut Context<RecoveryStore>)) {
+    if let Some(store) = RecoveryStore::global(cx) {
+        store.update(cx, f);
     }
 }
 
