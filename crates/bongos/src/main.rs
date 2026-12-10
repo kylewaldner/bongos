@@ -1073,14 +1073,25 @@ fn main() {
         cx.spawn({
             let db = workspace::WorkspaceDb::global(cx);
             let fs = app_state.fs.clone();
+            let kvp = KeyValueStore::global(cx);
             async move |cx| {
                 restore_task.await;
-                // The first window's offers start here, the recovery offer first.
-                if let Some(leftovers) = recovery_leftovers {
+                // The first window's offers start here, the recovery offer first, and the login
+                // offer once that one is over, so the two questions never overlap.
+                let recovery_done = recovery_leftovers.map(|leftovers| {
                     let fs = fs.clone();
-                    cx.update(|cx| {
-                        bongos_server::offer_recovery_at_first_window(leftovers, fs, cx)
-                    });
+                    cx.update(|cx| bongos_server::offer_recovery_at_first_window(leftovers, fs, cx))
+                });
+                if took_instance_lock {
+                    cx.spawn(async move |cx| {
+                        if let Some(recovery_done) = recovery_done {
+                            recovery_done.await.ok();
+                        }
+                        cx.update(|cx| bongos_server::offer_login_at_first_window(kvp, cx))
+                            .await
+                            .ok();
+                    })
+                    .detach();
                 }
                 db.garbage_collect_workspaces(
                     fs.as_ref(),
