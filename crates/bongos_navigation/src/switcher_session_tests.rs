@@ -1,19 +1,18 @@
 //! Tests of the buffer switcher while a session keeps the buffers: one row per session buffer in
 //! the session's recency, the same in every window.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use editor::Editor;
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualTestContext,
-    WindowHandle,
+    App, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    VisualTestContext,
 };
 use language::Buffer;
-use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
 use workspace::{
-    AppState, MultiWorkspace, Pane, SessionBuffers, Workspace, WorkspaceHandle as _,
+    AppState, OpenMode, Pane, SessionBuffers, Workspace, WorkspaceHandle as _,
     item::test::TestItem, set_session_buffers,
 };
 use zed_actions::minibuffer;
@@ -35,7 +34,6 @@ impl SessionBuffers for FakeSession {
 }
 
 struct Windows {
-    project: Entity<Project>,
     one: Entity<Workspace>,
     one_cx: VisualTestContext,
     two: Entity<Workspace>,
@@ -44,6 +42,7 @@ struct Windows {
 
 async fn setup(cx: &mut TestAppContext) -> Windows {
     let params = cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
         let params = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         command_palette_hooks::init(cx);
@@ -69,26 +68,35 @@ async fn setup(cx: &mut TestAppContext) -> Windows {
             json!({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" }),
         )
         .await;
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
+    cx.update(|cx| workspace::SessionProjects::set_enabled(true, cx).expect("sharing turns on"));
     let mut windows = Vec::new();
     for _ in 0..2 {
-        let project = project.clone();
-        let window: WindowHandle<MultiWorkspace> =
-            cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace = window
-            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-            .expect("the window holds a workspace");
-        let mut window_cx = VisualTestContext::from_window(window.into(), cx);
-        workspace.update_in(&mut window_cx, |workspace, window, cx| {
-            window.focus(&workspace.focus_handle(cx), cx);
-        });
+        let opened = cx
+            .update(|cx| {
+                Workspace::new_local(
+                    vec![PathBuf::from("/root")],
+                    params.clone(),
+                    None,
+                    None,
+                    None,
+                    OpenMode::NewWindow,
+                    cx,
+                )
+            })
+            .await
+            .expect("the window opens");
+        let mut window_cx = VisualTestContext::from_window(opened.window.into(), cx);
+        opened
+            .workspace
+            .update_in(&mut window_cx, |workspace, window, cx| {
+                window.focus(&workspace.focus_handle(cx), cx);
+            });
         window_cx.run_until_parked();
-        windows.push((workspace, window_cx));
+        windows.push((opened.workspace, window_cx));
     }
     let (two, two_cx) = windows.pop().expect("two windows");
     let (one, one_cx) = windows.pop().expect("two windows");
     Windows {
-        project,
         one,
         one_cx,
         two,
@@ -236,7 +244,6 @@ async fn picking_a_buffer_the_window_does_not_show_opens_it_in_the_active_pane(
     pick(&windows.two, "a.txt", &mut windows.two_cx);
 
     assert_eq!(pane_buffers(&pane, &mut windows.two_cx), [a]);
-    let _ = &windows.project;
 }
 
 #[gpui::test]
