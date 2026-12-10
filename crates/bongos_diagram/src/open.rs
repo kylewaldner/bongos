@@ -10,8 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bongos_work::WorkStore;
 use gpui::{App, Context, Window};
 use serde_json::{Value, json};
+use settings::Settings as _;
 use workspace::Workspace;
 
+use crate::DiagramSettings;
 use crate::actions::{NO_DIAGRAM_MESSAGE, show_toast};
 use crate::store::disk::{self, DiagramSummary};
 use crate::store::{ActiveDiagram, DiagramStore};
@@ -285,6 +287,7 @@ pub fn dump_state(workspace: &mut Workspace, window: &Window, cx: &mut Context<W
     }
     let mut dump = state_json(view.as_ref().map(|view| view.read(cx)), active.as_ref());
     dump["focus"] = focus_json(cx);
+    dump["freeform_setting"] = json!(DiagramSettings::get_global(cx).freeform);
     // Where the keys go: whether the diagram tab has the keyboard and the key contexts of what has.
     dump["keyboard"] = json!({
         "canvas": view

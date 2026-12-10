@@ -2263,7 +2263,241 @@ async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut Test
         assert_eq!(settings.rebind_debounce_ms, 1000);
         assert_eq!(settings.max_boxes, 2000);
         assert_eq!(settings.generate_workflow, "diagram code");
+        assert!(!settings.freeform, "freeform diagrams start off");
+        assert_eq!(settings.grid_size, 16);
+        assert!(settings.snap);
+        assert!(settings.palette);
+        assert_eq!(
+            settings.handoff_prompt,
+            "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
+        );
+        assert_eq!(settings.export_scale, 2);
     });
+}
+
+/// Every action of freeform diagrams, by name.
+fn freeform_action_names() -> Vec<&'static str> {
+    bongos_diagram::actions::FREEFORM_IGNORED
+        .iter()
+        .chain(bongos_diagram::actions::FREEFORM_COUNTED)
+        .copied()
+        .collect()
+}
+
+#[gpui::test]
+async fn freeform_diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
+    use bongos_emacs::prefix_arg::{Meaning, meaning};
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        bongos_diagram::init(cx);
+        let registered: Vec<&str> = cx.all_action_names().iter().copied().collect();
+        let all = freeform_action_names();
+        let others = diagram_action_names();
+        assert_eq!(all.len(), bongos_diagram::freeform_action_types().len());
+        for name in [
+            "diagram::NewFreeform",
+            "diagram::DuplicateDiagram",
+            "diagram::ConvertToReview",
+            "diagram::Export",
+            "diagram::SelectTool",
+            "diagram::BoxTool",
+            "diagram::TextTool",
+            "diagram::ArrowTool",
+            "diagram::NoteTool",
+            "diagram::TogglePalette",
+            "diagram::ToggleSnap",
+            "diagram::NewBox",
+            "diagram::NewConnectedBox",
+            "diagram::NewBranchBox",
+            "diagram::NewSibling",
+            "diagram::ReturnToSource",
+            "diagram::EditTitle",
+            "diagram::EditLabel",
+            "diagram::SetKind",
+            "diagram::ArrowStyle",
+            "diagram::ReverseArrow",
+            "diagram::Connect",
+            "diagram::Disconnect",
+            "diagram::Group",
+            "diagram::DeleteSelection",
+            "diagram::SelectAll",
+            "diagram::CopySelection",
+            "diagram::CutSelection",
+            "diagram::PasteClipboard",
+            "diagram::DuplicateSelection",
+            "diagram::UndoEdit",
+            "diagram::RedoEdit",
+            "diagram::UndoTree",
+            "diagram::AlignLeft",
+            "diagram::AlignRight",
+            "diagram::AlignTop",
+            "diagram::AlignBottom",
+            "diagram::AlignCenter",
+            "diagram::DistributeHorizontal",
+            "diagram::DistributeVertical",
+            "diagram::ResizeUp",
+            "diagram::ResizeDown",
+            "diagram::ResizeLeft",
+            "diagram::ResizeRight",
+            "diagram::FineResizeUp",
+            "diagram::FineResizeDown",
+            "diagram::FineResizeLeft",
+            "diagram::FineResizeRight",
+        ] {
+            assert!(all.contains(&name), "{name} is declared");
+        }
+        for name in &all {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"));
+            assert_eq!(action.name(), *name);
+            assert_eq!(
+                registered
+                    .iter()
+                    .filter(|existing| *existing == name)
+                    .count(),
+                1,
+                "{name} is taken by another action"
+            );
+            assert_eq!(
+                all.iter().filter(|other| *other == name).count(),
+                1,
+                "{name}"
+            );
+            assert!(!others.contains(name), "{name} is in the other list too");
+        }
+        for name in bongos_diagram::actions::FREEFORM_COUNTED {
+            let action = cx
+                .build_action(name, Some(serde_json::json!({ "count": 3 })))
+                .unwrap_or_else(|_| panic!("{name} takes a count"));
+            assert_eq!(action.name(), *name);
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::CountField)),
+                "{name} reads the count"
+            );
+        }
+        for name in bongos_diagram::actions::FREEFORM_IGNORED {
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::Ignored)),
+                "{name} ignores the prefix"
+            );
+        }
+    });
+}
+
+/// With `diagram.freeform` off (its default) and `diagram.enabled` on, the freeform commands are
+/// hidden from the palette, find a handler by name and say freeform diagrams are off; the other
+/// diagram commands show. Turned on, they show and no longer toast.
+#[gpui::test]
+async fn freeform_diagram_commands_are_hidden_and_toast_while_off(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use serde_json::json;
+    use settings::{Settings as _, SettingsStore};
+    use util::path;
+    use workspace::MultiWorkspace;
+    use workspace::notifications::NotificationId;
+
+    let app_state = super::tests::init_test(cx);
+    cx.update(|cx| {
+        bongos_diagram::init(cx);
+        bongos_diagram::init_palette(cx);
+        let settings = bongos_diagram::DiagramSettings::get_global(cx);
+        assert!(settings.enabled);
+        assert!(!settings.freeform);
+    });
+    let palette_hidden = |name: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let action = cx.build_action(name, None).unwrap();
+            command_palette_hooks::CommandPaletteFilter::try_global(cx)
+                .expect("the palette filter exists")
+                .is_hidden(&*action)
+        })
+    };
+    let names = freeform_action_names();
+    for name in &names {
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
+    }
+    for name in diagram_action_names() {
+        assert!(
+            !palette_hidden(name, cx),
+            "{name} shows while diagrams are on"
+        );
+    }
+
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/root"), json!({ "a": null }))
+        .await;
+    cx.update(|cx| {
+        workspace::open_paths(
+            &[path!("/root/a").into()],
+            app_state.clone(),
+            workspace::OpenOptions::default(),
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+    let multi_workspace = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let workspace = multi_workspace
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let id = NotificationId::unique::<bongos_diagram::DiagramToast>();
+    let toasted = |cx: &mut TestAppContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.notification_ids().contains(&id)
+        })
+    };
+    let dispatch = |name: &str, cx: &mut TestAppContext| {
+        workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+        assert!(!toasted(cx));
+        let available = multi_workspace
+            .update(cx, |_, window, cx| {
+                let action = cx.build_action(name, None).unwrap();
+                let available = window.is_action_available(action.as_ref(), cx);
+                window.dispatch_action(action, cx);
+                available
+            })
+            .unwrap();
+        cx.run_until_parked();
+        available
+    };
+    for name in &names {
+        assert!(dispatch(name, cx), "{name} has a handler");
+        assert!(toasted(cx), "{name} says freeform diagrams are off");
+    }
+
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().freeform = Some(true);
+            });
+        });
+    });
+    for name in &names {
+        assert!(!palette_hidden(name, cx), "{name} shows while on");
+    }
+    for name in &names {
+        assert!(dispatch(name, cx), "{name} has a handler");
+        assert!(!toasted(cx), "{name} no longer toasts");
+    }
+
+    // Diagrams off hides them again, whatever `diagram.freeform` says.
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    for name in &names {
+        assert!(
+            palette_hidden(name, cx),
+            "{name} is hidden while diagrams are off"
+        );
+    }
 }
 
 /// Only the Emacs base binds diagram actions; no other keymap of the app does.
