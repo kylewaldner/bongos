@@ -396,6 +396,29 @@ impl DiagramStore {
         edits: Vec<DiagramEdit>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Arc<Diagram>, WriteFailure>> {
+        self.write_edits(task_dir, slug, edits, true, cx)
+    }
+
+    /// [`Self::edit`] for edits that are not kept when their write fails: the caller tries them
+    /// again itself, or not at all (an undo moves the history only once its write went through).
+    pub fn edit_once(
+        &mut self,
+        task_dir: &Path,
+        slug: &str,
+        edits: Vec<DiagramEdit>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Arc<Diagram>, WriteFailure>> {
+        self.write_edits(task_dir, slug, edits, false, cx)
+    }
+
+    fn write_edits(
+        &mut self,
+        task_dir: &Path,
+        slug: &str,
+        edits: Vec<DiagramEdit>,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Arc<Diagram>, WriteFailure>> {
         self.open_task(task_dir, cx);
         let dir = task_dir.to_path_buf();
         let slug = slug.to_string();
@@ -415,7 +438,7 @@ impl DiagramStore {
                 ))
             });
             let result = this.update(cx, |this, cx| {
-                this.finish_edit(&dir, slug, edits, written, cx)
+                this.finish_edit(&dir, slug, edits, written, keep, cx)
             });
             result.unwrap_or(Err(WriteFailure::Write(
                 "the diagram store closed".to_string(),
@@ -443,6 +466,7 @@ impl DiagramStore {
         slug: String,
         edits: Vec<DiagramEdit>,
         written: Result<Written, WriteFailure>,
+        keep: bool,
         cx: &mut Context<Self>,
     ) -> Result<Arc<Diagram>, WriteFailure> {
         let task = self.tasks.get_mut(dir);
@@ -461,6 +485,7 @@ impl DiagramStore {
                 log::warn!("could not write the diagram {slug}: {error}");
                 // Edits that do not fit the file (their box is gone) would fail on every retry.
                 if let Some(task) = task
+                    && keep
                     && !matches!(error, WriteFailure::Edit(_))
                 {
                     task.pending.push(PendingEdit {

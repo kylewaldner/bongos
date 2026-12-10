@@ -182,6 +182,20 @@ impl History {
         self.steps.get(step).and_then(|step| step.parent)
     }
 
+    /// The edits that made `step`; empty for the root and for a step that does not exist.
+    pub fn forward(&self, step: StepId) -> &[DiagramEdit] {
+        self.steps
+            .get(step)
+            .map_or(&[], |step| step.forward.as_slice())
+    }
+
+    /// The edits that take `step` back; empty for the root and for a step that does not exist.
+    pub fn inverse(&self, step: StepId) -> &[DiagramEdit] {
+        self.steps
+            .get(step)
+            .map_or(&[], |step| step.inverse.as_slice())
+    }
+
     /// The steps made directly after `step`, oldest first: the branches to pick from.
     pub fn children(&self, step: StepId) -> &[StepId] {
         self.steps
