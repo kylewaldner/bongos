@@ -17,7 +17,7 @@ use bongos_work_model::commands::{Change, Context as WorkContext, Outcome, Write
 use bongos_work_model::files::write_atomic;
 use bongos_work_model::layout::NOTES_DIR;
 use bongos_work_model::store::{Task as WorkTask, WorkTree};
-use bongos_work_model::{Artifact, Extra, HistoryEntry, Visibility};
+use bongos_work_model::{Artifact, ArtifactsFile, Extra, HistoryEntry, Visibility};
 use gpui::{App, AppContext as _, Entity, Task};
 
 use super::disk::{canvas_key, outline_key};
@@ -54,6 +54,22 @@ pub fn diagram_visibility(task: &WorkTask, slug: &str) -> Visibility {
         &canvas_key(slug),
         task_default(task),
     )
+}
+
+/// Whether the note `note` of the diagram `slug` is shared outside the machine (with an agent, on a
+/// published page): a Markdown file under `notes/<slug>/` written as its manifest key
+/// ([`crate::notes::agent_note_path`]) that `manifest` resolves as shared the way the artifact list
+/// does ([`manifest_visibility`]: every spelling of the path counts and one human-only entry hides
+/// the note; a note it does not list takes `default`). Whether the diagram itself is shared is the
+/// caller's to check.
+pub(crate) fn shared_note(
+    slug: &str,
+    manifest: Option<&ArtifactsFile>,
+    default: Visibility,
+    note: &str,
+) -> bool {
+    crate::notes::agent_note_path(slug, note)
+        && manifest_visibility(manifest, note, default) == Visibility::Shared
 }
 
 /// The visibility a new file of `task` gets: human-only when its `task.toml` never parsed.
