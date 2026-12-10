@@ -1,2 +1,614 @@
-//! The snapshot of a diagram to publish: its boxes, arrows, bindings and notes as they are in the
-//! open view, in the shape of `bongos_diagram_share::snapshot`. A later step fills this in.
+//! The snapshot of a diagram to publish or export: its boxes, bindings and notes in the shape of
+//! `bongos_diagram_share::snapshot`. It is the only producer of the data a published page or an
+//! HTML export holds, so the share rule is applied here and nowhere else.
+//!
+//! A note is in a snapshot only when the diagram is shared and the task's manifest resolves the
+//! note as shared ([`shared_note`], the rule the agent api follows). A note reached through a
+//! symbolic link, a note that cannot be read and every note of a task whose manifest cannot be read
+//! are left out. Each note is read once per build, and only after the rule allowed it; nothing is
+//! written. A human-only diagram is refused for publishing ([`Refusal::HumanOnly`]), and the
+//! refusal holds its snapshot without notes, which a local HTML export may still write.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fmt;
+use std::path::Path;
+
+use bongos_diagram_model::merge::unattached_notes;
+use bongos_diagram_model::notes::note_path;
+use bongos_diagram_model::{Diagram, Node};
+use bongos_diagram_share::snapshot::{
+    NoteSection, ShareBinding, ShareBox, ShareNote, SharedSnapshot,
+};
+use bongos_work_model::layout::{ARTIFACTS_FILE, NOTES_DIR};
+use bongos_work_model::store::Task as WorkTask;
+use bongos_work_model::{ArtifactsFile, Visibility};
+
+use crate::notes;
+use crate::paint::{Decoration, Decorations};
+use crate::store::artifacts::{diagram_visibility, shared_note, task_default};
+
+/// Why a diagram is not published.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// The diagram is human-only. Holds its snapshot without any note, for a local HTML export.
+    HumanOnly(SharedSnapshot),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HumanOnly(_) => write!(f, "This diagram is human-only, so it is not published"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Which notes of the diagram `slug` the task's manifest shares.
+#[derive(Clone, Debug)]
+pub struct ShareRules {
+    slug: String,
+    /// `Err` when the manifest could not be read: then no note is shared.
+    manifest: Result<Option<ArtifactsFile>, String>,
+    default: Visibility,
+}
+
+impl ShareRules {
+    pub fn new(
+        slug: &str,
+        manifest: Result<Option<ArtifactsFile>, String>,
+        default: Visibility,
+    ) -> Self {
+        Self {
+            slug: slug.to_string(),
+            manifest,
+            default,
+        }
+    }
+
+    /// The rules of the diagram `slug` of `task`. A manifest with an error badge, or one on disk
+    /// that never parsed, counts as unreadable, since its last good parse may be out of date.
+    pub fn of_task(task: &WorkTask, slug: &str) -> Self {
+        let badged = task
+            .errors
+            .iter()
+            .any(|error| error.path.file_name() == Some(OsStr::new(ARTIFACTS_FILE)));
+        let unparsed = task.hashes.contains_key(ARTIFACTS_FILE) && task.artifacts.is_none();
+        let manifest = if badged || unparsed {
+            Err(format!("{ARTIFACTS_FILE} could not be read"))
+        } else {
+            Ok(task.artifacts.clone())
+        };
+        Self::new(slug, manifest, task_default(task))
+    }
+
+    /// Whether the note `note` (its path relative to the task's directory) is shared.
+    pub fn shares(&self, note: &str) -> bool {
+        match &self.manifest {
+            Ok(manifest) => shared_note(&self.slug, manifest.as_ref(), self.default, note),
+            Err(_) => false,
+        }
+    }
+}
+
+/// The text of a note the share rule allowed, and the box it belongs to (`None`: the diagram's).
+/// Only [`read_shared_notes`] makes one, so every note a snapshot holds passed the rule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteText {
+    box_id: Option<String>,
+    text: String,
+}
+
+/// The box of `diagram` that owns the note `path`: the one that names it, else the one whose id
+/// is its file name, as [`notes::read_notes`] decides.
+fn owner<'a>(diagram: &'a Diagram, slug: &str, path: &str) -> Option<&'a Node> {
+    let named = |node: &&Node| {
+        node.bongos
+            .as_ref()
+            .and_then(|meta| meta.note.as_deref())
+            .is_some_and(|note| note == path)
+    };
+    diagram.nodes.iter().find(named).or_else(|| {
+        diagram
+            .nodes
+            .iter()
+            .find(|node| notes::valid_box_id(&node.id) && note_path(slug, &node.id) == path)
+    })
+}
+
+/// The shared notes of `diagram`, the diagram of `rules` in the task in `task_dir`, in the order
+/// of their boxes and then the diagram's own. A note is read only when `rules` share it and it is
+/// reached through no symbolic link ([`notes::agent_note_file`]); each is read once, and one that
+/// cannot be read is left out. Reads the disk; call it off the main thread. The caller checks
+/// that the diagram is shared (see [`snapshot_of`]).
+pub fn read_shared_notes(task_dir: &Path, diagram: &Diagram, rules: &ShareRules) -> Vec<NoteText> {
+    let slug = rules.slug.as_str();
+    let mut paths = BTreeSet::new();
+    if let Ok(entries) = std::fs::read_dir(task_dir.join(NOTES_DIR).join(slug)) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                paths.insert(format!("{NOTES_DIR}/{slug}/{name}"));
+            }
+        }
+    }
+    paths.extend(
+        diagram
+            .nodes
+            .iter()
+            .filter_map(|node| node.bongos.as_ref()?.note.clone()),
+    );
+    paths.extend(unattached_notes(diagram));
+
+    let mut found: Vec<(usize, NoteText)> = Vec::new();
+    for path in paths {
+        if !rules.shares(&path) {
+            continue;
+        }
+        let Some(file) = notes::agent_note_file(task_dir, &path) else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let owner = owner(diagram, slug, &path);
+        let order = owner
+            .and_then(|node| diagram.nodes.iter().position(|other| other.id == node.id))
+            .unwrap_or(usize::MAX);
+        found.push((
+            order,
+            NoteText {
+                box_id: owner.map(|node| node.id.clone()),
+                text,
+            },
+        ));
+    }
+    found.sort_by_key(|(order, _)| *order);
+    found.into_iter().map(|(_, note)| note).collect()
+}
+
+/// The sections of a note's text, split at its `## ` headings outside code fences. The text before
+/// the first heading is a section with an empty heading, left out when it is blank. A heading that
+/// ends in `(agent)` marks an agent's section, and the marker is taken off the heading. The text
+/// is kept as written, never rendered.
+pub fn sections(text: &str) -> Vec<NoteSection> {
+    fn finish(section: NoteSection, sections: &mut Vec<NoteSection>) {
+        let body = section.body.trim_end().trim_start_matches(['\n', '\r']);
+        if !section.heading.is_empty() || section.agent || !body.trim().is_empty() {
+            sections.push(NoteSection {
+                body: body.to_string(),
+                ..section
+            });
+        }
+    }
+    let mut sections = Vec::new();
+    let mut current = NoteSection::default();
+    let mut fenced = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced && let Some(heading) = line.strip_prefix("## ") {
+            let heading = heading.trim();
+            let (heading, agent) = match heading.strip_suffix("(agent)") {
+                Some(rest) => (rest.trim_end(), true),
+                None => (heading, false),
+            };
+            let previous = std::mem::replace(
+                &mut current,
+                NoteSection {
+                    heading: heading.to_string(),
+                    body: String::new(),
+                    agent,
+                },
+            );
+            finish(previous, &mut sections);
+            continue;
+        }
+        current.body.push_str(line);
+        current.body.push('\n');
+    }
+    finish(current, &mut sections);
+    sections
+}
+
+/// The box of the snapshot for `node`: its title as the label, the rest of a text box's text as
+/// its text, and its code binding.
+fn share_box(node: &Node) -> ShareBox {
+    let text = node
+        .text
+        .as_deref()
+        .and_then(|text| text.split_once('\n'))
+        .map(|(_, rest)| rest.trim().to_string())
+        .unwrap_or_default();
+    ShareBox {
+        id: node.id.clone(),
+        label: notes::box_title(node),
+        text,
+        binding: node
+            .bongos
+            .as_ref()
+            .and_then(|meta| meta.code.as_ref())
+            .map(|code| ShareBinding {
+                path: code.path.clone(),
+                start_line: code.start_line,
+                end_line: code.end_line,
+                url: None,
+            }),
+    }
+}
+
+/// The snapshot of `diagram` with `visibility`, holding `notes` (see [`read_shared_notes`]). A
+/// human-only diagram holds no note whatever `notes` holds, and is refused with that snapshot.
+pub fn build(
+    diagram: &Diagram,
+    notes: Vec<NoteText>,
+    visibility: Visibility,
+) -> Result<SharedSnapshot, Refusal> {
+    let meta = diagram.bongos.as_ref();
+    let mut snapshot = SharedSnapshot {
+        title: meta.and_then(|meta| meta.title.clone()).unwrap_or_default(),
+        kind: meta
+            .and_then(|meta| meta.kind.as_ref())
+            .map(|kind| kind.as_str().to_string())
+            .unwrap_or_default(),
+        direction: meta
+            .and_then(|meta| meta.direction.as_ref())
+            .map(|direction| direction.as_str().to_string())
+            .unwrap_or_default(),
+        boxes: diagram.nodes.iter().map(share_box).collect(),
+        notes: Vec::new(),
+    };
+    match visibility {
+        Visibility::HumanOnly => Err(Refusal::HumanOnly(snapshot)),
+        Visibility::Shared => {
+            snapshot.notes = notes
+                .into_iter()
+                .map(|note| ShareNote {
+                    box_id: note.box_id,
+                    sections: sections(&note.text),
+                })
+                .collect();
+            Ok(snapshot)
+        }
+    }
+}
+
+/// The snapshot of the diagram `slug` of `task`, as it is now: [`build`] over the notes the
+/// manifest shares, none at all for a human-only diagram, whose notes are not even read. Reads
+/// the disk; call it off the main thread.
+pub fn snapshot_of(
+    task: &WorkTask,
+    slug: &str,
+    diagram: &Diagram,
+) -> Result<SharedSnapshot, Refusal> {
+    let visibility = diagram_visibility(task, slug);
+    let notes = match visibility {
+        Visibility::Shared => {
+            read_shared_notes(&task.dir, diagram, &ShareRules::of_task(task, slug))
+        }
+        Visibility::HumanOnly => Vec::new(),
+    };
+    build(diagram, notes, visibility)
+}
+
+/// The decorations an image of `snapshot` is drawn with: the notes badge of each box counts its
+/// notes in the snapshot only, so a box whose notes are all human-only (a sticky card among them)
+/// shows none. The binding markers and dimming of `tab`, the decorations of the open tab, are kept
+/// for the boxes of the snapshot; nothing is selected.
+pub fn decorations_for(snapshot: &SharedSnapshot, tab: &Decorations) -> Decorations {
+    snapshot
+        .boxes
+        .iter()
+        .map(|share_box| {
+            let shown = tab.get(&share_box.id);
+            let notes = snapshot
+                .notes
+                .iter()
+                .filter(|note| note.box_id.as_deref() == Some(share_box.id.as_str()))
+                .count() as u32;
+            let decoration = Decoration {
+                notes,
+                binding: share_box
+                    .binding
+                    .as_ref()
+                    .and(shown.and_then(|shown| shown.binding.clone())),
+                dimmed: shown.is_some_and(|shown| shown.dimmed),
+                selected: false,
+            };
+            (share_box.id.clone(), decoration)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use bongos_diagram_model::{
+        BindingState, CodeBinding, Diagram, DiagramMeta, Node, NodeMeta, NodeRole, NodeType,
+    };
+    use bongos_work_model::store::{FileError, Task as WorkTask};
+    use bongos_work_model::{Artifact, ArtifactsFile, Extra, Visibility};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::store::disk::canvas_key;
+
+    const SHARED: &str = "SENTINEL-SHARED-7f3a";
+    const HIDDEN: &str = "SENTINEL-HIDDEN-41bc";
+    const ORPHAN: &str = "SENTINEL-ORPHAN-9d02";
+    const STICKY: &str = "SENTINEL-STICKY-c5e8";
+    const SENTINELS: [&str; 4] = [SHARED, HIDDEN, ORPHAN, STICKY];
+
+    fn text_box(id: &str, text: &str) -> Node {
+        let mut node = Node::new(id, NodeType::Text, 0, 0, 100, 40);
+        node.text = Some(text.to_string());
+        node
+    }
+
+    fn diagram() -> Diagram {
+        let mut parse = text_box("a", "Parse\nreads the input");
+        parse.bongos = Some(NodeMeta {
+            code: Some(CodeBinding {
+                path: "src/parse.rs".into(),
+                start_line: 10,
+                end_line: 40,
+                symbol: None,
+                snippet: None,
+                state: None,
+                proposal: None,
+                extra: Default::default(),
+            }),
+            ..NodeMeta::default()
+        });
+        let mut sticky = Node::new("sticky-1", NodeType::File, 200, 0, 200, 120);
+        sticky.file = Some("notes/flow/sticky-1.md".into());
+        sticky.bongos = Some(NodeMeta {
+            role: Some(NodeRole::Sticky),
+            ..NodeMeta::default()
+        });
+        Diagram {
+            nodes: vec![parse, text_box("b", "Check"), sticky],
+            bongos: Some(DiagramMeta {
+                title: Some("Flow".into()),
+                ..DiagramMeta::default()
+            }),
+            ..Diagram::default()
+        }
+    }
+
+    fn entry(path: &str, visibility: Visibility) -> Artifact {
+        Artifact {
+            path: path.to_string(),
+            description: String::new(),
+            visibility: Some(visibility),
+            extra: Extra::new(),
+        }
+    }
+
+    /// A task in `dir` whose `task.toml` never parsed (new files are human-only) with `entries` as
+    /// its manifest.
+    fn task(dir: &Path, entries: Vec<Artifact>) -> WorkTask {
+        WorkTask {
+            slug: "task".into(),
+            dir: dir.to_path_buf(),
+            definition: None,
+            pending: None,
+            needs_conversion: false,
+            done_hold: None,
+            file: None,
+            artifacts: Some(ArtifactsFile {
+                artifacts: entries,
+                ..ArtifactsFile::default()
+            }),
+            errors: Vec::new(),
+            broken_edges: Vec::new(),
+            files: BTreeMap::new(),
+            hashes: BTreeMap::new(),
+            children: Vec::new(),
+        }
+    }
+
+    fn write_note(dir: &Path, name: &str, text: &str) {
+        let notes = dir.join("notes/flow");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join(name), text).unwrap();
+    }
+
+    /// A shared diagram with a shared note on `a`, a human-only note on `b`, a human-only
+    /// unattached note and a human-only sticky, each holding its own sentinel.
+    fn mixed_task(dir: &Path) -> WorkTask {
+        write_note(dir, "a.md", &format!("# Parse\n\n## Why\n{SHARED}\n"));
+        write_note(dir, "b.md", &format!("# Check\n\n## Why\n{HIDDEN}\n"));
+        write_note(dir, "orphan.md", &format!("# Gone\n\n{ORPHAN}\n"));
+        write_note(dir, "sticky-1.md", &format!("{STICKY}\n"));
+        task(
+            dir,
+            vec![
+                entry(&canvas_key("flow"), Visibility::Shared),
+                entry("notes/flow/a.md", Visibility::Shared),
+                entry("notes/flow/b.md", Visibility::HumanOnly),
+                entry("notes/flow/orphan.md", Visibility::HumanOnly),
+                entry("notes/flow/sticky-1.md", Visibility::HumanOnly),
+            ],
+        )
+    }
+
+    fn leaked(text: &str) -> Vec<&'static str> {
+        SENTINELS
+            .into_iter()
+            .filter(|sentinel| text.contains(sentinel))
+            .collect()
+    }
+
+    #[test]
+    fn only_shared_note_text_reaches_the_snapshot_and_its_decorations() {
+        let temp = TempDir::new().unwrap();
+        let task = mixed_task(temp.path());
+        let snapshot = snapshot_of(&task, "flow", &diagram()).unwrap();
+        let json = serde_json::to_string(&snapshot).unwrap();
+        assert_eq!(leaked(&json), vec![SHARED]);
+        assert_eq!(snapshot.notes.len(), 1);
+        assert_eq!(snapshot.notes[0].box_id.as_deref(), Some("a"));
+
+        let mut tab = Decorations::new();
+        for id in ["a", "b", "sticky-1"] {
+            tab.insert(
+                id.to_string(),
+                Decoration {
+                    notes: 1,
+                    binding: Some(BindingState::Ok),
+                    dimmed: false,
+                    selected: true,
+                },
+            );
+        }
+        let decorations = decorations_for(&snapshot, &tab);
+        assert!(leaked(&format!("{decorations:?}")).is_empty());
+        let notes_of = |id: &str| decorations.get(id).map(|decoration| decoration.notes);
+        assert_eq!(notes_of("a"), Some(1));
+        assert_eq!(notes_of("b"), Some(0));
+        assert_eq!(notes_of("sticky-1"), Some(0));
+        assert_eq!(
+            decorations.get("a").and_then(|d| d.binding.clone()),
+            Some(BindingState::Ok)
+        );
+        assert_eq!(decorations.get("b").and_then(|d| d.binding.clone()), None);
+        assert!(decorations.values().all(|decoration| !decoration.selected));
+    }
+
+    #[test]
+    fn a_human_only_diagram_is_refused_with_a_snapshot_without_notes() {
+        let temp = TempDir::new().unwrap();
+        let mut task = mixed_task(temp.path());
+        if let Some(manifest) = task.artifacts.as_mut() {
+            manifest.artifacts[0].visibility = Some(Visibility::HumanOnly);
+        }
+        let Err(Refusal::HumanOnly(snapshot)) = snapshot_of(&task, "flow", &diagram()) else {
+            panic!("a human-only diagram was not refused");
+        };
+        assert!(snapshot.notes.is_empty());
+        assert_eq!(snapshot.boxes.len(), 3);
+        assert!(leaked(&serde_json::to_string(&snapshot).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn build_drops_notes_of_a_human_only_diagram() {
+        let notes = vec![NoteText {
+            box_id: Some("a".into()),
+            text: format!("## Why\n{SHARED}\n"),
+        }];
+        let Err(Refusal::HumanOnly(snapshot)) = build(&diagram(), notes, Visibility::HumanOnly)
+        else {
+            panic!("a human-only diagram was not refused");
+        };
+        assert!(snapshot.notes.is_empty());
+    }
+
+    #[test]
+    fn boxes_carry_their_label_text_and_binding() {
+        let snapshot = build(&diagram(), Vec::new(), Visibility::Shared).unwrap();
+        assert_eq!(snapshot.title, "Flow");
+        let parse = &snapshot.boxes[0];
+        assert_eq!(
+            (parse.id.as_str(), parse.label.as_str(), parse.text.as_str()),
+            ("a", "Parse", "reads the input")
+        );
+        assert_eq!(
+            parse.binding,
+            Some(ShareBinding {
+                path: "src/parse.rs".into(),
+                start_line: 10,
+                end_line: 40,
+                url: None,
+            })
+        );
+        assert_eq!(snapshot.boxes[1].binding, None);
+    }
+
+    #[test]
+    fn notes_split_at_level_two_headings_and_mark_agent_sections() {
+        let text = "# Title\nintro\n\n## Why\nbecause **bold**\n```\n## not a heading\n```\n## 2026-01-02 (agent)\nagent text\n";
+        assert_eq!(
+            sections(text),
+            vec![
+                NoteSection {
+                    heading: String::new(),
+                    body: "# Title\nintro".into(),
+                    agent: false,
+                },
+                NoteSection {
+                    heading: "Why".into(),
+                    body: "because **bold**\n```\n## not a heading\n```".into(),
+                    agent: false,
+                },
+                NoteSection {
+                    heading: "2026-01-02".into(),
+                    body: "agent text".into(),
+                    agent: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn no_notes_folder_gives_no_notes() {
+        let temp = TempDir::new().unwrap();
+        let task = task(
+            temp.path(),
+            vec![
+                entry(&canvas_key("flow"), Visibility::Shared),
+                entry("notes/flow/a.md", Visibility::Shared),
+            ],
+        );
+        let snapshot = snapshot_of(&task, "flow", &diagram()).unwrap();
+        assert!(snapshot.notes.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_manifest_leaves_every_note_out() {
+        let temp = TempDir::new().unwrap();
+        let mut task = mixed_task(temp.path());
+        task.errors.push(FileError {
+            path: temp.path().join(ARTIFACTS_FILE),
+            line: Some(3),
+            reason: "expected a table".into(),
+        });
+        let snapshot = snapshot_of(&task, "flow", &diagram()).unwrap();
+        assert!(snapshot.notes.is_empty());
+
+        let rules = ShareRules::new("flow", Err("read failed".into()), Visibility::Shared);
+        assert!(read_shared_notes(temp.path(), &diagram(), &rules).is_empty());
+    }
+
+    #[test]
+    fn a_note_made_human_only_is_left_out_of_the_next_build() {
+        let temp = TempDir::new().unwrap();
+        let mut task = mixed_task(temp.path());
+        assert_eq!(
+            snapshot_of(&task, "flow", &diagram()).unwrap().notes.len(),
+            1
+        );
+        if let Some(manifest) = task.artifacts.as_mut() {
+            manifest.artifacts[1].visibility = Some(Visibility::HumanOnly);
+        }
+        let snapshot = snapshot_of(&task, "flow", &diagram()).unwrap();
+        assert!(leaked(&serde_json::to_string(&snapshot).unwrap()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_reached_through_a_symbolic_link_is_left_out() {
+        let temp = TempDir::new().unwrap();
+        let task = mixed_task(temp.path());
+        let outside = temp.path().join("outside.md");
+        std::fs::write(&outside, format!("## Secret\n{HIDDEN}\n")).unwrap();
+        let note = temp.path().join("notes/flow/a.md");
+        std::fs::remove_file(&note).unwrap();
+        std::os::unix::fs::symlink(&outside, &note).unwrap();
+        let snapshot = snapshot_of(&task, "flow", &diagram()).unwrap();
+        assert!(snapshot.notes.is_empty());
+    }
+}
