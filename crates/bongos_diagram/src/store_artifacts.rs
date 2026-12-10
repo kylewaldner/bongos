@@ -1,7 +1,7 @@
 //! A diagram as artifacts of its task: the canvas and the notes of its boxes. Their descriptions
 //! and visibility are written into the task's `artifacts.toml` through the work store's writer,
 //! never directly. A description write leaves visibility alone; [`toggle_human_only`] hides or
-//! shares the canvas, its drafts and every note of the diagram in one write, and a new note of a human-only
+//! shares the canvas, its outline, its drafts and every note of the diagram in one write, and a new note of a human-only
 //! diagram gets its human-only entry before its file appears.
 
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use bongos_work_model::store::{Task as WorkTask, WorkTree};
 use bongos_work_model::{Artifact, Extra, HistoryEntry, Visibility};
 use gpui::{App, AppContext as _, Entity, Task};
 
-use super::disk::canvas_key;
+use super::disk::{canvas_key, outline_key};
 
 /// Who the store's own description writes are recorded as.
 pub const DIAGRAM_AUTHOR: &str = "bongos diagrams";
@@ -77,12 +77,12 @@ fn is_draft_of(task: &WorkTask, key: &str, slug: &str) -> bool {
     owner == slug || !task.files.contains_key(Path::new(&canvas_key(owner)))
 }
 
-/// The manifest keys of the diagram `slug` of `task`: its canvas, the files under its notes
+/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, the files under its notes
 /// folder, its drafts and the notes `box_notes` its boxes name, each once. Paths that can never be
 /// artifacts are left out.
 pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<String> {
     let prefix = notes_prefix(slug);
-    let mut keys = vec![canvas_key(slug)];
+    let mut keys = vec![canvas_key(slug), outline_key(slug)];
     keys.extend(
         task.files
             .keys()

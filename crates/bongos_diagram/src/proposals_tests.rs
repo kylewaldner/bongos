@@ -147,3 +147,57 @@ fn a_proposal_that_is_a_symbolic_link_is_refused() {
         "{state:?}"
     );
 }
+
+const BIND_WRITER: &str = r#"{
+  "schema": "bongos-diagram-draft/1",
+  "title": "Bind the writer",
+  "boxes": [
+    {"id": "writer", "title": "Writer", "code": {"path": "w.rs", "start_line": 1, "end_line": 2}},
+    {"id": "queue", "title": "Queue"}
+  ],
+  "edges": [{"from": "queue", "to": "writer", "style": "call"}]
+}"#;
+
+#[test]
+fn an_agent_binding_proposal_for_an_existing_box_is_a_binding_not_a_new_box() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("w.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+    write_proposal(&dir, BIND_WRITER);
+    let base = canvas();
+
+    let merged = valid(load(dir.path(), "flow", dir.path(), &base));
+
+    let ids: Vec<&str> = merged.ids().collect();
+    assert_eq!(ids, ["queue"], "writer is not proposed as a new box");
+    assert_eq!(merged.bound_ids().collect::<Vec<_>>(), ["writer"]);
+    assert_eq!(merged.edges[0].to_node, "writer", "the arrow keeps its end");
+    let shown = merged.shown_with(&base);
+    let meta = shown
+        .nodes
+        .iter()
+        .find(|node| node.id == "writer")
+        .and_then(|node| node.bongos.clone())
+        .unwrap();
+    assert_eq!(meta.bound_by.as_deref(), Some("agent"));
+    assert_eq!(meta.code.unwrap().path, "w.rs");
+    assert!(
+        base.nodes[0].bongos.is_none(),
+        "the canvas itself is untouched"
+    );
+}
+
+#[test]
+fn an_agent_binding_proposal_accepted_binds_the_box_and_clears_bound_by() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("w.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+    write_proposal(&dir, BIND_WRITER);
+    let mut base = canvas();
+    let merged = valid(load(dir.path(), "flow", dir.path(), &base));
+
+    crate::store::edit::apply_all(&mut base, &merged.edits()).unwrap();
+
+    let meta = base.nodes[0].bongos.clone().unwrap();
+    assert_eq!(meta.code.unwrap().start_line, 1);
+    assert_eq!(meta.bound_by, None);
+    assert_eq!(base.nodes.len(), 2);
+}
