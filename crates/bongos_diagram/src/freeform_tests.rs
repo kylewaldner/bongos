@@ -1399,3 +1399,234 @@ async fn arrows_stay_attached_when_a_box_moves(cx: &mut TestAppContext) {
         ("a", "b")
     );
 }
+
+// Arranging.
+
+use super::arrange;
+use crate::actions::{
+    AlignLeft, AutoLayout, DistributeHorizontal, FineResizeDown, FineResizeLeft, ResizeRight,
+    ToggleSnap,
+};
+
+/// Opens the freeform tab with the boxes `a` (0, 0), `b` (220, 300) and `c` (500, 200), all 160 by
+/// 60, and an arrow from `a` to `b`, made as one step labeled "set up".
+fn open_arranged<'a>(
+    cx: &'a mut TestAppContext,
+    temp: &TempDir,
+) -> (PathBuf, Entity<DiagramView>, &'a mut VisualTestContext) {
+    let (task, view, cx) = open_flat(cx, temp);
+    view.update(cx, |view, cx| {
+        let c = Node::new("c", NodeType::Text, 500, 200, 160, 60);
+        let edits = vec![
+            DiagramEdit::AddNode(c),
+            DiagramEdit::AddEdge(Edge::new("e1", "a", "b")),
+            DiagramEdit::MoveTo {
+                id: "b".to_string(),
+                x: 220,
+                y: 300,
+            },
+        ];
+        commit(view, "set up", edits, cx).unwrap();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(history_len(&task, cx), 1);
+    (task, view, cx)
+}
+
+fn select_boxes(view: &Entity<DiagramView>, ids: &[&str], cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        select::select(view, ids[0], cx);
+        for id in &ids[1..] {
+            select::toggle(view, id, cx);
+        }
+    });
+}
+
+/// The place and size of the box `id`: x, y, width, height.
+fn bounds_of(
+    view: &Entity<DiagramView>,
+    id: &str,
+    cx: &mut VisualTestContext,
+) -> (f64, f64, f64, f64) {
+    let node = node_of(view, id, cx);
+    (node.x(), node.y(), node.width(), node.height())
+}
+
+fn notice_of(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, _| arrange::notice(view).map(str::to_string))
+}
+
+#[gpui::test]
+async fn arrange_align_left_on_three_selected_boxes_is_one_step(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_arranged(cx, &temp);
+    select_boxes(&view, &["a", "b", "c"], cx);
+    cx.dispatch_action(AlignLeft);
+    cx.run_until_parked();
+
+    for id in ["a", "b", "c"] {
+        assert_eq!(bounds_of(&view, id, cx).0, 0.0, "{id} is on the left edge");
+    }
+    assert_eq!(bounds_of(&view, "b", cx).1, 300.0, "only x changed");
+    assert_eq!(bounds_of(&view, "c", cx).3, 60.0, "the size stayed");
+    assert_eq!(history_len(&task, cx), 2, "one step for the three boxes");
+    assert_eq!(on_disk(&task).nodes[1].x(), 0.0);
+
+    // One undo takes all of it back.
+    let history = cx.update(|_, cx| commit::history(&task, "flow", cx));
+    let mut diagram = view.read_with(cx, |view, _| (**view.shown().unwrap()).clone());
+    history.borrow_mut().undo(&mut diagram).unwrap();
+    let x_of = |id: &str| diagram.nodes.iter().find(|n| n.id == id).unwrap().x();
+    assert_eq!((x_of("a"), x_of("b"), x_of("c")), (0.0, 220.0, 500.0));
+    assert_eq!(history.borrow().undo_label(), Some("set up"));
+}
+
+#[gpui::test]
+async fn arrange_align_with_one_box_says_so_and_changes_nothing(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_arranged(cx, &temp);
+    select_boxes(&view, &["b"], cx);
+    cx.dispatch_action(AlignLeft);
+    assert_eq!(
+        notice_of(&view, cx).as_deref(),
+        Some(arrange::ALIGN_NEEDS_TWO)
+    );
+    assert_eq!(bounds_of(&view, "b", cx).0, 220.0);
+    assert_eq!(history_len(&task, cx), 1);
+}
+
+#[gpui::test]
+async fn arrange_distribute_needs_three_boxes_and_says_so(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_arranged(cx, &temp);
+    select_boxes(&view, &["a", "b"], cx);
+    cx.dispatch_action(DistributeHorizontal);
+    assert_eq!(
+        notice_of(&view, cx).as_deref(),
+        Some(arrange::DISTRIBUTE_NEEDS_THREE)
+    );
+    assert_eq!(bounds_of(&view, "b", cx).0, 220.0, "nothing moved");
+    assert_eq!(history_len(&task, cx), 1, "and no step was made");
+
+    // Three boxes: equal gaps, the two outermost stay.
+    select_boxes(&view, &["a", "b", "c"], cx);
+    cx.dispatch_action(DistributeHorizontal);
+    cx.run_until_parked();
+    assert_eq!(bounds_of(&view, "a", cx).0, 0.0);
+    assert_eq!(bounds_of(&view, "b", cx).0, 250.0);
+    assert_eq!(bounds_of(&view, "c", cx).0, 500.0);
+    assert_eq!(history_len(&task, cx), 2);
+}
+
+#[gpui::test]
+async fn arrange_auto_layout_with_a_selection_moves_only_the_selection(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_arranged(cx, &temp);
+    select_boxes(&view, &["a", "b"], cx);
+    cx.dispatch_action(AutoLayout);
+    cx.run_until_parked();
+
+    let (a, b) = (bounds_of(&view, "a", cx), bounds_of(&view, "b", cx));
+    assert_eq!((a.0, a.1), (0.0, 0.0), "the selection stays where it was");
+    assert_eq!(b.1, 0.0, "b is in the row of a now");
+    assert!(b.0 >= a.0 + a.2, "b follows a along the flow");
+    assert_eq!(
+        bounds_of(&view, "c", cx),
+        (500.0, 200.0, 160.0, 60.0),
+        "c was not selected"
+    );
+    assert_eq!(history_len(&task, cx), 2, "one step");
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+}
+
+#[gpui::test]
+async fn arrange_auto_layout_without_a_selection_lays_out_the_whole_sketch(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_arranged(cx, &temp);
+    view.update(cx, |view, cx| select::clear(view, cx));
+    cx.dispatch_action(AutoLayout);
+    cx.run_until_parked();
+    assert_eq!(bounds_of(&view, "b", cx).1, bounds_of(&view, "a", cx).1);
+    assert_ne!(
+        bounds_of(&view, "c", cx).0,
+        500.0,
+        "the box without arrows was laid out too"
+    );
+    assert_eq!(history_len(&task, cx), 2, "one step");
+}
+
+#[gpui::test]
+async fn arrange_auto_layout_during_a_drag_does_nothing(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_arranged(cx, &temp);
+    view.update(cx, |view, cx| select::select_all(view, cx));
+    let down = at(&view, 10.0, 10.0, cx);
+    cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::none());
+    assert!(view.read_with(cx, |view, _| pointer::is_active(view)));
+    let before = bounds_of(&view, "b", cx);
+
+    cx.dispatch_action(AutoLayout);
+    cx.run_until_parked();
+    assert_eq!(bounds_of(&view, "b", cx), before, "b did not move");
+    assert_eq!(history_len(&task, cx), 1, "no step was made");
+
+    // Released, the same command lays the selection out.
+    cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    view.update(cx, |view, cx| select::select_all(view, cx));
+    cx.dispatch_action(AutoLayout);
+    cx.run_until_parked();
+    assert_ne!(bounds_of(&view, "b", cx), before);
+    assert_eq!(history_len(&task, cx), 2);
+}
+
+#[gpui::test]
+async fn arrange_resize_with_count_three_grows_by_three_grid_steps(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_arranged(cx, &temp);
+    select_boxes(&view, &["a"], cx);
+    cx.dispatch_action(ResizeRight { count: Some(3) });
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of(&view, "a", cx),
+        (0.0, 0.0, 160.0 + 3.0 * 16.0, 60.0)
+    );
+    assert_eq!(history_len(&task, cx), 2);
+    assert_eq!(on_disk(&task).nodes[0].width(), 208.0);
+
+    // Without a count it is one step.
+    cx.dispatch_action(ResizeRight { count: None });
+    assert_eq!(bounds_of(&view, "a", cx).2, 224.0);
+}
+
+#[gpui::test]
+async fn arrange_fine_resize_moves_one_unit_and_stops_at_the_minimum(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_arranged(cx, &temp);
+    select_boxes(&view, &["a"], cx);
+    cx.dispatch_action(FineResizeDown { count: Some(2) });
+    assert_eq!(bounds_of(&view, "a", cx).3, 62.0);
+    cx.dispatch_action(FineResizeLeft { count: Some(500) });
+    cx.run_until_parked();
+    assert_eq!(bounds_of(&view, "a", cx).2, 48.0, "never under 48 wide");
+    assert_eq!(history_len(&task, cx), 3);
+}
+
+#[gpui::test]
+async fn arrange_toggle_snap_flips_the_tab_and_says_so(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (_, view, cx) = open_arranged(cx, &temp);
+    let on = |view: &Entity<DiagramView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| arrange::snap_enabled(view, cx))
+    };
+    assert!(on(&view, cx), "diagram.snap is on by default");
+    cx.dispatch_action(ToggleSnap);
+    assert!(!on(&view, cx));
+    assert_eq!(notice_of(&view, cx).as_deref(), Some("Snap is off"));
+    cx.dispatch_action(ToggleSnap);
+    assert!(on(&view, cx));
+    assert_eq!(notice_of(&view, cx).as_deref(), Some("Snap is on"));
+}
