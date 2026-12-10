@@ -337,7 +337,7 @@ a_lists_task() {
 }
 poll 60 "task $TASK_ID in A's list_tasks after the approval" a_lists_task
 tool_result "$MCP_OUT/list-a.json" 0 1 | grep -qF -- "\"$MCP_TITLE\"" || fail "A's list_tasks has $TASK_ID without its title"
-grep -rqF -- "$MCP_TITLE" "$MCP_A_HOME/project" "$MCP_A_HOME/.bongos" 2>/dev/null || fail "A's files do not have the task $TASK_ID"
+grep -rqF -- "$MCP_TITLE" "$MCP_A_HOME/project" "$MCP_A_HOME/.bongos" "$MCP_A_DATA/projects" 2>/dev/null || fail "A's files do not have the task $TASK_ID"
 shot mcp-approved
 CONN_A=$(jq_py "$MCP_OUT/list-a.json" "d['connections']['$SOCK_A']")
 CONN_B=$(jq_py "$MCP_OUT/list-a.json" "d['connections']['$SOCK_B']")
