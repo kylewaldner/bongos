@@ -254,7 +254,8 @@ impl SessionProjects {
 }
 
 /// Returns the project for a window opening on `paths`. With sharing enabled,
-/// a live project for the same folders is reused and a new one is registered
+/// a live project for the same folders, or else one whose folders already hold
+/// every path, is reused, and otherwise a new one is registered
 /// before this returns, so two opens in one frame share the first project.
 /// Disabled, or with no folders, this is exactly `Project::local`.
 pub fn local_project(
@@ -275,10 +276,13 @@ pub(crate) fn local_project_with_flags(
 ) -> Entity<Project> {
     let shared = SessionProjects::enabled(cx) && !paths.is_empty();
     let key = shared.then(|| registry_key(paths));
-    if let Some(key) = &key
-        && let Some(project) = cx.global::<SessionProjects>().projects.get(key)
-    {
-        return project.clone();
+    if let Some(key) = &key {
+        if let Some(project) = cx.global::<SessionProjects>().projects.get(key) {
+            return project.clone();
+        }
+        if let Some(project) = project_covering(paths, cx) {
+            return project;
+        }
     }
 
     let project = Project::local(
@@ -297,6 +301,30 @@ pub(crate) fn local_project_with_flags(
             .insert(key, project.clone());
     }
     project
+}
+
+/// A live project of the registry whose visible worktrees already hold every one of `paths` (a
+/// file inside one of its folders, or a folder it is open on, never a subfolder), so a window
+/// opened on a file of a project the session keeps shows that project's buffer, with its unsaved
+/// edits, instead of a second buffer of the same file. When several do, the first in the order
+/// of their folders.
+fn project_covering(paths: &[PathBuf], cx: &App) -> Option<Entity<Project>> {
+    let mut registered = cx
+        .global::<SessionProjects>()
+        .projects
+        .iter()
+        .collect::<Vec<_>>();
+    registered.sort_by(|(left, _), (right, _)| left.paths().cmp(right.paths()));
+    registered
+        .into_iter()
+        .map(|(_, project)| project)
+        .find(|project| {
+            let project = project.read(cx);
+            paths
+                .iter()
+                .all(|path| project.visibility_for_path(path, true, cx) == Some(true))
+        })
+        .cloned()
 }
 
 /// The registry key for a set of folders: the paths without `.` segments or

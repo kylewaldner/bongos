@@ -3052,8 +3052,8 @@
     "open_default_with_chat": true,
   },
   "server": {
-    // Whether bongos keeps running after its last window closes. Off by default.
-    "enabled": false,
+    // Whether bongos keeps running after its last window closes. On by default.
+    "enabled": true,
     // Whether a tray icon shows while the server runs without a window.
     "tray": true,
   },

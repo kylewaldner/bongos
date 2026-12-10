@@ -340,6 +340,7 @@ async fn test_an_edit_at_zero_windows_survives_the_reopened_window(cx: &mut Test
 #[gpui::test]
 async fn test_a_quit_at_zero_windows_brings_up_a_window_to_ask_in(cx: &mut TestAppContext) {
     let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(false, cx);
     let needs_window =
         |asks: bool, cx: &mut TestAppContext| cx.update(|cx| survival::quit_needs_window(asks, cx));
     // With the server off, quitting does what it did before.
@@ -432,6 +433,7 @@ async fn test_the_recovery_store_writes_at_zero_windows(cx: &mut TestAppContext)
 #[gpui::test]
 async fn test_disabled_the_last_close_quits_as_before(cx: &mut TestAppContext) {
     let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(false, cx);
     let before = cx.update(|cx| cx.quit_mode());
     let wiring = wire(cx);
     assert!(wiring._quit_subscription.is_some());
@@ -448,6 +450,7 @@ async fn test_disabled_the_last_close_quits_as_before(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_turning_the_server_off_puts_the_quit_mode_back(cx: &mut TestAppContext) {
     let (_app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(false, cx);
     let before = cx.update(|cx| cx.quit_mode());
     set_server_enabled(true, cx);
     assert_eq!(cx.update(|cx| cx.quit_mode()), QuitMode::Explicit);
@@ -606,6 +609,7 @@ async fn test_a_second_quit_at_zero_windows_is_the_same_quit(cx: &mut TestAppCon
 #[gpui::test]
 async fn test_keeps_running_observers_run_only_when_it_changes(cx: &mut TestAppContext) {
     let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(false, cx);
     let calls = Rc::new(Cell::new(0));
     let _subscription = cx.update(|cx| {
         let calls = calls.clone();

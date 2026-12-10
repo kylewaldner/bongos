@@ -341,6 +341,30 @@ async fn test_default_and_ctrl_g_cancel(cx: &mut TestAppContext) {
     assert_eq!(file_text(&test, "a.txt").await, "alpha\nsecond\n");
 }
 
+/// A key bound to the quit runs it while its window is being updated, the window the question
+/// then goes to: the question still opens there, and the next key answers it.
+#[gpui::test]
+async fn test_quit_from_inside_the_window_asks_there(cx: &mut TestAppContext) {
+    let test = init_test(cx).await;
+    let window = open_window(&test.app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    edit(&buffer, cx);
+
+    window.window.update(cx, |_, _, cx| quit::quit(cx)).unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        open_question(&window, cx).is_some(),
+        "the quit asks in the window it came from"
+    );
+    assert!(is_asking(cx));
+    press(&window, "c", cx);
+    assert_eq!(open_question(&window, cx), None);
+    assert!(!is_asking(cx));
+    assert_eq!(test.host.quits.get(), 0, "nothing quit");
+    assert!(is_dirty(&buffer, cx));
+}
+
 #[gpui::test]
 async fn test_save_all_writes_every_dirty_buffer_then_quits(cx: &mut TestAppContext) {
     let test = init_test(cx).await;

@@ -1902,6 +1902,19 @@ impl Workspace {
     ) -> Task<anyhow::Result<OpenResult>> {
         let project_handle = session_projects::local_project(&abs_paths, &app_state, env, cx);
         let row = row.filter(|_| SessionProjects::retains(&project_handle, cx));
+        // The folders of a live project the session keeps. Opening a file of that project gives
+        // the window the row its last window left in this session, not a row of its own, so that
+        // row does not stay behind to come back as an extra window at the next start.
+        let session_id = app_state.session.read(cx).id().to_owned();
+        let session_roots = SessionProjects::retains(&project_handle, cx)
+            .then(|| {
+                project_handle
+                    .read(cx)
+                    .visible_worktrees(cx)
+                    .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|roots| !roots.is_empty());
 
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
@@ -1920,15 +1933,45 @@ impl Workspace {
                 .filter(|workspace| !workspace.paths.is_empty())
                 .or_else(|| db.workspace_for_roots(paths_to_open.as_slice()));
 
+            // Files of a kept project, not its folders: a row of this session on the project's
+            // folders that no open window uses, with the files still the paths to open.
+            let mut on_session_roots = false;
+            if serialized_workspace.is_none()
+                && let Some(roots) = session_roots
+                && PathList::new(&roots) != PathList::new(&paths_to_open)
+            {
+                let roots = PathList::new(&roots);
+                let rows = db
+                    .session_workspaces(session_id)
+                    .log_err()
+                    .unwrap_or_default();
+                for (id, paths, _, remote) in rows {
+                    if remote.is_some() || paths != roots {
+                        continue;
+                    }
+                    let Some(row) = db.workspace_for_id(id) else {
+                        continue;
+                    };
+                    if cx.update(|cx| SessionProjects::claim_row(&project_handle, id, cx)) {
+                        serialized_workspace = Some(row);
+                        on_session_roots = true;
+                        break;
+                    }
+                }
+            }
+
             // A window opened on a project that another live window shares
             // must not take over that window's row; it starts on a fresh row.
-            if let Some(id) = serialized_workspace.as_ref().map(|ws| ws.id)
+            if !on_session_roots
+                && let Some(id) = serialized_workspace.as_ref().map(|ws| ws.id)
                 && !cx.update(|cx| SessionProjects::claim_row(&project_handle, id, cx))
             {
                 serialized_workspace = None;
             }
 
-            if let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths) {
+            if !on_session_roots
+                && let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths)
+            {
                 paths_to_open = paths.ordered_paths().cloned().collect();
             }
 
@@ -9938,7 +9981,18 @@ pub async fn find_existing_workspace(
 
     if open_options.workspace_matching != WorkspaceMatching::None {
         cx.update(|cx| {
-            for window in workspace_windows_for_location(location, cx) {
+            // The active window goes first, so when several windows show a project holding the
+            // paths (windows sharing one project), the paths open in the one in use.
+            let mut windows = workspace_windows_for_location(location, cx);
+            if let Some(active) = cx
+                .active_window()
+                .and_then(|window| window.downcast::<MultiWorkspace>())
+                && let Some(ix) = windows.iter().position(|window| *window == active)
+            {
+                let active = windows.remove(ix);
+                windows.insert(0, active);
+            }
+            for window in windows {
                 if let Ok(multi_workspace) = window.read(cx) {
                     for workspace in multi_workspace.workspaces() {
                         let project = workspace.read(cx).project.read(cx);
@@ -9951,6 +10005,7 @@ pub async fn find_existing_workspace(
                             existing = Some((window, workspace.clone()));
                             best_match = m;
                         } else if best_match.is_none()
+                            && existing.is_none()
                             && open_options.workspace_matching
                                 == WorkspaceMatching::MatchSubdirectory
                         {

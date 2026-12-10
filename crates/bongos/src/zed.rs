@@ -89,6 +89,8 @@ mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
 #[cfg(test)]
+mod server_keymap_tests;
+#[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]
 mod supervision_keymap_tests;
@@ -6870,6 +6872,14 @@ mod tests {
     async fn test_quit_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         cx.update(init);
+        // With the server on a quit keeps unsaved items instead of asking.
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.server.get_or_insert_default().enabled = Some(false);
+                });
+            });
+        });
 
         app_state
             .fs

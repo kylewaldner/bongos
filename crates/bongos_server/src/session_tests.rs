@@ -302,6 +302,7 @@ async fn test_window_order_follows_activation(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_disabled_session_holds_nothing(cx: &mut TestAppContext) {
     let app_state = init_test(cx).await;
+    set_server_enabled(false, cx);
     let first = open_window(&app_state, cx).await;
     let second = open_window(&app_state, cx).await;
     let (editor, buffer) = open_editor(&first, "a.txt", cx).await;

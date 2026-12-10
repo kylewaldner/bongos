@@ -679,7 +679,9 @@ fn abort(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
     };
     let handle = window.window_handle();
     if !buffer.read(cx).is_dirty() {
-        release_and_close(buffer, ticket, WaitOutcome::Aborted, handle, cx);
+        // The invoking window is being updated now, so closing the tab there waits until the
+        // action is done.
+        cx.defer(move |cx| release_and_close(buffer, ticket, WaitOutcome::Aborted, handle, cx));
         return;
     }
 

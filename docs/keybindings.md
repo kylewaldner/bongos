@@ -16,6 +16,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `artifact::Share` (`w u`) | `ctrl-c w u` / `ctrl-c w u` | `ctrl-k b w u`, `space w u` / `cmd-k b w u`, `space w u` | `ctrl-k b w u` / `cmd-k b w u` |
 | `artifact::ShareAll` (`w shift-u`) | `ctrl-c w shift-u` / `ctrl-c w shift-u` | `ctrl-k b w shift-u`, `space w shift-u` / `cmd-k b w shift-u`, `space w shift-u` | `ctrl-k b w shift-u` / `cmd-k b w shift-u` |
 
+## buffer
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `buffer::Abort` (`ctrl-k`, in `Editor && wait_buffer`) | `ctrl-c ctrl-k` / `ctrl-c ctrl-k` | `ctrl-k b ctrl-k`, `space ctrl-k` / `cmd-k b ctrl-k`, `space ctrl-k` | `ctrl-k b ctrl-k` / `cmd-k b ctrl-k` |
+| `buffer::Finish` (`ctrl-c`, in `Editor && wait_buffer`) | `ctrl-c ctrl-c` / `ctrl-c ctrl-c` | `ctrl-k b ctrl-c`, `space ctrl-c` / `cmd-k b ctrl-c`, `space ctrl-c` | `ctrl-k b ctrl-c` / `cmd-k b ctrl-c` |
+
 ## chat
 
 | Command | Emacs | Vim | VS Code |

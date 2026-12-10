@@ -352,6 +352,7 @@ async fn test_buffer_undo_history_is_shared_by_windows(cx: &mut TestAppContext) 
 #[gpui::test]
 async fn test_window_commands_do_nothing_with_the_server_off(cx: &mut TestAppContext) {
     let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(false, cx);
     let (window, _editor, _buffer) = window_with_editor(&app_state, cx).await;
 
     cx.dispatch_action(window.window.into(), New);

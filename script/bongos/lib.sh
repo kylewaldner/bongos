@@ -505,10 +505,20 @@ wait_for_terminal() { poll 60 "a terminal shell" terminal_shell_up; }
 
 pid_gone() { ! kill -0 "$1" 2>/dev/null; }
 
+# Quit with ctrl+q. When the app is still there after a few seconds it is asking whether to quit
+# (the quit prompt of a long-lived app with unsaved work or running tasks): answer d, "quit
+# discarding". Nothing is typed when the app quits on its own.
 quit_app() {
-  local pid=$APP_PID
+  local pid=$APP_PID waited=0
   keys ctrl+q
   APP_PID=
+  while [ "$waited" -lt 25 ] && ! pid_gone "$pid"; do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  if ! pid_gone "$pid"; then
+    keys d
+  fi
   if ! poll 30 "the app to quit" pid_gone "$pid"; then
     kill -TERM "$pid"
     return 1

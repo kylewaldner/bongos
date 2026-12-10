@@ -398,7 +398,19 @@ pub fn question(summary: &QuitSummary) -> String {
     format!("{} — quit? ", summary.text())
 }
 
+/// Opens the question in `window`. Deferred: a key bound to the quit runs it while that window is
+/// being updated, and a window cannot be updated from inside its own update.
 fn ask_in(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
+    cx.defer(move |cx| {
+        if cx.default_global::<QuitState>().phase != (Phase::Asking { prompt: None }) {
+            // Answered meanwhile, from a command line.
+            return;
+        }
+        open_question_in(window, cx);
+    });
+}
+
+fn open_question_in(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
     let summary = cx.default_global::<QuitState>().summary.clone();
     let prompt = ReadKey::new(HOST, question(&summary))
         .inline()

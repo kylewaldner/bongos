@@ -408,6 +408,123 @@ async fn test_project_outlives_its_last_workspace(cx: &mut TestAppContext) {
     });
 }
 
+fn open_paths_now(
+    paths: &[&str],
+    app_state: &Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> gpui::Task<anyhow::Result<OpenResult>> {
+    let paths = paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+    cx.update(|cx| {
+        Workspace::new_local(
+            paths,
+            app_state.clone(),
+            None,
+            None,
+            None,
+            OpenMode::NewWindow,
+            cx,
+        )
+    })
+}
+
+#[gpui::test]
+async fn test_a_file_of_a_kept_project_opens_on_that_project(cx: &mut TestAppContext) {
+    let app_state = init_test(cx).await;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/root/sub"), json!({ "b.txt": "two" }))
+        .await;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/elsewhere"), json!({ "c.txt": "three" }))
+        .await;
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+
+    // An older row on /root that is not in this session, first in the table.
+    let older = open_root(&app_state, cx).await.unwrap();
+    let only = open_root(&app_state, cx).await.unwrap();
+    flush(&older, cx).await;
+    let older_row = database_id(&older, cx);
+    remove_window(older, cx);
+    let db = cx.update(|cx| WorkspaceDb::global(cx));
+    db.set_session_id(older_row, None).await.unwrap();
+
+    // The last window on /root showed an edited a.txt and closed: the session keeps both.
+    let project = project_of(&only, cx);
+    let buffer = edited_root_buffer(&project, cx).await;
+    show_buffer(&only, &buffer, cx);
+    flush(&only, cx).await;
+    let only_row = database_id(&only, cx);
+    remove_window(only, cx);
+
+    // A window opened on a file of that folder shows the kept project and its edited buffer, on
+    // the row the closed window left, so that row is not left behind in the session.
+    let on_file = open_paths_now(&[path!("/root/a.txt")], &app_state, cx)
+        .await
+        .unwrap();
+    assert_eq!(project_of(&on_file, cx), project);
+    assert_ne!(only_row, older_row);
+    assert_eq!(database_id(&on_file, cx), only_row);
+    let reopened = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(PathBuf::from(path!("/root/a.txt")), cx)
+        })
+        .await
+        .unwrap();
+    assert_eq!(reopened, buffer);
+    reopened.read_with(cx, |buffer, _| {
+        assert!(buffer.is_dirty());
+        assert_eq!(buffer.text(), "edited one");
+    });
+
+    // A subfolder, or a file outside the folder, still gets a project of its own.
+    let on_subfolder = open_paths_now(&[path!("/root/sub")], &app_state, cx)
+        .await
+        .unwrap();
+    assert_ne!(project_of(&on_subfolder, cx), project);
+    let outside = open_paths_now(
+        &[path!("/root/a.txt"), path!("/elsewhere/c.txt")],
+        &app_state,
+        cx,
+    )
+    .await
+    .unwrap();
+    assert_ne!(project_of(&outside, cx), project);
+}
+
+#[gpui::test]
+async fn test_a_file_opens_in_the_active_window_of_a_shared_project(cx: &mut TestAppContext) {
+    let app_state = init_test(cx).await;
+    cx.update(|cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+
+    let first = open_root(&app_state, cx).await.unwrap();
+    let second = open_root(&app_state, cx).await.unwrap();
+    for (active, other) in [(&first, &second), (&second, &first)] {
+        active
+            .window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let opened = cx
+            .update(|cx| {
+                crate::open_paths(
+                    &[PathBuf::from(path!("/root/a.txt"))],
+                    app_state.clone(),
+                    crate::OpenOptions::default(),
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(opened.window, active.window);
+        assert_ne!(opened.window, other.window);
+    }
+}
+
 fn show_buffer(result: &OpenResult, buffer: &Entity<Buffer>, cx: &mut TestAppContext) {
     let workspace = result.workspace.clone();
     let buffer = buffer.clone();
