@@ -231,28 +231,79 @@ pub fn state_json(view: Option<&DiagramView>, active: Option<&ActiveDiagram>) ->
             "task": active.task_id,
             "slug": active.slug,
         })),
-        "view": view.map(|view| {
-            let transform = view.transform();
-            json!({
-                "slug": view.row().slug,
-                "zoom": transform.zoom,
-                "pan": { "x": transform.pan.x, "y": transform.pan.y },
-                "boxes": view.scene().boxes.len(),
-            })
-        }),
+        "view": view.map(DiagramView::dump_json),
+    })
+}
+
+/// Focus mode of the workspace as JSON: the box, the file and rows of the code pane, the note pane;
+/// `null` outside focus mode.
+fn focus_json(cx: &mut Context<Workspace>) -> Value {
+    let Some(info) = crate::focus::info(&cx.entity(), cx) else {
+        return Value::Null;
+    };
+    let code_path = info
+        .code_editor
+        .as_ref()
+        .and_then(|editor| editor.update(cx, |editor, cx| editor.target_file_abs_path(cx)))
+        .map(|path| path.to_string_lossy().into_owned());
+    let code_rows: Vec<(u32, u32)> = info
+        .code_editor
+        .as_ref()
+        .map(|editor| crate::focus::highlighted_rows(editor, cx))
+        .unwrap_or_default();
+    let note_text = info
+        .note_editor
+        .as_ref()
+        .map(|(editor, _)| editor.read(cx).text(cx));
+    json!({
+        "box": info.box_id,
+        "strip_shown": info.strip_shown,
+        "code_pane": info.code_pane.is_some(),
+        "note_pane": info.note_pane.is_some(),
+        "code_path": code_path,
+        "code_rows": code_rows.iter().map(|(first, last)| json!([first + 1, last + 1])).collect::<Vec<_>>(),
+        "banner": info.banner.as_ref().map(|banner| banner.read(cx).reason().to_string()),
+        "note_path": info.note_editor.as_ref().map(|(_, key)| key.clone()),
+        "note_text": note_text,
+        "note_placeholder": info.note_placeholder.is_some(),
     })
 }
 
 /// `diagram: dump state`: the state of the diagram tab in view as JSON, in a toast and the log.
-pub fn dump_state(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    let view = workspace.active_item_as::<DiagramView>(cx);
+pub fn dump_state(workspace: &mut Workspace, window: &Window, cx: &mut Context<Workspace>) {
     let active = DiagramStore::global(cx).and_then(|store| store.read(cx).active().cloned());
+    // In focus mode the active tab is the code, so look for the diagram of the active row.
+    let view = workspace.active_item_as::<DiagramView>(cx).or_else(|| {
+        let slug = active.as_ref()?.slug.clone();
+        workspace
+            .items_of_type::<DiagramView>(cx)
+            .find(|view| view.read(cx).row().slug == slug)
+    });
     if view.is_none() && active.is_none() {
         show_toast(workspace, NO_DIAGRAM_MESSAGE.to_string(), cx);
         return;
     }
-    let dump = state_json(view.as_ref().map(|view| view.read(cx)), active.as_ref());
-    let text = serde_json::to_string_pretty(&dump).unwrap_or_default();
+    let mut dump = state_json(view.as_ref().map(|view| view.read(cx)), active.as_ref());
+    dump["focus"] = focus_json(cx);
+    // Where the keys go: whether the diagram tab has the keyboard and the key contexts of what has.
+    dump["keyboard"] = json!({
+        "canvas": view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).has_keyboard(window, cx)),
+        "contexts": window
+            .context_stack()
+            .iter()
+            .map(|context| format!("{context:?}"))
+            .collect::<Vec<_>>(),
+    });
+    if let Err(error) = crate::view::write_dump_file(&dump, cx) {
+        log::warn!("could not write the diagram state: {error}");
+    }
+    let mut short = dump.clone();
+    if let Some(view) = short.get_mut("view").and_then(Value::as_object_mut) {
+        view.remove("box_list");
+    }
+    let text = serde_json::to_string_pretty(&short).unwrap_or_default();
     log::info!("diagram state: {text}");
     show_toast(workspace, text, cx);
 }

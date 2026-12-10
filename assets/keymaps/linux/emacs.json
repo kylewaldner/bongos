@@ -651,8 +651,9 @@
   {
     // The prompt of a search of the boxes of a diagram: C-s and C-r go to the next and the previous
     // match, M-r switches between a plain and a regular expression search. RET and C-g are the
-    // minibuffer's.
-    "context": "Minibuffer > DiagramSearch > Editor",
+    // minibuffer's. The prompt is in the minibuffer strip or a centered modal, so the context does
+    // not name `Minibuffer`.
+    "context": "DiagramSearch > Editor",
     "bindings": {
       "ctrl-s": "diagram::SearchNext",
       "ctrl-r": "diagram::SearchPrevious",

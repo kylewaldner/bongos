@@ -28,6 +28,9 @@ const SEARCH: [&str; 5] = [
     "DiagramSearch",
     "Editor mode=full",
 ];
+/// The search prompt as a centered modal: the `diagram` prompt is not routed to the strip by
+/// default.
+const SEARCH_MODAL: [&str; 4] = ["Workspace", "Modal", "DiagramSearch", "Editor mode=full"];
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
 
 /// Chord, key context, action: the keys the Emacs base adds for diagrams.
@@ -145,6 +148,15 @@ async fn every_diagram_action_resolves_to_its_key_under_the_emacs_base(cx: &mut 
                 resolve(&keymap, input, contexts).first().copied(),
                 Some(*action),
                 "{profile}: {input} in {contexts:?}"
+            );
+        }
+        // The search keys hold in the prompt wherever it opens.
+        for (input, contexts, action) in KEYS.iter().filter(|(_, contexts, _)| **contexts == SEARCH)
+        {
+            assert_eq!(
+                resolve(&keymap, input, &SEARCH_MODAL).first().copied(),
+                Some(*action),
+                "{profile}: {input} in {SEARCH_MODAL:?}, not {contexts:?}"
             );
         }
         // Every action has a key in the table or is listed as unbound.

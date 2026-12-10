@@ -222,7 +222,7 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
             } else if TypeId::of::<A>() == TypeId::of::<Regenerate>() {
                 generate::regenerate(workspace, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<DumpState>() {
-                open::dump_state(workspace, cx);
+                open::dump_state(workspace, window, cx);
             } else if TypeId::of::<A>() == TypeId::of::<ListStale>() {
                 stale::list_stale(workspace, cx);
             } else if TypeId::of::<A>() == TypeId::of::<Rebind>() {

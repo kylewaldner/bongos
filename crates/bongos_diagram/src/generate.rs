@@ -192,7 +192,7 @@ pub fn delivered_document(run_dir: &Path) -> Option<String> {
 }
 
 /// The number of the draft `stem` of `base`: 1 for `<base>`, `n` for `<base>-<n>`, else `None`.
-fn draft_number(stem: &str, base: &str) -> Option<u32> {
+pub(crate) fn draft_number(stem: &str, base: &str) -> Option<u32> {
     if stem == base {
         return Some(1);
     }
@@ -538,17 +538,27 @@ pub(crate) fn root_of(id: &str, cx: &App) -> Option<PathBuf> {
     bongos_work::code_root(&tree, id, &repositories)
 }
 
+/// `file` relative to the code root `root`, or `None` when it is outside it. The two are compared
+/// as given first, then with their symbolic links resolved: the task file may name the root through
+/// a link (a home that is a link, say) while the editor names the file by its real path.
+pub(crate) fn path_under(file: &Path, root: &Path) -> Option<String> {
+    let relative = match file.strip_prefix(root) {
+        Ok(relative) => relative.to_path_buf(),
+        Err(_) => {
+            let (file, root) = (file.canonicalize().ok()?, root.canonicalize().ok()?);
+            file.strip_prefix(&root).ok()?.to_path_buf()
+        }
+    };
+    Some(relative.to_string_lossy().into_owned())
+}
+
 /// The scope at point: the selection as `path:start-end`, else the symbol the cursor is in, else
 /// the file.
 fn scope_at_point(workspace: &Workspace, root: &Path, cx: &mut App) -> Option<String> {
     let editor = workspace.active_item_as::<Editor>(cx)?;
     editor.update(cx, |editor, cx| {
         let absolute = editor.target_file_abs_path(cx)?;
-        let relative = absolute
-            .strip_prefix(root)
-            .ok()?
-            .to_string_lossy()
-            .into_owned();
+        let relative = path_under(&absolute, root)?;
         let selection = editor
             .selections
             .newest::<text::Point>(&editor.display_snapshot(cx));
