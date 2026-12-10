@@ -17,9 +17,9 @@ use collections::HashMap;
 use editor::Editor;
 use fs::{CreateOptions, Fs};
 use gpui::{
-    Action as _, AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
+    Action as _, AnyElement, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use language::{Buffer, BufferEvent};
 use project::Project;
@@ -84,6 +84,36 @@ fn prompt_pane_provider(cx: &App) -> Rc<dyn PromptPaneProvider> {
         .unwrap_or_else(|| Rc::new(PlainEditor))
 }
 
+/// The text a window shows in place of a chat that another window shows.
+pub const SHOWN_ELSEWHERE: &str = "Shown in another window";
+
+/// Which window shows each chat while sessions share their projects: a chat shows in one window at
+/// a time, so its terminal has one view and one input path. Chats keep running without windows
+/// (the runtime owns the terminals), so a claim only says where the chat is shown. While project
+/// sharing is off, nothing is claimed and every Chats panel shows its own view.
+#[derive(Default)]
+pub struct ChatViews {
+    claims: collections::HashMap<String, (WeakEntity<SessionView>, AnyWindowHandle)>,
+}
+
+impl gpui::Global for ChatViews {}
+
+impl ChatViews {
+    /// Whether windows share chats at all.
+    fn active(cx: &App) -> bool {
+        workspace::SessionProjects::enabled(cx)
+    }
+
+    /// The session view that shows `chat_id` now, if one does: its window is still open.
+    pub fn holder(chat_id: &str, cx: &App) -> Option<Entity<SessionView>> {
+        let (view, window) = cx.try_global::<Self>()?.claims.get(chat_id)?;
+        if !cx.windows().contains(window) {
+            return None;
+        }
+        view.upgrade()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionViewEvent {
     /// The "Chats" link of the header was clicked.
@@ -92,6 +122,7 @@ pub enum SessionViewEvent {
 
 /// One chat's terminal and prompts panes.
 pub struct SessionView {
+    self_id: gpui::EntityId,
     chat_id: String,
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
@@ -219,7 +250,20 @@ impl SessionView {
                 this.apply_layout(window, cx);
             }),
         );
+        let released_id = chat_id.clone();
+        subscriptions.push(cx.on_release(move |this, cx| {
+            // The claim of a view that goes away (its window or panel closed) is let go.
+            if let Some(views) = cx.try_global::<ChatViews>()
+                && views
+                    .claims
+                    .get(&released_id)
+                    .is_some_and(|(held, _)| held.entity_id() == this.self_id)
+            {
+                cx.global_mut::<ChatViews>().claims.remove(&released_id);
+            }
+        }));
         let mut this = Self {
+            self_id: cx.entity_id(),
             chat_id,
             workspace,
             project,
@@ -407,8 +451,72 @@ impl SessionView {
         Ok(())
     }
 
+    /// Whether another window's view holds the chat, so this one shows a placeholder.
+    fn held_elsewhere(&self, cx: &App) -> bool {
+        ChatViews::active(cx)
+            && ChatViews::holder(&self.chat_id, cx)
+                .is_some_and(|holder| holder.entity_id() != self.self_id)
+    }
+
+    /// The text shown in place of the chat while another window shows it.
+    pub fn placeholder_text(&self, cx: &App) -> Option<String> {
+        if !self.held_elsewhere(cx) {
+            return None;
+        }
+        let title = ChatRuntime::global(cx)
+            .and_then(|runtime| {
+                let store = runtime.read(cx).store().read(cx);
+                Some(store.find(&self.chat_id)?.entry.record()?.name.to_string())
+            })
+            .unwrap_or_else(|| self.chat_id.clone());
+        Some(format!("{SHOWN_ELSEWHERE}: {title}"))
+    }
+
+    /// Makes this view the one that shows the chat. The view that showed it drops its terminal
+    /// view and shows the placeholder. A no-op while project sharing is off.
+    pub fn claim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !ChatViews::active(cx) {
+            return;
+        }
+        let previous = ChatViews::holder(&self.chat_id, cx)
+            .filter(|holder| holder.entity_id() != self.self_id);
+        let previous_window = cx
+            .try_global::<ChatViews>()
+            .and_then(|views| views.claims.get(&self.chat_id).map(|(_, window)| *window));
+        let me = cx.entity().downgrade();
+        let handle = window.window_handle();
+        if !cx.has_global::<ChatViews>() {
+            cx.set_global(ChatViews::default());
+        }
+        cx.global_mut::<ChatViews>()
+            .claims
+            .insert(self.chat_id.clone(), (me, handle));
+        if let (Some(previous), Some(previous_window)) = (previous, previous_window) {
+            previous_window
+                .update(cx, |_, window, cx| {
+                    previous.update(cx, |view, cx| view.yield_terminal(window, cx))
+                })
+                .ok();
+        }
+        self.sync_terminal(window, cx);
+        cx.notify();
+    }
+
+    /// Drops the terminal view: another window shows the chat now.
+    fn yield_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(old) = self.terminal_view.take() {
+            self.terminal_pane.update(cx, |pane, cx| {
+                pane.remove_item(old.entity_id(), false, false, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
     /// Shows the chat's terminal, and a new one after a resume gave the chat another.
     fn sync_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.held_elsewhere(cx) {
+            return;
+        }
         let Some(runtime) = ChatRuntime::global(cx) else {
             return;
         };
@@ -688,6 +796,16 @@ impl Render for SessionView {
                     .into_any_element()
             })
             .ok();
+        if let Some(text) = self.placeholder_text(cx) {
+            return v_flex()
+                .id("chat-session")
+                .key_context("ChatSession")
+                .track_focus(&self.focus_handle)
+                .size_full()
+                .p_2()
+                .child(Label::new(text).color(Color::Muted))
+                .into_any_element();
+        }
         v_flex()
             .id("chat-session")
             .key_context("ChatSession")
@@ -695,5 +813,6 @@ impl Render for SessionView {
             .size_full()
             .child(header)
             .child(v_flex().flex_1().size_full().children(panes))
+            .into_any_element()
     }
 }
