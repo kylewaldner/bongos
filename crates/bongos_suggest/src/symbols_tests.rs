@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use bongos_diagram::suggest::ContextSource as _;
 use fs::FakeFs;
+use futures::StreamExt as _;
 use gpui::TestAppContext;
+use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use serde_json::json;
 use settings::SettingsStore;
 
@@ -74,6 +76,70 @@ async fn files_and_titles_answer_when_no_language_server_does(cx: &mut TestAppCo
     let file = found.iter().find(|c| c.title == "billing_service").unwrap();
     assert_eq!(file.detail.as_deref(), Some("src/billing_service.rs"));
     assert_eq!(found[2].detail, None);
+}
+
+#[gpui::test]
+async fn language_server_symbols_carry_path_and_line(cx: &mut TestAppContext) {
+    let (_fs, project) = project(cx).await;
+    let registry = project.read_with(cx, |project, _| project.languages().clone());
+    registry.add(Arc::new(Language::new(
+        LanguageConfig {
+            name: "Rust".into(),
+            matcher: LanguageMatcher {
+                path_suffixes: vec!["rs".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+    )));
+    let mut servers = registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                workspace_symbol_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let _buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp("/root/src/other.rs", cx)
+        })
+        .await
+        .unwrap();
+    let server = servers.next().await.unwrap();
+    cx.executor().run_until_parked();
+    server.set_request_handler::<lsp::WorkspaceSymbolRequest, _, _>(|_, _| async {
+        let symbol = |name: &str, path: &str, row: u32| {
+            #[allow(deprecated)]
+            lsp::SymbolInformation {
+                name: name.to_string(),
+                kind: lsp::SymbolKind::FUNCTION,
+                tags: None,
+                deprecated: None,
+                container_name: None,
+                location: lsp::Location::new(
+                    lsp::Uri::from_file_path(path).unwrap(),
+                    lsp::Range::new(lsp::Position::new(row, 0), lsp::Position::new(row, 4)),
+                ),
+            }
+        };
+        Ok(Some(lsp::WorkspaceSymbolResponse::Flat(vec![
+            symbol("Zebra", "/root/src/other.rs", 4),
+            symbol("Zulu", "/external/zulu.rs", 0),
+        ])))
+    });
+    let found = complete(&ProjectTitleSource::new(), &project, "Z", cx).await;
+    let detail = |title: &str| {
+        found
+            .iter()
+            .find(|c| c.title == title)
+            .and_then(|c| c.detail.clone())
+    };
+    assert_eq!(detail("Zebra").as_deref(), Some("src/other.rs:5"));
+    assert_eq!(detail("Zulu").as_deref(), Some("/external/zulu.rs:1"));
 }
 
 #[gpui::test]

@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bongos_diagram::store::disk::{DIAGRAMS_DIR, canvas_key, slug_of};
@@ -61,7 +61,12 @@ enum EntryState {
 
 struct Entry {
     fingerprint: Fingerprint,
+    /// Which build this entry waits for; a build that finishes after the entry was replaced or
+    /// invalidated has a different generation and is dropped.
+    generation: u64,
     state: EntryState,
+    /// The last finished result, served while a rebuild runs.
+    last_ready: Built,
 }
 
 /// The app's [`ContextSource`]: reads the task's files through an [`Fs`] and caches the result
@@ -71,6 +76,7 @@ pub struct ProjectContextSource {
     fs: Arc<dyn Fs>,
     entries: Arc<Mutex<HashMap<PathBuf, Entry>>>,
     builds: Arc<AtomicUsize>,
+    generations: Arc<AtomicU64>,
 }
 
 impl ProjectContextSource {
@@ -80,6 +86,7 @@ impl ProjectContextSource {
             fs,
             entries: Arc::default(),
             builds: Arc::default(),
+            generations: Arc::default(),
         }
     }
 
@@ -91,10 +98,7 @@ impl ProjectContextSource {
     /// The last finished context of `task_dir`, even when a file changed since. `None` when none
     /// was built yet or the task had no context.
     pub fn cached(&self, task_dir: &Path) -> Option<Arc<ProjectContext>> {
-        match &self.lock().get(task_dir)?.state {
-            EntryState::Ready(built) => built.clone(),
-            EntryState::Building(_) => None,
-        }
+        self.lock().get(task_dir)?.last_ready.clone()
     }
 
     /// Forgets what is cached for `task_dir`.
@@ -121,14 +125,20 @@ impl ProjectContextSource {
                     EntryState::Building(building) => building.clone(),
                 },
                 _ => {
+                    let generation = self.generations.fetch_add(1, Ordering::SeqCst);
+                    let last_ready = entries
+                        .get(&task_dir)
+                        .and_then(|entry| entry.last_ready.clone());
                     let building = self
-                        .start_build(&executor, task_dir.clone(), roots, fingerprint.clone())
+                        .start_build(&executor, task_dir.clone(), roots, generation)
                         .shared();
                     entries.insert(
                         task_dir,
                         Entry {
                             fingerprint,
+                            generation,
                             state: EntryState::Building(building.clone()),
+                            last_ready,
                         },
                     );
                     building
@@ -143,7 +153,7 @@ impl ProjectContextSource {
         executor: &BackgroundExecutor,
         task_dir: PathBuf,
         roots: Vec<PathBuf>,
-        fingerprint: Fingerprint,
+        generation: u64,
     ) -> Task<Built> {
         let this = self.clone();
         executor.spawn(async move {
@@ -151,9 +161,10 @@ impl ProjectContextSource {
             let built = build(this.fs.as_ref(), &task_dir, &roots).await;
             let mut entries = this.lock();
             if let Some(entry) = entries.get_mut(&task_dir)
-                && entry.fingerprint == fingerprint
+                && entry.generation == generation
             {
                 entry.state = EntryState::Ready(built.clone());
+                entry.last_ready = built.clone();
             }
             built
         })
@@ -181,9 +192,16 @@ impl ContextSource for ProjectContextSource {
     }
 }
 
+/// What `path` looked like, for fingerprints; an unreadable path counts as absent.
 async fn stamp(fs: &dyn Fs, path: &Path) -> Stamp {
     let metadata = fs.metadata(path).await.ok().flatten()?;
     Some((metadata.mtime, metadata.len))
+}
+
+/// Whether `path` is known to be absent; `false` when it exists or when that cannot be told (a
+/// metadata error), so callers fail closed.
+async fn is_absent(fs: &dyn Fs, path: &Path) -> bool {
+    matches!(fs.metadata(path).await, Ok(None))
 }
 
 /// The entries of `dir`, sorted and bounded; an unreadable directory has none.
@@ -196,11 +214,9 @@ async fn list_dir(fs: &dyn Fs, dir: &Path) -> Vec<PathBuf> {
         if let Ok(path) = entry {
             paths.push(path);
         }
-        if paths.len() >= MAX_DIR_ENTRIES {
-            break;
-        }
     }
     paths.sort();
+    paths.truncate(MAX_DIR_ENTRIES);
     paths
 }
 
@@ -245,7 +261,8 @@ async fn read_task(fs: &dyn Fs, task_dir: &Path) -> (Option<Visibility>, Option<
             }
             Err(_) => (None, None),
         },
-        Err(_) if stamp(fs, &path).await.is_none() => (Some(Visibility::default()), None),
+        // No task.toml: the rest of the app treats such a task as human-only.
+        Err(_) if is_absent(fs, &path).await => (Some(Visibility::HumanOnly), None),
         Err(_) => (None, None),
     }
 }
@@ -255,7 +272,7 @@ async fn read_manifest(fs: &dyn Fs, task_dir: &Path) -> Result<Option<ArtifactsF
     let path = task_dir.join(ARTIFACTS_FILE);
     match fs.load(&path).await {
         Ok(text) => parse_artifacts(&text).map(Some).map_err(|_| ()),
-        Err(_) if stamp(fs, &path).await.is_none() => Ok(None),
+        Err(_) if is_absent(fs, &path).await => Ok(None),
         Err(_) => Err(()),
     }
 }

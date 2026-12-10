@@ -221,6 +221,101 @@ async fn a_missing_task_directory_gives_none(cx: &mut TestAppContext) {
     assert!(read(&source, cx).await.is_none());
 }
 
+#[gpui::test]
+async fn a_task_without_task_toml_is_human_only(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        TASK,
+        json!({
+            "plan.md": "# Secret plan\n",
+            "diagrams": {"flow.canvas": canvas("Secret flow", &["Hidden"])},
+        }),
+    )
+    .await;
+    let source = ProjectContextSource::new(fs);
+    let context = read(&source, cx).await.expect("a context");
+    assert!(context.plan_headings.is_empty());
+    assert!(context.diagram_titles.is_empty());
+}
+
+#[gpui::test]
+async fn a_build_started_before_invalidate_does_not_replace_the_new_entry(cx: &mut TestAppContext) {
+    let (_fs, source) = fixture(cx).await;
+    let task_dir = PathBuf::from(TASK);
+    let executor = cx.executor();
+    let old = source.start_build(&executor, task_dir.clone(), Vec::new(), 0);
+    source.invalidate(&task_dir);
+    let fingerprint = Fingerprint(Vec::new());
+    source.lock().insert(
+        task_dir.clone(),
+        Entry {
+            fingerprint,
+            generation: 1,
+            state: EntryState::Building(Task::ready(None).shared()),
+            last_ready: None,
+        },
+    );
+    old.await;
+    let entries = source.lock();
+    let entry = entries.get(&task_dir).expect("the new entry");
+    assert!(matches!(entry.state, EntryState::Building(_)));
+    assert!(entry.last_ready.is_none());
+}
+
+#[gpui::test]
+async fn the_last_result_is_served_while_a_rebuild_runs(cx: &mut TestAppContext) {
+    let (_fs, source) = fixture(cx).await;
+    read(&source, cx).await.expect("a context");
+    for entry in source.lock().values_mut() {
+        entry.state = EntryState::Building(Task::ready(None).shared());
+    }
+    let cached = source.cached(Path::new(TASK)).expect("the last result");
+    assert_eq!(cached.task_goal.as_deref(), Some("Add invoice export"));
+}
+
+#[gpui::test]
+async fn a_directory_is_sorted_before_it_is_truncated(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let files: serde_json::Map<String, serde_json::Value> = (0..MAX_DIR_ENTRIES + 20)
+        .map(|i| (format!("f{i:04}"), json!("")))
+        .collect();
+    fs.insert_tree("/dir", serde_json::Value::Object(files))
+        .await;
+    let listed = list_dir(fs.as_ref(), Path::new("/dir")).await;
+    assert_eq!(listed.len(), MAX_DIR_ENTRIES);
+    assert!(listed.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(listed[0], Path::new("/dir/f0000"));
+}
+
+#[gpui::test]
+async fn module_names_come_from_the_project_worktrees(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = settings::SettingsStore::test(cx);
+        cx.set_global(settings);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/root",
+        json!({
+            "crates": {"a": {"lib.rs": ""}, ".hidden": {}},
+            "src": {"b": {}, "file.rs": ""},
+            ".git": {},
+            "target": {"debug": {}},
+            "README.md": "",
+        }),
+    )
+    .await;
+    fs.insert_tree(TASK, json!({})).await;
+    let project = Project::test(fs.clone(), [Path::new("/root")], cx).await;
+    cx.executor().run_until_parked();
+    let source = ProjectContextSource::new(fs);
+    let context = cx
+        .update(|cx| source.context(project.downgrade(), TASK.into(), cx))
+        .await
+        .expect("a context");
+    assert_eq!(context.module_names, ["a", "b", "crates", "src"]);
+}
+
 #[test]
 fn headings_skip_fenced_code_and_non_headings() {
     let text =
