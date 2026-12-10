@@ -584,8 +584,16 @@ async fn test_list_enter_focuses_the_chosen_window(cx: &mut TestAppContext) {
     let active = cx.update(|cx| cx.active_window());
     in_first.dispatch_action(minibuffer::SelectNext);
     in_first.run_until_parked();
-    assert_eq!(recency(cx), vec![first, second, third], "highlighting keeps the order");
-    assert_eq!(cx.update(|cx| cx.active_window()), active, "and the active window");
+    assert_eq!(
+        recency(cx),
+        vec![first, second, third],
+        "highlighting keeps the order"
+    );
+    assert_eq!(
+        cx.update(|cx| cx.active_window()),
+        active,
+        "and the active window"
+    );
     in_first.dispatch_action(minibuffer::Confirm);
     in_first.run_until_parked();
 
