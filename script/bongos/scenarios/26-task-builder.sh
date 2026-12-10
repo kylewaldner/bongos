@@ -38,9 +38,8 @@
 #   6. `api` gets a worktree (see the deviations) and proposal 6 splits it without `keeps work`: the
 #      keeper question names the branch, the preview names the keeper, the branch and the worktree;
 #      choosing `api-core` and Apply: the keeper's task.toml has the worktree and branch.
-#   7. C-c w B on the shown chat (the review chat of `engine`): proposal 1 of `engine` is written with
-#      the chat's id and pre-filled with the printed subtree, and the fake gets the "Edit proposal"
-#      line; the untouched file does not make the project row "need you".
+#   7. C-c w B on the shown chat (the review chat of `engine`): no proposal file is written, the fake
+#      gets the line naming the propose_tasks tool, and the project row does not "need you".
 #   8. A proposal written while the app is quit: after the relaunch it is classified (it waits), never
 #      applied, because proposals present at the first scan are not applied on their own; the Work
 #      panel's top level is saved as a screenshot (work-panel-final.png).
@@ -399,7 +398,7 @@ poll 5 "the fake claude to start within five seconds" log_has "claude start"
 poll 5 "BONGOS_CHAT_ID in the log" log_has "claude env BONGOS_CHAT_ID=$FIX_CHAT"
 poll 5 "BONGOS_TASK_ID in the log" log_has "claude env BONGOS_TASK_ID=$FIX_ID"
 # The chat is told the real path of the directory ($HOME may be a symlink).
-poll 30 "the opening line in the fake's input" log_has_text "Plan this task and write proposal 1 at $(realpath "$FIX_DIR")/proposals/1.proposal.txt."
+poll 30 "the opening line in the fake's input" log_has_text "Plan this task and propose it with the propose_tasks tool."
 CONTEXT="$DATA_DIR/chats/$FIX_CHAT/context.md"
 assert_file "$CONTEXT" '^## Task builder$'
 assert_file "$CONTEXT" 'You are planning this task'
@@ -443,7 +442,7 @@ choose claude
 focus_editor
 poll 15 "a plan chat record in $ROOT_DIR/chats" have_record "$ROOT_DIR" type plan
 PLAN_CHAT=$(toml "$(record_with "$ROOT_DIR" type plan)" 'd["id"]')
-poll 30 "the opening line for the billing task" log_has_text "Plan this task and write proposal 1 at $(realpath "$ROOT_DIR")/proposals/1.proposal.txt."
+poll 30 "the opening line for the billing task" log_has_text "Plan this task and propose it with the propose_tasks tool."
 # A second C-c w b shows the chat it started and starts none.
 wquiet b
 focus_editor
@@ -613,7 +612,7 @@ poll 15 "a review chat record in $ROOT_DIR/tasks/engine/chats" have_record "$ROO
 ENGINE_CHAT=$(toml "$(record_with "$ROOT_DIR/tasks/engine" type review)" 'd["id"]')
 ENGINE_CONTEXT="$DATA_DIR/chats/$ENGINE_CHAT/context.md"
 assert_file "$ENGINE_CONTEXT" '^## Task builder$'
-assert_file "$ENGINE_CONTEXT" 'task-builder/format\.txt'
+assert_file "$ENGINE_CONTEXT" 'propose_tasks tool'
 if grep -q 'You are planning this task' "$ENGINE_CONTEXT"; then fail "a review chat got the plan section: $(cat "$ENGINE_CONTEXT")"; fi
 INTEGRATION_HASH=$(sha256sum <"$ROOT_DIR/tasks/integration/task.toml")
 SCHEMA_HASH=$(sha256sum <"$ROOT_DIR/tasks/schema/task.toml")
@@ -663,8 +662,8 @@ step "Builder 5: a text proposal from the group's own chat waits for Kyle, who a
     todo ship | role ships
 EOF
 } | write_proposal "$ROOT_DIR" 4
+# "needs you" is the positive signal that the scan saw the proposal and left it pending.
 expect_needs_you yes text-4
-sleep 3
 [ ! -e "$ROOT_DIR/tasks/rounding-helper" ] || fail "a text proposal of a chat applied on its own"
 [ "$(toml "$ROOT_DIR/task.toml" '[p["number"] for p in d["proposals"] if p["number"] == 4]')" = "[]" ] || fail "proposal 4 has a record: $(cat "$ROOT_DIR/task.toml")"
 if toml "$ROOT_DIR/task.toml" 'any("agent applied proposal 4" in h.get("detail", "") for h in d["history"])' | grep -qx True; then
@@ -694,7 +693,6 @@ expect_needs_you no applied
 EOF
 } | write_proposal "$ROOT_DIR" 5
 expect_needs_you yes waiting
-sleep 3
 [ ! -e "$ROOT_DIR/tasks/usage-report" ] || fail "a proposal of a sibling's chat applied on its own"
 focus_editor
 wquiet shift+x
@@ -751,18 +749,16 @@ test -d "$API_WT" || fail "the worktree directory moved or vanished"
 say "smoke: the keeper question named the branch; api-core got the worktree and branch api; the group has none ($RUN/proposal-keeper.png)"
 
 # ---------------------------------------------------------------------------------------------
-step "Builder 7: C-c w B writes the next proposal for the shown chat's task and pastes a line into the chat"
+step "Builder 7: C-c w B pastes a line naming the propose_tasks tool into the shown chat"
 # The review chat of engine is the one shown in the Chats panel (the newest started).
 focus_task "proration engine"
 wquiet shift+b
-ENGINE_PROPOSAL="$ROOT_DIR/tasks/engine/proposals/1.proposal.txt"
-assert_file "$ENGINE_PROPOSAL" "^by chat $ENGINE_CHAT\$"
-assert_file "$ENGINE_PROPOSAL" "^for $(toml "$ROOT_DIR/tasks/engine/task.toml" 'd["id"]')\$"
-assert_file "$ENGINE_PROPOSAL" '^task engine: proration engine \| id '
-poll 15 "the paste into the chat" input_has_text "Edit proposal 1 at $(realpath "$ROOT_DIR")/tasks/engine/proposals/1.proposal.txt"
-# The pre-filled file changes nothing, so it neither applies nor waits for anyone.
+ENGINE_ID=$(toml "$ROOT_DIR/tasks/engine/task.toml" 'd["id"]')
+poll 15 "the paste into the chat" input_has_text "Propose the tasks you found with the propose_tasks tool for task $ENGINE_ID."
+# With the tool listed a shown chat is only told to use it: no proposal file is written.
+[ ! -e "$ROOT_DIR/tasks/engine/proposals/1.proposal.txt" ] || fail "C-c w B wrote a proposal file for a shown chat"
 expect_needs_you no untouched
-say "smoke: C-c w B wrote proposal 1 of engine with its id and chat, pre-filled with the printed subtree, and pasted the line; it does not nag"
+say "smoke: C-c w B pasted the line naming the propose_tasks tool into the shown chat, wrote no file; it does not nag"
 
 # ---------------------------------------------------------------------------------------------
 step "Builder 8: a proposal written while the app is quit is classified, never applied, at the first scan"

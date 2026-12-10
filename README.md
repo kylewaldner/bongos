@@ -338,11 +338,12 @@ kind's todos as before, nothing is added to a chat's context, nothing applies on
 commands are hidden). Proposals are plain files, so they can still be written and edited. The
 agent in a chat or workflow step proposes through the `propose_tasks` tool, which takes the task
 tree as JSON and saves it as the next proposal; a cycle or other error comes back as the tool's
-error, naming the tasks, and nothing is saved.
+error, naming the tasks, and nothing is saved. A chat can still write a proposal as a text file; see
+`task_builder.chat_text_proposals` below.
 
 ```text
 <task dir>/proposals/<n>.proposal.txt     proposal n for that task (the root), numbered from 1, never overwritten
-~/.bongos/task-builder/format.txt         the format, written by bongos for chats to read
+~/.bongos/task-builder/format.txt         the format, written by bongos for editing a proposal by hand
 ```
 
 ```text
@@ -369,9 +370,10 @@ task billing: implement proration for billing | id 0196f1c2-7c1e-7a8b-9d55-2f6c0
   task; anything on the way to that result (implement, review, tests, CI) is a todo of that task. A
   leaf names one result, so two `result` lines on a leaf are an error, a group has no todos, and
   more than `task_builder.todo_warning` (default 8) todos on a leaf is a warning. A plan chat is
-  told the test, the format and the task's tree; any other chat gets a pointer to the format.
+  told the test, the rules, to use `propose_tasks` and the task's tree; any other chat gets a short
+  note that it can propose.
 - **Keys (Emacs keymap only).** `C-c w b` plans the task at point (starts its plan chat, or shows
-  the one it has, and pastes "Plan this task and write proposal <n>"), `C-c w B` proposes: it writes
+  the one it has, and pastes "Plan this task and propose it with the propose_tasks tool"), `C-c w B` proposes by hand: it writes
   the next proposal for the shown chat's task, pre-filled with the task's tree, and pastes a line
   into the chat for you to finish (it also works in a chat terminal), `C-c w v` shows the proposal
   one level at a time (`enter` goes into a task, `^` goes up), `C-c w V` opens the file, `C-c w A`
@@ -388,9 +390,13 @@ task billing: implement proration for billing | id 0196f1c2-7c1e-7a8b-9d55-2f6c0
 - **Safe re-apply.** A proposal applied as it is cannot be applied twice. Edit the file and it is
   pending again. Tasks are matched by `id` (a line without one is new), so edit the tree `C-c w B` prints, which carries every `id`, rather than a copy that lacks them.
   Reject keeps the file and records it, so it stops waiting; an applied proposal cannot be rejected.
-- **Auto-apply.** A proposal whose header says `by chat <id>` applies on its own, and is logged in
-  the root's history and a toast, when that chat's task is the root or an ancestor of it, the root's
-  plan is done, it has no error, and it only adds or edits: no `drop`, move, kept line, rename of
+- **Text proposals.** `task_builder.chat_text_proposals` is what happens to a proposal a chat
+  writes as a text file instead of calling the tool: `accept` (the default) reads it, shows it and
+  waits for you to apply it, and `refuse` rejects it with an error. A text file never applies on
+  its own, whatever its `by` header says: the header grants nothing.
+- **Auto-apply.** A proposal made with `propose_tasks` applies on its own, and is logged in
+  the root's history and a toast, when the root lies in the calling chat's own subtree (the chat's
+  task is the root or an ancestor of it), the root's plan is done, it has no error, and it only adds or edits: no `drop`, move, kept line, rename of
   the root or split without a marked keeper. Anything else, and every proposal by you or a
   workflow, waits and shows as "needs you" on the root and its ancestors. `task_builder.auto_apply`
   (default `true`) is the switch, and `task: toggle auto apply` sets `auto_apply_proposals` in the
