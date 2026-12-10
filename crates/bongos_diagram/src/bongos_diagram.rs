@@ -8,6 +8,7 @@ pub mod binding;
 pub mod canvas;
 pub mod chat_send;
 pub mod focus;
+pub mod freeform;
 pub mod generate;
 pub mod grid_index;
 pub mod history;
@@ -32,7 +33,9 @@ pub mod view_state;
 pub mod watcher;
 pub mod write_new;
 
-pub use actions::{DiagramToast, action_types, init_palette, register, review};
+pub use actions::{
+    DiagramToast, action_types, freeform_action_types, init_palette, register, review,
+};
 pub use settings::DiagramSettings;
 pub use view::stale;
 
@@ -48,6 +51,12 @@ pub fn init(cx: &mut App) {
         declare(cx, name, Meaning::Reads);
     }
     for name in actions::IGNORED.iter().chain(actions::review::NAMES) {
+        declare(cx, name, Meaning::Ignored);
+    }
+    for name in actions::FREEFORM_COUNTED {
+        declare(cx, name, Meaning::CountField);
+    }
+    for name in actions::FREEFORM_IGNORED {
         declare(cx, name, Meaning::Ignored);
     }
     register_parts(cx);
@@ -73,4 +82,5 @@ fn register_parts(cx: &mut App) {
     search::register(cx);
     proposals::register(cx);
     palette_cmds::register(cx);
+    freeform::register(cx);
 }

@@ -14,6 +14,14 @@ pub struct DiagramSettings {
     pub rebind_debounce_ms: u32,
     pub max_boxes: u32,
     pub generate_workflow: String,
+    /// Whether freeform diagrams are on. While false their commands are hidden and only say
+    /// "Freeform diagrams are off (diagram.freeform)".
+    pub freeform: bool,
+    pub grid_size: u32,
+    pub snap: bool,
+    pub palette: bool,
+    pub handoff_prompt: String,
+    pub export_scale: u32,
 }
 
 impl Settings for DiagramSettings {
@@ -44,6 +52,22 @@ impl Settings for DiagramSettings {
             generate_workflow: diagram
                 .generate_workflow
                 .expect("default.json defines `diagram.generate_workflow`"),
+            freeform: diagram
+                .freeform
+                .expect("default.json defines `diagram.freeform`"),
+            grid_size: diagram
+                .grid_size
+                .expect("default.json defines `diagram.grid_size`"),
+            snap: diagram.snap.expect("default.json defines `diagram.snap`"),
+            palette: diagram
+                .palette
+                .expect("default.json defines `diagram.palette`"),
+            handoff_prompt: diagram
+                .handoff_prompt
+                .expect("default.json defines `diagram.handoff_prompt`"),
+            export_scale: diagram
+                .export_scale
+                .expect("default.json defines `diagram.export_scale`"),
         }
     }
 }
