@@ -184,7 +184,7 @@ async fn test_buffer_outlives_its_tab_and_window(cx: &mut TestAppContext) {
 
     let buffer = weak.upgrade().expect("the session holds the buffer");
     session(cx).read_with(cx, |session, _| {
-        assert_eq!(session.retained_buffers(), &[buffer.clone()]);
+        assert_eq!(session.retained_buffers(), std::slice::from_ref(&buffer));
     });
 }
 
@@ -442,7 +442,7 @@ async fn test_buffer_open_in_two_windows_is_held_once(cx: &mut TestAppContext) {
     assert_eq!(buffer, again);
 
     session(cx).read_with(cx, |session, _| {
-        assert_eq!(session.retained_buffers(), &[buffer.clone()]);
+        assert_eq!(session.retained_buffers(), std::slice::from_ref(&buffer));
     });
 }
 
@@ -469,7 +469,7 @@ async fn test_held_buffer_leaves_only_through_kill(cx: &mut TestAppContext) {
     set_server_enabled(false, cx);
     session.read_with(cx, |session, _| {
         assert!(session.is_enabled());
-        assert_eq!(session.retained_buffers(), &[buffer.clone()]);
+        assert_eq!(session.retained_buffers(), std::slice::from_ref(&buffer));
     });
 
     let project = first
