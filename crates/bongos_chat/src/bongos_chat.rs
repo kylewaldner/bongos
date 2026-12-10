@@ -73,7 +73,7 @@ pub use send::{
     chat_for_prompts_file, chats_for_prompts_file, send, set_auto_submit, set_prompts_file,
 };
 pub use session_view::{
-    PromptPaneProvider, SessionView, SessionViewEvent, set_prompt_pane_provider,
+    ChatViews, PromptPaneProvider, SessionView, SessionViewEvent, set_prompt_pane_provider,
 };
 pub use settings::{AgentCommand, ChatsSettings};
 pub use store::{ChatStats, ChatStore, ChatStoreEvent, ChatWriteError, IndexedChat};
