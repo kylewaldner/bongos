@@ -584,10 +584,8 @@ async fn test_discard_leaves_recency(cx: &mut TestAppContext) {
     assert!(recency_holds(&b, cx), "other buffers stay");
 }
 
-#[gpui::test]
-async fn test_discard_kills_an_untitled_buffer(cx: &mut TestAppContext) {
-    let (app_state, _harness, echoes) = init_test(cx).await;
-    let window = open_window(&app_state, cx).await;
+/// Opens a new untitled buffer in a tab of the window's active pane and focuses it.
+fn open_untitled(window: &OpenResult, cx: &mut TestAppContext) -> Entity<Buffer> {
     let project = window
         .workspace
         .read_with(cx, |workspace, _| workspace.project().clone());
@@ -607,8 +605,18 @@ async fn test_discard_kills_an_untitled_buffer(cx: &mut TestAppContext) {
         })
         .unwrap();
     cx.run_until_parked();
+    buffer
+}
+
+#[gpui::test]
+async fn test_discard_kills_an_untitled_buffer(cx: &mut TestAppContext) {
+    let (app_state, harness, echoes) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let buffer = open_untitled(&window, cx);
     edit(&buffer, cx);
     assert!(is_retained(&buffer, cx));
+    advance_past_debounce(cx);
+    assert_eq!(recovery_file_count(&harness.recovery_dir()), 1);
 
     kill(&window, cx);
     assert!(open_question(&window, cx).is_some());
@@ -622,6 +630,39 @@ async fn test_discard_kills_an_untitled_buffer(cx: &mut TestAppContext) {
     );
     assert!(!is_retained(&buffer, cx));
     assert!(!recency_holds(&buffer, cx));
+    advance_past_debounce(cx);
+    assert_eq!(recovery_file_count(&harness.recovery_dir()), 0);
+}
+
+#[gpui::test]
+async fn test_edit_while_closing_after_discarding_an_untitled_buffer_keeps_it_and_its_recovery_file(
+    cx: &mut TestAppContext,
+) {
+    let (app_state, harness, echoes) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let buffer = open_untitled(&window, cx);
+    edit(&buffer, cx);
+    advance_past_debounce(cx);
+    assert_eq!(recovery_file_count(&harness.recovery_dir()), 1);
+    let late = buffer.clone();
+    let _subscription = on_first_tab_removed(&window, cx, move |cx| {
+        late.update(cx, |buffer, cx| buffer.edit([(0..0, "late ")], None, cx));
+    });
+
+    kill(&window, cx);
+    press(&window, "d", cx);
+
+    assert_eq!(tabs_showing(&window, &buffer, cx), 0);
+    assert_eq!(
+        buffer.read_with(cx, |buffer, _| buffer.text()),
+        "late edited ",
+        "the late edit is in the buffer"
+    );
+    assert!(is_retained(&buffer, cx), "the session keeps it");
+    let echo = last_echo(&echoes);
+    assert!(echo.contains("edited while closing"), "echoed {echo:?}");
+    advance_past_debounce(cx);
+    assert_eq!(recovery_file_count(&harness.recovery_dir()), 1);
 }
 
 #[gpui::test]

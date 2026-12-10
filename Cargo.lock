@@ -3536,6 +3536,7 @@ dependencies = [
  "bongos_minibuffer",
  "bongos_server_model",
  "bongos_work",
+ "clock",
  "collections",
  "command_palette_hooks",
  "db",
