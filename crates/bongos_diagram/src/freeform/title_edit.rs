@@ -62,7 +62,10 @@ pub fn bind(root: Div, cx: &Context<DiagramView>) -> Div {
     // that, and the text tool's click, as it takes the press (see `pointer::press`).
     root.on_action(
         cx.listener(|this, _: &crate::actions::EditTitle, window, cx| {
-            begin_selected(this, window, cx);
+            // RET of a connect in progress connects instead of editing the title.
+            if !super::arrows::finish_pending(this, cx) {
+                begin_selected(this, window, cx);
+            }
         }),
     )
 }

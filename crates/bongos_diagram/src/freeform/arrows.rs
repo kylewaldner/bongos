@@ -88,6 +88,25 @@ pub fn is_connecting(view: &DiagramView) -> bool {
     view.freeform.arrows.connecting.is_some()
 }
 
+/// RET (`diagram::EditTitle`) while a connect is in progress finishes it. False when none is.
+pub fn finish_pending(view: &mut DiagramView, cx: &mut Context<DiagramView>) -> bool {
+    let Some(source) = view.freeform.arrows.connecting.clone() else {
+        return false;
+    };
+    finish_connect(view, &source, cx);
+    true
+}
+
+/// Esc (`diagram::ClearSelection`) while a connect is in progress cancels it and selects its
+/// source again. False when none is.
+pub fn cancel_pending(view: &mut DiagramView, cx: &mut Context<DiagramView>) -> bool {
+    let Some(source) = view.freeform.arrows.connecting.take() else {
+        return false;
+    };
+    view.select_box(Some(source), true, cx);
+    true
+}
+
 fn key_down(
     view: &mut DiagramView,
     event: &KeyDownEvent,
@@ -122,8 +141,7 @@ fn key_down(
         } else if key == "enter" {
             finish_connect(view, &source, cx);
         } else if key == "escape" {
-            view.freeform.arrows.connecting = None;
-            view.select_box(Some(source), true, cx);
+            cancel_pending(view, cx);
         } else {
             return;
         }

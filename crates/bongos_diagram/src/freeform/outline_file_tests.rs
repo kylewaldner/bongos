@@ -430,12 +430,9 @@ async fn a_failed_hide_ends_the_run_unwritten_and_is_retried_when_the_work_store
     std::fs::remove_dir(&manifest).unwrap();
     hide_canvas(&task);
     work.update(cx, |_, cx| cx.notify());
-    for _ in 0..50 {
-        if outline_path(&task, "flow").exists() {
-            break;
-        }
-        cx.run_until_parked();
-    }
+    let written = view.update(cx, |view, cx| outline_file::ensure_current(view, cx));
+    written.await.unwrap();
+    assert!(outline_path(&task, "flow").exists());
     assert!(outline(&task).contains("- a "));
     assert_eq!(
         visibility_of(&task, "diagrams/flow.outline.md"),
@@ -529,14 +526,115 @@ async fn the_outline_is_retried_when_a_work_store_appears_after_a_refusal_with_n
     loaded(&work, cx).await;
     cx.run_until_parked();
     assert!(runs(&view, cx) > before);
-    for _ in 0..50 {
-        if outline_path(&task, "flow").exists() {
-            break;
-        }
-        cx.run_until_parked();
-    }
+    let written = view.update(cx, |view, cx| outline_file::ensure_current(view, cx));
+    written.await.unwrap();
+    assert!(outline_path(&task, "flow").exists());
     assert_eq!(
         visibility_of(&task, "diagrams/flow.outline.md"),
         Some(Visibility::HumanOnly)
     );
+}
+
+#[test]
+fn a_human_only_note_is_left_out_of_the_outline() {
+    use crate::notes::{BoxNotes, DiagramNotes, NoteRow};
+    use std::collections::HashSet;
+
+    let temp = TempDir::new().unwrap();
+    let task = temp.path();
+    write(&task.join("notes/flow/open.md"), "shared words");
+    write(&task.join("notes/flow/secret.md"), "secret words");
+    let row = |name: &str| NoteRow {
+        path: format!("notes/flow/{name}.md"),
+        title: name.to_string(),
+        links: Vec::new(),
+    };
+    let notes = DiagramNotes {
+        boxes: vec![BoxNotes {
+            box_id: "a".to_string(),
+            title: "A".to_string(),
+            notes: vec![row("open"), row("secret")],
+        }],
+        unattached: Vec::new(),
+    };
+    let hidden = HashSet::from(["notes/flow/secret.md".to_string()]);
+
+    let listed = super::outline_notes(task, &notes, &hidden);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].text, "shared words");
+}
+
+#[gpui::test]
+async fn hidden_notes_lists_the_notes_the_manifest_makes_human_only(cx: &mut TestAppContext) {
+    use crate::notes::{BoxNotes, DiagramNotes, NoteRow};
+
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    write(
+        &layout::artifacts_file(&task),
+        "schema = 1\n\n[[artifact]]\npath = \"notes/flow/secret.md\"\ndescription = \"\"\n\
+         visibility = \"human-only\"\n",
+    );
+    let work = work_store(cx, &root);
+    loaded(&work, cx).await;
+    let row = |name: &str| NoteRow {
+        path: format!("notes/flow/{name}.md"),
+        title: name.to_string(),
+        links: Vec::new(),
+    };
+    let notes = DiagramNotes {
+        boxes: vec![BoxNotes {
+            box_id: "a".to_string(),
+            title: "A".to_string(),
+            notes: vec![row("open"), row("secret")],
+        }],
+        unattached: Vec::new(),
+    };
+
+    let hidden = cx.update(|cx| super::hidden_notes(Some(&work), "l1", &notes, cx));
+    assert_eq!(
+        hidden.into_iter().collect::<Vec<_>>(),
+        vec!["notes/flow/secret.md".to_string()]
+    );
+    // Whether a note is human-only cannot be told without the work store: all are left out.
+    let unknown = cx.update(|cx| super::hidden_notes(None, "l1", &notes, cx));
+    assert_eq!(unknown.len(), 2);
+}
+
+#[gpui::test]
+async fn an_export_of_a_human_only_diagram_is_hidden_before_it_is_written(
+    cx: &mut TestAppContext,
+) {
+    use crate::freeform::export::{ExportFormat, export_to};
+
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    hide_canvas(&task);
+    let work = work_store(cx, &root);
+    loaded(&work, cx).await;
+    assert_eq!(visibility_of(&task, "exports/flow.svg"), None);
+
+    let (_, view, cx) = open_tab(cx, &temp, &task, work);
+    let path = task.join("exports").join("flow.svg");
+    let written = cx.update(|_, cx| {
+        export_to(&view, ExportFormat::Svg, "<svg/>".to_string(), 1, path.clone(), cx)
+    });
+    written.await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "<svg/>");
+    assert_eq!(
+        visibility_of(&task, "exports/flow.svg"),
+        Some(Visibility::HumanOnly)
+    );
+}
+
+#[test]
+fn the_default_export_keys_belong_to_the_diagram() {
+    use crate::store::artifacts::export_key;
+    assert_eq!(export_key("flow", "svg"), "exports/flow.svg");
+    assert_eq!(export_key("flow", "png"), "exports/flow.png");
 }

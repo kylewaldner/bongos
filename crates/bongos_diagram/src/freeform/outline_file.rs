@@ -15,6 +15,7 @@
 //! next change tries again. The outline names its canvas, so one left behind by a crash between the canvas
 //! write and the outline write is replaced when the canvas is opened again.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -152,8 +153,8 @@ fn request(
     }
 }
 
-/// What must happen before the outline of `slug` of the task `task_id` is written.
-enum VisibilityCheck {
+/// What must happen before the file `key` of the diagram `slug` of the task `task_id` is written.
+pub(crate) enum VisibilityCheck {
     /// The canvas is shared, or the outline is human-only already: write it.
     Write,
     /// The canvas is human-only and the outline's own entry does not say so yet: hide it first.
@@ -163,10 +164,11 @@ enum VisibilityCheck {
     Refuse(String, Option<Entity<WorkStore>>),
 }
 
-fn check_visibility(
+pub(crate) fn check_visibility(
     work: Option<Entity<WorkStore>>,
     task_id: &str,
     slug: &str,
+    key: &str,
     cx: &App,
 ) -> VisibilityCheck {
     let Some(work) = work else {
@@ -186,7 +188,7 @@ fn check_visibility(
     if !hidden(diagram_visibility(task, slug))
         || hidden(manifest_visibility(
             task.artifacts.as_ref(),
-            &outline_key(slug),
+            key,
             task_default(task),
         ))
     {
@@ -240,7 +242,7 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
     view.freeform.outline_file.retry = None;
     let (task_dir, slug, task_id) = (view.task_dir().clone(), view.row().slug, view.row().task_id);
     let work = view.work_store(cx);
-    let hide = match check_visibility(work.clone(), &task_id, &slug, cx) {
+    let hide = match check_visibility(work.clone(), &task_id, &slug, &outline_key(&slug), cx) {
         VisibilityCheck::Write => None,
         VisibilityCheck::Hide => {
             let ctx =
@@ -283,6 +285,7 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
     };
     view.freeform.outline_file.running = true;
     let notes = view.notes().clone();
+    let hidden = hidden_notes(work.as_ref(), &task_id, &notes, cx);
     let path = outline_path(&task_dir, &slug);
     view.freeform.outline_file.run = Some(cx.spawn(async move |this, cx| {
         let mut hide_failed = false;
@@ -294,7 +297,7 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
                 })?;
             }
             cx.background_spawn(async move {
-                let notes = outline_notes(&task_dir, &notes);
+                let notes = outline_notes(&task_dir, &notes, &hidden);
                 write_outline(&path, &text(&slug, &diagram, &notes))
             })
             .await
@@ -331,13 +334,45 @@ fn finish(
     }
 }
 
-/// The notes of the boxes as the outline lists them: the text of each note file.
-fn outline_notes(task_dir: &Path, notes: &DiagramNotes) -> Vec<OutlineNote> {
+/// The paths of the notes of `notes` that are human-only, or whose visibility cannot be told: the
+/// outline is shared with agents, so these notes stay out of it.
+fn hidden_notes(
+    work: Option<&Entity<WorkStore>>,
+    task_id: &str,
+    notes: &DiagramNotes,
+    cx: &App,
+) -> HashSet<String> {
+    let paths = notes
+        .boxes
+        .iter()
+        .flat_map(|group| group.notes.iter().map(|note| note.path.clone()));
+    let tree = work.and_then(|work| work.read(cx).snapshot());
+    match tree.as_ref().and_then(|tree| tree.task_by_id(task_id)) {
+        Some(task) => paths
+            .filter(|path| {
+                manifest_visibility(task.artifacts.as_ref(), path, task_default(task))
+                    == Visibility::HumanOnly
+            })
+            .collect(),
+        None => paths.collect(),
+    }
+}
+
+/// The notes of the boxes as the outline lists them: the text of each note file, except the notes
+/// of `hidden`.
+fn outline_notes(
+    task_dir: &Path,
+    notes: &DiagramNotes,
+    hidden: &HashSet<String>,
+) -> Vec<OutlineNote> {
     notes
         .boxes
         .iter()
         .flat_map(|group| {
             group.notes.iter().filter_map(|note| {
+                if hidden.contains(&note.path) {
+                    return None;
+                }
                 let file = notes::note_file(task_dir, &note.path)?;
                 let text = std::fs::read_to_string(file).ok()?;
                 Some(OutlineNote {

@@ -19,7 +19,7 @@ use bongos_diagram_model::layout::Point;
 use bongos_diagram_model::{Diagram, Edge};
 use bongos_work_model::files::write_atomic;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, Pixels, Rgba, SharedString,
+    AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, Pixels, Rgba, SharedString, Task,
     Window, px, size,
 };
 use settings::Settings as _;
@@ -28,7 +28,9 @@ use workspace::Workspace;
 
 use crate::DiagramSettings;
 use crate::actions::{Export, NO_DIAGRAM_MESSAGE, show_toast};
+use crate::freeform::outline_file::{VisibilityCheck, check_visibility};
 use crate::freeform::select;
+use crate::store::artifacts::{DIAGRAM_AUTHOR, hide_draft};
 use crate::paint::{
     self, BORDER_WIDTH, CanvasColors, CanvasScene, Decorations, DrawCommand, EDGE_WIDTH, PaintPlan,
     ViewportTransform, dim,
@@ -872,8 +874,7 @@ fn write(
     };
     let scale = DiagramSettings::get_global(cx).export_scale;
     let target = path.clone();
-    let written =
-        cx.background_spawn(async move { write_export(&target, format, &export.svg, scale) });
+    let written = export_to(&view, format, export.svg, scale, target, cx);
     cx.spawn(async move |workspace, cx| {
         let written = written.await;
         workspace
@@ -884,6 +885,63 @@ fn write(
             .ok();
     })
     .detach();
+}
+
+/// Writes `svg` (or its PNG at `scale`) to `path` in the background. An export inside the task's
+/// folder of a human-only diagram is made human-only in the manifest first, so it is never shared
+/// with agents even for a moment; when that cannot be done, nothing is written.
+pub(crate) fn export_to(
+    view: &Entity<DiagramView>,
+    format: ExportFormat,
+    svg: String,
+    scale: u32,
+    path: PathBuf,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
+    let (task_dir, slug, task_id, work) = view.read_with(cx, |view, cx| {
+        (
+            view.task_dir().clone(),
+            view.row().slug.to_string(),
+            view.row().task_id.to_string(),
+            view.work_store(cx),
+        )
+    });
+    let key = path
+        .strip_prefix(&task_dir)
+        .ok()
+        .and_then(bongos_work_model::artifacts::artifact_key);
+    let mut hide = None;
+    if let Some(key) = key {
+        match check_visibility(work.clone(), &task_id, &slug, &key, cx) {
+            VisibilityCheck::Write => {}
+            VisibilityCheck::Hide => {
+                let ctx = bongos_work_model::commands::Context::new(
+                    DIAGRAM_AUTHOR,
+                    bongos_work_model::now(),
+                );
+                hide = work
+                    .as_ref()
+                    .and_then(|work| hide_draft(work, ctx, &task_id, &slug, &key, cx));
+                if hide.is_none() {
+                    return Task::ready(Err(
+                        "the export could not be hidden from agents".to_string()
+                    ));
+                }
+            }
+            VisibilityCheck::Refuse(reason, _) => {
+                return Task::ready(Err(format!("the export was not written: {reason}")));
+            }
+        }
+    }
+    cx.spawn(async move |cx| {
+        if let Some(hide) = hide {
+            hide.await
+                .map_err(|error| format!("could not hide the export from agents: {error}"))?;
+        }
+        cx.background_spawn(async move { write_export(&path, format, &svg, scale) })
+            .await
+            .map_err(|error| error.to_string())
+    })
 }
 
 #[cfg(test)]

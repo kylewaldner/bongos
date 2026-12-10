@@ -77,12 +77,22 @@ fn is_draft_of(task: &WorkTask, key: &str, slug: &str) -> bool {
     owner == slug || !task.files.contains_key(Path::new(&canvas_key(owner)))
 }
 
-/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, the files under its notes
+/// The manifest key of the default export of the diagram `slug` in the format with `extension`.
+pub fn export_key(slug: &str, extension: &str) -> String {
+    format!("exports/{slug}.{extension}")
+}
+
+/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, its default exports, the files under its notes
 /// folder, its drafts and the notes `box_notes` its boxes name, each once. Paths that can never be
 /// artifacts are left out.
 pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<String> {
     let prefix = notes_prefix(slug);
-    let mut keys = vec![canvas_key(slug), outline_key(slug)];
+    let mut keys = vec![
+        canvas_key(slug),
+        outline_key(slug),
+        export_key(slug, "svg"),
+        export_key(slug, "png"),
+    ];
     keys.extend(
         task.files
             .keys()

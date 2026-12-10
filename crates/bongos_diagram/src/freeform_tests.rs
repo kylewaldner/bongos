@@ -1341,6 +1341,45 @@ async fn arrows_c_then_right_then_enter_connects(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn arrows_the_edit_title_action_finishes_a_connect_in_progress(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    view.update(cx, |view, cx| select::select(view, "a", cx));
+    cx.simulate_keystrokes("c right");
+    assert!(view.read_with(cx, |view, _| arrows::is_connecting(view)));
+    // The keybinding of RET dispatches the action before the key handler sees the key.
+    cx.dispatch_action(crate::actions::EditTitle);
+    cx.run_until_parked();
+    let edges = edges_of(&view, cx);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(
+        (edges[0].from_node.as_str(), edges[0].to_node.as_str()),
+        ("a", "b")
+    );
+    assert!(!view.read_with(cx, |view, _| arrows::is_connecting(view)));
+    assert!(!view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    assert_eq!(history_len(&task, cx), 1);
+}
+
+#[gpui::test]
+async fn arrows_the_clear_selection_action_cancels_a_connect_in_progress(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (task, view, cx) = open_flat(cx, &temp);
+    view.update(cx, |view, cx| select::select(view, "a", cx));
+    cx.simulate_keystrokes("c right");
+    assert!(view.read_with(cx, |view, _| arrows::is_connecting(view)));
+    cx.dispatch_action(ClearSelection);
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| arrows::is_connecting(view)));
+    assert!(edges_of(&view, cx).is_empty());
+    assert_eq!(history_len(&task, cx), 0);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected().map(str::to_string)),
+        Some("a".to_string())
+    );
+}
+
+#[gpui::test]
 async fn arrows_capital_c_removes_the_arrow_between_two_selected_boxes(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (task, view, cx) = open_flat(cx, &temp);
