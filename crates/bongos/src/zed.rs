@@ -5964,6 +5964,7 @@ mod tests {
                 "scratch",
                 "scratch_list",
                 "search",
+                "server",
                 "settings",
                 "settings_editor",
                 "settings_profile_selector",
