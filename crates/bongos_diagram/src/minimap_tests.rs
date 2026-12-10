@@ -174,7 +174,7 @@ async fn the_minimap_is_off_toggles_and_is_still_on_when_the_tab_opens_again(
     let file = view_state::state_path(&state_dir, "l1");
 
     let first = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     first.read_with(cx, |view, _| {
@@ -195,7 +195,7 @@ async fn the_minimap_is_off_toggles_and_is_still_on_when_the_tab_opens_again(
     cx.update(|_| {});
     cx.run_until_parked();
     let reopened = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     reopened.read_with(cx, |view, _| {
@@ -216,7 +216,7 @@ fn open<'a>(
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
     (view, cx)

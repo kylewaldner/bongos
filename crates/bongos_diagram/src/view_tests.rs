@@ -101,7 +101,7 @@ async fn the_item_restores_from_its_saved_row(cx: &mut TestAppContext) {
     let store = new_store(cx, &temp.path().join("state"));
 
     let first = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     let saved = first.read_with(cx, |view, cx| {
@@ -127,7 +127,7 @@ async fn the_item_restores_from_its_saved_row(cx: &mut TestAppContext) {
     });
 
     let restored = cx
-        .update(|cx| DiagramView::from_row(&saved, Some(task.clone()), store.clone(), cx))
+        .update(|cx| DiagramView::from_row(&saved, Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     restored.read_with(cx, |view, _| {
@@ -139,7 +139,7 @@ async fn the_item_restores_from_its_saved_row(cx: &mut TestAppContext) {
     });
     store.read_with(cx, |store, _| assert_eq!(store.active(), Some(&active)));
 
-    let unknown_task = cx.update(|cx| DiagramView::from_row(&saved, None, store.clone(), cx));
+    let unknown_task = cx.update(|cx| DiagramView::from_row(&saved, None, store.clone(), gpui::WeakEntity::new_invalid(), cx));
     assert!(unknown_task.is_err());
 }
 
@@ -149,7 +149,7 @@ async fn a_saved_tab_does_not_restore_while_diagrams_are_off(cx: &mut TestAppCon
     let temp = TempDir::new().unwrap();
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
-    let restored = cx.update(|cx| DiagramView::from_row(&row(), Some(task), store.clone(), cx));
+    let restored = cx.update(|cx| DiagramView::from_row(&row(), Some(task), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     assert!(restored.is_err());
     store.read_with(cx, |store, _| assert_eq!(store.active(), None));
 }
@@ -161,7 +161,7 @@ async fn a_frame_paints_the_loaded_diagram_in_a_window(cx: &mut TestAppContext) 
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
     view.read_with(cx, |view, _| {
@@ -265,7 +265,7 @@ async fn fit_shows_every_box_of_the_diagram_in_the_window(cx: &mut TestAppContex
     let task = seed_apart(temp.path(), 6000);
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     focus_and_draw(&view, cx);
     cx.dispatch_action(Fit);
@@ -306,7 +306,7 @@ async fn key_pans_move_by_the_step_and_the_large_variants_by_the_large_step(
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     focus_and_draw(&view, cx);
 
@@ -334,7 +334,7 @@ async fn zoom_keys_zoom_about_the_center_and_stay_within_the_limits(cx: &mut Tes
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     focus_and_draw(&view, cx);
     let size = view.read_with(cx, |view, _| view.viewport.get().size);
@@ -364,7 +364,7 @@ async fn the_wheel_pans_and_with_control_zooms_at_the_pointer(cx: &mut TestAppCo
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     focus_and_draw(&view, cx);
 
@@ -427,7 +427,7 @@ async fn a_drag_on_empty_canvas_pans_but_a_drag_on_a_box_does_not(cx: &mut TestA
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     focus_and_draw(&view, cx);
     let origin = view.read_with(cx, |view, _| view.viewport.get().origin);
@@ -471,7 +471,7 @@ async fn the_view_is_written_after_the_debounce_and_restored_by_a_new_store_and_
     let state_dir = temp.path().join("state");
     let store = new_store(cx, &state_dir);
     let (view, vcx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     vcx.run_until_parked();
     focus_and_draw(&view, vcx);
 
@@ -507,7 +507,7 @@ async fn the_view_is_written_after_the_debounce_and_restored_by_a_new_store_and_
     vcx.run_until_parked();
     let again = new_store(cx, &state_dir);
     let restored = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), again.clone(), cx))
+        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), again.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     restored.read_with(cx, |view, _| assert_eq!(view.transform(), moved));
@@ -521,7 +521,7 @@ async fn a_view_closed_before_the_debounce_still_writes_where_it_was(cx: &mut Te
     let state_dir = temp.path().join("state");
     let store = new_store(cx, &state_dir);
     let view = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     let target = ViewportTransform::new(Point::new(5.0, 6.0), 2.0);
@@ -546,7 +546,7 @@ async fn a_corrupt_state_file_gives_defaults_and_is_rewritten_on_the_next_change
     std::fs::write(&file, "{ this is not json").unwrap();
     let store = new_store(cx, &state_dir);
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     assert_eq!(transform_of(&view, cx), ViewportTransform::default());
     assert_eq!(
@@ -582,7 +582,7 @@ async fn keys_of_a_newer_version_and_other_diagrams_survive_a_write(cx: &mut Tes
     .unwrap();
     let store = new_store(cx, &state_dir);
     let view = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     view.read_with(cx, |view, _| {
@@ -619,7 +619,7 @@ async fn a_saved_zoom_out_of_range_is_held_within_the_limits(cx: &mut TestAppCon
     .unwrap();
     let store = new_store(cx, &state_dir);
     let view = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     view.read_with(cx, |view, _| assert_eq!(view.transform().zoom, MAX_ZOOM));
@@ -632,7 +632,7 @@ async fn closing_one_of_two_tabs_on_a_diagram_keeps_it_active(cx: &mut TestAppCo
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let open = |cx: &mut TestAppContext| {
-        cx.update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        cx.update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
             .unwrap()
     };
     let first = open(cx);
@@ -666,7 +666,7 @@ async fn a_diagram_that_leaves_the_store_empties_the_view(cx: &mut TestAppContex
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let view = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), gpui::WeakEntity::new_invalid(), cx))
         .unwrap();
     cx.run_until_parked();
     view.read_with(cx, |view, _| assert_eq!(view.scene().boxes.len(), 2));
@@ -687,7 +687,7 @@ async fn a_theme_change_shapes_the_titles_again(cx: &mut TestAppContext) {
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
     view.read_with(cx, |view, _| {
@@ -742,7 +742,7 @@ async fn a_saved_tab_restores_through_the_workspace_with_its_view(cx: &mut TestA
         )
     });
     let view =
-        cx.new_window_entity(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+        cx.new_window_entity(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), gpui::WeakEntity::new_invalid(), cx));
     cx.run_until_parked();
     let target = ViewportTransform::new(Point::new(30.0, 40.0), 2.0);
     view.update(cx, |view, cx| view.set_transform(target, cx));
@@ -782,6 +782,11 @@ async fn a_saved_tab_restores_through_the_workspace_with_its_view(cx: &mut TestA
         assert_eq!(view.row(), row());
         assert_eq!(view.scene().boxes.len(), 2);
         assert_eq!(view.transform(), target, "the zoom and pan come back too");
+        assert_eq!(
+            view.project().upgrade().as_ref(),
+            Some(&project),
+            "the tab keeps the project it was restored in"
+        );
     });
     store.read_with(cx, |store, _| assert!(store.active().is_some()));
 }

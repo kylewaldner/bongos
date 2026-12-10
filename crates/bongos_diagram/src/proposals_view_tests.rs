@@ -71,7 +71,7 @@ fn open_tab<'a>(
     });
     let (view, vcx) = cx.add_window_view({
         let task = task.to_path_buf();
-        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx)
+        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, gpui::WeakEntity::new_invalid(), cx)
     });
     vcx.run_until_parked();
     view.update_in(vcx, |view, window, cx| {

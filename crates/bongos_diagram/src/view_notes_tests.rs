@@ -207,7 +207,7 @@ fn open_tab<'a>(
         let (store, task_dir, task_id) =
             (store.clone(), task_dir.to_path_buf(), task_id.to_string());
         move |_, cx| {
-            let mut view = DiagramView::new(ViewRow::new(task_id, "flow"), task_dir, store, cx);
+            let mut view = DiagramView::new(ViewRow::new(task_id, "flow"), task_dir, store, gpui::WeakEntity::new_invalid(), cx);
             view.set_clock(shared);
             view.set_work_store(work);
             view

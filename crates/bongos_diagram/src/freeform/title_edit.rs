@@ -232,7 +232,12 @@ pub fn begin(
     });
     let blur = cx.subscribe_in(&editor, window, {
         let editor = editor.clone();
-        move |_, _, event: &EditorEvent, window, cx| {
+        move |this, _, event: &EditorEvent, window, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                // Typing dismisses the suggestions shown; a title ghost is made again for the
+                // new text.
+                this.clear_ghosts(cx);
+            }
             if matches!(event, EditorEvent::Blurred) {
                 // Deferred, so a click on the editor itself does not end the edit.
                 let editor = editor.clone();
@@ -271,6 +276,7 @@ pub fn commit_edit(view: &mut DiagramView, cx: &mut Context<DiagramView>) -> boo
     let Some(session) = view.freeform.title_edit.session.take() else {
         return false;
     };
+    view.set_title_ghost(None, cx);
     let text = session.editor.read(cx).text(cx);
     if text != session.original
         && view

@@ -184,7 +184,7 @@ fn open_tab<'a>(
     let (view, cx) = cx.add_window_view({
         let (task, store) = (task.to_path_buf(), store.clone());
         move |_, cx| {
-            let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx);
+            let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, gpui::WeakEntity::new_invalid(), cx);
             view.set_work_store(Some(work));
             view
         }
@@ -501,7 +501,7 @@ async fn the_outline_is_retried_when_a_work_store_appears_after_a_refusal_with_n
     });
     let (view, cx) = cx.add_window_view({
         let (task, store) = (task.clone(), store.clone());
-        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx)
+        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, gpui::WeakEntity::new_invalid(), cx)
     });
     cx.run_until_parked();
     assert!(!outline_path(&task, "flow").exists());

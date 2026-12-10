@@ -250,7 +250,7 @@ fn open<'a>(
     let task = seed(temp.path());
     let store = new_store(cx, &temp.path().join("state"));
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx);
+        let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, gpui::WeakEntity::new_invalid(), cx);
         view.set_clock(Arc::new(FakeClock::at_unix_seconds(DAY_ONE)));
         view
     });

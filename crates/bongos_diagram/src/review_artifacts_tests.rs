@@ -165,7 +165,7 @@ fn open_tab<'a>(
     });
     let task_dir = rig.task_dir.clone();
     let (view, vcx) = cx.add_window_view(move |_, cx| {
-        DiagramView::new(ViewRow::new(TASK, REVIEW_SLUG), task_dir, store, cx)
+        DiagramView::new(ViewRow::new(TASK, REVIEW_SLUG), task_dir, store, gpui::WeakEntity::new_invalid(), cx)
     });
     vcx.run_until_parked();
     (view, vcx)
