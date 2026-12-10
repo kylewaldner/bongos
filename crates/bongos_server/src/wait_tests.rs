@@ -322,6 +322,25 @@ async fn test_wait_buffer_context_in_a_second_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_abort_clean_closes_the_tab_of_the_invoking_window(cx: &mut TestAppContext) {
+    let (app_state, _) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let buffer = open_editor(&window, "a.txt", cx).await;
+    let outcome = register(&[&buffer], cx);
+
+    cx.dispatch_action(window.window.into(), Abort);
+    assert_eq!(outcome.await, Ok(WaitOutcome::Aborted));
+    cx.run_until_parked();
+
+    assert_eq!(
+        editor_count(&window, cx),
+        0,
+        "the invoking window's tab closed"
+    );
+    assert!(registry_is_empty(cx));
+}
+
+#[gpui::test]
 async fn test_outside_a_wait_buffer_both_echo(cx: &mut TestAppContext) {
     let (app_state, echoes) = init_test(cx).await;
     let window = open_window(&app_state, cx).await;
