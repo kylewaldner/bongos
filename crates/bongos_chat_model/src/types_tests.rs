@@ -27,9 +27,46 @@ fn write_skill(skills_root: &Path, name: &str, text: &str) {
 }
 
 #[test]
-fn five_types_are_shipped() {
+fn six_types_are_shipped() {
     let names: Vec<_> = SHIPPED_TYPES.iter().map(|shipped| shipped.name).collect();
-    assert_eq!(names, ["plan", "implement", "review", "thinking", "free"]);
+    assert_eq!(
+        names,
+        ["plan", "implement", "review", "thinking", "free", "publish"]
+    );
+    assert_eq!(HIDDEN_TYPES, [PUBLISH_TYPE]);
+}
+
+#[test]
+fn the_shipped_publish_type_only_runs_the_publish_skill() {
+    let root = seeded();
+    let resolved = resolve_in(&root, PUBLISH_TYPE, Agent::Claude).unwrap();
+    let config = &resolved.config;
+    assert_eq!(config.schema, 1);
+    assert!(!config.description.is_empty());
+    assert_eq!(config.layout, Layout::ChatOnly);
+    assert_eq!(config.skills, ["publish-diagram"]);
+    assert!(!config.task_context);
+    assert!(!config.review_context);
+    assert!(!config.thinking);
+    assert!(!config.artifacts);
+    assert!(config.extra.is_empty());
+    assert!(resolved.context.contains("publish-diagram skill"));
+    assert!(resolved.context.contains("do nothing else"));
+}
+
+#[test]
+fn find_skill_is_the_lookup_resolve_uses() {
+    let root = seeded();
+    let claude_home = root.path().join("claude-home");
+    assert_eq!(find_skill("publish-diagram", root.path(), &claude_home), None);
+    write_skill(&claude_home.join("skills"), "publish-diagram", "home");
+    let found = find_skill("publish-diagram", root.path(), &claude_home).unwrap();
+    assert_eq!(found.text, "home");
+    write_skill(&root.path().join(SKILLS_DIR), "publish-diagram", "root");
+    let found = find_skill("publish-diagram", root.path(), &claude_home).unwrap();
+    assert_eq!(found.text, "root");
+    assert_eq!(found.dir, root.path().join(SKILLS_DIR).join("publish-diagram"));
+    assert_eq!(find_skill("../plan", root.path(), &claude_home), None);
 }
 
 #[test]
@@ -99,6 +136,7 @@ fn every_shipped_type_parses_with_the_prd_values() {
         ("review", Layout::Dual, vec![], false, true, false),
     ];
     let root = seeded();
+    // `publish` has its own test.
     for (name, layout, skills, task_context, review_context, thinking) in expected {
         let resolved = resolve_in(&root, name, Agent::Claude).unwrap();
         let config = &resolved.config;
@@ -156,11 +194,14 @@ fn type_config_errors_name_the_file_and_line() {
 }
 
 #[test]
-fn seed_creates_the_five_directories_with_their_files() {
+fn seed_creates_the_six_directories_with_their_files() {
     let root = TempDir::new().unwrap();
     let types_root = root.path().join("nested").join("chat-types");
     let written = seed(&types_root).unwrap();
-    assert_eq!(written, ["plan", "implement", "review", "thinking", "free"]);
+    assert_eq!(
+        written,
+        ["plan", "implement", "review", "thinking", "free", "publish"]
+    );
     for shipped in SHIPPED_TYPES {
         for (file, text) in shipped.files {
             let on_disk = fs::read_to_string(types_root.join(shipped.name).join(file)).unwrap();
