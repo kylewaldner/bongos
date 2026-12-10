@@ -95,7 +95,8 @@ pub enum Skipped {
     ProjectNamesRepository { name: String },
     /// The folder of the project for the repository `name` already exists.
     FolderExists { name: String, folder: PathBuf },
-    /// The picked `path` cannot be added (blank, relative, not UTF-8 or not found), for
+    /// The picked `path` cannot be added (blank, relative, not UTF-8, not found, or through a
+    /// file or a symlink loop), for
     /// `reason`; it is not tried again.
     UnusablePick { path: PathBuf, reason: String },
 }
@@ -370,6 +371,11 @@ fn check_pick(path: &Path, home: &Path) -> PickCheck {
         Err(PathProblem::NotFound) => {
             return PickCheck::Unusable(format!("{text} was not found; it was not added"));
         }
+        Err(PathProblem::Unresolvable(why)) => {
+            return PickCheck::Unusable(format!(
+                "{text} could not be resolved ({why}); it was not added"
+            ));
+        }
         Err(problem) => {
             return PickCheck::Unreadable(format!("{text} could not be read: {problem}"));
         }
@@ -445,8 +451,10 @@ fn refuse(outcome: &mut SettingsOutcome, why: &str) -> anyhow::Error {
 
 /// Appends an entry to `work.repositories` in `text` for each pick not listed yet. The list is
 /// edited as text, so its comments, its other entries and their other fields stay byte for byte;
-/// it is made only when the key is absent. A list that is not one, or that has an entry without a
-/// text `name` and `path`, is refused rather than guessed at.
+/// it is made only when the key is absent. A list that is not one, that has an entry without a
+/// text `name` and `path`, or whose place in the text is ambiguous (a duplicated `work` or
+/// `work.repositories` key) or cannot be found, is refused rather than guessed at; so is an edit
+/// that would read back as anything but the old settings plus the new entries.
 fn append_repositories(
     text: &mut String,
     picks: &[PathBuf],
@@ -478,14 +486,26 @@ fn append_repositories(
             ));
         }
     };
-    if listed.is_some()
-        && settings::value_range_in_json_text(text, &REPOSITORIES_KEY_PATH).is_none()
-    {
-        return Err(refuse(
-            outcome,
-            "work.repositories appears more than once in the settings file",
-        ));
+    // serde keeps the last of two duplicate keys while a text edit finds the first, so the text
+    // must agree with what was parsed before anything is edited.
+    let location = settings::locate_value_in_json_text(text, &REPOSITORIES_KEY_PATH);
+    match (&location, listed.is_some()) {
+        (settings::ValueLocation::Duplicated, _) => {
+            return Err(refuse(
+                outcome,
+                "work or work.repositories appears more than once in the settings file",
+            ));
+        }
+        (settings::ValueLocation::Found(_), true)
+        | (settings::ValueLocation::Found(_) | settings::ValueLocation::Absent, false) => {}
+        _ => {
+            return Err(refuse(
+                outcome,
+                "work.repositories could not be located in the settings file's text",
+            ));
+        }
     }
+    let mut expected = document.clone();
     let mut existing = Vec::new();
     for entry in listed.into_iter().flatten() {
         let name = entry.get("name").and_then(Value::as_str);
@@ -527,35 +547,68 @@ fn append_repositories(
         return Ok(());
     }
 
+    let mut all_entries = listed.cloned().unwrap_or_default();
+    all_entries.extend(added.iter().cloned());
+    if let Some(root) = expected.as_object_mut() {
+        let work = root
+            .entry("work")
+            .or_insert_with(|| Value::Object(Default::default()));
+        if work.is_null() {
+            *work = Value::Object(Default::default());
+        }
+        if let Some(work) = work.as_object_mut() {
+            work.insert("repositories".into(), Value::Array(all_entries));
+        }
+    }
+
     let tab_size = settings::infer_json_indent_size(text);
+    let mut new_text = text.clone();
     if listed.is_none() {
         let (range, replacement) = settings::replace_value_in_json_text(
-            text,
+            &new_text,
             &REPOSITORIES_KEY_PATH,
             tab_size,
             Some(&Value::Array(added)),
             None,
         );
-        text.replace_range(range, &replacement);
-        return Ok(());
+        new_text.replace_range(range, &replacement);
+    } else {
+        for entry in &added {
+            let Some(list) = settings::value_range_in_json_text(&new_text, &REPOSITORIES_KEY_PATH)
+            else {
+                return Err(refuse(
+                    outcome,
+                    "work.repositories could not be located in the settings file's text",
+                ));
+            };
+            let (mut range, mut replacement) = settings::append_top_level_array_value_in_json_text(
+                &new_text[list.clone()],
+                entry,
+                tab_size,
+            );
+            // The append replaces the blank before `]`; keep it and insert before it instead.
+            if new_text[list.start + range.start..list.start + range.end]
+                .trim()
+                .is_empty()
+            {
+                range.end = range.start;
+                replacement.truncate(replacement.trim_end().len());
+            }
+            new_text.replace_range(
+                list.start + range.start..list.start + range.end,
+                &replacement,
+            );
+        }
     }
-    for entry in &added {
-        let Some(list) = settings::value_range_in_json_text(text, &REPOSITORIES_KEY_PATH) else {
-            return Err(refuse(
-                outcome,
-                "work.repositories could not be found in the settings file's text",
-            ));
-        };
-        let (range, replacement) = settings::append_top_level_array_value_in_json_text(
-            &text[list.clone()],
-            entry,
-            tab_size,
-        );
-        text.replace_range(
-            list.start + range.start..list.start + range.end,
-            &replacement,
-        );
+    // The edited text must read as the old settings plus the new entries and nothing else.
+    let reread: Option<Value> = settings::parse_json_with_comments(&new_text).ok();
+    if reread.as_ref() != Some(&expected) {
+        return Err(refuse(
+            outcome,
+            "work.repositories could not be located in the settings file's text",
+        ));
     }
+    *text = new_text;
     Ok(())
 }
 

@@ -151,12 +151,16 @@ fn health_reports_each_state_without_canonicalizing() {
 
 #[cfg(unix)]
 #[test]
-fn error_other_than_not_found_is_unreadable() {
+fn a_file_or_a_symlink_loop_on_the_way_is_unresolvable() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("file"), "x").unwrap();
     let error = normalize("file/child", dir.path(), dir.path()).unwrap_err();
-    assert!(matches!(error, PathProblem::Unreadable(_)), "{error:?}");
-    assert!(error.to_string().starts_with("Cannot read: "));
+    assert!(matches!(error, PathProblem::Unresolvable(_)), "{error:?}");
+    assert!(error.to_string().starts_with("Cannot resolve: "));
+    std::os::unix::fs::symlink(dir.path().join("b"), dir.path().join("a")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("a"), dir.path().join("b")).unwrap();
+    let error = normalize("a", dir.path(), dir.path()).unwrap_err();
+    assert!(matches!(error, PathProblem::Unresolvable(_)), "{error:?}");
     let health = health("~/file/child", dir.path());
     assert!(
         matches!(health, RepositoryHealth::Unreadable(_)),

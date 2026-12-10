@@ -781,3 +781,153 @@ async fn a_pick_through_a_symlink_or_dots_is_written_canonical(cx: &mut TestAppC
     );
     assert_eq!(entries(&harness).await.len(), 1);
 }
+
+/// Runs one pick against a settings file holding `existing` and asserts the write was refused for
+/// `cause`, with every byte kept and the marker left `applying`.
+async fn assert_refused(existing: &str, cause: &str, cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let alpha = harness.repository("alpha");
+    set_settings_file_with_errors(&harness, existing, cx).await;
+    let report = run(&harness, defaults_with(&[&alpha]), cx).await;
+    let steps: Vec<_> = report.failed.iter().map(|failed| &failed.step).collect();
+    assert_eq!(steps, [&FailedStep::Settings], "{existing}: {report:?}");
+    let message = &report.failed[0].message;
+    assert!(
+        message.contains(cause) && message.contains("nothing was written"),
+        "{existing}: {message}"
+    );
+    assert!(report.written.is_empty(), "{report:?}");
+    assert_eq!(
+        harness.settings_text().await.as_deref(),
+        Some(existing),
+        "every byte is kept"
+    );
+    assert_eq!(harness.project_count(), 0);
+    assert_eq!(harness.marker_state(), Some(MarkerState::Applying));
+}
+
+#[gpui::test]
+async fn a_duplicated_work_or_repositories_key_is_refused_byte_for_byte(cx: &mut TestAppContext) {
+    let old = "{ \"name\": \"old\", \"path\": \"~/old\" }";
+    for existing in [
+        format!(
+            "{{\n  \"work\": {{\n    \"repositories\": [\n      {old}\n    ],\n    \"repositories\": null\n  }}\n}}\n"
+        ),
+        format!(
+            "{{\n  \"work\": {{\n    \"repositories\": [\n      {old}\n    ]\n  }},\n  \"work\": {{}}\n}}\n"
+        ),
+        format!(
+            "{{\n  \"work\": {{\n    \"repositories\": [\n      {old}\n    ]\n  }},\n  \"work\": {{\n    \"repositories\": [\n      {old}\n    ]\n  }}\n}}\n"
+        ),
+    ] {
+        assert_refused(&existing, "appears more than once", cx).await;
+    }
+}
+
+#[gpui::test]
+async fn a_list_the_text_cannot_locate_is_refused_byte_for_byte(cx: &mut TestAppContext) {
+    // serde reads the escaped key as `work`; the text has no `"work"` key to edit.
+    let existing = "{\n  \"w\\u006frk\": {\n    \"repositories\": [\n      { \"name\": \"old\", \"path\": \"~/old\" }\n    ]\n  }\n}\n";
+    assert_refused(existing, "could not be located", cx).await;
+}
+
+/// Asserts `new` is `old` with text inserted at one place, where at most `replaced` was taken out.
+fn assert_only_inserted(old: &str, new: &str, replaced: &str) {
+    let prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let removed = &old.as_bytes()[prefix..old.len() - suffix];
+    assert!(
+        removed.is_empty() || removed == replaced.as_bytes(),
+        "only {replaced:?} may be replaced, but {:?} was:\nold: {old:?}\nnew: {new:?}",
+        String::from_utf8_lossy(removed)
+    );
+}
+
+#[gpui::test]
+async fn an_entry_is_added_to_every_list_shape_keeping_every_old_byte(cx: &mut TestAppContext) {
+    let odd = "{ \"name\": \"odd\", \"path\": \"~/a],b,[\" }";
+    let odd_list =
+        format!("{{\n  \"work\": {{\n    \"repositories\": [\n      {odd}\n    ]\n  }}\n}}\n");
+    let cases = [
+        (
+            "{\n  \"work\": {\n    \"repositories\": []\n  }\n}\n",
+            "",
+            0,
+        ),
+        (
+            "{\n  \"work\": {\n    \"repositories\": [\n    ]\n  }\n}\n",
+            "",
+            0,
+        ),
+        (
+            "{\n  \"work\": {\n    \"repositories\": null\n  }\n}\n",
+            "null",
+            0,
+        ),
+        ("{\n  \"work\": null\n}\n", "null", 0),
+        (
+            "{\n  \"work\": {\n    \"repositories\": [\n      { \"name\": \"old\", \"path\": \"~/old\" },\n    ]\n  }\n}\n",
+            "",
+            1,
+        ),
+        (odd_list.as_str(), "", 1),
+    ];
+    for (existing, replaced, kept) in cases {
+        let harness = harness(cx);
+        let alpha = harness.repository("alpha");
+        set_settings_file_with_errors(&harness, existing, cx).await;
+        let report = run(&harness, defaults_with(&[&alpha]), cx).await;
+        assert!(report.failed.is_empty(), "{existing}: {report:?}");
+        let text = harness.settings_text().await.unwrap();
+        assert_only_inserted(existing, &text, replaced);
+        let value = settings_value(&harness).await;
+        let list = value["work"]["repositories"].as_array().unwrap();
+        assert_eq!(list.len(), kept + 1, "{text}");
+        assert_eq!(list[kept]["name"], "alpha", "{text}");
+        assert_eq!(list[kept]["path"], text_of(&alpha).as_str(), "{text}");
+        if kept == 1 && existing.contains("odd") {
+            assert_eq!(list[0]["path"], "~/a],b,[");
+        }
+        assert_eq!(harness.marker_state(), Some(MarkerState::Done));
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_pick_through_a_file_or_a_symlink_loop_is_skipped_for_good(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let file = harness.path().join("file");
+    std::fs::write(&file, "x").unwrap();
+    let through_file = file.join("child");
+    let looped = harness.path().join("loop-a");
+    std::os::unix::fs::symlink(harness.path().join("loop-b"), &looped).unwrap();
+    std::os::unix::fs::symlink(&looped, harness.path().join("loop-b")).unwrap();
+    let report = run(&harness, defaults_with(&[&through_file, &looped]), cx).await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    let skipped: Vec<_> = report
+        .skipped
+        .iter()
+        .map(|skipped| match skipped {
+            Skipped::UnusablePick { path, .. } => path.clone(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(skipped, [through_file, looped]);
+    assert_eq!(harness.settings_text().await, None);
+    assert_eq!(
+        harness.marker_state(),
+        Some(MarkerState::Done),
+        "a pick that can never be resolved is not retried"
+    );
+}
