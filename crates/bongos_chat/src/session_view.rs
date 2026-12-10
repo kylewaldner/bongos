@@ -104,9 +104,13 @@ impl ChatViews {
         workspace::SessionProjects::enabled(cx)
     }
 
-    /// The session view that shows `chat_id` now, if one does.
+    /// The session view that shows `chat_id` now, if one does: its window is still open.
     pub fn holder(chat_id: &str, cx: &App) -> Option<Entity<SessionView>> {
-        cx.try_global::<Self>()?.claims.get(chat_id)?.0.upgrade()
+        let (view, window) = cx.try_global::<Self>()?.claims.get(chat_id)?;
+        if !cx.windows().contains(window) {
+            return None;
+        }
+        view.upgrade()
     }
 }
 

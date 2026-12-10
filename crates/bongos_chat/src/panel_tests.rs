@@ -754,6 +754,7 @@ async fn test_closing_window_two_leaves_the_chat_showable_in_window_one(cx: &mut
     two.update(|window, _| window.remove_window());
     drop((panel_two, workspace_two));
     two.run_until_parked();
+    cx.run_until_parked();
     assert!(cx.update(|cx| crate::ChatViews::holder(&id, cx).is_none()));
 
     let session_one = show(&panel_one, &id, &mut one);
