@@ -110,7 +110,7 @@ pub use store::{
     MAX_RETRIES, OLD_WORKTREE_NOTICE_KEY, Stats, WATCH_LATENCY, WorkCommand, WorkStore,
     WorkStoreEvent, WriteError,
 };
-pub use text_views::{open_file_at_line, open_following_text};
+pub use text_views::{open_file_at_line, open_following_text, open_read_only_text};
 pub use wait_arrival::{ItemArrival, item_arrival, task_arrival};
 pub use working_copy_commands::{
     change_at_point, edit_in_working_copy, land_with_mark, working_copy_open_path,
