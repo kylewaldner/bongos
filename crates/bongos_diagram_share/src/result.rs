@@ -134,11 +134,11 @@ pub fn parse(
         }
     };
 
-    if number("schema")? != Some(u64::from(SCHEMA)) {
-        return Err(ResultError::Schema);
-    }
     if text("nonce")? != Some(request.nonce.as_str()) {
         return Err(ResultError::Nonce);
+    }
+    if number("schema")? != Some(u64::from(SCHEMA)) {
+        return Err(ResultError::Schema);
     }
     let found = number("skill_version")?.unwrap_or(0);
     let found = u32::try_from(found).unwrap_or(u32::MAX);
@@ -196,6 +196,10 @@ pub fn parse(
 
 fn check_url(url: &str, policy: &UrlPolicy) -> Result<(), ResultError> {
     let parsed = Url::parse(url).map_err(|_| ResultError::NotHttps)?;
+    // Only the canonical form passes: no padding, odd case, or dropped default port.
+    if parsed.as_str() != url {
+        return Err(ResultError::NotHttps);
+    }
     if parsed.scheme() != "https" {
         return Err(ResultError::NotHttps);
     }
@@ -350,8 +354,109 @@ mod tests {
     }
 
     #[test]
-    fn host_is_case_insensitive() {
-        assert!(run(&ok("created", "https://CLAUDE.ai/a"), RequestMode::Create).is_ok());
+    fn host_case_is_not_canonical() {
+        assert_eq!(
+            run(&ok("created", "https://CLAUDE.ai/a"), RequestMode::Create),
+            Err(ResultError::NotHttps)
+        );
+    }
+
+    #[test]
+    fn hostile_urls_are_rejected() {
+        let create = |u: &str| run(&ok("created", u), RequestMode::Create);
+        // A non-default port is a host problem; the default port is not canonical.
+        assert_eq!(
+            create("https://claude.ai:8443/a"),
+            Err(ResultError::HostNotAllowed)
+        );
+        assert_eq!(
+            create("https://claude.ai:443/a"),
+            Err(ResultError::NotHttps)
+        );
+        assert_eq!(
+            create("https://u:p@claude.ai/a"),
+            Err(ResultError::HostNotAllowed)
+        );
+        assert_eq!(
+            create("https://claude.ai.evil.com/a"),
+            Err(ResultError::HostNotAllowed)
+        );
+        assert_eq!(
+            create("https://evil.com/claude.ai"),
+            Err(ResultError::HostNotAllowed)
+        );
+        assert_eq!(
+            create("https://evil.com/?claude.ai"),
+            Err(ResultError::HostNotAllowed)
+        );
+        assert_eq!(
+            create("https://claude.ai./a"),
+            Err(ResultError::HostNotAllowed)
+        );
+        assert_eq!(create("ftp://claude.ai/a"), Err(ResultError::NotHttps));
+        assert_eq!(create("javascript:alert(1)"), Err(ResultError::NotHttps));
+        assert_eq!(create("data:text/html,hi"), Err(ResultError::NotHttps));
+        for odd in [
+            " https://claude.ai/a",
+            "\\thttps://claude.ai/a",
+            "https://claude.ai/a ",
+            "https:claude.ai/a",
+            "HTTPS://claude.ai/a",
+            "https://claude.ai",
+        ] {
+            assert_eq!(create(odd), Err(ResultError::NotHttps), "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn mode_and_shape_mismatches() {
+        let mode = || RequestMode::Delete {
+            url: "https://claude.ai/a/1".into(),
+        };
+        assert_eq!(
+            run(&ok("deleted", "https://claude.ai/a/2"), mode()),
+            Err(ResultError::UrlChanged)
+        );
+        assert_eq!(
+            run(&ok("created", "https://claude.ai/a/1"), update()),
+            Err(ResultError::ActionMismatch)
+        );
+        for text in ["[]", "1", "\"x\"", "null"] {
+            assert_eq!(run(text, RequestMode::Create), Err(ResultError::Malformed));
+        }
+        let base = ok("created", "https://claude.ai/a");
+        assert_eq!(
+            run(&base.replace("\"ok\"", "\"weird\""), RequestMode::Create),
+            Err(ResultError::Malformed)
+        );
+        let err_no_reason = r#"{"schema":1,"skill_version":1,"nonce":"n1","status":"error"}"#;
+        assert_eq!(
+            run(err_no_reason, RequestMode::Create),
+            Ok(SkillOutcome::Failed {
+                reason: "the skill reported an error".into()
+            })
+        );
+        assert_eq!(
+            run(
+                &base.replace("\"https://claude.ai/a\"", "5"),
+                RequestMode::Create
+            ),
+            Err(ResultError::Malformed)
+        );
+        assert_eq!(
+            run(&base.replace("\"n1\"", "5"), RequestMode::Create),
+            Err(ResultError::Malformed)
+        );
+        // Another run's file is a nonce error even when its schema differs.
+        assert_eq!(
+            run(
+                &base
+                    .replace("\"n1\"", "\"old\"")
+                    .replace("\"schema\":1", "\"schema\":9"),
+                RequestMode::Create
+            ),
+            Err(ResultError::Nonce)
+        );
     }
 
     #[test]

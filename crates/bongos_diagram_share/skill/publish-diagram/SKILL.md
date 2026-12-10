@@ -25,6 +25,7 @@ On success:
 ```
 
 `action` is `created`, `updated` or `deleted` to match the mode. For `updated` and `deleted`, `url` is the request's url.
+`url` must be the full canonical https url exactly as published, with a path (for example `https://claude.ai/...`), no spaces, no default port, lowercase host; anything else is rejected.
 
 On any failure:
 
