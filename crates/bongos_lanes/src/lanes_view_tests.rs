@@ -137,6 +137,7 @@ fn the_dry_run_prints_its_lines_and_writes_nothing() {
 
     let text = dry_run_buffer(
         &DryRunInputs {
+            project: "p",
             graph: &fixture.graph,
             state: &state,
             table: &fixture.table,
@@ -166,7 +167,12 @@ fn the_dry_run_prints_its_lines_and_writes_nothing() {
 struct Lines;
 
 impl PickExtension for Lines {
-    fn explain(&self, _state: &LanesState) -> Vec<String> {
+    fn explain(
+        &self,
+        _project: &str,
+        _state: &LanesState,
+        _table: &bongos_lanes_model::LaneTable,
+    ) -> Vec<String> {
         vec!["pool gpu: 1 of 1 in use".to_string()]
     }
 }
@@ -177,6 +183,7 @@ fn extension_explain_lines_come_before_the_summary_line() {
     let extensions: Vec<Arc<dyn PickExtension>> = vec![Arc::new(Lines)];
     let text = dry_run_buffer(
         &DryRunInputs {
+            project: "p",
             graph: &fixture.graph,
             state: &fixture.state,
             table: &fixture.table,
@@ -192,7 +199,9 @@ fn extension_explain_lines_come_before_the_summary_line() {
 
 fn pool_text(reason: &WaitReason) -> Option<String> {
     match reason {
-        WaitReason::Pool { name } => Some(format!("waits for a slot in {name} (2 of 2 in use)")),
+        WaitReason::Pool { name, .. } => {
+            Some(format!("waits for a slot in {name} (2 of 2 in use)"))
+        }
         _ => None,
     }
 }
@@ -203,6 +212,7 @@ fn status_with_pool_wait() -> LanesStatus {
         state: LaneState::Waiting,
         reason: Some(WaitReason::Pool {
             name: "gpu".to_string(),
+            detail: String::new(),
         }),
         task: Some(TaskId::new("usage")),
         pause_requested: false,
@@ -226,7 +236,10 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
     let mut formatters = WaitTextFormatters::default();
     let plain = WaitTextFormatters::default();
     assert_eq!(
-        plain.text(&WaitReason::Pool { name: "gpu".into() }),
+        plain.text(&WaitReason::Pool {
+            name: "gpu".into(),
+            detail: String::new(),
+        }),
         "waits for pool gpu"
     );
     formatters.add(pool_text);
@@ -249,6 +262,7 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
         &RowFacts {
             goal: &|_| Some("Usage events".to_string()),
             run_lifecycle: &|_| None,
+            exemption: &|_| String::new(),
         },
         None,
         &formatters,
@@ -263,7 +277,10 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
 fn the_registry_is_global(cx: &mut TestAppContext) {
     cx.update(|cx| {
         WaitTextFormatters::register(pool_text, cx);
-        let text = WaitTextFormatters::global(cx).text(&WaitReason::Pool { name: "q".into() });
+        let text = WaitTextFormatters::global(cx).text(&WaitReason::Pool {
+            name: "q".into(),
+            detail: String::new(),
+        });
         assert!(text.starts_with("waits for a slot in q"));
     });
 }
@@ -305,6 +322,7 @@ fn the_rows_have_a_header_idle_reason_and_a_needs_you_listing() {
         &RowFacts {
             goal: &|task| Some(format!("goal {task}")),
             run_lifecycle: &|_| None,
+            exemption: &|_| String::new(),
         },
         Some(&dry),
         &formatters,
@@ -341,7 +359,7 @@ fn the_summary_lists_the_table_sections_and_the_handover_note(cx: &mut TestAppCo
     cx.update(|cx| {
         SummarySections::register(Arc::new(PoolSection), cx);
         let sections = SummarySections::sections(cx);
-        let none = summary_text(&SummaryInputs::default(), &[], cx);
+        let none = summary_text(&SummaryInputs::default(), &[], &Default::default(), cx);
         assert!(none.starts_with("no lane table: one lane takes every eligible task"));
 
         let inputs = SummaryInputs {
@@ -356,7 +374,7 @@ fn the_summary_lists_the_table_sections_and_the_handover_note(cx: &mut TestAppCo
             },
             ..SummaryInputs::default()
         };
-        let text = summary_text(&inputs, &sections, cx);
+        let text = summary_text(&inputs, &sections, &Default::default(), cx);
         assert!(text.contains("  3 build, from project profile invoicing"));
         assert!(text.contains("pools:\n  gpu: 2 slots"));
         assert!(text.contains("this window becomes its client"));
@@ -531,6 +549,7 @@ workflow = "ship"
         profile: Some(Arc::new(profile)),
         ungated: [("ship".to_string(), vec!["merge".to_string()])].into(),
         within: Some("0193".to_string()),
+        project_unattended: None,
     };
     let inputs = crate::summary_inputs(&table, HandoverNote::default(), &context);
     let counts: Vec<_> = inputs
@@ -591,4 +610,164 @@ fn the_time_in_job_reads_from_the_given_clock() {
         Some("0s")
     );
     assert_eq!(time_in_job("yesterday", now), None);
+}
+
+fn cannot_arrive(text: &str) -> bongos_work::ItemArrival {
+    bongos_work::ItemArrival {
+        value: "cannot_arrive",
+        text: format!("cannot arrive: {text} (as of 4 s ago)"),
+        chain: Some("Usage events waits for a gate".to_string()),
+        since: 1_000,
+        as_of: 6_000,
+    }
+}
+
+fn stub_arrival(task: &TaskId) -> Option<bongos_work::ItemArrival> {
+    (task.0 == "usage" || task.0 == "invoice").then(|| cannot_arrive("stuck"))
+}
+
+#[test]
+fn the_status_arrival_object_has_every_key_and_is_absent_without_a_graph() {
+    let status = status_with_pool_wait();
+    let formatters = WaitTextFormatters::default();
+    let facts = StatusFacts {
+        project: "p",
+        split: None,
+        goal: &|_| None,
+        run_lifecycle: &|_| None,
+        waits_on_landing: &|_| false,
+    };
+    let doc =
+        crate::status_doc::status_doc_with_arrivals(&status, &facts, &formatters, &stub_arrival);
+    assert_eq!(doc["schema"], "lanes-status 1");
+    let arrival = doc["lanes"][0]["arrival"].as_object().unwrap();
+    let mut keys: Vec<&str> = arrival.keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["as_of", "chain", "since", "text", "value"]);
+    assert_eq!(arrival["value"], "cannot_arrive");
+    assert_eq!(arrival["text"], "cannot arrive: stuck (as of 4 s ago)");
+    assert_eq!(arrival["chain"], "Usage events waits for a gate");
+    assert_eq!(arrival["since"], 1_000);
+    assert_eq!(arrival["as_of"], 6_000);
+
+    // No graph, or the setting off: the key is absent, not null.
+    let plain = status_doc_with(&status, &facts, &formatters);
+    assert!(
+        !plain["lanes"][0]
+            .as_object()
+            .unwrap()
+            .contains_key("arrival")
+    );
+    let unknown =
+        crate::status_doc::status_doc_with_arrivals(&status, &facts, &formatters, &|_| None);
+    assert_eq!(unknown, plain);
+}
+
+#[test]
+fn the_rows_append_the_arrival_to_a_waiting_lane_and_an_idle_lane_and_are_unchanged_without() {
+    let fixture = fixture();
+    let dry = explain(
+        &fixture.graph,
+        &fixture.state,
+        &fixture.table,
+        &fixture.options,
+    );
+    let formatters = WaitTextFormatters::default();
+    let mut status = status_with_pool_wait();
+    status.lanes.push(LaneStatus {
+        id: LaneId::new("build", 3),
+        state: LaneState::Idle,
+        reason: None,
+        task: None,
+        pause_requested: false,
+        stop_requested: false,
+        asked: None,
+        job: None,
+        jobs_done: 0,
+    });
+    let facts = RowFacts {
+        goal: &|_| None,
+        run_lifecycle: &|_| None,
+        exemption: &|_| String::new(),
+    };
+    let plain = lanes_view_rows(&status, &facts, Some(&dry), &formatters);
+    let with = crate::lanes_rows::lanes_view_rows_with(
+        &status,
+        &facts,
+        Some(&dry),
+        &formatters,
+        &stub_arrival,
+    );
+    let none =
+        crate::lanes_rows::lanes_view_rows_with(&status, &facts, Some(&dry), &formatters, &|_| {
+            None
+        });
+    assert_eq!(none, plain);
+    let waiting = with.rows[0].reason.clone().unwrap();
+    assert_eq!(
+        waiting,
+        format!(
+            "{} - cannot arrive: stuck (as of 4 s ago)\nUsage events waits for a gate",
+            plain.rows[0].reason.as_deref().unwrap()
+        )
+    );
+    let idle = with.rows[1].reason.clone().unwrap();
+    assert!(
+        idle.starts_with(plain.rows[1].reason.as_deref().unwrap()),
+        "{idle}"
+    );
+    assert!(idle.ends_with("\nUsage events waits for a gate"), "{idle}");
+}
+
+#[test]
+fn the_idle_reason_shows_the_worst_arrival_not_the_first() {
+    let waiting = |task: &str| bongos_lanes_model::Waiting {
+        task: TaskId(task.to_string()),
+        reason: WaitReason::Dependency {
+            on: TaskId("base".to_string()),
+            progress: String::new(),
+        },
+    };
+    let reasons = [waiting("early"), waiting("late")];
+    let arrivals = |task: &TaskId| match task.0.as_str() {
+        "early" => Some(bongos_work::ItemArrival {
+            value: "will_arrive",
+            text: "will arrive: base runs (as of 4 s ago)".to_string(),
+            chain: None,
+            since: 1_000,
+            as_of: 6_000,
+        }),
+        "late" => Some(cannot_arrive("late is stuck")),
+        _ => None,
+    };
+    let reason =
+        crate::dry_run::nothing_reason_with(&reasons, &WaitTextFormatters::default(), &arrivals);
+    assert_eq!(
+        reason,
+        "nothing eligible: 2 tasks wait for dependencies - cannot arrive: late is stuck \
+         (as of 4 s ago)\nUsage events waits for a gate"
+    );
+}
+
+#[test]
+fn the_dry_run_appends_the_arrival_under_each_waiting_task() {
+    let fixture = fixture();
+    let dry = explain(
+        &fixture.graph,
+        &fixture.state,
+        &fixture.table,
+        &fixture.options,
+    );
+    let formatters = WaitTextFormatters::default();
+    let plain = dry_run_text(&fixture.graph, &dry, &[], &formatters);
+    let with =
+        crate::dry_run::dry_run_text_with(&fixture.graph, &dry, &[], &formatters, &stub_arrival);
+    let none = crate::dry_run::dry_run_text_with(&fixture.graph, &dry, &[], &formatters, &|_| None);
+    assert_eq!(none, plain);
+    assert!(
+        with.contains(
+            " - cannot arrive: stuck (as of 4 s ago)\n    Usage events waits for a gate\n"
+        ),
+        "{with}"
+    );
 }

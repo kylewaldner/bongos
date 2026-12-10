@@ -44,6 +44,10 @@
 //! - Checks nodes: a `no_verdict` result with no route for it holds the run on that key
 //!   (`check had no verdict`) instead of failing it, and a resume reruns just that key. A routed
 //!   `no_verdict` routes like any result; `fail` is an ordinary result, never a failure.
+//! - Environment waits: a run with an open environment wait gets no command. A key whose wait
+//!   cleared is ready to start again whatever its last try says, and the failure the wait
+//!   answered does not count against `retries`. Whether an environment failure waits is the
+//!   runtime's (a setting); this module only reads the waits the log records.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -360,6 +364,10 @@ pub fn step(
         || state.ended.is_some()
         || state.halted
         || !state.held.is_empty()
+        || !state.env_waits.is_empty()
+        || !state.questions.is_empty()
+        || !state.blocked.is_empty()
+        || !state.prereq_waits.is_empty()
     {
         return Vec::new();
     }
@@ -479,6 +487,7 @@ fn outcome_name(outcome: Outcome) -> &'static str {
         Outcome::Pr => "pr",
         Outcome::Document => "document",
         Outcome::Tasks => "tasks",
+        Outcome::MergedPr => "merged_pr",
     }
 }
 
@@ -571,17 +580,31 @@ pub fn check_fresh_retry(
         let Some(old_node) = old.node(name) else {
             continue;
         };
-        for field in &old_node.output {
-            match new_node.output.iter().find(|new| new.name == field.name) {
+        for field in old_node.schema.fields() {
+            match new_node
+                .schema
+                .fields()
+                .iter()
+                .find(|new| new.name == field.name)
+            {
                 None => return refuse(format!("drops output field '{}' of '{name}'", field.name)),
-                Some(new) if !compatible(&field.field_type, &new.field_type) => {
+                Some(new)
+                    if !compatible(&field.field_type, &new.field_type)
+                        || (field.field_type == FieldType::Data
+                            && subschema(&old_node.schema, &field.name)
+                                != subschema(&new_node.schema, &field.name)) =>
+                {
                     return refuse(format!("changes output field '{}' of '{name}'", field.name));
                 }
                 Some(_) => {}
             }
         }
-        for field in &new_node.output {
-            let known = old_node.output.iter().any(|old| old.name == field.name);
+        for field in new_node.schema.fields() {
+            let known = old_node
+                .schema
+                .fields()
+                .iter()
+                .any(|old| old.name == field.name);
             if !known && !field.optional {
                 return refuse(format!(
                     "adds required output field '{}' to '{name}'",
@@ -591,6 +614,11 @@ pub fn check_fresh_retry(
         }
     }
     Ok(())
+}
+
+/// The schema of one top-level property in a node's document.
+fn subschema<'a>(schema: &'a crate::schema::OutputSchema, name: &str) -> Option<&'a Value> {
+    schema.document().get("properties")?.get(name)
 }
 
 fn compatible(old: &FieldType, new: &FieldType) -> bool {
@@ -603,9 +631,15 @@ fn compatible(old: &FieldType, new: &FieldType) -> bool {
 }
 
 /// Whether a failure with this reason is retried automatically. Not retried: failures a rerun of
-/// the same key cannot change (routing, bounds, width, outcomes, a merge conflict), and those that
-/// are Kyle's or the engine's decision (a cancelled gate, an interruption not resumed), and a post
-/// that did not go through, since it may have been sent.
+/// the same key cannot change (routing, bounds, width, outcomes, a merge conflict, a merge that
+/// merged only some repositories), and those that are Kyle's or the engine's decision (a cancelled
+/// gate, an interruption not resumed, a missing OS sandbox that needs or got an answer), a pool
+/// request refused (an undeclared pool, a kind clash or a deadlock, which an immediate rerun meets
+/// again), and a post that did not go through, since it may have been sent.
+///
+/// Environment failures keep the answer they had before the class existed (retried, as any
+/// failure a rerun may change). When environment waits are on, the runtime records a wait for
+/// every environment failure before the scheduler sees it, so none of them is retried then.
 pub fn is_retried(reason: FailureReason) -> bool {
     !matches!(
         reason,
@@ -617,6 +651,11 @@ pub fn is_retried(reason: FailureReason) -> bool {
             | FailureReason::GateCancelled
             | FailureReason::InterruptedNotResumed
             | FailureReason::PostNotSent
+            | FailureReason::SandboxRequired
+            | FailureReason::SandboxRefused
+            | FailureReason::GraphEditRefused
+            | FailureReason::PartlyMerged
+            | FailureReason::PoolRefused
     )
 }
 
@@ -835,6 +874,10 @@ impl<'a> Walk<'a> {
         if self.state.open_gates.contains_key(key) {
             return Status::Gated;
         }
+        // Its environment wait cleared: it reruns from its start, whatever its last try says.
+        if self.state.env_cleared.contains(key) {
+            return Status::Ready;
+        }
         let indices = self.finishes.get(key).map(Vec::as_slice).unwrap_or(&[]);
         let Some(&last) = indices.last() else {
             return self.before_first_try(key, node);
@@ -873,22 +916,39 @@ impl<'a> Walk<'a> {
         failure: &Failure,
     ) -> Status {
         let floor = self.state.retry_floors.get(key).copied().unwrap_or(0);
+        // A failure an environment wait answered, or a try stopped as uncounted, is not counted
+        // against `retries`.
         let failures: Vec<&Failure> = indices
             .iter()
-            .filter_map(|index| self.state.finished[*index].failure.as_ref())
+            .filter_map(|index| {
+                let failure = self.state.finished[*index].failure.as_ref()?;
+                Some((*index, failure))
+            })
             .skip(floor)
+            .filter(|(index, _)| !self.state.env_waited_finishes.contains(index))
+            .filter(|(index, _)| !self.state.finished[*index].stop.uncounted)
+            .map(|(_, failure)| failure)
             .collect();
-        // No failure since a retry step's floor: the step's start gate was approved and the new
-        // try has not started yet, whatever the reason of the failure it reruns.
-        if failures.is_empty() {
+        // No failed try since a retry step's floor: the step's start gate was approved and the new
+        // try has not started yet, whatever the reason of the failure it reruns. Counted before the
+        // environment-wait and uncounted filters, which may leave `failures` empty without a retry
+        // step.
+        let failed_since_floor = indices
+            .iter()
+            .filter(|index| self.state.finished[**index].failure.is_some())
+            .count()
+            > floor;
+        if !failed_since_floor {
             return Status::Ready;
         }
+        let last = *indices.last().unwrap_or(&0);
+        // A stop that holds the retry fails the branch whatever the budget says.
+        let held = self.state.finished[last].stop.hold_retry;
         let retries = retries_of(self.definition, node, self.limits);
-        if is_retried(failure.reason) && failures.len() <= retries {
+        if !held && is_retried(failure.reason) && failures.len() <= retries {
             return Status::Ready;
         }
         let every_try_hit = failures.iter().all(|each| each.reason == failure.reason);
-        let last = *indices.last().unwrap_or(&0);
         Status::Failed(
             last,
             Failure::after_retries(
@@ -936,7 +996,12 @@ impl<'a> Walk<'a> {
                 result.extend(edit.clone());
             }
         }
-        let typed = match schema::check(&node.output, &value) {
+        // The engine-owned fields (`bongos_*`) the runner keeps beside the declared ones are never
+        // routed on, and the definition's schema does not name them.
+        if let Value::Object(result) = &mut value {
+            result.retain(|name, _| !name.starts_with(schema::ENGINE_FIELD_PREFIX));
+        }
+        let typed = match schema::check(&node.schema, &value) {
             Ok(typed) => typed,
             Err(detail) => {
                 let failure =

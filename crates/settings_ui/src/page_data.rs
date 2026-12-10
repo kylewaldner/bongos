@@ -67,7 +67,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     vec![
         general_page(cx),
         appearance_page(),
-        keymap_page(),
+        keymap_page(cfg!(target_os = "macos")),
         editor_page(),
         languages_and_tools_page(cx),
         search_and_files_page(),
@@ -79,14 +79,34 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         collaboration_page(),
         ai_page(cx),
         network_page(),
-        work_page(
+        work_page_with(
             bongos_linear::sync::token_is_set(cx),
+            bongos_notion::token_is_set(cx),
             confinement_switches(cx),
+            bongos_pools::effective_settings(cx),
+            bongos_supervision::settings_rows::settings_rows(cx),
         ),
         project_repository_page(),
+        review_page(),
+        diagram_page(),
         chats_page(),
         developer_page(cx),
     ]
+}
+
+/// The lines of the approval statement for a platform, whether its sandbox can run, and whether
+/// agent steps are confined.
+fn platform_statement(
+    platform: bongos_confine::Platform,
+    sandbox: bool,
+    agent_steps: bool,
+) -> Vec<&'static str> {
+    let platform = match platform {
+        bongos_confine::Platform::Linux => bongos_approvals_model::Platform::Linux,
+        bongos_confine::Platform::MacOs => bongos_approvals_model::Platform::MacOs,
+        bongos_confine::Platform::Other => bongos_approvals_model::Platform::Other,
+    };
+    bongos_approvals_model::promise(platform, sandbox, agent_steps)
 }
 
 /// `(confinement.agent_steps, confinement.task_checks)` as the settings now stand. The notes of
@@ -104,7 +124,29 @@ pub(crate) fn confinement_switches(cx: &App) -> (bool, bool) {
     )
 }
 
-fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> SettingsPage {
+#[cfg(test)]
+fn work_page(
+    token_set: bool,
+    notion_token_set: bool,
+    switches: (bool, bool),
+    effective: Option<bongos_pools::EffectiveLines>,
+) -> SettingsPage {
+    work_page_with(
+        token_set,
+        notion_token_set,
+        switches,
+        effective,
+        Default::default(),
+    )
+}
+
+fn work_page_with(
+    token_set: bool,
+    notion_token_set: bool,
+    (agent_steps, task_checks): (bool, bool),
+    effective: Option<bongos_pools::EffectiveLines>,
+    supervision: bongos_supervision_model::settings_rows::SettingsRows,
+) -> SettingsPage {
     fn work_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Work"),
@@ -172,8 +214,27 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
         ]
     }
 
-    fn thresholds_and_repositories_section() -> [SettingsPageItem; 3] {
+    fn thresholds_and_repositories_section() -> [SettingsPageItem; 5] {
         [
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Cross-task dependencies",
+                description: "Allow a task to depend on a task elsewhere in the tree.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("work.cross_task_edges"),
+                    pick: |settings_content| {
+                        settings_content.work.as_ref()?.cross_task_edges.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .work
+                            .get_or_insert_default()
+                            .cross_task_edges = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Stale After Days",
                 description: "Days without activity after which an open project or one-off is stale.",
@@ -215,6 +276,29 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
                     original_window
                         .update(cx, |_workspace, original_window, cx| {
                             if let Ok(action) = cx.build_action(WORK_ADD_REPOSITORY, None) {
+                                original_window.dispatch_action(action, cx);
+                            }
+                            original_window.activate_window();
+                        })
+                        .ok();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Project profile".into(),
+                description: Some(
+                    "The project profile active on this machine: what is installed, the last verify, the values it sets and what changed since the install."
+                        .into(),
+                ),
+                button_text: "Show Project Profile".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            if let Ok(action) = cx.build_action(PROJECT_PROFILE_STATUS, None) {
                                 original_window.dispatch_action(action, cx);
                             }
                             original_window.activate_window();
@@ -1005,6 +1089,145 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
         ]
     }
 
+    /// A line of text under a section: the project's values, which only its definitions change.
+    fn text(title: String) -> SettingsPageItem {
+        SettingsPageItem::ActionLink(ActionLink {
+            title: title.into(),
+            description: None,
+            button_text: "".into(),
+            on_click: Arc::new(|_, _, _| {}),
+            files: USER,
+        })
+    }
+
+    /// The project's effective values of one section, each with the layer it comes from.
+    fn effective_items(
+        project: Option<&str>,
+        lines: &[String],
+        nothing: &'static str,
+    ) -> Vec<SettingsPageItem> {
+        let Some(project) = project else {
+            return vec![text("Focused project: none open".to_string())];
+        };
+        let mut items = vec![text(format!(
+            "Effective for project {project} (read-only here; its definitions set them):"
+        ))];
+        if lines.is_empty() {
+            items.push(text(nothing.to_string()));
+        }
+        items.extend(lines.iter().map(|line| text(line.clone())));
+        items
+    }
+
+    macro_rules! pools_item {
+        ($section:ident, $title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!(stringify!($section), ".", stringify!($key))),
+                    pick: |settings_content| settings_content.$section.as_ref()?.$key.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.$section.get_or_insert_default().$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn pools_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Pools"),
+            pools_item!(
+                pools,
+                "Enable Pools",
+                "Whether pools, queues, triggers and lane job hooks are on. A project declares its pools, queues and triggers in its definitions; with nothing declared nothing waits. The other settings are edited in settings.json.",
+                enabled
+            ),
+            pools_item!(
+                pools,
+                "Poll Interval",
+                "Milliseconds between two looks at a pool a request waits on.",
+                poll_interval_ms
+            ),
+            pools_item!(
+                pools,
+                "Guard Interval Seconds",
+                "Seconds between two readings of a pool's guard.",
+                guard_interval_seconds
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.pools.as_slice()),
+            "No pool is declared; nothing waits.",
+        ));
+        items
+    }
+
+    fn queues_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Queues"),
+            pools_item!(
+                queues,
+                "Max Attempts",
+                "Attempts at an item when its queue sets no max_attempts.",
+                max_attempts
+            ),
+            pools_item!(
+                queues,
+                "Failures Kept",
+                "Failures kept with each item.",
+                failures_kept
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.queues.as_slice()),
+            "No queue is declared.",
+        ));
+        items
+    }
+
+    fn triggers_section(effective: Option<&bongos_pools::EffectiveLines>) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Triggers"),
+            pools_item!(
+                triggers,
+                "Keep Host Alive",
+                "Whether the engine host keeps running while a trigger may still fire.",
+                keep_host_alive
+            ),
+            pools_item!(
+                triggers,
+                "Scheduled Tolerance Minutes",
+                "Minutes after its time a missed timer still fires.",
+                scheduled_tolerance_minutes
+            ),
+            pools_item!(
+                triggers,
+                "History Limit",
+                "Firings kept in each trigger's history.",
+                history_limit
+            ),
+            pools_item!(
+                triggers,
+                "Preflight Timeout Seconds",
+                "Seconds the checks before a scheduled firing may take.",
+                preflight_timeout_seconds
+            ),
+        ];
+        items.extend(effective_items(
+            effective.map(|effective| effective.project.as_str()),
+            effective.map_or(&[][..], |effective| effective.triggers.as_slice()),
+            "No trigger is declared; none fires.",
+        ));
+        items
+    }
+
     fn lanes_section() -> [SettingsPageItem; 10] {
         macro_rules! lanes_item {
             ($title:expr, $description:expr, $key:ident) => {
@@ -1109,6 +1332,12 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
             bongos_confine::Platform::current(),
             bongos_confine::sandbox_availability(),
         );
+        let statement = platform_statement(
+            bongos_confine::Platform::current(),
+            bongos_confine::sandbox_availability()
+                == bongos_confine::SandboxAvailability::Available,
+            agent_steps,
+        );
         let mut items = vec![
             SettingsPageItem::SectionHeader("Confinement"),
             text(promise.title, Some(promise.body)),
@@ -1151,9 +1380,389 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
                 files: USER,
             }),
         ];
+        items.splice(2..2, statement.into_iter().map(|line| text(line, None)));
         for note in bongos_confine::switch_off_notes(agent_steps, task_checks) {
             items.push(text(note, None));
         }
+        // Chat agents are never confined, so the caveat holds whatever the switch says.
+        if let Some(caveat) = bongos_approvals_model::caveat(agent_steps, false) {
+            items.push(text(caveat, None));
+        }
+        items
+    }
+
+    fn notes_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Notes"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Notes",
+                description: "Whether task notes are on: durable markdown files kept per task and per project. While they are off, the notes commands are hidden and only say notes are off.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("notes.enabled"),
+                    pick: |settings_content| settings_content.notes.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.notes.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Open Default Note With Chat",
+                description: "Whether opening a task's default note also opens the chat beside it.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("notes.open_default_with_chat"),
+                    pick: |settings_content| {
+                        settings_content
+                            .notes
+                            .as_ref()?
+                            .open_default_with_chat
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .notes
+                            .get_or_insert_default()
+                            .open_default_with_chat = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    /// `description` with the layers of the `unattended_runs` setting `key` after it, kept for the
+    /// life of the app (the page is built again at every change).
+    fn with_layers(key: &'static str, description: &'static str) -> &'static str {
+        static NOTES: std::sync::Mutex<std::collections::BTreeMap<&'static str, &'static str>> =
+            std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let mut notes = NOTES.lock().unwrap_or_else(|error| error.into_inner());
+        notes.entry(key).or_insert_with(|| {
+            Box::leak(
+                format!(
+                    "{description} {}",
+                    bongos_unattended_model::layers::layer_note(key)
+                )
+                .into_boxed_str(),
+            )
+        })
+    }
+
+    macro_rules! unattended_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: with_layers(stringify!($key), $description),
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("unattended_runs.", stringify!($key))),
+                    pick: |settings_content| {
+                        settings_content.unattended_runs.as_ref()?.$key.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .unattended_runs
+                            .get_or_insert_default()
+                            .$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+        ($title:expr, $description:expr, $group:ident . $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: with_layers(
+                    concat!(stringify!($group), ".", stringify!($key)),
+                    $description,
+                ),
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!(
+                        "unattended_runs.",
+                        stringify!($group),
+                        ".",
+                        stringify!($key)
+                    )),
+                    pick: |settings_content| {
+                        settings_content
+                            .unattended_runs
+                            .as_ref()?
+                            .$group
+                            .as_ref()?
+                            .$key
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .unattended_runs
+                            .get_or_insert_default()
+                            .$group
+                            .get_or_insert_default()
+                            .$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    /// A key the settings hold as a list: shown with its layers, edited in settings.json.
+    fn unattended_list(
+        title: &'static str,
+        key: &'static str,
+        description: &'static str,
+    ) -> SettingsPageItem {
+        SettingsPageItem::ActionLink(ActionLink {
+            title: title.into(),
+            description: Some(
+                format!(
+                    "{description} {} Edited in settings.json.",
+                    bongos_unattended_model::layers::layer_note(key)
+                )
+                .into(),
+            ),
+            button_text: "".into(),
+            on_click: Arc::new(|_, _, _| {}),
+            files: USER,
+        })
+    }
+
+    fn unattended_section() -> Vec<SettingsPageItem> {
+        vec![
+            SettingsPageItem::SectionHeader("Unattended runs"),
+            unattended_item!(
+                "Enable Unattended Runs",
+                "Whether unattended runs are on. While off, runs behave as without this feature and its commands are hidden.",
+                enabled
+            ),
+            unattended_item!(
+                "Runs Unattended",
+                "Whether a project's runs are unattended unless the project says otherwise (its `runs.unattended`).",
+                runs_unattended
+            ),
+            unattended_item!(
+                "Usage Margin Seconds",
+                "Seconds added after a stated reset time before trying again.",
+                wait.usage_margin_seconds
+            ),
+            unattended_item!(
+                "Usage Retry Minutes",
+                "Minutes between tries when no reset time is stated.",
+                wait.usage_retry_minutes
+            ),
+            unattended_item!(
+                "Usage Chunk Minutes",
+                "Minutes a long usage wait is cut into.",
+                wait.usage_chunk_minutes
+            ),
+            unattended_item!(
+                "Max Resumes",
+                "Most times a run resumes after waits.",
+                wait.max_resumes
+            ),
+            unattended_item!(
+                "Usage Ceiling Hours",
+                "Hours a usage wait may last before it asks for a person.",
+                wait.usage_ceiling_hours
+            ),
+            unattended_item!(
+                "Hold Limit Minutes",
+                "Minutes a held run waits before it gives up its hold.",
+                wait.hold_limit_minutes
+            ),
+            unattended_item!(
+                "Cleanup Tries",
+                "Tries made to clean up after a failed run.",
+                wait.cleanup_tries
+            ),
+            unattended_item!(
+                "Long Wait Hours",
+                "Hours after which a wait counts as long.",
+                wait.long_hours
+            ),
+            unattended_item!(
+                "Recheck Seconds",
+                "Seconds between checks of whether a wait has cleared.",
+                wait.recheck_seconds
+            ),
+            unattended_item!(
+                "Routing Table",
+                "The routing table, relative to the project's definitions folder.",
+                routing.table
+            ),
+            unattended_item!(
+                "Routing Ceiling",
+                "The heaviest tier a step may use. Empty means the heaviest declared tier.",
+                routing.ceiling
+            ),
+            unattended_item!(
+                "Routing Escalate",
+                "Whether a failed step may be retried on a heavier tier.",
+                routing.escalate
+            ),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Add routing table".into(),
+                description: Some(
+                    "Writes the routing table template into a new working copy of the project and opens it, for you to fill in and land."
+                        .into(),
+                ),
+                button_text: "Add Routing Table".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            if let Ok(action) = cx.build_action(ROUTING_ADD_TABLE, None) {
+                                original_window.dispatch_action(action, cx);
+                            }
+                            original_window.activate_window();
+                        })
+                        .ok();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+            unattended_item!(
+                "Policy Mode",
+                "How strictly the run policy is applied.",
+                policy.mode
+            ),
+            unattended_item!(
+                "Unattended Policy",
+                "The name of the unattended policy.",
+                unattended.policy
+            ),
+            unattended_item!(
+                "Max Deletions",
+                "Most files a run may delete.",
+                unattended.max_deletions
+            ),
+            unattended_item!(
+                "Max Fix Rounds",
+                "Most rounds of fixing a failed check.",
+                unattended.max_fix_rounds
+            ),
+            unattended_item!(
+                "Max Questions Per Node",
+                "Most questions a node may ask before the run waits for a person.",
+                unattended.max_questions_per_node
+            ),
+            unattended_item!(
+                "Max Prerequisite Reports",
+                "Most missing prerequisites one node may report.",
+                unattended.max_prereq_reports
+            ),
+            unattended_list(
+                "Secret Patterns",
+                "unattended.secret_patterns",
+                "Patterns that mark text as a secret, added to the project's own.",
+            ),
+            unattended_list(
+                "Stop List Items",
+                "unattended.stop_list.items",
+                "Items a run never decides alone, added by id and text, beyond the baked-in ones.",
+            ),
+            unattended_list(
+                "Stop List Drop",
+                "unattended.stop_list.drop",
+                "Shipped stop list items to drop.",
+            ),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Graph: require review".into(),
+                description: Some(
+                    "The project's `[graph] require_review` in project.toml: while true, a change a workflow wrote starts the project's review workflow. Read-only here; set it in project.toml. Stated in: project."
+                        .into(),
+                ),
+                button_text: "".into(),
+                on_click: Arc::new(|_, _, _| {}),
+                files: USER,
+            }),
+            unattended_list(
+                "Usage Limit Patterns",
+                "usage_limit_patterns",
+                "Wording in an agent's output that marks a usage limit.",
+            ),
+            unattended_item!(
+                "Judge",
+                "Whether a judge reads the end of a run to decide whether it succeeded.",
+                judge
+            ),
+            unattended_item!(
+                "Judge Tail Lines",
+                "Lines of text events from the end of a run that the judge reads.",
+                judge_tail_lines
+            ),
+            unattended_item!(
+                "Sample Seconds",
+                "Seconds between samples of the machine while a lane is live.",
+                ledger.sample_seconds
+            ),
+            unattended_item!(
+                "Sample Retention Days",
+                "Days a sample is kept.",
+                ledger.sample_retention_days
+            ),
+            unattended_item!(
+                "Refusal Retention Days",
+                "Days a refusal is kept.",
+                ledger.refusal_retention_days
+            ),
+            unattended_item!(
+                "Throughput Offer Minutes",
+                "Minutes after a start before a throughput report is offered.",
+                ledger.throughput_offer_minutes
+            ),
+            unattended_list(
+                "Throughput Kinds",
+                "ledger.throughput_kinds",
+                "Work kinds a throughput report counts. Empty means all.",
+            ),
+            unattended_list(
+                "Samplers",
+                "ledger.samplers",
+                "Scripts added to each sample; the first line a script prints is the value.",
+            ),
+        ]
+    }
+
+    /// The Supervision section: whether it is on, then every supervision setting with its value
+    /// and the layer it comes from, for the focused project and for each workflow's heal keys.
+    fn supervision_section(
+        supervision: &bongos_supervision_model::settings_rows::SettingsRows,
+    ) -> Vec<SettingsPageItem> {
+        let mut items = vec![
+            SettingsPageItem::SectionHeader("Supervision"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Supervision",
+                description: "Whether supervision is on. While it is off, nothing is healed, watched or rolled and the project's own values are not read. The other keys are edited in settings.json, project.toml or a workflow definition.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("supervision.enabled"),
+                    pick: |settings_content| {
+                        settings_content.supervision.as_ref()?.enabled.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.supervision.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            text(match &supervision.project {
+                Some(project) => format!(
+                    "Values for project {project} (read-only here), each with its layer: default, user, project or workflow:"
+                ),
+                None => "Values of the user's settings and the defaults (no single project is open or supervision is off), each with its layer:".to_string(),
+            }),
+        ];
+        items.extend(supervision.rows.iter().map(|row| text(row.line())));
         items
     }
 
@@ -1164,10 +1773,17 @@ fn work_page(token_set: bool, (agent_steps, task_checks): (bool, bool)) -> Setti
             thresholds_and_repositories_section(),
             task_builder_section(),
             linear_section(token_set),
+            notion_section(notion_token_set),
             workflows_section(),
             task_checks_section(),
             confinement_section(agent_steps, task_checks),
-            lanes_section()
+            notes_section(),
+            lanes_section(),
+            pools_section(effective.as_ref()),
+            queues_section(effective.as_ref()),
+            triggers_section(effective.as_ref()),
+            unattended_section(),
+            supervision_section(&supervision)
         ]
         .into_boxed_slice(),
     }
@@ -1820,6 +2436,457 @@ fn project_repository_page() -> SettingsPage {
     }
 }
 
+/// The Review mode page: every `review.*` setting with its default in the description.
+fn review_page() -> SettingsPage {
+    fn settings_section() -> [SettingsPageItem; 14] {
+        [
+            SettingsPageItem::SectionHeader("Review mode"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Review Mode",
+                description: "Whether Review mode is on. While it is off every review command is hidden and only says that Review mode is off. Default: true.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.enabled"),
+                    pick: |settings_content| settings_content.review.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "GitHub Command",
+                description: "The GitHub command line program. Default: \"gh\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.gh_command"),
+                    pick: |settings_content| settings_content.review.as_ref()?.gh_command.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().gh_command = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "GitHub Timeout Seconds",
+                description: "Seconds a gh call may run. Default: 30.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.gh_timeout_seconds"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .gh_timeout_seconds
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .gh_timeout_seconds = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Layout",
+                description: "Where the review panes sit: right or bottom. Default: \"right\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.layout"),
+                    pick: |settings_content| settings_content.review.as_ref()?.layout.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().layout = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "File List",
+                description: "How the file list shows the changed files: list or tree. Default: \"list\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.file_list"),
+                    pick: |settings_content| settings_content.review.as_ref()?.file_list.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().file_list = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Artifacts Strip",
+                description: "Whether the artifacts strip is shown. Default: true.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.show_artifacts_strip"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .show_artifacts_strip
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .show_artifacts_strip = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Refresh After Seconds",
+                description: "Seconds after which an open review refreshes itself. Default: 60.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.refresh_after_seconds"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .refresh_after_seconds
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .refresh_after_seconds = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Eager Load Files",
+                description: "How many changed files are loaded ahead of being viewed. Default: 40.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.eager_load_files"),
+                    pick: |settings_content| {
+                        settings_content.review.as_ref()?.eager_load_files.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .eager_load_files = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Collapse Changed Lines",
+                description: "A file with more changed lines than this starts collapsed. Default: 1500.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.collapse_changed_lines"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .collapse_changed_lines
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .collapse_changed_lines = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Collapse File Bytes",
+                description: "A file with more bytes than this starts collapsed. Default: 1048576.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.collapse_file_bytes"),
+                    pick: |settings_content| {
+                        settings_content
+                            .review
+                            .as_ref()?
+                            .collapse_file_bytes
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .review
+                            .get_or_insert_default()
+                            .collapse_file_bytes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Generated File Patterns",
+                description: "Glob patterns of generated files, which start collapsed. Edit in settings.json. Default: [\"*.lock\", \"package-lock.json\", \"*.min.js\", \"*.snap\"].",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("review.generated_patterns"),
+                        pick: |settings_content| {
+                            settings_content
+                                .review
+                                .as_ref()?
+                                .generated_patterns
+                                .as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content
+                                .review
+                                .get_or_insert_default()
+                                .generated_patterns = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Workflows",
+                description: "Names of the workflows offered to run on a review. Edit in settings.json. Default: [\"explain PR\", \"PR risk findings\", \"full PR review\", \"explain and diagram PR\"].",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("review.workflows"),
+                        pick: |settings_content| {
+                            settings_content.review.as_ref()?.workflows.as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content.review.get_or_insert_default().workflows = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Notes Mirror Folder",
+                description: "The folder holding the git mirrors of reviewed repositories. Empty means the review folder under the data directory. Default: null.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("review.mirror_dir"),
+                    pick: |settings_content| settings_content.review.as_ref()?.mirror_dir.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.review.get_or_insert_default().mirror_dir = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    SettingsPage {
+        title: "Review mode",
+        items: concat_sections!(@vec, settings_section()).into(),
+    }
+}
+
+/// The Diagrams page: every `diagram.*` setting with its default in the description.
+fn diagram_page() -> SettingsPage {
+    macro_rules! freeform_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("diagram.", stringify!($key))),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.$key.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn settings_section() -> [SettingsPageItem; 14] {
+        [
+            SettingsPageItem::SectionHeader("Diagrams"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Diagrams",
+                description: "Whether diagrams are on. While it is off every diagram command is hidden and only says that diagrams are off. Default: true.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.enabled"),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Direction",
+                description: "Which way a new diagram flows: right or down. Default: \"right\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.direction"),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.direction.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().direction = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Minimap",
+                description: "Whether the minimap is shown. Default: false.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.minimap"),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.minimap.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().minimap = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Review Click Mode",
+                description: "What clicking a box in a review opens: diff, code or ask. The default of each task. Default: \"diff\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.review_click_mode"),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .review_click_mode
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .review_click_mode = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Rebind Debounce Milliseconds",
+                description: "Milliseconds to wait after a change before code bindings are looked up again. Default: 1000.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.rebind_debounce_ms"),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .rebind_debounce_ms
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .rebind_debounce_ms = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Maximum Boxes",
+                description: "The most boxes a diagram shows. Default: 2000.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.max_boxes"),
+                    pick: |settings_content| settings_content.diagram.as_ref()?.max_boxes.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.diagram.get_or_insert_default().max_boxes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Generate Workflow",
+                description: "The name of the workflow that generates a diagram. Default: \"diagram code\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("diagram.generate_workflow"),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .generate_workflow
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .generate_workflow = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            freeform_item!(
+                "Enable Freeform Diagrams",
+                "Whether freeform diagrams (sketches drawn by hand) are on. While they are off their commands are hidden and a freeform file opens read-only. Default: true.",
+                freeform
+            ),
+            freeform_item!(
+                "Freeform Grid Size",
+                "The snap grid of a freeform diagram, in diagram units. Default: 16.",
+                grid_size
+            ),
+            freeform_item!(
+                "Freeform Snap",
+                "Whether moving and resizing snap to the grid and to nearby boxes. Default: true.",
+                snap
+            ),
+            freeform_item!(
+                "Freeform Palette",
+                "Whether the tool palette shows on a freeform diagram. Default: true.",
+                palette
+            ),
+            freeform_item!(
+                "Freeform Handoff Prompt",
+                "The prompt `diagram: send to chat` starts with on a freeform diagram. Default: \"Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.\".",
+                handoff_prompt
+            ),
+            freeform_item!(
+                "Export Scale",
+                "How many pixels a diagram unit is in a PNG export. Default: 2.",
+                export_scale
+            ),
+        ]
+    }
+
+    SettingsPage {
+        title: "Diagrams",
+        items: concat_sections!(@vec, settings_section()).into(),
+    }
+}
+
 /// The commands of the project repository: the command name, its key and the action it runs. The
 /// settings UI runs them by name, so it does not depend on the crate that defines them.
 const PROJECT_REPOSITORY_KEYS: &[(&str, &str, &str)] = &[
@@ -1839,6 +2906,11 @@ const PROJECT_REPOSITORY_KEYS: &[(&str, &str, &str)] = &[
     ("project: check", "C-c w g c", "project::Check"),
     ("project: show changes", "C-c w g v", "project::ShowChanges"),
     ("project: approve", "C-c w g A", "project::Approve"),
+    (
+        "project: verify approvals",
+        "C-c w g V",
+        "project::VerifyApprovals",
+    ),
     ("project: abandon", "C-c w g k", "project::Abandon"),
     ("project: show history", "C-c w g h", "project::ShowHistory"),
     ("project: revert", "C-c w g r", "project::Revert"),
@@ -2056,6 +3128,8 @@ fn chats_page() -> SettingsPage {
 /// The name of the `work: add repository` action. The page runs it by name, so the settings UI
 /// does not depend on the crate that defines it.
 const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
+const ROUTING_ADD_TABLE: &str = "routing::AddTable";
+const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
 pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
@@ -2063,6 +3137,63 @@ pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
 /// The names of the Linear token actions, run by name like `work::AddRepository`.
 const LINEAR_SET_TOKEN: &str = "linear::SetToken";
 const LINEAR_CLEAR_TOKEN: &str = "linear::ClearToken";
+
+/// The Notion section: the `notion.enabled` switch and the token, shown as set or not set (never
+/// its value), with buttons that run `notion: set token` and `notion: clear token`.
+pub(crate) fn notion_section(token_set: bool) -> [SettingsPageItem; 4] {
+    [
+        SettingsPageItem::SectionHeader("Notion"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Enable Notion",
+            description: "Whether the Notion sync is on. While it is off, bongos sends no request to Notion and every Notion command is hidden.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("notion.enabled"),
+                pick: |settings_content| settings_content.notion.as_ref()?.enabled.as_ref(),
+                write: |settings_content, value, _| {
+                    settings_content.notion.get_or_insert_default().enabled = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::ActionLink(ActionLink {
+            title: "Notion Token".into(),
+            description: Some(
+                if token_set {
+                    "Token: set"
+                } else {
+                    "Token: not set"
+                }
+                .into(),
+            ),
+            button_text: "Set token".into(),
+            on_click: Arc::new(|settings_window, window, cx| {
+                run_in_original_window(
+                    settings_window,
+                    window,
+                    cx,
+                    <bongos_notion::notion::SetToken as gpui::Action>::name_for_type(),
+                )
+            }),
+            files: USER,
+        }),
+        SettingsPageItem::ActionLink(ActionLink {
+            title: "Clear Notion Token".into(),
+            description: Some("Remove the stored token.".into()),
+            button_text: "Clear token".into(),
+            on_click: Arc::new(|settings_window, window, cx| {
+                run_in_original_window(
+                    settings_window,
+                    window,
+                    cx,
+                    <bongos_notion::notion::ClearToken as gpui::Action>::name_for_type(),
+                )
+            }),
+            files: USER,
+        }),
+    ]
+}
 
 /// Runs the action `name` in the window the settings were opened from and closes the settings.
 fn run_in_original_window(
@@ -3367,6 +4498,31 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    fn minibuffer_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Minibuffer"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Style",
+                description: "Where routed prompts open: pickers in a centered dialog (modal), or every prompt in the strip at the bottom of the window (minibuffer).",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("minibuffer.style"),
+                    pick: |settings_content| {
+                        settings_content
+                            .minibuffer
+                            .as_ref()
+                            .and_then(|minibuffer| minibuffer.style.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.minibuffer.get_or_insert_default().style = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items: Box<[SettingsPageItem]> = concat_sections!(
         theme_section(),
         buffer_font_section(),
@@ -3376,6 +4532,7 @@ fn appearance_page() -> SettingsPage {
         cursor_section(),
         highlighting_section(),
         guides_section(),
+        minibuffer_section(),
     );
 
     SettingsPage {
@@ -3384,7 +4541,7 @@ fn appearance_page() -> SettingsPage {
     }
 }
 
-fn keymap_page() -> SettingsPage {
+fn keymap_page(macos: bool) -> SettingsPage {
     fn keybindings_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Keybindings"),
@@ -3443,8 +4600,40 @@ fn keymap_page() -> SettingsPage {
         ]
     }
 
-    let items: Box<[SettingsPageItem]> =
-        concat_sections!(keybindings_section(), base_keymap_section(),);
+    // Only macOS has a choice of Meta key, so the section is left out elsewhere.
+    fn meta_key_section(macos: bool) -> Vec<SettingsPageItem> {
+        if !macos {
+            return Vec::new();
+        }
+        vec![
+            SettingsPageItem::SectionHeader("Meta Key"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Meta key on macOS",
+                description: "Which key acts as Meta on macOS: Option keeps its special characters, Command frees Option to type them. Applies to the Emacs keymap.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("emacs.macos_meta_key"),
+                    pick: |settings_content| {
+                        settings_content.emacs.as_ref()?.macos_meta_key.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .emacs
+                            .get_or_insert_default()
+                            .macos_meta_key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    let items: Box<[SettingsPageItem]> = concat_sections!(
+        keybindings_section(),
+        base_keymap_section(),
+        meta_key_section(macos),
+    );
 
     SettingsPage {
         title: "Keymap",
@@ -4974,8 +6163,162 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn markdown_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Markdown"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Live View",
+                description: "Whether markdown files open in the live view: markup is hidden and styled, and the text is set in the UI font. `markdown: toggle live view` switches one file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("markdown.live_view"),
+                    pick: |settings_content| settings_content.markdown.as_ref()?.live_view.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.markdown.get_or_insert_default().live_view = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Live View Max File Size",
+                description: "The largest markdown file, in bytes, that opens in the live view; a larger one opens as source. 0 means no limit.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("markdown.live_view_max_file_size"),
+                    pick: |settings_content| {
+                        settings_content
+                            .markdown
+                            .as_ref()?
+                            .live_view_max_file_size
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .markdown
+                            .get_or_insert_default()
+                            .live_view_max_file_size = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    fn scratch_buffers_section() -> [SettingsPageItem; 4] {
+        [
+            SettingsPageItem::SectionHeader("Scratch Buffers"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Scratch Buffers",
+                description: "Whether scratch buffers are on. While they are off, their commands are hidden and a new file stays an ordinary untitled file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.enabled"),
+                    pick: |settings_content| {
+                        settings_content.scratch_buffers.as_ref()?.enabled.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Append Limit",
+                description: "The size an appended buffer may reach, in megabytes, before it is trimmed. Values are kept between 1 and 1024.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.append_limit_mb"),
+                    pick: |settings_content| {
+                        settings_content
+                            .scratch_buffers
+                            .as_ref()?
+                            .append_limit_mb
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .append_limit_mb = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Quit Notice Characters",
+                description: "A scratch buffer with more characters than this is named in the quit notice.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch_buffers.quit_notice_chars"),
+                    pick: |settings_content| {
+                        settings_content
+                            .scratch_buffers
+                            .as_ref()?
+                            .quit_notice_chars
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch_buffers
+                            .get_or_insert_default()
+                            .quit_notice_chars = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    fn scratch_notes_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Scratch Notes"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Scratch Notes",
+                description: "Whether scratch notes are on. While they are off, the scratch commands are hidden and only say scratch notes are off.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.enabled"),
+                    pick: |settings_content| settings_content.scratch.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.scratch.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Autosave Delay",
+                description: "Milliseconds after the last edit before a scratch note is saved. Values outside 200 to 10000 are clamped.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("scratch.autosave_delay"),
+                    pick: |settings_content| {
+                        settings_content.scratch.as_ref()?.autosave_delay.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .scratch
+                            .get_or_insert_default()
+                            .autosave_delay = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
+        scratch_notes_section(),
         which_key_section(),
         multibuffer_section(),
         scrolling_section(),
@@ -4987,6 +6330,8 @@ fn editor_page() -> SettingsPage {
         minimap_section(),
         toolbar_section(),
         vim_settings_section(),
+        markdown_section(),
+        scratch_buffers_section(),
         language_settings_data(),
     );
 
@@ -8917,7 +10262,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Option As Meta",
-                description: "Whether the option key behaves as the meta key.",
+                description: "Whether the option key behaves as the meta key. When unset, it follows the Meta key setting on macOS.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.option_as_meta"),
@@ -12155,7 +13500,7 @@ mod tests {
     /// Vim and Helix are chosen through the Base Keymap, never through their own toggles.
     #[test]
     fn test_keymap_page_has_no_vim_or_helix_mode_item() {
-        let page = keymap_page();
+        let page = keymap_page(false);
         for item in page.items.iter() {
             match item {
                 SettingsPageItem::SettingItem(item) => {
@@ -12170,13 +13515,59 @@ mod tests {
         }
     }
 
+    /// The Meta key choice exists on the Keymap page only when built for macOS.
+    #[test]
+    fn test_keymap_page_meta_key_item_is_macos_only() {
+        let has_item = |macos: bool| {
+            keymap_page(macos).items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some("emacs.macos_meta_key")
+                        && item.title == "Meta key on macOS"
+                        && item.description.contains("Applies to the Emacs keymap")
+                }
+                _ => false,
+            })
+        };
+        assert!(has_item(true));
+        assert!(!has_item(false));
+    }
+
+    /// The Minibuffer style setting lives on the Appearance page, not the Keymap page.
+    #[test]
+    fn test_minibuffer_style_item_is_on_the_appearance_page() {
+        let has_style = |page: &SettingsPage| {
+            page.items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some("minibuffer.style") && item.title == "Style"
+                }
+                _ => false,
+            })
+        };
+        let has_header = |page: &SettingsPage, header: &str| {
+            page.items.iter().any(
+                |item| matches!(item, SettingsPageItem::SectionHeader(title) if *title == header),
+            )
+        };
+        let appearance = appearance_page();
+        assert!(has_style(&appearance));
+        assert!(has_header(&appearance, "Minibuffer"));
+        for macos in [true, false] {
+            let keymap = keymap_page(macos);
+            assert!(!has_style(&keymap));
+            assert!(!has_header(&keymap, "Minibuffer"));
+            assert!(has_header(&keymap, "Keybindings"));
+            assert!(has_header(&keymap, "Base Keymap"));
+            assert_eq!(has_header(&keymap, "Meta Key"), macos);
+        }
+    }
+
     /// Every key of the `work` block of `default.json` has an item on the Work page.
     #[test]
     fn test_work_page_covers_the_work_settings() {
         let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
         let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
         let keys: Vec<&String> = default["work"].as_object().unwrap().keys().collect();
-        let page = work_page(false, (false, true));
+        let page = work_page(false, false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12190,6 +13581,73 @@ mod tests {
         for key in &keys {
             let path = format!("work.{key}");
             assert!(paths.contains(&path.as_str()), "no Work item for {path}");
+        }
+        assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");
+    }
+
+    /// Approvals are always enforced: no setting for it is shipped or shown, and the confinement
+    /// section still carries its promise and the approval statement.
+    #[test]
+    fn test_confinement_section_renders_without_an_enforce_setting() {
+        let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
+        let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
+        assert!(
+            default
+                .get("approval_integrity")
+                .is_none_or(|block| block.is_null()),
+            "{default:?}"
+        );
+        for switches in [(false, true), (true, true), (true, false)] {
+            let page = work_page(false, false, switches, None);
+            let mut in_confinement = false;
+            let mut notes = 0;
+            for item in page.items.iter() {
+                match item {
+                    SettingsPageItem::SectionHeader(title) => {
+                        in_confinement = *title == "Confinement";
+                    }
+                    SettingsPageItem::ActionLink(link) if in_confinement => {
+                        notes += 1;
+                        assert!(!link.title.is_empty());
+                    }
+                    SettingsPageItem::SettingItem(item) => {
+                        let path = item.field.json_path().unwrap_or_default();
+                        assert!(!path.starts_with("approval_integrity"), "{path}");
+                    }
+                    _ => {}
+                }
+            }
+            assert!(notes >= 2, "the promise and the statement: {notes}");
+        }
+        assert!(
+            !platform_statement(bongos_confine::Platform::Linux, true, false).is_empty(),
+            "the approval statement is not empty"
+        );
+    }
+
+    /// Every key of the `scratch_buffers` block of `default.json` has an item on the Editor page.
+    #[test]
+    fn test_editor_page_covers_the_scratch_buffers_settings() {
+        let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
+        let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
+        let keys: Vec<&String> = default["scratch_buffers"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        let page = editor_page();
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| path.starts_with("scratch_buffers."))
+            .collect();
+        for key in &keys {
+            let path = format!("scratch_buffers.{key}");
+            assert!(paths.contains(&path.as_str()), "no item for {path}");
         }
         assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");
     }
@@ -12235,18 +13693,104 @@ mod tests {
             "C-c w g o",
             "C-c w g a",
             "C-c w g l",
+            "C-c w g V",
             "C-c w g R",
             "C-c w g C",
             "C-c w g m",
         ] {
             assert!(keys.iter().any(|listed| listed == key), "{key}");
         }
-        assert_eq!(keys.len(), 16);
+        assert_eq!(keys.len(), 17);
+    }
+
+    /// The Review mode page has an item for every `review.*` key of `default.json`, and each
+    /// description names the default.
+    #[test]
+    fn test_review_page_lists_every_key_with_its_default() {
+        fn shown(value: &serde_json::Value) -> String {
+            match value {
+                serde_json::Value::String(text) => format!("\"{text}\""),
+                serde_json::Value::Array(items) => {
+                    let items: Vec<String> = items.iter().map(shown).collect();
+                    format!("[{}]", items.join(", "))
+                }
+                other => other.to_string(),
+            }
+        }
+        let page = review_page();
+        assert_eq!(page.title, "Review mode");
+        let items: Vec<(&str, &str)> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    Some((item.field.json_path()?, item.description))
+                }
+                _ => None,
+            })
+            .collect();
+        // Read as plain JSON: a `null` default (`mirror_dir`) is a key too.
+        let (default, _) = settings::parse_json::<serde_json::Value>(&settings::default_settings());
+        let default = default.expect("default.json parses");
+        let keys = default["review"].as_object().unwrap();
+        assert_eq!(items.len(), keys.len(), "{items:?}");
+        for (key, value) in keys {
+            let path = format!("review.{key}");
+            let (_, description) = items
+                .iter()
+                .find(|(listed, _)| *listed == path)
+                .unwrap_or_else(|| panic!("no item for {path}"));
+            let default_text = format!("Default: {}.", shown(value));
+            assert!(
+                description.contains(&default_text),
+                "{path}: {description:?} lacks {default_text:?}"
+            );
+        }
+        assert_eq!(keys["enabled"], serde_json::json!(true));
+    }
+
+    /// The Diagrams page has an item for every `diagram.*` key of `default.json`, and each
+    /// description names the default.
+    #[test]
+    fn test_diagram_page_lists_every_key_with_its_default() {
+        let page = diagram_page();
+        assert_eq!(page.title, "Diagrams");
+        let items: Vec<(&str, &str)> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    Some((item.field.json_path()?, item.description))
+                }
+                _ => None,
+            })
+            .collect();
+        let (default, _) = settings::parse_json::<serde_json::Value>(&settings::default_settings());
+        let default = default.expect("default.json parses");
+        let keys = default["diagram"].as_object().unwrap();
+        assert_eq!(items.len(), keys.len(), "{items:?}");
+        for (key, value) in keys {
+            let path = format!("diagram.{key}");
+            let (_, description) = items
+                .iter()
+                .find(|(listed, _)| *listed == path)
+                .unwrap_or_else(|| panic!("no item for {path}"));
+            let shown = match value {
+                serde_json::Value::String(text) => format!("\"{text}\""),
+                other => other.to_string(),
+            };
+            let default_text = format!("Default: {shown}.");
+            assert!(
+                description.contains(&default_text),
+                "{path}: {description:?} lacks {default_text:?}"
+            );
+        }
+        assert_eq!(keys["enabled"], serde_json::json!(true));
     }
 
     #[test]
     fn test_work_page_lists_the_workflows_settings() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12280,7 +13824,7 @@ mod tests {
 
     #[test]
     fn test_work_page_lists_repositories_and_add_repository() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, false, (false, true), None);
         assert_eq!(page.title, "Work");
         let titles: Vec<String> = page
             .items
@@ -12317,8 +13861,28 @@ mod tests {
     }
 
     #[test]
+    fn test_work_page_lists_the_notes_settings() {
+        let page = work_page(false, false, (false, true), None);
+        assert!(
+            page.items
+                .iter()
+                .any(|item| matches!(item, SettingsPageItem::SectionHeader("Notes")))
+        );
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| path.starts_with("notes."))
+            .collect();
+        assert_eq!(paths, ["notes.enabled", "notes.open_default_with_chat"]);
+    }
+
+    #[test]
     fn test_work_page_lists_the_task_builder_settings() {
-        let page = work_page(false, (false, true));
+        let page = work_page(false, false, (false, true), None);
         let paths: Vec<&str> = page
             .items
             .iter()
@@ -12360,7 +13924,7 @@ mod tests {
                 .collect()
         };
         for (set, text) in [(false, "Token: not set"), (true, "Token: set")] {
-            let page = work_page(set, (false, true));
+            let page = work_page(set, false, (false, true), None);
             let paths: Vec<&str> = page
                 .items
                 .iter()
@@ -12383,6 +13947,95 @@ mod tests {
             for link in &links {
                 assert!(!link.contains("lin_api_"), "{link}");
             }
+        }
+    }
+
+    #[test]
+    fn test_notion_section_shows_set_or_not_set_and_never_a_token() {
+        for (set, text) in [(false, "Token: not set"), (true, "Token: set")] {
+            let items = notion_section(set);
+            assert!(matches!(
+                items[0],
+                SettingsPageItem::SectionHeader("Notion")
+            ));
+            let paths: Vec<&str> = items
+                .iter()
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(paths, ["notion.enabled"]);
+            let links: Vec<(String, String, String)> = items
+                .iter()
+                .filter_map(|item| match item {
+                    SettingsPageItem::ActionLink(link) => Some((
+                        link.title.to_string(),
+                        link.description.clone().unwrap_or_default().to_string(),
+                        link.button_text.to_string(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(links.len(), 2);
+            assert_eq!(
+                links[0],
+                ("Notion Token".into(), text.into(), "Set token".into())
+            );
+            assert_eq!(links[1].2, "Clear token");
+            for (title, description, button) in &links {
+                for part in [title, description, button] {
+                    assert!(
+                        !part.contains("ntn_") && !part.contains("secret_"),
+                        "{part}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_work_page_shows_the_notion_section_after_linear() {
+        for (linear_set, notion_set) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let page = work_page(linear_set, notion_set, (false, true), None);
+            let label = |name: &str| {
+                let start = page
+                    .items
+                    .iter()
+                    .position(
+                        |item| matches!(item, SettingsPageItem::SectionHeader(h) if *h == name),
+                    )
+                    .unwrap_or_else(|| panic!("{name} section"));
+                page.items[start..]
+                    .iter()
+                    .find_map(|item| match item {
+                        SettingsPageItem::ActionLink(link) => link
+                            .description
+                            .as_ref()
+                            .map(|d| d.to_string())
+                            .filter(|d| d.starts_with("Token: ")),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{name} token label"))
+            };
+            let text = |set: bool| if set { "Token: set" } else { "Token: not set" };
+            assert_eq!(label("Linear"), text(linear_set));
+            assert_eq!(label("Notion"), text(notion_set));
+            let header = |name: &str| {
+                page.items
+                    .iter()
+                    .position(
+                        |item| matches!(item, SettingsPageItem::SectionHeader(h) if *h == name),
+                    )
+                    .unwrap_or_else(|| panic!("{name} section"))
+            };
+            assert_eq!(header("Notion"), header("Linear") + 4);
+            assert!(page.items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) =>
+                    item.field.json_path() == Some("notion.enabled"),
+                _ => false,
+            }));
         }
     }
 
@@ -12413,6 +14066,28 @@ mod tests {
                 "prompts.marker_open",
                 "prompts.marker_close",
             ]
+        );
+    }
+
+    #[test]
+    fn test_editor_page_lists_the_markdown_settings() {
+        let page = editor_page();
+        let section = page
+            .items
+            .iter()
+            .position(|item| matches!(item, SettingsPageItem::SectionHeader("Markdown")))
+            .expect("the editor page has a Markdown section");
+        let paths: Vec<&str> = page.items[section + 1..]
+            .iter()
+            .take(2)
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            ["markdown.live_view", "markdown.live_view_max_file_size"]
         );
     }
 
@@ -12479,7 +14154,7 @@ mod task_checks_tests {
     fn work_page_lists_every_task_checks_setting_with_its_default() {
         let defaults =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
-        let page = work_page(false, (false, true));
+        let page = work_page(false, false, (false, true), None);
         let mut listed = Vec::new();
         for item in page.items.iter() {
             if let SettingsPageItem::SettingItem(item) = item {
@@ -12513,10 +14188,228 @@ mod task_checks_tests {
         assert_eq!(listed, expected);
     }
 
+    /// The dotted keys of the leaves of `value`; a list is one leaf.
+    fn leaf_keys(prefix: &str, value: &serde_json::Value, keys: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    leaf_keys(&path, value, keys);
+                }
+            }
+            _ => keys.push(prefix.to_string()),
+        }
+    }
+
+    #[test]
+    fn work_page_shows_every_unattended_runs_key_with_its_layer() {
+        use bongos_unattended_model::layers::{LAYERS, layer_note};
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let block = serde_json::to_value(defaults.unattended_runs.as_ref().unwrap()).unwrap();
+        let mut keys = Vec::new();
+        leaf_keys("", &block, &mut keys);
+        assert!(keys.len() > 20, "{keys:?}");
+        for key in &keys {
+            assert!(
+                LAYERS.iter().any(|(known, _)| known == key),
+                "{key} of default.json has no layer in the table"
+            );
+        }
+        let page = work_page(false, false, (false, true), None);
+        for (key, _) in LAYERS {
+            let note = layer_note(key);
+            let shown = page.items.iter().any(|item| match item {
+                SettingsPageItem::SettingItem(item) => {
+                    item.field.json_path() == Some(format!("unattended_runs.{key}").as_str())
+                        && item.description.ends_with(&note)
+                }
+                SettingsPageItem::ActionLink(link) => link
+                    .description
+                    .as_ref()
+                    .is_some_and(|description| description.contains(&note)),
+                _ => false,
+            });
+            assert!(shown, "the Work page does not show {key} with its layer");
+        }
+        let titles: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::ActionLink(link) => Some(link.title.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(titles.contains(&"Add routing table".to_string()));
+        assert!(titles.contains(&"Graph: require review".to_string()));
+    }
+
+    fn supervision_texts(page: &SettingsPage) -> Vec<String> {
+        let mut inside = false;
+        let mut texts = Vec::new();
+        for item in page.items.iter() {
+            match item {
+                SettingsPageItem::SectionHeader(title) => inside = *title == "Supervision",
+                SettingsPageItem::ActionLink(link) if inside => texts.push(link.title.to_string()),
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn work_page_shows_every_supervision_key_with_its_value_and_layer() {
+        use bongos_supervision_model::settings_rows::{RowsInput, SettingsRows, rows};
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let block = serde_json::to_value(defaults.supervision.as_ref().unwrap()).unwrap();
+        let mut keys = Vec::new();
+        leaf_keys("", &block, &mut keys);
+        assert!(keys.len() > 40, "{keys:?}");
+        let none = |_: &str| None;
+        let shown = SettingsRows {
+            project: None,
+            rows: rows(&RowsInput {
+                defaults: &block,
+                user: &serde_json::Value::Null,
+                project: &none,
+                workflows: &[],
+                fix_rounds_cap: None,
+            }),
+        };
+        let page = work_page_with(false, false, (false, true), None, shown);
+        let texts = supervision_texts(&page);
+        for key in &keys {
+            let shown_key = if key == "enabled" {
+                "supervision.enabled".to_string()
+            } else {
+                key.clone()
+            };
+            let line = texts
+                .iter()
+                .find(|text| text.starts_with(&format!("{shown_key}: ")))
+                .unwrap_or_else(|| panic!("the Work page does not show {key}: {texts:?}"));
+            assert!(line.ends_with("(default)"), "{line}");
+        }
+        assert!(page.items.iter().any(|item| matches!(
+            item,
+            SettingsPageItem::SettingItem(item)
+                if item.field.json_path() == Some("supervision.enabled")
+        )));
+    }
+
+    #[test]
+    fn work_page_supervision_shows_a_workflow_layer_and_a_capped_value() {
+        use bongos_supervision_model::settings_rows::{RowsInput, SettingsRows, rows};
+        use bongos_workflow_model::definition::{HealDecl, Located};
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let block = serde_json::to_value(defaults.supervision.as_ref().unwrap()).unwrap();
+        let user = serde_json::json!({ "heal": { "fix_rounds": 6 } });
+        let none = |_: &str| None;
+        let decl = HealDecl {
+            enabled: None,
+            max_per_job: Some(Located { value: 1, line: 1 }),
+            same_key_limit: None,
+            fix_rounds: None,
+            timeout_minutes: None,
+            rerun: None,
+            review: None,
+        };
+        let workflows = [
+            ("tight".to_string(), Some(decl)),
+            ("loose".to_string(), None),
+        ];
+        let shown = SettingsRows {
+            project: Some("demo".to_string()),
+            rows: rows(&RowsInput {
+                defaults: &block,
+                user: &user,
+                project: &none,
+                workflows: &workflows,
+                fix_rounds_cap: Some(2),
+            }),
+        };
+        let page = work_page_with(false, false, (false, true), None, shown);
+        let texts = supervision_texts(&page);
+        assert!(texts.contains(&"[tight] heal.max_per_job: 1 (workflow)".to_string()));
+        assert!(texts.contains(&"[loose] heal.max_per_job: 3 (default)".to_string()));
+        assert!(texts.contains(&"heal.max_per_job: 3 (default)".to_string()));
+        assert!(texts.contains(
+            &"heal.fix_rounds: 2 (user), capped by unattended.max_fix_rounds".to_string()
+        ));
+        assert!(texts[0].contains("project demo"));
+    }
+
+    #[test]
+    fn the_default_supervision_settings_hold_nothing_of_one_machine() {
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let block = serde_json::to_value(defaults.supervision.as_ref().unwrap()).unwrap();
+        assert_eq!(block["enabled"], true);
+        assert_eq!(block["heal"]["enabled"], false);
+        assert_eq!(block["heal"]["overrun_cancel"], false);
+        let mut strings = Vec::new();
+        fn collect(value: &serde_json::Value, strings: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => strings.push(text.clone()),
+                serde_json::Value::Array(items) => items.iter().for_each(|i| collect(i, strings)),
+                serde_json::Value::Object(map) => map.values().for_each(|v| collect(v, strings)),
+                _ => {}
+            }
+        }
+        collect(&block, &mut strings);
+        for text in strings {
+            let lower = text.to_lowercase();
+            assert!(!text.starts_with('/') && !text.starts_with('~'), "{text}");
+            assert!(!text.contains(":\\"), "{text}");
+            for model in ["claude", "opus", "sonnet", "haiku", "fable", "gpt"] {
+                assert!(!lower.contains(model), "{text} names a model");
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_unattended_runs_settings_hold_nothing_of_one_machine() {
+        let defaults =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let unattended = defaults.unattended_runs.unwrap();
+        assert_eq!(unattended.enabled, Some(true));
+        assert_eq!(unattended.routing.as_ref().unwrap().ceiling, None);
+        let ledger = unattended.ledger.clone().unwrap();
+        assert_eq!(ledger.throughput_kinds, Some(Vec::new()));
+        assert_eq!(
+            unattended.unattended.as_ref().unwrap().secret_patterns,
+            Some(Vec::new())
+        );
+        let mut strings = Vec::new();
+        fn collect(value: &serde_json::Value, strings: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => strings.push(text.clone()),
+                serde_json::Value::Array(items) => items.iter().for_each(|i| collect(i, strings)),
+                serde_json::Value::Object(map) => map.values().for_each(|v| collect(v, strings)),
+                _ => {}
+            }
+        }
+        collect(&serde_json::to_value(&unattended).unwrap(), &mut strings);
+        for text in strings {
+            let lower = text.to_lowercase();
+            assert!(!text.starts_with('/') && !text.starts_with('~'), "{text}");
+            assert!(!text.contains(":\\"), "{text}");
+            for model in ["claude", "opus", "sonnet", "haiku", "fable", "gpt"] {
+                assert!(!lower.contains(model), "{text} names a model");
+            }
+        }
+    }
+
     #[test]
     fn work_page_confinement_notes_follow_the_switches() {
         let notes = |switches: (bool, bool)| -> Vec<String> {
-            work_page(false, switches)
+            work_page(false, false, switches, None)
                 .items
                 .iter()
                 .filter_map(|item| match item {
@@ -12536,5 +14429,101 @@ mod task_checks_tests {
         );
         assert!(notes((true, true)).is_empty());
         assert_eq!(notes((false, false)).len(), 2);
+    }
+
+    #[test]
+    fn work_page_states_the_unconfined_agents_caveat() {
+        let caveat = bongos_approvals_model::caveat(true, false).unwrap();
+        for switches in [(false, true), (true, true)] {
+            let page = work_page(false, false, switches, None);
+            assert!(page.items.iter().any(|item| matches!(
+                item,
+                SettingsPageItem::ActionLink(link) if link.title.as_ref() == caveat
+            )));
+            let dump = crate::confinement_dump_text(&[page], switches);
+            assert!(dump.contains(&format!("approval caveat: {caveat}\n")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod pools_page_tests {
+    use super::*;
+
+    fn headers(page: &SettingsPage) -> Vec<&'static str> {
+        page.items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SectionHeader(title) => Some(*title),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(page: &SettingsPage) -> Vec<String> {
+        page.items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::ActionLink(link) => Some(link.title.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // The Pools, Queues and Triggers sections follow the Lanes section; each lists the user's
+    // settings and, for the focused project, its effective values with their layers as text.
+    #[test]
+    fn work_page_has_pools_queues_and_triggers_sections_after_lanes() {
+        let effective = bongos_pools::EffectiveLines {
+            project: "p".to_string(),
+            pools: vec!["jobs: slots, project, size 2 (declaration)".to_string()],
+            queues: vec!["fixes: 3 attempts (user setting queues.max_attempts)".to_string()],
+            triggers: Vec::new(),
+        };
+        let page = work_page(false, false, (false, true), Some(effective));
+        let headers = headers(&page);
+        let lanes = headers.iter().position(|title| *title == "Lanes").unwrap();
+        assert_eq!(
+            headers[lanes..],
+            [
+                "Lanes",
+                "Pools",
+                "Queues",
+                "Triggers",
+                "Unattended runs",
+                "Supervision"
+            ]
+        );
+        let texts = texts(&page);
+        assert!(texts.contains(&"jobs: slots, project, size 2 (declaration)".to_string()));
+        assert!(
+            texts.contains(&"fixes: 3 attempts (user setting queues.max_attempts)".to_string())
+        );
+        assert!(texts.contains(&"No trigger is declared; none fires.".to_string()));
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| {
+                ["pools.", "queues.", "triggers."]
+                    .iter()
+                    .any(|p| path.starts_with(p))
+            })
+            .collect();
+        assert!(paths.contains(&"pools.enabled"));
+        assert!(paths.contains(&"queues.max_attempts"));
+        assert!(paths.contains(&"triggers.history_limit"));
+
+        // With no single project open the sections say so and list only the user's values.
+        let page = work_page(false, false, (false, true), None);
+        let none = "Focused project: none open".to_string();
+        assert_eq!(texts_of(&page, &none), 3);
+    }
+
+    fn texts_of(page: &SettingsPage, wanted: &String) -> usize {
+        texts(page).iter().filter(|text| *text == wanted).count()
     }
 }

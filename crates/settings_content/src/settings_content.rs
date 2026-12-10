@@ -184,6 +184,9 @@ pub struct SettingsContent {
     /// The settings for the markdown preview.
     pub markdown_preview: Option<MarkdownPreviewSettingsContent>,
 
+    /// Settings for the markdown editor: the live view of markdown buffers.
+    pub markdown: Option<MarkdownSettingsContent>,
+
     pub repl: Option<ReplSettingsContent>,
 
     /// Whether or not to enable Helix mode.
@@ -260,9 +263,15 @@ pub struct SettingsContent {
     pub navigation: Option<NavigationSettingsContent>,
     /// Settings for the undo tree: a view of a buffer's undo history as a tree.
     pub undo_tree: Option<UndoTreeSettingsContent>,
+    /// Settings for scratch buffers: buffers that belong to no file.
+    pub scratch_buffers: Option<ScratchBuffersSettingsContent>,
 
     /// Settings for the Work view: projects and tasks kept as files under `~/.bongos`.
     pub work: Option<WorkSettingsContent>,
+
+    /// Settings for the inbox: items that agents and tools deliver as files under
+    /// `~/.bongos/inbox`.
+    pub inbox: Option<InboxSettingsContent>,
 
     /// Settings for project repositories: a project's definitions kept in a git repository.
     pub project_repository: Option<ProjectRepositorySettingsContent>,
@@ -283,17 +292,67 @@ pub struct SettingsContent {
     /// Settings for the Slack integration.
     pub slack: Option<SlackSettingsContent>,
 
+    /// Settings for the Notion sync of documents.
+    pub notion: Option<NotionSettingsContent>,
     /// Settings for workflows: runs of node graphs on a task.
     pub workflows: Option<WorkflowsSettingsContent>,
 
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for scratch notes: quick notes kept outside any project.
+    pub scratch: Option<ScratchSettingsContent>,
+
+    /// Settings for task notes: notes attached to tasks and projects.
+    pub notes: Option<NotesSettingsContent>,
+
+    /// Settings for the IDE MCP server: lets agent sessions call back into the IDE.
+    pub mcp: Option<McpSettingsContent>,
+
+    /// Settings for graph edits: workflow steps that change the task graph.
+    pub graph_edits: Option<GraphEditsSettingsContent>,
+
+    /// Settings for pools: named limits on how much work runs at once.
+    pub pools: Option<PoolsSettingsContent>,
+
+    /// Settings for queues: lists of work items that lanes and triggers take from.
+    pub queues: Option<QueuesSettingsContent>,
+
+    /// Settings for triggers: workflows started by a timer or an event.
+    pub triggers: Option<TriggersSettingsContent>,
+
+    /// Settings for the lane job hooks: scripts run around a lane's jobs.
+    pub hooks: Option<HooksSettingsContent>,
+
+    /// Settings for project profiles: the per-machine values of a project (drives, locations,
+    /// lane sizes, timers, variables) kept in a profile of the project.
+    pub project_profile: Option<ProjectProfileSettingsContent>,
+
+    /// Settings for unattended runs: runs that wait out usage limits and environment problems
+    /// and carry on without a person.
+    pub unattended_runs: Option<UnattendedRunsSettingsContent>,
+
+    /// Settings for supervision: healing a failed run, watching the lanes and rolling out an
+    /// update.
+    pub supervision: Option<SupervisionSettingsContent>,
+
+    /// Settings for the wait graph: what every waiting thing is waiting on.
+    pub wait_graph: Option<WaitGraphSettingsContent>,
+
     /// Settings for task checks: scripts and commands that must pass before a task is done.
     pub task_checks: Option<TaskChecksSettingsContent>,
 
+    /// Settings for Review mode: reviewing a pull request in the editor.
+    pub review: Option<ReviewSettingsContent>,
+
+    /// Settings for diagrams: the box-and-edge picture of a codebase.
+    pub diagram: Option<DiagramSettingsContent>,
+
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
+
+    /// Settings for signed, verifiable person approvals of changes.
+    pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
 
     /// Settings related to Vim mode in bongos.
     pub vim: Option<VimSettingsContent>,
@@ -1445,6 +1504,35 @@ pub struct MinibufferSettingsContent {
     ///
     /// Default: 500
     pub key_hint_delay: Option<u64>,
+    /// Where routed prompts open: `modal` opens pickers in a centered dialog and keeps inline
+    /// questions in the strip; `minibuffer` opens every routed prompt in the strip.
+    ///
+    /// Default: minibuffer
+    pub style: Option<MinibufferStyleContent>,
+}
+
+/// Where routed prompts open.
+#[derive(
+    Debug,
+    PartialEq,
+    Eq,
+    Clone,
+    Copy,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MinibufferStyleContent {
+    /// Pickers open in a centered dialog; inline questions stay in the strip.
+    Modal,
+    /// Every routed prompt opens in the strip.
+    #[default]
+    Minibuffer,
 }
 
 /// Settings for the navigation pickers.
@@ -1488,6 +1576,36 @@ pub struct UndoTreeSettingsContent {
     pub grouping: Option<UndoGroupingContent>,
 }
 
+/// Settings for scratch buffers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchBuffersSettingsContent {
+    /// Whether scratch buffers are on. While it is off their commands are hidden.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The size an appended buffer may reach, in megabytes, before it is trimmed. Values are kept
+    /// between 1 and 1024.
+    ///
+    /// Default: 64
+    pub append_limit_mb: Option<u64>,
+    /// A scratch buffer with more characters than this is named in the quit notice.
+    ///
+    /// Default: 200
+    pub quit_notice_chars: Option<usize>,
+}
+
+/// Settings for the inbox.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct InboxSettingsContent {
+    /// Whether the inbox is on. While it is off, bongos neither creates, reads nor watches
+    /// `~/.bongos/inbox`.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct WorkSettingsContent {
@@ -1524,6 +1642,10 @@ pub struct WorkSettingsContent {
     ///
     /// Default: null, the central directory
     pub default_worktree_root: Option<String>,
+    /// Whether dependency edges between tasks that are not siblings are read and written.
+    ///
+    /// Default: true
+    pub cross_task_edges: Option<bool>,
 }
 
 /// Where each part of a project folder goes. `{folder}` is the project folder.
@@ -1627,6 +1749,21 @@ pub struct PromptsSettingsContent {
     pub marker_close: Option<String>,
 }
 
+/// Settings for the markdown editor.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct MarkdownSettingsContent {
+    /// Whether markdown buffers start in the live view, with markup hidden and styled.
+    ///
+    /// Default: true
+    pub live_view: Option<bool>,
+    /// The largest markdown file, in bytes, that starts in the live view. A larger one starts as
+    /// source. 0 means no limit.
+    ///
+    /// Default: 5000000
+    pub live_view_max_file_size: Option<u64>,
+}
+
 /// Settings for the task builder.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1646,6 +1783,24 @@ pub struct TaskBuilderSettingsContent {
     ///
     /// Default: 8
     pub todo_warning: Option<u32>,
+    /// What to do with a proposal written as a text file by a chat. `accept` reads it, shows it
+    /// and waits for you to apply it; `refuse` rejects it with an error.
+    ///
+    /// Default: accept
+    pub chat_text_proposals: Option<ChatTextProposals>,
+}
+
+/// How a text proposal written by a chat is treated.
+#[derive(
+    Copy, Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatTextProposals {
+    /// Read the proposal, show it and wait for you to apply it.
+    #[default]
+    Accept,
+    /// Reject the proposal with an error.
+    Refuse,
 }
 
 /// Settings for the Linear sync.
@@ -1668,6 +1823,60 @@ pub struct SlackSettingsContent {
     /// by itself: bongos makes no request to Slack until you connect and run a Slack command,
     /// step or chat request. While it is off, bongos makes no request to Slack and every Slack
     /// command is hidden.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
+/// Settings for the Notion sync.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotionSettingsContent {
+    /// Whether the Notion sync is on. It is off by default. While it is off, bongos makes no
+    /// request to Notion and every Notion command is hidden and only says "Notion sync is off
+    /// (notion.enabled)".
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+}
+
+/// Settings for scratch notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ScratchSettingsContent {
+    /// Whether scratch notes are on. While it is off, the scratch commands are hidden and only
+    /// say "Scratch notes are off (scratch.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Milliseconds after the last edit before a scratch note is saved. Values outside 200 to
+    /// 10000 are clamped.
+    ///
+    /// Default: 1000
+    pub autosave_delay: Option<u64>,
+}
+
+/// Settings for task notes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotesSettingsContent {
+    /// Whether task notes are on. While it is off, the notes commands are hidden and only say
+    /// "Notes are off (notes.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether opening a chat also opens the task's or project's default note beside it.
+    ///
+    /// Default: true
+    pub open_default_with_chat: Option<bool>,
+}
+
+/// Settings for the IDE MCP server.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct McpSettingsContent {
+    /// Whether the IDE MCP server is on. While it is off, no socket is opened and agent
+    /// sessions get no IDE tools.
     ///
     /// Default: true
     pub enabled: Option<bool>,
@@ -1721,6 +1930,21 @@ pub struct LanesSettingsContent {
     pub host: Option<LanesHostSettingsContent>,
 }
 
+/// Settings for graph edits: workflow steps that create, change, move and remove tasks.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GraphEditsSettingsContent {
+    /// Whether a workflow step may change the task graph. While it is off, a step that returns
+    /// graph edits fails with "graph edits are off (graph_edits.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The most landed graph edits `graph: show edits` lists.
+    ///
+    /// Default: 50
+    pub show_limit: Option<u32>,
+}
+
 /// What happens to a lane run that an interruption stopped.
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
@@ -1769,6 +1993,582 @@ pub struct LanesHostSettingsContent {
     ///
     /// Default: 1048576
     pub log_max_bytes: Option<u64>,
+}
+
+/// Settings for pools. Pools, their sizes and their guards are declared by a project in
+/// `pools/pools.toml`; these settings only say how bongos waits on them.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct PoolsSettingsContent {
+    /// Whether pools, queues, triggers and lane job hooks are on. While it is off, nothing waits
+    /// on a pool and the `pools`, `queues` and `triggers` folders are not read.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The directory of the machine-wide pool store. Null means `pools` in the state directory.
+    ///
+    /// Default: null
+    pub machine_store_dir: Option<String>,
+    /// Milliseconds between two looks at a pool a request waits on.
+    ///
+    /// Default: 1000
+    pub poll_interval_ms: Option<u64>,
+    /// Seconds to wait for the lock of the machine-wide pool store.
+    ///
+    /// Default: 10
+    pub lock_timeout_seconds: Option<u64>,
+    /// Seconds a waiter from another host may stay at the head of a machine pool's queue.
+    ///
+    /// Default: 60
+    pub mixed_head_seconds: Option<u64>,
+    /// Seconds between two readings of a pool's guard.
+    ///
+    /// Default: 5
+    pub guard_interval_seconds: Option<u64>,
+    /// Seconds a guard must keep passing before a request is granted, unless the pool says.
+    ///
+    /// Default: 5
+    pub guard_settle_seconds: Option<u64>,
+    /// Seconds a guard script may run before it counts as failed.
+    ///
+    /// Default: 30
+    pub guard_script_timeout_seconds: Option<u64>,
+    /// Minutes a hold may last when its pool sets no `max_hold`. Null means no limit.
+    ///
+    /// Default: null
+    pub max_hold: Option<u64>,
+}
+
+/// Settings for queues.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct QueuesSettingsContent {
+    /// Attempts at an item when its queue sets no `max_attempts`.
+    ///
+    /// Default: 3
+    pub max_attempts: Option<u32>,
+    /// Failures kept with each item.
+    ///
+    /// Default: 10
+    pub failures_kept: Option<u32>,
+}
+
+/// Settings for triggers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct TriggersSettingsContent {
+    /// Whether the engine host keeps running while a trigger may still fire.
+    ///
+    /// Default: false
+    pub keep_host_alive: Option<bool>,
+    /// Minutes after its time a missed timer still fires.
+    ///
+    /// Default: 30
+    pub scheduled_tolerance_minutes: Option<u32>,
+    /// Firings kept in each trigger's history.
+    ///
+    /// Default: 50
+    pub history_limit: Option<u32>,
+    /// Seconds the checks before a scheduled firing may take.
+    ///
+    /// Default: 120
+    pub preflight_timeout_seconds: Option<u64>,
+}
+
+/// Settings for the lane job hooks.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct HooksSettingsContent {
+    /// Seconds a hook may run when it sets no `timeout`.
+    ///
+    /// Default: 900
+    pub timeout_seconds: Option<u64>,
+    /// Kilobytes of a hook's output kept at its end.
+    ///
+    /// Default: 16
+    pub output_tail_kb: Option<u64>,
+}
+
+/// Settings for project profiles.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ProjectProfileSettingsContent {
+    /// Whether project profiles are on. While it is off, nothing reads or applies a profile and
+    /// the app behaves as if the project had none.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether a profile that is the same as the one you confirmed asks again before it is
+    /// installed. False installs it without asking.
+    ///
+    /// Default: true
+    pub confirm_unchanged: Option<bool>,
+    /// Milliseconds the checks before a hand start may take.
+    ///
+    /// Default: 2000
+    pub preflight_budget_ms: Option<u64>,
+    /// Seconds a probe script may run.
+    ///
+    /// Default: 5
+    pub probe_timeout_seconds: Option<u64>,
+    /// Seconds a deep probe script may run.
+    ///
+    /// Default: 300
+    pub deep_probe_timeout_seconds: Option<u64>,
+    /// Seconds an install command may run.
+    ///
+    /// Default: 3600
+    pub command_timeout_seconds: Option<u64>,
+    /// Kilobytes of an install command's output kept at its end.
+    ///
+    /// Default: 16
+    pub output_tail_kb: Option<u64>,
+    /// Names whose parts (split at `_`, `-` and `.`) mark a variable as a secret, so it may not
+    /// hold a literal value in a profile.
+    ///
+    /// Default: ["token", "secret", "password", "key"]
+    pub secret_name_patterns: Option<Vec<String>>,
+}
+
+/// Settings for unattended runs.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedRunsSettingsContent {
+    /// Whether unattended runs are on. While it is off, runs behave as they did without this
+    /// feature and its commands are hidden.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether a project's runs are unattended unless the project says otherwise.
+    ///
+    /// Default: true
+    pub runs_unattended: Option<bool>,
+    /// How a run waits for usage limits and environment problems.
+    pub wait: Option<UnattendedWaitSettingsContent>,
+    /// Which model tier a step runs on.
+    pub routing: Option<UnattendedRoutingSettingsContent>,
+    /// How strictly the run policy is applied.
+    pub policy: Option<UnattendedPolicySettingsContent>,
+    /// Limits on what a run may do without a person.
+    pub unattended: Option<UnattendedLimitsSettingsContent>,
+    /// Wording in an agent's output that marks a usage limit.
+    ///
+    /// Default: ["usage limit", "rate limit", "limit reached", "resets at"]
+    pub usage_limit_patterns: Option<Vec<String>>,
+    /// Whether a judge reads the end of a run to decide whether it succeeded.
+    ///
+    /// Default: false
+    pub judge: Option<bool>,
+    /// Lines of text events from the end of a run that the judge reads.
+    ///
+    /// Default: 200
+    pub judge_tail_lines: Option<u32>,
+    /// The ledger of runs, its samples and its throughput reports.
+    pub ledger: Option<UnattendedLedgerSettingsContent>,
+}
+
+/// Settings for how an unattended run waits.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedWaitSettingsContent {
+    /// Seconds added after a stated reset time before trying again.
+    ///
+    /// Default: 60
+    pub usage_margin_seconds: Option<u64>,
+    /// Minutes between tries when no reset time is stated.
+    ///
+    /// Default: 15
+    pub usage_retry_minutes: Option<u64>,
+    /// Minutes a long usage wait is cut into.
+    ///
+    /// Default: 5
+    pub usage_chunk_minutes: Option<u64>,
+    /// Most times a run resumes after waits.
+    ///
+    /// Default: 12
+    pub max_resumes: Option<u32>,
+    /// Hours a usage wait may last before it asks for a person.
+    ///
+    /// Default: 24
+    pub usage_ceiling_hours: Option<u64>,
+    /// Minutes a held run waits before it gives up its hold.
+    ///
+    /// Default: 30
+    pub hold_limit_minutes: Option<u64>,
+    /// Tries made to clean up after a failed run.
+    ///
+    /// Default: 3
+    pub cleanup_tries: Option<u32>,
+    /// Hours after which a wait counts as long.
+    ///
+    /// Default: 6
+    pub long_hours: Option<u64>,
+    /// Seconds between checks of whether a wait has cleared.
+    ///
+    /// Default: 60
+    pub recheck_seconds: Option<u64>,
+}
+
+/// Settings for routing steps to model tiers.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedRoutingSettingsContent {
+    /// The routing table, relative to the project.
+    ///
+    /// Default: "routing/routing.toml"
+    pub table: Option<String>,
+    /// The heaviest tier a step may use. Null means the heaviest declared tier.
+    ///
+    /// Default: null
+    pub ceiling: Option<String>,
+    /// Whether a failed step may be retried on a heavier tier.
+    ///
+    /// Default: true
+    pub escalate: Option<bool>,
+}
+
+/// How strictly the run policy is applied.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedPolicySettingsContent {
+    /// `enforce` refuses what the policy forbids; other modes are named by the policy.
+    ///
+    /// Default: "enforce"
+    pub mode: Option<String>,
+}
+
+/// Limits on what a run may do without a person.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedLimitsSettingsContent {
+    /// The name of the unattended policy.
+    ///
+    /// Default: "default"
+    pub policy: Option<String>,
+    /// Most files a run may delete.
+    ///
+    /// Default: 20
+    pub max_deletions: Option<u32>,
+    /// Most rounds of fixing a failed check.
+    ///
+    /// Default: 2
+    pub max_fix_rounds: Option<u32>,
+    /// Most questions a node may ask before the run waits for a person.
+    ///
+    /// Default: 5
+    pub max_questions_per_node: Option<u32>,
+    /// Most missing prerequisites one node may report; the next report cannot arrive.
+    ///
+    /// Default: 3
+    pub max_prereq_reports: Option<u32>,
+    /// Patterns that mark text as a secret, added to the project's own.
+    ///
+    /// Default: []
+    pub secret_patterns: Option<Vec<String>>,
+    /// What a run never decides alone, beyond the baked-in items.
+    pub stop_list: Option<UnattendedStopListSettingsContent>,
+}
+
+/// A project's own stop list: items it adds and shipped items it drops.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedStopListSettingsContent {
+    /// Items added to the list, by id and text. An item with the id of a shipped editable item
+    /// replaces its text.
+    ///
+    /// Default: []
+    pub items: Option<Vec<UnattendedStopItemContent>>,
+    /// Ids of shipped editable items to drop (`merge-unresolved`, `permission-no-route`). The
+    /// baked-in items (`secret`, `fix-rounds`, `deletions`) are never dropped.
+    ///
+    /// Default: []
+    pub drop: Option<Vec<String>>,
+}
+
+/// One item of a project's stop list.
+#[with_fallible_options]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct UnattendedStopItemContent {
+    /// The item's id, such as `schema-change`.
+    pub id: String,
+    /// What the item stops, in plain words.
+    pub text: String,
+}
+
+/// Settings for the ledger of unattended runs.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct UnattendedLedgerSettingsContent {
+    /// Seconds between samples of the machine while a lane is live.
+    ///
+    /// Default: 60
+    pub sample_seconds: Option<u64>,
+    /// Days a sample is kept.
+    ///
+    /// Default: 30
+    pub sample_retention_days: Option<u64>,
+    /// Days a refusal is kept.
+    ///
+    /// Default: 90
+    pub refusal_retention_days: Option<u64>,
+    /// Minutes after a start before a throughput report is offered.
+    ///
+    /// Default: 30
+    pub throughput_offer_minutes: Option<u64>,
+    /// Work kinds a throughput report counts. Empty means all.
+    ///
+    /// Default: []
+    pub throughput_kinds: Option<Vec<String>>,
+    /// Scripts a project adds to each sample: the first line a script prints is the value (for
+    /// example how many holders a pool has). A script is cut off after 10 seconds.
+    ///
+    /// Default: []
+    pub samplers: Option<Vec<UnattendedSamplerContent>>,
+}
+
+/// One script that adds a value to every sample of the machine.
+#[with_fallible_options]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct UnattendedSamplerContent {
+    /// The name the value is kept under.
+    pub name: String,
+    /// The shell command to run.
+    pub run: String,
+}
+
+/// Settings for the wait graph.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct WaitGraphSettingsContent {
+    /// Whether the wait graph is on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
+/// Settings for supervision.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionSettingsContent {
+    /// Whether supervision is on. While it is off, nothing is healed, watched or rolled. Healing
+    /// stays off until `heal.enabled` is set.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// How a failed run is healed.
+    pub heal: Option<SupervisionHealSettingsContent>,
+    /// How the lanes are watched.
+    pub watch: Option<SupervisionWatchSettingsContent>,
+    /// How an update is rolled out.
+    pub roll: Option<SupervisionRollSettingsContent>,
+}
+
+/// Settings for healing a failed run.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionHealSettingsContent {
+    /// Whether failed runs are healed.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Most heals of one job.
+    ///
+    /// Default: 3
+    pub max_per_job: Option<u32>,
+    /// Most heals of one job for the same failure key.
+    ///
+    /// Default: 2
+    pub same_key_limit: Option<u32>,
+    /// Rounds a fix may take.
+    ///
+    /// Default: 2
+    pub fix_rounds: Option<u32>,
+    /// Minutes a heal may take.
+    ///
+    /// Default: 60
+    pub timeout_minutes: Option<u32>,
+    /// Whether the job is run again after a fix.
+    ///
+    /// Default: true
+    pub rerun: Option<bool>,
+    /// Percent of the context window a heal may fill.
+    ///
+    /// Default: 60
+    pub context_limit_percent: Option<u32>,
+    /// The notes file of a workflow, relative to the project; `{workflow}` is the workflow's name.
+    ///
+    /// Default: "healing/{workflow}.md"
+    pub notes_path: Option<String>,
+    /// Most lines of a notes file.
+    ///
+    /// Default: 200
+    pub notes_max_lines: Option<u32>,
+    /// Runs a failure key must recur in to count as recurring.
+    ///
+    /// Default: 3
+    pub recurrence_runs: Option<u32>,
+    /// Days within which a failure key must recur.
+    ///
+    /// Default: 7
+    pub recurrence_days: Option<u32>,
+    /// The routing tier that triages a failure.
+    ///
+    /// Default: "light"
+    pub triage_tier: Option<String>,
+    /// The routing tier that fixes a failure.
+    ///
+    /// Default: "standard"
+    pub fix_tier: Option<String>,
+    /// Whether the heal coordinator may stop a try that overran by a wait or by silence. Off,
+    /// an overrun is only reported and healed.
+    ///
+    /// Default: false
+    pub overrun_cancel: Option<bool>,
+    /// How a fix is reviewed.
+    pub review: Option<SupervisionHealReviewSettingsContent>,
+}
+
+/// Settings for the review of a fix.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionHealReviewSettingsContent {
+    /// Rounds of review.
+    ///
+    /// Default: 2
+    pub rounds: Option<u32>,
+    /// The routing tier that reviews a fix.
+    ///
+    /// Default: "standard"
+    pub tier: Option<String>,
+}
+
+/// Settings for watching the lanes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionWatchSettingsContent {
+    /// Seconds between looks at the lanes.
+    ///
+    /// Default: 60
+    pub interval_seconds: Option<u64>,
+    /// Minutes without progress before a job counts as stalled.
+    ///
+    /// Default: 30
+    pub stall_minutes: Option<u64>,
+    /// Minutes between heartbeats.
+    ///
+    /// Default: 60
+    pub heartbeat_minutes: Option<u64>,
+    /// The free space below which a disk raises an alert.
+    pub disk_floor: Option<SupervisionDiskFloorSettingsContent>,
+    /// Percent of free space a disk must regain before its alert is raised again.
+    ///
+    /// Default: 10
+    pub disk_rearm_percent: Option<u32>,
+    /// Minutes before an unanswered alert is repeated.
+    ///
+    /// Default: 30
+    pub repeat_minutes: Option<u64>,
+    /// Which alerts wake a person: "alerts", "jobs" (once per finished job) or "never".
+    ///
+    /// Default: "alerts"
+    pub wake: Option<String>,
+    /// Seconds an alert waits for more to join it.
+    ///
+    /// Default: 30
+    pub debounce_seconds: Option<u64>,
+    /// Minutes the watch stays after the last lane ends.
+    ///
+    /// Default: 5
+    pub linger_minutes: Option<u64>,
+    /// Seconds a watch script may run.
+    ///
+    /// Default: 20
+    pub script_seconds: Option<u64>,
+    /// Most restarts of a host in an hour.
+    ///
+    /// Default: 3
+    pub host_restarts_per_hour: Option<u32>,
+    /// Days an alert is kept.
+    ///
+    /// Default: 30
+    pub alert_retention_days: Option<u64>,
+    /// Hours a stuck owner with no estimate keeps something others wait for before it is
+    /// reported.
+    ///
+    /// Default: 4
+    pub stuck_hold_hours: Option<u64>,
+    /// Minutes something waits with nothing in front of it moving before it is reported as
+    /// starved.
+    ///
+    /// Default: 60
+    pub starved_minutes: Option<u64>,
+    /// Earlier finished jobs an estimated duration is taken from.
+    ///
+    /// Default: 20
+    pub estimate_history: Option<u64>,
+    /// Fewest earlier jobs that give an estimate; with fewer there is none.
+    ///
+    /// Default: 3
+    pub estimate_min_jobs: Option<u64>,
+    /// Percent of the median an estimate's margin is at least.
+    ///
+    /// Default: 50
+    pub estimate_margin_percent: Option<u64>,
+    /// Minutes added to a run's overrun limit while none of its checks or builds has passed.
+    ///
+    /// Default: 10
+    pub overrun_cold_minutes: Option<u64>,
+    /// The factor of the limit a run's overrun deadline never moves past, however much progress
+    /// the run makes.
+    ///
+    /// Default: 2
+    pub overrun_extend_factor: Option<u64>,
+    /// Times past its stated bound that a wait that does not count as progress is taken before
+    /// the run is reported.
+    ///
+    /// Default: 2
+    pub overrun_wait_extra: Option<u64>,
+    /// Minutes of silence from a running node, its agent and its ledger before the run is
+    /// reported as overrunning.
+    ///
+    /// Default: 45
+    pub overrun_silence_minutes: Option<u64>,
+    /// Minutes after which a snapshot is too old to judge silence from.
+    ///
+    /// Default: 15
+    pub overrun_stale_minutes: Option<u64>,
+    /// Minutes before a job's declared time limit within which silence is not reported.
+    ///
+    /// Default: 30
+    pub overrun_limit_guard_minutes: Option<u64>,
+}
+
+/// The free space below which a disk raises an alert: either bound alone does.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionDiskFloorSettingsContent {
+    /// Bytes of free space.
+    ///
+    /// Default: 5368709120
+    pub min_bytes: Option<u64>,
+    /// Percent of the disk free.
+    ///
+    /// Default: 5
+    pub min_percent: Option<u32>,
+}
+
+/// Settings for rolling out an update.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SupervisionRollSettingsContent {
+    /// Jobs the new version runs alone before the rest follow.
+    ///
+    /// Default: 1
+    pub canary_jobs: Option<u32>,
+    /// Whether an update rolls out without asking.
+    ///
+    /// Default: true
+    pub automatic: Option<bool>,
 }
 
 /// Settings for workflows.
@@ -1936,6 +2736,52 @@ pub struct WorkflowProgramsSettingsContent {
     ///
     /// Default: true
     pub allow_network: Option<bool>,
+    /// What a program node does when no OS sandbox is available: "ask" asks a person to approve
+    /// the run once, "refuse" never runs it, "allow" runs it unsandboxed without asking. A project
+    /// can only tighten this. The script's own audit checks are not a security boundary.
+    ///
+    /// Default: "ask"
+    pub unsandboxed: Option<WorkflowUnsandboxed>,
+}
+
+/// What a program node does when no OS sandbox is available.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema, MergeFrom)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowUnsandboxed {
+    /// Ask a person to approve the run once.
+    #[default]
+    Ask,
+    /// Never run a program without a sandbox.
+    Refuse,
+    /// Run without a sandbox and without asking.
+    Allow,
+}
+
+impl WorkflowUnsandboxed {
+    /// The value a setting string names; an unknown one (a leftover "fallback" included) is `Ask`,
+    /// the safe answer that still lets a person decide.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "ask" => Self::Ask,
+            "refuse" => Self::Refuse,
+            "allow" => Self::Allow,
+            other => {
+                log::warn!(
+                    "workflows.programs.unsandboxed: unknown value {other:?}, reading it as \"ask\""
+                );
+                Self::Ask
+            }
+        }
+    }
+}
+
+// Hand-written: serde's derive rejects an unknown value, which would fail the whole settings
+// file; an unknown string reads as `ask` with a warning instead.
+impl<'de> Deserialize<'de> for WorkflowUnsandboxed {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Ok(Self::from_setting(&value))
+    }
 }
 
 /// Settings for task checks.
@@ -2004,6 +2850,226 @@ pub struct TaskChecksSettingsContent {
     pub live_write_ms: Option<u32>,
 }
 
+/// Where the review panes sit.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewLayout {
+    /// Beside the diff.
+    #[default]
+    Right,
+    /// Under the diff.
+    Bottom,
+}
+
+/// How the review file list shows the changed files.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewFileList {
+    /// A flat list.
+    #[default]
+    List,
+    /// A tree of folders.
+    Tree,
+}
+
+/// Settings for Review mode (user level only).
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ReviewSettingsContent {
+    /// Whether Review mode is on. While false every review command is hidden and only says
+    /// "Review mode is off (review.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The GitHub command line program.
+    ///
+    /// Default: "gh"
+    pub gh_command: Option<String>,
+    /// Seconds a `gh` call may run.
+    ///
+    /// Default: 30
+    pub gh_timeout_seconds: Option<u32>,
+    /// Where the review panes sit.
+    ///
+    /// Default: right
+    pub layout: Option<ReviewLayout>,
+    /// How the file list shows the changed files.
+    ///
+    /// Default: list
+    pub file_list: Option<ReviewFileList>,
+    /// Whether the artifacts strip is shown.
+    ///
+    /// Default: true
+    pub show_artifacts_strip: Option<bool>,
+    /// Seconds after which an open review refreshes itself.
+    ///
+    /// Default: 60
+    pub refresh_after_seconds: Option<u32>,
+    /// How many changed files are loaded ahead of being viewed.
+    ///
+    /// Default: 40
+    pub eager_load_files: Option<u32>,
+    /// A file with more changed lines than this starts collapsed.
+    ///
+    /// Default: 1500
+    pub collapse_changed_lines: Option<u32>,
+    /// A file with more bytes than this starts collapsed.
+    ///
+    /// Default: 1048576
+    pub collapse_file_bytes: Option<u64>,
+    /// Glob patterns of generated files, which start collapsed.
+    ///
+    /// Default: ["*.lock", "package-lock.json", "*.min.js", "*.snap"]
+    pub generated_patterns: Option<Vec<String>>,
+    /// Names of the workflows offered to run on a review.
+    ///
+    /// Default: ["explain PR", "PR risk findings", "full PR review", "explain and diagram PR"]
+    pub workflows: Option<Vec<String>>,
+    /// The folder holding the git mirrors of reviewed repositories. Null means the review
+    /// folder under the data directory.
+    ///
+    /// Default: null
+    pub mirror_dir: Option<String>,
+}
+
+/// Which way a diagram flows.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramDirection {
+    /// Left to right.
+    #[default]
+    Right,
+    /// Top to bottom.
+    Down,
+}
+
+/// What clicking a box of a diagram opens.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramReviewClickMode {
+    /// The diff of the box's code.
+    #[default]
+    Diff,
+    /// The code itself.
+    Code,
+    /// Ask which.
+    Ask,
+}
+
+/// Settings for diagrams (user level only).
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct DiagramSettingsContent {
+    /// Whether diagrams are on. While false every diagram command is hidden and only says
+    /// "Diagrams are off (diagram.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Which way a diagram flows.
+    ///
+    /// Default: right
+    pub direction: Option<DiagramDirection>,
+    /// Whether the minimap is shown.
+    ///
+    /// Default: false
+    pub minimap: Option<bool>,
+    /// What clicking a box in a review opens. The default of each task: `review: set node click`
+    /// keeps a choice per task. Outside a review a click opens the code.
+    ///
+    /// Default: diff
+    pub review_click_mode: Option<DiagramReviewClickMode>,
+    /// Milliseconds to wait after a change before code bindings are looked up again.
+    ///
+    /// Default: 1000
+    pub rebind_debounce_ms: Option<u32>,
+    /// The most boxes a diagram shows.
+    ///
+    /// Default: 2000
+    pub max_boxes: Option<u32>,
+    /// The name of the workflow that generates a diagram.
+    ///
+    /// Default: "diagram code"
+    pub generate_workflow: Option<String>,
+    /// Whether freeform diagrams (sketches drawn by hand) are on. While false their commands are
+    /// hidden and only say "Freeform diagrams are off (diagram.freeform)", and a freeform file opens
+    /// read-only like a review diagram.
+    ///
+    /// Default: true
+    pub freeform: Option<bool>,
+    /// The snap grid of a freeform diagram, in diagram units.
+    ///
+    /// Default: 16
+    pub grid_size: Option<u32>,
+    /// Whether moving and resizing snap to the grid and to nearby boxes.
+    ///
+    /// Default: true
+    pub snap: Option<bool>,
+    /// Whether the tool palette shows on a freeform diagram.
+    ///
+    /// Default: true
+    pub palette: Option<bool>,
+    /// The prompt `diagram: send to chat` starts with on a freeform diagram.
+    ///
+    /// Default: "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
+    pub handoff_prompt: Option<String>,
+    /// How many pixels a diagram unit is in a PNG export.
+    ///
+    /// Default: 2
+    pub export_scale: Option<u32>,
+}
+
 /// Settings for confining jobs to their job tree, scratch directory and declared directories.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -2020,6 +3086,15 @@ pub struct ConfinementSettingsContent {
     pub task_checks: Option<bool>,
     /// Paths each agent CLI must write to keep its session and login; `~` is the job's HOME.
     pub agent_state_paths: Option<ConfinementAgentStatePathsContent>,
+}
+
+/// Settings for signed, verifiable person approvals of changes.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ApprovalIntegritySettingsContent {
+    /// Removed: signed approvals are always enforced. A value here is ignored, with a warning in
+    /// the log.
+    pub enforce: Option<bool>,
 }
 
 /// Paths each agent CLI may write while confined.

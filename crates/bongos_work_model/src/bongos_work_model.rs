@@ -8,6 +8,7 @@ pub mod activity;
 pub mod artifacts;
 pub mod author;
 pub mod commands;
+pub mod deps;
 pub mod derive;
 mod error;
 pub mod files;
@@ -17,6 +18,8 @@ pub mod graph;
 pub mod io;
 pub mod journal;
 pub mod layout;
+pub mod mentions;
+pub mod notes;
 pub mod rollup;
 pub mod rules;
 pub mod slug;
@@ -26,7 +29,7 @@ pub mod worktree_path;
 
 pub use artifacts::{
     ProjectSessionContext, SessionContext, SharedArtifact, project_session_context,
-    session_context, shared_artifacts,
+    session_context, session_context_in_tree, session_context_of, shared_artifacts,
 };
 pub use author::{Author, AuthorKind, PersonAtKeyboard};
 pub use error::{Error, ErrorKind, Result};
@@ -35,6 +38,7 @@ pub use io::{
     read_artifacts, read_history, read_link, read_project, read_task, serialize_artifacts,
     serialize_history, serialize_link, serialize_project, serialize_task,
 };
+pub use rules::{DocsHomeKind, effective_docs_home};
 pub use types::*;
 
 #[cfg(test)]
@@ -53,6 +57,18 @@ mod author_tests;
 mod commands_tests;
 
 #[cfg(test)]
+mod cross_edge_commands_tests;
+
+#[cfg(test)]
+mod cross_edge_tests;
+
+#[cfg(test)]
+mod deps_tests;
+
+#[cfg(test)]
+mod derive_depends_tests;
+
+#[cfg(test)]
 mod derive_tests;
 
 #[cfg(test)]
@@ -60,6 +76,12 @@ mod done_hold_tests;
 
 #[cfg(test)]
 mod graph_tests;
+
+#[cfg(test)]
+mod mentions_tests;
+
+#[cfg(test)]
+mod notes_tests;
 
 #[cfg(test)]
 mod rollup_tests;

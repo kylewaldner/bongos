@@ -1,0 +1,32 @@
+# The routing table: which tier (runner, model, effort) each step of an unattended run uses.
+#
+# The model strings below are left empty so the runner's own default applies; a person fills them
+# in with the models the runner offers. Tiers are listed lightest first. A failed round moves the
+# next try one tier up, never above `ceiling`.
+
+# ceiling = "heavy"
+# escalate = true
+
+[tiers.light]
+runner = "claude"
+model = ""
+
+[tiers.standard]
+runner = "claude"
+model = ""
+
+[tiers.heavy]
+runner = "claude"
+model = ""
+
+# Triage and documentation edits are cheap to redo, so they start on the lightest tier.
+[[rules]]
+id = "light for triage"
+when = { step_kind = "triage" }
+tier = "light"
+
+# Code edits that carry high risk start on the heaviest tier.
+[[rules]]
+id = "heavy for risky code"
+when = { step_kind = "edit_code", risk = "high" }
+tier = "heavy"

@@ -5,6 +5,7 @@
 //! [`schema`] types node results. [`record`] is the run record (`run.toml` and the checkpoint log,
 //! replayed into the run state), [`failure`] the closed list of failure reasons, [`inputs`] resolves
 //! a definition's inputs against a task, and [`state_doc`] builds what a program node reads.
+//! [`unsandboxed`] decides how a program starts when no OS sandbox is available.
 //! [`scheduler`] decides what a run does next from its definition and replayed state; `fake` (feature
 //! `test-support`) drives it with scripted results.
 
@@ -16,27 +17,41 @@ pub mod fake;
 pub mod inputs;
 pub mod layers;
 pub mod layout;
+pub mod prereq;
 pub mod record;
+pub mod result;
 pub mod scheduler;
 pub mod schema;
 pub mod state_doc;
 pub mod template;
+pub mod unsandboxed;
 pub mod validate;
 
-pub use definition::{Definition, ParseError, Warning, parse};
-pub use env::EnvEdit;
-pub use failure::{Failure, FailureClass, FailureReason};
+pub use definition::{
+    Definition, McpScope, OutcomeChannel, ParseError, ResultMode, Risk, StepKind, Warning, parse,
+};
+pub use env::{EnvEdit, SecretEnvValue};
+pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failure_key};
 pub use inputs::{InputValue, resolve};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
+pub use prereq::{CannotArrive, PrereqCleared, PrereqPoint, PrereqReport, PrereqWait};
 pub use record::{
-    Event, LaneRef, NodeKey, ParsedLog, RunState, RunSubject, RunToml, RunTreeRecord,
-    UnattendedChoice, UnattendedSource, append, parse_log, repair, replay,
+    Attention, ClearedBy, ConsentAnswer, ConsentPending, DecisionEntry, DeferredStart, EnvWait,
+    Event, JudgeVerdict, Judgment, LaneRef, NodeKey, NodeTier, ParsedLog, PassLimit, PolicyCounts,
+    Question, RecordedDecision, Reply, ResumeWhy, Route, RoutedTry, RunOrigin, RunState,
+    RunSubject, RunToml, RunTreeRecord, StopItem, StopOptions, TestModeRefusal, Tokens,
+    UnattendedChoice, UnattendedSource, UsageLimitStop, VERIFY_PRE_NODE, VerifyOutcome,
+    VerifyPhase, WaitAction, WaitKey, append, decision_resume_text, parse_log, repair, replay,
+    seconds_between,
 };
 pub use scheduler::{
     Command, FreshRetryRefusal, Limits, Plan, check_fresh_retry, plan, resume_set, retry_set, step,
 };
-pub use schema::{TypedField, TypedResult, TypedValue, check, json_schema, json_schema_strict};
+pub use schema::{
+    OutputSchema, TypedField, TypedResult, TypedValue, check, document, json_schema,
+    json_schema_strict,
+};
 pub use state_doc::StateDoc;
 pub use template::{Scope, TemplateError};
 pub use validate::{
@@ -47,6 +62,8 @@ pub use validate::{
 #[cfg(test)]
 mod definition_tests;
 #[cfg(test)]
+mod env_wait_tests;
+#[cfg(test)]
 mod failure_tests;
 #[cfg(test)]
 mod inputs_tests;
@@ -55,7 +72,17 @@ mod layers_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
+mod policy_record_tests;
+#[cfg(test)]
+mod prereq_tests;
+#[cfg(test)]
+mod questions_tests;
+#[cfg(test)]
 mod record_tests;
+#[cfg(test)]
+mod result_tests;
+#[cfg(test)]
+mod routing_record_tests;
 #[cfg(test)]
 mod scheduler_tests;
 #[cfg(test)]
@@ -65,4 +92,10 @@ mod state_doc_tests;
 #[cfg(test)]
 mod template_tests;
 #[cfg(test)]
+mod unsandboxed_tests;
+#[cfg(test)]
+mod usage_record_tests;
+#[cfg(test)]
 mod validate_tests;
+#[cfg(test)]
+mod verify_record_tests;

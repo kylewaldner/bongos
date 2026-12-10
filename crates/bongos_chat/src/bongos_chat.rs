@@ -45,8 +45,8 @@ pub use artifacts_view::{ROW_NOTE, STALE_LINE, artifacts_text, is_stale, stale_c
 pub use channel_server::{ChannelServer, MAX_SOCKET_PATH_BYTES, ReportHandler, SocketDirInputs};
 pub use cleanup::{Cleanup, KeepReason, cleanup_verdict};
 pub use commands::{
-    agent_choices, list_types, offer_resume_and_send, open_chat, start_chat_on_task,
-    start_chat_on_task_of_type,
+    agent_choices, list_types, offer_resume_and_send, open_chat, start_chat_for_handoff,
+    start_chat_on_task, start_chat_on_task_of_type,
 };
 pub use facts::task_facts;
 pub use health::{
@@ -55,8 +55,10 @@ pub use health::{
     fix_not_probed,
 };
 pub use launch::{
-    CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ContextExtension, LaunchError,
-    LaunchRequest, PLUGIN_DIR, SYSTEM_FILE, add_context_extension, set_context_extension,
+    CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ChatLaunchExtras, ChatLaunchInfo,
+    ContextExtension, LaunchError, LaunchExtras, LaunchRequest, PLUGIN_DIR, SYSTEM_FILE,
+    add_context_extension, clear_launch_extras, has_launch_extras, set_context_extension,
+    set_launch_extras,
 };
 pub use layout::PROMPT_PANE_OFF;
 pub use live_modes::{SOURCE_NAME, start_current_todo};
@@ -148,6 +150,19 @@ pub fn init(dirs: ChatDirs, channel: ChannelConfig, cx: &mut App) {
         dirs,
         cx,
     )
+}
+
+/// Registers the `chats` settings and creates the global [`ChatHealth`] alone, for a process
+/// that runs agents but no chats (the engine host with no window): the workflow engine reads its
+/// Claude check from it, and the agents' base environment from `env`. It probes only while
+/// `chats.enabled` is on, as in a window. Nothing happens when the health exists already.
+pub fn init_health(env: std::collections::BTreeMap<String, String>, cx: &mut App) {
+    if ChatHealth::global(cx).is_some() {
+        return;
+    }
+    ChatsSettings::register(cx);
+    let health = cx.new(|cx| ChatHealth::new(env, cx));
+    ChatHealth::set_global(health, cx);
 }
 
 /// [`init`] with the home directory the agents keep their own files in and the environment added

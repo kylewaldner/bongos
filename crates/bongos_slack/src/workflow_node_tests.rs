@@ -493,6 +493,8 @@ async fn a_slack_post_interrupted_asks_on_its_next_try_even_when_allowed(cx: &mu
             unattended,
             started_by: StartedBy::Lane,
         },
+        permit: Default::default(),
+        mode: Default::default(),
     };
     let post = &world.nodes.post;
     assert_eq!(
@@ -566,6 +568,8 @@ fn attended_start<'a>(
             unattended: false,
             started_by: StartedBy::Person,
         },
+        permit: Default::default(),
+        mode: Default::default(),
     }
 }
 

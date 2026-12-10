@@ -439,6 +439,26 @@ fn the_change_does_what_the_diff_lists() {
                     "{op:?}"
                 );
             }
+            Op::AddDependency {
+                from,
+                target,
+                unblock,
+                ..
+            } => {
+                let target = id_of_ref(target);
+                let found = file(&after, &id_of_ref(from))
+                    .depends_on()
+                    .iter()
+                    .any(|edge| edge.id == target && edge.unblock == *unblock);
+                assert!(found, "{op:?}");
+            }
+            Op::RemoveDependency { id, target, .. } => {
+                let file = file(&after, id);
+                assert!(
+                    !file.depends_on().iter().any(|edge| &edge.id == target),
+                    "{op:?}"
+                );
+            }
             Op::Cancel { id, with, .. } => {
                 for id in std::iter::once(id).chain(with) {
                     assert_eq!(file(&after, id).status, Status::Cancelled, "{id}");

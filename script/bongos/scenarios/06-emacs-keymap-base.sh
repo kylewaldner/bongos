@@ -4,7 +4,7 @@
 #
 # Emacs is the default base keymap, so nothing here writes `base_keymap`: the base flow pinned it to
 # VSCode (its keys are VS Code keys) in global_settings.json, and the scenario drops that pin.
-#   1. Defaults: M-x opens the command palette in the strip (the bottom rows change) and C-g closes
+#   1. Defaults: M-x opens the command palette (the bottom rows change) and C-g closes
 #      it; in the editor C-k kills the first line's text and C-x C-s saves it, which the file shows;
 #      emacs-default.png shows the block cursor.
 #   2. Off: settings.json says `"base_keymap": "VSCode"`; the running app reloads, M-x changes nothing

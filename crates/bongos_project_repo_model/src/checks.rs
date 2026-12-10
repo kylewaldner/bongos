@@ -19,18 +19,19 @@ mod started;
 pub use amendment::{AmendmentInput, OUT_OF_BOUNDS, amendment_bounds, bound_amendment, split_goal};
 pub use approval::{
     APPROVAL_TABLE, ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule,
-    Judgment, PersonApproval, PersonRule, approval_policy_problems, judge, own_subtree,
-    rollback_opinion,
+    Judgment, PersonApproval, PersonRule, WeakerRule, approval_policy_problems, judge, own_subtree,
+    person_line, rollback_opinion,
 };
 pub use declared::{
     APPROVAL_CHECK, CANNOT_DISABLE, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
     SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, landing_declaration_problems,
 };
 pub use live::{HoldReason, LiveFacts, LiveSource, MoveHold, state_is_started};
+pub use no_cycle::dep_graph;
 pub use no_cycle::no_cycle;
 pub use no_state::no_state;
 pub use outcome::{AmendOutcome, CheckOutcome, CheckPhase, Stamp};
-pub use references::references;
+pub use references::{references, references_in};
 pub use secrets::{compile_secret_patterns, secrets};
 pub use size_and_kind::{
     BINARY_SNIFF_BYTES, FileFacts, IMAGE_EXTENSIONS, SizeLimits, size_and_kind,

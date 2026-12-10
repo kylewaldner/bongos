@@ -12,15 +12,19 @@
 //! artifact: its path and description never appear in what they return. When the manifest cannot
 //! be read they fail closed and list nothing.
 
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::io::{read_artifacts, read_task};
-use crate::layout::{self, DOCUMENTS_DIR, OP_FILE, TASKS_DIR, is_temp_file};
-use crate::store::{Project, Task, collect_files};
-use crate::types::{Artifact, ArtifactsFile, Extra, Visibility};
+use crate::layout::{
+    self, DOCUMENTS_DIR, NOTES_DIR, NOTES_MANIFEST, OP_FILE, TASKS_DIR, is_temp_file,
+};
+use crate::notes::{NotesManifest, default_note, is_notes_private, note_title};
+use crate::store::{Project, Task, WorkTree, collect_files};
+use crate::types::{Artifact, ArtifactsFile, Extra, TaskFile, Visibility};
 
 /// The line the UI shows above a task's artifacts.
 pub const GUARANTEE: &str = "Locked artifacts are left out of what bongos tells chat sessions. \
@@ -47,6 +51,8 @@ pub struct SessionContext {
     pub parent_goal: Option<String>,
     /// The shared artifacts, by path.
     pub artifacts: Vec<SharedArtifact>,
+    /// The absolute path of the task's default note, only when it is a shared artifact.
+    pub default_note: Option<PathBuf>,
 }
 
 /// What an agent working on a whole project (a run with no task) is told: the project's name and
@@ -65,6 +71,8 @@ pub struct ProjectSessionContext {
     pub definitions: PathBuf,
     /// The shared files of the project's files folder, by path.
     pub artifacts: Vec<SharedArtifact>,
+    /// The absolute path of the project's default note, only when it is a shared artifact.
+    pub default_note: Option<PathBuf>,
 }
 
 /// The manifest key of `relative`, a path under the task directory, when the file is an
@@ -82,7 +90,7 @@ pub fn artifact_key(relative: &Path) -> Option<String> {
         names.push(name);
     }
     let first = names.first()?;
-    if layout::is_reserved(first) {
+    if layout::is_reserved(first) || is_notes_private(relative) {
         return None;
     }
     Some(names.join("/"))
@@ -102,11 +110,38 @@ pub fn artifact_keys<'a>(files: impl IntoIterator<Item = &'a PathBuf>) -> Vec<St
 
 /// A manifest path as written by hand, normalized to a key: `./notes//a.md` is `notes/a.md`.
 /// Only `/` separates names, as in [`artifact_key`]: on disk `a\b.md` is one file name.
-fn normalize(path: &str) -> String {
+pub fn normalize(path: &str) -> String {
     path.split('/')
         .filter(|name| !name.is_empty() && *name != ".")
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// The visibility `manifest` gives the file `path`, as [`merge`] resolves it: every entry whose
+/// path normalizes to the same key counts, an entry without a visibility takes `default`, and the
+/// file is human-only if any entry is. A file no entry lists gets the visibility of a new file.
+/// Whether the file exists is not looked at, so a note about to be written is judged too.
+pub fn manifest_visibility(
+    manifest: Option<&ArtifactsFile>,
+    path: &str,
+    default: Visibility,
+) -> Visibility {
+    let key = normalize(path);
+    let mut found = None;
+    for entry in manifest
+        .iter()
+        .flat_map(|manifest| manifest.artifacts.iter())
+        .filter(|entry| normalize(&entry.path) == key)
+    {
+        let visibility = entry
+            .visibility
+            .unwrap_or_else(|| visibility_of_new(&key, default));
+        if visibility == Visibility::HumanOnly {
+            return Visibility::HumanOnly;
+        }
+        found = Some(visibility);
+    }
+    found.unwrap_or_else(|| visibility_of_new(&key, default))
 }
 
 /// The visibility of a file that is not in the manifest yet.
@@ -190,6 +225,12 @@ fn keys_on_disk(task_dir: &Path) -> Vec<String> {
 pub fn read_task_artifacts(task_dir: &Path) -> Result<ArtifactsFile> {
     let default = read_task(&layout::task_file(task_dir))
         .map_or(Visibility::HumanOnly, |file| file.default_visibility);
+    read_task_artifacts_with(task_dir, default)
+}
+
+/// [`read_task_artifacts`] with the default visibility of new files given, for a task whose
+/// `task.toml` is not in `task_dir`.
+fn read_task_artifacts_with(task_dir: &Path, default: Visibility) -> Result<ArtifactsFile> {
     let manifest_path = layout::artifacts_file(task_dir);
     let manifest = match read_artifacts(&manifest_path) {
         Ok(manifest) => Some(manifest),
@@ -202,21 +243,65 @@ pub fn read_task_artifacts(task_dir: &Path) -> Result<ArtifactsFile> {
     Ok(merge(&keys_on_disk(task_dir), manifest.as_ref(), default))
 }
 
+/// The title of the note at `path`, or its file stem: the description a shared note without one
+/// gets. Empty when the file cannot be read.
+pub(crate) fn note_description(path: &Path) -> String {
+    let mut bytes = Vec::new();
+    let read =
+        std::fs::File::open(path).and_then(|file| file.take(64 * 1024).read_to_end(&mut bytes));
+    if read.is_err() {
+        return String::new();
+    }
+    note_title(&String::from_utf8_lossy(&bytes))
+        .or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// Whether `key` names a markdown note under `notes/`.
+fn is_note_key(key: &str) -> bool {
+    key.strip_prefix(NOTES_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|rest| rest.ends_with(".md") && rest.len() > ".md".len())
+}
+
 /// The shared artifacts of the task in `task_dir`, read from disk now: absolute paths and
-/// descriptions. A human-only artifact is never in the list. When `artifacts.toml` does not parse,
-/// the list is empty.
+/// descriptions. A human-only artifact is never in the list. A shared note under `notes/` without
+/// a description gets its title (computed now, never written). When `artifacts.toml` does not
+/// parse, the list is empty.
 pub fn shared_artifacts(task_dir: &Path) -> Vec<SharedArtifact> {
-    let Ok(list) = read_task_artifacts(task_dir) else {
+    shared_from(task_dir, read_task_artifacts(task_dir))
+}
+
+fn shared_from(task_dir: &Path, list: Result<ArtifactsFile>) -> Vec<SharedArtifact> {
+    let Ok(list) = list else {
         return Vec::new();
     };
     list.artifacts
         .into_iter()
         .filter(|artifact| artifact.visibility == Some(Visibility::Shared))
-        .map(|artifact| SharedArtifact {
-            path: task_dir.join(&artifact.path),
-            description: artifact.description,
+        .map(|artifact| {
+            let path = task_dir.join(&artifact.path);
+            let description = if artifact.description.is_empty() && is_note_key(&artifact.path) {
+                note_description(&path)
+            } else {
+                artifact.description
+            };
+            SharedArtifact { path, description }
         })
         .collect()
+}
+
+/// The default note of `dir` when it is among `shared`, else `None`: a human-only default note is
+/// never named. A notes manifest that exists but does not parse gives no default note.
+fn shared_default_note(dir: &Path, shared: &[SharedArtifact]) -> Option<PathBuf> {
+    let manifest = dir.join(NOTES_DIR).join(NOTES_MANIFEST);
+    if manifest.exists() && NotesManifest::read(dir).is_none() {
+        return None;
+    }
+    default_note(dir).filter(|path| shared.iter().any(|artifact| artifact.path == *path))
 }
 
 /// The context of a chat session on the task in `task_dir`, read from disk now: its goal, the
@@ -232,13 +317,53 @@ pub fn session_context(task_dir: &Path) -> Result<SessionContext> {
         .and_then(Path::parent)
         .and_then(|parent| read_task(&layout::task_file(parent)).ok())
         .map(|parent| parent.goal);
-    Ok(SessionContext {
-        goal: file.goal,
+    Ok(session_context_of(task_dir, task_toml, &file, parent_goal))
+}
+
+/// [`session_context`] for a task whose file the caller already has: a task of a new-format
+/// project, whose `task.toml` (`task_toml`, in its definition folder) holds only its definition
+/// and whose state is in the project's state store, so only the loaded tree has the two joined.
+/// `task_dir` is its files folder; the [`shared_artifacts`] are read from it now.
+pub fn session_context_of(
+    task_dir: &Path,
+    task_toml: PathBuf,
+    file: &TaskFile,
+    parent_goal: Option<String>,
+) -> SessionContext {
+    let artifacts = shared_artifacts(task_dir);
+    SessionContext {
+        goal: file.goal.clone(),
         task_toml,
         task_dir: task_dir.to_path_buf(),
-        worktree: file.worktree.map(PathBuf::from),
+        worktree: file.worktree.as_ref().map(PathBuf::from),
         parent_goal,
-        artifacts: shared_artifacts(task_dir),
+        default_note: shared_default_note(task_dir, &artifacts),
+        artifacts,
+    }
+}
+
+/// The context of a chat session on the task `id` of a new-format project, built from `tree`
+/// (whose goal and group come from the definitions) and the shared artifacts read from the task's
+/// files folder now. Such a task has no `task.toml` there, so [`session_context`] cannot read it;
+/// `task_toml` names where that file would be. `None` for an unknown or old-format task, or one
+/// whose definition never parsed.
+pub fn session_context_in_tree(tree: &WorkTree, id: &str) -> Option<SessionContext> {
+    let task = tree.task_by_id(id)?;
+    task.definition.as_ref()?;
+    let file = task.file.as_ref()?;
+    let parent_goal = tree.parent_of(id).map(|parent| parent.goal().to_string());
+    let artifacts = shared_from(
+        &task.dir,
+        read_task_artifacts_with(&task.dir, file.default_visibility),
+    );
+    Some(SessionContext {
+        goal: file.goal.clone(),
+        task_toml: layout::task_file(&task.dir),
+        task_dir: task.dir.clone(),
+        worktree: file.worktree.clone().map(PathBuf::from),
+        parent_goal,
+        default_note: shared_default_note(&task.dir, &artifacts),
+        artifacts,
     })
 }
 
@@ -264,12 +389,14 @@ pub fn project_session_context(
         .map(|file| file.title.clone())
         .filter(|title| !title.is_empty())
         .unwrap_or_else(|| project.slug.clone());
+    let artifacts = shared_artifacts(files_dir);
     Ok(ProjectSessionContext {
         name,
         goal: file.goal.clone(),
         documents: definitions.join(DOCUMENTS_DIR),
         files_dir: files_dir.to_path_buf(),
         definitions: definitions.to_path_buf(),
-        artifacts: shared_artifacts(files_dir),
+        default_note: shared_default_note(files_dir, &artifacts),
+        artifacts,
     })
 }

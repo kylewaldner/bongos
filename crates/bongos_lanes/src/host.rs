@@ -44,10 +44,12 @@ use crate::actions::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message
 use crate::adopt::{AdoptRequest, LeftWork};
 use crate::definitions::{LANES_FILE, LANES_FOLDER};
 use crate::dispatcher::{
-    AheadLanding, Dispatcher, JobEngine, JobSetup, Lanes, LanesHost, LanesParts, StartLanes,
-    VerifiedCommitPolicy,
+    AheadLanding, Dispatcher, JobDefinitionPolicies, JobEngine, JobSetup, Lanes, LanesHost,
+    LanesParts, StartLanes,
 };
-use crate::job_trees::{JobRepository, LaneJobRequest, forbidden_for, prepare_lane_job};
+use crate::job_trees::{
+    JobRepositories, JobRepository, LaneJobRequest, forbidden_for, prepare_lane_job,
+};
 use crate::lane_control::{LaneTarget, LanesStatus};
 use crate::lane_tree::{LastEnd, LastRun, ResetRequest, git_tree_maker};
 use crate::locations::{LocationInputs, check_lanes};
@@ -353,7 +355,7 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
         .and_then(|store| store.read(cx).snapshot())
         .and_then(|tree| from_work_tree(&tree, &project, &live_facts(&tree, cx)));
     let engine = cx.try_global::<WorkflowEngine>().cloned();
-    crate::status_doc::status_doc_with(
+    crate::status_doc::status_doc_with_arrivals(
         status,
         &crate::status_doc::StatusFacts {
             project: &project,
@@ -365,16 +367,16 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
                     .map(|task| task.name.clone())
             },
             run_lifecycle: &|run| {
-                engine
-                    .as_ref()
-                    .and_then(|engine| engine.lifecycle().status(run))
-                    .map(|status| format!("{status:?}").to_lowercase())
+                engine.as_ref().and_then(|engine| {
+                    crate::lanes_rows::run_lifecycle_text(&engine.lifecycle(), run)
+                })
             },
             // A running job of a lane waits on the landing while master is split; the
             // landing's own wait event is not tracked per lane here.
             waits_on_landing: &|_| true,
         },
         &crate::wait_text::WaitTextFormatters::global(cx),
+        &|task| bongos_work::task_arrival(&project, &task.0, cx),
     )
 }
 
@@ -418,9 +420,45 @@ pub fn live_facts(tree: &WorkTree, cx: &App) -> LiveFacts {
             LiveFacts {
                 active_runs,
                 held: Default::default(),
+                parked: ParkedJobs::parked(tree, cx),
             }
         }
-        None => live_facts_on_disk(tree),
+        None => LiveFacts {
+            parked: ParkedJobs::parked(tree, cx),
+            ..live_facts_on_disk(tree)
+        },
+    }
+}
+
+/// A source of parked leaves: the leaves of `tree` whose run waits on a prerequisite with no
+/// process, which the picker does not count as live.
+pub type ParkedSource = fn(&WorkTree) -> BTreeSet<TaskId>;
+
+/// The registered sources of parked leaves. The feature that parks runs registers one; with none
+/// registered no leaf is parked. A read mode has no registry and sees none parked.
+#[derive(Clone, Default)]
+pub struct ParkedJobs {
+    sources: Vec<ParkedSource>,
+}
+
+impl Global for ParkedJobs {}
+
+impl ParkedJobs {
+    /// Registers `source` as a global.
+    pub fn register(source: ParkedSource, cx: &mut App) {
+        cx.default_global::<Self>().sources.push(source);
+    }
+
+    /// The leaves of `tree` any registered source calls parked.
+    pub fn parked(tree: &WorkTree, cx: &App) -> BTreeSet<TaskId> {
+        cx.try_global::<Self>()
+            .map(|jobs| {
+                jobs.sources
+                    .iter()
+                    .flat_map(|source| source(tree))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -432,6 +470,7 @@ pub fn live_facts_on_disk(tree: &WorkTree) -> LiveFacts {
             .map(|(task, run)| (TaskId::new(task), run))
             .collect(),
         held: Default::default(),
+        parked: Default::default(),
     }
 }
 
@@ -447,6 +486,23 @@ pub(crate) fn running_dispatcher(cx: &App) -> Option<Dispatcher> {
         .0
         .clone()
         .filter(|dispatcher| !dispatcher.has_ended())
+}
+
+/// Asks the live dispatcher of `project` in this process (the engine host's, or the one the
+/// window's lanes started) to look for work now, as a new queue item asks of idle lanes. Nothing
+/// happens when none runs here.
+pub fn pick_now_in(project: &str, cx: &mut App) {
+    let window = cx
+        .try_global::<crate::actions::WindowLanes>()
+        .and_then(|lanes| lanes.0.clone())
+        .and_then(|lanes| lanes.dispatcher());
+    let found = running_dispatcher(cx)
+        .into_iter()
+        .chain(window)
+        .find(|dispatcher| !dispatcher.has_ended() && dispatcher.0.config.project == project);
+    if let Some(dispatcher) = found {
+        dispatcher.pick_now(cx);
+    }
 }
 
 /// Whether this process runs the lanes' dispatcher now (the engine host is busy while it does).
@@ -490,6 +546,7 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     let repo = sole_writer_repo(cx).ok()?;
     let writer = repo.state()?.writer()?.clone();
     let engine = WorkflowEngine::ensure(cx)?;
+    let policy = JobDefinitionPolicies::current_for(&repo.location().id, cx);
     let mut project_host = ProjectLanesHost::new(repo);
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
@@ -499,7 +556,7 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     let lanes = Rc::new(Lanes::new(LanesParts {
         host,
         engine,
-        policy: Rc::new(VerifiedCommitPolicy),
+        policy,
         writer,
     }));
     cx.set_global(WindowLanes(Some(lanes.clone())));
@@ -571,7 +628,8 @@ impl ProjectLanesHost {
         let tree = WorkStore::global(cx)?.read(cx).snapshot()?;
         let file = tree.task_by_id(&task_id.0)?.file.clone()?;
         let branch = file.branch?;
-        let name = file.repository?;
+        // The first of `repositories` is the primary when the task lists several.
+        let name = file.repositories.first().cloned().or(file.repository)?;
         let place = inputs
             .repositories
             .iter()
@@ -789,6 +847,26 @@ impl LanesHost for ProjectLanesHost {
         cx.background_spawn(async move { await_landings(&repo, pending, events).await })
     }
 
+    fn project_repository(&self, name: Option<&str>, cx: &App) -> Option<std::path::PathBuf> {
+        let inputs = LocationInputs::from_app(&self.project_id(), cx).ok()?;
+        match name {
+            Some(name) => inputs
+                .repositories
+                .iter()
+                .find(|place| place.name == name)
+                .map(|place| place.path.clone()),
+            None => match inputs.repositories.as_slice() {
+                [only] => Some(only.path.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    fn repository_count(&self, cx: &App) -> usize {
+        LocationInputs::from_app(&self.project_id(), cx)
+            .map_or(0, |inputs| inputs.repositories.len())
+    }
+
     /// The run engine snapshots the other job ends when it exports the run; a halted run it
     /// does not, so it is taken here.
     fn snapshot_after_job(&self, _lane: &LaneId, run: &str, status: RunStatus, cx: &mut App) {
@@ -922,7 +1000,12 @@ impl ProjectLanesHost {
             .and_then(|store| store.read(cx).snapshot())
             .map(|tree| (*tree).clone())
             .unwrap_or_default();
-        let forbidden = forbidden_for(lane, &inputs, &all, &tree);
+        let mut forbidden = forbidden_for(lane, &inputs, &all, &tree);
+        forbidden
+            .task_worktrees
+            .extend(bongos_workflow::repo_trees::recorded_task_worktrees(
+                &self.repo,
+            ));
         let primary = match self.task_repository(job, &inputs, cx) {
             Some((name, path, branch)) => {
                 let last = last_lane_run(lane, &job.run_id, cx)?;
@@ -936,6 +1019,10 @@ impl ProjectLanesHost {
                 ))
             }
             None => None,
+        };
+        let extra = match &primary {
+            Some(primary) => job_extra_repositories(job, &tree, primary, &inputs, cx)?,
+            None => Vec::new(),
         };
         let values = TokenValues {
             lane: lane.to_string(),
@@ -953,7 +1040,8 @@ impl ProjectLanesHost {
         };
         let from = primary
             .iter()
-            .map(|primary| (primary.name.clone(), primary.add_from.clone()))
+            .chain(&extra)
+            .map(|repository| (repository.name.clone(), repository.add_from.clone()))
             .collect();
         let binding = crate::locations::binding_of(&table, lane).cloned();
         let profile_env = profile
@@ -977,6 +1065,7 @@ impl ProjectLanesHost {
             values,
             profile_env,
             primary,
+            extra,
             table_lanes,
             save_max_file_bytes: LanesSettings::get_global(cx).save_max_file_bytes,
             forbidden,
@@ -1014,7 +1103,12 @@ impl ProjectLanesHost {
             .and_then(|store| store.read(cx).snapshot())
             .map(|tree| (*tree).clone())
             .unwrap_or_default();
-        let forbidden = forbidden_for(lane, &inputs, &all, &tree);
+        let mut forbidden = forbidden_for(lane, &inputs, &all, &tree);
+        forbidden
+            .task_worktrees
+            .extend(bongos_workflow::repo_trees::recorded_task_worktrees(
+                &self.repo,
+            ));
         Some(LeftWork {
             git: Git::new("git"),
             request: ResetRequest {
@@ -1035,6 +1129,42 @@ impl ProjectLanesHost {
             },
         })
     }
+}
+
+/// The further repositories of `job` ([`JobRepositories::extra`]), each with its run branch named
+/// and started as the primary's: the task's branch has the same name in every repository of the
+/// task. The last run of a further tree is not looked up, so a reset saves whatever it holds as
+/// left by an unrecorded run and never lets work go. A repository this machine's
+/// `work.repositories` does not list makes the job wait.
+fn job_extra_repositories(
+    job: &JobRecord,
+    tree: &WorkTree,
+    primary: &JobRepository,
+    inputs: &LocationInputs,
+    cx: &App,
+) -> Result<Vec<JobRepository>, WaitReason> {
+    JobRepositories::extra(job, tree, &primary.name, cx)
+        .into_iter()
+        .map(|name| {
+            let place = inputs
+                .repositories
+                .iter()
+                .find(|place| place.name == name)
+                .ok_or_else(|| {
+                    WaitReason::Environment(format!(
+                        "the task works in {name}, which work.repositories does not list"
+                    ))
+                })?;
+            Ok(JobRepository::for_task(
+                name,
+                place.path.clone(),
+                &primary.add_from,
+                &job.run_id,
+                1,
+                None,
+            ))
+        })
+        .collect()
 }
 
 /// The run that last used `lane`'s tree before the job `current`: the newest run the lane

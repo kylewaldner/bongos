@@ -33,9 +33,9 @@ use crate::repositories::default_kind;
 use crate::task_at_point;
 use crate::{WorkSettings, WorkStore, WriteError};
 use crate::{
-    artifacts, backup_commands, convert_commands, detail, filters, focus, landing_commands, links,
-    modes, open, panel, projects, rebase, repositories, restore_commands, structure,
-    working_copy_commands, worktrees,
+    approval_key_commands, artifacts, backup_commands, convert_commands, detail, filters, focus,
+    landing_commands, links, modes, open, panel, projects, rebase, repositories, restore_commands,
+    structure, verify_commands, working_copy_commands, worktrees,
 };
 
 /// The activity a task made with `task: new` goes under: it names no parent, and the Work view
@@ -64,6 +64,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<todo::Move>(),
         TypeId::of::<todo::SetWorkflow>(),
         TypeId::of::<todo::SetRole>(),
+        TypeId::of::<todo::MarkNotADependency>(),
         TypeId::of::<todo::Start>(),
         TypeId::of::<task::NewOneOff>(),
         TypeId::of::<task::AddEdge>(),
@@ -175,6 +176,8 @@ fn sync_palette(cx: &mut App) {
         enabled && ProjectRepositorySettings::try_get(cx).is_none_or(|settings| settings.enabled);
     let types = action_types();
     let repository_types = repository_action_types();
+    let mut key_types = approval_key_commands::action_types();
+    key_types.extend(verify_commands::action_types());
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
             filter.show_action_types(&types);
@@ -183,6 +186,11 @@ fn sync_palette(cx: &mut App) {
         }
         if !repositories {
             filter.hide_action_types(&repository_types);
+        }
+        if repositories {
+            filter.show_action_types(&key_types);
+        } else {
+            filter.hide_action_types(&key_types);
         }
     });
 }
@@ -206,8 +214,12 @@ pub fn register(workspace: &mut Workspace) {
         .register_action(|w, _: &todo::Move, window, cx| todo_move(w, window, cx))
         .register_action(|w, _: &todo::SetWorkflow, window, cx| todo_set_workflow(w, window, cx))
         .register_action(|w, _: &todo::SetRole, window, cx| todo_set_role(w, window, cx))
+        .register_action(|w, _: &todo::MarkNotADependency, window, cx| {
+            todo_mark_not_a_dependency(w, window, cx)
+        })
         .register_action(|w, _: &todo::Start, window, cx| todo_start(w, window, cx));
     links::register(workspace);
+    crate::wait_explain::register(workspace);
     structure::register(workspace);
     projects::register(workspace);
     repositories::register(workspace);
@@ -216,6 +228,8 @@ pub fn register(workspace: &mut Workspace) {
     focus::register(workspace);
     working_copy_commands::register(workspace);
     landing_commands::register(workspace);
+    approval_key_commands::register(workspace);
+    verify_commands::register(workspace);
     backup_commands::register(workspace);
     restore_commands::register(workspace);
     convert_commands::register(workspace);
@@ -949,12 +963,13 @@ fn reopen(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
     );
 }
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind::PrShip,
     Kind::PrMerge,
     Kind::Document,
     Kind::Spike,
     Kind::Babysit,
+    Kind::Review,
     Kind::Other,
 ];
 
@@ -1312,6 +1327,51 @@ fn todo_set_role(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
                     let role = ROLES[choice];
                     submit(workspace, window, cx, move |tree, ctx| {
                         model::todo_set_role(tree, ctx, &id, index, role)
+                    })
+                }),
+                window,
+                cx,
+            )
+        },
+    );
+}
+
+fn todo_mark_not_a_dependency(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    with_task_and_todo(
+        workspace,
+        window,
+        cx,
+        (
+            "Mark a todo of which task?",
+            "Mark which todo as not a dependency?",
+            "There is no leaf task with a todo",
+        ),
+        |task, tree| is_leaf_with(task, tree, |_| true),
+        |_, _| true,
+        |id, index, workspace, window, cx| {
+            let targets = ready(workspace, cx)
+                .map(|tree| model::todo_mentions(&tree, &id, index))
+                .unwrap_or_default();
+            if targets.is_empty() {
+                submit(workspace, window, cx, move |_, _| {
+                    Err("that todo mentions no other task".to_string())
+                });
+                return;
+            }
+            let labels = targets.iter().map(|(_, path)| path.clone()).collect();
+            modals::pick(
+                workspace,
+                "Not a dependency on",
+                labels,
+                0,
+                Box::new(move |choice, workspace, window, cx| {
+                    let target = targets[choice].0.clone();
+                    submit(workspace, window, cx, move |tree, ctx| {
+                        model::todo_mark_not_a_dependency(tree, ctx, &id, index, &target)
                     })
                 }),
                 window,

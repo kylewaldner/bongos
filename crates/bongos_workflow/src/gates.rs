@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use bongos_work::{NeedsYou, NeedsYouRegistry, NeedsYouSource};
-use bongos_workflow_model::record::{CapReached, EndState};
+use bongos_workflow_model::record::{CapReached, ConsentPending, EndState};
 use bongos_workflow_model::{NodeKey, RunState};
 use gpui::{App, Global};
 use workspace::notifications::NotificationId;
@@ -59,14 +59,42 @@ pub fn reasons(state: &RunState) -> Vec<String> {
             .values()
             .map(|failure| format!("check had no verdict: {}", failure.detail.trim())),
     );
+    // Waiting at its end while its graph edits land. A gate opens only once they landed (the
+    // final merge), so with one open the run waits on that, not on the landing.
+    if state.ending.is_some() && state.open_gates.is_empty() {
+        found.push(crate::graph_edits::RUN_END_LANDING.to_string());
+    }
+    if let Some(pending) = &state.consent_pending {
+        found.push(format!(
+            "sandbox: {} needs your answer",
+            pending_node(pending)
+        ));
+    }
     found
+}
+
+/// The node a pending sandbox ask names: the first key it holds.
+fn pending_node(pending: &ConsentPending) -> &str {
+    pending.keys.first().map_or("", |key| key.node.as_str())
 }
 
 /// The tasks of the active runs that need Kyle, with why: the runs this process drives and those
 /// it shows for another process.
 pub fn needs_you<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<NeedsYou> {
+    needs_you_with(lifecycle, |_, reason| reason)
+}
+
+/// [`needs_you`] with each reason passed through `word` with its run first.
+fn needs_you_with<R: Runner>(
+    lifecycle: &Lifecycle<R>,
+    word: impl Fn(&str, String) -> String,
+) -> Vec<NeedsYou> {
     let mut found = Vec::new();
     for run in lifecycle.shown_active_runs() {
+        // A test-mode run asks nothing of anyone.
+        if lifecycle.is_test_run(&run) {
+            continue;
+        }
         let (Some(state), Some(task)) =
             (lifecycle.shown_state(&run), lifecycle.shown_task_of(&run))
         else {
@@ -75,7 +103,7 @@ pub fn needs_you<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<NeedsYou> {
         for reason in reasons(&state) {
             found.push(NeedsYou {
                 task_id: task.to_string(),
-                reason,
+                reason: word(&run, reason),
             });
         }
     }
@@ -88,8 +116,15 @@ struct WorkflowNeedsYou {
 }
 
 impl NeedsYouSource for WorkflowNeedsYou {
-    fn needs_you(&self, _: &App) -> Vec<NeedsYou> {
-        needs_you(&self.engine.lifecycle())
+    fn needs_you(&self, cx: &App) -> Vec<NeedsYou> {
+        // A run waiting while its run-end graph edits land says how the landing waits.
+        let lifecycle = self.engine.lifecycle();
+        needs_you_with(&lifecycle, |run, reason| {
+            if reason != crate::graph_edits::RUN_END_LANDING {
+                return reason;
+            }
+            crate::graph_edits::run_end_line(&lifecycle, run, cx).unwrap_or(reason)
+        })
     }
 }
 
@@ -106,11 +141,12 @@ pub struct Notice {
 pub struct Announced {
     gates: BTreeMap<RunId, BTreeSet<NodeKey>>,
     failed: BTreeSet<RunId>,
+    asked: BTreeSet<RunId>,
 }
 
 impl Announced {
     /// The toasts `state` of `run` earns that were not shown yet: one per gate newly open, one for
-    /// a failure. A gate that closed and opens again (a revision) earns a new one.
+    /// a failure, one for a sandbox ask while it is pending. A gate that closed and opens again (a revision) earns a new one.
     pub fn notices(&mut self, run: &str, state: &RunState) -> Vec<Notice> {
         let mut found = Vec::new();
         let open: BTreeSet<NodeKey> = state.open_gates.keys().cloned().collect();
@@ -123,6 +159,22 @@ impl Announced {
             });
         }
         *before = open;
+        match &state.consent_pending {
+            Some(pending) => {
+                if self.asked.insert(run.to_string()) {
+                    found.push(Notice {
+                        run: run.to_string(),
+                        message: format!(
+                            "Workflow sandbox: {} needs your answer",
+                            pending_node(pending)
+                        ),
+                    });
+                }
+            }
+            None => {
+                self.asked.remove(run);
+            }
+        }
         let failed = matches!(state.ended, Some((EndState::Failed, _)));
         if failed {
             if self.failed.insert(run.to_string()) {
@@ -184,17 +236,34 @@ pub struct GateToast;
 /// Hands one engine event on: the toasts it earns, and the status item's refresh.
 fn on_event(engine: &WorkflowEngine, event: &WorkflowEvent, cx: &mut App) {
     let WorkflowEvent::Changed { run, .. } = event;
-    let state = engine.lifecycle().state(run);
-    if let Some(state) = state {
-        let notices = cx
-            .default_global::<AnnouncedGlobal>()
-            .0
-            .notices(run, &state);
-        for notice in notices {
-            deliver(notice, cx);
-        }
+    let notices = {
+        let lifecycle = engine.lifecycle();
+        run_notices(
+            &lifecycle,
+            &mut cx.default_global::<AnnouncedGlobal>().0,
+            run,
+        )
+    };
+    for notice in notices {
+        deliver(notice, cx);
     }
     status_item::changed(cx);
+}
+
+/// The toasts run `run` of `lifecycle` earns now ([`Announced::notices`]); none for a test-mode
+/// run, which sends no notification of any kind.
+pub fn run_notices<R: Runner>(
+    lifecycle: &Lifecycle<R>,
+    announced: &mut Announced,
+    run: &str,
+) -> Vec<Notice> {
+    if lifecycle.is_test_run(run) {
+        return Vec::new();
+    }
+    match lifecycle.state(run) {
+        Some(state) => announced.notices(run, &state),
+        None => Vec::new(),
+    }
 }
 
 /// Registers the `workflows` needs-you source over `engine` and the toasts.

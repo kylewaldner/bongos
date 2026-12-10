@@ -4,15 +4,19 @@
 //!
 //! It lists the graph outline, per node the kind, agent, model, permission mode, caps, program
 //! permissions and sandbox state, and the inputs with their source (an override reads
-//! `override`), marking the missing ones.
+//! `override`), marking the missing ones. Other features add lines through [`SummaryLines`]
+//! (such as the projects whose task graph the run can edit), and hear Enter on Start.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_workflow_model::Layer;
 use bongos_workflow_model::definition::{AgentKind, Definition, Node, NodeKind, Target};
 use bongos_workflow_model::inputs::Input;
+use gpui::{App, Global};
 
-use crate::lifecycle::agent_of;
+use crate::lifecycle::{StartRequest, agent_of};
 use crate::runner_claude::{AgentDefaults, NodeCaps};
 use crate::runner_program::{ProgramCaps, ProgramSettings};
 
@@ -20,16 +24,18 @@ use crate::runner_program::{ProgramCaps, ProgramSettings};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SandboxState {
     Sandboxed,
-    /// The reason the sandbox cannot be created: programs run unconfined.
+    /// The reason the sandbox cannot be created. With no working OS sandbox a program asks or
+    /// refuses; it runs unsandboxed only when a person approved or the setting allowed it.
     NotSandboxed(String),
 }
 
 impl SandboxState {
-    /// `sandboxed`, or `not sandboxed: <reason>` (the words of a try's summary).
+    /// `sandboxed`, or `none: <reason> (programs ask or refuse)`. A try's summary says
+    /// "unsandboxed (...)" only when a person approved or the setting allowed it.
     pub fn label(&self) -> String {
         match self {
             Self::Sandboxed => "sandboxed".to_string(),
-            Self::NotSandboxed(reason) => format!("not sandboxed: {reason}"),
+            Self::NotSandboxed(reason) => format!("none: {reason} (programs ask or refuse)"),
         }
     }
 }
@@ -68,6 +74,151 @@ pub struct Summary {
     pub nodes: Vec<NodeSummary>,
     pub ends: Vec<String>,
     pub inputs: Vec<Input>,
+    /// The lines the registered [`SummaryLine`]s add; [`Summary::build`] leaves it empty.
+    pub notes: Vec<String>,
+    /// The registered yes or no choices, by name; [`Summary::build`] leaves it empty.
+    pub choices: Vec<(String, StartChoice)>,
+}
+
+/// What a run of a definition would be, as the lines other features add read it.
+#[derive(Debug, Clone)]
+pub struct SummaryFacts {
+    pub definition: Definition,
+    pub layer: Layer,
+    /// The hash the run's attempt would record ([`crate::definitions::definition_hash`]).
+    pub definition_hash: String,
+    /// The id of the project repository the run would run in; `None` for a task of an
+    /// old-format project.
+    pub project_id: Option<String>,
+}
+
+/// Lines a feature adds to the summary of `workflow: run`.
+pub trait SummaryLine: 'static {
+    /// The lines; none adds nothing.
+    fn lines(&self, facts: &SummaryFacts, cx: &App) -> Vec<String>;
+
+    /// Enter on Start of the summary, by the person whose context `ctx` is: it was built from a
+    /// `PersonAtKeyboard` in the action's window, so the person saw the lines before starting.
+    /// Records what starting confirms; the default records nothing.
+    fn confirm(&self, facts: &SummaryFacts, ctx: &WorkContext, cx: &mut App) {
+        let _ = (facts, ctx, cx);
+    }
+}
+
+/// The registered summary lines, in the order they were registered.
+#[derive(Default, Clone)]
+pub struct SummaryLines {
+    lines: Vec<Arc<dyn SummaryLine>>,
+}
+
+impl Global for SummaryLines {}
+
+impl SummaryLines {
+    pub fn register(line: Arc<dyn SummaryLine>, cx: &mut App) {
+        cx.default_global::<Self>().lines.push(line);
+    }
+
+    /// Every registered source of lines.
+    pub fn all(cx: &App) -> Vec<Arc<dyn SummaryLine>> {
+        cx.try_global::<Self>()
+            .map(|lines| lines.lines.clone())
+            .unwrap_or_default()
+    }
+
+    /// The lines every registered source adds for `facts`.
+    pub fn lines(facts: &SummaryFacts, cx: &App) -> Vec<String> {
+        Self::all(cx)
+            .iter()
+            .flat_map(|line| line.lines(facts, cx))
+            .collect()
+    }
+}
+
+/// What a choice of the pre-run summary reads of the start it would make.
+#[derive(Debug, Clone)]
+pub struct StartPreview {
+    /// The id of the project repository the run would run in.
+    pub project_id: Option<String>,
+    /// The value the person toggled this choice to, if they did.
+    pub toggled: Option<bool>,
+}
+
+/// A yes or no choice shown as a line of the summary, with a row that flips it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartChoice {
+    /// The word before the colon: `unattended`.
+    pub label: String,
+    pub value: bool,
+    /// Where the value comes from, as `project setting` or `your choice`.
+    pub source_text: String,
+}
+
+impl StartChoice {
+    /// The line the summary shows: `unattended: on (project setting)`.
+    pub fn line(&self) -> String {
+        let value = if self.value { "on" } else { "off" };
+        format!("{}: {value} ({})", self.label, self.source_text)
+    }
+}
+
+/// Reads a choice for a start; `None` shows no line.
+pub type ChoiceReader = fn(&StartPreview, &App) -> Option<StartChoice>;
+/// Writes a choice's value into the request that starts the run.
+pub type ChoiceWriter = fn(&mut StartRequest, bool);
+
+/// The registered choices of the summary, by name, in the order they were registered.
+#[derive(Default, Clone)]
+pub struct SummaryChoices {
+    choices: Vec<(String, ChoiceReader, ChoiceWriter)>,
+}
+
+impl Global for SummaryChoices {}
+
+impl SummaryChoices {
+    pub fn register(name: &str, read: ChoiceReader, write: ChoiceWriter, cx: &mut App) {
+        let choices = &mut cx.default_global::<Self>().choices;
+        choices.retain(|(known, ..)| known != name);
+        choices.push((name.to_string(), read, write));
+    }
+
+    /// Each registered choice that shows, with its name; `toggled` holds the values the person
+    /// flipped, by name.
+    pub fn read(
+        project_id: Option<&str>,
+        toggled: &std::collections::BTreeMap<String, bool>,
+        cx: &App,
+    ) -> Vec<(String, StartChoice)> {
+        let Some(registered) = cx.try_global::<Self>() else {
+            return Vec::new();
+        };
+        registered
+            .choices
+            .iter()
+            .filter_map(|(name, read, _)| {
+                let preview = StartPreview {
+                    project_id: project_id.map(str::to_string),
+                    toggled: toggled.get(name).copied(),
+                };
+                Some((name.clone(), read(&preview, cx)?))
+            })
+            .collect()
+    }
+
+    /// Writes the toggled values into `request`.
+    pub fn apply(
+        toggled: &std::collections::BTreeMap<String, bool>,
+        request: &mut StartRequest,
+        cx: &App,
+    ) {
+        let Some(registered) = cx.try_global::<Self>() else {
+            return;
+        };
+        for (name, _, write) in &registered.choices {
+            if let Some(value) = toggled.get(name) {
+                write(request, *value);
+            }
+        }
+    }
 }
 
 impl Summary {
@@ -91,6 +242,8 @@ impl Summary {
                 .collect(),
             ends: definition.ends.iter().map(|end| end.name.clone()).collect(),
             inputs,
+            notes: Vec::new(),
+            choices: Vec::new(),
         }
     }
 
@@ -110,6 +263,18 @@ impl Summary {
         let _ = writeln!(out, "Workflow {} ({})", self.workflow, self.layer.label());
         if let Some(description) = &self.description {
             let _ = writeln!(out, "{}", description.trim());
+        }
+        if !self.choices.is_empty() {
+            let _ = writeln!(out);
+            for (_, choice) in &self.choices {
+                let _ = writeln!(out, "{}", choice.line());
+            }
+        }
+        if !self.notes.is_empty() {
+            let _ = writeln!(out);
+            for note in &self.notes {
+                let _ = writeln!(out, "{note}");
+            }
         }
         let _ = writeln!(out, "\nGraph (start: {})", self.start);
         for node in &self.nodes {

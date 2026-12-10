@@ -6,8 +6,9 @@
 //! prefix arguments (`C-u 4 -`). A prompt in the strip hides both. Everything here is inert
 //! until `key_hint` is routed, and while it is routed the which-key modal stays closed.
 
-use bongos_minibuffer_model::{Keystroke as ModelKeystroke, emacs_notation};
+use bongos_minibuffer_model::emacs_notation;
 use gpui::{AnyElement, App, Context, SharedString, Task, Window, deferred};
+use picker::model_keystroke;
 use ui::prelude::*;
 use workspace::{Workspace, routes_to_minibuffer};
 
@@ -150,16 +151,6 @@ impl Minibuffer {
             Vec::new()
         };
         cx.notify();
-    }
-}
-
-fn model_keystroke(keystroke: &gpui::Keystroke) -> ModelKeystroke {
-    ModelKeystroke {
-        key: keystroke.key.clone(),
-        control: keystroke.modifiers.control,
-        alt: keystroke.modifiers.alt,
-        shift: keystroke.modifiers.shift,
-        platform: keystroke.modifiers.platform,
     }
 }
 

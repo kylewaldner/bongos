@@ -22,6 +22,7 @@ pub const KILL_COMMANDS: &[&str] = &[
     "emacs::KillWholeLine",
     "emacs::KillWord",
     "emacs::BackwardKillWord",
+    "emacs::KillSentence",
     "emacs::ZapToChar",
     "emacs::ZapUpToChar",
     "emacs::ZapBackToChar",

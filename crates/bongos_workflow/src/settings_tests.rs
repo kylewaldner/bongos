@@ -1,7 +1,9 @@
 //! Tests of the `workflows` settings: the shipped defaults, the user overrides and the validation
 //! context they give.
 
+use bongos_unattended_model::stop_list::{self, StopList};
 use bongos_workflow_model::Ceilings;
+use bongos_workflow_model::unsandboxed::Mode;
 use gpui::{App, TestAppContext};
 use settings::{Settings, SettingsStore};
 use std::path::PathBuf;
@@ -33,6 +35,7 @@ fn defaults_are_the_documented_values(cx: &mut TestAppContext) {
     assert_eq!(settings.agents.max_minutes, 30);
     assert_eq!(settings.agents.model, "sonnet");
     assert!(settings.programs.allow_network);
+    assert_eq!(settings.programs.unsandboxed, Mode::Ask);
     assert_eq!(settings.ceilings, Ceilings::default());
     assert!(!settings.agent_confinement.agent_steps);
     assert_eq!(settings.agent_confinement.claude_state_paths, ["~/.claude"]);
@@ -124,4 +127,68 @@ fn the_validation_context_carries_the_ceilings_and_allow_network(cx: &mut TestAp
     let default = WorkflowsSettings::default().validation_context();
     assert_eq!(default.ceilings, Ceilings::default());
     assert!(default.allow_network);
+}
+
+#[gpui::test]
+fn an_unknown_unsandboxed_value_reads_as_ask_and_the_rest_still_loads(cx: &mut TestAppContext) {
+    let user = workflows(
+        r#""loop_bound": 9,
+        "programs": { "unsandboxed": "sometimes", "allow_network": false, "max_minutes": 3 }"#,
+    );
+    let settings = cx.update(|cx| read(&user, cx));
+    assert_eq!(settings.programs.unsandboxed, Mode::Ask);
+    assert!(!settings.programs.allow_network);
+    assert_eq!(settings.programs.max_minutes, 3);
+    assert_eq!(settings.limits.loop_bound, 9);
+
+    for (value, mode) in [
+        ("fallback", Mode::Ask),
+        ("ask", Mode::Ask),
+        ("refuse", Mode::Refuse),
+        ("allow", Mode::Allow),
+    ] {
+        let user = workflows(&format!(r#""programs": {{ "unsandboxed": "{value}" }}"#));
+        let settings = cx.update(|cx| read(&user, cx));
+        assert_eq!(settings.programs.unsandboxed, mode, "{value}");
+    }
+}
+
+#[gpui::test]
+fn the_stop_list_adds_items_and_drops_only_editable_ones(cx: &mut TestAppContext) {
+    let shipped = cx.update(|cx| read("{}", cx));
+    assert_eq!(shipped.unattended_rules.stop_list, StopList::shipped());
+
+    let user = r#"{ "unattended_runs": { "unattended": { "stop_list": {
+        "items": [
+            { "id": "schema-change", "text": "a schema change" },
+            { "id": "merge-unresolved", "text": "any merge conflict" },
+            { "id": "secret", "text": "nothing" }
+        ],
+        "drop": ["permission-no-route", "secret", "fix-rounds", "deletions"]
+    } } } }"#;
+    let settings = cx.update(|cx| read(user, cx));
+    let list = &settings.unattended_rules.stop_list;
+    let ids: Vec<&str> = list.items().iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            stop_list::SECRET,
+            stop_list::FIX_ROUNDS,
+            stop_list::DELETIONS,
+            stop_list::MERGE_UNRESOLVED,
+            "schema-change",
+        ]
+    );
+    assert!(!list.contains(stop_list::PERMISSION_NO_ROUTE));
+    assert_eq!(list.get("schema-change").unwrap().text, "a schema change");
+    assert_eq!(
+        list.get(stop_list::MERGE_UNRESOLVED).unwrap().text,
+        "any merge conflict"
+    );
+    assert_eq!(
+        list.get(stop_list::SECRET).unwrap().text,
+        "a secret or a purchase"
+    );
+    // The other unattended rules keep their defaults.
+    assert_eq!(settings.unattended_rules.max_fix_rounds, 2);
 }

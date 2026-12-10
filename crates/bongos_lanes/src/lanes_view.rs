@@ -21,7 +21,7 @@ use futures::channel::mpsc;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use settings::Settings as _;
 use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, v_flex};
@@ -30,7 +30,7 @@ use workspace::item::{Item, ItemEvent};
 
 use crate::LanesSettings;
 use crate::lane_control::{LanesStatus, status_from_read};
-use crate::lanes_rows::{LanesViewRows, RowFacts, lanes_view_rows, time_in_job};
+use crate::lanes_rows::{LanesViewRows, RowFacts, lanes_view_rows_with, time_in_job};
 use crate::read_modes::{load, read_pick_state};
 use crate::wait_text::{WaitTextFn, WaitTextFormatters};
 
@@ -42,11 +42,81 @@ pub trait LanesViewSection {
     fn title(&self) -> String;
     /// The rows of the section.
     fn rows(&self, cx: &App) -> Vec<String>;
+    /// Whether the section is drawn at all, title included; a section whose feature is off says
+    /// `false` and has no rows.
+    fn shown(&self, _cx: &App) -> bool {
+        true
+    }
     /// Lets the section attach its action handlers to its element.
     fn decorate(&self, element: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
         element
     }
+    /// What `enter` does on row `row` of the section; `None` does nothing.
+    fn enter(&self, _row: usize, _cx: &App) -> Option<SectionCommand> {
+        None
+    }
+    /// The view's point moved to row `row` of this section, or left it (`None`), so a handler
+    /// attached in [`Self::decorate`] knows which row it acts on.
+    fn point_at(&self, _row: Option<usize>) {}
+    /// The key of the wait-graph item row `row` stands for, which `wait: explain` explains.
+    fn explain_item(&self, _row: usize) -> Option<String> {
+        None
+    }
 }
+
+/// What a key on a section's row asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SectionCommand {
+    /// Shows the run `.0`, as `enter` does on a lane.
+    OpenRun(String),
+    /// Runs the registered handler of the action named `action` on `subject` (see
+    /// [`SectionActions`]).
+    Action { action: String, subject: String },
+}
+
+type SectionHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// The handlers of the actions sections ask for by name (`queue: show`, `trigger: show`,
+/// `pool: release`), registered by the feature that owns the action.
+#[derive(Default, Clone)]
+pub struct SectionActions {
+    handlers: std::collections::BTreeMap<String, SectionHandler>,
+}
+
+impl Global for SectionActions {}
+
+impl SectionActions {
+    /// Registers `handler` for `action`; a later registration replaces it.
+    pub fn register(
+        action: &str,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        cx.default_global::<Self>()
+            .handlers
+            .insert(action.to_string(), Rc::new(handler));
+    }
+
+    /// Runs the handler of `action` on `subject`. False when none is registered.
+    pub fn run(action: &str, subject: &str, window: &mut Window, cx: &mut App) -> bool {
+        let handler = cx
+            .try_global::<Self>()
+            .and_then(|actions| actions.handlers.get(action).cloned());
+        match handler {
+            Some(handler) => {
+                handler(subject, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Set whenever a registered section has new facts to show; open views read again.
+#[derive(Default)]
+struct SectionsChanged(u64);
+
+impl Global for SectionsChanged {}
 
 /// The registered sections of the Lanes view, in the order they were registered.
 #[derive(Default, Clone)]
@@ -60,6 +130,12 @@ impl LanesViewSections {
     /// Registers `section`; views opened afterwards show it.
     pub fn register(section: Arc<dyn LanesViewSection>, cx: &mut App) {
         cx.default_global::<Self>().sections.push(section);
+    }
+
+    /// Tells the open views that a section has new facts (read in the background): they read the
+    /// sections again.
+    pub fn changed(cx: &mut App) {
+        cx.default_global::<SectionsChanged>().0 += 1;
     }
 
     /// Registers the formatter of the text of a lane's wait (see [`WaitTextFormatters`]).
@@ -107,6 +183,8 @@ pub mod lanes_view {
 pub enum LanesViewCommand {
     OpenTask(TaskId),
     OpenRun(String),
+    /// What a key asked on a row of a registered section.
+    Section(SectionCommand),
     Pause(LaneId),
     Continue(LaneId),
     Stop(LaneId),
@@ -121,6 +199,15 @@ pub trait LanesSource {
     }
     /// The lifecycle of a run (`running`, `halted`, ...), for the lane rows.
     fn run_lifecycle(&self, _run: &str, _cx: &App) -> Option<String> {
+        None
+    }
+    /// The line of an area-order exemption, for the lane rows.
+    fn exemption_text(&self, _exemption: &bongos_lanes_model::AreaExemption, _cx: &App) -> String {
+        String::new()
+    }
+    /// What the wait graph says of a task, appended to its lane's wait. `None` for a source with
+    /// no graph, with the graph off, or for a task the graph does not know.
+    fn arrival(&self, _task: &TaskId, _cx: &App) -> Option<bongos_work::ItemArrival> {
         None
     }
     /// A stream that yields whenever the lanes' state changed, so the view reads again. `None`
@@ -154,12 +241,29 @@ impl LanesSource for StoreLanes {
         graph.task(task).map(|task| task.name.clone())
     }
 
+    fn exemption_text(&self, exemption: &bongos_lanes_model::AreaExemption, cx: &App) -> String {
+        let graph = bongos_work::WorkStore::global(cx)
+            .and_then(|store| store.read(cx).snapshot())
+            .and_then(|tree| {
+                bongos_lanes_model::from_work_tree(
+                    &tree,
+                    &self.repo.location().id,
+                    &crate::host::live_facts(&tree, cx),
+                )
+            });
+        match graph {
+            Some(graph) => exemption.text(&graph),
+            None => format!("allowed in area `{}`", exemption.tag),
+        }
+    }
+
+    fn arrival(&self, task: &TaskId, cx: &App) -> Option<bongos_work::ItemArrival> {
+        bongos_work::task_arrival(&self.repo.location().id, &task.0, cx)
+    }
+
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
         let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
-        engine
-            .lifecycle()
-            .status(run)
-            .map(|status| format!("{status:?}").to_lowercase())
+        crate::lanes_rows::run_lifecycle_text(&engine.lifecycle(), run)
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
@@ -221,6 +325,9 @@ pub struct LanesView {
     clock: Rc<dyn Fn() -> DateTime<Utc>>,
     _dry_task: Option<Task<()>>,
     _changes_task: Option<Task<()>>,
+    /// Rebuilds the rows when the wait graph publishes, so an arrival changes within one update
+    /// even when no lanes event comes (a pool release).
+    _graph_subscription: Option<Subscription>,
 }
 
 impl LanesView {
@@ -254,8 +361,15 @@ impl LanesView {
             clock,
             _dry_task: None,
             _changes_task: None,
+            _graph_subscription: None,
         };
         view.refresh(cx);
+        let this = cx.weak_entity();
+        view._graph_subscription = bongos_wait_graph::WaitGraph::observe(cx, move |cx| {
+            this.update(cx, |this, cx| this.rebuild(cx)).ok();
+        });
+        cx.observe_global::<SectionsChanged>(|this, cx| this.refresh(cx))
+            .detach();
         view._changes_task = view.source.changes().map(|mut changes| {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
                 while changes.next().await.is_some() {
@@ -323,14 +437,16 @@ impl LanesView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         if let Some(status) = &self.status {
             let source = &self.source;
-            let mut rows = lanes_view_rows(
+            let mut rows = lanes_view_rows_with(
                 status,
                 &RowFacts {
                     goal: &|task| source.goal(task, cx),
                     run_lifecycle: &|run| source.run_lifecycle(run, cx),
+                    exemption: &|exemption| source.exemption_text(exemption, cx),
                 },
                 self.dry.as_ref(),
                 &WaitTextFormatters::global(cx),
+                &|task| source.arrival(task, cx),
             );
             let now = (self.clock)();
             for row in &mut rows.rows {
@@ -343,7 +459,19 @@ impl LanesView {
         }
         let len = self.point_rows().len();
         self.point = self.point.min(len.saturating_sub(1));
+        self.tell_sections_the_point();
         cx.notify();
+    }
+
+    /// Tells each section which of its rows the point is on, if any.
+    fn tell_sections_the_point(&self) {
+        let at = self.point();
+        for (index, section) in self.sections.iter().enumerate() {
+            section.section.point_at(match at {
+                Some(PointRow::Section(of, row)) if of == index => Some(row),
+                _ => None,
+            });
+        }
     }
 
     /// Every row the point can be on, in order: the lanes, what needs a person, then the rows
@@ -358,6 +486,46 @@ impl LanesView {
             rows.extend((0..section.rows.len()).map(|row| PointRow::Section(index, row)));
         }
         rows
+    }
+
+    /// The wait-graph item key of the row the point is on, if the row stands for one.
+    pub fn point_item(&self) -> Option<String> {
+        use bongos_wait_graph::ItemRef;
+        let rows = self.rows.as_ref();
+        match self.point()? {
+            PointRow::Lane(index) => {
+                let row = rows?.rows.get(index)?;
+                Some(match (&row.task, &row.run) {
+                    (Some(task), _) => ItemRef::Task(task.0.clone()),
+                    (None, Some(run)) => ItemRef::Run(run.clone()),
+                    (None, None) => ItemRef::Lane(row.id.to_string()),
+                })
+                .map(|item| item.key())
+            }
+            PointRow::NeedsYou(index) => {
+                let row = rows?.needs_you.get(index)?;
+                Some(match &row.task {
+                    Some(task) => ItemRef::Task(task.0.clone()),
+                    None => ItemRef::Lane(row.lane.to_string()),
+                })
+                .map(|item| item.key())
+            }
+            PointRow::Section(section, row) => {
+                self.sections.get(section)?.section.explain_item(row)
+            }
+        }
+    }
+
+    /// `wait: explain` on the row the point is on; a row that is no item lets the workspace ask.
+    fn explain_point(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if bongos_wait_graph::explain_requested(cx) {
+            cx.propagate();
+            return;
+        }
+        match self.point_item() {
+            Some(item) => bongos_wait_graph::request_explain(item, window, cx),
+            None => cx.propagate(),
+        }
     }
 
     /// The row the point is on.
@@ -377,6 +545,7 @@ impl LanesView {
             PointRow::Section(section, _) => self.sections[section].handle.clone(),
             _ => self.focus_handle.clone(),
         };
+        self.tell_sections_the_point();
         window.focus(&handle, cx);
         cx.notify();
     }
@@ -403,8 +572,18 @@ impl LanesView {
         }
     }
 
-    /// `enter`: asks to open the run of the lane at point.
+    /// `enter`: asks to open the run of the lane at point; on a row of a section, what the section
+    /// does for it.
     pub fn open_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(PointRow::Section(index, row)) = self.point() {
+            let command = self.sections[index].section.enter(row, cx);
+            match command {
+                Some(SectionCommand::OpenRun(run)) => cx.emit(LanesViewCommand::OpenRun(run)),
+                Some(command) => cx.emit(LanesViewCommand::Section(command)),
+                None => {}
+            }
+            return;
+        }
         if let Some((_, _, Some(run))) = self.lane_at_point() {
             cx.emit(LanesViewCommand::OpenRun(run));
         }
@@ -509,6 +688,11 @@ impl Render for LanesView {
                             cx.listener(move |this, _, window, cx| this.set_point(at, window, cx)),
                         )
                         .child(Label::new(text))
+                        .children(
+                            lane.allowed
+                                .iter()
+                                .map(|line| Label::new(line.clone()).color(Color::Muted)),
+                        )
                         .into_any_element(),
                 );
                 index += 1;
@@ -550,6 +734,9 @@ impl Render for LanesView {
             );
         }
         for (section_index, section) in self.sections.iter().enumerate() {
+            if !section.section.shown(cx) {
+                continue;
+            }
             let mut element = div()
                 .id(("lanes-view-section", section_index))
                 .key_context(section.section.key_context())
@@ -594,6 +781,11 @@ impl Render for LanesView {
             .on_action(cx.listener(|this, _: &lanes_view::OpenRun, _, cx| this.open_run(cx)))
             .on_action(cx.listener(|this, _: &lanes_view::DryRun, _, cx| this.dry_run(cx)))
             .on_action(cx.listener(|this, _: &lanes_view::Refresh, _, cx| this.refresh(cx)))
+            .on_action(
+                cx.listener(|this, _: &bongos_wait_graph::Explain, window, cx| {
+                    this.explain_point(window, cx)
+                }),
+            )
             .size_full()
             .overflow_y_scroll()
             .children(lines)

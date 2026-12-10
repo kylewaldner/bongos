@@ -11,7 +11,7 @@ use bongos_chat::model::{Agent, Capabilities};
 use bongos_chat::{AgentCommand, Health, HealthState};
 use bongos_confine::RULE;
 use bongos_workflow_model::definition::AgentKind;
-use bongos_workflow_model::record::ClosedGate;
+use bongos_workflow_model::record::{ClosedGate, Route, RoutedTry};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey, RunState, parse};
 use serde_json::json;
 use tempfile::TempDir;
@@ -119,6 +119,7 @@ fn world() -> World {
         )]),
         mcp_exclude: Vec::new(),
         base_env: env(root.path()),
+        prerequisite: true,
         ..RunnerSnapshot::default()
     };
     World {
@@ -135,7 +136,26 @@ fn run(
     state: &RunState,
     budget_left_usd: Option<f64>,
 ) -> Result<(Vec<String>, String), Failure> {
-    let definition = parse(FLOW).unwrap();
+    run_flow(world, state, budget_left_usd, FLOW)
+}
+
+fn run_flow(
+    world: &World,
+    state: &RunState,
+    budget_left_usd: Option<f64>,
+    flow: &str,
+) -> Result<(Vec<String>, String), Failure> {
+    run_routed(world, state, budget_left_usd, flow, None)
+}
+
+fn run_routed(
+    world: &World,
+    state: &RunState,
+    budget_left_usd: Option<f64>,
+    flow: &str,
+    routed: Option<RoutedTry>,
+) -> Result<(Vec<String>, String), Failure> {
+    let definition = parse(flow).unwrap();
     let key = NodeKey::new("triage", 1);
     let mut kind = AgentNodes::default();
     kind.start(
@@ -147,6 +167,10 @@ fn run(
             state,
             budget_left_usd,
             binding: Some(&world.binding),
+            grant: None,
+            resume: None,
+            reply: None,
+            routed,
         },
         &world.binding,
         &world.snapshot,
@@ -228,6 +252,8 @@ fn an_earlier_result_fills_a_node_name() {
             turns: None,
             elapsed_ms: 0,
             session_id: None,
+            tokens: None,
+            stop: Default::default(),
             had_start: true,
         });
     let (_, stdin) = run(&world, &state, None).unwrap();
@@ -287,6 +313,10 @@ fn a_node_is_confined_only_while_agent_steps_is_on() {
                 state: &state,
                 budget_left_usd: None,
                 binding: Some(&world.binding),
+                grant: None,
+                resume: None,
+                reply: None,
+                routed: None,
             },
             &world.binding,
             &world.snapshot,
@@ -320,4 +350,172 @@ fn a_node_is_confined_only_while_agent_steps_is_on() {
             assert!(fs::symlink_metadata(&scratch).is_err());
         }
     }
+}
+
+// A task of a new-format project has no `task.toml` in its files folder: its agents take their
+// context from the task the work tree joined (`RunSetup.task_source`), with the definition's
+// `task.toml` as the task file and the group's goal.
+#[test]
+fn an_agent_of_a_new_format_task_takes_its_context_from_the_joined_task() {
+    let root = TempDir::new().unwrap();
+    let mut binding = binding(root.path(), "single");
+    fs::create_dir_all(&binding.task_dir).unwrap();
+    let definition = root.path().join("definitions/tasks/cart-totals/task.toml");
+    let file =
+        bongos_work_model::TaskFile::new("Cart totals add up", bongos_work_model::Kind::Other);
+    binding.setup.task_source = Some(crate::runtime::TaskSource {
+        task_toml: definition.clone(),
+        file,
+        parent_goal: Some("Storefront".to_string()),
+    });
+    let text = crate::dispatch_agent::system_for(&binding).unwrap();
+    assert!(text.contains("Goal: Cart totals add up\n"), "{text}");
+    assert!(
+        text.contains(&format!("Task file: {}\n", definition.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Task directory: {}\n", binding.task_dir.display())),
+        "{text}"
+    );
+    assert!(text.contains("Group goal: Storefront\n"), "{text}");
+
+    // Without the joined task the files folder, which holds no `task.toml`, cannot be read.
+    binding.setup.task_source = None;
+    assert!(crate::dispatch_agent::system_for(&binding).is_err());
+}
+
+#[test]
+fn every_agent_result_schema_offers_the_engine_fields() {
+    let world = world();
+    let (argv, _) = run(&world, &RunState::default(), None).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(after(&argv, "--json-schema")).unwrap();
+    for name in ["why", "bongos_decisions", "bongos_question", "bongos_stop"] {
+        assert!(schema["properties"].get(name).is_some(), "{name}");
+    }
+    assert_eq!(schema["required"], json!(["why"]));
+    assert!(schema["properties"].get("bongos_failure").is_none());
+}
+
+#[test]
+fn the_system_file_gets_the_result_text_for_the_runs_unattended_value() {
+    for unattended in [true, false] {
+        let mut world = world();
+        world.snapshot.unattended_texts = crate::dispatch::UnattendedTexts {
+            unattended: "TEXT-ON".to_string(),
+            attended: "TEXT-OFF".to_string(),
+            prerequisite: String::new(),
+        };
+        world.binding.setup.facts.unattended = unattended;
+        let (argv, _) = run(&world, &RunState::default(), None).unwrap();
+        let system = fs::read_to_string(after(&argv, "--append-system-prompt-file")).unwrap();
+        assert!(system.contains("Goal: Add login"), "{system}");
+        assert_eq!(system.contains("TEXT-ON"), unattended, "{system}");
+        assert_eq!(system.contains("TEXT-OFF"), !unattended, "{system}");
+    }
+}
+
+#[test]
+fn the_prerequisite_text_is_appended_only_while_the_setting_is_on() {
+    for enabled in [true, false] {
+        let mut world = world();
+        world.snapshot.unattended_texts = crate::dispatch::UnattendedTexts {
+            unattended: "TEXT-ON".to_string(),
+            attended: "TEXT-OFF".to_string(),
+            prerequisite: "ABOUT-PREREQ".to_string(),
+        };
+        world.snapshot.prerequisite = enabled;
+        let (argv, _) = run(&world, &RunState::default(), None).unwrap();
+        let system = fs::read_to_string(after(&argv, "--append-system-prompt-file")).unwrap();
+        assert_eq!(system.contains("ABOUT-PREREQ"), enabled, "{system}");
+    }
+}
+
+#[test]
+fn with_the_setting_off_neither_the_texts_nor_the_engine_fields_are_added() {
+    let mut world = world();
+    world.snapshot.unattended_texts = crate::dispatch::UnattendedTexts {
+        unattended: "TEXT-ON".to_string(),
+        attended: "TEXT-OFF".to_string(),
+        prerequisite: "ABOUT-PREREQ".to_string(),
+    };
+    world.snapshot.prerequisite = false;
+    let (argv, _) = run(&world, &RunState::default(), None).unwrap();
+    let system = fs::read_to_string(after(&argv, "--append-system-prompt-file")).unwrap();
+    for text in ["TEXT-ON", "TEXT-OFF", "ABOUT-PREREQ"] {
+        assert!(!system.contains(text), "{text}: {system}");
+    }
+    let schema: serde_json::Value = serde_json::from_str(after(&argv, "--json-schema")).unwrap();
+    for name in ["bongos_decisions", "bongos_question", "bongos_stop"] {
+        assert!(schema["properties"].get(name).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn a_fenced_result_workflow_drops_the_flag_and_ends_the_prompt_with_the_schema() {
+    let world = world();
+    let flow = format!("result = \"fenced\"\n{FLOW}");
+    let (argv, stdin) = run_flow(&world, &RunState::default(), None, &flow).unwrap();
+    assert!(!argv.contains(&"--json-schema".to_string()), "{argv:?}");
+    assert!(stdin.starts_with("Triage the login bug."), "{stdin}");
+    assert!(stdin.contains("\"bongos_stop\""), "{stdin}");
+    assert!(
+        stdin.trim_end().ends_with("write nothing after it."),
+        "{stdin}"
+    );
+    assert!(stdin.contains("end with one fenced json block"), "{stdin}");
+}
+
+fn routed(model: Option<&str>, effort: Option<&str>, effort_dropped: bool) -> RoutedTry {
+    RoutedTry {
+        route: Route {
+            tier: "light".to_string(),
+            runner: "claude".to_string(),
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+            rule: "cheap work".to_string(),
+            escalated_from: None,
+        },
+        commit: "c1".to_string(),
+        effort_dropped,
+    }
+}
+
+#[test]
+fn a_routed_model_replaces_the_nodes_and_a_new_one_changes_the_next_try() {
+    let world = world();
+    let state = RunState::default();
+    let argv = |routed| run_routed(&world, &state, None, FLOW, routed).unwrap().0;
+    // No route, and a route with the runner's default model, keep the node's model.
+    assert_eq!(after(&argv(None), "--model"), "haiku");
+    assert_eq!(
+        after(&argv(Some(routed(None, None, false))), "--model"),
+        "haiku"
+    );
+    assert_eq!(
+        after(&argv(Some(routed(Some(""), None, false))), "--model"),
+        "haiku"
+    );
+    // A landed model string reaches the next try with nothing restarted.
+    assert_eq!(
+        after(&argv(Some(routed(Some("m-light"), None, false))), "--model"),
+        "m-light"
+    );
+    assert_eq!(
+        after(
+            &argv(Some(routed(Some("m-light-2"), None, false))),
+            "--model"
+        ),
+        "m-light-2"
+    );
+}
+
+#[test]
+fn an_effort_goes_on_the_command_line_only_when_the_cli_lists_it() {
+    let world = world();
+    let state = RunState::default();
+    let asked = Some(routed(None, Some("high"), false));
+    // The fake CLI's help lists no `--effort`: nothing is passed, whatever the record says.
+    let (argv, _) = run_routed(&world, &state, None, FLOW, asked).unwrap();
+    assert!(!argv.iter().any(|arg| arg == "--effort"), "{argv:?}");
 }

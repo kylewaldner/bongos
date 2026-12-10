@@ -40,6 +40,7 @@ pub enum Kind {
     Document,
     Spike,
     Babysit,
+    Review,
     Other,
 }
 
@@ -113,6 +114,141 @@ pub struct Edge {
     pub unblock: UnblockPoint,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn unblock_merged() -> UnblockPoint {
+    UnblockPoint::Merged
+}
+
+/// A dependency edge to a task anywhere in the project, stored on the dependent task and naming
+/// the other task by id. In TOML: a `depends_on` list of tables, each with an `id` and an
+/// `unblock` of `merged`, `review` or `implemented` (inline or as `[[depends_on]]` sections; both
+/// read the same). An absent `unblock` reads as `merged`; keys this crate does not know are kept in `extra`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CrossEdge {
+    pub id: String,
+    #[serde(default = "unblock_merged")]
+    pub unblock: UnblockPoint,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Which targets an edge command may name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EdgeScope {
+    /// Only tasks that share the parent of the task the edge is on.
+    #[default]
+    Siblings,
+    /// Any task in the project.
+    Project,
+}
+
+/// Key of the cross-task edge list in a task file's `extra`.
+const DEPENDS_ON_KEY: &str = "depends_on";
+/// Key of the list of task ids a task or todo says it is not a dependency of.
+const NOT_A_DEPENDENCY_KEY: &str = "not_a_dependency";
+
+/// Reads the `depends_on` list from `extra`. Entries that cannot be read as an edge (wrong types,
+/// a missing `id`) are skipped, and a value that is not a list reads as empty; the raw key is not
+/// touched.
+pub fn read_depends_on(extra: &Extra) -> Vec<CrossEdge> {
+    let Some(toml::Value::Array(items)) = extra.get(DEPENDS_ON_KEY) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.clone().try_into::<CrossEdge>().ok())
+        .collect()
+}
+
+/// The ids named by the raw `depends_on` list, including entries that do not parse as an edge
+/// (an unknown `unblock`, say) as long as they are tables with a string `id`.
+pub fn read_depends_on_ids(extra: &Extra) -> Vec<String> {
+    let Some(toml::Value::Array(items)) = extra.get(DEPENDS_ON_KEY) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.get("id")?.as_str().map(str::to_string))
+        .collect()
+}
+
+/// Replaces the whole `depends_on` key in `extra` with `edges`; an empty list removes the key.
+/// This is a replacement, not a merge: entries the getter skipped as unreadable are lost, so
+/// call it only when the caller means to rewrite the list.
+pub fn write_depends_on(extra: &mut Extra, edges: &[CrossEdge]) {
+    if edges.is_empty() {
+        extra.remove(DEPENDS_ON_KEY);
+        return;
+    }
+    let items = edges
+        .iter()
+        .filter_map(|edge| toml::Value::try_from(edge).ok())
+        .collect();
+    extra.insert(DEPENDS_ON_KEY.to_string(), toml::Value::Array(items));
+}
+
+/// Reads the `not_a_dependency` list of task ids from `extra`, skipping entries that are not
+/// strings; the raw key is not touched.
+pub fn read_not_a_dependency(extra: &Extra) -> Vec<String> {
+    let Some(toml::Value::Array(items)) = extra.get(NOT_A_DEPENDENCY_KEY) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.as_str().map(str::to_string))
+        .collect()
+}
+
+/// Replaces the whole `not_a_dependency` key in `extra` with `ids`; an empty list removes the
+/// key. Like [`write_depends_on`], unreadable entries in the old value are lost.
+pub fn write_not_a_dependency(extra: &mut Extra, ids: &[String]) {
+    if ids.is_empty() {
+        extra.remove(NOT_A_DEPENDENCY_KEY);
+        return;
+    }
+    let items = ids.iter().cloned().map(toml::Value::String).collect();
+    extra.insert(NOT_A_DEPENDENCY_KEY.to_string(), toml::Value::Array(items));
+}
+
+impl TaskFile {
+    /// The task's cross-task dependency edges; unreadable entries are skipped.
+    pub fn depends_on(&self) -> Vec<CrossEdge> {
+        read_depends_on(&self.extra)
+    }
+
+    /// The ids of the raw `depends_on` entries, readable or not.
+    pub fn depends_on_ids(&self) -> Vec<String> {
+        read_depends_on_ids(&self.extra)
+    }
+
+    /// Replaces the whole `depends_on` key; an empty list removes it. Unreadable entries in the
+    /// old value are dropped.
+    pub fn set_depends_on(&mut self, edges: &[CrossEdge]) {
+        write_depends_on(&mut self.extra, edges);
+    }
+
+    /// Ids of tasks this task is marked as not depending on; non-string entries are skipped.
+    pub fn not_a_dependency(&self) -> Vec<String> {
+        read_not_a_dependency(&self.extra)
+    }
+
+    /// Replaces the whole `not_a_dependency` key; an empty list removes it.
+    pub fn set_not_a_dependency(&mut self, ids: &[String]) {
+        write_not_a_dependency(&mut self.extra, ids);
+    }
+}
+
+impl Todo {
+    /// Ids of tasks this todo is marked as not depending on; non-string entries are skipped.
+    pub fn not_a_dependency(&self) -> Vec<String> {
+        read_not_a_dependency(&self.extra)
+    }
+
+    /// Replaces the whole `not_a_dependency` key; an empty list removes it.
+    pub fn set_not_a_dependency(&mut self, ids: &[String]) {
+        write_not_a_dependency(&mut self.extra, ids);
+    }
 }
 
 /// The sibling this task's branch is stacked on, by slug.

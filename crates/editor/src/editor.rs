@@ -55,6 +55,8 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+#[cfg(test)]
+mod fundamental_tests;
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -71,8 +73,12 @@ pub mod kill_ring;
 mod kill_ring_tests;
 mod markdown_actions;
 mod navigation;
+#[cfg(test)]
+mod perf_tests;
 mod rewrap;
 mod selection;
+#[cfg(test)]
+mod untitled_hook_tests;
 
 pub(crate) use actions::*;
 pub use clipboard::ClipboardSelection;
@@ -109,6 +115,7 @@ pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     render_breadcrumb_text,
 };
+pub use fold::{is_conceal_tag, register_conceal_tag};
 pub use git::blame::BlameRenderer;
 pub(crate) use git::{DiffHunkKey, StoredReviewComment};
 use git::{
@@ -534,6 +541,27 @@ pub struct EditorStyle {
     pub edit_prediction_styles: EditPredictionStyles,
     pub unnecessary_code_fade: f32,
     pub show_underlines: bool,
+    /// The font of text highlighted as monospace; `None` keeps the text font.
+    pub code_font: Option<gpui::Font>,
+}
+
+impl EditorStyle {
+    /// The font to shape a run of `styled` text in: the code font when the highlight asks for
+    /// monospace and a code font is set, otherwise the text font.
+    pub(crate) fn run_font(
+        &self,
+        styled: &TextStyle,
+        highlight: Option<&HighlightStyle>,
+    ) -> gpui::Font {
+        match (&self.code_font, highlight.and_then(|style| style.monospace)) {
+            (Some(code_font), Some(true)) => gpui::Font {
+                weight: styled.font_weight,
+                style: styled.font_style,
+                ..code_font.clone()
+            },
+            _ => styled.font(),
+        }
+    }
 }
 
 impl Default for EditorStyle {
@@ -558,6 +586,7 @@ impl Default for EditorStyle {
             },
             unnecessary_code_fade: Default::default(),
             show_underlines: true,
+            code_font: None,
         }
     }
 }
@@ -766,6 +795,18 @@ pub trait Addon: 'static {
     fn extend_key_context(&self, _: &mut KeyContext, _: &App) {}
 
     fn render_buffer_header_controls(
+        &self,
+        _: &ExcerptBoundaryInfo,
+        _: &language::BufferSnapshot,
+        _: &Window,
+        _: &App,
+    ) -> Option<AnyElement> {
+        None
+    }
+
+    /// Draws the whole header of a buffer in place of the file header (path, breadcrumbs and
+    /// buttons); `None` keeps the file header. The header keeps its height.
+    fn render_buffer_header(
         &self,
         _: &ExcerptBoundaryInfo,
         _: &language::BufferSnapshot,
@@ -1748,6 +1789,7 @@ impl Editor {
             });
             snapshot
         });
+        clone.remove_conceals(cx);
         let clone_snapshot = clone.display_map.update(cx, |map, cx| map.snapshot(cx));
         clone.folds_did_change(cx);
         clone.selections.clone_state(&self.selections);
@@ -2654,7 +2696,11 @@ impl Editor {
         }
 
         if let Some(singleton_buffer) = self.buffer.read(cx).as_singleton() {
-            if let Some(extension) = singleton_buffer.read(cx).file().and_then(|file| {
+            // A fundamental buffer is plain text, so bindings keyed on its
+            // file extension do not apply.
+            if singleton_buffer.read(cx).is_fundamental() {
+                key_context.add("fundamental");
+            } else if let Some(extension) = singleton_buffer.read(cx).file().and_then(|file| {
                 Some(
                     file.full_path(cx)
                         .extension()?
@@ -2804,6 +2850,7 @@ impl Editor {
                 let editor =
                     cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
                 workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+                run_untitled_hook(&editor, UntitledOrigin::New, window, cx);
                 editor
             })
         })
@@ -2848,14 +2895,10 @@ impl Editor {
         cx.spawn_in(window, async move |workspace, cx| {
             let buffer = create.await?;
             workspace.update_in(cx, move |workspace, window, cx| {
-                workspace.split_item(
-                    direction,
-                    Box::new(
-                        cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx)),
-                    ),
-                    window,
-                    cx,
-                )
+                let editor =
+                    cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
+                workspace.split_item(direction, Box::new(editor.clone()), window, cx);
+                run_untitled_hook(&editor, UntitledOrigin::New, window, cx);
             })?;
             anyhow::Ok(())
         })
@@ -9398,12 +9441,51 @@ impl Editor {
         cx.notify();
     }
 
+    /// Draws, measures and soft-wraps the text of the rows touched by each range at the editor
+    /// font size times the range's scale, replacing the scales set before under `key`; the line
+    /// height stays the same. A row takes the scale of every range from the row of its start to
+    /// the row of its end (an end at column 0 of a later row excluded), and the largest scale when
+    /// ranges of several keys touch it. The ranges of one key must not overlap.
+    pub fn set_row_text_scales(
+        &mut self,
+        key: HighlightKey,
+        scales: Vec<(Range<Anchor>, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .display_map
+            .update(cx, |map, cx| map.set_row_text_scales(key, scales, cx));
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Removes the row text scales set under `key`.
+    pub fn clear_row_text_scales(&mut self, key: HighlightKey, cx: &mut Context<Self>) {
+        self.set_row_text_scales(key, Vec::new(), cx);
+    }
+
     pub fn text_highlights<'a>(
         &'a self,
         key: HighlightKey,
         cx: &'a App,
     ) -> Option<(HighlightStyle, &'a [Range<Anchor>])> {
         self.display_map.read(cx).text_highlights(key)
+    }
+
+    /// Where the character at `offset` was drawn at the last paint, as x from the start of its
+    /// line, with fold placeholders at their drawn width; `None` when its row was not drawn.
+    pub fn painted_x(&self, offset: MultiBufferOffset) -> Option<Pixels> {
+        let position_map = self.last_position_map.as_ref()?;
+        let point = offset.to_display_point(&position_map.snapshot);
+        let visible = &position_map.visible_row_range;
+        if !visible.contains(&point.row()) {
+            return None;
+        }
+        let line = position_map
+            .line_layouts
+            .get(point.row().minus(visible.start) as usize)?;
+        Some(line.x_for_index(point.column() as usize))
     }
 
     /// Text layout from the last paint, or `None` before the first paint.
@@ -10990,6 +11072,7 @@ impl Editor {
             edit_prediction_styles: make_suggestion_styles(cx),
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: self.diagnostics_enabled(),
+            code_font: Some(settings.buffer_font.clone()),
         }
     }
 
@@ -12573,4 +12656,49 @@ pub fn multibuffer_context_lines(cx: &App) -> u32 {
         .map(|settings| settings.excerpt_context_lines)
         .unwrap_or(2)
         .min(32)
+}
+
+/// Why an untitled editor (one whose buffer has no file) came into being.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UntitledOrigin {
+    /// Created by a new-file action.
+    New,
+    /// Restored from a saved workspace session.
+    Restored,
+}
+
+type UntitledHookFn = dyn Fn(&Entity<Editor>, UntitledOrigin, &mut Window, &mut App);
+
+struct UntitledHook(Rc<UntitledHookFn>);
+
+impl gpui::Global for UntitledHook {}
+
+/// Sets the function called each time an untitled editor is created by a
+/// new-file action or restored from a session. Replaces any earlier hook. The
+/// hook runs for `New` after the editor is added to a pane, and for `Restored`
+/// before the item is added to a pane.
+pub fn set_untitled_hook(
+    cx: &mut App,
+    hook: impl Fn(&Entity<Editor>, UntitledOrigin, &mut Window, &mut App) + 'static,
+) {
+    cx.set_global(UntitledHook(Rc::new(hook)));
+}
+
+/// Removes the hook set with [`set_untitled_hook`].
+pub fn clear_untitled_hook(cx: &mut App) {
+    if cx.has_global::<UntitledHook>() {
+        cx.remove_global::<UntitledHook>();
+    }
+}
+
+pub(crate) fn run_untitled_hook(
+    editor: &Entity<Editor>,
+    origin: UntitledOrigin,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(hook) = cx.try_global::<UntitledHook>().map(|hook| hook.0.clone()) else {
+        return;
+    };
+    hook(editor, origin, window, cx);
 }

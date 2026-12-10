@@ -68,6 +68,36 @@ impl ReadModes {
     }
 }
 
+/// How a read mode ends with an exit code other than the plain failure (1) and with output on
+/// standard output: a handler returns it as its error. The app prints `stdout`, then `stderr`
+/// on standard error, and exits with `code`. A verify that found a failed requirement prints its
+/// report and exits 1; a usage error exits 2.
+#[derive(Debug)]
+pub struct ReadExit {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl ReadExit {
+    /// An exit with `code` and a message on standard error only.
+    pub fn message(code: i32, stderr: impl Into<String>) -> Self {
+        Self {
+            code,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ReadExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.stderr)
+    }
+}
+
+impl std::error::Error for ReadExit {}
+
 /// The location of the project a read mode runs for. The app sets it before it runs the mode,
 /// so a mode that needs the project's repository (not only its store) can open it.
 pub struct ReadProject(pub Location);

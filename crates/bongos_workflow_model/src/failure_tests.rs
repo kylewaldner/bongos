@@ -3,11 +3,11 @@ use std::collections::HashSet;
 use crate::failure::{Failure, FailureClass, FailureReason};
 use crate::record::NodeKey;
 
-use FailureClass::{Definition, Task};
+use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 25] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 46] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -20,15 +20,15 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 25] = [
     (
         AgentNotInstalledOrLoggedOut,
         "agent not installed or logged out",
-        Task,
+        Environment,
     ),
     (
         ProgramInterpreterMissing,
         "program interpreter missing",
-        Task,
+        Environment,
     ),
-    (McpServerUnavailable, "mcp server unavailable", Task),
-    (WorktreeUnavailable, "worktree unavailable", Task),
+    (McpServerUnavailable, "mcp server unavailable", Environment),
+    (WorktreeUnavailable, "worktree unavailable", Environment),
     (MergeConflict, "merge conflict", Task),
     (NoRouteForResult, "no route for a result", Definition),
     (LoopBoundReached, "loop bound reached", Task),
@@ -42,10 +42,88 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 25] = [
     ),
     (InterruptedNotResumed, "interrupted and not resumed", Task),
     (FailureEndReached, "failure end reached", Task),
-    (CheckNoVerdict, "check had no verdict", Task),
+    (CheckNoVerdict, "check had no verdict", Environment),
     (ServiceUnavailable, "service unavailable", Task),
     (PostNotSent, "post not sent", Task),
+    (SandboxRequired, "needs an answer: no OS sandbox", Task),
+    (SandboxRefused, "refused: no OS sandbox", Task),
+    (GraphEditRefused, "graph edit refused", Task),
+    (PartlyMerged, "partly merged", Task),
+    (PoolRefused, "pool request refused", Definition),
+    (
+        ProfileVerifyFailed,
+        "project profile verify failed",
+        Environment,
+    ),
+    (UsageLimit, "usage limit reached", Environment),
+    (DiskBelowFloor, "disk below floor", Environment),
+    (MountMissing, "mount missing", Environment),
+    (NetworkUnavailable, "network unavailable", Environment),
+    (PoolUnavailable, "pool unavailable", Environment),
+    (ClaimNotVerified, "claim not verified", Task),
+    (NoProgress, "no progress", Task),
+    (ChecksNotSatisfied, "checks not satisfied", Task),
+    (UnfinishedWork, "unfinished work", Task),
+    (VerificationFailed, "verification failed", Task),
+    (PolicyUnenforced, "policy not enforced", Environment),
+    (ProgramDeclared, "program declared failure", Task),
+    (Stalled, "stalled", Task),
+    (Overrun, "overrun", Task),
+    (NoOutcomeReported, "no outcome reported", Task),
 ];
+
+/// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
+#[allow(dead_code)]
+fn every_variant_is_named(reason: FailureReason) {
+    match reason {
+        NodeOutputInvalid
+        | AgentExitedNonzero
+        | ProgramExitedNonzero
+        | ProgramResultInvalid
+        | TurnCapHit
+        | CostCapHit
+        | TimeCapHit
+        | OutputCapHit
+        | PermissionDenied
+        | AgentNotInstalledOrLoggedOut
+        | ProgramInterpreterMissing
+        | McpServerUnavailable
+        | WorktreeUnavailable
+        | MergeConflict
+        | NoRouteForResult
+        | LoopBoundReached
+        | BranchLimitExceeded
+        | WaitTimedOut
+        | GateCancelled
+        | OutcomePromisedNotDelivered
+        | InterruptedNotResumed
+        | FailureEndReached
+        | CheckNoVerdict
+        | ServiceUnavailable
+        | PostNotSent
+        | SandboxRequired
+        | SandboxRefused
+        | GraphEditRefused
+        | PartlyMerged
+        | PoolRefused
+        | ProfileVerifyFailed
+        | UsageLimit
+        | DiskBelowFloor
+        | MountMissing
+        | NetworkUnavailable
+        | PoolUnavailable
+        | ClaimNotVerified
+        | NoProgress
+        | ChecksNotSatisfied
+        | UnfinishedWork
+        | VerificationFailed
+        | PolicyUnenforced
+        | ProgramDeclared
+        | Stalled
+        | Overrun
+        | NoOutcomeReported => {}
+    }
+}
 
 #[test]
 fn every_reason_has_its_class_and_text() {
@@ -74,8 +152,31 @@ fn a_cap_is_a_definition_failure_only_when_every_retry_hit_it() {
 }
 
 #[test]
+fn a_stall_is_a_definition_failure_only_when_every_retry_stalled() {
+    assert_eq!(Stalled.class(), Task);
+    assert_eq!(Stalled.class_for_cap(false), Task);
+    assert_eq!(Stalled.class_for_cap(true), Definition);
+    let key = NodeKey::new("write", 1);
+    let once = Failure::after_retries(Stalled, Some(key.clone()), "no progress", false);
+    assert_eq!(once.class, Task);
+    let every = Failure::after_retries(Stalled, Some(key), "no progress", true);
+    assert_eq!(every.class, Definition);
+    assert!(every.key.starts_with("definition:stalled:"));
+}
+
+#[test]
+fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
+    assert!(!Overrun.is_retry_dependent_cap());
+    assert_eq!(Overrun.class(), Task);
+    assert_eq!(Overrun.class_for_cap(true), Task);
+    let every = Failure::after_retries(Overrun, Some(NodeKey::new("write", 1)), "overran", true);
+    assert_eq!(every.class, Task);
+    assert_eq!(serde_json::to_value(Overrun).unwrap(), "overrun");
+}
+
+#[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 25);
+    assert_eq!(FailureReason::ALL.len(), 46);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -97,6 +198,13 @@ fn serde_names_are_stable_and_distinct() {
         (CheckNoVerdict, "check_no_verdict"),
         (ServiceUnavailable, "service_unavailable"),
         (PostNotSent, "post_not_sent"),
+        (SandboxRequired, "sandbox_required"),
+        (SandboxRefused, "sandbox_refused"),
+        (GraphEditRefused, "graph_edit_refused"),
+        (PartlyMerged, "partly_merged"),
+        (PoolRefused, "pool_refused"),
+        (ProfileVerifyFailed, "profile_verify_failed"),
+        (NoOutcomeReported, "no_outcome_reported"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }
@@ -117,4 +225,58 @@ fn failure_records_round_trip() {
 fn a_post_not_sent_is_never_retried_and_a_service_unavailable_is() {
     assert!(!crate::scheduler::is_retried(PostNotSent));
     assert!(crate::scheduler::is_retried(ServiceUnavailable));
+}
+
+#[test]
+fn sandbox_failures_are_task_failures_and_never_retried() {
+    for reason in [SandboxRequired, SandboxRefused] {
+        assert_eq!(reason.class(), Task);
+        assert!(!crate::scheduler::is_retried(reason), "{reason}");
+    }
+    assert_eq!(SandboxRefused.label(), crate::unsandboxed::REFUSED_TEXT);
+    assert!(crate::scheduler::is_retried(ProgramExitedNonzero));
+}
+
+#[test]
+fn a_partly_merged_merge_is_a_task_failure_and_never_retried() {
+    assert_eq!(PartlyMerged.class(), Task);
+    assert!(!crate::scheduler::is_retried(PartlyMerged));
+}
+
+#[test]
+fn failures_differing_only_in_digits_and_paths_share_a_key() {
+    let first = Failure::new(DiskBelowFloor, Some(NodeKey::new("build", 1)), "/mnt/a/b");
+    let second = Failure::new(DiskBelowFloor, Some(NodeKey::new("build", 12)), "/var/x");
+    assert_eq!(first.key, second.key);
+    assert_eq!(first.key, "environment:disk below floor:build##");
+    assert_ne!(
+        first.key,
+        Failure::new(NoProgress, first.node.clone(), "").key
+    );
+    assert_eq!(
+        crate::failure::same_failure_key(NoProgress, Task, None),
+        "task:no progress:"
+    );
+}
+
+#[test]
+fn a_declared_reason_takes_its_class() {
+    let failure = Failure::declared("flaky_vpn", Environment, Some(NodeKey::new("sync", 2)));
+    assert_eq!(failure.reason, ProgramDeclared);
+    assert_eq!(failure.class, Environment);
+    assert_eq!(failure.detail, "flaky_vpn");
+    assert_eq!(failure.key, "environment:flaky_vpn:sync##");
+    let other = Failure::declared("other", Environment, Some(NodeKey::new("sync", 2)));
+    assert_ne!(failure.key, other.key);
+}
+
+#[test]
+fn an_old_record_without_a_key_gets_one() {
+    let mut failure: Failure = serde_json::from_str(
+        r#"{"reason":"disk_below_floor","node":{"node": "build", "branch": [], "pass": 3},"detail":"x","class":"environment"}"#,
+    )
+    .unwrap();
+    assert_eq!(failure.key, "");
+    failure.ensure_key();
+    assert_eq!(failure.key, "environment:disk below floor:build##");
 }

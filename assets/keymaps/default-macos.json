@@ -1603,4 +1603,41 @@
       "ctrl-g": "undo_tree::VundoQuit",
     },
   },
+  {
+    // The Inbox view. Esc goes back to the list through `menu::Cancel`.
+    "context": "InboxView",
+    "bindings": {
+      "n": "inbox::Next",
+      "p": "inbox::Previous",
+      "enter": "inbox::OpenItem",
+      "a": "inbox::Accept",
+      "d": "inbox::Dismiss",
+      "f": "inbox::OpenFile",
+      "o": "inbox::OpenTarget",
+      "u": "inbox::MarkUnread",
+      "/": "inbox::Filter",
+      "g": "inbox::Refresh",
+      "right": "inbox::FocusItem",
+      "left": "inbox::FocusList",
+    },
+  },
+  {
+    // The item modal of the Inbox sidebar. Esc closes it through `menu::Cancel`.
+    "context": "InboxItemModal",
+    "bindings": {
+      "n": "inbox::Next",
+      "p": "inbox::Previous",
+      "a": "inbox::Accept",
+      "d": "inbox::Dismiss",
+      "f": "inbox::OpenFile",
+      "o": "inbox::OpenTarget",
+    },
+  },
+  {
+    // The diff of the Review tab: RET on a collapsed file's placeholder line loads the file.
+    "context": "ReviewDiff > Editor && !ReviewInput",
+    "bindings": {
+      "enter": "review::LoadFile",
+    },
+  },
 ]

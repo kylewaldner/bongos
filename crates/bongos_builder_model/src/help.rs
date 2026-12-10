@@ -12,10 +12,11 @@ format 1
 #   for ID                   the id of the task whose directory holds the file (optional)
 #   by kyle | chat ID | workflow NAME   who wrote it (optional)
 #   why TEXT                 one line on the reason (optional)
+#   edges across             printed by bongos; keep it, or edges to other levels are never removed
 # Then:
 #   task LABEL: GOAL | id ID | kind KIND | keeps work | drop | state WORD
 #       LABEL is lowercase letters, digits and '-' and unique among its siblings.
-#       KIND is pr-ship, pr-merge, document, spike, babysit or other.
+#       KIND is pr-ship, pr-merge, document, spike, babysit, review or other.
 #       A line with an id is that existing task; a line without one is new.
 #       'state' is printed for reading and changes nothing when edited.
 #   result TEXT              the one result a leaf produces, in words

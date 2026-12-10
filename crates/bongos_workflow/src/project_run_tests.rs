@@ -213,6 +213,66 @@ fn a_project_run_whose_target_is_checked_out_elsewhere_waits_with_its_branch_and
     assert_eq!(git_out(&git, &repo, &["rev-parse", "main"]), work);
 }
 
+// The run a queue item with no task starts (feature 51): a project subject on a fresh tree of
+// the entry's repo from its base, merged into its `merge_into`. Into a queue branch nobody has
+// checked out it merges at success; into one another worktree holds it waits on a person with
+// that branch untouched.
+#[test]
+fn a_queue_item_run_merges_into_a_free_queue_branch_and_waits_on_one_held_by_another_worktree() {
+    let mut world = World::new();
+    let (mut lifecycle, git, repo) = git_lifecycle(&mut world);
+    let main_head = git_out(&git, &repo, &["rev-parse", "main"]);
+    git_out(&git, &repo, &["branch", "queue/fixes"]);
+
+    let run = world
+        .start(&mut lifecycle, repository_request(&repo, "queue/fixes"))
+        .unwrap();
+    let tree = lifecycle.worktree(&run).unwrap().clone();
+    let work = commit_in(&git, &tree.path, "fix.txt");
+    end_project_run(&mut lifecycle, &git, &run);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    assert!(is_ancestor(&git, &repo, &work, "queue/fixes"));
+    assert_eq!(git_out(&git, &repo, &["rev-parse", "main"]), main_head);
+
+    // `queue/held` is checked out in another worktree.
+    let held = world.root.join("held");
+    git_out(
+        &git,
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "queue/held",
+            &held.to_string_lossy(),
+            "main",
+        ],
+    );
+    let run = world
+        .start(&mut lifecycle, repository_request(&repo, "queue/held"))
+        .unwrap();
+    let tree = lifecycle.worktree(&run).unwrap().clone();
+    let work = commit_in(&git, &tree.path, "other.txt");
+    end_project_run(&mut lifecycle, &git, &run);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::WaitingOnYou));
+    let key = gate_key(MERGE_GATE);
+    let state = lifecycle.state(&run).unwrap();
+    assert!(
+        state.open_gates[&key].starts_with("branch queue/held is checked out at "),
+        "{}",
+        state.open_gates[&key]
+    );
+    assert_eq!(
+        git_out(&git, &repo, &["rev-parse", "queue/held"]),
+        main_head
+    );
+    assert_eq!(git_out(&git, &held, &["status", "--porcelain"]), "");
+    assert!(!held.join("other.txt").exists());
+    assert_eq!(git_out(&git, &repo, &["rev-parse", &tree.branch]), work);
+    assert!(lifecycle.project_end(&run).is_some_and(|end| !end.merged));
+}
+
 #[test]
 fn a_project_merge_never_checks_out_its_target_so_a_retry_after_a_crash_finds_the_run_tree_on_its_branch()
  {
@@ -582,6 +642,7 @@ fn a_lane_run_records_its_lane_directories_and_edits_and_a_plain_start_none() {
     assert_eq!(setup.lane, request.lane);
     assert_eq!(setup.lane_dirs, request.lane_dirs);
     assert_eq!(setup.env, request.env);
+    assert_eq!(setup.facts.started_by, Some(StartedBy::Lane));
     assert_eq!(setup.writable_dirs(), vec![target.clone()]);
     let record = lifecycle.record(&run).unwrap();
     assert_eq!(record.env, request.env);
@@ -598,7 +659,18 @@ fn a_lane_run_records_its_lane_directories_and_edits_and_a_plain_start_none() {
     let run = world
         .start(&mut lifecycle, with_workflow("single"))
         .unwrap();
-    assert_eq!(lifecycle.binding(&run).unwrap().setup, RunSetup::default());
+    // Only the facts of its record are known: a person started it, attended.
+    assert_eq!(
+        lifecycle.binding(&run).unwrap().setup,
+        RunSetup {
+            facts: crate::runtime::RunFacts {
+                unattended: false,
+                started_by: Some(StartedBy::Person),
+                test_mode: false,
+            },
+            ..RunSetup::default()
+        }
+    );
     assert!(RunSetup::default().env_edits().is_empty());
     let text = fs::read_to_string(lifecycle.run_dir(&run).unwrap().join("run.toml")).unwrap();
     for field in ["tree", "definitions", "env", "lane_dirs"] {
@@ -620,6 +692,59 @@ fn a_lane_run_records_its_lane_directories_and_edits_and_a_plain_start_none() {
         )
         .unwrap_err();
     assert_eq!(refusal.kind, RefusalKind::BadRequest, "{refusal}");
+}
+
+/// A secret-backed edit reaches the run's environment but never a file: its record keeps the
+/// name only, and a relaunched run, whose setup is read back from the record, lacks the value.
+#[test]
+fn a_secret_edit_reaches_the_environment_but_no_file_of_the_run() {
+    const SECRET: &str = "s3cr3t-never-on-disk-7f2a";
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let request = StartRequest {
+        lane: Some(LaneRef {
+            id: "lane-1".to_string(),
+            kind: "build".to_string(),
+        }),
+        env: vec![EnvEdit::secret("API_TOKEN".to_string(), SECRET.to_string())],
+        started_by: StartedBy::Lane,
+        ..with_workflow("single")
+    };
+    let run = world.start(&mut lifecycle, request).unwrap();
+    let mut env = std::collections::BTreeMap::new();
+    crate::runner_claude::apply_env_edits(
+        &mut env,
+        &lifecycle.binding(&run).unwrap().setup.env_edits(),
+    );
+    assert_eq!(env.get("API_TOKEN").map(String::as_str), Some(SECRET));
+
+    let text = fs::read_to_string(lifecycle.run_dir(&run).unwrap().join("run.toml")).unwrap();
+    assert!(text.contains("API_TOKEN"), "{text}");
+    let mut pending = vec![world.root.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if let Ok(bytes) = fs::read(&path) {
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(SECRET),
+                    "the secret is in {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    let mut relaunched = world.lifecycle();
+    relaunched.load_runs(&world.tree).unwrap();
+    let mut env = std::collections::BTreeMap::new();
+    crate::runner_claude::apply_env_edits(
+        &mut env,
+        &relaunched.binding(&run).unwrap().setup.env_edits(),
+    );
+    assert_eq!(env.get("API_TOKEN"), None);
+    lifecycle.cancel(&run).unwrap();
 }
 
 /// Run worktrees that count every call and make none: a run with no repository must make no
@@ -888,6 +1013,10 @@ fn a_program_of_a_work_directory_run_may_write_only_its_own_work_directory() {
                 state: &state,
                 budget_left_usd: None,
                 binding: Some(&binding),
+                grant: None,
+                resume: None,
+                reply: None,
+                routed: None,
             },
             &binding,
             &snapshot,
@@ -1354,4 +1483,62 @@ fn removing_a_work_directory_refuses_every_path_but_the_run_s_own() {
         fs::read_to_string(project.join("notes.md")).unwrap(),
         "notes\n"
     );
+}
+
+// The run a trigger with neither `task` nor `repo` starts (its reserved id, started by the
+// trigger, its origin recorded, never queued): it works in its own `work/<run id>/` directory,
+// none of its directories is writable besides that one (never `runs/`, where its records are),
+// and its end merges nothing.
+#[test]
+fn a_trigger_run_with_neither_task_nor_repo_works_in_its_own_work_directory() {
+    let world = World::new();
+    let (mut lifecycle, worktrees) = counting_lifecycle(&world);
+    let project = project_dir(&world);
+    let id = bongos_work_model::new_id();
+    let request = StartRequest {
+        run_id: Some(id.clone()),
+        started_by: StartedBy::Trigger,
+        origin: Some(bongos_workflow_model::RunOrigin {
+            trigger: "triage".to_string(),
+            item: None,
+        }),
+        unattended: Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Trigger,
+        }),
+        tree: RunTree::Fresh {
+            repo: None,
+            base: None,
+            merge_into: None,
+        },
+        queue: false,
+        ..project_request("single")
+    };
+    let run = world.start(&mut lifecycle, request).unwrap();
+    assert_eq!(run, id);
+    let work = project_work_dir(&project, &run);
+    assert_eq!(work, project.join(PROJECT_WORK_DIR).join(&id));
+    assert!(work.is_dir());
+    let binding = lifecycle.binding(&run).unwrap();
+    assert_eq!(binding.worktree.path, work, "BONGOS_WORKTREE");
+    assert_eq!(binding.checkout.branch, None);
+    let runs = project.join("runs");
+    for dir in binding.setup.writable_dirs() {
+        assert!(dir.starts_with(&work), "{} is writable", dir.display());
+    }
+    assert!(!work.starts_with(&runs) && !runs.starts_with(&work));
+    let run_dir = lifecycle.run_dir(&run).unwrap();
+    assert_eq!(run_dir, runs.join(&run), "its records are in runs/");
+    let text = fs::read_to_string(run_dir.join("run.toml")).unwrap();
+    let record = RunToml::parse(&text).unwrap();
+    assert_eq!(
+        record.origin.map(|origin| origin.trigger).as_deref(),
+        Some("triage")
+    );
+    assert_eq!(record.tree, Some(RunTreeRecord::Work));
+
+    let end = end_work_run(&world, &mut lifecycle, &run);
+    assert_eq!(end.merge, None, "nothing is merged");
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    assert_eq!(worktrees.calls(), 0, "no tree and no git");
 }

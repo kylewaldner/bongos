@@ -74,6 +74,7 @@ pub fn default_todos(kind: Kind) -> Vec<Todo> {
         ],
         Kind::Spike => vec![todo("explore", None), todo("write up", None)],
         Kind::Babysit => vec![todo("watch", None), todo("merge", None)],
+        Kind::Review => vec![todo("prepare", None), todo("review", None)],
         Kind::Other => vec![todo("do it", None)],
     }
 }
@@ -500,6 +501,9 @@ pub struct StartedBranch {
     pub branch: String,
     pub base: String,
     pub base_sha: String,
+    /// What a start hook that failed after the branch was made says ("started in <primary>;
+    /// <repository> failed: <reason>"); the branch stands either way.
+    pub after_start: Option<String>,
 }
 
 /// A branch-only start (a lane runs the leaf in its own tree): record the branch just cut for an

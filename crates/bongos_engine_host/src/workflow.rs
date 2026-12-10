@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use anyhow::anyhow;
 use bongos_workflow::{
-    InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute,
+    InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb, execute_awaited,
 };
 use gpui::{App, AppContext as _, Task};
 
@@ -14,17 +14,23 @@ use crate::access::{EngineAccess, EngineAccesses};
 use crate::commands::HostCommands;
 use crate::protocol::HostCommand;
 
-/// Serves the workflow commands in the writer with the process's engine.
+/// Serves the workflow commands in the writer with the process's engine. Whether the peer may
+/// attest a person decides the commands only a person may give (allowing a run without the
+/// sandbox).
 pub fn register_workflow(cx: &mut App) {
     HostCommands::serve_workflow(
         Rc::new(|verb, payload, peer, cx| {
             // Only a window can speak for a person: a gate-closing verb from any other peer is
             // refused on a built-in's start gate.
             let person = peer.may_attest_person();
-            let result = serde_json::from_value::<WorkflowPayload>(payload)
-                .map_err(|error| format!("reading the workflow command: {error}"))
-                .and_then(|payload| execute(verb, payload, person, cx));
-            Task::ready(match result {
+            let payload = match serde_json::from_value::<WorkflowPayload>(payload) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    return Task::ready(Err(anyhow!("reading the workflow command: {error}")));
+                }
+            };
+            let executing = execute_awaited(verb, payload, person, cx);
+            cx.spawn(async move |_| match executing.await {
                 Ok(message) => Ok(serde_json::Value::String(message)),
                 Err(message) => Err(anyhow!(message)),
             })

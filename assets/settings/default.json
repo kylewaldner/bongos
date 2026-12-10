@@ -8,8 +8,8 @@
   // - "dark": Use the theme indicated by the "dark" field
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark",
+    "light": "The Inner Light",
+    "dark": "True Dark",
   },
   "icon_theme": "Zed (Default)",
   // The name of a base set of key bindings to use.
@@ -38,12 +38,13 @@
     // or a program's clipboard write leaves the ring alone.
     "terminal_uses_kill_ring": false,
     // Time in milliseconds Avy jump waits after the last typed character before it shows the labels.
-    "avy_timeout": 500
+    "avy_timeout": 500,
+    // Which key acts as Meta on macOS while `base_keymap` is "Emacs": "command" (the default) or "option".
+    "macos_meta_key": "command"
   },
   // The name of a font to use for rendering text in the editor
-  // ".ZedMono" currently aliases to Lilex
-  // but this may change in the future.
-  "buffer_font_family": ".ZedMono",
+  // JetBrains Mono is bundled with the app.
+  "buffer_font_family": "JetBrains Mono",
   // Set the buffer text's font fallbacks, this will be merged with
   // the platform's default fallbacks.
   "buffer_font_fallbacks": null,
@@ -68,10 +69,9 @@
   //         },
   "buffer_line_height": "comfortable",
   // The name of a font to use for rendering text in the UI
-  // You can set this to ".SystemUIFont" to use the system font
-  // ".ZedSans" currently aliases to "IBM Plex Sans", but this may
-  // change in the future
-  "ui_font_family": ".ZedSans",
+  // Inter is bundled with the app.
+  // You can still set this to ".SystemUIFont" to use the system font
+  "ui_font_family": "Inter",
   // Set the UI's font fallbacks, this will be merged with the platform's
   // default font fallbacks.
   "ui_font_fallbacks": null,
@@ -83,7 +83,7 @@
   // The weight of the UI font in standard CSS units from 100 to 900.
   "ui_font_weight": 400,
   // The default font size for text in the UI
-  "ui_font_size": 16,
+  "ui_font_size": 14,
   // The default font size for agent responses in the agent panel. Falls back to the UI font size if unset.
   "agent_ui_font_size": null,
   // The default font size for user messages in the agent panel.
@@ -1786,8 +1786,8 @@
       "**/.dev.vars",
       "**/secrets.yml",
       "**/.bongos/settings.json", // bongos project settings
-      "/**/zed/settings.json", // zed user settings
-      "/**/zed/keymap.json",
+      "/**/bongos/settings.json", // bongos user settings
+      "/**/bongos/keymap.json",
     ],
     // When to show edit predictions previews in buffer.
     // This setting takes two possible values:
@@ -1933,13 +1933,13 @@
     //         "alternate_scroll": "off",
     "alternate_scroll": "on",
     // Set whether the option key behaves as the meta key.
+    // When unset, the terminal follows the Meta key setting.
     // May take 2 values:
     //  1. Rely on default platform handling of option key, on macOS
     //     this means generating certain unicode characters
     //         "option_as_meta": false,
     //  2. Make the option keys behave as a 'meta' key, e.g. for emacs
     //         "option_as_meta": true,
-    "option_as_meta": false,
     // Whether or not selecting text in the terminal will automatically
     // copy to the system clipboard.
     "copy_on_select": false,
@@ -2124,7 +2124,7 @@
     "JSONC": [
       "**/.bongos/*.json",
       "**/.vscode/**/*.json",
-      "**/{zed,Zed}/{settings,keymap,tasks,debug}.json",
+      "**/{bongos,Bongos}/{settings,keymap,tasks,debug}.json",
       "tsconfig*.json",
     ],
     "Markdown": [".rules", ".cursorrules", ".windsurfrules", ".clinerules"],
@@ -2698,7 +2698,12 @@
     // "command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint",
     // "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline",
     // "project_symbols", "xref_history", "string_rectangle", "language_extensions",
-    // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory".
+    // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory",
+    // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name",
+    // "scratch_write_file", "scratch_overwrite", "notes_list", "notes_title", "notes_url",
+    // "notes_scope", "notes_default", "notes_delete",
+    // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
+    // "notion_confirm", "notion_new_page".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2723,7 +2728,27 @@
       "go_to_file",
       "find_in_files",
       "search_buffer_lines",
-      "find_directory"
+      "find_directory",
+      "markdown_block",
+      "set_style",
+      "scratch_sort",
+      "scratch_delete",
+      "scratch_buffer_name",
+      "scratch_write_file",
+      "scratch_overwrite",
+      "notes_list",
+      "notes_title",
+      "notes_url",
+      "notes_scope",
+      "notes_default",
+      "notes_delete",
+      "docs_home_kind",
+      "docs_home_path",
+      "docs_home_root",
+      "notion_pull",
+      "notion_push",
+      "notion_confirm",
+      "notion_new_page"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -2735,6 +2760,9 @@
     // Delay in milliseconds before the minibuffer shows the keys typed so far of a pending
     // key sequence.
     "key_hint_delay": 500,
+    // Where routed prompts open. "modal": pickers open in a centered dialog and inline
+    // questions stay in the strip. "minibuffer": every routed prompt opens in the strip.
+    "style": "modal",
   },
   // Settings for the navigation pickers: the buffer switcher, go to file and find in files.
   "navigation": {
@@ -2749,6 +2777,15 @@
     "node_limit": 10000,
     // How edits are grouped into undo states: "emacs" or "zed".
     "grouping": "emacs",
+  },
+  // Settings for scratch buffers: buffers that belong to no file.
+  "scratch_buffers": {
+    // Whether scratch buffers are on. While it is off their commands are hidden.
+    "enabled": true,
+    // The size an appended buffer may reach, in megabytes, before it is trimmed from the top. Kept between 1 and 1024.
+    "append_limit_mb": 64,
+    // A scratch buffer with more characters than this is named in the quit notice.
+    "quit_notice_chars": 200,
   },
   // Settings for the Work view: projects and tasks kept as files under ~/.bongos.
   "work": {
@@ -2777,6 +2814,17 @@
     // null means the central directory, worktrees/{repo}/{slug} under the bongos
     // data directory.
     "default_worktree_root": null,
+    // Whether dependency edges between tasks that are not siblings are read and
+    // written (the "depends_on" key of a task file). On by default; set to false
+    // to allow edges between siblings only.
+    "cross_task_edges": true,
+  },
+  // Settings for the inbox: items that agents and tools deliver as files under
+  // ~/.bongos/inbox.
+  "inbox": {
+    // Whether the inbox is on (the default). While it is off, bongos neither creates,
+    // reads nor watches ~/.bongos/inbox.
+    "enabled": true,
   },
   // Projects kept in a git repository, one folder per project. While it is off, projects
   // keep the old format.
@@ -2863,6 +2911,15 @@
     // The text a marker line ends with.
     "marker_close": "===",
   },
+  // Settings for the markdown editor.
+  "markdown": {
+    // Whether markdown buffers start in the live view: markup is hidden and styled, and the
+    // text is set in the UI font. A buffer can be switched with `markdown: toggle live view`.
+    "live_view": true,
+    // The largest markdown file, in bytes, that starts in the live view; a larger one starts
+    // as source. 0 means no limit.
+    "live_view_max_file_size": 5000000,
+  },
   "task_builder": {
     // Whether the task builder is on. It gives each new task a plan todo and adds the
     // plan, propose and apply commands. While it is off, every task builder command is hidden
@@ -2874,6 +2931,9 @@
     "auto_apply": true,
     // The number of todos on a task after which the builder suggests splitting it.
     "todo_warning": 8,
+    // What to do with a proposal a chat wrote as a text file: "accept" reads it, shows it and
+    // waits for you to apply it; "refuse" rejects it with an error.
+    "chat_text_proposals": "accept",
   },
   "linear": {
     // Whether the Linear sync is on. It is on by default, and a task that is not linked to
@@ -2887,6 +2947,13 @@
     // nothing by itself: bongos makes no request to Slack until you connect and run a
     // Slack command, step or chat request. While it is off, bongos makes no request to
     // Slack and every Slack command is hidden.
+    "enabled": true,
+  },
+  "notion": {
+    // Whether the Notion sync is on. It is on by default, and nothing is requested from
+    // Notion until you run a notion: command or add a Notion link. While it is off, bongos
+    // makes no request to Notion and every Notion command is hidden and only says "Notion
+    // sync is off (notion.enabled)".
     "enabled": true,
   },
   "workflows": {
@@ -2974,7 +3041,30 @@
       // MB of output (stdout and stderr together) a program may print; past it the output
       // is dropped and the node fails "output cap hit".
       "max_output_mb": 10,
+      // What a program node does when no OS sandbox is available: "ask" asks a person to
+      // approve the run once, "refuse" never runs it, "allow" runs it unsandboxed without
+      // asking. The default is "ask". A project can only tighten this.
+      "unsandboxed": "ask",
     },
+  },
+  "scratch": {
+    // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
+    // say "Scratch notes are off (scratch.enabled)".
+    "enabled": true,
+    // Milliseconds after the last edit before a scratch note is saved (clamped to 200..10000).
+    "autosave_delay": 1000,
+  },
+  "notes": {
+    // Whether task notes are on. On by default. While it is off, the notes commands are hidden
+    // and only say "Notes are off (notes.enabled)".
+    "enabled": true,
+    // Whether opening a chat also opens the task's or project's default note beside it.
+    "open_default_with_chat": true,
+  },
+  "mcp": {
+    // Whether the IDE MCP server is on. On by default. While it is off, no socket is opened
+    // and agent sessions get no IDE tools.
+    "enabled": true,
   },
   "lanes": {
     // Whether lanes are on. On by default. While it is off, no engine host starts and it only
@@ -3008,6 +3098,330 @@
       "handover_timeout_seconds": 1800,
       // The largest the engine host's log grows, in bytes, before it is rotated.
       "log_max_bytes": 1048576,
+    },
+  },
+  "graph_edits": {
+    // Whether a workflow step may change the task graph. On by default. A project with no
+    // `[graph_edits]` table in a workflow and no lane table runs as it does with it off. While
+    // it is off, a step that returns graph edits fails with "graph edits are off
+    // (graph_edits.enabled)".
+    "enabled": true,
+    // The most landed graph edits `graph: show edits` lists.
+    "show_limit": 50,
+  },
+  // Pools, queues and triggers are declared by a project in definitions/pools, queues and
+  // triggers; with nothing declared nothing waits.
+  "pools": {
+    // Whether pools, queues, triggers and lane job hooks are on. While it is off, nothing
+    // waits on a pool and the pools, queues and triggers folders are not read. With nothing
+    // declared in a project, nothing waits and no trigger fires.
+    "enabled": true,
+    // The directory of the machine-wide pool store. Null means `pools` in the state
+    // directory.
+    "machine_store_dir": null,
+    // Milliseconds between two looks at a pool a request waits on.
+    "poll_interval_ms": 1000,
+    // Seconds to wait for the lock of the machine-wide pool store.
+    "lock_timeout_seconds": 10,
+    // Seconds a waiter from another host may stay at the head of a machine pool's queue.
+    "mixed_head_seconds": 60,
+    // Seconds between two readings of a pool's guard.
+    "guard_interval_seconds": 5,
+    // Seconds a guard must keep passing before a request is granted, unless the pool says.
+    "guard_settle_seconds": 5,
+    // Seconds a guard script may run before it counts as failed.
+    "guard_script_timeout_seconds": 30,
+    // Minutes a hold may last when its pool sets no `max_hold`. Null means no limit.
+    "max_hold": null,
+  },
+  "queues": {
+    // Attempts at an item when its queue sets no `max_attempts`.
+    "max_attempts": 3,
+    // Failures kept with each item.
+    "failures_kept": 10,
+  },
+  "triggers": {
+    // Whether the engine host keeps running while a trigger may still fire.
+    "keep_host_alive": false,
+    // Minutes after its time a missed timer still fires.
+    "scheduled_tolerance_minutes": 30,
+    // Firings kept in each trigger's history.
+    "history_limit": 50,
+    // Seconds the checks before a scheduled firing may take.
+    "preflight_timeout_seconds": 120,
+  },
+  "hooks": {
+    // Seconds a lane job hook may run when it sets no `timeout`.
+    "timeout_seconds": 900,
+    // Kilobytes of a hook's output kept at its end.
+    "output_tail_kb": 16,
+  },
+  "project_profile": {
+    // Whether project profiles are on. While false nothing reads or applies a profile.
+    "enabled": true,
+    // Whether a profile identical to the one you confirmed asks again before it installs.
+    // False installs it without asking.
+    "confirm_unchanged": true,
+    // Milliseconds the checks before a hand start may take.
+    "preflight_budget_ms": 2000,
+    // Seconds a probe script may run.
+    "probe_timeout_seconds": 5,
+    // Seconds a deep probe script may run.
+    "deep_probe_timeout_seconds": 300,
+    // Seconds an install command may run.
+    "command_timeout_seconds": 3600,
+    // Kilobytes of an install command's output kept at its end.
+    "output_tail_kb": 16,
+    // Name parts that mark a variable as a secret, so a profile may not give it a literal value.
+    "secret_name_patterns": ["token", "secret", "password", "key"],
+  },
+  "review": {
+    // Whether Review mode is on. While false every review command is hidden and only says
+    // "Review mode is off (review.enabled)".
+    "enabled": true,
+    // The GitHub command line program.
+    "gh_command": "gh",
+    // Seconds a gh call may run.
+    "gh_timeout_seconds": 30,
+    // Where the review panes sit: "right" or "bottom".
+    "layout": "right",
+    // How the file list shows files: "list" or "tree".
+    "file_list": "list",
+    // Whether the artifacts strip is shown.
+    "show_artifacts_strip": true,
+    // Seconds after which an open review refreshes itself.
+    "refresh_after_seconds": 60,
+    // How many changed files are loaded ahead of being viewed.
+    "eager_load_files": 40,
+    // A file with more changed lines than this starts collapsed.
+    "collapse_changed_lines": 1500,
+    // A file with more bytes than this starts collapsed.
+    "collapse_file_bytes": 1048576,
+    // Glob patterns of generated files, which start collapsed.
+    "generated_patterns": ["*.lock", "package-lock.json", "*.min.js", "*.snap"],
+    // Names of the workflows offered to run on a review.
+    "workflows": ["explain PR", "PR risk findings", "full PR review", "explain and diagram PR"],
+    // The folder holding the git mirrors of reviewed repositories. Null means the review
+    // folder under the data directory.
+    "mirror_dir": null,
+  },
+  "diagram": {
+    // Whether diagrams are on. While false every diagram command is hidden and only says
+    // "Diagrams are off (diagram.enabled)".
+    "enabled": true,
+    // Which way a diagram flows: "right" or "down".
+    "direction": "right",
+    // Whether the minimap is shown.
+    "minimap": false,
+    // What clicking a box in a review opens: "diff", "code" or "ask". It is the default of each
+    // task; `review: set node click` keeps a choice per task. Outside a review a click opens code.
+    "review_click_mode": "diff",
+    // Milliseconds to wait after a change before code bindings are looked up again.
+    "rebind_debounce_ms": 1000,
+    // The most boxes a diagram shows.
+    "max_boxes": 2000,
+    // The name of the workflow that generates a diagram.
+    "generate_workflow": "diagram code",
+    // Whether freeform diagrams (sketches drawn by hand) are on. While false their commands are
+    // hidden and only say "Freeform diagrams are off (diagram.freeform)".
+    "freeform": true,
+    // The snap grid of a freeform diagram, in diagram units.
+    "grid_size": 16,
+    // Whether moving and resizing snap to the grid and to nearby boxes.
+    "snap": true,
+    // Whether the tool palette shows on a freeform diagram.
+    "palette": true,
+    // The prompt `diagram: send to chat` starts with on a freeform diagram.
+    "handoff_prompt": "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.",
+    // How many pixels a diagram unit is in a PNG export.
+    "export_scale": 2,
+  },
+  "unattended_runs": {
+    // Whether unattended runs are on. While false, runs behave as without this feature.
+    "enabled": true,
+    // Whether a project's runs are unattended unless the project says otherwise.
+    "runs_unattended": true,
+    "wait": {
+      // Seconds added after a stated reset time before trying again.
+      "usage_margin_seconds": 60,
+      // Minutes between tries when no reset time is stated.
+      "usage_retry_minutes": 15,
+      // Minutes a long usage wait is cut into.
+      "usage_chunk_minutes": 5,
+      // Most times a run resumes after waits.
+      "max_resumes": 12,
+      // Hours a usage wait may last before it asks for a person.
+      "usage_ceiling_hours": 24,
+      // Minutes a held run waits before it gives up its hold.
+      "hold_limit_minutes": 30,
+      // Tries made to clean up after a failed run.
+      "cleanup_tries": 3,
+      // Hours after which a wait counts as long.
+      "long_hours": 6,
+      // Seconds between checks of whether a wait has cleared.
+      "recheck_seconds": 60,
+    },
+    "routing": {
+      // The routing table, relative to the project.
+      "table": "routing/routing.toml",
+      // The heaviest tier a step may use. Null means the heaviest declared tier.
+      "ceiling": null,
+      // Whether a failed step may be retried on a heavier tier.
+      "escalate": true,
+    },
+    "policy": {
+      // How strictly the run policy is applied.
+      "mode": "enforce",
+    },
+    "unattended": {
+      // The name of the unattended policy.
+      "policy": "default",
+      // Most files a run may delete.
+      "max_deletions": 20,
+      // Most rounds of fixing a failed check.
+      "max_fix_rounds": 2,
+      // Most questions a node may ask before the run waits for a person.
+      "max_questions_per_node": 5,
+      // Most missing prerequisites one node may report; the next report cannot arrive.
+      "max_prereq_reports": 3,
+      // Patterns that mark text as a secret, added to the project's own.
+      "secret_patterns": [],
+      // What a run never decides alone, beyond the baked-in items (a secret or a purchase,
+      // a third fix round, deleting more than the task plans).
+      "stop_list": {
+        // Items added by id and text, such as {"id": "schema-change", "text": "a schema change"}.
+        "items": [],
+        // Shipped items to drop: "merge-unresolved", "permission-no-route".
+        "drop": [],
+      },
+    },
+    // Wording in an agent's output that marks a usage limit.
+    "usage_limit_patterns": ["usage limit", "rate limit", "limit reached", "resets at"],
+    // Whether a judge reads the end of a run to decide whether it succeeded.
+    "judge": false,
+    // Lines of text events from the end of a run that the judge reads.
+    "judge_tail_lines": 200,
+    "ledger": {
+      // Seconds between samples of the machine while a lane is live.
+      "sample_seconds": 60,
+      // Days a sample is kept.
+      "sample_retention_days": 30,
+      // Days a refusal is kept.
+      "refusal_retention_days": 90,
+      // Minutes after a start before a throughput report is offered.
+      "throughput_offer_minutes": 30,
+      // Work kinds a throughput report counts. Empty means all.
+      "throughput_kinds": [],
+      // Scripts added to each sample, each `{ "name": ..., "run": ... }`; the first line a script
+      // prints is the value, and a script is cut off after 10 seconds.
+      "samplers": [],
+    },
+  },
+  // The wait graph: what every waiting thing is waiting on.
+  "wait_graph": {
+    // Whether the wait graph is on.
+    "enabled": true,
+  },
+  // Supervision: healing failed runs, watching the lanes and rolling out an update.
+  "supervision": {
+    // Whether supervision is on. It is on by default: it enables the supervision commands,
+    // settings and checks, writes the watch snapshot of each project this process holds the
+    // writer of, routes its alerts, and starts the project's watcher host (a separate process,
+    // `bongos --watcher-host <project id>`) while a run or lane is live. Healing stays off until
+    // `heal.enabled` is set. While this is false, nothing is healed, watched or rolled.
+    "enabled": true,
+    "heal": {
+      // Whether failed runs are healed.
+      "enabled": false,
+      // Most heals of one job.
+      "max_per_job": 3,
+      // Most heals of one job for the same failure key.
+      "same_key_limit": 2,
+      // Rounds a fix may take.
+      "fix_rounds": 2,
+      // Minutes a heal may take.
+      "timeout_minutes": 60,
+      // Whether the job is run again after a fix.
+      "rerun": true,
+      // Percent of the context window a heal may fill.
+      "context_limit_percent": 60,
+      // The notes file of a workflow, relative to the project.
+      "notes_path": "healing/{workflow}.md",
+      // Most lines of a notes file.
+      "notes_max_lines": 200,
+      // Runs, within `recurrence_days`, in which a failure key counts as recurring.
+      "recurrence_runs": 3,
+      "recurrence_days": 7,
+      // The routing tiers that triage and fix a failure.
+      "triage_tier": "light",
+      "fix_tier": "standard",
+      // Whether the heal coordinator may stop a try that overran by a wait or by silence
+      // (off: an overrun is only reported and healed).
+      "overrun_cancel": false,
+      "review": {
+        // Rounds of review and the routing tier that reviews.
+        "rounds": 2,
+        "tier": "standard",
+      },
+    },
+    "watch": {
+      // Seconds between looks at the lanes.
+      "interval_seconds": 60,
+      // Minutes without progress before a job counts as stalled.
+      "stall_minutes": 30,
+      // Minutes between heartbeats.
+      "heartbeat_minutes": 60,
+      // The free space below which a disk raises an alert.
+      "disk_floor": { "min_bytes": 5368709120, "min_percent": 5 },
+      // Percent of free space a disk must regain before its alert is raised again.
+      "disk_rearm_percent": 10,
+      // Minutes before an unanswered alert is repeated.
+      "repeat_minutes": 30,
+      // Which alerts wake a person: "alerts", "jobs" (once per finished job) or "never".
+      "wake": "alerts",
+      // Seconds an alert waits for more to join it.
+      "debounce_seconds": 30,
+      // Minutes the watch stays after the last lane ends.
+      "linger_minutes": 5,
+      // Seconds a watch script may run.
+      "script_seconds": 20,
+      // Most restarts of a host in an hour.
+      "host_restarts_per_hour": 3,
+      // Days an alert is kept.
+      "alert_retention_days": 30,
+      // Hours a stuck owner with no estimate keeps something others wait for before it is
+      // reported.
+      "stuck_hold_hours": 4,
+      // Minutes something waits with nothing in front of it moving before it is reported as
+      // starved.
+      "starved_minutes": 60,
+      // Earlier finished jobs an estimated duration is taken from.
+      "estimate_history": 20,
+      // Fewest earlier jobs that give an estimate; with fewer there is none.
+      "estimate_min_jobs": 3,
+      // Percent of the median an estimate's margin is at least.
+      "estimate_margin_percent": 50,
+      // Minutes added to a run's overrun limit while none of its checks or builds has passed.
+      "overrun_cold_minutes": 10,
+      // The factor of the limit a run's overrun deadline never moves past, however much progress
+      // the run makes.
+      "overrun_extend_factor": 2,
+      // Times past its stated bound that a wait that does not count as progress is taken before
+      // the run is reported.
+      "overrun_wait_extra": 2,
+      // Minutes of silence from a running node, its agent and its ledger before the run is
+      // reported as overrunning.
+      "overrun_silence_minutes": 45,
+      // Minutes after which a snapshot is too old to judge silence from.
+      "overrun_stale_minutes": 15,
+      // Minutes before a job's declared time limit within which silence is not reported.
+      "overrun_limit_guard_minutes": 30,
+    },
+    "roll": {
+      // Jobs the new version runs alone before the rest follow.
+      "canary_jobs": 1,
+      // Whether an update rolls out without asking.
+      "automatic": true,
     },
   },
   "task_checks": {

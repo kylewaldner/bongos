@@ -12,15 +12,21 @@ workspace = true
 path = "src/bongos_workflow.rs"
 doctest = false
 
+[features]
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 bongos_chat.workspace = true
 bongos_confine.workspace = true
+bongos_graph_model.workspace = true
 bongos_minibuffer.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
+bongos_unattended_model.workspace = true
+bongos_wait_graph.workspace = true
 bongos_work.workspace = true
-bongos_work_model.workspace = true
+bongos_work_model = { workspace = true, features = ["gpui"] }
 bongos_workflow_model.workspace = true
 chrono.workspace = true
 command_palette_hooks.workspace = true
@@ -45,7 +51,10 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_builder_model.workspace = true
+bongos_review_model.workspace = true
+bongos_wait_graph_model.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
 bongos_workflow_model = { workspace = true, features = ["test-support"] }
 ctor.workspace = true
@@ -55,5 +64,6 @@ gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 semver.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+smol.workspace = true
 tempfile.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

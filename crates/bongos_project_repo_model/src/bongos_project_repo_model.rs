@@ -18,13 +18,13 @@ pub use change_record::{
     parse_trailers, strip_trailers,
 };
 pub use definitions::{
-    DefinitionNode, DefinitionTree, Problem, RelPath, StateLookup, work_tree_from,
+    DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, work_tree_from,
 };
 pub use split::{
     RESERVED_STATE_KEYS, TaskDefinition, TaskStateRecord, TodoDefinition, TodoStateRecord, join,
     reserved_keys_in, split,
 };
-pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, summarize};
+pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, Finding, summarize};
 
 #[cfg(test)]
 mod change_record_tests;

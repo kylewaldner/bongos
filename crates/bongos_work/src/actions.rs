@@ -65,9 +65,10 @@ pub mod task {
             /// Picks a task and an activity and files it as a one-off. Asks first. A task of a
             /// project repository moves like `task: move to project`, to the one-offs project.
             MakeOneOff,
-            /// Picks an open leaf (pr-ship, pr-merge, spike or babysit) and creates its branch and
-            /// worktree in its repository, then runs the repository's setup command there. A
-            /// babysit task asks which of its PRs to check out.
+            /// Picks an open leaf (pr-ship, pr-merge, spike, babysit or review) and creates its
+            /// branch and worktree in its repository, then runs the repository's setup command
+            /// there. A babysit task asks which of its PRs to check out; a review task checks out
+            /// its PR.
             Start,
             /// Picks a task and switches the window to its worktree, or to its directory for a
             /// group or a leaf with no worktree. The workspace left behind stays open in the same
@@ -143,6 +144,9 @@ pub mod todo {
             SetRole,
             /// Picks a task and an open todo and marks it as begun.
             Start,
+            /// Picks a task, a todo and a task the todo's text mentions, and records that the
+            /// todo does not depend on it.
+            MarkNotADependency,
         ]
     );
 }
@@ -220,6 +224,46 @@ pub mod project {
             /// Like `project: convert`, for every old-format project not converted yet (the old
             /// one-offs among them), after one preview and one question.
             ConvertAll,
+            /// Shows the line naming this machine's approval key, for the person at the
+            /// keyboard, and copies it, to paste into `project: trust approval key` on another
+            /// machine. Makes the key the first time.
+            ShowApprovalKey,
+            /// Asks for the line `project: show approval key` showed on another machine, checks
+            /// it, and adds that key to the trusted approvers, signed by this machine's trusted
+            /// key. A key already trusted is left as it is.
+            TrustApprovalKey,
+            /// Makes this machine's approval key when there is none and enrolls it as the root
+            /// of the trusted approvers when they have no root yet.
+            EnrollApprovalKey,
+            /// Accepts the trusted approvers' current root, which must be this machine's
+            /// approval key, as the pinned root. The only way to change the pinned root.
+            ReEnrollApprovalRoot,
+            /// Asks for the id of a trusted approval key and retires it, signed by this
+            /// machine's trusted key. The key stays listed.
+            RetireApprovalKey,
+            /// Asks for the pairing request line a machine without an approval key store
+            /// showed, shows the project, change, approver and code it names, and on yes signs
+            /// the approval with this machine's key (made the first time) and shows the response
+            /// line to paste back there.
+            ConfirmPairing,
+            /// Asks what to grant (one open change, or every change by a person or by an
+            /// agent), signs the grant with this machine's key, valid for a day, and sends it to
+            /// the host. With no key for the person here it offers to pair. Unbound.
+            GrantApproval,
+            /// Lists the project's live approval grants and revokes the one picked. Unbound.
+            RevokeApprovalGrant,
+            /// Walks every landing of the project again in the background, with a progress
+            /// line, and opens a read-only buffer with the counts, the failing approvals, then
+            /// the weaker and the pre-feature ones. Keeps the result for the landing view's
+            /// warning. Bound to `C-c w g V` in the emacs keymap.
+            VerifyApprovals,
+            /// Stops the running `project: verify approvals`; its buffer says the result is
+            /// partial. Unbound.
+            CancelVerifyApprovals,
+            /// Writes the approvals of every landing of the project to a file in the data
+            /// directory and opens it, and writes the verify buffer, the landing view and the
+            /// history as text to `approvals.txt` in the logs directory. Unbound.
+            DumpApprovals,
         ]
     );
 }

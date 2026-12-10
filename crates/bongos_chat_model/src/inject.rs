@@ -106,6 +106,9 @@ pub fn render_context(input: &RenderInput) -> String {
     if config.task_context {
         if let Some(notes) = &facts.notes_dir {
             let _ = writeln!(out, "Notes directory: {}", notes.display());
+            if let Some(note) = &context.default_note {
+                let _ = writeln!(out, "Default note: {}", note.display());
+            }
         }
         if !facts.deps.is_empty() {
             let _ = writeln!(out, "\n## Dependencies\n");
@@ -252,6 +255,16 @@ pub fn shell_quote(path: &Path) -> Result<String> {
 /// each matches every source and tool. Only the plan's reporter command is read: the socket and
 /// token reach the agent through the environment.
 pub fn render_settings(context_path: &Path, channel: Option<&ChannelPlan>) -> Result<String> {
+    render_settings_allowing(context_path, channel, &[])
+}
+
+/// [`render_settings`] with `allow` as `permissions.allow`. An empty `allow` adds no `permissions`
+/// key, so the text is the one `render_settings` gives.
+pub fn render_settings_allowing(
+    context_path: &Path,
+    channel: Option<&ChannelPlan>,
+    allow: &[&str],
+) -> Result<String> {
     let command = format!("cat {}", shell_quote(context_path)?);
     let mut hooks = serde_json::Map::new();
     hooks.insert(
@@ -273,10 +286,13 @@ pub fn render_settings(context_path: &Path, channel: Option<&ChannelPlan>) -> Re
             }
         }
     }
-    let settings = json!({
+    let mut settings = json!({
         crate::claude::BELL_KEY: crate::claude::BELL_VALUE,
         "hooks": hooks,
     });
+    if !allow.is_empty() {
+        settings["permissions"] = json!({ "allow": allow });
+    }
     let mut text = serde_json::to_string_pretty(&settings)
         .map_err(|error| Error::new(ErrorKind::Serialize(error.to_string())))?;
     text.push('\n');

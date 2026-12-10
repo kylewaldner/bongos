@@ -1,0 +1,87 @@
+{
+  "schema": "bongos-diagram-draft/1",
+  "title": "Settlement flow",
+  "boxes": [
+    {
+      "id": "settle",
+      "title": "settle",
+      "kind": "function",
+      "code": {
+        "path": "billing/src/main/kotlin/com/acme/billing/SettlementFlow.kt",
+        "start_line": 14,
+        "end_line": 22,
+        "symbol": "settle"
+      }
+    },
+    {
+      "id": "load",
+      "title": "load",
+      "kind": "function",
+      "code": {
+        "path": "billing/src/main/kotlin/com/acme/billing/SettlementFlow.kt",
+        "start_line": 24,
+        "end_line": 25,
+        "symbol": "load"
+      }
+    },
+    {
+      "id": "validate",
+      "title": "validate",
+      "kind": "function",
+      "code": {
+        "path": "billing/src/main/kotlin/com/acme/billing/SettlementFlow.kt",
+        "start_line": 27,
+        "end_line": 30,
+        "symbol": "validate"
+      }
+    },
+    {
+      "id": "charge",
+      "title": "charge",
+      "kind": "function",
+      "code": {
+        "path": "billing/src/main/kotlin/com/acme/billing/SettlementFlow.kt",
+        "start_line": 32,
+        "end_line": 36,
+        "symbol": "charge"
+      }
+    },
+    {
+      "id": "notify",
+      "title": "notify",
+      "kind": "function",
+      "code": {
+        "path": "billing/src/main/kotlin/com/acme/billing/SettlementFlow.kt",
+        "start_line": 42,
+        "end_line": 44,
+        "symbol": "notify"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "settle",
+      "to": "load",
+      "label": "awaits",
+      "style": "call"
+    },
+    {
+      "from": "settle",
+      "to": "validate",
+      "label": "checks",
+      "style": "call"
+    },
+    {
+      "from": "settle",
+      "to": "charge",
+      "label": "awaits",
+      "style": "async"
+    },
+    {
+      "from": "settle",
+      "to": "notify",
+      "label": "launches",
+      "style": "async"
+    }
+  ]
+}

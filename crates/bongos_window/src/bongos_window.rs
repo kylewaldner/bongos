@@ -6,6 +6,7 @@ mod dedication;
 mod layout;
 mod orientation;
 pub mod picker;
+mod scroll_other;
 mod split;
 pub mod targets;
 #[cfg(any(test, feature = "test-support"))]
@@ -21,11 +22,16 @@ mod orientation_tests;
 #[cfg(test)]
 mod picker_tests;
 #[cfg(test)]
+mod scroll_other_tests;
+#[cfg(test)]
 mod split_tests;
 #[cfg(test)]
 mod targets_tests;
 #[cfg(test)]
 mod zoom_tests;
+
+pub use layout::{set_split_flexes, split_flexes};
+pub use split::split_pane;
 
 use bongos_emacs::prefix_arg::{Meaning, declare};
 use gpui::{App, Context, Window};
@@ -52,6 +58,8 @@ pub fn init(cx: &mut App) {
         workspace.register_action(layout::balance_panes);
         workspace.register_action(layout::swap_panes);
         workspace.register_action(layout::move_buffer_to_pane);
+        workspace.register_action(scroll_other::scroll_other_window);
+        workspace.register_action(scroll_other::scroll_other_window_down);
     })
     .detach();
 }

@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use bongos_builder_model::apply::{Request, file_hash, reject};
 use bongos_builder_model::diff::{Keeper, KeeperSource, fingerprint};
+use bongos_builder_model::offers::offers;
 use bongos_builder_model::{
     Choices, Diff, Node, Op, Parsed, Severity, applied_summary, diff, preview,
 };
@@ -240,6 +241,8 @@ fn check(
         return;
     };
     let live = live::collect(&tree, cx);
+    let names = live::known_names(cx);
+    let choices = names.choices();
     let analysis = view::analyze(
         text,
         number,
@@ -247,7 +250,8 @@ fn check(
         &tree,
         &live,
         TaskBuilderSettings::get_global(cx).todo_warning,
-        live::known_names(cx),
+        TaskBuilderSettings::get_global(cx).chat_text_proposals,
+        names,
     );
     if analysis
         .problems
@@ -271,7 +275,7 @@ fn check(
             tree,
             live,
             hash,
-            choices: Choices::default(),
+            choices,
             asked: BTreeSet::new(),
         },
         window,
@@ -320,6 +324,13 @@ fn decide(
         return;
     }
     let text = preview(&pending.parsed, &pending.tree, &diff);
+    let offers = offers(
+        &pending.parsed,
+        &pending.tree,
+        pending.choices.cross_task_edges,
+    );
+    let names = live::known_names(cx);
+    let text = preview_view::with_offers(text, offers, &pending.chosen, &names, cx);
     if diff.is_empty() {
         preview_view::open(
             number,

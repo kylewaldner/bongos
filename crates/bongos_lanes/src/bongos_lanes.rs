@@ -21,6 +21,7 @@
 mod accept_graph;
 mod actions;
 mod adopt;
+mod blocker_source;
 mod create;
 mod definitions;
 mod dispatch_job;
@@ -57,6 +58,7 @@ mod store;
 mod summary;
 mod surfaces;
 mod task_trees;
+mod wait_graph_source;
 mod wait_text;
 
 use std::rc::Rc;
@@ -67,40 +69,47 @@ use gpui::App;
 
 pub use accept_graph::{
     ACCEPT_SUBJECT, Accepted, STAMP_FILE, accept_graph, accept_graph_for_peer, accept_graph_now,
-    read_stamp, stamp_at, stamp_path,
+    lane_table_at, read_stamp, stamp_at, stamp_path,
 };
 pub use actions::{
     AdoptArgs, AdoptPrompt, DROP_CHOICES, ENGINE_HOST_MESSAGE, LanesToast,
     NOTHING_TO_ADOPT_MESSAGE, OFF_MESSAGE, ONE_PROJECT_MESSAGE, WindowLanes, accepted_message,
     action_types, adopt_as_person, adopt_prompt, adoptable_tasks, adopted_message, init_palette,
-    lanes, register, task,
+    lanes, register, start_lanes_headless, task,
 };
 pub use adopt::{AdoptRequest, Adopted, LeftWork};
 /// The writers' participants live in the engine host, which drains them at a handover; lanes
 /// and other features register theirs here.
 pub use bongos_engine_host::{WriterParticipant, WriterParticipants};
 pub use bongos_lanes_model::{AssignedWork, Assignment, EnvEdit, Problem, StopCause};
+pub use bongos_workflow::ProjectUnattended;
 pub use create::{CreateError, check_root, create_below_existing, lexical};
-pub use definitions::{LANES_FILE, LANES_FOLDER, prompt_lane_diagnostics, validate_folder};
+pub use definitions::{
+    LANES_FILE, LANES_FOLDER, LaneTableFields, prompt_lane_diagnostics, validate_folder,
+    validate_folder_accepting,
+};
 pub use dispatch_job::{DROPPED_BEFORE_START, HISTORY_BY};
 pub use dispatcher::{
     AheadLanding, DEFAULT_DISPATCHER, DISPATCHER_KEY, Dispatcher, DispatcherConfig,
-    DispatcherRecord, JobCommit, JobDefinitionPolicy, JobEngine, JobSetup, Lanes, LanesHost,
-    LanesParts, LanesStarted, NOT_STARTED_BEFORE_A_CRASH, NOTHING_READY, PROJECT_UNATTENDED,
-    RecordedBound, StartLanes, StartRefusal, VerifiedCommitPolicy, dispatcher_record,
-    put_dispatcher,
+    DispatcherRecord, JobCommit, JobDefinitionPolicies, JobDefinitionPolicy, JobEngine, JobSetup,
+    Lanes, LanesHost, LanesParts, LanesStarted, NOT_STARTED_BEFORE_A_CRASH, NOTHING_READY,
+    PROJECT_UNATTENDED, PolicyFactory, RecordedBound, StartLanes, StartRefusal,
+    VerifiedCommitPolicy, dispatcher_record, put_dispatcher,
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{
-    DryRunInputs, dry_run_buffer, dry_run_buffer_in, dry_run_text, idle_reasons, nothing_reason,
+    Arrivals, DryRunInputs, dry_run_buffer, dry_run_buffer_in, dry_run_buffer_with, dry_run_text,
+    dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
+    nothing_reason_with,
 };
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
 pub use gate_notify::{notify_open_gates, observe_gates};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{
-    HOST_PREFIX, HostDispatcher, LanesPayload, ProjectLanesHost, WINDOW_PREFIX, dispatcher_running,
-    drain_dispatcher, ensure_window_lanes, live_facts, live_facts_on_disk, register_host,
+    HOST_PREFIX, HostDispatcher, LanesPayload, ParkedJobs, ParkedSource, ProjectLanesHost,
+    WINDOW_PREFIX, dispatcher_running, drain_dispatcher, ensure_window_lanes, live_facts,
+    live_facts_on_disk, pick_now_in, register_host,
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,
@@ -108,7 +117,7 @@ pub use job_trees::{
 };
 pub use lane_control::{
     BOUND_REASON, DispatcherPhase, LaneEvent, LaneEvents, LaneStatus, LaneTarget, LanesStatus,
-    RunEnd, status_from_read,
+    RunEnd, status_from_read, stop_lanes_in,
 };
 pub use lane_tree::{
     Forbidden, LaneMerge, LaneMergeError, LaneMerged, LastEnd, LastRun, MergeTarget, ResetOutcome,
@@ -119,10 +128,12 @@ pub use lane_waits::{
     ASK_PREFIX, LaneAsk, LaneWaitAction, LaneWaitHandler, LaneWaitHandlers, NEEDS_YOU_SOURCE,
     read_asks, register_needs_you,
 };
-pub use lanes_rows::{LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows};
+pub use lanes_rows::{
+    LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows, lanes_view_rows_with,
+};
 pub use lanes_view::{
-    LanesSource, LanesView, LanesViewSection, LanesViewSections, PointRow, StoreLanes,
-    show_lanes_view,
+    LanesSource, LanesView, LanesViewCommand, LanesViewSection, LanesViewSections, PointRow,
+    SectionActions, SectionCommand, StoreLanes, show_lanes_view,
 };
 pub use last_window::{
     CloseFirst, CloseOutcome, LAST_WINDOW_CHOICES, LAST_WINDOW_DETAIL, LAST_WINDOW_QUESTION,
@@ -134,7 +145,9 @@ pub use locations::{
     binding_of, check_lanes, check_overlap, resolve_lane, table_lane_ids, tree_name, tree_slug,
 };
 pub use pick_extension::{
-    ExtensionPick, JobChange, LaneAfterJob, PickExtension, PickExtensions, instance_room,
+    ExtensionPick, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
+    instance_room, pick_context, run_failure, task_active_run, transaction_project,
+    with_pick_context,
 };
 pub use prepare::{
     FreeSpace, MakeTree, PrepareRequest, PreparedLane, TreeRequest, check_floors, prepare_lane,
@@ -153,23 +166,26 @@ pub use staleness::{
     PinnedTree, Staleness, StalenessCheck, run_staleness_script, staleness_answer,
     staleness_program,
 };
-pub use status_doc::{STATUS_SCHEMA, StatusFacts, status_doc, status_doc_with};
+pub use status_doc::{
+    STATUS_SCHEMA, StatusFacts, status_doc, status_doc_with, status_doc_with_arrivals,
+};
 pub use store::{
     LANE_PREFIX, LANES_NAMESPACE, OWNER_PREFIX, delete_lane, delete_owner, put_lane, put_owner,
-    read_state, read_state_in, write_state,
+    read_state, read_state_in, set_job_commit, write_state,
 };
 pub use summary::{
-    HandoverNote, KindCount, SummaryInputs, SummarySection, SummarySections, UnattendedChoice,
-    WorkflowSummary, summary_text,
+    HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySection,
+    SummarySections, UnattendedChoice, WorkflowSummary, summary_text,
 };
 pub use surfaces::{
     DRY_RUN_TITLE, START_CHOICES, SUMMARY_TITLE, SummaryContext, open_text_buffer,
-    summarize_then_start, summary_inputs, ungated_steps,
+    startable_workflows, summarize_then_start, summary_inputs, ungated_steps,
 };
 pub use task_trees::{
     LaneLease, LaneTaskTrees, LaneTreeSetup, OwedTasks, ProcessEnv, SecondTreeLeases, TopLevelOf,
     TreeHold, no_top_level, open_projects_owed, process_env,
 };
+pub use wait_graph_source::{LanesEdgeSource, sync_wait_graph_source};
 pub use wait_text::{WaitTextFn, WaitTextFormatters};
 
 /// Registers the settings, the `lanes` definition folder and the prompt check, the `lanes` state
@@ -187,6 +203,10 @@ pub fn init(cx: &mut App) {
     LiveSources::register(Arc::new(LaneLiveSource { runs: runs.clone() }), cx);
     ActivitySources::global().register(Arc::new(LaneActivity { runs: runs.clone() }));
     LaneRunScope::register(runs.clone(), cx);
+    bongos_work::BlockerSources::register(
+        Rc::new(blocker_source::LaneBlockers::new(runs.clone())),
+        cx,
+    );
     cx.set_global(runs.clone());
     bongos_work::WorktreeRootResolvers::register(Arc::new(LaneRootResolver), cx);
     bongos_work::RootLayers::register(roots::open_project_root_layer, cx);
@@ -205,12 +225,17 @@ pub fn init(cx: &mut App) {
     read_modes::register(cx);
     observe_gates(notify::GateNotifier::system(), cx);
     WriterParticipants::register(Rc::new(recovery::LanesRecovery), cx);
+    wait_graph_source::init(cx);
 }
 
 #[cfg(test)]
 mod accept_graph_tests;
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod area_exemption_view_tests;
+#[cfg(test)]
+mod blocker_source_tests;
 #[cfg(test)]
 mod create_tests;
 #[cfg(test)]
@@ -250,6 +275,12 @@ mod scope_tests;
 #[cfg(test)]
 mod staleness_tests;
 #[cfg(test)]
+mod store_tests;
+#[cfg(test)]
 mod task_trees_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod wait_graph_scenarios_tests;
+#[cfg(test)]
+mod wait_graph_source_tests;

@@ -18,6 +18,21 @@ pub(super) const PANE_TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
 pub(super) const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
 const CHAT_TERMINAL: [&str; 4] = ["Workspace", "Dock", "ChatPanel", "Terminal"];
 pub(super) const PROMPTS_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full prompts"];
+/// The editor a review note is typed in, inside the editor of the review diff.
+pub(super) const REVIEW_INPUT: [&str; 5] = [
+    "Workspace",
+    "Pane",
+    "ReviewDiff",
+    "Editor mode=full",
+    "Editor mode=auto_height ReviewInput",
+];
+/// The summary editor of the submit dialog of the Review tab.
+pub(super) const REVIEW_SUBMIT_DIALOG: [&str; 4] = [
+    "Workspace",
+    "Modal",
+    "ReviewSubmitDialog",
+    "Editor mode=full",
+];
 
 /// The bindings a profile loads, in load order, with the sources the app loads them with.
 pub(super) fn load_profile(
@@ -26,7 +41,9 @@ pub(super) fn load_profile(
     macos: bool,
     cx: &TestAppContext,
 ) -> Vec<KeyBinding> {
-    cx.update(|cx| super::profile_key_bindings(base, vim_enabled, macos, cx))
+    cx.update(|cx| {
+        super::profile_key_bindings(base, vim_enabled, macos, settings::MetaModifier::Alt, cx)
+    })
 }
 
 pub(super) fn stack(contexts: &[&str]) -> Vec<KeyContext> {
@@ -88,7 +105,12 @@ async fn requirements_9_and_10_resolve_under_vscode(cx: &mut TestAppContext) {
             (
                 format!("{modifier}-shift-p"),
                 &WORKSPACE[..],
-                "command_palette::Toggle",
+                // Linux opens the minibuffer, which opens the palette; macOS keeps the palette key.
+                if macos {
+                    "command_palette::Toggle"
+                } else {
+                    "minibuffer::Open"
+                },
             ),
             (format!("{modifier}-d"), &EDITOR[..], "editor::SelectNext"),
             ("alt-up".to_string(), &EDITOR[..], "editor::MoveLineUp"),
@@ -398,21 +420,41 @@ pub(super) fn command_rows(bindings: Vec<KeyBinding>) -> Vec<KeyBinding> {
         .collect()
 }
 
-/// The bongos command rows of a platform's Emacs keymap.
+/// The one `emacs::` action the leaders derive: `ctrl-c space`, the stand-in for `alt-space`.
+const JUST_ONE_SPACE: &str = "emacs::JustOneSpace";
+
+/// The rows of a platform's Emacs keymap that the leaders derive: its bongos command rows and
+/// its `emacs::JustOneSpace` stand-in row.
 fn emacs_command_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
     let path = if macos {
         "keymaps/macos/emacs.json"
     } else {
         "keymaps/linux/emacs.json"
     };
-    command_rows(
-        cx.update(|cx| KeymapFile::load_asset(path, Some(KeybindSource::Base), cx).unwrap()),
-    )
+    let bindings =
+        cx.update(|cx| KeymapFile::load_asset(path, Some(KeybindSource::Base), cx).unwrap());
+    let stand_ins: Vec<KeyBinding> = bindings
+        .iter()
+        .filter(|binding| {
+            let keys = keys_of(binding);
+            keys.len() >= 2 && keys[0] == "ctrl-c" && binding.action().name() == JUST_ONE_SPACE
+        })
+        .cloned()
+        .collect();
+    assert_eq!(stand_ins.len(), 1, "macos={macos}");
+    let mut rows = command_rows(bindings);
+    rows.extend(stand_ins);
+    rows
 }
 
 /// The derived leader part of the VS Code profile, loaded the way the loader loads it.
 fn vscode_leader_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
-    let parts = settings::profile_keymap_for_platform(BaseKeymap::VSCode, false, macos);
+    let parts = settings::profile_keymap_for_platform(
+        BaseKeymap::VSCode,
+        false,
+        macos,
+        settings::MetaModifier::Alt,
+    );
     let leaders: Vec<_> = parts
         .iter()
         .filter(|part| matches!(part, KeymapPart::Leader { .. }))
@@ -421,11 +463,18 @@ fn vscode_leader_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
     cx.update(|cx| leaders[0].load(cx).unwrap())
 }
 
+/// A freeform diagram canvas, where the align and distribute rows live.
+const FREEFORM_CANVAS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform"];
+
 /// The context stacks a derived row is checked in.
 fn stacks_for(context: &str) -> Vec<&'static [&'static str]> {
     match context {
         "Workspace" => vec![&WORKSPACE[..], &EDITOR[..]],
+        "Editor" => vec![&EDITOR[..]],
         "Editor && prompts" => vec![&PROMPTS_EDITOR[..]],
+        "DiagramCanvas && freeform" => vec![&FREEFORM_CANVAS[..]],
+        "ReviewInput" => vec![&REVIEW_INPUT[..]],
+        "ReviewSubmitDialog > Editor" => vec![&REVIEW_SUBMIT_DIALOG[..]],
         other => panic!("no context stack for derived rows in `{other}`"),
     }
 }
@@ -465,7 +514,8 @@ async fn every_emacs_command_row_has_exactly_one_vscode_leader_row(cx: &mut Test
             );
             let name = binding.action().name();
             assert!(
-                !name.starts_with("emacs::") && !name.starts_with("terminal::"),
+                (name == JUST_ONE_SPACE || !name.starts_with("emacs::"))
+                    && !name.starts_with("terminal::"),
                 "macos={macos}: {name}"
             );
             assert!(
@@ -622,6 +672,10 @@ const NOT_PANEL_CONTEXTS: &[&str] = &["Editor", "Workspace", "Pane", "Terminal",
 /// later features' panels go to the specific overrides file, not here.
 const EMACS_ONLY_PANEL_KEYS: &[(&str, &str)] = &[];
 
+/// Contexts whose single keys stay in `emacs.json` whole: the diagram canvas owns its single
+/// letters, arrows and Tab in every base keymap (the tab has no Zed or VS Code rows to override).
+const EMACS_ONLY_PANEL_CONTEXTS: &[&str] = &["DiagramCanvas"];
+
 /// A panel key: a binding whose context is one bare name (no operators, not an editor, workspace,
 /// pane, terminal or markdown context) and whose keys are a single keystroke with no modifier.
 /// Emacs-only keys (`ctrl-` re-declarations) always carry a modifier, so they are never panel keys.
@@ -643,9 +697,10 @@ async fn emacs_json_keeps_no_single_key_panel_blocks(cx: &mut TestAppContext) {
         for binding in bindings.iter().filter(|binding| is_panel_key(binding)) {
             let entry = (context_of(binding), keys_of(binding).join(" "));
             assert!(
-                EMACS_ONLY_PANEL_KEYS
-                    .iter()
-                    .any(|(context, key)| entry.0 == *context && entry.1 == *key),
+                EMACS_ONLY_PANEL_CONTEXTS.contains(&entry.0.as_str())
+                    || EMACS_ONLY_PANEL_KEYS
+                        .iter()
+                        .any(|(context, key)| entry.0 == *context && entry.1 == *key),
                 "{path}: panel key `{}` in `{}` belongs in the specific overrides file",
                 entry.1,
                 entry.0
@@ -673,6 +728,36 @@ const PANEL_KEYS: &[(&str, &[&str], &str)] = &[
     ("x", &["Workspace", "TaskDetailView"], "task::RunChecks"),
     ("enter", &["Workspace", "ProposalView"], "proposal::Descend"),
     ("^", &["Workspace", "ProposalView"], "proposal::Up"),
+    (
+        "y",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::Confirm",
+    ),
+    (
+        "q",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::Cancel",
+    ),
+    (
+        "r",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleReplace",
+    ),
+    (
+        "b",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleCreated",
+    ),
+    (
+        "l",
+        &["Workspace", "ProjectProfileInstall"],
+        "project_profile_install::ToggleLoggedOut",
+    ),
+    (
+        "enter",
+        &["Workspace", "ProjectProfileInstall", "Editor"],
+        "project_profile_install::OpenFile",
+    ),
 ];
 
 #[gpui::test]
@@ -826,11 +911,29 @@ async fn switching_through_vim_binds_and_unbinds_vim_and_the_space_rows(cx: &mut
         );
         let bindings = loaded_keymap(cx);
         assert_eq!(has_action_prefix(&bindings, "vim::"), vim, "{base}: vim::");
+        // Off Emacs, the only `emacs::` bindings left are the derived leader rows of
+        // just-one-space (`ctrl-k b space`, and `space space` under Vim).
         assert_eq!(
-            has_action_prefix(&bindings, "emacs::"),
+            bindings.iter().any(|binding| {
+                let name = binding.action().name();
+                name.starts_with("emacs::") && name != JUST_ONE_SPACE
+            }),
             emacs,
             "{base}: emacs::"
         );
+        if !emacs {
+            let mut leader = leader_keys(cfg!(target_os = "macos"));
+            leader.push("space".to_string());
+            for binding in &bindings {
+                if binding.action().name() == JUST_ONE_SPACE {
+                    let keys = keys_of(binding);
+                    assert!(
+                        keys == leader[..] || (vim && keys == ["space", "space"]),
+                        "{base}: just-one-space on {keys:?}"
+                    );
+                }
+            }
+        }
         assert_eq!(space_ww(&bindings), vim, "{base}: space w w");
         assert_eq!(colon(&bindings), vim, "{base}: colon");
         if vim {

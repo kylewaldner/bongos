@@ -14,7 +14,7 @@ use gpui::{
 };
 use picker::{Picker, PickerDelegate as _};
 use project::Project;
-use settings::SettingsStore;
+use settings::{Settings as _, SettingsStore};
 use workspace::dock::{DockPosition, test::TestPanel};
 use workspace::{AppState, MultiWorkspace, Workspace};
 use zed_actions::{command_palette::Toggle, minibuffer};
@@ -34,6 +34,14 @@ fn init_with_defaults(cx: &mut TestAppContext) -> (Arc<AppState>, Ran) {
         let counted = ran.clone();
         cx.on_action(move |_: &Zebrafy, _| *counted.borrow_mut() += 1);
         app_state
+    });
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.minibuffer.get_or_insert_default().style =
+                    Some(settings::MinibufferStyleContent::Minibuffer);
+            });
+        });
     });
     (app_state, ran)
 }
@@ -274,7 +282,7 @@ async fn open_with_no_session_opens_the_palette_in_the_strip(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn open_with_the_default_settings_opens_the_palette_in_the_strip(cx: &mut TestAppContext) {
-    // No `enabled_for` is written: this is a fresh install.
+    // No `enabled_for` is written: this is a fresh install, pinned to the strip style.
     let (app_state, _) = init_with_defaults(cx);
     let project = Project::test(app_state.fs.clone(), [], cx).await;
     let window: WindowHandle<MultiWorkspace> =
@@ -294,6 +302,89 @@ async fn open_with_the_default_settings_opens_the_palette_in_the_strip(cx: &mut 
         in_strip(&workspace, cx),
         "the palette is hosted by the strip with no setting change"
     );
+}
+
+/// A window over a fresh settings store: nothing is written, so every value is the default.
+async fn fresh_window(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        command_palette::init(cx);
+        editor::init(cx);
+        crate::init(cx);
+        app_state
+    });
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window: WindowHandle<MultiWorkspace> =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    add_editor(&workspace, &mut cx);
+    (workspace, cx)
+}
+
+#[gpui::test]
+async fn fresh_settings_default_to_modal_and_m_x_opens_the_compact_dialog(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = fresh_window(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        assert_eq!(
+            crate::MinibufferSettings::get_global(cx).style,
+            workspace::MinibufferStyle::Modal
+        );
+    });
+
+    cx.dispatch_action(minibuffer::Open);
+    cx.run_until_parked();
+    assert!(palette_open(&workspace, cx));
+    assert!(!in_strip(&workspace, cx), "nothing is hosted by the strip");
+    assert_eq!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .modal_layer()
+            .read(cx)
+            .minibuffer_modal()),
+        Some(workspace::MinibufferHost::Dialog)
+    );
+    let dialog = cx
+        .debug_bounds("modal-dialog")
+        .expect("the dialog is drawn");
+    assert_eq!(dialog.size.width, gpui::px(560.), "the compact width");
+    assert!(
+        cx.debug_bounds("modal-dialog-preview").is_none(),
+        "the compact dialog has no preview"
+    );
+}
+
+#[gpui::test]
+async fn fresh_settings_open_an_inline_prompt_in_the_strip_without_a_dim(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = fresh_window(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.minibuffer.get_or_insert_default().enabled_for =
+                    Some(vec!["isearch_like".to_string()]);
+            });
+        });
+    });
+
+    // An inline prompt is what C-s opens: a question that stays in the strip in both styles.
+    let session = crate::Session::completing_read("isearch_like", "I-search: ").inline();
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::open(workspace, session, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(in_strip(&workspace, cx), "the prompt is in the strip");
+    assert_eq!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .modal_layer()
+            .read(cx)
+            .minibuffer_modal()),
+        Some(workspace::MinibufferHost::Strip)
+    );
+    assert!(cx.debug_bounds("modal-dialog-dim").is_none(), "no dim");
+    assert!(cx.debug_bounds("modal-dialog").is_none(), "no dialog");
 }
 
 #[gpui::test]

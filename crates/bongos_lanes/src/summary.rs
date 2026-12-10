@@ -7,7 +7,27 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use bongos_work_model::commands::Context as WorkContext;
+use bongos_workflow_model::{Definition, Layer};
 use gpui::{App, Global};
+
+/// A workflow a dispatch rule may start, as the summary read it from the layers.
+#[derive(Debug, Clone)]
+pub struct StartableWorkflow {
+    pub name: String,
+    pub layer: Layer,
+    pub definition: Definition,
+    /// The hash a run's attempt of it would record.
+    pub definition_hash: String,
+}
+
+/// What a summary is of: the project lanes start in and the workflows its dispatch rules may
+/// start (those whose definition resolves and parses).
+#[derive(Debug, Clone, Default)]
+pub struct SummaryAbout {
+    pub project_id: String,
+    pub workflows: Vec<StartableWorkflow>,
+}
 
 /// One feature's section of the summary (pools, queues, triggers, graph-edit declarations).
 pub trait SummarySection {
@@ -15,6 +35,19 @@ pub trait SummarySection {
     fn title(&self) -> String;
     /// The section's lines; none leaves the section out.
     fn lines(&self, cx: &App) -> Vec<String>;
+
+    /// The section's lines for the summary of `about`; by default [`Self::lines`].
+    fn lines_about(&self, about: &SummaryAbout, cx: &App) -> Vec<String> {
+        let _ = about;
+        self.lines(cx)
+    }
+
+    /// Enter on "Start lanes", by the person whose context `ctx` is: it was built from a
+    /// `PersonAtKeyboard` in the action's window, so the person saw the summary of `about`
+    /// before starting. Records what starting confirms; the default records nothing.
+    fn confirm(&self, about: &SummaryAbout, ctx: &WorkContext, cx: &mut App) {
+        let _ = (about, ctx, cx);
+    }
 }
 
 /// The registered summary sections, in the order they were registered.
@@ -101,10 +134,11 @@ pub struct SummaryInputs {
     pub handover: HandoverNote,
 }
 
-/// The summary text, with the lines of `sections`.
+/// The summary text of `about`, with the lines of `sections`.
 pub fn summary_text(
     inputs: &SummaryInputs,
     sections: &[Arc<dyn SummarySection>],
+    about: &SummaryAbout,
     cx: &App,
 ) -> String {
     let mut out = String::new();
@@ -146,7 +180,7 @@ pub fn summary_text(
     )
     .ok();
     for section in sections {
-        let lines = section.lines(cx);
+        let lines = section.lines_about(about, cx);
         if lines.is_empty() {
             continue;
         }

@@ -8,6 +8,7 @@ use std::{
 };
 
 mod action_completion_provider;
+mod macos_reserved;
 mod ui_components;
 
 use anyhow::{Context as _, anyhow};
@@ -1146,6 +1147,7 @@ impl KeymapEditor {
         index: usize,
         conflict: Option<ConflictOrigin>,
         is_unbound_by_unbind: bool,
+        reserved_tooltip: Option<String>,
         cx: &mut Context<Self>,
     ) -> IconButton {
         if is_unbound_by_unbind {
@@ -1211,6 +1213,15 @@ impl KeymapEditor {
                         }
                     }))
             }
+        } else if let Some(reserved_tooltip) = reserved_tooltip {
+            base_button_style(index, IconName::Warning)
+                .icon_color(Color::Warning)
+                .tooltip(Tooltip::text(reserved_tooltip))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select_index(index, None, window, cx);
+                    this.open_edit_keybinding_modal(false, window, cx);
+                    cx.stop_propagation();
+                }))
         } else {
             base_button_style(index, IconName::Pencil)
                 .visible_on_hover(if self.selected_index == Some(index) {
@@ -1436,8 +1447,9 @@ impl KeymapEditor {
             self.table_interaction_state.read(cx).scroll_offset(),
         ));
         let keyboard_mapper = cx.keyboard_mapper().clone();
+        let meta = settings::effective_meta_modifier(cx);
         cx.spawn(async move |_, _| {
-            remove_keybinding(to_remove, &fs, keyboard_mapper.as_ref()).await
+            remove_keybinding(to_remove, &fs, keyboard_mapper.as_ref(), meta).await
         })
         .detach_and_notify_err(self.workspace.clone(), window, cx);
     }
@@ -2137,10 +2149,21 @@ impl Render for KeymapEditor {
                                     });
                                     let is_dimmed = is_overridden || is_unbound_by_unbind;
 
+                                    let reserved_tooltip = binding
+                                        .keystrokes()
+                                        .and_then(|keystrokes| keystrokes.first())
+                                        .and_then(|first| {
+                                            macos_reserved::reserved_chord_tooltip(
+                                                cfg!(target_os = "macos"),
+                                                settings::effective_meta_modifier(cx),
+                                                &first.inner().unparse(),
+                                            )
+                                        });
                                     let icon = this.create_row_button(
                                         index,
                                         conflict,
                                         is_unbound_by_unbind,
+                                        reserved_tooltip,
                                         cx,
                                     );
 
@@ -2839,6 +2862,7 @@ impl KeybindingEditorModal {
 
         let create = self.creating;
         let keyboard_mapper = cx.keyboard_mapper().clone();
+        let meta = settings::effective_meta_modifier(cx);
 
         let action_name = self
             .get_selected_action_name(cx)
@@ -2869,6 +2893,7 @@ impl KeybindingEditorModal {
                 new_action_args.as_deref(),
                 &fs,
                 keyboard_mapper.as_ref(),
+                meta,
             )
             .await
             {
@@ -3607,6 +3632,7 @@ async fn save_keybinding_update(
     new_args: Option<&str>,
     fs: &Arc<dyn Fs>,
     keyboard_mapper: &dyn PlatformKeyboardMapper,
+    meta: settings::MetaModifier,
 ) -> anyhow::Result<()> {
     let keymap_contents = settings::KeymapFile::load_keymap_file(fs)
         .await
@@ -3656,6 +3682,7 @@ async fn save_keybinding_update(
         keymap_contents,
         tab_size,
         keyboard_mapper,
+        meta,
     )
     .map_err(|err| anyhow::anyhow!("Could not save updated keybinding: {}", err))?;
     fs.write(
@@ -3678,6 +3705,7 @@ async fn remove_keybinding(
     existing: ProcessedBinding,
     fs: &Arc<dyn Fs>,
     keyboard_mapper: &dyn PlatformKeyboardMapper,
+    meta: settings::MetaModifier,
 ) -> anyhow::Result<()> {
     let Some(keystrokes) = existing.keystrokes() else {
         anyhow::bail!("Cannot remove a keybinding that does not exist");
@@ -3707,6 +3735,7 @@ async fn remove_keybinding(
         keymap_contents,
         tab_size,
         keyboard_mapper,
+        meta,
     )
     .context("Failed to update keybinding")?;
     fs.write(

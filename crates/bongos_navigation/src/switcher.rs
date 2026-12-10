@@ -14,7 +14,7 @@ use bongos_navigation_model::{
     mru,
     rows::{PanePosition, pane_name},
 };
-use gpui::{App, AppContext as _, Axis, Context, Entity, EntityId, Window};
+use gpui::{App, AppContext as _, Axis, Context, Entity, EntityId, SharedString, Window};
 use project::ProjectPath;
 use settings::Settings as _;
 use std::collections::HashSet;
@@ -24,7 +24,7 @@ use crate::NavigationSettings;
 use crate::goto_file_open::{self, FileTarget};
 use crate::preview::{Preview, PreviewSession, PreviewTarget};
 use crate::switcher_kill::{self, Kept};
-use crate::target::{PaneChoice, add_pane_choices, resolve};
+use crate::target::{PaneChoice, add_pane_choices, realize, resolve};
 
 /// How many recently closed files the switcher lists.
 const RECENT_CLOSED_LIMIT: usize = 50;
@@ -34,6 +34,15 @@ pub const HOST: &str = "switch_buffer";
 
 /// The key context of the switcher's session.
 pub const KEY_CONTEXT: &str = "NavSwitcher";
+
+pub mod extensions;
+
+/// What a hidden row of an extension stands for. The row's action is found again by label and
+/// kind when it is confirmed, since the action itself is not `Send`.
+pub(crate) struct HiddenTarget {
+    label: SharedString,
+    kind: SharedString,
+}
 
 /// What a row stands for: an item and the pane that holds it.
 pub(crate) struct SwitchTarget {
@@ -93,20 +102,31 @@ pub(crate) fn start_with(
             let event = match event {
                 SessionPreview::Highlight(value) => preview_target(&value, &preview_workspace, cx)
                     .map_or(Preview::NoCandidate, Preview::Highlight),
+                SessionPreview::NoCandidate => Preview::NoCandidate,
                 SessionPreview::Confirmed => Preview::Confirmed,
                 SessionPreview::Cancelled => Preview::Cancelled,
             };
             session_preview.update(cx, |preview, cx| preview.update(event, window, cx));
         })
+        .free_input(true)
+        .accept(|input| !input.trim().is_empty(), "Empty name")
         .on_confirm(move |outcome, window, cx| {
-            let Outcome::Candidate(value) = outcome else {
-                return;
+            match outcome {
+                Outcome::Candidate(value) => {
+                    weak_workspace
+                        .update(cx, |workspace, cx| {
+                            open_row(workspace, &value, &PaneChoice::Default, window, cx)
+                        })
+                        .ok();
+                }
+                Outcome::Input(name) => {
+                    weak_workspace
+                        .update(cx, |workspace, cx| {
+                            create_buffer(workspace, &name, window, cx)
+                        })
+                        .ok();
+                }
             };
-            weak_workspace
-                .update(cx, |workspace, cx| {
-                    open_row(workspace, &value, &PaneChoice::Default, window, cx)
-                })
-                .ok();
         });
     if let Some(kept) = kept {
         session = session
@@ -129,6 +149,23 @@ pub(crate) fn start_with(
     });
     switcher_kill::register(cx, workspace, handle.clone(), preview);
     Some(handle)
+}
+
+/// Makes a buffer of the typed name, which matched no row, in the pane the default target
+/// realizes; the extensions decide what kind of buffer.
+fn create_buffer(
+    workspace: &mut Workspace,
+    name: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let resolved = resolve(workspace, &PaneChoice::Default, cx);
+    let pane = realize(workspace, resolved, window, cx);
+    extensions::create_buffer(name, &pane, workspace, window, cx);
 }
 
 /// What a highlighted row previews: an open item in its own pane, a recently closed file in the
@@ -174,6 +211,14 @@ fn open_row(
             }
             PaneChoice::Letter(pane) => activate(workspace, pane, target.item, window, cx),
             _ => activate(workspace, &target.pane, target.item, window, cx),
+        }
+    } else if let Some(target) = value.downcast_ref::<HiddenTarget>() {
+        let open = extensions::hidden_rows(workspace, cx)
+            .into_iter()
+            .find(|row| row.label == target.label && row.kind == target.kind)
+            .map(|row| row.open);
+        if let Some(open) = open {
+            open(workspace, window, cx);
         }
     } else if let Some(target) = value.downcast_ref::<FileTarget>() {
         goto_file_open::open(workspace, target, choice, window, cx);
@@ -239,6 +284,20 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
             Some(rows.swap_remove(position).1)
         })
         .collect();
+    rows.extend(
+        extensions::hidden_rows(workspace, cx)
+            .into_iter()
+            .map(|hidden| {
+                Candidate::new(
+                    hidden.label.clone(),
+                    HiddenTarget {
+                        label: hidden.label,
+                        kind: hidden.kind.clone(),
+                    },
+                )
+                .kind(hidden.kind)
+            }),
+    );
     if NavigationSettings::get_global(cx).include_recent_closed {
         rows.extend(recently_closed(workspace, cx));
     }
@@ -290,6 +349,9 @@ fn row(
     cx: &App,
 ) -> Candidate {
     let dirty = if item.is_dirty(cx) { "● " } else { "" };
+    let annotation = extensions::all(cx)
+        .iter()
+        .find_map(|extension| extension.annotate(item, cx));
     let directory = item
         .project_path(cx)
         .and_then(|path| {
@@ -310,7 +372,10 @@ fn row(
         },
     )
     .secondary(secondary)
-    .kind(format!("{dirty}{pane_name}"))
+    .kind(match annotation {
+        Some(annotation) => format!("{dirty}{annotation} {pane_name}"),
+        None => format!("{dirty}{pane_name}"),
+    })
 }
 
 /// The name of `pane`: by its place in the center tree, or `dock: terminal` for a dock pane.
@@ -356,3 +421,7 @@ fn place(member: &Member, pane: &Entity<Pane>, axis: Axis) -> (usize, usize) {
 #[cfg(test)]
 #[path = "switcher_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "switcher_extensions_tests.rs"]
+mod extension_tests;

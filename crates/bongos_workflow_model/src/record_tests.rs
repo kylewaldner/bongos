@@ -30,6 +30,8 @@ fn finished(key: &NodeKey, try_number: u32, result: serde_json::Value, cost: f64
         elapsed_ms: 1500,
         session_id: Some("session-1".to_string()),
         confinement_refusals: Vec::new(),
+        tokens: None,
+        stop: Default::default(),
     }
 }
 
@@ -44,6 +46,8 @@ fn failed(key: &NodeKey, try_number: u32, reason: FailureReason) -> Event {
         elapsed_ms: 10,
         session_id: None,
         confinement_refusals: Vec::new(),
+        tokens: None,
+        stop: Default::default(),
     }
 }
 
@@ -93,6 +97,15 @@ fn every_event() -> Vec<Event> {
                 "tests: the runner crashed",
             ),
         },
+        Event::ConsentAsked {
+            key: plan.clone(),
+            reason: "bwrap not found".to_string(),
+        },
+        Event::ConsentAnswered {
+            allowed: true,
+            by: "person".to_string(),
+            at: "2026-01-02T03:04:05Z".to_string(),
+        },
         Event::DefinitionReloaded { rev: 2 },
         Event::Ended {
             state: EndState::Failed,
@@ -101,6 +114,7 @@ fn every_event() -> Vec<Event> {
                 Some(plan),
                 "verdict = maybe",
             )),
+            note: None,
         },
         Event::Cancelled,
     ]
@@ -274,14 +288,20 @@ fn a_bad_middle_line_is_an_error() {
 }
 
 #[test]
-fn a_bad_terminated_last_line_is_an_error() {
-    let text = format!("{}{{\"event\": \"Nope\"}}\n", Event::Created.to_line());
-    let error = parse_log(&text).unwrap_err();
-    assert_eq!(error.line, 2);
-    // Half a line followed by a newline is damage too, not a crash tail.
+fn a_bad_terminated_last_line_is_dropped_like_a_crash_tail() {
+    let good = Event::Created.to_line();
+    let text = format!("{good}{{\"event\": \"Nope\"}}\n");
+    let parsed = parse_log(&text).unwrap();
+    assert_eq!(parsed.events, vec![Event::Created]);
+    assert!(parsed.dropped_tail);
+    assert_eq!(parsed.valid_len, good.len());
+    // Half a line followed by a newline is a torn last line too.
     let tail = Event::Queued.to_line();
-    let text = format!("{}{}\n", Event::Created.to_line(), &tail[..tail.len() / 2]);
-    assert_eq!(parse_log(&text).unwrap_err().line, 2);
+    let text = format!("{good}{}\n", &tail[..tail.len() / 2]);
+    let parsed = parse_log(&text).unwrap();
+    assert_eq!(parsed.events, vec![Event::Created]);
+    assert!(parsed.dropped_tail);
+    assert_eq!(parsed.valid_len, good.len());
 }
 
 #[test]
@@ -344,6 +364,7 @@ fn replay_of_a_successful_run() {
         Event::Ended {
             state: EndState::Succeeded,
             failure: None,
+            note: None,
         },
     ]);
     assert_eq!(state.lifecycle(), Lifecycle::Ended(EndState::Succeeded));
@@ -382,6 +403,7 @@ fn replay_of_a_failed_run_with_a_retry() {
                 Some(build.clone()),
                 "",
             )),
+            note: None,
         },
     ]);
     assert_eq!(state.lifecycle(), Lifecycle::Ended(EndState::Failed));
@@ -596,6 +618,7 @@ fn ended(end: EndState, failure: Option<Failure>) -> Event {
     Event::Ended {
         state: end,
         failure,
+        note: None,
     }
 }
 
@@ -757,6 +780,7 @@ fn run_toml() -> RunToml {
         parent: None,
         lane: None,
         unattended: None,
+        origin: None,
         tree: None,
         definitions: None,
         env: Vec::new(),
@@ -765,6 +789,7 @@ fn run_toml() -> RunToml {
             index: 0,
             name: "implement".to_string(),
         }),
+        repos: Vec::new(),
         inputs: vec![
             RecordedInput {
                 name: "goal".to_string(),
@@ -797,6 +822,7 @@ fn run_toml() -> RunToml {
                 branch: "run/1".to_string(),
                 git_dir: Some("/repo/.git/worktrees/1".to_string()),
                 loop_bound: Some(7),
+                trees: Vec::new(),
             },
             Attempt {
                 n: 2,
@@ -807,9 +833,60 @@ fn run_toml() -> RunToml {
                 branch: "run/2".to_string(),
                 git_dir: None,
                 loop_bound: None,
+                trees: Vec::new(),
             },
         ],
+        test_mode: false,
+        pass_limits: Vec::new(),
+        node_tiers: Vec::new(),
     }
+}
+
+fn two_repository_run() -> RunToml {
+    let mut run = run_toml();
+    run.repos = vec![RepoTree {
+        repo: "docs".to_string(),
+        path: "/t/docs-task".into(),
+        branch: "task-1".to_string(),
+    }];
+    run.attempts[1].trees = vec![
+        RepoTree {
+            repo: "app".to_string(),
+            path: "/w/2".into(),
+            branch: "run/2".to_string(),
+        },
+        RepoTree {
+            repo: "docs".to_string(),
+            path: "/w/2-docs".into(),
+            branch: "run/2".to_string(),
+        },
+    ];
+    run
+}
+
+#[test]
+fn the_trees_of_a_run_in_two_repositories_round_trip() {
+    let run = two_repository_run();
+    let text = run.to_toml();
+    assert!(text.contains("repo = \"docs\""), "{text}");
+    assert_eq!(RunToml::parse(&text).unwrap(), run);
+}
+
+#[test]
+fn a_run_in_one_repository_writes_no_trees_and_an_old_record_reads_with_none() {
+    let run = run_toml();
+    let text = run.to_toml();
+    for written in ["[[attempts.trees]]", "trees = ", "[[repos]]", "repos = "] {
+        assert!(!text.contains(written), "{written}: {text}");
+    }
+    let parsed = RunToml::parse(&text).unwrap();
+    assert!(parsed.repos.is_empty());
+    assert!(
+        parsed
+            .attempts
+            .iter()
+            .all(|attempt| attempt.trees.is_empty())
+    );
 }
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -880,6 +957,33 @@ fn a_landing_run_writes_started_by_landing() {
         RunToml::parse(&text).unwrap().started_by,
         StartedBy::Landing
     );
+}
+
+#[test]
+fn an_old_run_toml_parses_with_no_origin_and_writes_none() {
+    let text = run_toml().to_toml();
+    assert!(!text.contains("origin"), "{text}");
+    assert_eq!(RunToml::parse(&text).unwrap().origin, None);
+}
+
+#[test]
+fn a_trigger_run_keeps_its_origin_and_unattended_source() {
+    let mut run = run_toml();
+    run.started_by = StartedBy::Trigger;
+    run.unattended = Some(UnattendedChoice {
+        value: false,
+        source: UnattendedSource::Trigger,
+    });
+    run.origin = Some(RunOrigin {
+        trigger: "nightly-check".to_string(),
+        item: None,
+    });
+    let text = run.to_toml();
+    assert!(text.contains("started_by = \"trigger\""), "{text}");
+    assert!(text.contains("source = \"trigger\""), "{text}");
+    assert!(text.contains("trigger = \"nightly-check\""), "{text}");
+    assert!(!text.contains("item"), "{text}");
+    assert_eq!(RunToml::parse(&text).unwrap(), run);
 }
 
 #[test]
@@ -1028,4 +1132,508 @@ fn host_and_lane_starts_round_trip() {
             started_by
         );
     }
+}
+
+fn consent_asked(key: &NodeKey) -> Event {
+    Event::ConsentAsked {
+        key: key.clone(),
+        reason: "bwrap not found".to_string(),
+    }
+}
+
+fn consent_answered(allowed: bool) -> Event {
+    Event::ConsentAnswered {
+        allowed,
+        by: "person".to_string(),
+        at: "2026-01-02T03:04:05Z".to_string(),
+    }
+}
+
+#[test]
+fn replay_of_consent_ask_then_answer_releases_the_held_keys() {
+    let first = key("lint");
+    let second = key("format");
+    let base = vec![
+        Event::Created,
+        consent_asked(&first),
+        consent_asked(&second),
+        consent_asked(&first),
+    ];
+    let state = replay(&base);
+    assert_eq!(
+        state.consent_pending,
+        Some(ConsentPending {
+            reason: "bwrap not found".to_string(),
+            keys: vec![first.clone(), second.clone()],
+        }),
+        "a later ask joins the pending one, each key once"
+    );
+    assert_eq!(state.held.len(), 2);
+    assert_eq!(state.held[&first].reason, FailureReason::SandboxRequired);
+    assert!(state.finished.is_empty(), "an ask is not a try");
+    assert!(state.ended.is_none());
+
+    let mut allowed = base.clone();
+    allowed.push(consent_answered(true));
+    let state = replay(&allowed);
+    assert!(state.held.is_empty(), "allowed keys are ready to start");
+    assert!(state.finished.is_empty(), "nothing failed");
+    assert_eq!(state.consent_pending, None);
+    assert_eq!(
+        state.consent_history,
+        vec![ConsentAnswer {
+            allowed: true,
+            by: "person".to_string(),
+            at: "2026-01-02T03:04:05Z".to_string(),
+        }]
+    );
+
+    let mut stopped = base;
+    stopped.push(consent_answered(false));
+    let state = replay(&stopped);
+    assert!(state.held.is_empty());
+    assert_eq!(state.consent_pending, None);
+    assert_eq!(state.consent_history.len(), 1);
+    assert!(!state.consent_history[0].allowed);
+    let failed: Vec<_> = state
+        .finished
+        .iter()
+        .map(|finished| {
+            let failure = finished.failure.as_ref().unwrap();
+            (finished.key.clone(), failure.reason, finished.had_start)
+        })
+        .collect();
+    assert_eq!(
+        failed,
+        vec![
+            (first, FailureReason::SandboxRefused, false),
+            (second, FailureReason::SandboxRefused, false),
+        ],
+        "a stop fails each held key with nothing run"
+    );
+    assert_eq!(state.cost_usd, 0.0);
+}
+
+#[test]
+fn a_resume_or_a_new_start_of_the_held_keys_clears_the_pending_ask() {
+    let lint = key("lint");
+    let format = key("format");
+    // Ask, then resume: the resume releases the held key, so nothing is pending and a later
+    // answer (which the writer refuses) releases and fails nothing.
+    let mut events = vec![Event::Created, consent_asked(&lint), Event::Resumed];
+    let state = replay(&events);
+    assert_eq!(
+        state.consent_pending, None,
+        "a resume leaves no ask pending"
+    );
+    assert!(state.held.is_empty());
+    events.push(consent_answered(false));
+    let state = replay(&events);
+    assert_eq!(state.consent_pending, None);
+    assert!(state.finished.is_empty(), "a stale answer fails nothing");
+    assert_eq!(state.consent_history.len(), 1);
+
+    // After the resume a new ask is a new one, never joined to the stale one.
+    events.push(consent_asked(&format));
+    let state = replay(&events);
+    assert_eq!(
+        state.consent_pending.map(|pending| pending.keys),
+        Some(vec![format.clone()])
+    );
+
+    // A new start of one held key drops it from the ask; once no held key is left, the ask goes.
+    let events = vec![
+        Event::Created,
+        consent_asked(&lint),
+        consent_asked(&format),
+        started(&lint, 1),
+    ];
+    let state = replay(&events);
+    assert_eq!(
+        state.consent_pending.as_ref().map(|pending| &pending.keys),
+        Some(&vec![format.clone()])
+    );
+    let mut events = events;
+    events.push(started(&format, 1));
+    assert_eq!(replay(&events).consent_pending, None);
+}
+
+#[test]
+fn replay_never_yields_a_grant() {
+    let lint = key("lint");
+    let events = vec![Event::Created, consent_asked(&lint), consent_answered(true)];
+    let state = replay(&events);
+    // The state after an allow is the state of a run that never asked, plus the answer in its
+    // history: nothing in it says the run may go unsandboxed.
+    let mut expected = replay(&[Event::Created]);
+    expected.consent_history = state.consent_history.clone();
+    assert_eq!(state, expected);
+
+    // The next unsandboxed start asks again, and replay shows it pending again.
+    let mut again = events;
+    again.push(consent_asked(&lint));
+    let state = replay(&again);
+    assert_eq!(
+        state.consent_pending.map(|pending| pending.keys),
+        Some(vec![lint.clone()])
+    );
+    assert_eq!(state.held[&lint].reason, FailureReason::SandboxRequired);
+}
+
+#[test]
+fn a_log_without_consent_events_has_no_consent_state() {
+    let empty = RunState::default();
+    assert_eq!(empty.consent_pending, None);
+    assert!(empty.consent_history.is_empty());
+
+    let plan = key("plan");
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        finished(&plan, 1, json!({ "done": true }), 0.5),
+        Event::Held {
+            key: plan.clone(),
+            failure: Failure::new(FailureReason::CheckNoVerdict, Some(plan.clone()), "x"),
+        },
+        Event::Resumed,
+    ];
+    let state = replay(&events);
+    assert_eq!(state.consent_pending, None);
+    assert!(state.consent_history.is_empty());
+    assert_eq!(state.finished.len(), 1);
+    assert!(state.held.is_empty());
+}
+
+#[test]
+fn graph_edits_events_round_trip_and_replay_to_what_a_later_node_reads() {
+    let plan = key("plan");
+    let landed = |change: &str, commit: &str, created: &[(&str, &str)]| Event::GraphEditsLanded {
+        key: plan.clone(),
+        project: "p-1".to_string(),
+        change_id: change.to_string(),
+        commit: commit.to_string(),
+        created: created
+            .iter()
+            .map(|(name, id)| (name.to_string(), id.to_string()))
+            .collect(),
+    };
+    let submitted = |change: &str| Event::GraphEditsSubmitted {
+        key: plan.clone(),
+        project: "p-1".to_string(),
+        change_id: change.to_string(),
+    };
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        submitted("c-1"),
+        submitted("c-1"),
+        landed("c-1", "commit-1", &[("api", "t-1")]),
+        submitted("c-2"),
+    ];
+    for event in &events {
+        let parsed: Event = serde_json::from_str(event.to_line().trim_end()).unwrap();
+        assert_eq!(&parsed, event);
+    }
+
+    let state = replay(&events);
+    // Still landing: the key runs, with its second change submitted.
+    assert!(state.running.contains_key(&plan));
+    assert_eq!(
+        state.graph_edits_submitted[&plan],
+        vec![("p-1".to_string(), "c-2".to_string())]
+    );
+    assert_eq!(state.graph_edits["plan"].commit, "commit-1");
+    // Since the key's last finish both changes were submitted, the landed one too.
+    assert_eq!(
+        state.graph_edits_since_finish[&plan],
+        vec![
+            ("p-1".to_string(), "c-1".to_string()),
+            ("p-1".to_string(), "c-2".to_string())
+        ]
+    );
+    // A rerun of the try (a crash before its finish) keeps them.
+    let rerun = replay(&[events.clone(), vec![started(&plan, 2)]].concat());
+    assert_eq!(rerun.graph_edits_since_finish[&plan].len(), 2);
+
+    let mut events = events;
+    events.push(landed("c-2", "commit-2", &[("ui", "t-2")]));
+    events.push(finished(&plan, 1, json!({ "summary": "ok" }), 0.0));
+    let state = replay(&events);
+    assert!(state.graph_edits_submitted.is_empty());
+    assert!(state.graph_edits_since_finish.is_empty());
+    assert!(state.running.is_empty());
+    let edits = &state.graph_edits["plan"];
+    assert_eq!(edits.project, "p-1");
+    assert_eq!(edits.commit, "commit-2");
+    assert_eq!(
+        edits.created.iter().collect::<Vec<_>>(),
+        [
+            (&"api".to_string(), &"t-1".to_string()),
+            (&"ui".to_string(), &"t-2".to_string())
+        ]
+    );
+}
+
+#[test]
+fn graph_edits_staged_and_ending_serialize_like_their_siblings() {
+    let staged = Event::GraphEditsStaged {
+        key: key("plan"),
+        try_number: 2,
+        created: [("api".to_string(), "t-1".to_string())].into(),
+    };
+    let line = staged.to_line();
+    assert!(line.contains(r#""event":"GraphEditsStaged""#), "{line}");
+    assert!(line.contains(r#""try":2"#), "{line}");
+    let none = Event::Ending { change_id: None };
+    assert_eq!(none.to_line(), "{\"event\":\"Ending\"}\n");
+    let some = Event::Ending {
+        change_id: Some("c-1".to_string()),
+    };
+    assert_eq!(
+        some.to_line(),
+        "{\"event\":\"Ending\",\"change_id\":\"c-1\"}\n"
+    );
+    let bare = Event::GraphEditsStaged {
+        key: key("plan"),
+        try_number: 1,
+        created: Default::default(),
+    };
+    assert!(!bare.to_line().contains("created"));
+    for event in [staged, none, some, bare] {
+        let parsed: Event = serde_json::from_str(event.to_line().trim_end()).unwrap();
+        assert_eq!(parsed, event);
+    }
+}
+
+#[test]
+fn staged_ids_are_read_by_later_nodes_and_kept_per_try() {
+    let plan = key("plan");
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        Event::GraphEditsStaged {
+            key: plan.clone(),
+            try_number: 1,
+            created: [("api".to_string(), "t-1".to_string())].into(),
+        },
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+    ];
+    let state = replay(&events);
+    assert_eq!(state.graph_edits["plan"].created["api"], "t-1");
+    assert_eq!(
+        state.graph_edits_staged,
+        [StagedGraphEdits {
+            key: plan,
+            try_number: 1,
+            created: [("api".to_string(), "t-1".to_string())].into(),
+        }]
+    );
+    assert_eq!(state.ending, None);
+}
+
+#[test]
+fn ending_is_set_by_ending_and_cleared_only_by_ended() {
+    let plan = key("plan");
+    let mut events = vec![
+        Event::Created,
+        started(&plan, 1),
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+        Event::Ending { change_id: None },
+    ];
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(None));
+    assert_eq!(state.lifecycle(), Lifecycle::Running);
+
+    // A later `Ending` with its change replaces `None`; one without never drops the change.
+    events.push(Event::Ending {
+        change_id: Some("c-1".to_string()),
+    });
+    events.push(Event::Ending { change_id: None });
+    // Nothing but `Ended` clears it: not a resume, an interruption, a hand-over or a gate.
+    events.push(Event::Resumed);
+    events.push(Event::Interrupted { keys: Vec::new() });
+    events.push(Event::HandedOver { to_pid: 7 });
+    events.push(Event::GateOpened {
+        key: key("gate"),
+        question: "ok?".to_string(),
+        person_only: false,
+    });
+    events.push(Event::GateClosed {
+        key: key("gate"),
+        by: "kyle".to_string(),
+        edit: None,
+        comment: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(Some("c-1".to_string())));
+    assert_eq!(state.ending_changes, ["c-1"]);
+
+    events.push(Event::Ended {
+        state: EndState::Failed,
+        failure: None,
+        note: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, None);
+    // The changes an `Ending` named are kept, so a landed one is never made again.
+    assert_eq!(state.ending_changes, ["c-1"]);
+
+    // A retry step reaches the end again: a new `Ending` for a new change.
+    events.push(started(&plan, 2));
+    events.push(finished(&plan, 2, json!({ "summary": "ok" }), 0.0));
+    events.push(Event::Ending { change_id: None });
+    events.push(Event::Ending {
+        change_id: Some("c-2".to_string()),
+    });
+    events.push(Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: None,
+    });
+    let state = replay(&events);
+    assert_eq!(state.ending, None);
+    assert_eq!(state.ending_changes, ["c-1", "c-2"]);
+    assert!(state.is_over());
+}
+
+// 48's handover of a run waiting at its end: `HandedOver` after `Ending` keeps the run ending,
+// with its change, and never interrupts it, so the process that loads it lands from there.
+#[test]
+fn a_hand_over_after_ending_keeps_the_run_ending_and_uninterrupted() {
+    let plan = key("plan");
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        finished(&plan, 1, json!({ "summary": "ok" }), 0.0),
+        Event::Ending { change_id: None },
+        Event::Ending {
+            change_id: Some("c-1".to_string()),
+        },
+        Event::HandedOver { to_pid: 200 },
+    ];
+    let state = replay(&events);
+    assert_eq!(state.ending, Some(Some("c-1".to_string())));
+    assert!(state.interrupted.is_empty());
+    assert!(state.running.is_empty());
+    assert_eq!(state.lifecycle(), Lifecycle::Running);
+}
+
+// An `Ended` note is written only when there is one and is read back into the run state.
+#[test]
+fn an_ended_note_round_trips_and_is_kept_by_replay() {
+    let plain = Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: None,
+    };
+    assert!(!plain.to_line().contains("note"));
+    let noted = Event::Ended {
+        state: EndState::Succeeded,
+        failure: None,
+        note: Some("cancel arrived after the graph edits landed".to_string()),
+    };
+    let line = noted.to_line();
+    let read: Event = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(read, noted);
+    let state = replay(&[Event::Created, noted]);
+    assert_eq!(
+        state.end_note.as_deref(),
+        Some("cancel arrived after the graph edits landed")
+    );
+    assert_eq!(state.ended, Some((EndState::Succeeded, None)));
+}
+
+#[test]
+fn an_old_record_without_a_key_replays_with_one() {
+    let old = r#"{"event":"Ended","state":"failed","failure":{"reason":"disk_below_floor","node":{"node": "plan", "branch": [], "pass": 1},"detail":"","class":"environment"}}"#;
+    let event: Event = serde_json::from_str(old).unwrap();
+    let state = replay(&[event]);
+    let (_, failure) = state.ended.unwrap();
+    assert_eq!(failure.unwrap().key, "environment:disk below floor:plan##");
+}
+
+#[test]
+fn class_and_key_survive_a_log_round_trip() {
+    let plan = key("plan");
+    let failure = Failure::new(FailureReason::DiskBelowFloor, Some(plan), "full");
+    let event = Event::Ended {
+        state: EndState::Failed,
+        failure: Some(failure.clone()),
+        note: None,
+    };
+    let text = serde_json::to_string(&event).unwrap();
+    let back: Event = serde_json::from_str(&text).unwrap();
+    let state = replay(&[back]);
+    assert_eq!(state.ended.unwrap().1, Some(failure));
+}
+
+const MINIMAL_RUN: &str = r#"
+schema = 1
+id = "0190a0a0-0000-7000-8000-000000000001"
+workflow = "single"
+layer = "project"
+task_id = ""
+created = "2026-01-01T00:00:00Z"
+started_by = "person"
+"#;
+
+#[test]
+fn a_run_toml_without_test_mode_reads_as_a_run_that_is_not_in_test_mode() {
+    let run = RunToml::parse(MINIMAL_RUN).unwrap();
+    assert!(!run.test_mode);
+    assert!(!run.is_test_mode());
+    // An ordinary run writes no `test_mode`, so older readers see the file they always did.
+    assert!(!run.to_toml().contains("test_mode"));
+}
+
+#[test]
+fn a_test_mode_run_toml_keeps_its_test_mode_through_a_write_and_a_read() {
+    let mut run = RunToml::parse(MINIMAL_RUN).unwrap();
+    run.test_mode = true;
+    let text = run.to_toml();
+    assert!(text.contains("test_mode = true"), "{text}");
+    assert!(RunToml::parse(&text).unwrap().is_test_mode());
+}
+
+#[test]
+fn a_test_mode_refusal_replays_into_the_run_state_and_survives_the_log() {
+    let merge = key("merge");
+    let refused = Event::TestModeRefused {
+        key: merge.clone(),
+        what: "merge".to_string(),
+        detail: "the run branch was not merged".to_string(),
+    };
+    let line = refused.to_line();
+    let parsed = parse_log(format!("{line}\n")).unwrap();
+    assert_eq!(parsed.events, vec![refused.clone()]);
+    let events = vec![
+        Event::Created,
+        started(&merge, 1),
+        refused,
+        finished(
+            &merge,
+            1,
+            json!({ "result": "merged", "bongos_test_mode": true }),
+            0.0,
+        ),
+    ];
+    let state = replay(&events);
+    assert_eq!(
+        state.test_mode_refusals,
+        vec![TestModeRefusal {
+            key: merge,
+            what: "merge".to_string(),
+            detail: "the run branch was not merged".to_string(),
+        }]
+    );
+    assert_eq!(replay(&[Event::Created]).test_mode_refusals, Vec::new());
+}
+
+#[test]
+fn a_healer_run_is_outside_the_run_limit_and_a_persons_run_is_under_it() {
+    assert!(!StartedBy::Healer.counts_toward_run_limit());
+    assert!(!StartedBy::Lane.counts_toward_run_limit());
+    assert!(!StartedBy::Landing.counts_toward_run_limit());
+    assert!(StartedBy::Person.counts_toward_run_limit());
+    assert!(StartedBy::Host.counts_toward_run_limit());
 }

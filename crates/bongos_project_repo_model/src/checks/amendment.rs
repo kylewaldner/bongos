@@ -1,5 +1,5 @@
 //! The bounds of an amendment: what an amending check may change in the working copy
-//! before the landing engine commits it. Only `after`, `stacked_on`, `areas` and `size` in the
+//! before the landing engine commits it. Only `after`, `stacked_on`, `depends_on`, `areas` and `size` in the
 //! `task.toml` of an unstarted task the author's part adds or redefines, a bounded split of a
 //! task the author's part adds ([`super::amendment_split`]), and the check's own stamp paths.
 //! Everything else gives no verdict and nothing is committed.
@@ -17,7 +17,7 @@ use crate::summary::{ChangeSummary, nodes_by_id};
 pub const OUT_OF_BOUNDS: &str = "amendment outside its bounds";
 
 /// The fields of an existing task an amendment may change.
-const AMENDABLE_FIELDS: [&str; 4] = ["after", "stacked_on", "areas", "size"];
+const AMENDABLE_FIELDS: [&str; 5] = ["after", "stacked_on", "depends_on", "areas", "size"];
 
 /// What the bounds are judged on.
 pub struct AmendmentInput<'a> {

@@ -13,13 +13,37 @@
 
 use std::collections::HashSet;
 
+use crate::deps::DepGraph;
 use crate::derive::{self, Shape, State};
 use crate::graph::state_label;
 use crate::store::{Project, Task, WorkTree};
-use crate::types::{Kind, ResultKind, Status, TaskFile, TaskResult, Todo, TodoRole};
+use crate::types::{
+    DocsHome, Kind, ProjectFile, ResultKind, Status, TaskFile, TaskResult, Todo, TodoRole,
+};
 
 /// Why a command was refused, in words the UI shows as they are.
 pub type Refusal = String;
+
+/// Where a project keeps its documents, as the sync reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocsHomeKind {
+    Git,
+    Notion {
+        /// The Notion page new pages are created under, when one was set.
+        root: Option<String>,
+    },
+}
+
+/// The docs home of a project: git unless its `project.toml` says Notion. No file (a one-off) or no
+/// `docs_home` key reads as git.
+pub fn effective_docs_home(file: Option<&ProjectFile>) -> DocsHomeKind {
+    match file.and_then(|file| file.docs_home.as_ref()) {
+        Some(DocsHome::Notion { page, .. }) => DocsHomeKind::Notion {
+            root: (!page.trim().is_empty()).then(|| page.clone()),
+        },
+        _ => DocsHomeKind::Git,
+    }
+}
 
 /// Why the goal of `file` cannot be changed here, or `None` when it can. A synced link (`linear`
 /// and `linear_state` both set) takes its title from Linear. An unlinked task, a hand-set
@@ -199,10 +223,12 @@ impl<'a> Place<'a> {
         })
     }
 
-    /// The repository `file` binds to at this place.
+    /// The repository `file` binds to at this place: its own `repository`, else the first (the
+    /// primary) of its own `repositories`, else the inherited one.
     pub fn repository(&self, file: &TaskFile) -> Option<String> {
         file.repository
             .clone()
+            .or_else(|| file.repositories.first().cloned())
             .or_else(|| self.inherited_repository())
     }
 }
@@ -392,6 +418,69 @@ pub fn check_edge(
     }
     if let Some(chain) = cycle(place, file, &target.slug) {
         return Err(format!("cycle: {}", chain.join(" -> ")));
+    }
+    Ok(())
+}
+
+/// The rules for a new edge from the task at `place` to the task at `target` when the target may
+/// be anywhere in the project. `file` is the dependent's file as it stands. A sibling target also
+/// follows [`check_edge`], so the sibling refusals keep their text.
+///
+/// Refused: a target in another project or a one-off, the task itself, an ancestor or descendant,
+/// `stacked on` to a non-sibling, a second edge to the same task (in either form), and a cycle in
+/// the project's dependency graph.
+pub fn check_cross_edge(
+    place: &Place,
+    file: &TaskFile,
+    target: &Place,
+    kind: EdgeKind,
+) -> Result<(), Refusal> {
+    let slug = place.slug();
+    if target.task.dir == place.task.dir {
+        return Err(format!("{slug} cannot have an edge to itself"));
+    }
+    let (Some(project), Some(target_project)) = (place.project, target.project) else {
+        return Err(format!(
+            "edges join tasks of one project: {slug} and {} are not both in a project",
+            target.slug()
+        ));
+    };
+    if project.task.dir != target_project.task.dir {
+        return Err(format!(
+            "edges join tasks of one project: {slug} and {} are in different projects",
+            target.slug()
+        ));
+    }
+    let graph = DepGraph::from_project(&project.task);
+    let name = |task: &Task| {
+        task.id()
+            .map_or_else(|| task.slug.clone(), |id| graph.display_path(id))
+    };
+    let (from_name, to_name) = (name(place.task), name(target.task));
+    if target.task.dir.starts_with(&place.task.dir) || place.task.dir.starts_with(&target.task.dir)
+    {
+        return Err(format!(
+            "{from_name} and {to_name} are nested; an edge cannot join a task and its ancestor \
+             or descendant"
+        ));
+    }
+    let sibling = place
+        .sibling(&target.task.slug)
+        .is_some_and(|task| task.dir == target.task.dir);
+    if sibling {
+        check_edge(place, file, target.task, kind)?;
+    } else if kind == EdgeKind::StackedOn {
+        return Err(format!(
+            "stacked on joins siblings only: {from_name} and {to_name}"
+        ));
+    }
+    let target_id = target.task.id().unwrap_or_default();
+    if file.depends_on_ids().iter().any(|id| id == target_id) {
+        return Err(format!("{from_name} already has an edge to {to_name}"));
+    }
+    let from_id = place.task.id().unwrap_or_default();
+    if let Some(chain) = graph.cycle_with(from_id, target_id) {
+        return Err(chain.text(&graph));
     }
     Ok(())
 }

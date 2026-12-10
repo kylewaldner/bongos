@@ -9,10 +9,12 @@ use std::sync::Arc;
 use bongos_confine::private_git::{self, RecoverOutcome};
 use bongos_confine::safe_git::linked_git_dir_from_record;
 use bongos_confine::{HostGit, TreeAccess, TreeGit};
-use bongos_workflow_model::record::TodoRef;
+use bongos_workflow_model::record::{StartedBy, TodoRef};
 use bongos_workflow_model::state_doc::{self, Paths, RunIdentity};
+use bongos_workflow_model::unsandboxed::{AllowedBy, Mode, Permit};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 
+use crate::consent::Grant;
 use crate::dispatch::{NodeKind, RunnerSnapshot};
 use crate::dispatch_agent::node_worktree;
 use crate::lifecycle::definition_copy_dir;
@@ -21,7 +23,7 @@ use crate::run_view::try_dir;
 use crate::runner_program::{
     Clock, Interpreter, PollPlan, ProgramCaps, ProgramNode, ProgramRunner, SandboxProbe,
 };
-use crate::runtime::{Finish, NodeStart, RunBinding};
+use crate::runtime::{Finish, NodeStart, RunBinding, RunFacts};
 use crate::worktrees::{Git, common_dir_of, repository_of};
 
 /// The network entry that stands for the host of the task repository's push remote.
@@ -128,9 +130,28 @@ impl NodeKind for ProgramNodes {
             };
             permissions.network = expand_remote(&permissions.network, &hosts);
         }
+        let test_mode = binding.setup.facts.test_mode;
+        if test_mode {
+            confine_for_test_mode(&mut permissions);
+        }
         let worktree = node_worktree(key, binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         let scratch = scratch_dir(binding, key, node.try_number);
+        // The run's tree of each repository; the primary's is the node's own worktree.
+        let trees: Vec<(String, PathBuf)> = binding
+            .setup
+            .trees
+            .iter()
+            .enumerate()
+            .map(|(index, tree)| {
+                let path = if index == 0 {
+                    worktree.clone()
+                } else {
+                    tree.path.clone()
+                };
+                (tree.repo.clone(), path)
+            })
+            .collect();
         let state = state_doc::build(
             &binding.inputs,
             node.state,
@@ -147,18 +168,37 @@ impl NodeKind for ProgramNodes {
             Paths {
                 worktree: worktree.clone(),
                 scratch: scratch.clone(),
-                trees: Default::default(),
+                trees: trees.iter().cloned().collect(),
             },
         );
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
         let (host_git, tree_git) = host_git(binding, &worktree)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
+        let mode = inputs.unsandboxed_mode(node.run);
         let program_node = ProgramNode {
+            permit: program_permit(&binding.setup.facts, mode, node.grant.as_ref()),
+            mode,
             // Only the OS sandbox keeps a snapshot read-only, and a project's files folder, which
-            // holds every run's records, read-only around a run's work directory.
-            needs_sandbox: binding.setup.branchless(),
+            // holds every run's records, read-only around a run's work directory. `branchless()`
+            // is `snapshot || work_dir`, so it covers every tree that needs the sandbox.
+            // A test-mode run's programs run in the sandbox or not at all.
+            needs_sandbox: binding.setup.branchless() || test_mode,
             script,
             output: definition_node.output.clone(),
+            // The program node's schema also offers the engine-owned `bongos_failure`, and
+            // `bongos_prerequisite` while unattended runs are on.
+            schema: Arc::new(
+                definition_node
+                    .schema
+                    .with_engine_fields_for(true, inputs.prerequisite)
+                    .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?,
+            ),
+            failure_reasons: node
+                .definition
+                .failure_reasons
+                .iter()
+                .map(|decl| (decl.name.clone(), decl.class))
+                .collect(),
             permissions,
             caps: ProgramCaps::resolve(definition_node, &inputs.programs),
             polls: definition_node
@@ -179,6 +219,7 @@ impl NodeKind for ProgramNodes {
             try_dir,
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
+            trees,
         };
         self.runner_for(interpreter, inputs)
             .start(node.run, key, node.try_number, program_node)
@@ -195,6 +236,29 @@ impl NodeKind for ProgramNodes {
         if let Some(runner) = &mut self.runner {
             runner.stop(tries);
         }
+    }
+}
+
+/// What a program node of a test-mode run may do: no network, whatever it declares, so the
+/// sandbox blocks every connection and the shim denies it.
+pub(crate) fn confine_for_test_mode(
+    permissions: &mut bongos_workflow_model::definition::Permissions,
+) {
+    permissions.network.clear();
+}
+
+/// The run's word on a program starting without the OS sandbox, from its facts, the effective
+/// mode and the run's grant in the consent store. An unattended run, a heal run, a test-mode run
+/// and a run whose record was not read never run unsandboxed (`Refuse`), whatever the store holds: nobody is
+/// there to answer, and a healer must not reach past the sandbox. Any other run is allowed by a
+/// person's grant, else under `allow` by the setting, else asks.
+pub(crate) fn program_permit(facts: &RunFacts, mode: Mode, grant: Option<&Grant>) -> Permit {
+    match (facts.started_by, grant) {
+        (None | Some(StartedBy::Healer), _) => Permit::Refuse,
+        _ if facts.unattended || facts.test_mode => Permit::Refuse,
+        (Some(_), Some(grant)) => Permit::Allowed(grant.allowed_by()),
+        (Some(_), None) if mode == Mode::Allow => Permit::Allowed(AllowedBy::Setting),
+        (Some(_), None) => Permit::Ask,
     }
 }
 
@@ -347,12 +411,15 @@ pub(crate) fn scratch_dir(binding: &RunBinding, key: &NodeKey, try_number: u32) 
 
 /// The hosts of the task repository's push remote, or [`NO_ORIGIN`].
 pub(crate) fn task_remote_hosts(git: &Git, binding: &RunBinding) -> Result<Vec<String>, String> {
-    // The repository comes from the run's recorded git directory; no tree is asked.
-    let root = repository_of(&binding.worktree.git_dir).map_err(|_| NO_ORIGIN.to_string())?;
-    let url =
-        futures::executor::block_on(git.run(&root, &["remote", "get-url", "--push", "origin"]))
-            .map_err(|_| NO_ORIGIN.to_string())?;
+    let url = task_remote_url(git, binding).ok_or_else(|| NO_ORIGIN.to_string())?;
     remote_hosts(&url).ok_or_else(|| NO_ORIGIN.to_string())
+}
+
+/// The push URL of the task repository's `origin` remote, if it has one. The repository comes
+/// from the run's recorded git directory; no tree is asked.
+pub(crate) fn task_remote_url(git: &Git, binding: &RunBinding) -> Option<String> {
+    let root = repository_of(&binding.worktree.git_dir).ok()?;
+    futures::executor::block_on(git.run(&root, &["remote", "get-url", "--push", "origin"])).ok()
 }
 
 /// The host of a remote URL and its subdomain pattern: `https://github.com/o/r.git`,
@@ -394,7 +461,7 @@ pub(crate) fn remote_hosts(url: &str) -> Option<Vec<String>> {
 }
 
 /// `network` with `@remote` replaced by `hosts`.
-fn expand_remote(network: &[String], hosts: &[String]) -> Vec<String> {
+pub(crate) fn expand_remote(network: &[String], hosts: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for entry in network {
         if entry == REMOTE_ENTRY {

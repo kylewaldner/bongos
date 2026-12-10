@@ -1,6 +1,6 @@
 use crate::definition::{
-    AgentKind, Condition, EndKind, FieldType, GateWhen, ItemType, JoinWait, NodeKind, Outcome,
-    Target, parse,
+    AgentKind, Condition, EndKind, FieldType, GateWhen, ItemType, JoinWait, LandAt, McpScope,
+    NodeKind, Outcome, OutcomeChannel, Scope, Target, parse,
 };
 
 const FULL: &str = include_str!("../test-fixtures/full.toml");
@@ -268,7 +268,11 @@ fn unknown_keys_are_warnings_with_lines() {
     assert_eq!(
         found,
         [
-            (None, line_of(UNKNOWN, "heal = true"), "unknown key 'heal'"),
+            (
+                None,
+                line_of(UNKNOWN, "healing = true"),
+                "unknown key 'healing'"
+            ),
             (None, line_of(UNKNOWN, "[extras]"), "unknown key 'extras'"),
             (
                 Some("work"),
@@ -329,4 +333,215 @@ fn choice_without_values_and_list_without_of_are_errors() {
     let error = parse(list).unwrap_err();
     assert_eq!(error.line, 7);
     assert!(error.message.contains("of"));
+}
+
+const BASE_TEXT: &str = "schema = 1\nname = \"x\"\nstart = \"a\"\n";
+
+fn with_graph_edits(table: &str) -> String {
+    format!("{BASE_TEXT}\n{table}\n[nodes.a]\nkind = \"agent\"\n")
+}
+
+#[test]
+fn definitions_without_graph_edits_have_none() {
+    assert_eq!(parse(FULL).unwrap().graph_edits, None);
+    assert_eq!(parse(MINIMAL).unwrap().graph_edits, None);
+}
+
+#[test]
+fn every_graph_edits_scope_parses() {
+    for (written, scope) in [
+        ("none", Scope::None),
+        ("own-subtree", Scope::OwnSubtree),
+        ("own-project", Scope::OwnProject),
+        ("projects", Scope::Projects),
+    ] {
+        let projects = if scope == Scope::Projects {
+            "projects = [\"website\", \"app\"]\n"
+        } else {
+            ""
+        };
+        let text = with_graph_edits(&format!("[graph_edits]\nscope = \"{written}\"\n{projects}"));
+        let decl = parse(&text).unwrap().graph_edits.unwrap();
+        assert_eq!(decl.scope.value, scope);
+        assert_eq!(decl.scope.line, line_of(&text, "scope = "));
+        assert_eq!(decl.line, line_of(&text, "[graph_edits]"));
+        assert_eq!(decl.land_at, LandAt::Step);
+        assert_eq!(decl.projects.len(), if projects.is_empty() { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn graph_edits_projects_and_land_at_parse_with_lines() {
+    let text = with_graph_edits(
+        "[graph_edits]\nscope = \"projects\"\nprojects = [\"website\"]\nland_at = \"run-end\"\n",
+    );
+    let decl = parse(&text).unwrap().graph_edits.unwrap();
+    assert_eq!(decl.land_at, LandAt::RunEnd);
+    assert_eq!(decl.projects[0].value, "website");
+    assert_eq!(decl.projects[0].line, line_of(&text, "projects = "));
+}
+
+#[test]
+fn graph_edits_default_scope_is_none() {
+    let decl = parse(&with_graph_edits("[graph_edits]\n"))
+        .unwrap()
+        .graph_edits
+        .unwrap();
+    assert_eq!(decl.scope.value, Scope::None);
+}
+
+#[test]
+fn graph_edits_digest_ignores_layout_and_tracks_content() {
+    let a = parse(&with_graph_edits(
+        "[graph_edits]\nscope = \"own-subtree\"\nland_at = \"step\"\n",
+    ))
+    .unwrap()
+    .graph_edits
+    .unwrap();
+    let b = parse(&with_graph_edits(
+        "# note\n[graph_edits]\nscope   = \"own-subtree\"\n",
+    ))
+    .unwrap()
+    .graph_edits
+    .unwrap();
+    let c = parse(&with_graph_edits(
+        "[graph_edits]\nscope = \"own-project\"\n",
+    ))
+    .unwrap()
+    .graph_edits
+    .unwrap();
+    assert_eq!(a.digest(), b.digest());
+    assert_ne!(a.digest(), c.digest());
+    assert_eq!(a.digest().len(), 64);
+}
+
+#[test]
+fn graph_edits_errors_name_their_line() {
+    let text = with_graph_edits("[graph_edits]\nscope = \"everything\"\n");
+    let error = parse(&text).unwrap_err();
+    assert_eq!(error.line, line_of(&text, "scope = "));
+    assert!(error.message.contains("everything"), "{}", error.message);
+
+    let text = with_graph_edits("[graph_edits]\nscope = \"own-project\"\nprojects = [\"web\"]\n");
+    let error = parse(&text).unwrap_err();
+    assert_eq!(error.line, line_of(&text, "projects = "));
+    assert!(error.message.contains("projects"), "{}", error.message);
+
+    let text = with_graph_edits("[graph_edits]\nscope = \"projects\"\nprojects = []\n");
+    let error = parse(&text).unwrap_err();
+    assert_eq!(error.line, line_of(&text, "scope = "));
+    assert!(error.message.contains("non-empty"), "{}", error.message);
+
+    let text = with_graph_edits("[graph_edits]\nscope = \"own-subtree\"\nland_at = \"later\"\n");
+    let error = parse(&text).unwrap_err();
+    assert_eq!(error.line, line_of(&text, "land_at = "));
+}
+
+#[test]
+fn graph_edits_is_a_known_top_level_key() {
+    let definition = parse(&with_graph_edits(
+        "[graph_edits]\nscope = \"own-subtree\"\n",
+    ))
+    .unwrap();
+    assert!(definition.unknown_keys.is_empty());
+}
+
+#[test]
+fn outcome_channel_parses_and_an_unknown_value_is_an_error() {
+    let text =
+        format!("{BASE_TEXT}\n[nodes.a]\nkind = \"agent\"\noutcome_channel = \"report_outcome\"\n");
+    let definition = parse(&text).unwrap();
+    let channel = definition
+        .node("a")
+        .unwrap()
+        .outcome_channel
+        .as_ref()
+        .unwrap();
+    assert_eq!(channel.value, OutcomeChannel::ReportOutcome);
+    assert_eq!(channel.line, line_of(&text, "outcome_channel"));
+
+    let text = format!("{BASE_TEXT}\n[nodes.a]\nkind = \"agent\"\noutcome_channel = \"smoke\"\n");
+    let error = parse(&text).unwrap_err();
+    assert_eq!(error.line, line_of(&text, "outcome_channel"));
+    assert!(error.message.contains("'a'"), "{}", error.message);
+    assert!(error.message.contains("smoke"), "{}", error.message);
+}
+
+#[test]
+fn mcp_scope_defaults_to_task_and_parses_project() {
+    let text = format!("{BASE_TEXT}\n[nodes.a]\nkind = \"agent\"\n");
+    assert_eq!(parse(&text).unwrap().mcp_scope, McpScope::Task);
+
+    let text = format!("{BASE_TEXT}mcp_scope = \"project\"\n\n[nodes.a]\nkind = \"agent\"\n");
+    assert_eq!(parse(&text).unwrap().mcp_scope, McpScope::Project);
+
+    let text = format!("{BASE_TEXT}mcp_scope = \"world\"\n\n[nodes.a]\nkind = \"agent\"\n");
+    assert!(parse(&text).unwrap_err().message.contains("world"));
+}
+
+#[test]
+fn result_defaults_to_structured_and_parses_fenced() {
+    use crate::definition::ResultMode;
+    assert_eq!(parse(MINIMAL).unwrap().result, ResultMode::Structured);
+    let fenced = format!("result = \"fenced\"\n{MINIMAL}");
+    assert_eq!(parse(&fenced).unwrap().result, ResultMode::Fenced);
+    let unknown = format!("result = \"loose\"\n{MINIMAL}");
+    let error = parse(&unknown).unwrap_err();
+    assert!(
+        error.message.contains("unknown result 'loose'"),
+        "{error:?}"
+    );
+}
+
+const HEAL: &str =
+    "[heal]\nmax_per_job = 1\nenabled = true\n\n[heal.review]\nrounds = 2\ntier = \"review\"\n";
+
+fn with_heal(extra: &str) -> String {
+    format!("{MINIMAL}\n{extra}")
+}
+
+#[test]
+fn heal_values_carry_their_lines() {
+    let text = with_heal(HEAL);
+    let definition = parse(&text).unwrap();
+    let heal = definition.heal.unwrap();
+    let max = heal.max_per_job.unwrap();
+    assert_eq!(max.value, 1);
+    assert_eq!(max.line, line_of(&text, "max_per_job"));
+    assert_eq!(heal.enabled.unwrap().value, true);
+    assert_eq!(heal.same_key_limit, None);
+    let review = heal.review.unwrap();
+    assert_eq!(review.line, line_of(&text, "[heal.review]"));
+    assert_eq!(review.value.rounds.unwrap().value, 2);
+    assert_eq!(review.value.tier.unwrap().value, "review");
+}
+
+#[test]
+fn unknown_heal_keys_are_warnings_with_lines() {
+    let text = with_heal("[heal]\nmax_per_job = 1\nbogus = 1\n\n[heal.review]\nodd = 2\n");
+    let definition = parse(&text).unwrap();
+    let found = definition
+        .warnings()
+        .into_iter()
+        .map(|warning| (warning.line, warning.message))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (
+                line_of(&text, "bogus"),
+                "unknown key 'bogus' in 'heal'".to_string()
+            ),
+            (
+                line_of(&text, "odd"),
+                "unknown key 'odd' in 'heal.review'".to_string()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_definition_without_heal_has_none() {
+    assert!(parse(MINIMAL).unwrap().heal.is_none());
+    assert!(parse(FULL).unwrap().heal.is_none());
 }

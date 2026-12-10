@@ -6,6 +6,8 @@
 //! commands act on the active run of the task at point and are thin: the decisions are the
 //! engine's.
 
+use bongos_work_model::PersonAtKeyboard;
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_workflow_model::definition::{FieldType, ItemType};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{EndState, Lifecycle as RunLifecycle};
@@ -22,7 +24,10 @@ use crate::actions::{OFF_MESSAGE, show_toast, workflow};
 use crate::definitions::DefinitionError;
 use crate::engine::{EditTarget, WorkflowEngine};
 use crate::lifecycle::{ClearedRun, GateField, Refusal, RunId, RunStatus};
-use crate::remote::{InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb};
+use crate::remote::{
+    InstalledJudgePass, InstalledWorkflowRemote, JudgePass, WorkflowPayload, WorkflowRemote,
+    WorkflowVerb,
+};
 use crate::shipped::TEMPLATES;
 use crate::worktrees::{
     ClearPlan, ClearReport, FinishedRun, Git, GitError, apply_clear, plan_clear,
@@ -198,8 +203,10 @@ fn register_run_commands(workspace: &mut Workspace) {
         show_toast(workspace, message, cx);
         open_worktree(worktrees.run, window, cx);
     });
-    on_run::<workflow::Resume>(workspace, |engine, run, workspace, _, cx| {
-        let resumed = engine.resume(&run, cx);
+    on_run::<workflow::Resume>(workspace, |engine, run, workspace, window, cx| {
+        // The person at this window's keyboard resumes: only they may pass a judge's halt.
+        let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+        let resumed = engine.resume_as(&run, &ctx.author, cx);
         report(workspace, resumed.map(|()| "Workflow run resumed"), cx);
     });
     on_run::<workflow::RetryStep>(workspace, |engine, run, workspace, _, cx| {
@@ -222,6 +229,12 @@ fn register_run_commands(workspace: &mut Workspace) {
     on_run::<workflow::Cancel>(workspace, |engine, run, workspace, _, cx| {
         let cancelled = engine.cancel(&run, cx);
         report(workspace, cancelled.map(|()| "Workflow run cancelled"), cx);
+    });
+    on_run::<workflow::AllowUnsandboxedOnce>(workspace, |_, run, workspace, window, cx| {
+        answer_consent(workspace, run, true, window, cx);
+    });
+    on_run::<workflow::RefuseUnsandboxed>(workspace, |_, run, workspace, window, cx| {
+        answer_consent(workspace, run, false, window, cx);
     });
     on_run::<workflow::Approve>(workspace, |engine, run, workspace, window, cx| {
         let Some(key) = engine.open_gates(&run).into_iter().next() else {
@@ -415,6 +428,16 @@ fn remote_verb<A: Action>() -> Option<(WorkflowVerb, bool)> {
             false,
         ),
         (
+            std::any::TypeId::of::<workflow::AllowUnsandboxedOnce>(),
+            WorkflowVerb::AllowUnsandboxedOnce,
+            false,
+        ),
+        (
+            std::any::TypeId::of::<workflow::RefuseUnsandboxed>(),
+            WorkflowVerb::RefuseUnsandboxed,
+            false,
+        ),
+        (
             std::any::TypeId::of::<workflow::ClearFinished>(),
             WorkflowVerb::ClearFinished,
             false,
@@ -449,8 +472,25 @@ fn route_remote<A: Action>(
         show_toast(workspace, NO_TASK.to_string(), cx);
         return true;
     }
+    let in_view = crate::run_view::active_run(workspace, cx);
+    if verb == WorkflowVerb::Resume
+        && let Some(send) = InstalledJudgePass::get(cx)
+        && let Some(run) = judge_halted_run(in_view.as_deref(), task_id.as_deref(), cx)
+    {
+        // 48's resume carries no person: the window sends its person with the pass instead,
+        // and the writer believes them only from a peer that may attest one.
+        let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+        let pass = JudgePass {
+            run,
+            task_id,
+            person: ctx.author.name,
+        };
+        let sending = send(pass, cx);
+        show_answer(sending, window, cx);
+        return true;
+    }
     let payload = WorkflowPayload {
-        run: crate::run_view::active_run(workspace, cx),
+        run: in_view,
         task_id,
         fresh,
         ..WorkflowPayload::default()
@@ -477,6 +517,65 @@ fn route_remote<A: Action>(
     true
 }
 
+/// Answers the consent question of `run` as a person: through the writer's remote when another
+/// process holds the engine, else on the local engine, with the outcome as a toast. The run is
+/// the caller's, not the active item's, so a press on a view that is not in front answers its own
+/// run.
+pub(crate) fn answer_consent(
+    workspace: &mut Workspace,
+    run: RunId,
+    allowed: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !WorkflowsSettings::get_global(cx).enabled {
+        show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+        return;
+    }
+    if let Some(remote) = InstalledWorkflowRemote::get(cx) {
+        let task_id = bongos_work::task_at_point(workspace, window, cx);
+        if remote.is_remote(task_id.as_deref(), cx) {
+            let verb = if allowed {
+                WorkflowVerb::AllowUnsandboxedOnce
+            } else {
+                WorkflowVerb::RefuseUnsandboxed
+            };
+            let payload = WorkflowPayload {
+                run: Some(run),
+                task_id,
+                ..WorkflowPayload::default()
+            };
+            send_remote(remote, verb, payload, workspace, window, cx);
+            return;
+        }
+    }
+    let Some(engine) = WorkflowEngine::ensure(cx) else {
+        return;
+    };
+    let answered = engine.answer_unsandboxed(&run, allowed, crate::lifecycle::BY_PERSON, cx);
+    let done = if allowed {
+        "Allowed this run to go without a sandbox"
+    } else {
+        "Stopped: nothing ran without a sandbox"
+    };
+    report(workspace, answered.map(|()| done), cx);
+}
+
+/// The run a client window's `workflow: resume` is about when its judge halted it, as this
+/// process observes the writer's runs: the run in view, else the active run of the task at point.
+fn judge_halted_run(in_view: Option<&str>, task_id: Option<&str>, cx: &mut App) -> Option<RunId> {
+    let engine = WorkflowEngine::ensure(cx)?;
+    let run = match in_view {
+        Some(run) => run.to_string(),
+        None => engine.active_run_id(task_id?)?,
+    };
+    let halted = engine
+        .lifecycle()
+        .shown_state(&run)
+        .is_some_and(|state| state.judge_halt().is_some());
+    halted.then_some(run)
+}
+
 fn send_remote(
     remote: std::rc::Rc<dyn WorkflowRemote>,
     verb: WorkflowVerb,
@@ -486,6 +585,15 @@ fn send_remote(
     cx: &mut Context<Workspace>,
 ) {
     let sending = remote.send(verb, payload, cx);
+    show_answer(sending, window, cx);
+}
+
+/// Shows what the writer answered as a toast once it comes.
+fn show_answer(
+    sending: gpui::Task<anyhow::Result<String>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     cx.spawn_in(window, async move |workspace, cx| {
         let message = match sending.await {
             Ok(message) => message,
@@ -582,6 +690,9 @@ pub(crate) fn parse_field(field_type: &FieldType, text: &str) -> Result<Value, S
             Ok(Value::String(text.to_string()))
         }
         FieldType::Number => parse_number(text).map(Value::Number),
+        FieldType::Data | FieldType::GraphEdits => {
+            Err("this field cannot be edited here".to_string())
+        }
         FieldType::List(item) => text
             .split(',')
             .map(str::trim)

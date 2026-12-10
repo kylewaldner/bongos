@@ -12,12 +12,13 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const LABEL_HELP: &str =
     "use lowercase letters, digits and '-', starting with a letter or digit";
 
-pub const KIND_NAMES: [(&str, Kind); 6] = [
+pub const KIND_NAMES: [(&str, Kind); 7] = [
     ("pr-ship", Kind::PrShip),
     ("pr-merge", Kind::PrMerge),
     ("document", Kind::Document),
     ("spike", Kind::Spike),
     ("babysit", Kind::Babysit),
+    ("review", Kind::Review),
     ("other", Kind::Other),
 ];
 
@@ -88,7 +89,7 @@ pub enum By {
 }
 
 /// The header lines, each present only when written. They go in the order `format`, `proposal`,
-/// `for`, `by`, `why`.
+/// `for`, `by`, `why`, `edges`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Header {
     /// The `format N` line, which is optional and only read for its version.
@@ -99,6 +100,10 @@ pub struct Header {
     pub by: Option<Located<By>>,
     /// The text after `why`, empty for a bare `why`.
     pub why: Option<Located<String>>,
+    /// The line of `edges across`, which the printer writes while cross-level edges are on: the
+    /// file lists every `depends_on` edge it can, so one it leaves out is removed. Without it a
+    /// `depends_on` edge on disk is never removed.
+    pub edges_across: Option<usize>,
 }
 
 /// The attributes after ` | ` on a task line.

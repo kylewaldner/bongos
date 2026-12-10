@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use bongos_lanes_model::{
     AssignedWork, DryRun, LaneId, LaneTable, LanesState, PickGraph, PickOptions, PickOutcome,
-    WaitReason, Waiting, explain,
+    TaskId, WaitReason, Waiting, explain,
 };
+use bongos_work::ItemArrival;
 use gpui::App;
 
 use crate::pick_extension::{PickExtension, PickExtensions};
@@ -18,10 +19,21 @@ use crate::wait_text::WaitTextFormatters;
 
 /// What the dry run reads.
 pub struct DryRunInputs<'a> {
+    /// The project whose lanes these are.
+    pub project: &'a str,
     pub graph: &'a PickGraph,
     pub state: &'a LanesState,
     pub table: &'a LaneTable,
     pub options: &'a PickOptions,
+}
+
+/// What the wait graph says of a task: its verdict, or `None` for one it knows nothing of (and for
+/// every task while the graph is off).
+pub type Arrivals<'a> = &'a dyn Fn(&TaskId) -> Option<ItemArrival>;
+
+/// The [`Arrivals`] of no graph: nothing is appended to any wait.
+pub fn no_arrivals(_: &TaskId) -> Option<ItemArrival> {
+    None
 }
 
 /// The buffer text of a dry run over `inputs`, with the lines of `extensions`.
@@ -30,20 +42,32 @@ pub fn dry_run_buffer(
     extensions: &[Arc<dyn PickExtension>],
     wait_text: &WaitTextFormatters,
 ) -> String {
+    dry_run_buffer_with(inputs, extensions, wait_text, &no_arrivals)
+}
+
+/// [`dry_run_buffer`] with `arrivals` appended to each waiting task.
+pub fn dry_run_buffer_with(
+    inputs: &DryRunInputs,
+    extensions: &[Arc<dyn PickExtension>],
+    wait_text: &WaitTextFormatters,
+    arrivals: Arrivals,
+) -> String {
     let dry = explain(inputs.graph, inputs.state, inputs.table, inputs.options);
     let extension_lines: Vec<String> = extensions
         .iter()
-        .flat_map(|extension| extension.explain(inputs.state))
+        .flat_map(|extension| extension.explain(inputs.project, inputs.state, inputs.table))
         .collect();
-    dry_run_text(inputs.graph, &dry, &extension_lines, wait_text)
+    dry_run_text_with(inputs.graph, &dry, &extension_lines, wait_text, arrivals)
 }
 
 /// [`dry_run_buffer`] with the extensions and formatters registered in `cx`.
+/// With the graph on, each waiting task carries what the wait graph says of it.
 pub fn dry_run_buffer_in(inputs: &DryRunInputs, cx: &App) -> String {
-    dry_run_buffer(
+    dry_run_buffer_with(
         inputs,
         &PickExtensions::extensions(cx),
         &WaitTextFormatters::global(cx),
+        &|task| bongos_work::task_arrival(inputs.project, &task.0, cx),
     )
 }
 
@@ -59,6 +83,18 @@ pub fn dry_run_text(
     dry: &DryRun,
     extension_lines: &[String],
     wait_text: &WaitTextFormatters,
+) -> String {
+    dry_run_text_with(graph, dry, extension_lines, wait_text, &no_arrivals)
+}
+
+/// [`dry_run_text`] with, after each waiting task's reason, its arrival and, for a task that
+/// cannot arrive, the chain on a line under it.
+pub fn dry_run_text_with(
+    graph: &PickGraph,
+    dry: &DryRun,
+    extension_lines: &[String],
+    wait_text: &WaitTextFormatters,
+    arrivals: Arrivals,
 ) -> String {
     let mut out = String::new();
     for (lane, outcome) in &dry.per_lane {
@@ -78,6 +114,9 @@ pub fn dry_run_text(
                     assignment.workflow
                 )
                 .ok();
+                for exemption in &assignment.exemptions {
+                    writeln!(out, "  {}", exemption.text(graph)).ok();
+                }
             }
             PickOutcome::Nothing { .. } => {
                 writeln!(out, "{lane} would pick: nothing").ok();
@@ -97,13 +136,12 @@ pub fn dry_run_text(
         writeln!(out, "waiting:").ok();
     }
     for waiting in &dry.waiting {
-        writeln!(
-            out,
-            "  {}   {}",
-            name_of(graph, &waiting.task),
-            wait_text.text(&waiting.reason)
-        )
-        .ok();
+        let reason = wait_text.text(&waiting.reason);
+        let reason = match arrivals(&waiting.task) {
+            Some(arrival) => arrival.appended_to(&reason).replace('\n', "\n    "),
+            None => reason,
+        };
+        writeln!(out, "  {}   {reason}", name_of(graph, &waiting.task)).ok();
     }
     for line in extension_lines {
         writeln!(out, "{line}").ok();
@@ -120,6 +158,17 @@ pub fn dry_run_text(
 /// Why a lane finds nothing, in one phrase: "nothing eligible: 4 tasks wait for dependencies, 2
 /// share area `editor` with a task in flight".
 pub fn nothing_reason(reasons: &[Waiting], wait_text: &WaitTextFormatters) -> String {
+    nothing_reason_with(reasons, wait_text, &no_arrivals)
+}
+
+/// [`nothing_reason`] with the worst arrival among the waiting tasks the graph knows (cannot
+/// arrive, then needs you, then will arrive; the first of equals), and for one that cannot
+/// arrive, its chain on a second line.
+pub fn nothing_reason_with(
+    reasons: &[Waiting],
+    wait_text: &WaitTextFormatters,
+    arrivals: Arrivals,
+) -> String {
     if reasons.is_empty() {
         return "nothing to do".to_string();
     }
@@ -150,17 +199,40 @@ pub fn nothing_reason(reasons: &[Waiting], wait_text: &WaitTextFormatters) -> St
     for (text, count) in others {
         parts.push(format!("{count} {text}"));
     }
-    format!("nothing eligible: {}", parts.join(", "))
+    let reason = format!("nothing eligible: {}", parts.join(", "));
+    // The worst arrival across the waiting tasks (the first of equals), so a task that cannot
+    // arrive is never hidden behind one that will.
+    let worst = reasons
+        .iter()
+        .filter_map(|waiting| arrivals(&waiting.task))
+        .fold(None::<ItemArrival>, |worst, arrival| match worst {
+            Some(worst) if worst.severity() >= arrival.severity() => Some(worst),
+            _ => Some(arrival),
+        });
+    match worst {
+        Some(arrival) => arrival.appended_to(&reason),
+        None => reason,
+    }
 }
 
 /// The idle reason of every lane the dry run found nothing for.
 pub fn idle_reasons(dry: &DryRun, wait_text: &WaitTextFormatters) -> BTreeMap<LaneId, String> {
+    idle_reasons_with(dry, wait_text, &no_arrivals)
+}
+
+/// [`idle_reasons`] with the arrivals of [`nothing_reason_with`].
+pub fn idle_reasons_with(
+    dry: &DryRun,
+    wait_text: &WaitTextFormatters,
+    arrivals: Arrivals,
+) -> BTreeMap<LaneId, String> {
     dry.per_lane
         .iter()
         .filter_map(|(lane, outcome)| match outcome {
-            PickOutcome::Nothing { reasons, .. } => {
-                Some((lane.clone(), nothing_reason(reasons, wait_text)))
-            }
+            PickOutcome::Nothing { reasons, .. } => Some((
+                lane.clone(),
+                nothing_reason_with(reasons, wait_text, arrivals),
+            )),
             _ => None,
         })
         .collect()

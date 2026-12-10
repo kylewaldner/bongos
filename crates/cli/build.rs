@@ -24,8 +24,9 @@ fn main() {
         let git_sha = git_sha.trim();
 
         println!("cargo:rustc-env=ZED_COMMIT_SHA={git_sha}");
-        // As the app's build script does: the build id goes with the sha, so a dev build on a CI
-        // runner (where GITHUB_RUN_NUMBER is set) has the same version as the app it talks to.
+
+        // Only with a sha, as in the app's build script: the engine host refuses a client whose
+        // version string differs, so the two must agree on when a build id is embedded.
         if let Some(build_identifier) = option_env!("GITHUB_RUN_NUMBER") {
             println!("cargo:rustc-env=ZED_BUILD_ID={build_identifier}");
         }

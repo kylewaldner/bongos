@@ -9,8 +9,7 @@ use std::sync::Arc;
 use bongos_project_repo::router::{self, Routed};
 use bongos_project_repo::{
     ApprovalRow, BACKUP_TICK, LandingEvent, LoadedProject, PersonClaim, ProjectRepo,
-    ProjectRepositorySettings, QuickEdit, Recovery, RepoCommand, RepoReply, StateEvent,
-    check_fresh, written_tasks,
+    ProjectRepositorySettings, QuickEdit, Recovery, StateEvent, check_fresh, written_tasks,
 };
 use bongos_project_repo_model::ChangeMeta;
 use bongos_work_model::PersonAtKeyboard;
@@ -44,6 +43,12 @@ impl OpenProjectRepos {
     /// [`Self::list`] of the app's list, for a caller that cannot create it.
     pub fn listed(cx: &App) -> Vec<Arc<LoadedProject>> {
         open_repos(cx)
+    }
+
+    /// Lists `loaded` as open, as [`register_project_repo`] does, and nothing more.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn list_for_test(loaded: Arc<LoadedProject>, cx: &mut App) {
+        note_open_repo(&loaded, cx);
     }
 
     /// Every project repository registered with [`register_project_repo`], now.
@@ -411,18 +416,15 @@ impl DefinitionWriter for RepoWriter {
                     let person = attestation.map(|_| PersonClaim {
                         name: ctx.author.name.clone(),
                     });
-                    let reply = futures::executor::block_on(
-                        repo.send_command(RepoCommand::QuickEdit { edit, person }),
-                    )
+                    // While the host enforces signed approvals, the person's approval is signed
+                    // here over the statement the host returns, then the edit is written there.
+                    let change_id = futures::executor::block_on(repo.quick_edit_through_host(
+                        edit,
+                        person,
+                        Utc::now(),
+                    ))
                     .map_err(|error| WriteError::Failed(format!("{error:#}")))?;
-                    return match reply {
-                        RepoReply::Started { change_id } => {
-                            Ok(WriteOutcome::Landing { change, change_id })
-                        }
-                        other => Err(WriteError::Failed(format!(
-                            "unexpected answer to a quick edit: {other:?}"
-                        ))),
-                    };
+                    return Ok(WriteOutcome::Landing { change, change_id });
                 }
                 // The store's serial writer runs on a background thread and waits for the
                 // branch and the row, so the snapshot it publishes next shows the change pending.

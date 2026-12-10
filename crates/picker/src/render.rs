@@ -24,6 +24,9 @@ impl<D: PickerDelegate> Render for Picker<D> {
         if self.is_minibuffer() {
             return self.render_minibuffer(window, cx);
         }
+        if self.is_dialog() {
+            return self.render_dialog_body(window, cx);
+        }
         self.finish_any_completed_resize(window, cx);
 
         let content = match &self.preview {

@@ -39,6 +39,10 @@ pub mod workflow {
             Cancel,
             /// Approves the open gate of the run.
             Approve,
+            /// Lets the run go without an OS sandbox this once.
+            AllowUnsandboxedOnce,
+            /// Stops the run instead of letting it go without an OS sandbox.
+            RefuseUnsandboxed,
             /// Sends the open gate back with notes.
             Revise,
             /// Cancels the step the run asks about before it starts; the step fails and is not
@@ -70,6 +74,9 @@ pub mod workflow {
             DumpRunView,
             /// Writes the state of the engine to the logs directory.
             DumpEngine,
+            /// Opens the tool-call policy of the run: the rules of each agent step, its refusals
+            /// and the counts of each rule.
+            ToolPolicy,
         ]
     );
 }
@@ -86,6 +93,8 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<workflow::Restart>(),
         TypeId::of::<workflow::Cancel>(),
         TypeId::of::<workflow::Approve>(),
+        TypeId::of::<workflow::AllowUnsandboxedOnce>(),
+        TypeId::of::<workflow::RefuseUnsandboxed>(),
         TypeId::of::<workflow::Revise>(),
         TypeId::of::<workflow::CancelGate>(),
         TypeId::of::<workflow::OpenLogs>(),
@@ -104,21 +113,36 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
+/// The workflow actions of unattended runs, shown in the command palette only while both
+/// `workflows.enabled` and `unattended_runs.enabled` are true.
+pub fn unattended_action_types() -> Vec<TypeId> {
+    vec![TypeId::of::<workflow::ToolPolicy>()]
+}
+
 /// Hides the workflow actions from the command palette while `workflows.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
+/// shows them while it is true; those of unattended runs also need `unattended_runs.enabled`.
+/// Call after `command_palette_hooks::init` and [`crate::init`].
 pub fn init_palette(cx: &mut App) {
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
 }
 
 fn sync_palette(cx: &mut App) {
-    let enabled = WorkflowsSettings::get_global(cx).enabled;
+    let settings = WorkflowsSettings::get_global(cx);
+    let enabled = settings.enabled;
+    let unattended = enabled && settings.env_waits;
     let types = action_types();
+    let unattended_types = unattended_action_types();
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
             filter.show_action_types(&types);
         } else {
             filter.hide_action_types(&types);
+        }
+        if unattended {
+            filter.show_action_types(&unattended_types);
+        } else {
+            filter.hide_action_types(&unattended_types);
         }
     });
 }

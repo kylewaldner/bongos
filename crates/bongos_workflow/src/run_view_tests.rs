@@ -2,11 +2,17 @@
 //! toggle, and the approve of a gate card. A child of the lifecycle tests, so it shares their
 //! world, definitions and scripted runner.
 
+use std::sync::Arc;
+
 use bongos_workflow_model::Limits;
+use chrono::{DateTime, Duration, Utc};
 use gpui::{AppContext as _, Entity};
 
 use super::*;
-use crate::run_view::{Mode, RunView, Snapshot, dump, try_dir};
+use crate::lifecycle::NOTHING_TO_ANSWER;
+use crate::run_view::{
+    ALLOW_UNSANDBOXED_LABEL, Mode, RunView, STOP_LABEL, Snapshot, UNSANDBOXED_NOTE, dump, try_dir,
+};
 
 const MARKER: &str = "WORKTREE-MARKER-9f3a1";
 
@@ -26,7 +32,7 @@ routes = [{ to = "done" }]
 kind = "success"
 "#;
 
-fn world() -> World {
+pub(super) fn world() -> World {
     let world = World::new();
     write_definition(world.profile(), "gated", GATED);
     world
@@ -50,7 +56,7 @@ pub(super) fn engine_of(world: &World, cx: &mut TestAppContext) -> WorkflowEngin
     WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle)
 }
 
-fn start(
+pub(super) fn start(
     engine: &WorkflowEngine,
     world: &World,
     workflow: &str,
@@ -302,6 +308,8 @@ kind = "success"
         attempt_dir: None,
         session_limit: 6,
         node_status: Default::default(),
+        unsandboxed: false,
+        unattended: None,
     };
     let snapshot = Snapshot::build(&data, None);
     assert_eq!(
@@ -527,4 +535,284 @@ async fn workflow_cancel_gate_in_a_run_view_cancels_its_start_gate(cx: &mut Test
     cx.update(|window, cx| window.dispatch_action(action, cx));
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(cx.global::<crate::actions::LastToast>().0, NO_START_GATE));
+}
+
+/// One program node.
+const SANDBOXED: &str = r#"
+schema = 1
+name = "sandboxed"
+start = "lint"
+
+[nodes.lint]
+kind = "program"
+script = "lint.py"
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// The instant the fake clock reads, as an offset from the epoch.
+fn fake_now() -> DateTime<Utc> {
+    DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(3_723)
+}
+
+/// A run of `sandboxed` whose node finds no OS sandbox, so it asks, on an engine whose answers
+/// are timed by the fake clock, with a view of it.
+fn asked_run(cx: &mut TestAppContext) -> (WorkflowEngine, String, Entity<RunView>, World) {
+    let world = world();
+    write_definition(world.profile(), "sandboxed", SANDBOXED);
+    fs::write(
+        world.profile().join("sandboxed").join("lint.py"),
+        "print('ok')\n",
+    )
+    .unwrap();
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        WorkflowsSettings::register(cx);
+        // An unattended run is refused rather than asked, so the project default is off here.
+        crate::ProjectUnattended::set(|_, _| false, cx);
+    });
+    let mut runner = FakeRunner::new();
+    runner.no_sandbox.insert("lint".to_string());
+    let worktrees = DirWorktrees {
+        root: world.root.join("runs"),
+        error: world.worktree_error.clone(),
+    };
+    let mut lifecycle = Lifecycle::new(
+        Box::new(runner) as EngineRunner,
+        Box::new(worktrees),
+        world.settings(),
+    );
+    lifecycle.set_wall_clock(Arc::new(fake_now));
+    let engine = WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle);
+    let run = start(&engine, &world, "sandboxed", cx);
+    let view = view(&engine, &run, cx);
+    (engine, run, view, world)
+}
+
+#[gpui::test]
+fn the_buttons_answer_the_ask_through_the_lifecycle(cx: &mut TestAppContext) {
+    // Allow: the ask is answered, the run is granted and its held node starts.
+    let (engine, run, view, _world) = asked_run(cx);
+    let text = cx.update(|cx| view.read(cx).text());
+    assert!(
+        text.contains("sandbox ask: Program node 'lint' was not run"),
+        "{text}"
+    );
+    assert!(
+        text.contains(ALLOW_UNSANDBOXED_LABEL) && text.contains(STOP_LABEL),
+        "{text}"
+    );
+    assert_eq!(
+        engine.lifecycle().status(&run),
+        Some(RunStatus::WaitingOnYou)
+    );
+    cx.update(|cx| view.update(cx, |view, cx| view.allow_unsandboxed(cx)))
+        .unwrap();
+    assert_eq!(engine.lifecycle().consent_question(&run), None);
+    assert!(engine.lifecycle().consent_grant(&run).is_some());
+    // A second window answering finds nothing to answer.
+    let other_window = self::view(&engine, &run, cx);
+    let second = cx.update(|cx| other_window.update(cx, |view, cx| view.allow_unsandboxed(cx)));
+    assert_eq!(second, Err(NOTHING_TO_ANSWER.to_string()));
+    let text = cx.update(|cx| view.read(cx).text());
+    assert!(!text.contains("sandbox ask:"), "{text}");
+
+    // Stop: the ask is answered and nothing is granted.
+    let (engine, run, view, _world) = asked_run(cx);
+    cx.update(|cx| view.update(cx, |view, cx| view.refuse_unsandboxed(cx)))
+        .unwrap();
+    assert_eq!(engine.lifecycle().consent_question(&run), None);
+    assert_eq!(engine.lifecycle().consent_grant(&run), None);
+    for _ in 0..4 {
+        engine.lifecycle().tick();
+    }
+    assert_eq!(engine.lifecycle().status(&run), Some(RunStatus::Failed));
+}
+
+#[gpui::test]
+fn the_unsandboxed_note_shows_only_while_a_grant_is_live(cx: &mut TestAppContext) {
+    let (engine, run, view, _world) = asked_run(cx);
+    let shows = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.refresh(cx);
+                view.text().contains(UNSANDBOXED_NOTE)
+            })
+        })
+    };
+    assert!(!shows(cx), "no note while the ask is open");
+    cx.update(|cx| view.update(cx, |view, cx| view.allow_unsandboxed(cx)))
+        .unwrap();
+    assert!(shows(cx), "the note shows while the grant is live");
+    cx.update(|cx| engine.cancel(&run, cx)).unwrap();
+    assert_eq!(engine.lifecycle().consent_grant(&run), None);
+    assert!(!shows(cx), "the grant ended with the run");
+}
+
+#[gpui::test]
+fn history_rows_show_the_time_of_the_fake_clock(cx: &mut TestAppContext) {
+    let (_engine, _run, view, _world) = asked_run(cx);
+    cx.update(|cx| view.update(cx, |view, cx| view.allow_unsandboxed(cx)))
+        .unwrap();
+    let expected = format!(
+        "sandbox answer: allowed to run without a sandbox by {} at {}",
+        crate::lifecycle::BY_PERSON,
+        crate::consent::rfc3339(fake_now())
+    );
+    let text = cx.update(|cx| view.read(cx).text());
+    assert!(text.contains(&expected), "{text}");
+}
+
+#[test]
+fn a_failed_run_shows_its_class_after_a_reload() {
+    use bongos_workflow_model::record::EndState;
+    use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, parse, replay};
+    let definition = parse(
+        r#"
+schema = 1
+name = "single"
+start = "implement"
+
+[nodes.implement]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let events = [
+        Event::Created,
+        Event::Ended {
+            state: EndState::Failed,
+            failure: Some(Failure::new(
+                FailureReason::DiskBelowFloor,
+                Some(NodeKey::new("implement", 1)),
+                "",
+            )),
+            note: None,
+        },
+    ];
+    // The log as written, read back line by line.
+    let reloaded = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .map(|line| serde_json::from_str::<Event>(&line).unwrap())
+        .collect::<Vec<_>>();
+    let data = crate::run_view::RunData {
+        run: "run".to_string(),
+        workflow: "single".to_string(),
+        layer: "user".to_string(),
+        todo: "todo".to_string(),
+        definition,
+        state: replay(&reloaded),
+        worktree: None,
+        attempt_dir: None,
+        session_limit: 6,
+        node_status: Default::default(),
+        unsandboxed: false,
+        unattended: None,
+    };
+    let snapshot = Snapshot::build(&data, None);
+    assert_eq!(
+        snapshot.failure_class,
+        Some(bongos_workflow_model::FailureClass::Environment)
+    );
+    assert!(
+        snapshot
+            .text(Mode::List)
+            .contains("failure (environment): disk below floor at implement#1")
+    );
+}
+
+#[test]
+fn the_header_shows_whether_the_run_is_unattended_and_why() {
+    use bongos_workflow_model::record::EndState;
+    use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, parse, replay};
+    let definition = parse(
+        r#"
+schema = 1
+name = "single"
+start = "implement"
+
+[nodes.implement]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let events = [
+        Event::Created,
+        Event::Ended {
+            state: EndState::Failed,
+            failure: Some(Failure::new(
+                FailureReason::DiskBelowFloor,
+                Some(NodeKey::new("implement", 1)),
+                "",
+            )),
+            note: None,
+        },
+    ];
+    // The log as written, read back line by line.
+    let reloaded = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .map(|line| serde_json::from_str::<Event>(&line).unwrap())
+        .collect::<Vec<_>>();
+    let data = crate::run_view::RunData {
+        run: "run".to_string(),
+        workflow: "single".to_string(),
+        layer: "user".to_string(),
+        todo: "todo".to_string(),
+        definition,
+        state: replay(&reloaded),
+        worktree: None,
+        attempt_dir: None,
+        session_limit: 6,
+        node_status: Default::default(),
+        unsandboxed: false,
+        unattended: Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Project,
+        }),
+    };
+    let snapshot = Snapshot::build(&data, None);
+    assert!(
+        snapshot
+            .text(Mode::List)
+            .contains("unattended: on (project setting)")
+    );
+    let old = Snapshot::build(
+        &crate::run_view::RunData {
+            unattended: None,
+            ..data.clone()
+        },
+        None,
+    );
+    assert!(old.text(Mode::List).contains("unattended: not recorded"));
+    let started = Snapshot::build(
+        &crate::run_view::RunData {
+            unattended: Some(UnattendedChoice {
+                value: false,
+                source: UnattendedSource::Start,
+            }),
+            ..data
+        },
+        None,
+    );
+    assert!(
+        started
+            .text(Mode::List)
+            .contains("unattended: off (your choice)")
+    );
 }

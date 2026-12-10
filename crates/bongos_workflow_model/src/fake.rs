@@ -218,6 +218,7 @@ impl FakeRunner {
             Command::End { state, failure } => self.events.push(Event::Ended {
                 state: *state,
                 failure: failure.clone(),
+                note: None,
             }),
         }
         true
@@ -304,6 +305,8 @@ impl FakeRunner {
             elapsed_ms: 0,
             session_id: None,
             confinement_refusals: Vec::new(),
+            tokens: None,
+            stop: Default::default(),
         });
     }
 

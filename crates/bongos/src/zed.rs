@@ -4,12 +4,24 @@ mod avy_keymap_tests;
 #[cfg(test)]
 mod bongos_tests;
 #[cfg(test)]
+mod buffers_keymap_tests;
+#[cfg(test)]
 mod builder_keymap_tests;
 #[cfg(test)]
 mod chat_keymap_tests;
+#[cfg(test)]
+mod diagram_keymap_tests;
 pub mod edit_prediction_registry;
 #[cfg(test)]
+mod emacs_ghost_tests;
+#[cfg(test)]
 mod emacs_keymap_tests;
+#[cfg(test)]
+mod emacs_prefix_view_tests;
+#[cfg(test)]
+mod graph_keymap_tests;
+#[cfg(test)]
+mod inbox_keymap_tests;
 #[cfg(test)]
 mod isearch_keymap_tests;
 #[cfg(test)]
@@ -26,22 +38,48 @@ mod lanes_keymap_tests;
 #[cfg(test)]
 mod lanes_view_keymap_tests;
 #[cfg(test)]
+mod ledger_keymap_tests;
+#[cfg(test)]
 mod linear_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 #[cfg(test)]
 mod mark_keymap_tests;
 #[cfg(test)]
+mod markdown_keymap_tests;
+#[cfg(test)]
+mod mcp_keymap_tests;
+#[cfg(test)]
 mod meanings_tests;
+#[cfg(test)]
+mod meta_key_docs_tests;
+#[cfg(test)]
+mod meta_key_gaps_keymap_tests;
+#[cfg(test)]
+mod meta_key_keymap_tests;
+#[cfg(test)]
+mod meta_key_notice_tests;
+#[cfg(test)]
+mod meta_key_stand_in_tests;
+#[cfg(test)]
+mod meta_key_swallow_tests;
 mod migrate;
 #[cfg(test)]
 mod minibuffer_keymap_tests;
+#[cfg(test)]
+mod minibuffer_placement_tests;
+#[cfg(test)]
+mod minibuffer_style_keymap_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod move_to_applications;
 #[cfg(test)]
 mod navigation_keymap_tests;
+#[cfg(test)]
+mod notes_keymap_tests;
 mod open_listener;
 mod open_url_modal;
+#[cfg(test)]
+mod project_profile_keymap_tests;
 #[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
@@ -51,9 +89,19 @@ mod quick_action_bar;
 mod rectangle_keymap_tests;
 pub mod remote_debug;
 #[cfg(test)]
+mod review_keymap_tests;
+#[cfg(test)]
+mod scratch_keymap_tests;
+#[cfg(test)]
+mod scratch_quit_tests;
+#[cfg(test)]
 mod slack_keymap_tests;
 #[cfg(test)]
 mod slack_read_tests;
+#[cfg(test)]
+mod supervision_keymap_tests;
+#[cfg(test)]
+mod supervision_view_keymap_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
@@ -130,6 +178,7 @@ use sidebar::Sidebar;
 #[cfg(debug_assertions)]
 use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
+use db::kvp::KeyValueStore;
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -783,9 +832,20 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_prompts::register(workspace);
         bongos_builder::register(workspace);
         bongos_linear::register(workspace);
+        bongos_notion::register(workspace);
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
+        bongos_review::register(workspace);
+        bongos_diagram::register(workspace);
         bongos_lanes::register(workspace);
+        bongos_scratch::register(workspace);
+        bongos_notes::register(workspace);
+        bongos_graph::register(workspace);
+        bongos_pools::register(workspace);
+        bongos_project_profile::register(workspace);
+        bongos_unattended::register(workspace);
+        bongos_supervision::heal_command::register(workspace);
+        bongos_supervision::supervision_commands::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -793,7 +853,12 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let work_focus = cx.new(bongos_work::FocusStatus::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
         let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
+        #[cfg(unix)]
+        bongos_mcp::register_workspace(workspace, cx);
+        #[cfg(unix)]
+        let mcp_status = cx.new(bongos_mcp::status::McpStatus::new);
         let prompts_mode_line = cx.new(|_| bongos_prompts::PromptsModeLine::new());
+        let inbox_badge = cx.new(bongos_inbox::InboxBadge::new);
 
         let cursor_position =
             cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
@@ -801,6 +866,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|_| line_ending_selector::LineEndingIndicator::default());
         let merge_conflict_indicator =
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
+        let key_hint = cx.new(|_| bongos_minibuffer::KeyHintItem::new());
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_left_item(search_button, window, cx);
             status_bar.add_left_item(lsp_button, window, cx);
@@ -811,11 +877,16 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(work_focus, window, cx);
             status_bar.add_left_item(workflow_status, window, cx);
             status_bar.add_left_item(slack_status, window, cx);
+            #[cfg(unix)]
+            status_bar.add_left_item(mcp_status, window, cx);
             status_bar.add_left_item(prompts_mode_line, window, cx);
             status_bar.add_left_item(diagnostic_summary, window, cx);
             status_bar.add_left_item(active_file_name, window, cx);
             status_bar.add_left_item(merge_conflict_indicator, window, cx);
             status_bar.add_left_item(activity_indicator, window, cx);
+            // First, so that it is the rightmost item: right items are laid out in reverse.
+            status_bar.add_right_item(inbox_badge, window, cx);
+            status_bar.add_right_item(key_hint, window, cx);
             status_bar.add_right_item(edit_prediction_ui, window, cx);
             status_bar.add_right_item(active_buffer_encoding, window, cx);
             status_bar.add_right_item(active_buffer_language, window, cx);
@@ -1947,6 +2018,9 @@ fn quit(_: &Quit, cx: &mut App) {
             }
         }
 
+        // Scratch text is discarded without asking; say so before any save prompt.
+        cx.update(bongos_buffers::announce_quit);
+
         // If the user cancels any save prompt, then keep the app open.
         for window in &workspace_windows {
             let window = *window;
@@ -2325,6 +2399,76 @@ fn notify_retired_base_keymap(cx: &mut App) -> bool {
     true
 }
 
+/// The key-value entry that marks the Meta key notice as shown, for good.
+const META_KEY_NOTICE_KEY: &str = "macos_meta_key_notice_shown";
+
+/// The text of the one-time notice that Command is Meta.
+const META_KEY_NOTICE_TEXT: &str = "Command is now Meta. Some Command chords never reach bongos; \
+    see the keymap view. Settings: Meta key on macOS.";
+
+/// Marks that the Meta key notice was handled in this launch, so a stream of settings changes
+/// does not read the store again or show it twice before the entry is written.
+struct MetaKeyNoticeHandled;
+
+impl gpui::Global for MetaKeyNoticeHandled {}
+
+/// The button of the Meta key notice: opens the Meta key setting on the Keymap page and
+/// dismisses the notice.
+fn open_meta_key_settings_from_notice(window: &mut Window, cx: &mut Context<MessageNotification>) {
+    window.dispatch_action(
+        zed_actions::OpenSettingsAt {
+            path: "emacs.macos_meta_key".into(),
+            target: None,
+        }
+        .boxed_clone(),
+        cx,
+    );
+    cx.emit(DismissEvent);
+}
+
+/// Tells the user once, ever, that Command is Meta: the first time on macOS that the effective
+/// Meta key is Command. `kvp` remembers that the notice was shown. Returns whether this call
+/// showed it.
+fn notify_command_is_meta(macos: bool, kvp: &KeyValueStore, cx: &mut App) -> bool {
+    if !macos || cx.has_global::<MetaKeyNoticeHandled>() {
+        return false;
+    }
+    let meta = settings::meta_modifier(
+        macos,
+        *BaseKeymap::get_global(cx),
+        *settings::MacMetaKey::get_global(cx),
+    );
+    if meta != settings::MetaModifier::Command {
+        return false;
+    }
+    cx.set_global(MetaKeyNoticeHandled);
+    if kvp
+        .read_kvp(META_KEY_NOTICE_KEY)
+        .log_err()
+        .flatten()
+        .is_some()
+    {
+        return false;
+    }
+    let kvp = kvp.clone();
+    cx.background_spawn(async move {
+        kvp.write_kvp(META_KEY_NOTICE_KEY.to_string(), "1".to_string())
+            .await
+            .log_err();
+    })
+    .detach();
+    struct MetaKeyNotice;
+    show_app_notification(NotificationId::unique::<MetaKeyNotice>(), cx, |cx| {
+        cx.new(|cx| {
+            MessageNotification::new(META_KEY_NOTICE_TEXT, cx)
+                .primary_message("Open Meta Key Setting")
+                .primary_icon(IconName::Settings)
+                .primary_on_click(open_meta_key_settings_from_notice)
+        })
+    });
+    true
+}
+
 pub fn handle_keymap_file_changes(
     mut user_keymap_file_rx: mpsc::UnboundedReceiver<String>,
     user_keymap_watcher: gpui::Task<()>,
@@ -2335,19 +2479,26 @@ pub fn handle_keymap_file_changes(
     let mut old_base_keymap = *BaseKeymap::get_global(cx);
     let mut old_vim_enabled = VimModeSetting::get_global(cx).0;
     let mut old_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
+    let mut old_meta = effective_meta_modifier(cx);
 
+    let kvp = KeyValueStore::global(cx);
     notify_retired_base_keymap(cx);
+    notify_command_is_meta(cfg!(target_os = "macos"), &kvp, cx);
 
     cx.observe_global::<SettingsStore>(move |cx| {
         notify_retired_base_keymap(cx);
+        notify_command_is_meta(cfg!(target_os = "macos"), &kvp, cx);
         let new_base_keymap = *BaseKeymap::get_global(cx);
         let new_vim_enabled = VimModeSetting::get_global(cx).0;
         let new_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
+        let new_meta = effective_meta_modifier(cx);
 
         if new_base_keymap != old_base_keymap
             || new_vim_enabled != old_vim_enabled
             || new_helix_enabled != old_helix_enabled
+            || new_meta != old_meta
         {
+            old_meta = new_meta;
             old_base_keymap = new_base_keymap;
             old_vim_enabled = new_vim_enabled;
             old_helix_enabled = new_helix_enabled;
@@ -2417,7 +2568,11 @@ pub fn handle_keymap_file_changes(
                         });
                     });
                 }
-                let load_result = KeymapFile::load(&user_keymap_content, cx);
+                let load_result = KeymapFile::load_with_meta(
+                    &user_keymap_content,
+                    Some(settings::effective_meta_modifier(cx)),
+                    cx,
+                );
                 match load_result {
                     KeymapFileLoadResult::Success { key_bindings } => {
                         reload_keymaps(cx, key_bindings);
@@ -2538,12 +2693,41 @@ pub fn load_default_keymap(cx: &mut App) {
     let vim_enabled =
         VimModeSetting::get_global(cx).0 || vim_mode_setting::HelixModeSetting::get_global(cx).0;
 
+    let meta = effective_meta_modifier(cx);
+
     cx.bind_keys(profile_key_bindings(
         base_keymap,
         vim_enabled,
-        cfg!(target_os = "macos"),
+        keymap_is_macos(cx),
+        meta,
         cx,
     ));
+}
+
+/// Makes the keymap loader behave as on macOS in a test on any platform.
+#[cfg(test)]
+struct ForceMacosKeymap;
+
+#[cfg(test)]
+impl gpui::Global for ForceMacosKeymap {}
+
+#[cfg(test)]
+fn keymap_is_macos(cx: &App) -> bool {
+    cfg!(target_os = "macos") || cx.has_global::<ForceMacosKeymap>()
+}
+
+#[cfg(not(test))]
+fn keymap_is_macos(_: &App) -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// The modifier that acts as Meta for the current base keymap and `emacs.macos_meta_key`.
+fn effective_meta_modifier(cx: &App) -> settings::MetaModifier {
+    settings::meta_modifier(
+        keymap_is_macos(cx),
+        *BaseKeymap::get_global(cx),
+        *settings::MacMetaKey::get_global(cx),
+    )
 }
 
 /// The bindings of every part of a base keymap's profile, in load order, with their sources. A
@@ -2552,12 +2736,25 @@ pub(crate) fn profile_key_bindings(
     base_keymap: BaseKeymap,
     vim_enabled: bool,
     macos: bool,
+    meta: settings::MetaModifier,
     cx: &App,
 ) -> Vec<KeyBinding> {
+    let parts = settings::profile_keymap_for_platform(base_keymap, vim_enabled, macos, meta);
+    // Under Command as Meta, the rows the Emacs and overrides parts translate take their first
+    // keystroke away from the default part and from the overrides' own other rows.
+    let mut taken = std::collections::HashSet::new();
+    if meta == settings::MetaModifier::Command {
+        for part in &parts {
+            taken.extend(
+                part.translated_first_keystrokes()
+                    .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
+            );
+        }
+    }
     let mut bindings = Vec::new();
-    for part in settings::profile_keymap_for_platform(base_keymap, vim_enabled, macos) {
+    for part in parts {
         bindings.extend(
-            part.load(cx)
+            part.load_with_taken(&taken, cx)
                 .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
         );
     }
@@ -5661,7 +5858,9 @@ mod tests {
                 "bedrock",
                 "bongos",
                 "branches",
+                "buffer",
                 "buffer_search",
+                "builder",
                 "chat",
                 "cli",
                 "command_palette",
@@ -5672,8 +5871,10 @@ mod tests {
                 "cursor",
                 "debug_panel",
                 "debugger",
+                "decision",
                 "dev",
                 "diagnostics",
+                "diagram",
                 "edit_prediction",
                 "editor",
                 "emacs",
@@ -5686,9 +5887,13 @@ mod tests {
                 "git_panel",
                 "git_picker",
                 "go_to_line",
+                "graph",
+                "heal",
                 "highlights_tree_view",
+                "hook",
                 "icon_theme_selector",
                 "image_viewer",
+                "inbox",
                 "inline_assistant",
                 "isearch",
                 "java",
@@ -5700,32 +5905,50 @@ mod tests {
                 "languages",
                 "lanes",
                 "lanes_view",
+                "ledger",
+                "ledger_view",
                 "line_ending_selector",
                 "linear",
                 "lsp_tool",
                 "markdown",
+                "mcp",
                 "menu",
                 "minibuffer",
                 "multi_workspace",
                 "navigation",
                 "new_process_modal",
                 "notebook",
+                "notion",
+                "notes",
                 "outline",
                 "outline_panel",
+                "overrun",
                 "pane",
                 "panel",
                 "picker",
+                "pool",
                 "project",
                 "project_panel",
+                "project_profile",
+                "project_profile_install",
+                "project_profile_problems",
+                "project_profile_status",
                 "project_search",
                 "project_symbols",
                 "projects",
                 "prompts",
                 "proposal",
                 "query_replace",
+                "queue",
                 "recent_projects",
                 "remote_debug",
                 "repl",
+                "repository",
+                "review",
+                "roll",
+                "routing",
+                "scratch",
+                "scratch_list",
                 "search",
                 "settings",
                 "settings_editor",
@@ -5734,6 +5957,8 @@ mod tests {
                 "slack",
                 "snippets",
                 "stash_picker",
+                "supervision",
+                "supervision_view",
                 "svg",
                 "syntax_tree_view",
                 "tab_switcher",
@@ -5747,9 +5972,12 @@ mod tests {
                 "toast",
                 "todo",
                 "toolchain",
+                "trigger",
                 "undo_tree",
                 "variable_list",
                 "vim",
+                "wait",
+                "watch",
                 "window",
                 "work",
                 "workflow",

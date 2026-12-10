@@ -33,6 +33,55 @@ fn five_types_are_shipped() {
 }
 
 #[test]
+fn the_review_context_explains_the_snapshots_the_notes_and_never_posting() {
+    let review = SHIPPED_TYPES
+        .iter()
+        .find(|shipped| shipped.name == "review")
+        .unwrap();
+    let (_, context) = review
+        .files
+        .iter()
+        .find(|(file, _)| *file == "context.md")
+        .unwrap();
+    for expected in [
+        "pr.md",
+        "threads.md",
+        "notes.md",
+        "you never post\nto GitHub",
+        "# Review notes: <owner>/<repo>#<number>",
+        "file: <path>:<line>, <side>, <commit>",
+        "### Verdict",
+        "by: agent · checked: <hash>",
+    ] {
+        assert!(context.contains(expected), "missing {expected:?}");
+    }
+}
+
+#[test]
+fn the_review_and_plan_contexts_explain_diagrams_and_their_notes() {
+    for name in ["review", "plan"] {
+        let shipped = SHIPPED_TYPES
+            .iter()
+            .find(|shipped| shipped.name == name)
+            .unwrap();
+        let (_, context) = shipped
+            .files
+            .iter()
+            .find(|(file, _)| *file == "context.md")
+            .unwrap();
+        for expected in [
+            "diagrams/<name>.canvas",
+            "`bongos.note`",
+            "a box without one has\nno comment",
+            "## <date> (agent)",
+            "do not look for it",
+        ] {
+            assert!(context.contains(expected), "{name} misses {expected:?}");
+        }
+    }
+}
+
+#[test]
 fn every_shipped_type_parses_with_the_prd_values() {
     // (type, layout, skills, task_context, review_context, thinking)
     let expected = [
@@ -62,7 +111,12 @@ fn every_shipped_type_parses_with_the_prd_values() {
         assert_eq!(config.thinking, thinking, "{name}");
         assert!(config.artifacts, "{name}");
         assert!(config.extra.is_empty(), "{name}");
-        assert_eq!(resolved.context, "", "{name}");
+        // Only the review and plan types ship a context text.
+        assert_eq!(
+            resolved.context.is_empty(),
+            !matches!(name, "review" | "plan"),
+            "{name}"
+        );
         assert_eq!(resolved.agent_context, None, "{name}");
         assert_eq!(resolved.overrides, AgentOverrides::default(), "{name}");
     }
@@ -204,7 +258,7 @@ fn resolve_reads_an_edited_context_from_disk_every_time() {
     assert_eq!(after.context, "Be brief.\n");
     // Only the edited type changes.
     assert_eq!(
-        resolve_in(&root, "plan", Agent::Claude).unwrap().context,
+        resolve_in(&root, "free", Agent::Claude).unwrap().context,
         ""
     );
 }

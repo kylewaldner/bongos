@@ -5,9 +5,10 @@
 //! Every limit the node declares is handed to the CLI or enforced here, and a node that cannot be
 //! enforced does not start: [`ClaudeRunner::new`] refuses a CLI that is missing, logged out, not
 //! checked yet, or lacks a flag the runner needs ("Claude Code 2.1.0 lacks --json-schema; update
-//! it"). The result is only ever the `structured_output` of the final `result` event, checked
-//! against the node's declared fields with [`schema::check`]; the free text of the answer is never
-//! parsed. Each try ends with the typed result or one failure:
+//! it"). The result is the `structured_output` of the final `result` event, else the last fenced
+//! json block of its text ([`extract`]), checked against the node's schema with [`schema::validate`]
+//! and [`schema::check`]; prose is never read for a result. Each try ends with the typed result or
+//! one failure:
 //!
 //! - `time cap hit`: the engine's own timer on `max_minutes` stopped the process;
 //! - `mcp server unavailable: <server>`: a server the node allows reported `failed` at init;
@@ -36,25 +37,37 @@ use std::fs::{self, File};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bongos_chat::model::{Agent, Capabilities, HiddenFlag, version_at_least};
 use bongos_chat::{AgentCommand, Health, HealthState, find_program, fix_logged_out, fix_not_found};
+use bongos_unattended_model::enforcement::{self, PolicyStart, SETTINGS_FLAG};
+use bongos_unattended_model::policy::Mode as PolicyMode;
+use bongos_unattended_model::usage;
 use bongos_workflow_model::definition::{AgentKind, Node, OutputField};
-use bongos_workflow_model::{Definition, EnvEdit, Failure, FailureReason, NodeKey, schema};
-use serde_json::Value;
+use bongos_workflow_model::result::extract;
+use bongos_workflow_model::{Definition, EnvEdit, Failure, FailureReason, NodeKey, Tokens, schema};
+use serde_json::{Map, Value};
 
 use crate::agent_confinement::{self, AgentJob, Running};
+use crate::launch_extras::{
+    self, BONGOS_SERVER, MCP_ALLOW, MCP_CONFIG_FILE, MCP_CONFIG_FLAG, NodeLaunchExtras,
+    NodeLaunchExtrasOutput, NodeLaunchInfo,
+};
 use crate::mcp;
 use crate::process::{NodeProcess, ProcessRecord, group_alive, stop_all};
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
-use crate::runtime::Finish;
+use crate::runtime::{AgentEnd, Finish, LimitStop};
+use crate::tool_policy::StepPolicy;
 
 /// The variables taken from the base environment; everything else in it is dropped.
 pub const PASSED_ENV: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR"];
 
 /// The variables the runner sets for a node (D7). Feature 21 knows a workflow caller by
-/// `BONGOS_RUN_ID`.
+/// `BONGOS_RUN_ID`. A program of a run in more than one repository gets one more per repository,
+/// `BONGOS_WORKTREE_<REPO>` ([`crate::repo_trees::worktree_variable`]), its run's tree there;
+/// `BONGOS_WORKTREE` stays the primary's.
 pub const ENV_NAMES: &[&str] = &[
     "BONGOS_RUN_ID",
     "BONGOS_RUN_NODE",
@@ -96,6 +109,14 @@ pub const SYSTEM_FILE: &str = "system.md";
 pub const STREAM_FILE: &str = "stream.jsonl";
 pub const STDERR_FILE: &str = "stderr.log";
 pub const RESULT_FILE: &str = "result.json";
+/// The CLI settings file of a try under a tool-call policy: its `PreToolUse` hook, passed with
+/// `--settings`.
+pub const SETTINGS_FILE: &str = "claude-settings.json";
+
+/// The settings file of the try whose record directory is `try_dir`.
+pub fn settings_file(try_dir: &Path) -> PathBuf {
+    try_dir.join(SETTINGS_FILE)
+}
 
 /// The agent defaults a node falls back to after its own settings and the definition's
 /// `[defaults]`; the values of `workflows.agents` in the settings design (D19).
@@ -132,6 +153,8 @@ pub struct NodeCaps {
     pub max_minutes: u32,
     /// The engine's timer. `max_minutes` unless a test shortens it.
     pub max_time: Duration,
+    /// The effort a routed try asks for (`--effort`); `None` passes none.
+    pub effort: Option<String>,
 }
 
 impl NodeCaps {
@@ -168,6 +191,7 @@ impl NodeCaps {
                 .unwrap_or(defaults.max_cost_usd),
             max_minutes,
             max_time: Duration::from_secs(u64::from(max_minutes) * 60),
+            effort: None,
         }
     }
 
@@ -191,6 +215,11 @@ impl NodeCaps {
 pub struct ClaudeNode {
     pub caps: NodeCaps,
     pub output: Vec<OutputField>,
+    /// The node's compiled schema; every result is checked against it.
+    pub schema: std::sync::Arc<bongos_workflow_model::OutputSchema>,
+    /// The text of the schema file of the run's current definition revision, handed to the CLI
+    /// with `--json-schema`. It is never read back to validate.
+    pub schema_text: String,
     /// Servers `workflows.mcp_exclude` removes (`--disallowedTools mcp__<name>__*`).
     pub mcp_exclude: Vec<String>,
     /// The MCP servers discovered for Claude (`mcp::discover`); a start that allows one that is not
@@ -203,16 +232,52 @@ pub struct ClaudeNode {
     pub worktree: PathBuf,
     /// The try's record directory (`nodes/<node>/<branch>/<pass>-<try>/`).
     pub try_dir: PathBuf,
+    /// The workflow's name, for the launch seam.
+    pub workflow: String,
+    /// The project's files folder, for a run on a project (the launch seam).
+    pub project: Option<PathBuf>,
+    /// Whether the node declares an `outcome_channel`, which needs the `bongos` MCP server.
+    pub outcome_channel: bool,
     pub task_id: String,
     pub task_dir: PathBuf,
+    /// The workflow's `mcp_scope`: how far the node's MCP tools reach (the launch seam).
+    pub mcp_scope: bongos_workflow_model::McpScope,
     /// `BONGOS_NODE_RESULT`.
     pub node_result: PathBuf,
-    /// The session id passed with `--session-id` (a UUID).
-    pub session_id: String,
+    /// The session the try runs in: a new one (`--session-id`) or one it resumes (`--resume`).
+    pub session: Session,
+    /// `unattended_runs.usage_limit_patterns`: the wording of an error result that marks a
+    /// usage limit ([`usage::limit_from_stream`]).
+    pub usage_limit_patterns: Vec<String>,
     /// What the step may write while `confinement.agent_steps` is on; `None` while it is off.
     pub confinement: Option<AgentJob>,
     /// The run's edits to the environment ([`crate::runtime::RunSetup::env_edits`]).
     pub env: Vec<EnvEdit>,
+    /// `result = "fenced"`: the CLI gets no `--json-schema` and the result is the last fenced
+    /// block of the answer.
+    pub fenced: bool,
+    /// The tool-call policy the try runs under while `unattended_runs.enabled` is on: its
+    /// `policy.json` and the settings file with the `PreToolUse` hook are written into the try
+    /// directory and the CLI gets `--settings`. `None` runs no hook.
+    pub policy: Option<StepPolicy>,
+}
+
+/// The session one try runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Session {
+    /// A new session with this id (a UUID), passed with `--session-id`.
+    New(String),
+    /// The session with this id, resumed with `--resume` (never `--fork-session`, which would
+    /// make a new id).
+    Resume(String),
+}
+
+impl Session {
+    pub fn id(&self) -> &str {
+        match self {
+            Session::New(id) | Session::Resume(id) => id,
+        }
+    }
 }
 
 /// The Claude CLI as the runner uses it: the configured command (04's `chats.agents.claude`), the
@@ -276,9 +341,21 @@ impl ClaudeCli {
 
     /// The arguments of one try (D7), after the program: `-p --output-format stream-json
     /// --verbose --model --permission-mode [--allowedTools] [--disallowedTools] --max-turns
-    /// [--max-budget-usd] --json-schema --append-system-prompt-file --session-id
+    /// [--max-budget-usd] --json-schema --append-system-prompt-file (--session-id | --resume)
     /// [--permission-prompts none]`, then the configured extra arguments.
     pub fn args(&self, node: &ClaudeNode, system_file: &Path) -> Vec<String> {
+        self.args_with(node, system_file, None)
+    }
+
+    /// [`ClaudeCli::args`] for a launch the seam answered: `--mcp-config <file>` and
+    /// `mcp__bongos__*` among the allowed tools, and the seam's own arguments before the
+    /// configured extra ones. With `None` neither is added.
+    pub fn args_with(
+        &self,
+        node: &ClaudeNode,
+        system_file: &Path,
+        bongos: Option<(&Path, &[String])>,
+    ) -> Vec<String> {
         let caps = &node.caps;
         let mut args: Vec<String> = [
             "-p",
@@ -296,9 +373,17 @@ impl ClaudeCli {
         // Variadic: each tool is its own argument, so a pattern holding a comma or a space stays
         // whole. A flag always follows. An empty list gets no flag: the CLI would take the next
         // flag (`--max-turns`) for a tool name.
-        if !caps.allowed_tools.is_empty() {
+        let allow_bongos = bongos.is_some() && !caps.allowed_tools.iter().any(|t| t == MCP_ALLOW);
+        if !caps.allowed_tools.is_empty() || allow_bongos {
             args.push("--allowedTools".to_string());
             args.extend(caps.allowed_tools.iter().cloned());
+            if allow_bongos {
+                args.push(MCP_ALLOW.to_string());
+            }
+        }
+        if let Some((config, _)) = bongos {
+            args.push(MCP_CONFIG_FLAG.to_string());
+            args.push(config.to_string_lossy().into_owned());
         }
         if !node.mcp_exclude.is_empty() {
             args.push("--disallowedTools".to_string());
@@ -308,24 +393,76 @@ impl ClaudeCli {
                     .map(|server| format!("mcp__{server}__*")),
             );
         }
+        if let Some(effort) = caps.effort.as_ref().filter(|_| self.has_flag("--effort")) {
+            args.push("--effort".to_string());
+            args.push(effort.clone());
+        }
         args.push("--max-turns".to_string());
         args.push(caps.max_turns.to_string());
         if self.has_flag("--max-budget-usd") {
             args.push("--max-budget-usd".to_string());
             args.push(caps.max_cost_usd.to_string());
         }
-        args.push("--json-schema".to_string());
-        args.push(schema::json_schema(&node.output).to_string());
+        if !node.fenced {
+            args.push("--json-schema".to_string());
+            args.push(node.schema_text.clone());
+        }
         args.push("--append-system-prompt-file".to_string());
         args.push(system_file.to_string_lossy().into_owned());
-        args.push("--session-id".to_string());
-        args.push(node.session_id.clone());
+        match &node.session {
+            Session::New(id) => {
+                args.push("--session-id".to_string());
+                args.push(id.clone());
+            }
+            Session::Resume(id) => {
+                args.push("--resume".to_string());
+                args.push(id.clone());
+            }
+        }
         if self.has_flag("--permission-prompts") {
             args.push("--permission-prompts".to_string());
             args.push("none".to_string());
         }
+        if self.runs_hook(node) {
+            args.push(SETTINGS_FLAG.to_string());
+            args.push(settings_file(&node.try_dir).to_string_lossy().into_owned());
+        }
+        if let Some((_, extra)) = bongos {
+            args.extend(extra.iter().cloned());
+        }
         args.extend(self.extra_args.iter().cloned());
         args
+    }
+
+    /// Whether a try of `node` runs the policy hook: it has a policy and the CLI takes a
+    /// settings file. A policy in `enforce` mode never starts without one ([`Self::policy_refusal`]).
+    pub fn runs_hook(&self, node: &ClaudeNode) -> bool {
+        node.policy.is_some() && self.has_flag(SETTINGS_FLAG)
+    }
+
+    /// Why a try of `node` may not start under its policy (fail closed, `enforce` mode only): an
+    /// extra argument that would turn the hook off while any rule is in force, a CLI that
+    /// takes no settings file, or no program to run as the hook.
+    pub fn policy_refusal(&self, node: &ClaudeNode) -> Option<String> {
+        let policy = node.policy.as_ref()?;
+        if policy.mode() != PolicyMode::Enforce {
+            return None;
+        }
+        if let Some(detail) =
+            enforcement::extra_arg_refusal(policy.rules(), policy.mode(), &self.extra_args)
+        {
+            return Some(detail);
+        }
+        if !self.has_flag(SETTINGS_FLAG) {
+            return Some(format!(
+                "{}, so the workflow policy cannot be enforced",
+                lacks(&self.caps, SETTINGS_FLAG).trim_end_matches("; update it")
+            ));
+        }
+        if policy.hook_program.is_none() {
+            return Some("the program of the policy hook is unknown".to_string());
+        }
+        None
     }
 }
 
@@ -367,6 +504,7 @@ pub fn launch_env(
             worktree: &node.worktree,
             node_result: &node.node_result,
             edits: &node.env,
+            trees: &[],
         },
     )
 }
@@ -394,6 +532,9 @@ pub(crate) struct NodeEnv<'a> {
     /// The run's edits, applied after the passed variables and before [`ENV_NAMES`], which no
     /// edit changes.
     pub edits: &'a [EnvEdit],
+    /// The run's tree of each repository, by name, each set as its
+    /// [`crate::repo_trees::worktree_variable`]; empty for a run in one repository.
+    pub trees: &'a [(String, PathBuf)],
 }
 
 pub(crate) fn node_env(
@@ -419,6 +560,9 @@ pub(crate) fn node_env(
     ] {
         env.insert(name.to_string(), value);
     }
+    for (repo, tree) in node.trees {
+        env.insert(crate::repo_trees::worktree_variable(repo), path(tree));
+    }
     env
 }
 
@@ -429,6 +573,12 @@ pub fn apply_env_edits(env: &mut BTreeMap<String, String>, edits: &[EnvEdit]) {
         match edit {
             EnvEdit::Set { name, value } => {
                 env.insert(name.clone(), value.clone());
+            }
+            // A secret read back from a record has no value: the variable is left as it is.
+            EnvEdit::SetSecret { name, value } => {
+                if let Some(value) = value.get() {
+                    env.insert(name.clone(), value.to_string());
+                }
             }
             EnvEdit::Unset { name } => {
                 env.remove(name);
@@ -455,7 +605,25 @@ pub struct Outcome {
     pub cost_usd: f64,
     pub turns: Option<u32>,
     pub session_id: Option<String>,
+    /// The tokens of the result's `usage`.
+    pub tokens: Option<Tokens>,
+    /// The usage limit the try stopped at; its failure is then `UsageLimit`.
+    pub limit: Option<LimitStop>,
+    /// The session the try resumed could not be found or loaded, with what the CLI said.
+    pub session_lost: Option<String>,
 }
+
+/// The runner name a Claude usage limit is recorded under.
+pub const RUNNER_NAME: &str = "claude";
+
+/// What the CLI says when the session it was asked to resume cannot be found or loaded.
+const LOST_SESSION_WORDS: &[&str] = &[
+    "no conversation found",
+    "session not found",
+    "could not find session",
+    "failed to resume",
+    "could not load session",
+];
 
 /// What [`classify`] needs to know about how the process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -506,15 +674,60 @@ pub fn classify(
         .and_then(|result| result.get("num_turns"))
         .and_then(Value::as_u64)
         .map(|turns| turns as u32);
+    let tokens = result
+        .and_then(|result| result.get("usage"))
+        .and_then(usage::tokens_of)
+        .map(|(input, output, cache_read, cache_write)| Tokens {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        });
     let done = |outcome: Result<Value, Failure>| Outcome {
         outcome,
         cost_usd,
         turns,
         session_id: session_id.clone(),
+        tokens,
+        limit: None,
+        session_lost: None,
     };
     let fail = |reason: FailureReason, detail: String| {
         done(Err(Failure::new(reason, Some(key.clone()), detail)))
     };
+
+    // A usage limit first: the try waits for the reset instead of failing (D7).
+    let exit_code = match exit {
+        Exit::Code(code) => Some(code),
+        Exit::Abnormal | Exit::TimedOut => None,
+    };
+    if let Some(limit) =
+        usage::limit_from_stream(&events, stderr, exit_code, &node.usage_limit_patterns)
+    {
+        let resets_at = limit.resets_at.map(usage::rfc3339);
+        let detail = match &resets_at {
+            Some(reset) => format!("resets at {reset}"),
+            None => "no reset time given".to_string(),
+        };
+        return Outcome {
+            limit: Some(LimitStop {
+                runner: RUNNER_NAME.to_string(),
+                resets_at,
+            }),
+            ..fail(FailureReason::UsageLimit, detail)
+        };
+    }
+    if let Session::Resume(id) = &node.session
+        && let Some(said) = lost_session(result, stderr)
+    {
+        return Outcome {
+            session_lost: Some(said.clone()),
+            ..fail(
+                FailureReason::AgentExitedNonzero,
+                format!("session {id} could not be resumed: {said}"),
+            )
+        };
+    }
 
     if exit == Exit::TimedOut {
         return fail(
@@ -612,16 +825,45 @@ pub fn classify(
                 .to_string(),
         );
     }
-    // Only the structured result counts; the answer's text is never read for one.
-    match result.get("structured_output") {
-        None | Some(Value::Null) => fail(
+    // The structured result, else the last fenced block of the answer (never its prose), checked
+    // strictly against the schema. The engine-owned fields are kept beside the typed ones.
+    let value = match extract(result.get("structured_output"), text) {
+        Ok(value) => value,
+        Err(error) => return fail(FailureReason::NodeOutputInvalid, error.to_string()),
+    };
+    if let Err(errors) = schema::validate(&node.schema, &value) {
+        return fail(
             FailureReason::NodeOutputInvalid,
-            "the agent returned no structured result".to_string(),
-        ),
-        Some(value) => match schema::check(&node.output, value) {
-            Ok(typed) => done(Ok(typed.to_json())),
-            Err(problems) => fail(FailureReason::NodeOutputInvalid, problems),
-        },
+            schema::format_errors(&errors),
+        );
+    }
+    // A result that reports a prerequisite owes no declared field: it is kept as given, and the
+    // step parks until its rerun gives them.
+    if schema::reports_prerequisite(&node.schema, &value) {
+        let kept: Map<String, Value> = value
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, value)| !value.is_null())
+            .collect();
+        return done(Ok(Value::Object(kept)));
+    }
+    let (engine, declared): (Map<String, Value>, Map<String, Value>) = value
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .partition(|(name, _)| name.starts_with(schema::ENGINE_FIELD_PREFIX));
+    match schema::check(&node.schema, &Value::Object(declared)) {
+        Ok(typed) => {
+            let mut merged = typed.to_json();
+            if let Value::Object(fields) = &mut merged {
+                fields.extend(engine.into_iter().filter(|(_, value)| !value.is_null()));
+            }
+            done(Ok(merged))
+        }
+        Err(problems) => fail(FailureReason::NodeOutputInvalid, problems),
     }
 }
 
@@ -639,6 +881,33 @@ fn unavailable_server(init: &Value, caps: &NodeCaps) -> Option<String> {
         })
         .filter_map(|server| server.get("name").and_then(Value::as_str))
         .find(|name| allowed.iter().any(|allowed| allowed == name))
+        .map(str::to_string)
+}
+
+/// What the CLI said when the session it was asked to resume could not be found or loaded:
+/// the line of an error result or of stderr naming it; `None` for any other end.
+fn lost_session(result: Option<&Value>, stderr: &str) -> Option<String> {
+    if let Some(result) = result {
+        let is_error = result
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let subtype = result.get("subtype").and_then(Value::as_str).unwrap_or("");
+        if !is_error && subtype == "success" {
+            return None;
+        }
+    }
+    let text = result
+        .and_then(|result| result.get("result"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    text.lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| {
+            let line = line.to_lowercase();
+            LOST_SESSION_WORDS.iter().any(|words| line.contains(words))
+        })
         .map(str::to_string)
 }
 
@@ -664,13 +933,15 @@ fn exit_detail(exit: Exit, stderr: &str) -> String {
 pub(crate) const STDERR_TAIL: u64 = 64 * 1024;
 
 /// Reads a stream file line by line and keeps only what [`classify`] looks at: the first init
-/// event and the last result event, so a long stream is never held in memory.
-fn read_stream(path: &Path) -> String {
+/// event, the last rate limit event and the last one that was not allowed, and the last result
+/// event, so a long stream is never held in memory.
+pub(crate) fn read_stream(path: &Path) -> String {
     let Ok(file) = File::open(path) else {
         return String::new();
     };
     let mut reader = std::io::BufReader::new(file);
     let (mut init, mut result): (Option<String>, Option<String>) = (None, None);
+    let (mut limit, mut refused): (Option<String>, Option<String>) = (None, None);
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
@@ -685,6 +956,17 @@ fn read_stream(path: &Path) -> String {
         };
         match event.get("type").and_then(Value::as_str) {
             Some("result") => result = Some(line.to_string()),
+            Some("rate_limit_event") => {
+                let allowed = event
+                    .get("rate_limit_info")
+                    .and_then(|info| info.get("status"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| usage::ALLOWED_STATUSES.contains(&status));
+                if !allowed {
+                    refused = Some(line.to_string());
+                }
+                limit = Some(line.to_string());
+            }
             Some("system")
                 if init.is_none()
                     && event.get("subtype").and_then(Value::as_str) == Some("init") =>
@@ -694,7 +976,12 @@ fn read_stream(path: &Path) -> String {
             _ => {}
         }
     }
+    let limits = match (refused, limit) {
+        (Some(refused), Some(limit)) if refused != limit => vec![refused, limit],
+        (refused, limit) => limit.or(refused).into_iter().collect(),
+    };
     init.into_iter()
+        .chain(limits)
         .chain(result)
         .collect::<Vec<_>>()
         .join("\n")
@@ -736,6 +1023,10 @@ struct Try {
     started: Instant,
     /// The confinement of a confined try, settled once its process group is gone.
     confined: Option<Running>,
+    /// What the launch seam gave this try, kept while its process runs.
+    _guard: Option<Box<dyn std::any::Any + Send>>,
+    /// The policy it started under with the hook, for the proof at its end.
+    policy: Option<PolicyStart>,
 }
 
 /// Runs Claude node tries: [`ClaudeRunner::start`], [`ClaudeRunner::poll`] and
@@ -745,6 +1036,9 @@ pub struct ClaudeRunner {
     cli: ClaudeCli,
     base_env: BTreeMap<String, String>,
     probe: SandboxProbe,
+    /// The launch seam of this runner; the global one ([`launch_extras::set_node_launch_extras`])
+    /// when `None`.
+    extras: Option<Arc<dyn NodeLaunchExtras>>,
     tries: Vec<(Try, NodeProcess)>,
 }
 
@@ -756,6 +1050,7 @@ impl ClaudeRunner {
             cli,
             base_env,
             probe: os_sandbox_probe(),
+            extras: None,
             tries: Vec::new(),
         }
     }
@@ -763,6 +1058,42 @@ impl ClaudeRunner {
     pub fn with_sandbox_probe(mut self, probe: SandboxProbe) -> Self {
         self.probe = probe;
         self
+    }
+
+    /// Uses `extras` as the launch seam instead of the global one.
+    pub fn with_launch_extras(mut self, extras: Arc<dyn NodeLaunchExtras>) -> Self {
+        self.extras = Some(extras);
+        self
+    }
+
+    /// What the launch seam answers for `node`: `None` when `workflows.mcp_exclude` names
+    /// `bongos` (the seam is not asked), else the output or why the server is unavailable. A
+    /// CLI without `--mcp-config` answers without asking the seam. Nothing is cached.
+    fn ask_seam(
+        &self,
+        run: &str,
+        key: &NodeKey,
+        node: &ClaudeNode,
+    ) -> Option<Result<NodeLaunchExtrasOutput, String>> {
+        if node.mcp_exclude.iter().any(|name| name == BONGOS_SERVER) {
+            return None;
+        }
+        if !self.cli.has_flag(MCP_CONFIG_FLAG) {
+            return Some(Err(format!("claude lacks {MCP_CONFIG_FLAG}")));
+        }
+        let Some(seam) = self.extras.clone().or_else(launch_extras::global) else {
+            return Some(Err(launch_extras::NOT_REGISTERED.to_string()));
+        };
+        Some(seam.prepare(&NodeLaunchInfo {
+            run: run.to_string(),
+            node: key.clone(),
+            workflow: node.workflow.clone(),
+            task: node.task_id.clone(),
+            project: node.project.clone(),
+            mcp_scope: node.task_dir.clone(),
+            scope: node.mcp_scope,
+            try_dir: node.try_dir.clone(),
+        }))
     }
 
     pub fn cli(&self) -> &ClaudeCli {
@@ -782,18 +1113,46 @@ impl ClaudeRunner {
     ) -> Result<ProcessRecord, Failure> {
         let refuse =
             |reason: FailureReason, detail: String| Failure::new(reason, Some(key.clone()), detail);
-        mcp::check_start(
+        let mut answer = self.ask_seam(run, key, &node);
+        let availability = answer
+            .as_ref()
+            .map(|answer| answer.as_ref().map(|_| ()).map_err(String::clone));
+        if node.outcome_channel
+            && let Some(Err(reason)) = &availability
+        {
+            return Err(refuse(
+                FailureReason::McpServerUnavailable,
+                format!("needs the bongos MCP server: {reason}"),
+            ));
+        }
+        if node.outcome_channel && availability.is_none() {
+            return Err(refuse(
+                FailureReason::McpServerUnavailable,
+                "needs the bongos MCP server: excluded by workflows.mcp_exclude".to_string(),
+            ));
+        }
+        mcp::check_start_with_seam(
             AgentKind::Claude,
             Some(key),
             &node.caps.allowed_tools,
             &node.mcp_installed,
             &node.mcp_exclude,
+            availability.as_ref(),
         )?;
+        if let Some(Err(reason)) = &availability {
+            log::warn!(
+                "workflows: {} starts without the bongos MCP server: {reason}",
+                key.node
+            );
+        }
         if !node.mcp_exclude.is_empty() && !self.cli.has_flag("--disallowedTools") {
             return Err(refuse(
                 FailureReason::AgentNotInstalledOrLoggedOut,
                 lacks(&self.cli.caps, "--disallowedTools"),
             ));
+        }
+        if let Some(detail) = self.cli.policy_refusal(&node) {
+            return Err(refuse(FailureReason::PolicyUnenforced, detail));
         }
         let io = |error: std::io::Error| {
             refuse(
@@ -802,6 +1161,33 @@ impl ClaudeRunner {
             )
         };
         fs::create_dir_all(&node.try_dir).map_err(io)?;
+        let policy_start = match &node.policy {
+            Some(policy) if self.cli.runs_hook(&node) => {
+                let Some(program) = &policy.hook_program else {
+                    return Err(refuse(
+                        FailureReason::PolicyUnenforced,
+                        "the program of the policy hook is unknown".to_string(),
+                    ));
+                };
+                Some(
+                    enforcement::write_try_files(
+                        &node.try_dir,
+                        &policy.file,
+                        program,
+                        &settings_file(&node.try_dir),
+                    )
+                    .map_err(io)?,
+                )
+            }
+            Some(_) => {
+                log::warn!(
+                    "workflows: {key} runs without its audit-mode policy hook: {}",
+                    lacks(&self.cli.caps, SETTINGS_FLAG)
+                );
+                None
+            }
+            None => None,
+        };
         let prompt_file = node.try_dir.join(PROMPT_FILE);
         let system_file = node.try_dir.join(SYSTEM_FILE);
         fs::write(&prompt_file, &node.prompt).map_err(io)?;
@@ -809,8 +1195,23 @@ impl ClaudeRunner {
         let stdout = File::create(node.try_dir.join(STREAM_FILE)).map_err(io)?;
         let stderr = File::create(node.try_dir.join(STDERR_FILE)).map_err(io)?;
 
-        let args = self.cli.args(&node, &system_file);
-        let env = launch_env(&self.base_env, run, key, &node);
+        let mut guard = None;
+        let mut seam_env = Vec::new();
+        let args = match answer.take() {
+            Some(Ok(output)) => {
+                // Private to the user, in the record directory: the node reads it, and it is
+                // never a writable root of a confined node.
+                let config = node.try_dir.join(MCP_CONFIG_FILE);
+                write_private(&config, &output.config).map_err(io)?;
+                guard = output.guard;
+                seam_env = output.env;
+                self.cli
+                    .args_with(&node, &system_file, Some((&config, &output.args)))
+            }
+            _ => self.cli.args(&node, &system_file),
+        };
+        let mut env = launch_env(&self.base_env, run, key, &node);
+        env.extend(seam_env);
         let (command, mut confined) = match &node.confinement {
             None => {
                 fs::write(&system_file, &node.system).map_err(io)?;
@@ -880,6 +1281,8 @@ impl ClaudeRunner {
                 node,
                 started: Instant::now(),
                 confined,
+                _guard: guard,
+                policy: policy_start,
             },
             process,
         ));
@@ -1000,10 +1403,34 @@ impl ClaudeRunner {
             cost_usd: classified.cost_usd,
             turns: classified.turns,
             elapsed_ms: entry.started.elapsed().as_millis() as u64,
-            session_id: classified.session_id.or(Some(entry.node.session_id)),
+            session_id: classified
+                .session_id
+                .or_else(|| Some(entry.node.session.id().to_string())),
             confinement_refusals: settled.refusals,
+            agent: AgentEnd {
+                tokens: classified.tokens,
+                limit: classified.limit,
+                session_lost: classified.session_lost,
+                policy: entry.policy,
+            },
         }
     }
+}
+
+/// Writes `text` to `path` with mode 0600, replacing a file left by an earlier try.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    fs::remove_file(path).or_else(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    })?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 /// `system` with `line` appended on a line of its own.

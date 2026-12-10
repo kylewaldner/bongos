@@ -1,0 +1,4 @@
+use = "halt"
+watches = "run"
+severity = "alert"
+to = "healer"

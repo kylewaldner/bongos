@@ -44,20 +44,26 @@
 
 mod echo;
 mod hint;
+mod hint_item;
 mod history_store;
 mod prompts;
 mod session;
 mod session_view;
 mod settings;
 mod strip;
+mod style_command;
+mod undefined_key;
 
 use ::settings::{Settings as _, SettingsStore};
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{Action as _, App, BorrowAppContext as _, Context, Window};
-use workspace::{MinibufferMessageKind, MinibufferRouting, ModalLayer};
+use workspace::{
+    MinibufferHost, MinibufferMessageKind, MinibufferMessageOutcome, MinibufferRouting, ModalLayer,
+};
 
-pub use echo::{EchoLine, LOG_CAPACITY, MESSAGES, error, message};
+pub use echo::{ECHO_TOAST_ID, EchoLine, LOG_CAPACITY, MESSAGES, error, message};
 pub use hint::{KEY_HINT, set_prefix_echo};
+pub use hint_item::KeyHintItem;
 pub use history_store::{HISTORY_NAMESPACE, HistoryStore};
 pub use prompts::{ReadKey, ReadKeyView, read_key, strict_yes_or_no, yes_or_no};
 pub use session::{
@@ -66,6 +72,7 @@ pub use session::{
 pub use session_view::SessionView;
 pub use settings::MinibufferSettings;
 pub use strip::{Minibuffer, minibuffer_for_window};
+pub use undefined_key::init_undefined_keys;
 
 /// The namespace of the minibuffer actions, hidden while `minibuffer.enabled_for` is empty.
 pub const NAMESPACE: &str = "minibuffer";
@@ -83,6 +90,7 @@ pub fn init(cx: &mut App) {
     strip::init(cx);
     echo::init(cx);
     hint::init(cx);
+    undefined_key::init_undefined_keys(cx);
     sync(cx);
     cx.observe_global::<SettingsStore>(sync).detach();
     register_actions(cx);
@@ -95,6 +103,7 @@ fn sync(cx: &mut App) {
     cx.update_global::<MinibufferRouting, _>(|routing, _| {
         routing.set_routes(settings.enabled_for);
         routing.set_display(settings.max_rows, settings.show_count);
+        routing.set_style(settings.style);
     });
     strip::sync_windows(cx);
     CommandPaletteFilter::update_global(cx, |filter, _| {
@@ -106,26 +115,29 @@ fn sync(cx: &mut App) {
     });
 }
 
-/// Says there is no session, in the echo area of the active window or else in the log.
-fn no_active_minibuffer(cx: &mut App) {
-    let Some(window) = cx.active_window() else {
+/// Says there is no session, in the echo area of the active window or else in the log (also when
+/// the window the platform calls active has closed).
+fn no_active_minibuffer(cx: &mut App) -> MinibufferMessageOutcome {
+    let shown = cx.active_window().and_then(|window| {
+        window
+            .update(cx, |_, window, cx| {
+                MinibufferRouting::message(
+                    window,
+                    cx,
+                    NO_ACTIVE_MINIBUFFER,
+                    MinibufferMessageKind::Message,
+                )
+            })
+            .ok()
+    });
+    shown.unwrap_or_else(|| {
         MinibufferRouting::log_message(NO_ACTIVE_MINIBUFFER, MinibufferMessageKind::Message);
-        return;
-    };
-    window
-        .update(cx, |_, window, cx| {
-            MinibufferRouting::message(
-                window,
-                cx,
-                NO_ACTIVE_MINIBUFFER,
-                MinibufferMessageKind::Message,
-            );
-        })
-        .ok();
+        MinibufferMessageOutcome::Logged
+    })
 }
 
 /// Runs `act` on the modal layer of the active window's workspace, which is `true` when it found
-/// a prompt in the strip to act on.
+/// a prompt the minibuffer hosts (in the strip or a dialog) to act on.
 fn act_on_session(
     cx: &mut App,
     act: impl FnOnce(&mut ModalLayer, &mut Window, &mut Context<ModalLayer>) -> bool,
@@ -148,23 +160,21 @@ fn act_on_session(
 pub const MINIBUFFER_IN_MINIBUFFER: &str =
     "Command attempted to use minibuffer while in minibuffer";
 
-/// `minibuffer::Open` (M-x): opens the command palette, or says so when a prompt is already in
-/// the strip. It always handles the action.
+/// `minibuffer::Open` (M-x): opens the command palette, or says so when a prompt is in the strip;
+/// a dialog is replaced by the palette. It always handles the action.
 fn open_palette(cx: &mut App) -> bool {
     let Some(window) = cx.active_window() else {
         return true;
     };
     window
         .update(cx, |_, window, cx| {
-            let active = strip::active_workspace(window, cx).is_some_and(|workspace| {
-                workspace
-                    .read(cx)
-                    .modal_layer()
-                    .read(cx)
-                    .bottom_modal()
-                    .is_some()
+            let in_strip = strip::active_workspace(window, cx).is_some_and(|workspace| {
+                workspace.read(cx).modal_layer().read(cx).minibuffer_modal()
+                    == Some(MinibufferHost::Strip)
             });
-            if active {
+            // Only a prompt in the strip refuses; a dialog is replaced (or closed, when it is
+            // the palette) by the palette's own toggle.
+            if in_strip {
                 echo::error(window, cx, MINIBUFFER_IN_MINIBUFFER);
             } else {
                 window.dispatch_action(zed_actions::command_palette::Toggle.boxed_clone(), cx);
@@ -192,8 +202,12 @@ fn register_actions(cx: &mut App) {
         };
     }
     register!(
-        Cancel => |cx| act_on_session(cx, |layer, window, cx| layer.hide_bottom_modal(window, cx)),
-        Focus => |cx| act_on_session(cx, |layer, window, cx| layer.focus_bottom_modal(window, cx)),
+        Cancel => |cx| {
+            act_on_session(cx, |layer, window, cx| layer.hide_minibuffer_modal(window, cx))
+        },
+        Focus => |cx| {
+            act_on_session(cx, |layer, window, cx| layer.focus_minibuffer_modal(window, cx))
+        },
         Confirm => |_| false,
         ConfirmInput => |_| false,
         SelectNext => |_| false,
@@ -205,10 +219,13 @@ fn register_actions(cx: &mut App) {
         HistoryNext => |_| false,
         Actions => |_| false,
         Open => open_palette,
+        SetStyle => style_command::open_for_action,
         ShowMessages => echo::show_messages,
     );
 }
 
+#[cfg(test)]
+mod dialog_body_tests;
 #[cfg(test)]
 mod echo_tests;
 #[cfg(test)]
@@ -230,4 +247,8 @@ mod settings_tests;
 #[cfg(test)]
 mod strip_tests;
 #[cfg(test)]
+mod style_command_tests;
+#[cfg(test)]
 mod theme_tests;
+#[cfg(test)]
+mod window_tests;

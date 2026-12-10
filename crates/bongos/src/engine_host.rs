@@ -16,8 +16,8 @@ use std::{process, rc::Rc, sync::Arc};
 
 use anyhow::anyhow;
 use bongos_engine_host::{
-    ClientOptions, EngineHostProcess, HostProcessOptions, ReadModes, ReadProject, host_log_path,
-    take_host_writer,
+    ClientOptions, EngineHostProcess, HostProcessOptions, ReadExit, ReadModes, ReadProject,
+    host_log_path, take_host_writer,
 };
 use bongos_lanes::LanesSettings;
 use bongos_project_repo::{
@@ -86,7 +86,7 @@ impl Exit {
         }
     }
 
-    fn exit(self) -> ! {
+    pub(crate) fn exit(self) -> ! {
         eprintln!("{}", self.message);
         process::exit(self.code)
     }
@@ -107,7 +107,7 @@ pub(crate) enum Started {
 }
 
 /// Reads the user settings file once; a missing file counts as empty.
-fn load_user_settings(cx: &mut App) {
+pub(crate) fn load_user_settings(cx: &mut App) {
     let path = paths::settings_file();
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -180,8 +180,9 @@ pub(crate) fn start(
     }
 }
 
-/// Starts the engine host for `project_id` and never returns.
-pub fn run(project_id: String, mode: Mode) -> ! {
+/// Starts the engine host for `project_id` and never returns. `custom_data_dir` says the data
+/// directory was given with `--user-data-dir`.
+pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
         fail(1, format!("cannot create directories: {file_errors:?}"));
@@ -209,12 +210,28 @@ pub fn run(project_id: String, mode: Mode) -> ! {
             exit.exit();
         }
         <dyn Fs>::set_global(fs.clone(), cx);
+        bongos_approvals::watch(cx);
         let dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
         let locations = dirs.locations.clone();
         bongos_work::init(fs, dirs, cx);
         bongos_workflow::init(cx);
+        // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`), so
+        // their outcome reports go to the engine that runs them.
+        bongos_mcp::init_headless(
+            bongos_mcp::McpDirs {
+                data_dir: paths::data_dir().clone(),
+                custom_data_dir,
+            },
+            cx,
+        );
         bongos_checks::init(cx);
         bongos_lanes::init(cx);
+        bongos_graph::init(cx);
+        bongos_pools::init(cx);
+        bongos_project_profile::init(cx);
+        bongos_unattended::init(cx);
+        bongos_supervision::init(cx);
+        bongos_supervision::init_writer(false, cx);
         bongos_engine_host::init(cx);
 
         match start(&project_id, mode, locations.as_deref(), cx) {
@@ -235,7 +252,10 @@ pub fn run(project_id: String, mode: Mode) -> ! {
                         }
                         process::exit(0);
                     }
-                    Err(error) => fail(1, format!("{error:#}")),
+                    Err(error) => match error.downcast_ref::<ReadExit>() {
+                        Some(exit) => finish_read(exit),
+                        None => fail(1, format!("{error:#}")),
+                    },
                 })
                 .detach(),
         }
@@ -284,6 +304,30 @@ fn read(
     }))
 }
 
+/// Ends a read mode that chose its exit code: its output on standard output, its message on
+/// standard error, exactly as the mode wrote them.
+fn finish_read(exit: &ReadExit) -> ! {
+    if !exit.stdout.is_empty() {
+        let mut stdout = std::io::stdout().lock();
+        let written = writeln!(stdout, "{}", exit.stdout.trim_end_matches('\n'))
+            .and_then(|()| stdout.flush());
+        if let Err(error) = written {
+            fail(1, format!("writing the output: {error}"));
+        }
+    }
+    if !exit.stderr.is_empty() {
+        eprintln!("{}", exit.stderr.trim_end_matches('\n'));
+    }
+    process::exit(exit.code)
+}
+
+/// Checks the agent CLIs here as a window does, so an agent node of a run this host starts finds
+/// its CLI checked instead of failing at once as not checked yet. The agents and programs keep
+/// this process's environment as their base, as they did before the health was kept.
+pub(crate) fn init_agent_health(cx: &mut App) {
+    bongos_chat::init_health(std::env::vars().collect(), cx);
+}
+
 /// Sends this process's log to the project's engine host log, rotated at
 /// `lanes.host.log_max_bytes`.
 fn init_log(project_id: &str, cx: &App) {
@@ -310,7 +354,7 @@ fn init_log(project_id: &str, cx: &App) {
 }
 
 /// The location of project `project_id` in the record of project repositories.
-fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location, Exit> {
+pub(crate) fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location, Exit> {
     let Some(path) = locations else {
         return Err(Exit::new(
             1,
@@ -331,6 +375,7 @@ fn find_location(project_id: &str, locations: Option<&Path>) -> Result<Location,
 /// holds it), opens only that project, and serves it once it is open.
 fn host(project_id: &str, locations: Option<&Path>, cx: &mut App) {
     init_log(project_id, cx);
+    init_agent_health(cx);
     log::info!(
         "engine host of {project_id} starting (pid {})",
         process::id()
@@ -421,7 +466,9 @@ fn serve(repo: bongos_project_repo::ProjectRepo, cx: &mut App) {
         log::logger().flush();
         process::exit(0);
     });
-    let busy = Rc::new(|cx: &App| bongos_lanes::dispatcher_running(cx));
+    let busy = Rc::new(|cx: &App| {
+        bongos_lanes::dispatcher_running(cx) || bongos_engine_host::HostBusySources::working(cx)
+    });
     let drain = Rc::new(|cx: &mut App| bongos_lanes::drain_dispatcher(cx));
     if let Err(error) = EngineHostProcess::start(repo, options, busy, drain, on_exit, cx) {
         log::error!("serving the project: {error:#}");

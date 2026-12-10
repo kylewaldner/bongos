@@ -23,10 +23,14 @@ use tempfile::TempDir;
 use sandbox::{GitSandboxPolicy, SandboxFsPolicy, SandboxNetPolicy, SandboxPolicy};
 
 use crate::agent_confinement::{AgentJob, CONFINEMENT_LOG};
+use crate::launch_extras::{
+    MCP_ALLOW, MCP_CONFIG_FILE, MCP_CONFIG_FLAG, NodeLaunchExtras, NodeLaunchExtrasOutput,
+    NodeLaunchInfo,
+};
 use crate::process::ProcessRecord;
 use crate::runner_claude::{
     AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, PASSED_ENV,
-    RESULT_FILE, classify, confined_env, launch_env,
+    RESULT_FILE, Session, classify, confined_env, launch_env,
 };
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{Finish, RunSpec, Runner, Runtime};
@@ -85,7 +89,7 @@ kind = "success"
 
 const SESSION: &str = "00000000-0000-4000-8000-0000000000aa";
 
-fn definition() -> Definition {
+pub(crate) fn definition() -> Definition {
     parse(TRIAGE).unwrap()
 }
 
@@ -146,6 +150,8 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
     ClaudeNode {
         caps: NodeCaps::resolve(definition, declared, &AgentDefaults::default()),
         output: declared.output.clone(),
+        schema: declared.schema.clone(),
+        schema_text: declared.schema.document().to_string(),
         mcp_exclude: Vec::new(),
         mcp_installed: ["broken", "github", "linear"]
             .iter()
@@ -155,21 +161,28 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         system: "Task context: the goal.\n".to_string(),
         worktree,
         try_dir: try_dir.clone(),
+        workflow: "triage".to_string(),
+        project: None,
+        outcome_channel: false,
         task_id: "task-1".to_string(),
         task_dir: root.join("task"),
+        mcp_scope: definition.mcp_scope,
         node_result: try_dir.join("node-result.json"),
-        session_id: SESSION.to_string(),
+        session: Session::New(SESSION.to_string()),
+        usage_limit_patterns: Vec::new(),
         confinement: None,
         env: Vec::new(),
+        fenced: false,
+        policy: None,
     }
 }
 
-fn key(name: &str) -> NodeKey {
+pub(crate) fn key(name: &str) -> NodeKey {
     NodeKey::new(name, 1)
 }
 
 /// Runs one try of `triage` with the fake in `scenario` and returns how it finished.
-fn run_one(scenario: &str, tweak: impl FnOnce(&mut ClaudeNode)) -> (Finish, TempDir) {
+pub(crate) fn run_one(scenario: &str, tweak: impl FnOnce(&mut ClaudeNode)) -> (Finish, TempDir) {
     let root = TempDir::new().unwrap();
     let log = root.path().join("log");
     let log_arg = log.to_string_lossy().into_owned();
@@ -195,7 +208,7 @@ fn run_one(scenario: &str, tweak: impl FnOnce(&mut ClaudeNode)) -> (Finish, Temp
     }
 }
 
-fn failure(finish: &Finish) -> &Failure {
+pub(crate) fn failure(finish: &Finish) -> &Failure {
     finish.outcome.as_ref().unwrap_err()
 }
 
@@ -275,6 +288,118 @@ fn argv_for_a_node() {
     let turns = args.iter().position(|arg| arg == "--max-turns").unwrap();
     assert_eq!(args[turns + 1], "3");
     assert!(args.contains(&"--json-schema".to_string()));
+}
+
+#[test]
+fn argv_of_a_policy_try_carries_its_settings_file_before_the_extra_arguments() {
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    claude_node.policy = Some(crate::tool_policy::StepPolicy {
+        file: bongos_unattended_model::policy::PolicyFile::default(),
+        hook_program: Some(PathBuf::from("/opt/bongos/bongos")),
+    });
+    let (version, help) = help_of_fake();
+    let help = format!("{help}  --settings <file-or-json>\n");
+    let caps = Capabilities::from_help(&version, &help, &[]);
+    let cli = ClaudeCli::check(
+        &command(&["--verbose"]),
+        &ready(caps),
+        &base_env(root.path()),
+    )
+    .unwrap();
+    let args = cli.args(&claude_node, Path::new("/record/system.md"));
+    let at = args.iter().position(|arg| arg == "--settings").unwrap();
+    assert_eq!(
+        Path::new(&args[at + 1]),
+        claude_node.try_dir.join("claude-settings.json")
+    );
+    assert_eq!(args.last().map(String::as_str), Some("--verbose"));
+    assert_eq!(cli.policy_refusal(&claude_node), None);
+
+    // A try under no policy gets no settings file.
+    claude_node.policy = None;
+    assert!(
+        !cli.args(&claude_node, Path::new("/record/system.md"))
+            .contains(&"--settings".to_string())
+    );
+}
+
+#[test]
+fn the_policy_start_of_a_hooked_try_reaches_its_finish_and_proves_its_files() {
+    use bongos_unattended_model::enforcement::{self, PolicyFiles};
+    use bongos_unattended_model::policy::{Mode, PolicyFile};
+
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    let file = PolicyFile {
+        mode: Mode::Enforce,
+        ..PolicyFile::default()
+    };
+    claude_node.policy = Some(crate::tool_policy::StepPolicy {
+        file: file.clone(),
+        hook_program: Some(PathBuf::from("/opt/bongos/bongos")),
+    });
+    let try_dir = claude_node.try_dir.clone();
+    let (version, help) = help_of_fake();
+    let help = format!("{help}  --settings <file-or-json>\n");
+    let caps = Capabilities::from_help(&version, &help, &[]);
+    let cli = ClaudeCli::check(
+        &command(&["--fake-scenario", "success"]),
+        &ready(caps),
+        &base_env(root.path()),
+    )
+    .unwrap();
+    assert!(cli.runs_hook(&claude_node));
+    let mut runner = ClaudeRunner::new(cli, base_env(root.path()));
+    runner
+        .start("run-1", &key("triage"), 1, claude_node)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let finish = loop {
+        if let Some(finish) = runner.poll().pop() {
+            break finish;
+        }
+        assert!(Instant::now() < deadline, "the fake did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    // The start the runner recorded is the one the finish hands to the proof.
+    let start = finish
+        .agent
+        .policy
+        .expect("a hooked try hands its policy start on");
+    assert_eq!(start.mode, Mode::Enforce);
+    assert_eq!(start.log, PolicyFiles::log(&try_dir));
+    assert_eq!(
+        start.policy,
+        std::fs::read_to_string(PolicyFiles::location(&try_dir)).unwrap()
+    );
+    let proof = enforcement::prove(
+        &start,
+        &try_dir,
+        &try_dir.join(crate::runner_claude::STREAM_FILE),
+    );
+    assert_eq!(proof.mode, Mode::Enforce);
+    assert_eq!(proof.file_problem, None);
+
+    // A policy.json the agent rewrote is caught against that start.
+    std::fs::write(
+        PolicyFiles::location(&try_dir),
+        serde_json::to_string_pretty(&PolicyFile {
+            mode: Mode::Audit,
+            ..file
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let proof = enforcement::prove(
+        &start,
+        &try_dir,
+        &try_dir.join(crate::runner_claude::STREAM_FILE),
+    );
+    assert!(proof.file_problem.is_some(), "{proof:?}");
 }
 
 #[test]
@@ -760,6 +885,78 @@ fn a_valid_result_routes_through_the_runtime() {
     );
 }
 
+#[test]
+fn the_json_schema_flag_is_the_text_of_the_schema_file() {
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let declared = definition.node("triage").unwrap();
+    let file = crate::lifecycle::schema_file(root.path(), 0, "triage");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "{ \"type\": \"object\",  \"title\": \"as written\" }\n",
+    )
+    .unwrap();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    claude_node.schema_text = crate::lifecycle::schema_text(root.path(), 0, declared).unwrap();
+    let args = cli(&[], root.path()).args(&claude_node, Path::new("/record/system.md"));
+    let at = args.iter().position(|arg| arg == "--json-schema").unwrap();
+    assert_eq!(args[at + 1], std::fs::read_to_string(&file).unwrap());
+}
+
+#[test]
+fn a_bad_structured_result_gets_the_one_validation_message() {
+    let (finish, _root) = run_one("invalid", |_| {});
+    let message = failure(&finish).detail.clone();
+    // The same text a script's bad result gets: both go through `schema::check`.
+    assert_eq!(
+        message,
+        "Result failed validation at `/mode`: expected one of \"one-shot\", \"planned\", got \"maybe\""
+    );
+}
+
+#[test]
+fn a_data_field_of_a_file_schema_reaches_the_recorded_result() {
+    use bongos_workflow_model::definition::{FieldType, OutputField};
+    let field = |name: &str, field_type| OutputField {
+        name: name.to_string(),
+        line: 0,
+        field_type,
+        optional: false,
+        outcome: None,
+    };
+    let document = json!({
+        "type": "object",
+        "required": ["mode", "why"],
+        "properties": { "mode": { "type": "string" }, "why": { "type": ["string", "number"] } },
+    });
+    let schema = bongos_workflow_model::OutputSchema::compile(
+        document,
+        vec![
+            field("mode", FieldType::Text),
+            field("why", FieldType::Data),
+        ],
+    )
+    .unwrap();
+    let (finish, root) = run_one("success", |node| {
+        node.schema = std::sync::Arc::new(schema);
+    });
+    assert_eq!(
+        finish.outcome,
+        Ok(json!({ "mode": "one-shot", "why": "trivial" }))
+    );
+    let recorded: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            root.path()
+                .join("record/nodes/triage/1-1")
+                .join(RESULT_FILE),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(recorded["why"], json!("trivial"));
+}
+
 // Confined agent steps (`confinement.agent_steps`).
 
 const NO_SANDBOX: &str = "bwrap not found (test)";
@@ -867,6 +1064,8 @@ fn an_unconfined_try_is_unchanged_by_confinement() {
         elapsed_ms: 0,
         session_id: None,
         confinement_refusals: finish.confinement_refusals,
+        tokens: None,
+        stop: Default::default(),
     };
     assert!(!event.to_line().contains("confinement_refusals"));
 }
@@ -1075,4 +1274,523 @@ fn commit_reaches_the_shared_branch(probe: impl FnOnce(&Path) -> Option<SandboxP
             .any(|line| line == "git imported: refs/heads/run"),
         "{log}"
     );
+}
+
+// The `bongos` MCP server seam (`NodeLaunchExtras`).
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// A seam that answers like the real one will: an error while the `run/` directory is missing or
+/// nothing listens on its socket, else a configuration with a token of its own per launch.
+struct FakeSeam {
+    run_dir: PathBuf,
+    calls: AtomicUsize,
+    next: AtomicUsize,
+    fail_first: AtomicBool,
+    seen: Mutex<Vec<NodeLaunchInfo>>,
+}
+
+impl FakeSeam {
+    fn new(run_dir: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            run_dir: run_dir.to_path_buf(),
+            calls: AtomicUsize::new(0),
+            next: AtomicUsize::new(0),
+            fail_first: AtomicBool::new(false),
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl NodeLaunchExtras for Arc<FakeSeam> {
+    fn prepare(&self, node: &NodeLaunchInfo) -> Result<NodeLaunchExtrasOutput, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.seen.lock().unwrap().push(node.clone());
+        if self.fail_first.swap(false, Ordering::SeqCst) {
+            return Err("transient failure".to_string());
+        }
+        if !self.run_dir.is_dir() {
+            return Err("the bongos server has not started (no run directory)".to_string());
+        }
+        // A stale socket of a dead process refuses the connection and so never counts.
+        UnixStream::connect(self.run_dir.join("bongos.sock"))
+            .map_err(|error| format!("nothing listens on the bongos socket: {error}"))?;
+        let token = format!("token-{}", self.next.fetch_add(1, Ordering::SeqCst));
+        Ok(NodeLaunchExtrasOutput {
+            config: format!(r#"{{"mcpServers":{{"bongos":{{"token":"{token}"}}}}}}"#),
+            args: Vec::new(),
+            env: vec![("BONGOS_MCP_TOKEN".to_string(), token)],
+            guard: None,
+        })
+    }
+}
+
+/// The fake's capabilities with `--mcp-config` in its help.
+fn caps_with_mcp_config() -> Capabilities {
+    let (version, help) = help_of_fake();
+    Capabilities::from_help(
+        &version,
+        &format!("{help}\n  --mcp-config <configs...>\n"),
+        &[],
+    )
+}
+
+fn seam_cli(root: &Path, caps: Capabilities) -> ClaudeCli {
+    let log = root.join("log").to_string_lossy().into_owned();
+    let args = ["--fake-scenario", "confined", "--fake-log", &log];
+    ClaudeCli::check(&command(&args), &ready(caps), &base_env(root)).unwrap()
+}
+
+fn seam_runner(root: &Path, caps: Capabilities, seam: Option<&Arc<FakeSeam>>) -> ClaudeRunner {
+    let runner =
+        ClaudeRunner::new(seam_cli(root, caps), base_env(root)).with_sandbox_probe(no_sandbox());
+    match seam {
+        Some(seam) => runner.with_launch_extras(Arc::new(seam.clone())),
+        None => runner,
+    }
+}
+
+fn finish_all(runner: &mut ClaudeRunner) -> Vec<Finish> {
+    // Polls until every try has finished; a real hang is caught by the test runner's timeout.
+    let mut finished = Vec::new();
+    while !runner.in_flight().is_empty() {
+        finished.extend(runner.poll());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    finished
+}
+
+/// Starts try `try_number` of `triage` and, when it started, waits for it to finish.
+fn launch(
+    runner: &mut ClaudeRunner,
+    root: &Path,
+    try_number: u32,
+    tweak: impl FnOnce(&mut ClaudeNode),
+) -> Result<Finish, Failure> {
+    let mut claude_node = node(&definition(), "triage", root, try_number);
+    tweak(&mut claude_node);
+    runner.start("run-1", &key("triage"), try_number, claude_node)?;
+    Ok(finish_all(runner).pop().unwrap())
+}
+
+fn argv(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join("log/argv"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn listen(run_dir: &Path) -> UnixListener {
+    std::fs::create_dir_all(run_dir).unwrap();
+    UnixListener::bind(run_dir.join("bongos.sock")).unwrap()
+}
+
+fn config_of(root: &Path, try_number: u32) -> PathBuf {
+    root.join(format!("record/nodes/triage/1-{try_number}"))
+        .join(MCP_CONFIG_FILE)
+}
+
+#[test]
+fn the_seam_answering_ok_adds_the_config_and_the_allow_rule_to_the_argv() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    let args = argv(root.path());
+    let config = args.iter().position(|arg| arg == MCP_CONFIG_FLAG).unwrap();
+    assert_eq!(
+        args[config + 1],
+        config_of(root.path(), 1).to_string_lossy()
+    );
+    let allowed = args.iter().position(|arg| arg == "--allowedTools").unwrap();
+    assert_eq!(args[allowed + 3], MCP_ALLOW, "{args:?}");
+    let env = std::fs::read_to_string(root.path().join("log/env")).unwrap();
+    assert!(
+        env.lines().any(|line| line == "BONGOS_MCP_TOKEN=token-0"),
+        "{env}"
+    );
+    assert_eq!(
+        seam.seen.lock().unwrap()[0].try_dir,
+        config_of(root.path(), 1).parent().unwrap()
+    );
+
+    // The seam saying no (nothing listens) adds neither, and the node still runs.
+    drop(_server);
+    std::fs::remove_file(run_dir.join("bongos.sock")).unwrap();
+    let finish = launch(&mut runner, root.path(), 2, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    let args = argv(root.path());
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg == MCP_CONFIG_FLAG || arg == MCP_ALLOW),
+        "{args:?}"
+    );
+    assert!(!config_of(root.path(), 2).exists());
+    // No seam at all is the same as a seam saying no.
+    let mut bare = seam_runner(root.path(), caps_with_mcp_config(), None);
+    let finish = launch(&mut bare, root.path(), 3, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+
+    // The pure argv function: with no allowed tools the rule still gets its flag.
+    let cli = cli(&[], root.path());
+    let mut claude_node = node(&definition(), "triage", root.path(), 1);
+    claude_node.caps.allowed_tools.clear();
+    let extra = vec!["--x".to_string()];
+    let args = cli.args_with(
+        &claude_node,
+        Path::new("/s"),
+        Some((Path::new("/c.json"), &extra)),
+    );
+    let allowed = args.iter().position(|arg| arg == "--allowedTools").unwrap();
+    assert_eq!(args[allowed + 1], MCP_ALLOW);
+    assert!(args.iter().any(|arg| arg == "--x"));
+    assert!(
+        !cli.args(&claude_node, Path::new("/s"))
+            .iter()
+            .any(|arg| arg == MCP_ALLOW)
+    );
+}
+
+#[test]
+fn the_config_file_is_private_and_outside_the_writable_roots() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |node| {
+        node.confinement = Some(job(root.path(), &[]));
+    })
+    .unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    let config = config_of(root.path(), 1);
+    let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("token-0")
+    );
+    let log = confinement_log(root.path());
+    let writable = log
+        .lines()
+        .find_map(|line| line.strip_prefix("writable: "))
+        .unwrap();
+    let config = config.canonicalize().unwrap();
+    for rootdir in writable.split(", ") {
+        assert!(
+            !config.starts_with(rootdir),
+            "{config:?} is under {rootdir}"
+        );
+    }
+}
+
+#[test]
+fn an_error_fails_only_the_nodes_declaring_an_outcome_channel() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    // First use: there is no run directory yet.
+    let finish = launch(&mut runner, root.path(), 1, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+    let refusal = launch(&mut runner, root.path(), 2, |node| {
+        node.outcome_channel = true
+    })
+    .unwrap_err();
+    assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
+    assert!(
+        refusal.detail.starts_with("needs the bongos MCP server: "),
+        "{}",
+        refusal.detail
+    );
+    assert!(runner.in_flight().is_empty());
+
+    // A stale socket of a dead process does not pass the connect check either.
+    std::fs::create_dir_all(&run_dir).unwrap();
+    drop(UnixListener::bind(run_dir.join("bongos.sock")).unwrap());
+    let finish = launch(&mut runner, root.path(), 3, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+    let refusal = launch(&mut runner, root.path(), 4, |node| {
+        node.outcome_channel = true
+    })
+    .unwrap_err();
+    assert!(
+        refusal.detail.contains("nothing listens"),
+        "{}",
+        refusal.detail
+    );
+
+    // With a live server the declaring node starts.
+    std::fs::remove_file(run_dir.join("bongos.sock")).unwrap();
+    let _server = listen(&run_dir);
+    let finish = launch(&mut runner, root.path(), 5, |node| {
+        node.outcome_channel = true
+    })
+    .unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+}
+
+#[test]
+fn excluding_bongos_skips_the_seam() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |node| {
+        node.mcp_exclude = vec!["bongos".to_string()];
+    })
+    .unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert_eq!(seam.calls(), 0);
+    let args = argv(root.path());
+    assert!(!args.iter().any(|arg| arg == MCP_CONFIG_FLAG), "{args:?}");
+    let allowed = args.iter().position(|arg| arg == "--allowedTools").unwrap();
+    let denied = args
+        .iter()
+        .position(|arg| arg == "--disallowedTools")
+        .unwrap();
+    assert!(
+        !args[allowed..denied].contains(&MCP_ALLOW.to_string()),
+        "{args:?}"
+    );
+    // Excluded and declared: the node cannot have its channel.
+    let refusal = launch(&mut runner, root.path(), 2, |node| {
+        node.mcp_exclude = vec!["bongos".to_string()];
+        node.outcome_channel = true;
+    })
+    .unwrap_err();
+    assert!(refusal.detail.contains("mcp_exclude"), "{}", refusal.detail);
+    assert_eq!(seam.calls(), 0);
+}
+
+#[test]
+fn a_cli_without_mcp_config_gives_an_error_only_declared_nodes_feel() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    let mut runner = seam_runner(root.path(), fake_caps(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!argv(root.path()).iter().any(|arg| arg == MCP_CONFIG_FLAG));
+    let refusal = launch(&mut runner, root.path(), 2, |node| {
+        node.outcome_channel = true
+    })
+    .unwrap_err();
+    assert!(
+        refusal.detail.ends_with("claude lacks --mcp-config"),
+        "{}",
+        refusal.detail
+    );
+    assert_eq!(seam.calls(), 0);
+    // `--mcp-config` stays optional: the CLI check still accepts the fake.
+    assert!(!crate::runner_claude::REQUIRED_FLAGS.contains(&MCP_CONFIG_FLAG));
+}
+
+/// What a confined client sees of a `<data dir>/run/` directory, or `None` when the OS sandbox is
+/// not available here. The directory holds a live socket, a stale one (its server is gone), a
+/// file to unlink and nothing else; the sandbox does not list it as writable.
+fn confined_client_of_run_dir() -> Option<String> {
+    let root = TempDir::new().unwrap();
+    let probe = real_sandbox(root.path())?;
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    drop(UnixListener::bind(run_dir.join("stale.sock")).unwrap());
+    std::fs::write(run_dir.join("victim"), "x").unwrap();
+    if run_dir.join("bongos.sock").as_os_str().len() > 100 {
+        eprintln!("skipped: the socket path is too long");
+        return None;
+    }
+    let dir = run_dir.to_string_lossy().into_owned();
+    let finish = run_confined(root.path(), probe, &["--fake-run-dir", &dir], |node| {
+        node.confinement = Some(job(root.path(), &[]));
+    });
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(run_dir.join("victim").exists());
+    assert!(!run_dir.join("new").exists());
+    Some(std::fs::read_to_string(root.path().join("worktree/run-dir-result")).unwrap())
+}
+
+#[test]
+fn a_confined_node_connects_to_the_socket_in_the_run_directory() {
+    let Some(result) = confined_client_of_run_dir() else {
+        return;
+    };
+    assert!(result.lines().any(|line| line == "connect=ok"), "{result}");
+    // A stale socket never connects.
+    assert!(result.lines().any(|line| line == "stale=fail"), "{result}");
+}
+
+#[test]
+fn a_confined_node_cannot_change_the_run_directory() {
+    let Some(result) = confined_client_of_run_dir() else {
+        return;
+    };
+    assert!(result.lines().any(|line| line == "unlink=fail"), "{result}");
+    assert!(result.lines().any(|line| line == "create=fail"), "{result}");
+}
+
+#[test]
+fn a_transient_error_costs_one_launch_and_concurrent_launches_get_distinct_configs() {
+    let root = TempDir::new().unwrap();
+    let run_dir = root.path().join("data/run");
+    let _server = listen(&run_dir);
+    let seam = FakeSeam::new(&run_dir);
+    seam.fail_first.store(true, Ordering::SeqCst);
+    let mut runner = seam_runner(root.path(), caps_with_mcp_config(), Some(&seam));
+    let finish = launch(&mut runner, root.path(), 1, |_| {}).unwrap();
+    assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    assert!(!config_of(root.path(), 1).exists());
+    // The refusal was not cached: two launches at once both ask again and both succeed.
+    for try_number in [2, 3] {
+        let claude_node = node(&definition(), "triage", root.path(), try_number);
+        runner
+            .start("run-1", &key("triage"), try_number, claude_node)
+            .unwrap();
+    }
+    for finish in finish_all(&mut runner) {
+        assert!(finish.outcome.is_ok(), "{:?}", finish.outcome);
+    }
+    assert_eq!(seam.calls(), 3);
+    let first = std::fs::read_to_string(config_of(root.path(), 2)).unwrap();
+    let second = std::fs::read_to_string(config_of(root.path(), 3)).unwrap();
+    assert_ne!(first, second);
+    assert_ne!(config_of(root.path(), 2), config_of(root.path(), 3));
+}
+
+/// The stream of a clean run whose final event has `text` and, when given, a structured output.
+fn stream_of(text: &str, structured: Option<Value>) -> String {
+    let mut result = json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": text,
+        "session_id": SESSION,
+        "total_cost_usd": 0.01,
+    });
+    if let Some(structured) = structured {
+        result["structured_output"] = structured;
+    }
+    format!("{result}\n")
+}
+
+fn classify_text(node: &ClaudeNode, stream: &str) -> Result<Value, bongos_workflow_model::Failure> {
+    classify(
+        &key("triage"),
+        node,
+        "claude",
+        true,
+        stream,
+        "",
+        Exit::Code(0),
+    )
+    .outcome
+}
+
+#[test]
+fn a_fenced_block_after_prose_is_the_result() {
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    let text = "Looks small.\n\n```json\n{\"mode\": \"one-shot\", \"why\": \"tiny\"}\n```\n";
+    let value = classify_text(&node, &stream_of(text, None)).unwrap();
+    assert_eq!(value, json!({ "mode": "one-shot", "why": "tiny" }));
+}
+
+#[test]
+fn a_fenced_result_that_fails_the_schema_names_the_path_and_value() {
+    let root = TempDir::new().unwrap();
+    let node = node(&definition(), "triage", root.path(), 1);
+    let text = "```json\n{\"mode\": \"maybe\", \"why\": \"tiny\"}\n```";
+    let failure = classify_text(&node, &stream_of(text, None)).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::NodeOutputInvalid);
+    assert!(
+        failure.detail.contains("`/mode`") && failure.detail.contains("\"maybe\""),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn engine_fields_pass_the_schema_and_stay_in_the_result() {
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    let plain = classify_text(
+        &node,
+        &stream_of(
+            "",
+            Some(
+                json!({ "mode": "planned", "why": "w", "bongos_stop": { "item": "a", "detail": "b" } }),
+            ),
+        ),
+    );
+    assert!(plain.is_err(), "the plain schema refuses engine fields");
+    node.schema = std::sync::Arc::new(node.schema.with_engine_fields(false).unwrap());
+    let value = classify_text(
+        &node,
+        &stream_of(
+            "",
+            Some(json!({ "mode": "planned", "why": "w", "bongos_stop": { "item": "a", "detail": "b" } })),
+        ),
+    )
+    .unwrap();
+    assert_eq!(value["bongos_stop"], json!({ "item": "a", "detail": "b" }));
+    assert_eq!(value["mode"], "planned");
+}
+
+#[test]
+fn a_fenced_result_node_gets_no_json_schema_flag() {
+    let home = TempDir::new().unwrap();
+    let cli = cli(&[], home.path());
+    let root = TempDir::new().unwrap();
+    let mut node = node(&definition(), "triage", root.path(), 1);
+    assert!(
+        cli.args(&node, Path::new("system.md"))
+            .contains(&"--json-schema".to_string())
+    );
+    node.fenced = true;
+    let args = cli.args(&node, Path::new("system.md"));
+    assert!(!args.contains(&"--json-schema".to_string()));
+    assert!(args.contains(&"--append-system-prompt-file".to_string()));
+}
+
+#[test]
+fn a_routed_effort_is_passed_only_when_the_cli_lists_it() {
+    let root = TempDir::new().unwrap();
+    let definition = definition();
+    let mut claude_node = node(&definition, "triage", root.path(), 1);
+    claude_node.caps.effort = Some("high".to_string());
+    let system = Path::new("/record/system.md");
+    let mut cli = cli(&["--fake-scenario", "success"], root.path());
+    let value_after = |args: &[String]| {
+        args.iter()
+            .position(|arg| arg == "--effort")
+            .map(|at| args[at + 1].clone())
+    };
+    // The fake's help lists no `--effort`.
+    assert_eq!(value_after(&cli.args(&claude_node, system)), None);
+    cli.caps = Capabilities::from_names(cli.caps.version(), &["--effort"], &[]);
+    assert_eq!(
+        value_after(&cli.args(&claude_node, system)).as_deref(),
+        Some("high")
+    );
+    claude_node.caps.effort = None;
+    assert_eq!(value_after(&cli.args(&claude_node, system)), None);
 }

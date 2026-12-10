@@ -38,7 +38,7 @@ use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::{self, Change, Context, Outcome};
 use bongos_work_model::files::content_hash;
 use bongos_work_model::layout::{self, OP_FILE, TASKS_DIR, is_temp_file};
-use bongos_work_model::rules::Refusal;
+use bongos_work_model::rules::{Place, Refusal};
 use bongos_work_model::store::{self as model_store, NEEDS_CONVERSION, WorkTree};
 use db::kvp::KeyValueStore;
 use fs::{Fs, PathEvent, PathEventKind, Watcher};
@@ -287,9 +287,15 @@ impl Drop for Session {
 
 enum Request {
     Write(WriteRequest),
+    /// Run work on a task's files, then read the tree again.
+    Files(FilesRequest),
     /// Read the tree again because a project source changed.
     Refresh,
 }
+
+/// Work on a task's files, run on the writer. It keeps its own result: the writer only says
+/// whether it ran.
+type FilesOp = Box<dyn FnOnce() + Send + 'static>;
 
 struct WriteRequest {
     ctx: Context,
@@ -297,8 +303,35 @@ struct WriteRequest {
     /// definition writer that owns the change.
     attestation: Option<PersonAtKeyboard>,
     command: WorkCommand,
+    /// Runs only when the change was applied, before the tree is read again.
+    files: Option<FilesOp>,
     reply: oneshot::Sender<Result<WriteOutcome, WriteError>>,
 }
+
+struct FilesRequest {
+    task_id: String,
+    op: FilesOp,
+    reply: oneshot::Sender<Result<(), WriteError>>,
+}
+
+/// Wraps `op` so it can run on the writer, leaving its result in the returned slot.
+fn files_op<T, E>(
+    op: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> (FilesOp, Arc<Mutex<Option<Result<T, WriteError>>>>)
+where
+    T: Send + 'static,
+    E: Into<WriteError>,
+{
+    let slot = Arc::new(Mutex::new(None));
+    let op: FilesOp = Box::new({
+        let slot = slot.clone();
+        move || *slot.lock() = Some(op().map_err(Into::into))
+    });
+    (op, slot)
+}
+
+/// Why an op the writer said it ran left no result.
+const FILES_OP_LOST: &str = "the work on the task's files did not finish";
 
 impl EventEmitter<WorkStoreEvent> for WorkStore {}
 
@@ -575,8 +608,90 @@ impl WorkStore {
     /// [`Self::write`], resolving with whether the change was applied or waits to land.
     pub fn write_outcome(
         &mut self,
-        mut ctx: Context,
+        ctx: Context,
         command: impl Fn(&WorkTree, &Context) -> Outcome + Send + 'static,
+        cx: &mut gpui::Context<Self>,
+    ) -> Task<Result<WriteOutcome, WriteError>> {
+        self.queue_write(ctx, Box::new(command), None, cx)
+    }
+
+    /// [`Self::write_outcome`], then `op` on the task's files, on the serial writer with nothing
+    /// in between: `op` runs only when the change was applied, and the tree is read again after
+    /// it, before the writer takes the next request. A refusal, a failure or a change that waits
+    /// to land skips `op` (the result then holds `None`). An error from `op` is returned; the
+    /// applied change is kept and the tree is still read again.
+    pub fn write_with_files<T, E>(
+        &mut self,
+        ctx: Context,
+        command: impl Fn(&WorkTree, &Context) -> Outcome + Send + 'static,
+        op: impl FnOnce() -> Result<T, E> + Send + 'static,
+        cx: &mut gpui::Context<Self>,
+    ) -> Task<Result<(WriteOutcome, Option<T>), WriteError>>
+    where
+        T: Send + 'static,
+        E: Into<WriteError>,
+    {
+        let (op, slot) = files_op(op);
+        let outcome = self.queue_write(ctx, Box::new(command), Some(op), cx);
+        cx.background_spawn(async move {
+            let outcome = outcome.await?;
+            if !matches!(outcome, WriteOutcome::Applied(_)) {
+                return Ok((outcome, None));
+            }
+            let value = slot
+                .lock()
+                .take()
+                .unwrap_or_else(|| Err(WriteError::Failed(FILES_OP_LOST.to_string())))?;
+            Ok((outcome, Some(value)))
+        })
+    }
+
+    /// Runs `op` on the files of the task `task_id` on the serial writer, then reads the tree
+    /// again before the writer takes the next request. Refused, without running `op`, exactly as
+    /// a command on the task would be: by its write guard, or because it is in the old format
+    /// while project repositories are enabled. The context is not recorded anywhere: no command
+    /// runs, so there is no history entry.
+    pub fn write_files<T, E>(
+        &mut self,
+        _ctx: Context,
+        task_id: &str,
+        op: impl FnOnce() -> Result<T, E> + Send + 'static,
+        cx: &mut gpui::Context<Self>,
+    ) -> Task<Result<T, WriteError>>
+    where
+        T: Send + 'static,
+        E: Into<WriteError>,
+    {
+        let Some(session) = &self.session else {
+            return Task::ready(Err(WriteError::Off));
+        };
+        let (op, slot) = files_op(op);
+        let (reply, response) = oneshot::channel();
+        let request = FilesRequest {
+            task_id: task_id.to_string(),
+            op,
+            reply,
+        };
+        if session
+            .requests
+            .unbounded_send(Request::Files(request))
+            .is_err()
+        {
+            return Task::ready(Err(WriteError::Off));
+        }
+        cx.background_spawn(async move {
+            response.await.unwrap_or(Err(WriteError::Off))?;
+            slot.lock()
+                .take()
+                .unwrap_or_else(|| Err(WriteError::Failed(FILES_OP_LOST.to_string())))
+        })
+    }
+
+    fn queue_write(
+        &mut self,
+        mut ctx: Context,
+        command: WorkCommand,
+        files: Option<FilesOp>,
         cx: &mut gpui::Context<Self>,
     ) -> Task<Result<WriteOutcome, WriteError>> {
         let attestation = ctx.take_attestation();
@@ -587,7 +702,8 @@ impl WorkStore {
         let request = WriteRequest {
             ctx,
             attestation,
-            command: Box::new(command),
+            command,
+            files,
             reply,
         };
         if session
@@ -673,6 +789,7 @@ impl WorkStore {
             DoneKind::Reloaded => self.stats.event_reloads += 1,
             DoneKind::Refreshed => self.stats.source_refreshes += 1,
             DoneKind::Ignored => self.stats.ignored_batches += 1,
+            DoneKind::WroteFiles => {}
             DoneKind::Wrote { retries } => {
                 self.stats.retries += retries;
                 if done
@@ -703,6 +820,9 @@ impl WorkStore {
         }
         // After the snapshot, so a caller that awaits the write sees its change.
         if let Some(reply) = done.reply {
+            reply.send();
+        }
+        if let Some(reply) = done.files_reply {
             reply.send();
         }
     }
@@ -739,6 +859,13 @@ impl WorkStore {
         let tree = with_done_holds(tree, &holds);
         *self.done_holds.lock() = holds;
         tree
+    }
+
+    /// Publishes `tree` as the snapshot, as a load does; tests use it to show a state (a pending
+    /// mark, say) that the loader would not produce from files.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn publish_for_test(&mut self, tree: Arc<WorkTree>, cx: &mut gpui::Context<Self>) {
+        self.publish(tree, cx);
     }
 
     fn publish(&mut self, tree: Arc<WorkTree>, cx: &mut gpui::Context<Self>) {
@@ -849,6 +976,7 @@ async fn run(
         job = select_biased! {
             request = requests.next() => match request {
                 Some(Request::Write(request)) => Job::Write(request),
+                Some(Request::Files(request)) => Job::Files(request),
                 Some(Request::Refresh) => Job::Refresh,
                 None => return,
             },
@@ -867,6 +995,7 @@ enum Job {
     Load,
     Events(Vec<PathEvent>),
     Write(WriteRequest),
+    Files(FilesRequest),
     Refresh,
 }
 
@@ -876,6 +1005,7 @@ enum DoneKind {
     Refreshed,
     Ignored,
     Wrote { retries: usize },
+    WroteFiles,
 }
 
 struct Done {
@@ -885,17 +1015,18 @@ struct Done {
     /// The converted old-format projects the tree leaves out, when it read one.
     converted: Option<Vec<ConvertedOld>>,
     reply: Option<Reply>,
+    files_reply: Option<Reply<Result<(), WriteError>>>,
 }
 
 /// The answer to a write that ran. The store sends it after publishing the snapshot; if the
 /// session ended first (the store was disabled while the write ran), dropping it still sends the
 /// real result, so a write that landed never reports `Off`.
-struct Reply {
-    sender: Option<oneshot::Sender<Result<WriteOutcome, WriteError>>>,
-    result: Option<Result<WriteOutcome, WriteError>>,
+struct Reply<R = Result<WriteOutcome, WriteError>> {
+    sender: Option<oneshot::Sender<R>>,
+    result: Option<R>,
 }
 
-impl Reply {
+impl<R> Reply<R> {
     fn send(mut self) {
         self.deliver();
     }
@@ -907,7 +1038,7 @@ impl Reply {
     }
 }
 
-impl Drop for Reply {
+impl<R> Drop for Reply<R> {
     fn drop(&mut self) {
         self.deliver();
     }
@@ -931,15 +1062,17 @@ impl Disk {
     fn run(&mut self, job: Job) -> Done {
         let lock = self.lock.clone();
         let _guard = lock.lock();
+        let read = |disk: &Self, kind| Done {
+            kind,
+            tree: disk.tree.clone(),
+            converted: Some(disk.converted.clone()),
+            reply: None,
+            files_reply: None,
+        };
         match job {
             Job::Load => {
                 self.reload();
-                Done {
-                    kind: DoneKind::Loaded,
-                    tree: self.tree.clone(),
-                    converted: Some(self.converted.clone()),
-                    reply: None,
-                }
+                read(self, DoneKind::Loaded)
             }
             Job::Events(events) => {
                 if self.needs_reload(&events) {
@@ -947,45 +1080,45 @@ impl Disk {
                     // what is there, so nothing more is an echo of it.
                     self.echoes.clear();
                     self.reload();
-                    Done {
-                        kind: DoneKind::Reloaded,
-                        tree: self.tree.clone(),
-                        converted: Some(self.converted.clone()),
-                        reply: None,
-                    }
+                    read(self, DoneKind::Reloaded)
                 } else {
                     Done {
                         kind: DoneKind::Ignored,
                         tree: None,
                         converted: None,
                         reply: None,
+                        files_reply: None,
                     }
                 }
             }
             Job::Refresh => {
                 self.reload();
-                Done {
-                    kind: DoneKind::Refreshed,
-                    tree: self.tree.clone(),
-                    converted: Some(self.converted.clone()),
-                    reply: None,
-                }
+                read(self, DoneKind::Refreshed)
             }
             Job::Write(WriteRequest {
                 ctx,
                 mut attestation,
                 command,
+                mut files,
                 reply,
             }) => {
-                let (result, retries) = self.write(&ctx, &mut attestation, &command);
+                let (result, retries) = self.write(&ctx, &mut attestation, &command, &mut files);
                 Done {
-                    kind: DoneKind::Wrote { retries },
-                    tree: self.tree.clone(),
-                    converted: Some(self.converted.clone()),
                     reply: Some(Reply {
                         sender: Some(reply),
                         result: Some(result),
                     }),
+                    ..read(self, DoneKind::Wrote { retries })
+                }
+            }
+            Job::Files(FilesRequest { task_id, op, reply }) => {
+                let result = self.write_files(&task_id, op);
+                Done {
+                    files_reply: Some(Reply {
+                        sender: Some(reply),
+                        result: Some(result),
+                    }),
+                    ..read(self, DoneKind::WroteFiles)
                 }
             }
         }
@@ -1047,7 +1180,8 @@ impl Disk {
     }
 
     /// Whether `events` name anything other than temporary files, journals, echoes of the
-    /// store's own writes, and anything under a `.git`.
+    /// store's own writes, and anything under a `.git` or under the root's `inbox` directory.
+    /// A rescan always reloads.
     fn needs_reload(&self, events: &[PathEvent]) -> bool {
         events.iter().any(|event| {
             if event.kind == Some(PathEventKind::Rescan) {
@@ -1056,11 +1190,15 @@ impl Disk {
             if !event.path.starts_with(&self.root) {
                 return false;
             }
-            let in_git = event
-                .path
-                .strip_prefix(&self.root)
-                .is_ok_and(|rel| rel.components().any(|c| c.as_os_str() == ".git"));
-            if in_git {
+            let Ok(rel) = event.path.strip_prefix(&self.root) else {
+                return false;
+            };
+            let in_git = rel.components().any(|c| c.as_os_str() == ".git");
+            let in_inbox = rel
+                .components()
+                .next()
+                .is_some_and(|c| c.as_os_str() == "inbox");
+            if in_git || in_inbox {
                 return false;
             }
             let ignored_name = event
@@ -1093,13 +1231,15 @@ impl Disk {
     }
 
     /// Runs `command` against the current tree and writes its change if none of the files it
-    /// replaces changed since they were read; otherwise reloads and applies it again. Returns the
-    /// result and how many times the command was reapplied.
+    /// replaces changed since they were read; otherwise reloads and applies it again. Once the
+    /// change is applied, runs `files` before the tree is read again. Returns the result and how
+    /// many times the command was reapplied.
     fn write(
         &mut self,
         ctx: &Context,
         attestation: &mut Option<PersonAtKeyboard>,
         command: &WorkCommand,
+        files: &mut Option<FilesOp>,
     ) -> (Result<WriteOutcome, WriteError>, usize) {
         if self.tree.is_none() {
             self.reload();
@@ -1115,7 +1255,7 @@ impl Disk {
             };
             if let Some(writer) = self.seams.writers.owner(&tree, &change) {
                 return (
-                    self.write_owned(&*writer, &tree, ctx, attestation, change),
+                    self.write_owned(&*writer, &tree, ctx, attestation, change, files),
                     attempt,
                 );
             }
@@ -1141,6 +1281,11 @@ impl Disk {
                     let result = commands::apply(&self.root, &change);
                     // Even a failed write may have replaced files; remember what is there now.
                     self.echoes.record(&self.root, &change);
+                    if result.is_ok()
+                        && let Some(files) = files.take()
+                    {
+                        files();
+                    }
                     self.reload();
                     let result = result
                         .map(|()| WriteOutcome::Applied(change))
@@ -1163,8 +1308,9 @@ impl Disk {
 }
 
 impl Disk {
-    /// Hands `change` to the definition writer that owns it, then reads the tree again so the
-    /// snapshot shows what the writer did.
+    /// Hands `change` to the definition writer that owns it, runs `files` when the writer applied
+    /// it (not when it waits to land), then reads the tree again so the snapshot shows what the
+    /// writer did.
     fn write_owned(
         &mut self,
         writer: &dyn DefinitionWriter,
@@ -1172,19 +1318,58 @@ impl Disk {
         ctx: &Context,
         attestation: &mut Option<PersonAtKeyboard>,
         change: Change,
+        files: &mut Option<FilesOp>,
     ) -> Result<WriteOutcome, WriteError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(WriteError::Off);
         }
         let result = writer.write(tree, ctx, attestation.take(), change);
+        if matches!(result, Ok(WriteOutcome::Applied(_)))
+            && let Some(files) = files.take()
+        {
+            files();
+        }
         self.reload();
         result
+    }
+
+    /// Runs `op` on the files of the task `task_id`, refused as a command on it would be, then
+    /// reads the tree again.
+    fn write_files(&mut self, task_id: &str, op: FilesOp) -> Result<(), WriteError> {
+        if self.tree.is_none() {
+            self.reload();
+        }
+        let Some(tree) = self.tree.clone() else {
+            return Err(WriteError::Failed(
+                "the work tree is not loaded".to_string(),
+            ));
+        };
+        let place = Place::locate(&tree, task_id).map_err(WriteError::Refused)?;
+        place
+            .task
+            .check_writable()
+            .map_err(|refused| WriteError::Refused(refused.to_string()))?;
+        if place.task.definition.is_none() && self.seams.needs_conversion.load(Ordering::SeqCst) {
+            return Err(WriteError::Refused(old_format_refusal_in(&place.task.dir)));
+        }
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(WriteError::Off);
+        }
+        op();
+        self.reload();
+        Ok(())
     }
 }
 
 /// The refusal of a change to the old-format files while project repositories are enabled.
 pub(crate) fn old_format_refusal(change: &Change) -> String {
-    format!("{}: {NEEDS_CONVERSION}", change.dir.display())
+    old_format_refusal_in(&change.dir)
+}
+
+/// The refusal of any change to the old-format task in `dir` while project repositories are
+/// enabled.
+fn old_format_refusal_in(dir: &Path) -> String {
+    format!("{}: {NEEDS_CONVERSION}", dir.display())
 }
 
 /// Leaves out of `tree` every old-format project, and the old one-offs, that `locations` names
@@ -1469,5 +1654,73 @@ pub(crate) fn reply_for_test(
     Reply {
         sender: Some(sender),
         result: Some(result),
+    }
+}
+
+#[cfg(test)]
+mod needs_reload_tests {
+    use super::*;
+
+    struct NoWatcher;
+
+    impl Watcher for NoWatcher {
+        fn add(&self, _: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn disk(root: &Path) -> Disk {
+        Disk {
+            root: root.to_path_buf(),
+            watcher: Arc::new(NoWatcher),
+            lock: Arc::new(Mutex::new(())),
+            alive: Arc::new(AtomicBool::new(true)),
+            seams: Seams {
+                sources: ProjectSources::default(),
+                writers: DefinitionWriters::default(),
+                needs_conversion: Arc::new(AtomicBool::new(false)),
+                locations: None,
+                done_holds: Arc::default(),
+                done_hold_refreshers: DoneHoldRefreshers::default(),
+            },
+            tree: None,
+            converted: Vec::new(),
+            echoes: Echoes::default(),
+            watched: BTreeSet::new(),
+        }
+    }
+
+    fn reloads(disk: &Disk, path: PathBuf, kind: Option<PathEventKind>) -> bool {
+        disk.needs_reload(&[PathEvent { path, kind }])
+    }
+
+    #[test]
+    fn the_inbox_directory_never_reloads() {
+        let root = PathBuf::from("/work-root");
+        let disk = disk(&root);
+        assert!(!reloads(&disk, root.join("inbox/new/x"), None));
+        assert!(!reloads(&disk, root.join("inbox"), None));
+    }
+
+    #[test]
+    fn siblings_of_the_inbox_and_task_files_reload() {
+        let root = PathBuf::from("/work-root");
+        let disk = disk(&root);
+        assert!(reloads(&disk, root.join("inbox-other/x"), None));
+        assert!(reloads(&disk, root.join("projects/p/task.toml"), None));
+    }
+
+    #[test]
+    fn a_rescan_reloads_even_under_the_inbox() {
+        let root = PathBuf::from("/work-root");
+        let disk = disk(&root);
+        assert!(reloads(
+            &disk,
+            root.join("inbox"),
+            Some(PathEventKind::Rescan)
+        ));
     }
 }

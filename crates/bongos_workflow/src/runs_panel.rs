@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use bongos_workflow_model::RunState;
 use bongos_workflow_model::record::CapReached;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
@@ -23,8 +24,9 @@ use crate::actions::{OFF_MESSAGE, show_toast, workflow};
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{Lifecycle, RunId, RunStatus};
 use crate::outcomes::{self, RunOutcome};
-use crate::run_view::{format_cost, format_ms};
+use crate::run_view::{format_cost, format_ms, unattended_text};
 use crate::runtime::Runner;
+use crate::wait_arrival::{self, RunArrival, with_arrival};
 
 /// The key under which the dock remembers the panel.
 const PANEL_KEY: &str = "RunsPanel";
@@ -49,20 +51,45 @@ pub struct RunRow {
     pub cap_reason: Option<String>,
     /// One chip per outcome the run reported, such as `pr`.
     pub outcomes: Vec<String>,
+    /// The class of the run's failure.
+    pub failure_class: Option<bongos_workflow_model::FailureClass>,
+    /// The problems, one per line, that the start preflight refused the run with.
+    pub refusal: Option<String>,
+    /// What the run waits on the environment for, while it does ([`RunState::attention`]).
+    pub env_wait: Option<String>,
+    /// Whether the run is unattended and why.
+    pub unattended: Option<bongos_workflow_model::UnattendedChoice>,
 }
 
 impl RunRow {
     /// The rows of every run `lifecycle` shows (those it drives, then those it reads for another
     /// process), in start order.
     pub fn all<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<Self> {
+        Self::all_with(lifecycle, &|_| None)
+    }
+
+    /// [`Self::all`] with the wait graph's verdict on each run, from `arrival_of`.
+    pub fn all_with<R: Runner>(
+        lifecycle: &Lifecycle<R>,
+        arrival_of: &dyn Fn(&str) -> Option<RunArrival>,
+    ) -> Vec<Self> {
         lifecycle
             .shown_runs()
             .iter()
-            .filter_map(|run| Self::of(lifecycle, run))
+            .filter_map(|run| Self::of_with(lifecycle, run, arrival_of(run).as_ref()))
             .collect()
     }
 
     pub fn of<R: Runner>(lifecycle: &Lifecycle<R>, run: &str) -> Option<Self> {
+        Self::of_with(lifecycle, run, None)
+    }
+
+    /// [`Self::of`] with the wait graph's verdict on the run appended to its wait text.
+    pub fn of_with<R: Runner>(
+        lifecycle: &Lifecycle<R>,
+        run: &str,
+        arrival: Option<&RunArrival>,
+    ) -> Option<Self> {
         let state = lifecycle.shown_state(run)?;
         let record = lifecycle.shown_record(run)?;
         let checkout = lifecycle.shown_task_checkout(run);
@@ -101,14 +128,34 @@ impl RunRow {
             cost_usd: state.cost_usd,
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             outcomes,
+            failure_class: match &state.ended {
+                Some((_, Some(failure))) => Some(failure.class),
+                _ => None,
+            },
+            refusal: crate::start_preflight::refused_problems(&state),
+            env_wait: with_arrival(env_wait_text(&state), arrival),
+            unattended: record.unattended,
         })
+    }
+
+    /// What the row says of its status: the status, or for a run the start preflight refused,
+    /// the refusal.
+    pub fn status_text(&self) -> String {
+        match &self.refusal {
+            Some(problems) => crate::start_preflight::cancelled_text(problems),
+            None if self.env_wait.is_some() => self.env_wait.clone().unwrap_or_default(),
+            None => match (self.status, self.failure_class) {
+                (RunStatus::Failed, Some(class)) => format!("failed ({})", class.label()),
+                _ => self.status.label().to_string(),
+            },
+        }
     }
 
     /// The row as one line, for the dump and the tests.
     pub fn text(&self) -> String {
         let mut line = format!(
             "{} | {} | {} | {} | {} | {}",
-            self.status.label(),
+            self.status_text(),
             self.task,
             self.todo,
             if self.nodes.is_empty() {
@@ -122,11 +169,24 @@ impl RunRow {
         for chip in &self.outcomes {
             line.push_str(&format!(" [{chip}]"));
         }
+        line.push_str(&format!(" | {}", unattended_text(self.unattended)));
         if let Some(reason) = &self.cap_reason {
             line.push_str(&format!(" | {reason}"));
         }
         line
     }
+}
+
+/// The attention text of a run that waits ([`RunState::attention`]): on the environment, a
+/// prerequisite, a held question, a blocked step or a judge halt. `None` for any other run, whose
+/// status says what it waits for.
+pub fn env_wait_text(state: &RunState) -> Option<String> {
+    if state.cancelled || state.ended.is_some() {
+        return None;
+    }
+    state
+        .attention()
+        .map(|attention| attention.text().to_string())
 }
 
 /// The cap reason `render_row` draws in the warning color, if the run halted on the cost cap.
@@ -139,6 +199,7 @@ fn chip(outcome: &RunOutcome) -> &'static str {
         RunOutcome::Pr { .. } => "pr",
         RunOutcome::Document { .. } => "document",
         RunOutcome::Tasks { .. } => "tasks",
+        RunOutcome::MergedPr { .. } => "merged pr",
     }
 }
 
@@ -285,13 +346,34 @@ impl RunsPanel {
 
     fn all(&self, cx: &App) -> Vec<RunRow> {
         cx.try_global::<WorkflowEngine>()
-            .map(|engine| RunRow::all(&engine.lifecycle()))
+            .map(|engine| {
+                RunRow::all_with(&engine.lifecycle(), &|run| {
+                    wait_arrival::read(engine, run, cx)
+                })
+            })
             .unwrap_or_default()
     }
 
     /// The rows shown now.
     pub fn rows(&self, cx: &App) -> Vec<RunRow> {
         self.filters.apply(&self.all(cx))
+    }
+
+    /// The wait-graph key of the selected run, which `wait: explain` explains.
+    pub fn selected_item(&self, cx: &App) -> Option<String> {
+        self.selected(cx)
+            .map(|run| bongos_wait_graph::ItemRef::Run(run).key())
+    }
+
+    fn explain_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if bongos_wait_graph::explain_requested(cx) {
+            cx.propagate();
+            return;
+        }
+        match self.selected_item(cx) {
+            Some(item) => bongos_wait_graph::request_explain(item, window, cx),
+            None => cx.propagate(),
+        }
     }
 
     pub fn filters(&self) -> &Filters {
@@ -397,7 +479,7 @@ impl RunsPanel {
             .gap_3()
             .when(selected, |line| line.bg(colors.element_selected))
             .child(
-                Label::new(row.status.label())
+                Label::new(row.status_text())
                     .size(LabelSize::Small)
                     .color(status_color),
             )
@@ -409,7 +491,12 @@ impl RunsPanel {
             )
             .child(Label::new(nodes).size(LabelSize::Small))
             .child(Label::new(format_ms(row.elapsed_ms)).size(LabelSize::Small))
-            .child(Label::new(format_cost(row.cost_usd)).size(LabelSize::Small));
+            .child(Label::new(format_cost(row.cost_usd)).size(LabelSize::Small))
+            .child(
+                Label::new(unattended_text(row.unattended))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            );
         if let Some(reason) = cap_label(row) {
             line = line.child(
                 Label::new(reason)
@@ -463,6 +550,11 @@ impl Render for RunsPanel {
             )
             .on_action(
                 cx.listener(|this, _: &menu::Confirm, window, cx| this.open_selected(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &bongos_wait_graph::Explain, window, cx| {
+                    this.explain_selected(window, cx)
+                }),
             )
             .on_key_down(cx.listener(Self::on_key))
             .size_full()

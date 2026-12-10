@@ -10,8 +10,9 @@ use gpui::{KeyBinding, Keymap, Keystroke, TestAppContext};
 use settings::{BaseKeymap, KeybindSource, KeymapFile, KeymapFileLoadResult, Leader};
 
 use super::keybinding_profile_tests::{
-    EDITOR, PANE_TERMINAL, PROMPTS_EDITOR, TERMINAL, VIM_NORMAL, WORKSPACE, command_rows,
-    context_of, first, is_panel_key, keys_of, load_profile, resolve, stack,
+    EDITOR, PANE_TERMINAL, PROMPTS_EDITOR, REVIEW_INPUT, REVIEW_SUBMIT_DIALOG, TERMINAL,
+    VIM_NORMAL, WORKSPACE, command_rows, context_of, first, is_panel_key, keys_of, load_profile,
+    resolve, stack,
 };
 use super::tests::init_keymap_test;
 
@@ -25,11 +26,41 @@ const PROMPTS_VIM_NORMAL: [&str; 3] = [
     "Editor mode=full prompts vim_mode=normal vim_operator=none VimControl",
 ];
 
+/// The review note editor in vim's normal mode.
+const REVIEW_INPUT_VIM_NORMAL: [&str; 5] = [
+    "Workspace",
+    "Pane",
+    "ReviewDiff",
+    "Editor mode=full",
+    "Editor mode=auto_height ReviewInput vim_mode=normal vim_operator=none VimControl",
+];
+
+/// The summary editor of the submit dialog in vim's normal mode.
+const REVIEW_SUBMIT_DIALOG_VIM_NORMAL: [&str; 4] = [
+    "Workspace",
+    "Modal",
+    "ReviewSubmitDialog",
+    "Editor mode=full vim_mode=normal vim_operator=none VimControl",
+];
+
+/// A freeform diagram canvas, where the align and distribute rows live.
+const FREEFORM_CANVAS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform"];
+
+/// The same canvas with the context the Vim `space` leader row names; the canvas is no editor, so
+/// the model has it carry `VimControl` itself.
+const FREEFORM_CANVAS_VIM: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform VimControl"];
+
 /// The contexts a derived row is resolved in: the plain stack, and the stack in vim's normal mode.
 fn stacks_of(context: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     match context {
         "Workspace" => Some((&WORKSPACE, &VIM_NORMAL)),
+        "Editor" => Some((&EDITOR, &VIM_NORMAL)),
         "Editor && prompts" => Some((&PROMPTS_EDITOR, &PROMPTS_VIM_NORMAL)),
+        "DiagramCanvas && freeform" => Some((&FREEFORM_CANVAS, &FREEFORM_CANVAS_VIM)),
+        "ReviewInput" => Some((&REVIEW_INPUT, &REVIEW_INPUT_VIM_NORMAL)),
+        "ReviewSubmitDialog > Editor" => {
+            Some((&REVIEW_SUBMIT_DIALOG, &REVIEW_SUBMIT_DIALOG_VIM_NORMAL))
+        }
         _ => None,
     }
 }
@@ -38,7 +69,6 @@ fn stacks_of(context: &str) -> Option<(&'static [&'static str], &'static [&'stat
 /// leading `ctrl` reads as `cmd` on macOS), the contexts it resolves in and the command it runs.
 const VSCODE_KEYS: &[(&str, &[&str], &str)] = &[
     ("ctrl-p", &WORKSPACE, "file_finder::Toggle"),
-    ("ctrl-shift-p", &WORKSPACE, "command_palette::Toggle"),
     ("ctrl-d", &EDITOR, "editor::SelectNext"),
     ("alt-up", &EDITOR, "editor::MoveLineUp"),
     ("alt-down", &EDITOR, "editor::MoveLineDown"),
@@ -66,6 +96,15 @@ const EXCEPTIONS: &[Exception] = &[
         macos_action: "workspace::ActivatePane",
         why: "the Linux `Pane` context binds `alt-1` to its own item, so the terminal row \
               restores the way out; macOS already has `cmd-1`",
+    },
+    Exception {
+        what: "Command palette: `ctrl-shift-p` / `cmd-shift-p`",
+        linux_key: "ctrl-shift-p",
+        macos_key: "cmd-shift-p",
+        linux_action: "minibuffer::Open",
+        macos_action: "command_palette::Toggle",
+        why: "Linux and Windows open the minibuffer, which opens the same command palette and \
+              also replaces a dialog that is open; macOS keeps the stock palette key",
     },
     Exception {
         what: "Terminal: `ctrl-k` / `cmd-k`",
@@ -380,6 +419,11 @@ fn rules_text(cx: &TestAppContext) -> String {
          `escape` reach the shell. The one way out is `alt-1` (`cmd-1` on macOS), which \
          focuses the first editor pane. Chat terminals follow the same rule. Commands from a \
          terminal go through the command palette (`ctrl-shift-p`, `cmd-shift-p`).\n\
+         - **The minibuffer key.** `ctrl-shift-p` (`C-S-p`) opens the minibuffer under Emacs, \
+         Vim and VS Code on Linux and Windows, in the workspace and in a terminal; macOS keeps \
+         `cmd-shift-p` for the command palette. `alt-x` and `:` open it too where they are \
+         bound. A dialog open in the `modal` minibuffer style is replaced by the palette; a \
+         prompt in the strip answers that a command used the minibuffer while in it.\n\
          - **Panel keys.** The single keys of the bongos panels live in the specific overrides \
          files (`assets/keymaps/specific-overrides.json` and `specific-overrides-macos.json`), \
          which every profile loads after its base keymap, so they work under every profile. A \
@@ -425,6 +469,14 @@ fn emacs_sources() -> [String; 2] {
 fn render_current(cx: &TestAppContext) -> Rendered {
     let sources = emacs_sources();
     render_page([&sources[0], &sources[1]], cx)
+}
+
+/// The page rendered from the keymaps and the checked-in file, for the tests of other keymaps.
+pub(super) fn rendered_and_checked_in(cx: &TestAppContext) -> (String, String) {
+    let rendered = render_current(cx);
+    assert!(rendered.problems.is_empty(), "{:#?}", rendered.problems);
+    let checked_in = std::fs::read_to_string(page_path()).unwrap_or_default();
+    (rendered.page, checked_in)
 }
 
 #[gpui::test]
@@ -501,12 +553,17 @@ async fn every_command_is_registered_and_not_hidden_by_the_palette_filter(cx: &m
             let registered = cx.all_action_names().to_vec();
             let filter = command_palette_hooks::CommandPaletteFilter::try_global(cx)
                 .expect("the command palette filter is set");
+            let until_enabled = bongos_workflow::unattended_action_types();
             for row in &rows {
                 let name = row.action().name();
                 assert!(
                     registered.contains(&name),
                     "platform {index}: {name} is not a registered action"
                 );
+                // Actions of unattended runs stay hidden until that setting is on.
+                if until_enabled.contains(&row.action().type_id()) {
+                    continue;
+                }
                 assert!(
                     !filter.is_hidden(row.action()),
                     "platform {index}: {name} is hidden from the command palette"

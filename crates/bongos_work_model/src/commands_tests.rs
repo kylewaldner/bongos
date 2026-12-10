@@ -67,6 +67,21 @@ fn new_child_under_a_group_gets_the_default_todos_and_a_history_entry() {
     );
 }
 
+#[test]
+fn a_new_review_leaf_gets_the_prepare_and_review_todos() {
+    let t = tree(vec![pr_ship("a")]);
+    let new = NewTask {
+        kind: Some(Kind::Review),
+        ..goal("Review the proration change")
+    };
+    let change = new_child(&t, &ctx(), &id_of(&t, "p"), new).unwrap();
+    let file = change.file().unwrap();
+    assert_eq!(file.kind, Kind::Review);
+    let names: Vec<&str> = file.todos.iter().map(|todo| todo.name.as_str()).collect();
+    assert_eq!(names, ["prepare", "review"]);
+    assert_eq!(kind_name(Kind::Review), "review");
+}
+
 fn refusal(outcome: Outcome) -> String {
     outcome.expect_err("the command should be refused")
 }
@@ -336,19 +351,42 @@ fn edge_commands() {
     let (a, b, c) = (id_of(&t, "a"), id_of(&t, "b"), id_of(&t, "c"));
 
     let change = accept(&mut t, |t| {
-        add_edge(t, &ctx(), &b, &a, EdgeKind::StackedOn, None)
+        add_edge(
+            t,
+            &ctx(),
+            &b,
+            &a,
+            EdgeKind::StackedOn,
+            None,
+            EdgeScope::Siblings,
+        )
     });
     assert_eq!(
         change.entry.detail.as_deref(),
         Some("stacked on a (review)")
     );
     let change = accept(&mut t, |t| {
-        add_edge(t, &ctx(), &c, &a, EdgeKind::After, None)
+        add_edge(
+            t,
+            &ctx(),
+            &c,
+            &a,
+            EdgeKind::After,
+            None,
+            EdgeScope::Siblings,
+        )
     });
     assert_eq!(change.entry.detail.as_deref(), Some("after a (merged)"));
 
     accept(&mut t, |t| {
-        set_unblock_point(t, &ctx(), &b, "a", UnblockPoint::Implemented)
+        set_unblock_point(
+            t,
+            &ctx(),
+            &b,
+            "a",
+            UnblockPoint::Implemented,
+            EdgeScope::Siblings,
+        )
     });
     assert_eq!(
         find(&t, "b")
@@ -362,7 +400,14 @@ fn edge_commands() {
         UnblockPoint::Implemented
     );
     assert_eq!(
-        refusal(set_unblock_point(&t, &ctx(), &b, "c", UnblockPoint::Merged)),
+        refusal(set_unblock_point(
+            &t,
+            &ctx(),
+            &b,
+            "c",
+            UnblockPoint::Merged,
+            EdgeScope::Siblings
+        )),
         "b has no edge to c"
     );
 
@@ -401,11 +446,13 @@ fn edge_commands() {
     accept(&mut t, |t| retarget(t, &ctx(), &b, Retarget::Main));
     assert!(find(&t, "b").file.as_ref().unwrap().stacked_on.is_none());
 
-    accept(&mut t, |t| remove_edge(t, &ctx(), &c, "a"));
+    accept(&mut t, |t| {
+        remove_edge(t, &ctx(), &c, "a", EdgeScope::Siblings)
+    });
     assert!(find(&t, "c").file.as_ref().unwrap().after.is_empty());
     // A broken edge, naming no sibling, can be removed.
     let t = tree(vec![after(pr_ship("x"), "gone", UnblockPoint::Merged)]);
-    assert!(remove_edge(&t, &ctx(), &id_of(&t, "x"), "gone").is_ok());
+    assert!(remove_edge(&t, &ctx(), &id_of(&t, "x"), "gone", EdgeScope::Siblings).is_ok());
 }
 
 #[test]
@@ -456,15 +503,16 @@ fn every_command_refuses_a_task_with_an_invalid_file() {
         todo_move(&t, &c, &a, 0, 1),
         todo_set_workflow(&t, &c, &a, 0, Some("w".to_string())),
         todo_set_role(&t, &c, &a, 1, None),
+        todo_mark_not_a_dependency(&t, &c, &a, 0, "x"),
         todo_start(&t, &c, &a, None),
         close(&t, &c, &a),
         drop_task(&t, &c, &a, true),
         reopen(&t, &c, &a),
         set_result(&t, &c, &a, result),
         clear_result(&t, &c, &a),
-        add_edge(&t, &c, &a, &b, EdgeKind::After, None),
-        remove_edge(&t, &c, &a, "b"),
-        set_unblock_point(&t, &c, &a, "b", UnblockPoint::Merged),
+        add_edge(&t, &c, &a, &b, EdgeKind::After, None, EdgeScope::Siblings),
+        remove_edge(&t, &c, &a, "b", EdgeScope::Siblings),
+        set_unblock_point(&t, &c, &a, "b", UnblockPoint::Merged, EdgeScope::Siblings),
         set_merge_ship(&t, &c, &a, Some(false)),
         retarget(&t, &c, &a, Retarget::Main),
         clear_rebase(&t, &c, &a, "9ac0"),
@@ -651,4 +699,114 @@ fn history_beyond_the_limit_moves_to_history_old() {
     assert_eq!(old.history.len(), 5);
     assert_eq!(old.history[0].event, "project created");
     assert!(!layout::op_file(dir).exists());
+}
+
+fn extra_of(key: &str, value: &str) -> toml::Table {
+    let mut extra = toml::Table::new();
+    extra.insert(key.to_string(), toml::Value::String(value.to_string()));
+    extra
+}
+
+#[test]
+fn no_docs_home_reads_as_git() {
+    assert_eq!(effective_docs_home(None), DocsHomeKind::Git);
+    let file = ProjectFile::new("p");
+    assert_eq!(effective_docs_home(Some(&file)), DocsHomeKind::Git);
+    let mut file = ProjectFile::new("p");
+    file.docs_home = Some(DocsHome::Notion {
+        page: "https://www.notion.so/Docs-0123".to_string(),
+        extra: toml::Table::new(),
+    });
+    assert_eq!(
+        effective_docs_home(Some(&file)),
+        DocsHomeKind::Notion {
+            root: Some("https://www.notion.so/Docs-0123".to_string())
+        }
+    );
+    file.docs_home = Some(DocsHome::Notion {
+        page: String::new(),
+        extra: toml::Table::new(),
+    });
+    assert_eq!(
+        effective_docs_home(Some(&file)),
+        DocsHomeKind::Notion { root: None }
+    );
+}
+
+#[test]
+fn set_docs_home_keeps_extra_across_a_round_trip() {
+    let mut t = tree(vec![]);
+    t.projects[0].file.as_mut().unwrap().docs_home = Some(DocsHome::Git {
+        path: "docs".to_string(),
+        extra: extra_of("mirror", "m"),
+    });
+    let notion = DocsHome::Notion {
+        page: "root".to_string(),
+        extra: toml::Table::new(),
+    };
+    let change = set_docs_home(&t, &ctx(), "p", notion).unwrap();
+    assert_eq!(change.entry.event, "docs home: notion");
+    let file = change.project_file().unwrap().clone();
+    assert_eq!(
+        file.docs_home,
+        Some(DocsHome::Notion {
+            page: "root".to_string(),
+            extra: extra_of("mirror", "m"),
+        })
+    );
+    assert_eq!(change.file().unwrap().history.last(), Some(&change.entry));
+    t.projects[0].file = Some(file);
+    let git = DocsHome::Git {
+        path: "docs".to_string(),
+        extra: toml::Table::new(),
+    };
+    let change = set_docs_home(&t, &ctx(), "p", git).unwrap();
+    assert_eq!(change.entry.event, "docs home: git");
+    assert_eq!(
+        change.project_file().unwrap().docs_home,
+        Some(DocsHome::Git {
+            path: "docs".to_string(),
+            extra: extra_of("mirror", "m"),
+        })
+    );
+}
+
+#[test]
+fn set_docs_home_unchanged_leaves_the_project_file_byte_identical() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let tree = load(root);
+    let change = project_new(
+        &tree,
+        &ctx(),
+        NewProject {
+            title: "Invoicing".to_string(),
+            repositories: Vec::new(),
+        },
+    )
+    .unwrap();
+    apply(root, &change).unwrap();
+    let tree = reload(root, &tree);
+    let home = DocsHome::Notion {
+        page: "root".to_string(),
+        extra: extra_of("k", "v"),
+    };
+    apply(
+        root,
+        &set_docs_home(&tree, &ctx(), "invoicing", home.clone()).unwrap(),
+    )
+    .unwrap();
+    let tree = reload(root, &tree);
+    let path = layout::project_file(&layout::project_dir(root, "invoicing"));
+    let before = fs::read(&path).unwrap();
+    assert!(
+        set_docs_home(&tree, &ctx(), "invoicing", home)
+            .unwrap_err()
+            .contains("already")
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let file = tree.projects[0].file.as_ref().unwrap();
+    let text = io::serialize_project(file).unwrap();
+    let again = io::serialize_project(&io::parse_project(&text).unwrap()).unwrap();
+    assert_eq!(text, again);
 }

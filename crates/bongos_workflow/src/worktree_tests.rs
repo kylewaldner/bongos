@@ -1301,6 +1301,7 @@ async fn an_old_record_without_a_git_directory_is_filled_in(cx: &mut TestAppCont
         branch: run.branch.clone(),
         git_dir,
         loop_bound: None,
+        trees: Vec::new(),
     };
     let migrated = attempt_worktree(&attempt(None), &fixture.task).unwrap();
     assert_eq!(migrated, run);
@@ -1324,6 +1325,7 @@ async fn an_old_record_whose_git_file_names_an_untrusted_directory_refuses(
         branch: run.branch.clone(),
         git_dir: None,
         loop_bound: None,
+        trees: Vec::new(),
     };
     // A directory that is not under the repository's `worktrees/`.
     let marker = fixture.root.join("fsmonitor-ran");
@@ -1358,6 +1360,7 @@ async fn an_old_record_whose_worktree_is_gone_still_loads(cx: &mut TestAppContex
         branch: "bongos/workflow-gone".to_string(),
         git_dir: None,
         loop_bound: None,
+        trees: Vec::new(),
     };
     let run = attempt_worktree(&attempt, &fixture.task).unwrap();
     assert_eq!(run.path, gone);

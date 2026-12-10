@@ -7,9 +7,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::Spanned;
+
+use crate::failure::{FailureClass, FailureWait};
+use crate::schema::OutputSchema;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -24,12 +28,30 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "defaults",
     "nodes",
     "ends",
+    "graph_edits",
+    "mcp_scope",
+    "failure_reasons",
+    "result",
+    "verify",
+    "judge",
+    "heal",
 ];
+const HEAL_KEYS: &[&str] = &[
+    "enabled",
+    "max_per_job",
+    "same_key_limit",
+    "fix_rounds",
+    "timeout_minutes",
+    "rerun",
+    "review",
+];
+const HEAL_REVIEW_KEYS: &[&str] = &["rounds", "tier"];
 const NODE_KEYS: &[&str] = &[
     "kind",
     "purpose",
     "prompt",
     "output",
+    "output_schema",
     "routes",
     "join",
     "script",
@@ -47,6 +69,11 @@ const NODE_KEYS: &[&str] = &[
     "max_cost_usd",
     "max_minutes",
     "retries",
+    "needs",
+    "outcome_channel",
+    "tier",
+    "step_kind",
+    "risk",
 ];
 const END_KEYS: &[&str] = &["kind", "outcomes", "reason"];
 
@@ -166,6 +193,242 @@ pub struct Definition {
     pub nodes: Vec<Node>,
     pub ends: Vec<End>,
     pub unknown_keys: Vec<UnknownKey>,
+    /// The `[graph_edits]` table; `None` when absent, which means [`Scope::None`].
+    pub graph_edits: Option<GraphEditsDecl>,
+    /// `mcp_scope`: how far the IDE MCP server's tools reach for this workflow's sessions.
+    pub mcp_scope: McpScope,
+    /// The `[failure_reasons]` table: reasons this workflow adds, in line order.
+    pub failure_reasons: Vec<FailureReasonDecl>,
+    /// How a Claude agent node hands its result back (`result`).
+    pub result: ResultMode,
+    /// The `[verify]` table: what checks an unattended run's success end besides the engine's
+    /// own checks; `None` when absent.
+    pub verify: Option<VerifyDecl>,
+    /// `judge = true | false`: whether a judge reads an unattended run's success end after its
+    /// checks passed; `None` when unset (the user setting `unattended_runs.judge` decides).
+    pub judge: Option<bool>,
+    /// The `[heal]` table: bounds a definition sets for healing its runs; `None` when absent.
+    pub heal: Option<HealDecl>,
+}
+
+/// The reach of the IDE MCP server for a workflow's sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum McpScope {
+    /// The run's own task (the default).
+    #[default]
+    Task,
+    /// The run's whole project.
+    Project,
+}
+
+impl McpScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            McpScope::Task => "task",
+            McpScope::Project => "project",
+        }
+    }
+}
+
+/// How a node reports its outcome to the engine, from `outcome_channel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutcomeChannel {
+    /// The node's session calls the `report_outcome` tool; a try that ends without a report
+    /// fails.
+    ReportOutcome,
+}
+
+impl OutcomeChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutcomeChannel::ReportOutcome => "report_outcome",
+        }
+    }
+}
+
+/// The `[heal]` table of a workflow: every key optional, none defaulted here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealDecl {
+    pub enabled: Option<Located<bool>>,
+    pub max_per_job: Option<Located<u32>>,
+    pub same_key_limit: Option<Located<u32>>,
+    pub fix_rounds: Option<Located<u32>>,
+    pub timeout_minutes: Option<Located<u32>>,
+    pub rerun: Option<Located<bool>>,
+    /// The `[heal.review]` table, located at its header.
+    pub review: Option<Located<HealReviewDecl>>,
+}
+
+/// The `[heal.review]` table: every key optional, none defaulted here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealReviewDecl {
+    pub rounds: Option<Located<u32>>,
+    pub tier: Option<Located<String>>,
+}
+
+#[derive(Deserialize)]
+struct RawHeal {
+    #[serde(default)]
+    enabled: Option<Spanned<bool>>,
+    #[serde(default)]
+    max_per_job: Option<Spanned<u32>>,
+    #[serde(default)]
+    same_key_limit: Option<Spanned<u32>>,
+    #[serde(default)]
+    fix_rounds: Option<Spanned<u32>>,
+    #[serde(default)]
+    timeout_minutes: Option<Spanned<u32>>,
+    #[serde(default)]
+    rerun: Option<Spanned<bool>>,
+    #[serde(default)]
+    review: Option<Spanned<RawHealReview>>,
+}
+
+#[derive(Deserialize)]
+struct RawHealReview {
+    #[serde(default)]
+    rounds: Option<Spanned<u32>>,
+    #[serde(default)]
+    tier: Option<Spanned<String>>,
+}
+
+fn convert_heal(decl: Spanned<RawHeal>, lines: &LineIndex) -> HealDecl {
+    let raw = decl.into_inner();
+    HealDecl {
+        enabled: raw.enabled.map(|value| located(value, lines)),
+        max_per_job: raw.max_per_job.map(|value| located(value, lines)),
+        same_key_limit: raw.same_key_limit.map(|value| located(value, lines)),
+        fix_rounds: raw.fix_rounds.map(|value| located(value, lines)),
+        timeout_minutes: raw.timeout_minutes.map(|value| located(value, lines)),
+        rerun: raw.rerun.map(|value| located(value, lines)),
+        review: raw.review.map(|review| {
+            let line = lines.line_of(&review);
+            let review = review.into_inner();
+            Located {
+                value: HealReviewDecl {
+                    rounds: review.rounds.map(|value| located(value, lines)),
+                    tier: review.tier.map(|value| located(value, lines)),
+                },
+                line,
+            }
+        }),
+    }
+}
+
+/// The `[verify]` table of a workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyDecl {
+    /// `program = "<script>"`: a Python script, relative to the workflow's directory, run at a
+    /// success end as a program step whose result names its `verdict` (`pass`, `fail` or
+    /// `no_verdict`) and may give a `summary`.
+    pub program: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawVerify {
+    #[serde(default)]
+    program: Option<String>,
+}
+
+/// How an agent's result reaches the engine (`result`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ResultMode {
+    /// The CLI's structured output (`--json-schema`); the default.
+    #[default]
+    Structured,
+    /// No `--json-schema`: the prompt ends with the schema and asks for one fenced json block.
+    Fenced,
+}
+
+/// One reason declared in `[failure_reasons]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailureReasonDecl {
+    pub name: String,
+    pub line: usize,
+    pub class: FailureClass,
+    /// What an environment failure of this reason does; only valid with the environment class.
+    pub wait: Option<FailureWait>,
+}
+
+/// Which tasks a workflow's graph edits may touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// No graph edits (the default).
+    None,
+    /// The run's task and its descendants.
+    OwnSubtree,
+    /// Every task of the run's project.
+    OwnProject,
+    /// Exactly the projects listed in `projects`.
+    Projects,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::None => "none",
+            Scope::OwnSubtree => "own-subtree",
+            Scope::OwnProject => "own-project",
+            Scope::Projects => "projects",
+        }
+    }
+}
+
+/// When a node's graph edits land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandAt {
+    /// At the end of each node (the default).
+    Step,
+    /// Once, when the run reaches a success end.
+    RunEnd,
+}
+
+impl LandAt {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LandAt::Step => "step",
+            LandAt::RunEnd => "run-end",
+        }
+    }
+}
+
+/// The parsed `[graph_edits]` table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphEditsDecl {
+    /// The line of the `[graph_edits]` header.
+    pub line: usize,
+    pub scope: Located<Scope>,
+    pub projects: Vec<Located<String>>,
+    pub land_at: LandAt,
+}
+
+impl GraphEditsDecl {
+    /// The sha256 (lowercase hex) of the table's canonical text, which does not depend on
+    /// spacing, comments or key order in the file.
+    pub fn digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        let mut text = format!("[graph_edits]\nscope = {:?}\n", self.scope.value.as_str());
+        if !self.projects.is_empty() {
+            let projects = self
+                .projects
+                .iter()
+                .map(|project| format!("{:?}", project.value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(text, "projects = [{projects}]");
+        }
+        let _ = writeln!(text, "land_at = {:?}", self.land_at.as_str());
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            })
+    }
 }
 
 impl Definition {
@@ -243,6 +506,50 @@ pub enum AgentKind {
     Codex,
 }
 
+/// What a step does, which model routing reads (`step_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Triage,
+    EditDocs,
+    EditCode,
+    Review,
+    Judge,
+    Heal,
+}
+
+impl StepKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepKind::Triage => "triage",
+            StepKind::EditDocs => "edit_docs",
+            StepKind::EditCode => "edit_code",
+            StepKind::Review => "review",
+            StepKind::Judge => "judge",
+            StepKind::Heal => "heal",
+        }
+    }
+}
+
+/// How much a step's mistakes cost, which model routing reads (`risk`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Low,
+    Normal,
+    High,
+}
+
+impl Risk {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::Low => "low",
+            Risk::Normal => "normal",
+            Risk::High => "high",
+        }
+    }
+}
+
 /// The keys a node may set and `[defaults]` supplies to every node.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
@@ -292,10 +599,27 @@ pub struct Node {
     pub with: toml::Table,
     pub permissions: Option<Permissions>,
     pub output: Vec<OutputField>,
+    /// `output_schema`: a schema file in the definition directory, instead of `output`.
+    pub output_schema: Option<Located<String>>,
+    /// The node's one result schema document, compiled at load. A node with `output_schema` holds
+    /// an empty placeholder until the loader reads the file ([`crate::schema::document`]).
+    pub schema: Arc<OutputSchema>,
     pub routes: Vec<Route>,
     pub join: Option<Join>,
     pub gate: Option<Gate>,
     pub polls: Option<Polls>,
+    /// `needs`: the pools the node's try waits for before it starts, as written (a pool name, a
+    /// `{ pool, mode, count }` table, or an array of them). The pools feature reads it; without
+    /// it, validation refuses a node that has it, so it is never silently ignored.
+    pub needs: Option<Located<toml::Value>>,
+    /// `outcome_channel`: how the node reports its outcome; `None` when not declared.
+    pub outcome_channel: Option<Located<OutcomeChannel>>,
+    /// `tier`: a tier name of the routing table, or `auto` to let the rules choose.
+    pub tier: Option<Located<String>>,
+    /// `step_kind`: what the step does, for model routing.
+    pub step_kind: Option<Located<StepKind>>,
+    /// `risk`: how much the step's mistakes cost, for model routing.
+    pub risk: Option<Located<Risk>>,
     pub settings: Settings,
 }
 
@@ -385,6 +709,12 @@ pub enum FieldType {
     Path,
     Number,
     List(ItemType),
+    /// Any other value of a file schema, kept as JSON in `result.json`: never routable, never an
+    /// outcome and not editable. It cannot be declared in `output`.
+    Data,
+    /// A batch of graph operations (`{ "project"?, "ops": [...] }`), kept as JSON. It is never
+    /// routable, an outcome or editable.
+    GraphEdits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -401,6 +731,9 @@ pub enum Outcome {
     Pr,
     Document,
     Tasks,
+    /// A pull request the run claims is merged: a success end checks it is (`gh pr view`).
+    #[serde(rename = "merged_pr")]
+    MergedPr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -470,6 +803,38 @@ struct RawDefinition {
     nodes: HashMap<String, Spanned<RawNode>>,
     #[serde(default)]
     ends: HashMap<String, Spanned<RawEnd>>,
+    #[serde(default)]
+    graph_edits: Option<Spanned<RawGraphEdits>>,
+    #[serde(default)]
+    mcp_scope: Option<Spanned<String>>,
+    #[serde(default)]
+    failure_reasons: HashMap<String, Spanned<RawFailureReason>>,
+    #[serde(default)]
+    result: Option<Spanned<String>>,
+    #[serde(default)]
+    verify: Option<Spanned<RawVerify>>,
+    #[serde(default)]
+    judge: Option<bool>,
+    #[serde(default)]
+    heal: Option<Spanned<RawHeal>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFailureReason {
+    class: String,
+    #[serde(default)]
+    wait: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawGraphEdits {
+    #[serde(default)]
+    scope: Option<Spanned<String>>,
+    #[serde(default)]
+    projects: Option<Vec<Spanned<String>>>,
+    #[serde(default)]
+    land_at: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -561,11 +926,17 @@ struct RawNode {
     permissions: Option<Spanned<Permissions>>,
     #[serde(default)]
     output: HashMap<String, Spanned<RawField>>,
+    output_schema: Option<Spanned<String>>,
     #[serde(default)]
     routes: Vec<Spanned<RawRoute>>,
     join: Option<Spanned<Join>>,
     gate: Option<Spanned<RawGate>>,
     polls: Option<Polls>,
+    needs: Option<Spanned<toml::Value>>,
+    outcome_channel: Option<Spanned<String>>,
+    tier: Option<Spanned<String>>,
+    step_kind: Option<Spanned<StepKind>>,
+    risk: Option<Spanned<Risk>>,
     agent: Option<Spanned<AgentKind>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
@@ -596,6 +967,8 @@ struct RawField {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum RawFieldType {
+    #[serde(rename = "graph_edits")]
+    GraphEdits,
     Choice,
     Text,
     Path,
@@ -731,6 +1104,58 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         instances = Some(1);
     }
 
+    let graph_edits = raw
+        .graph_edits
+        .map(|decl| convert_graph_edits(decl, &lines))
+        .transpose()?;
+
+    let mcp_scope = match raw.mcp_scope {
+        None => McpScope::Task,
+        Some(scope) => {
+            let scope = located(scope, &lines);
+            match scope.value.as_str() {
+                "task" => McpScope::Task,
+                "project" => McpScope::Project,
+                other => {
+                    return Err(ParseError {
+                        line: scope.line,
+                        message: format!("unknown mcp_scope '{other}'; use task or project"),
+                    });
+                }
+            }
+        }
+    };
+
+    let mut failure_reasons = raw
+        .failure_reasons
+        .into_iter()
+        .map(|(name, decl)| convert_failure_reason(name, decl, &lines))
+        .collect::<Result<Vec<_>, _>>()?;
+    failure_reasons.sort_by_key(|decl| (decl.line, decl.name.clone()));
+
+    let result = match raw.result.as_ref().map(|mode| mode.get_ref().as_str()) {
+        None | Some("structured") => ResultMode::Structured,
+        Some("fenced") => ResultMode::Fenced,
+        Some(other) => {
+            let line = raw.result.as_ref().map_or(1, |mode| lines.line_of(mode));
+            return Err(ParseError {
+                line,
+                message: format!("unknown result '{other}'; use structured or fenced"),
+            });
+        }
+    };
+
+    let verify = raw.verify.map(|decl| {
+        let line = lines.line_of(&decl);
+        VerifyDecl {
+            program: decl
+                .into_inner()
+                .program
+                .filter(|program| !program.trim().is_empty()),
+            line,
+        }
+    });
+
     Ok(Definition {
         schema: *raw.schema.get_ref(),
         name: raw.name,
@@ -744,6 +1169,139 @@ pub fn parse(text: &str) -> Result<Definition, ParseError> {
         nodes: nodes.into_iter().map(|(_, node)| node).collect(),
         ends: ends.into_iter().map(|(_, end)| end).collect(),
         unknown_keys,
+        graph_edits,
+        mcp_scope,
+        failure_reasons,
+        result,
+        verify,
+        judge: raw.judge,
+        heal: raw.heal.map(|decl| convert_heal(decl, &lines)),
+    })
+}
+
+fn convert_failure_reason(
+    name: String,
+    decl: Spanned<RawFailureReason>,
+    lines: &LineIndex,
+) -> Result<FailureReasonDecl, ParseError> {
+    let line = lines.line_of(&decl);
+    let raw = decl.into_inner();
+    let class = match raw.class.as_str() {
+        "task" => FailureClass::Task,
+        "environment" => FailureClass::Environment,
+        "definition" => FailureClass::Definition,
+        other => {
+            return Err(ParseError {
+                line,
+                message: format!(
+                    "failure reason '{name}': unknown class '{other}'; use task, environment or \
+                     definition"
+                ),
+            });
+        }
+    };
+    let wait = match raw.wait.as_deref() {
+        None => None,
+        Some("wait") => Some(FailureWait::Wait),
+        Some("cleanup") => Some(FailureWait::Cleanup),
+        Some("ask") => Some(FailureWait::Ask),
+        Some(other) => {
+            return Err(ParseError {
+                line,
+                message: format!(
+                    "failure reason '{name}': unknown wait '{other}'; use wait, cleanup or ask"
+                ),
+            });
+        }
+    };
+    Ok(FailureReasonDecl {
+        name,
+        line,
+        class,
+        wait,
+    })
+}
+
+fn convert_graph_edits(
+    decl: Spanned<RawGraphEdits>,
+    lines: &LineIndex,
+) -> Result<GraphEditsDecl, ParseError> {
+    let line = lines.line_of(&decl);
+    let raw = decl.into_inner();
+    let scope = match raw.scope {
+        None => Located {
+            value: Scope::None,
+            line,
+        },
+        Some(scope) => {
+            let scope = located(scope, lines);
+            let value = match scope.value.as_str() {
+                "none" => Scope::None,
+                "own-subtree" => Scope::OwnSubtree,
+                "own-project" => Scope::OwnProject,
+                "projects" => Scope::Projects,
+                other => {
+                    return Err(ParseError {
+                        line: scope.line,
+                        message: format!(
+                            "unknown graph_edits scope '{other}'; use none, own-subtree, \
+                             own-project or projects"
+                        ),
+                    });
+                }
+            };
+            Located {
+                value,
+                line: scope.line,
+            }
+        }
+    };
+    let land_at = match raw.land_at {
+        None => LandAt::Step,
+        Some(land_at) => {
+            let land_at = located(land_at, lines);
+            match land_at.value.as_str() {
+                "step" => LandAt::Step,
+                "run-end" => LandAt::RunEnd,
+                other => {
+                    return Err(ParseError {
+                        line: land_at.line,
+                        message: format!(
+                            "unknown graph_edits land_at '{other}'; use step or run-end"
+                        ),
+                    });
+                }
+            }
+        }
+    };
+    let projects_written = raw.projects.is_some();
+    let projects = raw
+        .projects
+        .unwrap_or_default()
+        .into_iter()
+        .map(|project| located(project, lines))
+        .collect::<Vec<_>>();
+    if projects_written && scope.value != Scope::Projects {
+        return Err(ParseError {
+            line: projects.first().map_or(line, |project| project.line),
+            message: format!(
+                "graph_edits `projects` needs scope = \"projects\", not \"{}\"",
+                scope.value.as_str()
+            ),
+        });
+    }
+    if scope.value == Scope::Projects && projects.is_empty() {
+        return Err(ParseError {
+            line: scope.line,
+            message: "graph_edits scope = \"projects\" needs a non-empty `projects` list"
+                .to_string(),
+        });
+    }
+    Ok(GraphEditsDecl {
+        line,
+        scope,
+        projects,
+        land_at,
     })
 }
 
@@ -806,6 +1364,30 @@ fn convert_node(
         output = fixed;
     }
 
+    let outcome_channel = raw
+        .outcome_channel
+        .map(|channel| {
+            let channel = located(channel, lines);
+            match channel.value.as_str() {
+                "report_outcome" => Ok(Located {
+                    value: OutcomeChannel::ReportOutcome,
+                    line: channel.line,
+                }),
+                other => Err(ParseError {
+                    line: channel.line,
+                    message: format!(
+                        "node '{name}': unknown outcome_channel '{other}'; use report_outcome"
+                    ),
+                }),
+            }
+        })
+        .transpose()?;
+
+    let schema = OutputSchema::from_fields(&output).map_err(|message| ParseError {
+        line,
+        message: format!("node '{name}': {message}"),
+    })?;
+
     Ok(Node {
         name,
         line,
@@ -824,6 +1406,8 @@ fn convert_node(
             }
         }),
         output,
+        output_schema: raw.output_schema.map(|file| located(file, lines)),
+        schema: Arc::new(schema),
         routes,
         join: raw.join.map(|join| {
             let line = lines.line_of(&join);
@@ -842,6 +1426,11 @@ fn convert_node(
             }
         }),
         polls: raw.polls,
+        needs: raw.needs.map(|needs| located(needs, lines)),
+        outcome_channel,
+        tier: raw.tier.map(|tier| located(tier, lines)),
+        step_kind: raw.step_kind.map(|kind| located(kind, lines)),
+        risk: raw.risk.map(|risk| located(risk, lines)),
         settings: RawSettings {
             agent: raw.agent,
             model: raw.model,
@@ -876,6 +1465,7 @@ fn convert_field(
         RawFieldType::Text => FieldType::Text,
         RawFieldType::Path => FieldType::Path,
         RawFieldType::Number => FieldType::Number,
+        RawFieldType::GraphEdits => FieldType::GraphEdits,
         RawFieldType::List => match spec.of {
             Some(item) => FieldType::List(item),
             None => {
@@ -930,6 +1520,30 @@ fn unknown_keys(
                 known,
                 Some(name),
                 member_values,
+                lines,
+                &mut unknown,
+            );
+        }
+    }
+    if let Some(heal) = root.get("heal").and_then(toml_edit::Item::as_table_like) {
+        let heal_values = values.get("heal").and_then(toml::Value::as_table);
+        collect_unknown(
+            heal,
+            HEAL_KEYS,
+            Some("heal"),
+            heal_values,
+            lines,
+            &mut unknown,
+        );
+        if let Some(review) = heal.get("review").and_then(toml_edit::Item::as_table_like) {
+            let review_values = heal_values
+                .and_then(|heal| heal.get("review"))
+                .and_then(toml::Value::as_table);
+            collect_unknown(
+                review,
+                HEAL_REVIEW_KEYS,
+                Some("heal.review"),
+                review_values,
                 lines,
                 &mut unknown,
             );

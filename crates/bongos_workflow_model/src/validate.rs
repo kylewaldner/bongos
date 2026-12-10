@@ -12,9 +12,10 @@ use std::path::{Component, Path};
 
 use crate::definition::{
     AgentKind, CHECKS_PROGRAM, Definition, EndKind, FieldType, NO_VERDICT, Node, NodeKind, Outcome,
-    OutputField, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Target, checks_output,
+    OutputField, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Scope, Target, checks_output,
     slack_post_output, slack_read_output,
 };
+use crate::failure::{FailureClass, FailureReason};
 use crate::template;
 
 /// The program nodes bongos ships, named by `use`.
@@ -24,6 +25,9 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     CHECKS_PROGRAM,
     SLACK_READ_PROGRAM,
     SLACK_POST_PROGRAM,
+    REBALANCE_ANALYZE,
+    REBALANCE_VERIFY,
+    HEAL_CHECK,
 ];
 
 /// The `with` keys a `slack-read` node takes.
@@ -34,6 +38,14 @@ const SLACK_POST_WITH_KEYS: &[&str] = &["channel", "text", "thread"];
 pub const SLACK_READ_MAX_COUNT: i64 = 200;
 /// How many messages a `slack-read` node reads when its `with` names no `count`.
 pub const SLACK_READ_DEFAULT_COUNT: i64 = 50;
+
+/// The built-in that analyzes a project's task graph for its rebalancer and writes the agent's
+/// brief.
+pub const REBALANCE_ANALYZE: &str = "rebalance-analyze";
+/// The program of the shipped `heal` workflow that checks a change in its working copy.
+pub const HEAL_CHECK: &str = "heal-check";
+/// The built-in that checks a rebalancer's proposal against its bounds.
+pub const REBALANCE_VERIFY: &str = "rebalance-verify";
 
 /// The `with` keys a checks node takes.
 const CHECKS_WITH_KEYS: &[&str] = &["checks", "items", "items_from", "item", "repeat", "tree"];
@@ -223,6 +235,7 @@ pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
         Outcome::Pr => "pr",
         Outcome::Document => "document",
         Outcome::Tasks => "tasks",
+        Outcome::MergedPr => "merged_pr",
     }
 }
 
@@ -327,12 +340,73 @@ impl<'a> Validator<'a> {
             self.error(None, 1, "the definition directory is missing");
         }
 
+        for decl in &definition.failure_reasons {
+            let built_in = FailureReason::ALL.iter().any(|reason| {
+                decl.name == reason.label()
+                    || serde_json::to_value(reason)
+                        .ok()
+                        .and_then(|value| value.as_str().map(|name| name == decl.name))
+                        .unwrap_or(false)
+            });
+            if built_in {
+                self.error(
+                    None,
+                    decl.line,
+                    format!(
+                        "failure reason '{}': reclassifying a built-in reason is not allowed",
+                        decl.name
+                    ),
+                );
+            }
+            if decl.wait.is_some() && decl.class != FailureClass::Environment {
+                self.error(
+                    None,
+                    decl.line,
+                    format!(
+                        "failure reason '{}': `wait` is only valid for the environment class",
+                        decl.name
+                    ),
+                );
+            }
+        }
+
+        for node in &definition.nodes {
+            for field in &node.output {
+                if field.name.starts_with(crate::schema::ENGINE_FIELD_PREFIX) {
+                    self.error(
+                        Some(&node.name),
+                        field.line,
+                        format!(
+                            "output field '{}': names starting with `{}` belong to the engine",
+                            field.name,
+                            crate::schema::ENGINE_FIELD_PREFIX
+                        ),
+                    );
+                }
+            }
+        }
+
         if definition.instances == Some(0) {
             self.error(
                 None,
                 definition.instances_line.unwrap_or(1),
                 "instances must be at least 1",
             );
+        }
+
+        if let Some(heal) = &definition.heal {
+            let review = heal.review.as_ref().map(|review| &review.value);
+            for (name, bound) in [
+                ("max_per_job", heal.max_per_job.as_ref()),
+                ("same_key_limit", heal.same_key_limit.as_ref()),
+                ("fix_rounds", heal.fix_rounds.as_ref()),
+                ("timeout_minutes", heal.timeout_minutes.as_ref()),
+                ("review.rounds", review.and_then(|r| r.rounds.as_ref())),
+            ] {
+                if let Some(bound) = bound.filter(|bound| bound.value == 0) {
+                    self.error(None, bound.line, format!("heal {name} must be at least 1"));
+                }
+            }
         }
 
         if definition.dispatcher {
@@ -432,7 +506,34 @@ impl<'a> Validator<'a> {
             NodeKind::Program => self.check_program(node),
         }
 
+        if let Some(file) = &node.output_schema
+            && !node.output.is_empty()
+        {
+            self.error(
+                Some(name),
+                file.line,
+                "set either `output` or `output_schema`, not both",
+            );
+        }
+
         for field in &node.output {
+            if field.field_type == FieldType::GraphEdits
+                && self
+                    .definition
+                    .graph_edits
+                    .as_ref()
+                    .is_none_or(|decl| decl.scope.value == Scope::None)
+            {
+                self.error(
+                    Some(name),
+                    field.line,
+                    format!(
+                        "node {name}: output {} is graph_edits but the workflow declares no \
+                         graph edits",
+                        field.name
+                    ),
+                );
+            }
             if let FieldType::Choice(values) = &field.field_type {
                 let mut seen = HashSet::new();
                 for value in values {
@@ -606,6 +707,24 @@ impl<'a> Validator<'a> {
         }
 
         let agent = own.agent.or(defaults.agent).unwrap_or(AgentKind::Claude);
+        // Codex's strict output schema has no `oneOf` and wants every nested property required,
+        // which the schema of a graph_edits field cannot be made into without changing what it
+        // accepts; such a node uses the claude agent kind.
+        if agent == AgentKind::Codex {
+            for field in &node.output {
+                if field.field_type == FieldType::GraphEdits {
+                    self.error(
+                        Some(name),
+                        field.line,
+                        format!(
+                            "output {} is graph_edits, which the codex agent kind cannot return; \
+                             use agent = \"claude\" for this node",
+                            field.name
+                        ),
+                    );
+                }
+            }
+        }
         let (tools, lines) = match &own.allowed_tools {
             Some(tools) => (tools, &own.lines.allowed_tools),
             None => match &defaults.allowed_tools {
@@ -1154,6 +1273,11 @@ impl<'a> Validator<'a> {
                         Some(name),
                         line,
                         format!("route on list field '{}'", condition.field),
+                    ),
+                    FieldType::Data | FieldType::GraphEdits => self.error(
+                        Some(name),
+                        line,
+                        format!("route on data field '{}'", condition.field),
                     ),
                     FieldType::Text | FieldType::Path | FieldType::Number => {}
                 },

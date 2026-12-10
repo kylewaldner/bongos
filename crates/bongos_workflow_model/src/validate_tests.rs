@@ -291,7 +291,8 @@ fn use_naming_no_shipped_program() {
         &text,
         Some("merge"),
         "use = ",
-        "'mrege' is not a shipped program node (shipped: checks, merge, slack-post, slack-read, wait)",
+        "'mrege' is not a shipped program node (shipped: checks, heal-check, merge, \
+         rebalance-analyze, rebalance-verify, slack-post, slack-read, wait)",
     );
 }
 
@@ -1397,5 +1398,169 @@ fn slack_nodes_get_their_fixed_output_and_check_their_with_keys_and_count() {
         Some("post"),
         "output = { link",
         "a slack-post node's output is fixed",
+    );
+}
+
+#[test]
+fn a_route_on_a_schema_data_field_is_refused() {
+    let mut definition = parse(&mutate(
+        FIX_ROUTES,
+        "output = { notes = { type = \"text\" } }\nroutes = [{ when = { notes = \"x\" }, to = \"test\" }, { default = true, to = \"test\" }]",
+    ))
+    .unwrap();
+    let fix = definition
+        .nodes
+        .iter_mut()
+        .find(|node| node.name == "fix")
+        .unwrap();
+    fix.output[0].field_type = crate::definition::FieldType::Data;
+    let diagnostics = validate(&definition, &context());
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic.is_error()
+            && diagnostic.message == "route on data field 'notes'"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn graph_edits_output_needs_a_declaration() {
+    let field = "output = { edits = { type = \"graph_edits\" } }";
+    let text = mutate(
+        IMPLEMENT_ROUTES,
+        &format!("{field}\nroutes = [{{ to = \"test\" }}]"),
+    );
+    assert_error(
+        &text,
+        Some("implement_item"),
+        "edits = { type = \"graph_edits\" }",
+        "output edits is graph_edits but the workflow declares no graph edits",
+    );
+
+    let declared = format!("{text}\n[graph_edits]\nscope = \"own-subtree\"\n");
+    assert_no_errors(&declared);
+
+    let none = format!("{text}\n[graph_edits]\nscope = \"none\"\n");
+    assert_error(
+        &none,
+        Some("implement_item"),
+        "edits = { type = \"graph_edits\" }",
+        "declares no graph edits",
+    );
+}
+
+// Codex's strict output schema cannot hold a graph_edits field, so a codex node with one is
+// refused up front instead of failing at its first try; a claude node with it is fine.
+#[test]
+fn a_codex_node_cannot_return_graph_edits() {
+    let field = "output = { edits = { type = \"graph_edits\" } }";
+    let codex = mutate(
+        IMPLEMENT_ROUTES,
+        &format!("{field}\nagent = \"codex\"\nroutes = [{{ to = \"test\" }}]"),
+    );
+    let codex = format!("{codex}\n[graph_edits]\nscope = \"own-subtree\"\n");
+    assert_error(
+        &codex,
+        Some("implement_item"),
+        "edits = { type = \"graph_edits\" }",
+        "output edits is graph_edits, which the codex agent kind cannot return; use agent = \"claude\" for this node",
+    );
+    let claude = codex.replace("agent = \"codex\"", "agent = \"claude\"");
+    assert_no_errors(&claude);
+}
+
+fn with_failure_reasons(table: &str) -> String {
+    format!("{VALID}\n[failure_reasons]\n{table}\n")
+}
+
+#[test]
+fn declared_failure_reasons_parse_and_validate() {
+    let text = with_failure_reasons(
+        "flaky_vpn = { class = \"environment\", wait = \"wait\" }\nbad_data = { class = \"task\" }",
+    );
+    let definition = parse(&text).unwrap();
+    assert_eq!(definition.failure_reasons.len(), 2);
+    assert_eq!(
+        definition.failure_reasons[0].class,
+        crate::failure::FailureClass::Environment
+    );
+    assert_eq!(
+        definition.failure_reasons[0].wait,
+        Some(crate::failure::FailureWait::Wait)
+    );
+    assert!(
+        !has_errors(&diagnostics(&text)),
+        "{}",
+        render(&diagnostics(&text))
+    );
+}
+
+#[test]
+fn reclassifying_a_built_in_failure_reason_is_an_error() {
+    for name in ["disk below floor", "disk_below_floor"] {
+        let text = with_failure_reasons(&format!("\"{name}\" = {{ class = \"task\" }}"));
+        assert_error(
+            &text,
+            None,
+            name,
+            "reclassifying a built-in reason is not allowed",
+        );
+    }
+}
+
+#[test]
+fn a_wait_needs_the_environment_class() {
+    let text = with_failure_reasons("bad_data = { class = \"task\", wait = \"ask\" }");
+    assert_error(
+        &text,
+        None,
+        "bad_data",
+        "only valid for the environment class",
+    );
+}
+
+#[test]
+fn a_declared_engine_field_in_a_result_is_an_error() {
+    let text = mutate(
+        "output = { notes = { type = \"text\" } }",
+        "output = { notes = { type = \"text\" }, bongos_x = { type = \"text\", optional = true } }",
+    );
+    assert_error(
+        &text,
+        Some("fix"),
+        "bongos_x",
+        "names starting with `bongos_` belong to the engine",
+    );
+}
+
+#[test]
+fn zero_heal_bounds_are_errors_with_lines() {
+    let text = format!(
+        "{VALID}\n[heal]\nmax_per_job = 0\nsame_key_limit = 1\nfix_rounds = 0\ntimeout_minutes = 0\n\n[heal.review]\nrounds = 0\ntier = \"nothing\"\n"
+    );
+    let found = diagnostics(&text)
+        .into_iter()
+        .filter(|d| d.is_error())
+        .map(|d| (d.line, d.message))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (
+                line_of(&text, "max_per_job"),
+                "heal max_per_job must be at least 1".to_string()
+            ),
+            (
+                line_of(&text, "fix_rounds"),
+                "heal fix_rounds must be at least 1".to_string()
+            ),
+            (
+                line_of(&text, "timeout_minutes"),
+                "heal timeout_minutes must be at least 1".to_string()
+            ),
+            (
+                text.lines().position(|line| line == "rounds = 0").unwrap() + 1,
+                "heal review.rounds must be at least 1".to_string()
+            ),
+        ]
     );
 }

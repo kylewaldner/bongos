@@ -33,6 +33,7 @@ const NAMES: &[&str] = &[
     "task::ToggleAutoApply",
     "proposal::Descend",
     "proposal::Up",
+    "builder::AcceptEdgeOffer",
 ];
 
 fn names() -> Vec<&'static str> {
@@ -92,6 +93,17 @@ async fn proposal_files_get_the_proposal_language_and_notes_txt_plain_text(
     let language = registry.language_for_name("Proposal").await.unwrap();
     assert_eq!(language.name().as_ref(), "Proposal");
     assert!(language.grammar().is_none(), "Proposal has no grammar");
+}
+
+#[gpui::test]
+async fn chat_text_proposals_default_to_accept(cx: &mut TestAppContext) {
+    use_default_settings(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            TaskBuilderSettings::get_global(cx).chat_text_proposals,
+            settings::ChatTextProposals::Accept
+        );
+    });
 }
 
 #[gpui::test]
@@ -338,7 +350,7 @@ async fn the_format_file_is_written_once_and_rewritten_only_when_different(
         path,
         Path::new("/home/.bongos/task-builder").join(FORMAT_FILE_NAME)
     );
-    let format = bongos_builder_model::help::FORMAT;
+    let format = crate::format_file::format_text(crate::context::tool_listed());
 
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());

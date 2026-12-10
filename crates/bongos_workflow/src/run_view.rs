@@ -20,6 +20,7 @@ use bongos_work::Focus;
 use bongos_workflow_model::definition::{Definition, NodeKind};
 use bongos_workflow_model::layout::{GraphLayout, LayoutNode, Status, layout};
 use bongos_workflow_model::record::{CapReached, NodeKey, RunState, branch_label};
+use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Global, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, PathBuilder, Render, SharedString, Styled as _, WeakEntity,
@@ -33,7 +34,8 @@ use ui::{
 use workspace::item::{Item, ItemEvent};
 use workspace::{MultiWorkspace, OpenOptions, OpenVisible, Workspace};
 
-use crate::actions::{show_toast, workflow};
+use crate::WorkflowsSettings;
+use crate::actions::{OFF_MESSAGE, show_toast, workflow};
 use crate::commands::{on, on_run, open_report, open_worktree};
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{RunId, RunStatus, definition_copy_dir};
@@ -41,6 +43,7 @@ use crate::node_status::{NodeStatus, NodeStatusSources};
 use crate::outcomes::{self, RunOutcome};
 use crate::runner_claude::STREAM_FILE;
 use crate::runner_program::{STDERR_FILE, STDOUT_FILE};
+use crate::wait_arrival::{self, RunArrival, with_arrival};
 use crate::worktrees::Git;
 
 /// How many log lines the detail pane shows.
@@ -85,6 +88,34 @@ pub struct RunData {
     pub session_limit: usize,
     /// The live status of each running key whose node has a status source.
     pub node_status: BTreeMap<NodeKey, NodeStatus>,
+    /// Whether a person's grant to run without the OS sandbox is live for the run.
+    pub unsandboxed: bool,
+    /// Whether the run is unattended and why; `None` for a record that predates the field.
+    pub unattended: Option<UnattendedChoice>,
+}
+
+/// The run's unattended setting as a line: `unattended: on (project setting)`, or
+/// `unattended: not recorded` for a run whose record has none (it counts as attended).
+pub fn unattended_text(choice: Option<UnattendedChoice>) -> String {
+    match choice {
+        None => "unattended: not recorded".to_string(),
+        Some(choice) => format!(
+            "unattended: {} ({})",
+            if choice.value { "on" } else { "off" },
+            source_text(choice.source)
+        ),
+    }
+}
+
+/// How a source of the unattended setting reads.
+pub fn source_text(source: UnattendedSource) -> &'static str {
+    match source {
+        UnattendedSource::Start => "your choice",
+        UnattendedSource::Queue => "queue setting",
+        UnattendedSource::Lane => "lane setting",
+        UnattendedSource::Project => "project setting",
+        UnattendedSource::Trigger => "trigger setting",
+    }
 }
 
 impl RunData {
@@ -111,6 +142,8 @@ impl RunData {
             attempt_dir: lifecycle.shown_attempt_dir(run),
             session_limit,
             node_status: BTreeMap::new(),
+            unsandboxed: lifecycle.consent_grant(run).is_some(),
+            unattended: record.unattended,
         })
     }
 
@@ -122,8 +155,25 @@ impl RunData {
         cx: &App,
     ) -> Option<Self> {
         let mut data = Self::of(engine, run, session_limit)?;
-        let in_flight = engine.lifecycle().runtime().in_flight(run);
+        let (in_flight, landing, waiting) = {
+            let lifecycle = engine.lifecycle();
+            let runtime = lifecycle.runtime();
+            let waiting: Vec<NodeKey> = runtime
+                .pool_waiting(run)
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect();
+            (
+                runtime.in_flight(run),
+                runtime.landing_graph_edits(run),
+                waiting,
+            )
+        };
         data.node_status = NodeStatusSources::running(&data.definition, &data.run, &in_flight, cx);
+        data.node_status
+            .extend(NodeStatusSources::landing(&data.run, &landing, cx));
+        data.node_status
+            .extend(NodeStatusSources::waiting(&data.run, &waiting, cx));
         Some(data)
     }
 }
@@ -181,6 +231,8 @@ pub struct Snapshot {
     pub workflow: String,
     pub layer: String,
     pub todo: String,
+    /// Whether the run is unattended and why.
+    pub unattended: Option<UnattendedChoice>,
     pub status: RunStatus,
     pub elapsed_ms: u64,
     pub cost_usd: f64,
@@ -190,17 +242,46 @@ pub struct Snapshot {
     pub gates: Vec<GateCard>,
     pub outcomes: Vec<String>,
     pub failure: Option<String>,
+    /// The class of the run's failure.
+    pub failure_class: Option<bongos_workflow_model::FailureClass>,
+    /// The problems, one per line, that the start preflight refused the run with.
+    pub refusal: Option<String>,
+    /// What the run waits on the environment for, while it does: no session, no tokens, the
+    /// reason and what it waits for.
+    pub env_wait: Option<String>,
     /// Why the run is halted by the cost cap, naming the node that crossed it.
     pub cap_reason: Option<String>,
     pub detail: Option<Detail>,
     /// The box the detail pane is about.
     pub selected: Option<Selection>,
+    /// The pending ask to run without the OS sandbox.
+    pub consent: Option<String>,
+    /// The note while a grant to run without the OS sandbox is live.
+    pub unsandboxed: Option<&'static str>,
+    /// One row per answer to a sandbox ask: what, who and when.
+    pub consent_history: Vec<String>,
 }
+
+/// The status note while a grant to run without the OS sandbox is live.
+pub const UNSANDBOXED_NOTE: &str = "unsandboxed (approved)";
+/// The label of the button that lets the run go without the OS sandbox.
+pub const ALLOW_UNSANDBOXED_LABEL: &str = "Run this once without a sandbox";
+/// The label of the button that stops the run instead.
+pub const STOP_LABEL: &str = "Stop";
 
 impl Snapshot {
     /// Builds the snapshot of `data` with `selected` in the detail pane (the first row when it is
     /// `None` or not in the run).
     pub fn build(data: &RunData, selected: Option<&Selection>) -> Self {
+        Self::build_with(data, selected, None)
+    }
+
+    /// [`Self::build`] with the wait graph's verdict on the run appended to its wait text.
+    pub fn build_with(
+        data: &RunData,
+        selected: Option<&Selection>,
+        arrival: Option<&RunArrival>,
+    ) -> Self {
         let state = &data.state;
         let graph = layout(&data.definition, state);
         let rows = rows(state, &graph, &data.node_status);
@@ -233,8 +314,15 @@ impl Snapshot {
             .iter()
             .map(|reported| format!("{}: {}", reported.key.node, outcome_text(&reported.outcome)))
             .collect();
+        let refusal = crate::start_preflight::refused_problems(state);
         let failure = match &state.ended {
+            _ if refusal.is_some() => None,
             Some((_, Some(failure))) => Some(failure.to_string()),
+            _ => None,
+        };
+        let failure_class = match &state.ended {
+            _ if refusal.is_some() => None,
+            Some((_, Some(failure))) => Some(failure.class),
             _ => None,
         };
         Self {
@@ -242,6 +330,7 @@ impl Snapshot {
             workflow: data.workflow.clone(),
             layer: data.layer.clone(),
             todo: data.todo.clone(),
+            unattended: data.unattended,
             status: RunStatus::of(state),
             elapsed_ms: state
                 .finished
@@ -255,9 +344,26 @@ impl Snapshot {
             gates,
             outcomes,
             failure,
+            failure_class,
+            refusal,
+            env_wait: with_arrival(crate::runs_panel::env_wait_text(state), arrival),
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             detail,
             selected,
+            consent: crate::consent::question(state),
+            unsandboxed: data.unsandboxed.then_some(UNSANDBOXED_NOTE),
+            consent_history: state
+                .consent_history
+                .iter()
+                .map(|answer| {
+                    let what = if answer.allowed {
+                        "allowed to run without a sandbox"
+                    } else {
+                        "stopped"
+                    };
+                    format!("{what} by {} at {}", answer.by, answer.at)
+                })
+                .collect(),
         }
     }
 
@@ -282,6 +388,7 @@ impl Snapshot {
             "Run {} ({}) of {}",
             self.workflow, self.layer, self.todo
         );
+        let _ = writeln!(out, "{}", unattended_text(self.unattended));
         let _ = writeln!(
             out,
             "state: {}  time: {}  cost: {}",
@@ -295,8 +402,21 @@ impl Snapshot {
         if let Some(reason) = &self.cap_reason {
             let _ = writeln!(out, "halted: {reason}");
         }
+        if let Some(wait) = &self.env_wait {
+            let _ = writeln!(out, "{wait}");
+        }
         if let Some(failure) = &self.failure {
-            let _ = writeln!(out, "failure: {failure}");
+            let class = self.failure_class.map_or("", |class| class.label());
+            let _ = writeln!(out, "failure ({class}): {failure}");
+        }
+        if let Some(problems) = &self.refusal {
+            let _ = writeln!(out, "{}", crate::start_preflight::cancelled_text(problems));
+            for problem in problems.lines().filter(|line| !line.trim().is_empty()) {
+                let _ = writeln!(out, "problem: {problem}");
+            }
+        }
+        if let Some(note) = self.unsandboxed {
+            let _ = writeln!(out, "{note}");
         }
         match mode {
             Mode::List => {
@@ -331,6 +451,13 @@ impl Snapshot {
             if let Some(result) = &gate.result {
                 let _ = writeln!(out, "  result: {result}");
             }
+        }
+        if let Some(question) = &self.consent {
+            let _ = writeln!(out, "sandbox ask: {question}");
+            let _ = writeln!(out, "  [{ALLOW_UNSANDBOXED_LABEL}] [{STOP_LABEL}]");
+        }
+        for row in &self.consent_history {
+            let _ = writeln!(out, "sandbox answer: {row}");
         }
         if !self.outcomes.is_empty() {
             let _ = writeln!(out, "outcomes");
@@ -378,6 +505,7 @@ fn outcome_text(outcome: &RunOutcome) -> String {
         RunOutcome::Pr { url, .. } => format!("pr {url}"),
         RunOutcome::Document { path } => format!("document {path}"),
         RunOutcome::Tasks { path } => format!("tasks {path}"),
+        RunOutcome::MergedPr { url } => format!("merged pr {url}"),
     }
 }
 
@@ -410,7 +538,9 @@ fn rows(
         .iter()
         .map(|finished| &finished.key)
         .chain(state.running.keys())
-        .chain(state.open_gates.keys());
+        .chain(state.open_gates.keys())
+        // A key waiting for its pools has a status line and no try yet.
+        .chain(statuses.keys());
     for key in keys {
         let entry = (key.node.clone(), key.branch.clone());
         if !order.contains(&entry) {
@@ -635,6 +765,8 @@ pub struct RunView {
     selected: Option<Selection>,
     focus_handle: FocusHandle,
     snapshot: Option<Snapshot>,
+    /// The workspace the view was added to, which answers its consent question.
+    workspace: Option<WeakEntity<Workspace>>,
 }
 
 impl EventEmitter<()> for RunView {}
@@ -648,6 +780,7 @@ impl RunView {
             selected: None,
             focus_handle: cx.focus_handle(),
             snapshot: None,
+            workspace: None,
         };
         view.refresh(cx);
         view
@@ -683,8 +816,9 @@ impl RunView {
         let limit = crate::WorkflowsSettings::get_global(cx)
             .limits
             .session_limit();
+        let arrival = wait_arrival::read(&self.engine, &self.run, cx);
         self.snapshot = RunData::read(&self.engine, &self.run, limit, cx)
-            .map(|data| Snapshot::build(&data, self.selected.as_ref()));
+            .map(|data| Snapshot::build_with(&data, self.selected.as_ref(), arrival.as_ref()));
         if let Some(snapshot) = &self.snapshot {
             self.selected = snapshot.selected.clone();
         }
@@ -737,6 +871,79 @@ impl RunView {
         cancelled.map_err(|refusal| refusal.to_string())
     }
 
+    /// "Run this once without a sandbox": the same call `workflow: allow unsandboxed once` makes.
+    pub fn allow_unsandboxed(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.answer_unsandboxed(true, cx)
+    }
+
+    /// "Stop": the same call `workflow: refuse unsandboxed` makes.
+    pub fn refuse_unsandboxed(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.answer_unsandboxed(false, cx)
+    }
+
+    fn answer_unsandboxed(&mut self, allowed: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        let answered =
+            self.engine
+                .answer_unsandboxed(&self.run, allowed, crate::lifecycle::BY_PERSON, cx);
+        self.refresh(cx);
+        answered.map_err(|refusal| refusal.to_string())
+    }
+
+    /// A press of "Run once without a sandbox" (`allowed`) or "Stop": the command
+    /// `workflow: allow unsandboxed once` or `workflow: refuse unsandboxed` with this view in
+    /// front, so a run held by another process's writer is answered through the remote and a
+    /// refusal or error shows as a toast, as for the command. It answers this view's run, which
+    /// is not the active item's when the view is in an inactive pane.
+    pub fn press_consent(&mut self, allowed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let run = self.run.clone();
+        workspace.update(cx, |workspace, cx| {
+            crate::commands::answer_consent(workspace, run, allowed, window, cx)
+        });
+    }
+
+    fn render_consent(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        v_flex()
+            .gap_2()
+            .px_2()
+            .children(snapshot.consent.as_ref().map(|question| {
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().status().warning_border)
+                    .bg(colors.surface_background)
+                    .child(Label::new(question.clone()))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("run-view-allow-unsandboxed", ALLOW_UNSANDBOXED_LABEL)
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.press_consent(true, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("run-view-stop-unsandboxed", STOP_LABEL).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.press_consent(false, window, cx);
+                                    }),
+                                ),
+                            ),
+                    )
+            }))
+            .children(snapshot.consent_history.iter().map(|row| {
+                Label::new(row.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+            }))
+    }
+
     fn render_header(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         v_flex()
@@ -750,6 +957,11 @@ impl RunView {
                     snapshot.workflow, snapshot.layer, snapshot.todo
                 ))
                 .size(LabelSize::Large),
+            )
+            .child(
+                Label::new(unattended_text(snapshot.unattended))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
             )
             .child(
                 Label::new(format!(
@@ -773,9 +985,31 @@ impl RunView {
             )
             .children(
                 snapshot
-                    .failure
+                    .env_wait
                     .as_ref()
-                    .map(|failure| Label::new(format!("failed: {failure}")).color(Color::Error)),
+                    .map(|wait| Label::new(wait.clone()).color(Color::Warning)),
+            )
+            .children(snapshot.failure.as_ref().map(|failure| {
+                let class = snapshot.failure_class.map_or("", |class| class.label());
+                Label::new(format!("Failed ({class}): {failure}")).color(Color::Error)
+            }))
+            .children(snapshot.refusal.as_ref().map(|problems| {
+                v_flex()
+                    .child(
+                        Label::new(crate::start_preflight::cancelled_text(problems))
+                            .color(Color::Error),
+                    )
+                    .children(
+                        problems
+                            .lines()
+                            .filter(|line| !line.trim().is_empty())
+                            .map(|problem| Label::new(problem.to_string()).size(LabelSize::Small)),
+                    )
+            }))
+            .children(
+                snapshot
+                    .unsandboxed
+                    .map(|note| Label::new(note).color(Color::Warning)),
             )
     }
 
@@ -1165,6 +1399,7 @@ impl Render for RunView {
             .child(self.render_header(&snapshot, cx))
             .child(nodes)
             .child(self.render_gates(&snapshot, cx))
+            .child(self.render_consent(&snapshot, cx))
             .children((!snapshot.outcomes.is_empty()).then(|| {
                 v_flex()
                     .p_2()
@@ -1196,6 +1431,15 @@ impl Item for RunView {
     }
 
     fn to_item_events(_event: &(), _f: &mut dyn FnMut(ItemEvent)) {}
+
+    fn added_to_workspace(
+        &mut self,
+        workspace: &mut Workspace,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.workspace = Some(workspace.weak_handle());
+    }
 }
 
 /// Shows `run` in the workspace: its open view when there is one, else a new item in the active
@@ -1219,6 +1463,34 @@ pub fn show(
     let view = cx.new(|cx| RunView::new(engine, run, cx));
     cx.default_global::<RunViews>().0.push(view.downgrade());
     workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+}
+
+/// The toast when no run has the id `focus_run` was given.
+pub fn no_such_run(id: &str) -> String {
+    format!("No workflow run {id}")
+}
+
+/// Shows the run `id` in `workspace`, as `workflow: show run` shows the run in front. Says so in
+/// a toast when workflows are off or the engine has no run with that id.
+pub fn focus_run(
+    id: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !WorkflowsSettings::get_global(cx).enabled {
+        show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+        return;
+    }
+    let Some(engine) = WorkflowEngine::ensure(cx) else {
+        return;
+    };
+    let known = engine.lifecycle().shown_state(id).is_some();
+    if known {
+        show(engine, id.to_string(), workspace, window, cx);
+    } else {
+        show_toast(workspace, no_such_run(id), cx);
+    }
 }
 
 /// The run of the active run view of `workspace`, if it is showing one.
@@ -1330,6 +1602,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
             .detach_and_log_err(cx);
     });
     on_run::<workflow::ShowRunDiff>(workspace, show_diff);
+    on_run::<workflow::ToolPolicy>(workspace, show_tool_policy);
     on_run::<workflow::DumpRunView>(workspace, |engine, run, workspace, _, cx| {
         if !cfg!(debug_assertions) {
             show_toast(
@@ -1342,7 +1615,10 @@ pub(crate) fn register(workspace: &mut Workspace) {
         let text = match workspace.active_item_as::<RunView>(cx) {
             Some(view) => view.read(cx).text(),
             None => match RunData::read(&engine, &run, 0, cx) {
-                Some(data) => Snapshot::build(&data, None).text(Mode::List),
+                Some(data) => {
+                    let arrival = wait_arrival::read(&engine, &run, cx);
+                    Snapshot::build_with(&data, None, arrival.as_ref()).text(Mode::List)
+                }
                 None => "The run is no longer known".to_string(),
             },
         };
@@ -1361,6 +1637,41 @@ pub(crate) fn register(workspace: &mut Workspace) {
         })
         .detach();
     });
+}
+
+/// What `workflow: tool policy` says while `unattended_runs.enabled` is false.
+pub const TOOL_POLICY_OFF: &str = "Tool-call policies are off (unattended_runs.enabled)";
+
+/// `workflow: tool policy`: the tool-call policy of the run in a read-only buffer
+/// ([`crate::tool_policy::report`]), read from its tries' `policy.json`, the refusals of finished tries from the ledger's rows and
+/// those of running tries from `policy.jsonl`.
+fn show_tool_policy(
+    engine: WorkflowEngine,
+    run: RunId,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !WorkflowsSettings::get_global(cx).env_waits {
+        show_toast(workspace, TOOL_POLICY_OFF.to_string(), cx);
+        return;
+    }
+    let (definition, state, attempt) = {
+        let lifecycle = engine.lifecycle();
+        (
+            lifecycle.shown_definition(&run).cloned(),
+            lifecycle.shown_state(&run),
+            lifecycle.shown_attempt_dir(&run),
+        )
+    };
+    let (Some(definition), Some(state), Some(attempt)) = (definition, state, attempt) else {
+        show_toast(workspace, no_such_run(&run), cx);
+        return;
+    };
+    let finished = crate::tool_policy::LedgerRefusals::read(&run, cx);
+    let tries = crate::tool_policy::read_tries(&definition, &state, &attempt, &finished);
+    let text = crate::tool_policy::report(&run, &tries);
+    open_report(format!("Tool policy {run}"), text, workspace, window, cx);
 }
 
 /// `workflow: show run diff`: `git diff <task branch>...<run branch>` in a read-only buffer.

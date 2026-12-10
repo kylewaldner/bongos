@@ -1,11 +1,17 @@
 mod base_keymap_setting;
 mod content_into_gpui;
+#[cfg(test)]
+mod default_globs_tests;
 mod editable_setting_control;
 mod editorconfig_store;
+pub mod emacs_ghosts;
 mod keymap_file;
 mod keymap_profiles;
 #[cfg(test)]
 mod keymap_profiles_tests;
+mod meta_keymap;
+#[cfg(test)]
+mod meta_keymap_tests;
 mod settings_file;
 mod settings_store;
 mod vscode_import;
@@ -43,6 +49,12 @@ pub use editorconfig_store::{
 pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult,
+};
+pub use meta_keymap::{
+    MACOS_KEPT_COMMAND_CHORDS, MACOS_RESERVED_CHORDS, MetaModifier, ReservedChord,
+    SWALLOWED_NAMED_KEYS, alt_to_cmd, alt_to_cmd_sections, drop_option_printables, drop_swallowed,
+    drop_taken, effective_meta_modifier, meta_modifier, resolve_meta_word, split_translated,
+    taken_first_keystrokes,
 };
 pub use settings_file::*;
 pub use settings_json::*;

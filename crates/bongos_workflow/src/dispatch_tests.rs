@@ -283,6 +283,10 @@ fn start(
         state: &state,
         budget_left_usd: None,
         binding: None,
+        grant: None,
+        resume: None,
+        reply: None,
+        routed: None,
     })
 }
 
@@ -376,4 +380,115 @@ fn runner_inputs_replace_and_copy_the_snapshot() {
     let shared = inputs.clone();
     shared.set(RunnerSnapshot::default());
     assert_eq!(inputs.snapshot(), RunnerSnapshot::default());
+}
+
+/// A process request running `script` with `sh`.
+fn shell(script: &str) -> crate::runtime::ProcessRequest {
+    crate::runtime::ProcessRequest {
+        program: "sh".to_string(),
+        args: vec!["-c".to_string(), script.to_string()],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn app_runner_runs_a_verification_process_and_polls_its_output_and_exit() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = AppRunner::default();
+    let key = NodeKey::verify_pre();
+    let unbound = runner.start_process("run", &key, 1, &shell("exit 0"));
+    assert_eq!(
+        unbound.unwrap_err().reason,
+        FailureReason::WorktreeUnavailable
+    );
+
+    let binding = binding(temp.path(), "single");
+    std::fs::create_dir_all(&binding.attempt_dir).unwrap();
+    std::fs::create_dir_all(&binding.worktree.path).unwrap();
+    runner.bind("run", binding.clone());
+    let record = runner
+        .start_process("run", &key, 1, &shell("echo out; echo err >&2; exit 3"))
+        .unwrap();
+    assert!(record.pid > 0);
+    runner.wait_processes();
+    let finishes = runner.poll();
+    assert_eq!(finishes.len(), 1);
+    assert_eq!((finishes[0].run.as_str(), &finishes[0].key), ("run", &key));
+    let output: crate::runtime::ProcessOutput =
+        serde_json::from_value(finishes[0].outcome.clone().unwrap()).unwrap();
+    assert_eq!(output.exit_code, Some(3));
+    assert_eq!(output.output, "out\nerr\n");
+    assert!(binding.attempt_dir.join("verify-pre-1.log").exists());
+    assert!(runner.poll().is_empty(), "a finish is given once");
+
+    let missing = crate::runtime::ProcessRequest {
+        program: temp.path().join("no-such-program").display().to_string(),
+        ..Default::default()
+    };
+    let failure = runner.start_process("run", &key, 2, &missing).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::ProgramInterpreterMissing);
+}
+
+#[test]
+fn app_runner_feeds_a_verification_process_its_stdin_file() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = AppRunner::default();
+    let binding = binding(temp.path(), "single");
+    std::fs::create_dir_all(&binding.attempt_dir).unwrap();
+    std::fs::create_dir_all(&binding.worktree.path).unwrap();
+    runner.bind("run", binding.clone());
+    let key = NodeKey::verify_pre();
+    let prompt = binding.attempt_dir.join("judge-prompt.txt");
+    std::fs::write(&prompt, "read me\n").unwrap();
+    let request = crate::runtime::ProcessRequest {
+        stdin: Some(prompt),
+        ..shell("cat")
+    };
+    runner.start_process("run", &key, 1, &request).unwrap();
+    runner.wait_processes();
+    let finishes = runner.poll();
+    let output: crate::runtime::ProcessOutput =
+        serde_json::from_value(finishes[0].outcome.clone().unwrap()).unwrap();
+    assert_eq!(output.output, "read me\n");
+
+    let missing = crate::runtime::ProcessRequest {
+        stdin: Some(temp.path().join("no-such-prompt")),
+        ..shell("cat")
+    };
+    let failure = runner.start_process("run", &key, 2, &missing).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::WorktreeUnavailable);
+}
+
+#[test]
+fn app_runner_stops_a_verification_process_and_gives_no_finish_for_it() {
+    let temp = TempDir::new().unwrap();
+    let mut runner = AppRunner::default();
+    let binding = binding(temp.path(), "single");
+    std::fs::create_dir_all(&binding.attempt_dir).unwrap();
+    std::fs::create_dir_all(&binding.worktree.path).unwrap();
+    runner.bind("run", binding);
+    let key = NodeKey::verify_pre();
+    runner
+        .start_process("run", &key, 1, &shell("exec tail -f /dev/null"))
+        .unwrap();
+    assert!(runner.poll().is_empty(), "it runs");
+    runner.stop(&[("other".to_string(), key.clone())]);
+    assert!(runner.poll().is_empty(), "another run's stop leaves it");
+    runner.stop(&[("run".to_string(), key)]);
+    runner.wait_processes();
+    assert!(runner.poll().is_empty(), "a stopped process has no finish");
+}
+
+#[test]
+fn app_runner_output_tail_keeps_only_the_end_of_a_long_output() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("long.log");
+    let cap = crate::dispatch::PROCESS_OUTPUT_CAP;
+    let mut text = "a".repeat(cap);
+    text.push_str("tail");
+    std::fs::write(&path, &text).unwrap();
+    let tail = crate::dispatch::output_tail(&path);
+    assert_eq!(tail.len(), cap);
+    assert!(tail.ends_with("aaatail"));
+    assert_eq!(crate::dispatch::output_tail(&temp.path().join("none")), "");
 }

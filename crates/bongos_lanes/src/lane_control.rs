@@ -5,7 +5,9 @@
 //! with no job boundary (halted, paused) keeps its state, task and reason when a stop is asked
 //! for. The dispatcher's run ends when every lane is at rest (stopped, halted or paused) and every
 //! job that went through the job hooks got its `after_job`: cancelled when `stop` with no lane
-//! asked for it, succeeded when the lanes stopped for a bound. With `lanes.exit_when_idle` true it
+//! asked for it, succeeded when the lanes stopped for a bound. A `stop` with no lane does not wait
+//! for the `after_job` of a started job a halted or paused lane keeps: the lane keeps it through
+//! the end, and the next dispatcher this handle starts takes the job over. With `lanes.exit_when_idle` true it
 //! also ends, succeeded, once every lane is idle and nothing is left to take.
 
 use std::cell::RefCell;
@@ -190,12 +192,13 @@ impl Dispatcher {
     }
 
     /// Ends the dispatcher's run when every lane is at rest and no job is in the job hooks (one
-    /// still owed its `after_job`, or still in `before_job`). With `lanes.exit_when_idle` true it
-    /// also ends when every lane is idle and nothing is left to take
-    /// ([`Dispatcher::nothing_left_to_take`]), so the engine host is no longer kept busy by it.
-    /// Returns whether it ended.
+    /// still owed its `after_job`, or still in `before_job`), or, on a stop of every lane, when
+    /// every job left in the job hooks is a started run its halted or paused lane keeps
+    /// ([`Dispatcher::hooked_jobs_at_rest`]). With `lanes.exit_when_idle` true it also ends when
+    /// every lane is idle and nothing is left to take ([`Dispatcher::nothing_left_to_take`]), so
+    /// the engine host is no longer kept busy by it. Returns whether it ended.
     pub(crate) fn end_if_at_rest(&self, cx: &mut App) -> bool {
-        if !self.0.hooked.borrow().is_empty() {
+        if !self.0.hooked.borrow().is_empty() && !self.stopped_with_hooked_jobs_at_rest() {
             return false;
         }
         let exit_when_idle =
@@ -206,11 +209,31 @@ impl Dispatcher {
                 if ended {
                     // No pass runs any more, so nothing would withdraw the published asks.
                     publish_asks(&self.0.config.project, Vec::new(), cx);
+                    self.forget_pick_reasons(cx);
                 }
                 ended
             }
             Err(error) => {
                 log::error!("lanes: ending the dispatcher: {error:#}");
+                false
+            }
+        }
+    }
+
+    /// Whether a stop of every lane was asked for and every job left in the job hooks is kept by
+    /// its lane at rest.
+    fn stopped_with_hooked_jobs_at_rest(&self) -> bool {
+        let read = self
+            .parts()
+            .writer
+            .read(|read| Ok((read_state(read)?, read_dispatcher_record(read)?)));
+        match read {
+            Ok((state, record)) => {
+                record.is_some_and(|record| record.stopped_by.is_some())
+                    && self.hooked_jobs_at_rest(&state)
+            }
+            Err(error) => {
+                log::error!("lanes: reading the state before ending the dispatcher: {error:#}");
                 false
             }
         }
@@ -224,7 +247,7 @@ fn stop(parts: &LanesParts, target: LaneTarget, by: Author) -> Result<()> {
         let state = read_state_in(tx)?;
         for (id, lane) in &state.lanes {
             if target.includes(id) {
-                stop_one(tx, &state, lane, &now)?;
+                stop_one(tx, &state, lane, StopCause::Stop, &now)?;
             }
         }
         if target == LaneTarget::All
@@ -237,25 +260,51 @@ fn stop(parts: &LanesParts, target: LaneTarget, by: Author) -> Result<()> {
     })
 }
 
+/// Asks every lane `stops` accepts to stop with `cause`, in `tx`, as a stop of the owner does
+/// (see [`stop_one`]): a pick extension stops the lanes that pull from it with
+/// [`StopCause::Extension`], whose text the stopped lanes show. Returns the lanes asked.
+pub fn stop_lanes_in(
+    tx: &mut StateTx,
+    stops: impl Fn(&LaneId) -> bool,
+    cause: StopCause,
+    now: &str,
+) -> Result<Vec<LaneId>> {
+    let state = read_state_in(tx)?;
+    let mut asked = Vec::new();
+    for (id, lane) in &state.lanes {
+        if stops(id) && lane.state != LaneState::Stopped {
+            stop_one(tx, &state, lane, cause.clone(), now)?;
+            asked.push(id.clone());
+        }
+    }
+    Ok(asked)
+}
+
 /// A stop of one lane. A running lane, and a waiting lane that holds a reserved job, finish the
 /// job first (a job still in its hooks' `before_job` is dropped by the next pass instead); an
 /// idle lane or a waiting lane with no job stops at once; a halted or paused lane records the
 /// request and stays as it is.
-fn stop_one(tx: &mut StateTx, state: &LanesState, lane: &LaneRecord, now: &str) -> Result<()> {
+fn stop_one(
+    tx: &mut StateTx,
+    state: &LanesState,
+    lane: &LaneRecord,
+    cause: StopCause,
+    now: &str,
+) -> Result<()> {
     let mut updated = lane.clone();
     match lane.state {
         LaneState::Stopped => return Ok(()),
         LaneState::Running | LaneState::Halted | LaneState::Paused => {
-            updated.stop_requested = Some(StopCause::Stop);
+            updated.stop_requested = Some(cause);
         }
         LaneState::Waiting if lane.job.is_some() => {
-            updated.stop_requested = Some(StopCause::Stop);
+            updated.stop_requested = Some(cause);
         }
         LaneState::Idle | LaneState::Waiting => {
             delete_ask(tx, &lane.id())?;
             updated.state = LaneState::Idle;
             updated.reason = None;
-            updated.stop_requested = Some(StopCause::Stop);
+            updated.stop_requested = Some(cause);
             let held = held_task(state, &lane.id());
             let (stopped, owner) =
                 stop_at_job_boundary(&updated, held.map(|(_, owner)| owner), now);

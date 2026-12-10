@@ -10,7 +10,9 @@ use bongos_project_repo::StateReader;
 use gpui::{App, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 
-use crate::engine_host::{Exit, Mode, Started, apply_user_settings, init_network, start};
+use crate::engine_host::{
+    Exit, Mode, Started, apply_user_settings, init_agent_health, init_network, start,
+};
 
 const SETTINGS: [&str; 4] = ["work", "project_repository", "workflows", "lanes"];
 
@@ -168,5 +170,22 @@ fn the_engine_host_gets_a_real_http_client_and_the_slack_workflow_steps(cx: &mut
         assert!(builtins.get("slack-read").is_some());
         assert!(builtins.get("slack-post").is_some());
         assert!(bongos_slack::SlackService::global(cx).is_some());
+    });
+}
+
+// A host runs agent nodes with no window: it keeps the agent CLI health a window would, which the
+// workflow engine reads its Claude check from. Chats are off here, so nothing is probed.
+#[gpui::test]
+fn the_engine_host_keeps_the_agent_cli_health(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        with_settings(None, cx);
+        assert!(bongos_chat::ChatHealth::global(cx).is_none());
+        init_agent_health(cx);
+        let health = bongos_chat::ChatHealth::global(cx).expect("the health is kept");
+        init_agent_health(cx);
+        assert_eq!(
+            bongos_chat::ChatHealth::global(cx).map(|again| again.entity_id()),
+            Some(health.entity_id())
+        );
     });
 }

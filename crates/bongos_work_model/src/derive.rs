@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use crate::deps::DepGraph;
 pub use crate::graph::{child_order, level_graph};
 use crate::store::{Task, WorkTree};
 use crate::types::{
@@ -130,7 +131,128 @@ pub fn blocked(task: &Task, tree: &WorkTree) -> bool {
         return false;
     };
     own_edges_block(task, context.siblings)
+        || !unreached_depends(task, tree).is_empty()
         || context.parent.is_some_and(|parent| blocked(parent, tree))
+}
+
+/// Whether `target` has reached `point`, as an edge sees it. A Cancelled target counts as reached
+/// here; a `depends_on` edge treats a Cancelled target as unreached on its own.
+pub fn edge_reached(target: &Task, point: UnblockPoint) -> bool {
+    reached(target, point)
+}
+
+/// The tasks of the project (or activity) that holds `task`, every level.
+fn scope_tasks<'a>(tree: &'a WorkTree, task: &Task) -> Vec<&'a Task> {
+    for project in &tree.projects {
+        let tasks = project.task.walk();
+        if tasks.iter().any(|found| found.dir == task.dir) {
+            return tasks;
+        }
+    }
+    for activity in &tree.activities {
+        let tasks: Vec<&Task> = activity.oneoffs.iter().flat_map(Task::walk).collect();
+        if tasks.iter().any(|found| found.dir == task.dir) {
+            return tasks;
+        }
+    }
+    Vec::new()
+}
+
+/// The targets of the task's own `depends_on` edges that have not reached their unblock point.
+/// An id naming no task in the project is a broken edge and is skipped; a Cancelled target never
+/// counts as reached.
+fn unreached_depends<'a>(task: &Task, tree: &'a WorkTree) -> Vec<&'a Task> {
+    let Some(file) = &task.file else {
+        return Vec::new();
+    };
+    let edges = file.depends_on();
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let scope = scope_tasks(tree, task);
+    edges
+        .iter()
+        .filter_map(|edge| {
+            scope
+                .iter()
+                .copied()
+                .find(|target| target.id() == Some(edge.id.as_str()))
+                .filter(|target| {
+                    target.dir != task.dir
+                        && (is_cancelled(target) || !reached(target, edge.unblock))
+                })
+        })
+        .collect()
+}
+
+/// One `depends_on` edge of a task as a view shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrossLink {
+    pub id: String,
+    pub unblock: UnblockPoint,
+    /// The target's goals from its top-level task down, joined " / "; the id when the project
+    /// holds no such task.
+    pub path: String,
+    /// Whether the target is in the project.
+    pub found: bool,
+    /// Whether the target has reached the unblock point (never true for a Cancelled target or a
+    /// missing one).
+    pub reached: bool,
+}
+
+/// The task's `depends_on` edges, resolved within its project, in file order. A readable edge is
+/// listed whatever the `work.cross_task_edges` setting says.
+pub fn cross_links(task: &Task, tree: &WorkTree) -> Vec<CrossLink> {
+    let Some(file) = &task.file else {
+        return Vec::new();
+    };
+    let edges = file.depends_on();
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let project = tree.projects.iter().find(|project| {
+        project
+            .task
+            .walk()
+            .iter()
+            .any(|found| found.dir == task.dir)
+    });
+    let tasks = project
+        .map(|project| project.task.walk())
+        .unwrap_or_default();
+    let graph = project.map(|project| DepGraph::from_project(&project.task));
+    edges
+        .into_iter()
+        .map(|edge| {
+            let target = tasks
+                .iter()
+                .copied()
+                .find(|target| target.id() == Some(edge.id.as_str()));
+            let path = match (&graph, target) {
+                (Some(graph), Some(_)) => graph.display_path(&edge.id),
+                _ => edge.id.clone(),
+            };
+            CrossLink {
+                found: target.is_some(),
+                reached: target
+                    .is_some_and(|target| !is_cancelled(target) && reached(target, edge.unblock)),
+                id: edge.id,
+                unblock: edge.unblock,
+                path,
+            }
+        })
+        .collect()
+}
+
+/// The row text of a task's `depends_on` edges: `needs <path>` for the first unreached target
+/// (else the first), then `+n` for the others. `None` when there is no edge.
+pub fn needs_text(links: &[CrossLink]) -> Option<String> {
+    let shown = links.iter().find(|link| !link.reached).or(links.first())?;
+    let mut text = format!("needs {}", shown.path);
+    if links.len() > 1 {
+        text.push_str(&format!(" +{}", links.len() - 1));
+    }
+    Some(text)
 }
 
 /// Whether the task's `stacked_on` target is Cancelled and so needs a new target.
@@ -151,7 +273,7 @@ fn has_role(todos: &[Todo], role: TodoRole) -> bool {
 }
 
 fn is_pr_kind(kind: Kind) -> bool {
-    matches!(kind, Kind::PrShip | Kind::PrMerge)
+    matches!(kind, Kind::PrShip | Kind::PrMerge | Kind::Review)
 }
 
 /// Whether a hold keeps the task from Done.
@@ -277,7 +399,7 @@ fn group_state(task: &Task, file: &TaskFile, tree: &WorkTree) -> State {
         return State::Done;
     }
     if let Some(context) = context(tree, task)
-        && own_edges_block(task, context.siblings)
+        && (own_edges_block(task, context.siblings) || !unreached_depends(task, tree).is_empty())
     {
         return State::Blocked;
     }
@@ -325,8 +447,10 @@ fn rank(point: UnblockPoint) -> u8 {
     }
 }
 
-/// Whether `target` (not cancelled) has reached `point`.
-fn reached(target: &Task, point: UnblockPoint) -> bool {
+/// Whether `target` has reached `point`. A Cancelled target counts as reached, and a group
+/// counts its cancelled children as reached; a caller that must tell a cancelled target from a
+/// reached one decides Cancelled first.
+pub fn reached(target: &Task, point: UnblockPoint) -> bool {
     if is_cancelled(target) {
         return true;
     }
@@ -392,6 +516,7 @@ pub fn blocking_targets<'a>(task: &Task, tree: &'a WorkTree) -> Vec<&'a Task> {
         return Vec::new();
     };
     let mut targets = unreached_targets(task, context.siblings);
+    targets.extend(unreached_depends(task, tree));
     if let Some(parent) = context.parent {
         targets.extend(blocking_targets(parent, tree));
     }

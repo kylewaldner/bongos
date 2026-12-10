@@ -348,6 +348,7 @@ fn load_with(root: &Path, previous: Option<&WorkTree>) -> WorkTree {
     }
 
     mark_duplicate_ids(&mut tree);
+    flag_broken_depends(&mut tree);
     for (journal_dir, error) in failed_journals {
         // The task whose directory, or whose `tasks/` directory, holds the journal.
         let owner = if journal_dir
@@ -367,6 +368,36 @@ fn load_with(root: &Path, previous: Option<&WorkTree>) -> WorkTree {
         }
     }
     tree
+}
+
+/// Adds every `depends_on` id that names no task of the same project (or activity) to the
+/// task's [`Task::broken_edges`]. Such an edge never blocks.
+fn flag_broken_depends(tree: &mut WorkTree) {
+    fn flag(root: &mut [Task]) {
+        let ids: HashSet<String> = root
+            .iter()
+            .flat_map(Task::walk)
+            .filter_map(|task| task.id().map(str::to_string))
+            .collect();
+        for top in root.iter_mut() {
+            top.walk_mut(&mut |task| {
+                let Some(file) = &task.file else {
+                    return;
+                };
+                for edge in file.depends_on() {
+                    if !ids.contains(&edge.id) && !task.broken_edges.contains(&edge.id) {
+                        task.broken_edges.push(edge.id);
+                    }
+                }
+            });
+        }
+    }
+    for project in &mut tree.projects {
+        flag(std::slice::from_mut(&mut project.task));
+    }
+    for activity in &mut tree.activities {
+        flag(&mut activity.oneoffs);
+    }
 }
 
 /// The last good parses of an earlier tree, by directory.

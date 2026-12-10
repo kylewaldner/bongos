@@ -256,6 +256,80 @@ async fn the_menus_and_modes_that_own_an_arrow_keep_it(cx: &mut TestAppContext) 
     }
 }
 
+#[gpui::test]
+async fn an_open_menu_owns_the_arrows_while_the_mark_is_active(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let menus: [(&str, [&str; 3], [(&str, &str); 4]); 3] = [
+        (
+            "completions",
+            [
+                "Workspace",
+                "Pane",
+                "Editor mode=full selection_mode showing_completions",
+            ],
+            [
+                ("up", "editor::ContextMenuPrevious"),
+                ("down", "editor::ContextMenuNext"),
+                ("pageup", "editor::ContextMenuFirst"),
+                ("pagedown", "editor::ContextMenuLast"),
+            ],
+        ),
+        (
+            "code actions",
+            [
+                "Workspace",
+                "Pane",
+                "Editor mode=full selection_mode showing_code_actions",
+            ],
+            [
+                ("up", "editor::ContextMenuPrevious"),
+                ("down", "editor::ContextMenuNext"),
+                ("pageup", "editor::ContextMenuFirst"),
+                ("pagedown", "editor::ContextMenuLast"),
+            ],
+        ),
+        (
+            "signature help",
+            [
+                "Workspace",
+                "Pane",
+                "Editor mode=full selection_mode showing_signature_help",
+            ],
+            [
+                ("up", "editor::SignatureHelpPrevious"),
+                ("down", "editor::SignatureHelpNext"),
+                ("ctrl-p", "editor::SignatureHelpPrevious"),
+                ("ctrl-n", "editor::SignatureHelpNext"),
+            ],
+        ),
+    ];
+    for macos in [false, true] {
+        let (keymap, _) = emacs_keymaps(false, macos, cx);
+        for (name, contexts, expected) in &menus {
+            for (input, action) in expected {
+                assert_eq!(
+                    first(&keymap, input, contexts),
+                    Some(*action),
+                    "macos={macos}: {input} with {name} showing and the mark active"
+                );
+            }
+        }
+        // `up` is the goto stack's push key in a center pane editor, so it is not listed here.
+        for (input, action) in [
+            ("down", "editor::SelectDown"),
+            ("pageup", "editor::SelectPageUp"),
+            ("pagedown", "editor::SelectPageDown"),
+            ("ctrl-f", "editor::SelectRight"),
+        ] {
+            assert_eq!(
+                first(&keymap, input, &REGION_EDITOR),
+                Some(action),
+                "macos={macos}: {input} with the mark active and no menu"
+            );
+        }
+    }
+}
+
 /// The new keys, the stack they resolve in, the action and the name Settings > Keymap and the
 /// command palette show for it.
 const KEYS: [(&str, &[&str], &str, &str); 5] = [

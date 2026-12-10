@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_workflow_model::definition::NodeKind;
 use bongos_workflow_model::record::StartedBy;
-use bongos_workflow_model::{Definition, Failure, NodeKey, RunState};
+use bongos_workflow_model::unsandboxed::{Mode, Permit};
+use bongos_workflow_model::{Definition, Event, Failure, NodeKey, RunState};
 use gpui::{App, Global};
 
 use crate::runtime::{Finish, RunBinding};
@@ -39,7 +40,7 @@ impl Default for RunFacts {
 }
 
 /// What a built-in is told when one of its keys starts.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct BuiltinStart<'a> {
     pub run: &'a str,
     pub definition: &'a Definition,
@@ -50,6 +51,20 @@ pub struct BuiltinStart<'a> {
     /// The run's binding, when the lifecycle bound it: its task worktree and branches.
     pub binding: Option<&'a RunBinding>,
     pub facts: RunFacts,
+    /// The run's word on running a program without the OS sandbox, as a program node gets it
+    /// ([`crate::runner_program::ProgramNode::permit`]); `Refuse` for a run with no binding.
+    pub permit: Permit,
+    /// The effective `workflows.programs.unsandboxed` mode. The `wait` built-in decides with both.
+    pub mode: Mode,
+}
+
+impl BuiltinStart<'_> {
+    /// The scratch directory of this try, as a program node gets it; `None` for a run with no
+    /// binding.
+    pub fn scratch(&self) -> Option<std::path::PathBuf> {
+        self.binding
+            .map(|binding| crate::dispatch_program::scratch_dir(binding, self.key, self.try_number))
+    }
 }
 
 /// A program node the app supplies in code. Its methods are called with the runtime locked, so
@@ -79,6 +94,13 @@ pub trait BuiltinNode: Send + Sync + 'static {
     /// Stops the tries of these keys, as `(run, key)`. From this call on, none of them is
     /// reported by [`BuiltinNode::poll`].
     fn stop(&self, tries: &[(String, NodeKey)]);
+
+    /// The events the built-in recorded for its runs since the last call, as `(run, event)` in
+    /// order, each appended to its run's log. A try records its events before its finish, and they
+    /// are kept even when the try was stopped meanwhile: what they record already happened.
+    fn take_events(&self) -> Vec<(String, Event)> {
+        Vec::new()
+    }
 
     /// After a relaunch: these keys of `run` were started by an earlier process and never
     /// finished. Stops whatever that process left running for them; their next try resumes.

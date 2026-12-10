@@ -6,12 +6,15 @@
 //! system: feature 03's writer writes the change.
 
 pub mod apply;
+mod cross;
 pub mod diff;
 pub mod grammar;
 pub mod help;
+pub mod offers;
 pub mod parse;
 pub mod preview;
 pub mod print;
+pub mod tool;
 pub mod validate;
 
 pub use diff::{
@@ -23,15 +26,19 @@ pub use grammar::{
 };
 pub use parse::parse;
 pub use preview::{applied_summary, preview};
-pub use print::{LiveSet, LiveSource, next_number, print};
+pub use print::{LiveSet, LiveSource, next_number, print, print_with};
 pub use validate::{Checks, ProposalFile, validate};
 
 #[cfg(test)]
 mod apply_tests;
 #[cfg(test)]
+mod cross_tests;
+#[cfg(test)]
 mod diff_tests;
 #[cfg(test)]
 mod grammar_tests;
+#[cfg(test)]
+mod offers_tests;
 #[cfg(test)]
 mod parse_tests;
 #[cfg(test)]
@@ -40,5 +47,7 @@ mod preview_tests;
 mod print_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tool_tests;
 #[cfg(test)]
 mod validate_tests;

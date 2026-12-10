@@ -5,11 +5,34 @@
 
 use std::collections::BTreeMap;
 
-use bongos_lanes_model::{DryRun, LaneId, LaneState, TaskId};
+use bongos_lanes_model::{AreaExemption, DryRun, LaneId, LaneState, PickOutcome, TaskId};
 
-use crate::dry_run::idle_reasons;
+use crate::dry_run::{Arrivals, idle_reasons_with, no_arrivals};
 use crate::lane_control::{DispatcherPhase, LanesStatus};
 use crate::wait_text::WaitTextFormatters;
+
+/// The lifecycle of run `run` as the Lanes view row and `bongos lanes status` show it
+/// ([`run_lifecycle_line`]). `None` when `lifecycle` does not have the run.
+pub fn run_lifecycle_text<R: bongos_workflow::runtime::Runner>(
+    lifecycle: &bongos_workflow::lifecycle::Lifecycle<R>,
+    run: &str,
+) -> Option<String> {
+    let status = lifecycle.status(run)?;
+    Some(run_lifecycle_line(status, lifecycle.state(run).as_ref()))
+}
+
+/// A run's status (`running`, `halted`, ...), and while it waits on the environment what it
+/// waits for ("running: Waiting on environment: disk below floor, build: ...").
+pub fn run_lifecycle_line(
+    status: bongos_workflow::lifecycle::RunStatus,
+    state: Option<&bongos_workflow_model::RunState>,
+) -> String {
+    let status = format!("{status:?}").to_lowercase();
+    match state.and_then(bongos_workflow::runs_panel::env_wait_text) {
+        Some(wait) => format!("{status}: {wait}"),
+        None => status,
+    }
+}
 
 /// What the rows need besides the status.
 pub struct RowFacts<'a> {
@@ -17,6 +40,8 @@ pub struct RowFacts<'a> {
     pub goal: &'a dyn Fn(&TaskId) -> Option<String>,
     /// The lifecycle of a run (`running`, `halted`, ...).
     pub run_lifecycle: &'a dyn Fn(&str) -> Option<String>,
+    /// The line of an area-order exemption ("allowed in area `editor`: ...").
+    pub exemption: &'a dyn Fn(&AreaExemption) -> String,
 }
 
 /// One lane's row.
@@ -36,6 +61,8 @@ pub struct LaneRow {
     pub in_job: Option<String>,
     /// Why the lane is idle, waiting, paused or stopped; `None` while it works.
     pub reason: Option<String>,
+    /// The area-order exemptions the dry run applies to the lane's next pick, one line each.
+    pub allowed: Vec<String>,
 }
 
 /// A lane waiting on a person.
@@ -78,6 +105,18 @@ pub fn lanes_view_rows(
     dry: Option<&DryRun>,
     wait_text: &WaitTextFormatters,
 ) -> LanesViewRows {
+    lanes_view_rows_with(status, facts, dry, wait_text, &no_arrivals)
+}
+
+/// [`lanes_view_rows`] with `arrivals`: a lane's reason carries what the wait graph says of its
+/// task, and an idle lane's what it says of the first task it cannot take.
+pub fn lanes_view_rows_with(
+    status: &LanesStatus,
+    facts: &RowFacts,
+    dry: Option<&DryRun>,
+    wait_text: &WaitTextFormatters,
+    arrivals: Arrivals,
+) -> LanesViewRows {
     let busy = status
         .lanes
         .iter()
@@ -92,7 +131,7 @@ pub fn lanes_view_rows(
         ));
     }
     let idle: BTreeMap<LaneId, String> = dry
-        .map(|dry| idle_reasons(dry, wait_text))
+        .map(|dry| idle_reasons_with(dry, wait_text, arrivals))
         .unwrap_or_default();
     let rows = status
         .lanes
@@ -101,7 +140,13 @@ pub fn lanes_view_rows(
             let reason = match lane.state {
                 LaneState::Running => None,
                 LaneState::Idle => idle.get(&lane.id).cloned(),
-                _ => lane.reason.as_ref().map(|reason| wait_text.text(reason)),
+                _ => lane.reason.as_ref().map(|reason| {
+                    let text = wait_text.text(reason);
+                    match lane.task.as_ref().and_then(arrivals) {
+                        Some(arrival) => arrival.appended_to(&text),
+                        None => text,
+                    }
+                }),
             };
             LaneRow {
                 id: lane.id.clone(),
@@ -118,6 +163,17 @@ pub fn lanes_view_rows(
                 job_started: lane.job.as_ref().map(|job| job.started.clone()),
                 in_job: None,
                 reason,
+                allowed: dry
+                    .and_then(|dry| {
+                        dry.per_lane.iter().find(|(id, _)| *id == lane.id).and_then(
+                            |(_, outcome)| match outcome {
+                                PickOutcome::Assign(assignment) => Some(&assignment.exemptions),
+                                _ => None,
+                            },
+                        )
+                    })
+                    .map(|exemptions| exemptions.iter().map(|e| (facts.exemption)(e)).collect())
+                    .unwrap_or_default(),
             }
         })
         .collect();

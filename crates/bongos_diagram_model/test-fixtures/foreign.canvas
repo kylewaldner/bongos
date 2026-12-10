@@ -1,0 +1,15 @@
+{
+  "metadata": { "version": "1.0-1.0", "frontmatter": {} },
+  "nodes": [
+    { "id": "t1", "type": "text", "x": 0, "y": 0, "width": 250, "height": 60, "text": "### Plan\nwith a second line", "styleAttributes": { "border": "dashed" } },
+    { "id": "f1", "type": "file", "x": 300, "y": 0, "width": 250, "height": 60, "file": "notes/design.md", "subpath": "#goals" },
+    { "id": "l1", "type": "link", "x": 0, "y": 100, "width": 250, "height": 60, "url": "https://example.com/docs" },
+    { "id": "g1", "type": "group", "x": -50, "y": -50, "width": 700, "height": 300, "label": "Cluster", "background": "bg.png", "backgroundStyle": "cover" }
+  ],
+  "edges": [
+    { "id": "e1", "fromNode": "t1", "fromSide": "right", "toNode": "f1", "toSide": "left", "label": "see", "lineStyle": { "dash": [4, 2] } },
+    { "id": "e2", "fromNode": "t1", "toNode": "l1", "toEnd": "arrow" }
+  ],
+  "viewport": { "x": 10, "y": 20, "zoom": 0.75 },
+  "zzz": null
+}
