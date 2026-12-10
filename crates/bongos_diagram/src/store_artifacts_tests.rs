@@ -578,3 +578,50 @@ async fn a_draft_hidden_behind_a_queued_share_is_left_shared(cx: &mut TestAppCon
     );
     assert_eq!(manifest_entry(&task, name), None);
 }
+
+#[gpui::test]
+async fn making_a_diagram_human_only_hides_its_html_export_and_publish_job_files(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    write(&task.join("exports/flow.html"), "<!DOCTYPE html>\n");
+    write(&task.join("exports/.publish/flow/job.json"), "{}\n");
+    write(&task.join("exports/.publish/flow-2/job.json"), "{}\n");
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let ours = [
+        "exports/flow.html".to_string(),
+        "exports/.publish/flow/job.json".to_string(),
+    ];
+    let theirs = "exports/.publish/flow-2/job.json".to_string();
+    let all = shared_paths(&task);
+    assert!(
+        ours.iter().chain([&theirs]).all(|path| all.contains(path)),
+        "{all:?}"
+    );
+
+    let toggled = cx
+        .update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx))
+        .await
+        .unwrap();
+    assert_eq!(toggled, Visibility::HumanOnly);
+    let shared = shared_paths(&task);
+    for hidden in &ours {
+        assert!(
+            !shared.contains(hidden),
+            "{hidden} is still shared: {shared:?}"
+        );
+    }
+    assert!(
+        shared.contains(&theirs),
+        "another diagram's job stays shared"
+    );
+    assert_eq!(
+        manifest_entry(&task, "exports/.publish/flow").and_then(|(_, visibility)| visibility),
+        Some(Visibility::HumanOnly)
+    );
+}

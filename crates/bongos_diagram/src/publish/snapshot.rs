@@ -23,13 +23,15 @@ use bongos_diagram_model::{Diagram, Node, NodeRole};
 use bongos_diagram_share::snapshot::{
     NoteSection, ShareBinding, ShareBox, ShareNote, SharedSnapshot,
 };
-use bongos_work_model::layout::{ARTIFACTS_FILE, NOTES_DIR};
+use bongos_work_model::artifacts::{manifest_visibility, normalize};
+use bongos_work_model::layout::{ARTIFACTS_FILE, NOTES_DIR, TASK_FILE};
 use bongos_work_model::store::Task as WorkTask;
 use bongos_work_model::{ArtifactsFile, Visibility};
 
 use crate::notes;
 use crate::paint::{Decoration, Decorations};
-use crate::store::artifacts::{diagram_visibility, shared_note, task_default};
+use crate::store::artifacts::{shared_note, task_default};
+use crate::store::disk::canvas_key;
 
 /// Why a diagram is not published.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,17 +75,38 @@ impl ShareRules {
     /// The rules of the diagram `slug` of `task`. A manifest with an error badge, or one on disk
     /// that never parsed, counts as unreadable, since its last good parse may be out of date.
     pub fn of_task(task: &WorkTask, slug: &str) -> Self {
-        let badged = task
-            .errors
-            .iter()
-            .any(|error| error.path.file_name() == Some(OsStr::new(ARTIFACTS_FILE)));
+        let badged = badged(task, ARTIFACTS_FILE);
         let unparsed = task.hashes.contains_key(ARTIFACTS_FILE) && task.artifacts.is_none();
         let manifest = if badged || unparsed {
             Err(format!("{ARTIFACTS_FILE} could not be read"))
         } else {
             Ok(task.artifacts.clone())
         };
-        Self::new(slug, manifest, task_default(task))
+        Self::new(slug, manifest, share_default(task))
+    }
+
+    /// The visibility of the diagram itself under these rules.
+    pub(crate) fn diagram_visibility(&self) -> Visibility {
+        match &self.manifest {
+            Ok(manifest) => {
+                manifest_visibility(manifest.as_ref(), &canvas_key(&self.slug), self.default)
+            }
+            Err(_) => Visibility::HumanOnly,
+        }
+    }
+
+    /// Whether the manifest hides `path`: it lists the path as human-only, or it cannot be read.
+    /// A path it does not list is not hidden by this (the caller decides what else counts).
+    fn hides(&self, path: &str) -> bool {
+        let Ok(manifest) = &self.manifest else {
+            return true;
+        };
+        let key = normalize(path);
+        manifest
+            .iter()
+            .flat_map(|manifest| manifest.artifacts.iter())
+            .filter(|entry| normalize(&entry.path) == key)
+            .any(|entry| entry.visibility.unwrap_or(self.default) == Visibility::HumanOnly)
     }
 
     /// Whether the manifest could be read. When it could not, neither the diagram nor any note is
@@ -98,6 +121,24 @@ impl ShareRules {
             Ok(manifest) => shared_note(&self.slug, manifest.as_ref(), self.default, note),
             Err(_) => false,
         }
+    }
+}
+
+/// Whether `task` has an error badge on its file `name`.
+fn badged(task: &WorkTask, name: &str) -> bool {
+    task.errors
+        .iter()
+        .any(|error| error.path.file_name() == Some(OsStr::new(name)))
+}
+
+/// The visibility a file the manifest does not list gets: the task's default for new files, but
+/// human-only when its `task.toml` has an error badge, since the last good parse's default may be
+/// out of date.
+fn share_default(task: &WorkTask) -> Visibility {
+    if badged(task, TASK_FILE) {
+        Visibility::HumanOnly
+    } else {
+        task_default(task)
     }
 }
 
@@ -241,25 +282,33 @@ fn without_header(text: &str) -> String {
 /// `..`). A code folder that happens to be named `notes` is counted too, which only costs it its
 /// label.
 fn note_like(file: &str) -> bool {
-    file.split(['/', '\\']).any(|name| name == NOTES_DIR)
+    file.split(['/', '\\'])
+        .any(|name| name.eq_ignore_ascii_case(NOTES_DIR))
 }
 
 /// The label of `node` in the snapshot: its title ([`notes::box_title`]). The title of a file box
-/// is its file's path, and the name of a note file can say as much as the note, so a box whose
-/// label is its file's path gets its id as its label instead when that path may name a note
-/// ([`note_like`]) or the box is a sticky, unless the diagram is `shared` and `rules` share the
+/// is its file's path and that of a link box its url, and the name of a note file can say as much
+/// as the note, so a box whose label is its file's path or its url gets its id as its label
+/// instead when that path may name a note ([`note_like`]), the manifest lists it as human-only (or
+/// cannot be read), or the box is a sticky, unless the diagram is `shared` and `rules` share the
 /// note as written (the shared note's text is in the snapshot anyway). A file box on any other
-/// file (code, a document outside the notes folder) keeps its path.
+/// file (code, a document outside the notes folder the manifest does not hide) keeps its path.
 fn share_label(node: &Node, shared: bool, rules: &ShareRules) -> String {
     let label = notes::box_title(node);
-    let Some(file) = node.file.as_deref().filter(|file| *file == label) else {
+    let Some(file) = node
+        .file
+        .as_deref()
+        .or(node.url.as_deref())
+        .filter(|file| *file == label)
+    else {
         return label;
     };
     let sticky = node
         .bongos
         .as_ref()
         .is_some_and(|meta| meta.role == Some(NodeRole::Sticky));
-    if !(sticky || note_like(file)) || (shared && rules.shares(file)) {
+    let private = sticky || note_like(file) || rules.hides(file);
+    if !private || (shared && rules.shares(file)) {
         label
     } else {
         node.id.clone()
@@ -346,11 +395,7 @@ pub fn snapshot_of(
     diagram: &Diagram,
 ) -> Result<SharedSnapshot, Refusal> {
     let rules = ShareRules::of_task(task, slug);
-    let visibility = if rules.readable() {
-        diagram_visibility(task, slug)
-    } else {
-        Visibility::HumanOnly
-    };
+    let visibility = rules.diagram_visibility();
     let notes = match visibility {
         Visibility::Shared => read_shared_notes(&task.dir, diagram, &rules),
         Visibility::HumanOnly => Vec::new(),
@@ -400,7 +445,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::store::disk::canvas_key;
+    use crate::store::artifacts::diagram_visibility;
 
     const SHARED: &str = "SENTINEL-SHARED-7f3a";
     const HIDDEN: &str = "SENTINEL-HIDDEN-41bc";
@@ -730,6 +775,68 @@ mod tests {
         };
         assert_eq!(refused.boxes[3].label, "n3");
         assert!(!serde_json::to_string(&refused).unwrap().contains(NAME));
+    }
+
+    #[test]
+    fn a_link_to_a_note_and_a_hidden_artifact_are_labeled_by_their_id() {
+        const NAME: &str = "SENTINEL-LINK-3a7c";
+        let temp = TempDir::new().unwrap();
+        let hidden = format!("docs/{NAME}.md");
+        let task = task(
+            temp.path(),
+            vec![
+                entry(&canvas_key("flow"), Visibility::Shared),
+                entry(&hidden, Visibility::HumanOnly),
+                entry("docs/open.md", Visibility::Shared),
+            ],
+        );
+        let mut link = Node::new("l1", NodeType::Link, 0, 0, 100, 40);
+        link.url = Some(format!("file:///work/Notes/flow/{NAME}.md"));
+        let mut file = Node::new("f1", NodeType::File, 0, 0, 100, 40);
+        file.file = Some(format!("./{hidden}"));
+        let mut open = Node::new("f2", NodeType::File, 0, 0, 100, 40);
+        open.file = Some("docs/open.md".into());
+        let mut site = Node::new("l2", NodeType::Link, 0, 0, 100, 40);
+        site.url = Some("https://example.com/docs".into());
+        let diagram = Diagram {
+            nodes: vec![link, file, open, site],
+            ..Diagram::default()
+        };
+        let snapshot = snapshot_of(&task, "flow", &diagram).unwrap();
+        let json = serde_json::to_string(&snapshot).unwrap();
+        assert!(!json.contains(NAME), "{json}");
+        let labels: Vec<&str> = snapshot.boxes.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["l1", "f1", "docs/open.md", "https://example.com/docs"]
+        );
+    }
+
+    #[test]
+    fn a_badged_task_file_makes_unlisted_files_human_only() {
+        let temp = TempDir::new().unwrap();
+        // Nothing lists the canvas; the last good parse of `task.toml` shared new files.
+        let mut task = task(temp.path(), Vec::new());
+        let file = bongos_work_model::parse_task(
+            "schema = 1\nid = \"l1\"\ngoal = \"Backfill\"\nkind = \"pr-ship\"\nstatus = \"open\"\n\
+             created = 2020-01-01T10:00:00Z\ndefault_visibility = \"shared\"\n",
+        )
+        .unwrap();
+        assert_eq!(file.default_visibility, Visibility::Shared);
+        task.file = Some(file);
+        write_note(temp.path(), "a.md", &format!("## Why\n{SHARED}\n"));
+        let snapshot = snapshot_of(&task, "flow", &diagram()).unwrap();
+        assert_eq!(snapshot.notes.len(), 1);
+
+        task.errors.push(FileError {
+            path: temp.path().join(TASK_FILE),
+            line: Some(2),
+            reason: "invalid TOML".into(),
+        });
+        let Err(Refusal::HumanOnly(snapshot)) = snapshot_of(&task, "flow", &diagram()) else {
+            panic!("a diagram of a badged task file was shared");
+        };
+        assert!(leaked(&serde_json::to_string(&snapshot).unwrap()).is_empty());
     }
 
     #[test]

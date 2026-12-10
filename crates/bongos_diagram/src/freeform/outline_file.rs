@@ -29,7 +29,8 @@ use futures::channel::oneshot;
 use gpui::{AnyElement, App, AppContext as _, Context, Div, Entity, Subscription, Task};
 
 use crate::notes::{self, DiagramNotes};
-use crate::store::artifacts::{DIAGRAM_AUTHOR, diagram_visibility, hide_draft, task_default};
+use crate::publish::snapshot::ShareRules;
+use crate::store::artifacts::{DIAGRAM_AUTHOR, hide_draft, task_default};
 use crate::store::disk::{canvas_key, outline_key, outline_path};
 use crate::view::{CanvasMode, DiagramView};
 
@@ -185,7 +186,8 @@ pub(crate) fn check_visibility(
         return VisibilityCheck::Refuse(format!("the task {task_id} is not loaded"), Some(work));
     };
     let hidden = |visibility| visibility == Visibility::HumanOnly;
-    if !hidden(diagram_visibility(task, slug))
+    // The rules the snapshot shares by: an unreadable manifest makes the diagram human-only.
+    if !hidden(ShareRules::of_task(task, slug).diagram_visibility())
         || hidden(manifest_visibility(
             task.artifacts.as_ref(),
             key,

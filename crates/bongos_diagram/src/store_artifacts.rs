@@ -1,7 +1,8 @@
 //! A diagram as artifacts of its task: the canvas and the notes of its boxes. Their descriptions
 //! and visibility are written into the task's `artifacts.toml` through the work store's writer,
 //! never directly. A description write leaves visibility alone; [`toggle_human_only`] hides or
-//! shares the canvas, its outline, its drafts and every note of the diagram in one write, and a new note of a human-only
+//! shares the canvas, its outline, its drafts, its exports and publish job files and every note of
+//! the diagram in one write, and a new note of a human-only
 //! diagram gets its human-only entry before its file appears.
 
 use std::path::{Path, PathBuf};
@@ -98,22 +99,37 @@ pub fn export_key(slug: &str, extension: &str) -> String {
     format!("exports/{slug}.{extension}")
 }
 
-/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, its default exports, the files under its notes
+/// The manifest key of the folder that holds the files of a publish job of the diagram `slug`
+/// (`exports/.publish/<slug>`), without a trailing `/`.
+pub fn publish_dir_key(slug: &str) -> String {
+    format!("exports/.publish/{slug}")
+}
+
+/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, its default exports
+/// (SVG, PNG and HTML), its publish job folder and the files in it, the files under its notes
 /// folder, its drafts and the notes `box_notes` its boxes name, each once. Paths that can never be
 /// artifacts are left out.
 pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<String> {
     let prefix = notes_prefix(slug);
+    let publish_dir = publish_dir_key(slug);
+    let publish_prefix = format!("{publish_dir}/");
     let mut keys = vec![
         canvas_key(slug),
         outline_key(slug),
         export_key(slug, "svg"),
         export_key(slug, "png"),
+        export_key(slug, "html"),
+        publish_dir,
     ];
     keys.extend(
         task.files
             .keys()
             .filter_map(|path| artifact_key(path))
-            .filter(|key| key.starts_with(&prefix) || is_draft_of(task, key, slug)),
+            .filter(|key| {
+                key.starts_with(&prefix)
+                    || key.starts_with(&publish_prefix)
+                    || is_draft_of(task, key, slug)
+            }),
     );
     keys.extend(box_notes.iter().cloned());
     let mut seen = Vec::new();
