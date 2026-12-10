@@ -3054,6 +3054,12 @@
     // Whether opening a chat also opens the task's or project's default note beside it.
     "open_default_with_chat": true,
   },
+  "server": {
+    // Whether bongos keeps running after its last window closes. On by default.
+    "enabled": true,
+    // Whether a tray icon shows while the server runs without a window.
+    "tray": true,
+  },
   "mcp": {
     // Whether the IDE MCP server is on. On by default. While it is off, no socket is opened
     // and agent sessions get no IDE tools.
@@ -3070,7 +3076,9 @@
     // What happens to a lane run that an interruption stopped: "ask" or "resume" (once). A
     // project's lanes.toml may override it.
     "on_interruption": "ask",
-    // What closing the last window does while lanes run in it: "ask", "keep" or "stop".
+    // What closing the last window does while lanes run in it: "ask", "keep" or "stop". It
+    // applies only while the server is off; while `server.enabled` is on, the process outlives
+    // its windows and the runs keep running in it.
     "on_last_window_close": "ask",
     // Whether a lane run waiting on a person shows a desktop notification.
     "desktop_notifications": true,

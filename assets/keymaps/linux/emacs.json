@@ -197,6 +197,15 @@
     },
   },
   {
+    // A buffer a `bongos --wait` client waits on, as with `emacsclient`: `C-c C-c` finishes it,
+    // `C-c C-k` gives it up. Keep this block after the prompts block.
+    "context": "Editor && wait_buffer",
+    "bindings": {
+      "ctrl-c ctrl-c": "buffer::Finish", // finish the waited buffer
+      "ctrl-c ctrl-k": "buffer::Abort", // abort the waited buffer
+    },
+  },
+  {
     // Scratch buffers (feature 71). In a scratch editor `C-x k` kills the buffer without asking;
     // in a file editor it stays `pane::CloseActiveItem` (the `Workspace` row below).
     "context": "Editor && scratch_buffer",
@@ -309,12 +318,14 @@
       "ctrl-x b": "navigation::SwitchBuffer", // switch-to-buffer
       "alt-?": "navigation::FindInFiles", // project-find-regexp (references stay on alt-shift-f12)
       "ctrl-x ctrl-b": ["tab_switcher::Toggle", { "confirm_on_release": false }], // list-buffers
-      // "ctrl-x ctrl-c": "workspace::CloseWindow" // in case you only want to exit the current bongos instance
-      "ctrl-x ctrl-c": "zed::Quit", // save-buffers-kill-terminal
-      "ctrl-x 5 0": "workspace::CloseWindow", // delete-frame
-      "ctrl-x 5 2": "workspace::NewWindow", // make-frame-command
+      "ctrl-x ctrl-c": "bongos::Quit", // save-buffers-kill-terminal
+      "ctrl-x 5 2": "window::New", // make-frame-command
+      "ctrl-x 5 0": "window::Close", // delete-frame
+      "ctrl-x 5 1": "window::CloseOthers", // delete-other-frames
+      "ctrl-x 5 o": "window::Other", // other-frame
+      "ctrl-x 5 l": "window::List", // list the windows
       "ctrl-x o": "window::SwitchWindow", // other-window
-      "ctrl-x k": "pane::CloseActiveItem", // kill-buffer
+      "ctrl-x k": "buffer::Kill", // kill-buffer
       "ctrl-x 1": "window::ToggleDeleteOtherWindows", // delete-other-windows
       "ctrl-x 2": "window::SplitWindowBelow", // split-window-below
       "ctrl-x 3": "window::SplitWindowRight", // split-window-right

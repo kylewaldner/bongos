@@ -239,6 +239,8 @@ members = [
     "crates/bongos_review",
     "crates/bongos_review_model",
     "crates/bongos_scratch_model",
+    "crates/bongos_server",
+    "crates/bongos_server_model",
     "crates/bongos_minibuffer",
     "crates/bongos_minibuffer_model",
     "crates/bongos_navigation",
@@ -556,6 +558,8 @@ bongos_query_replace_model = { path = "crates/bongos_query_replace_model" }
 bongos_review = { path = "crates/bongos_review" }
 bongos_review_model = { path = "crates/bongos_review_model" }
 bongos_scratch_model = { path = "crates/bongos_scratch_model" }
+bongos_server = { path = "crates/bongos_server" }
+bongos_server_model = { path = "crates/bongos_server_model" }
 bongos_minibuffer = { path = "crates/bongos_minibuffer" }
 bongos_minibuffer_model = { path = "crates/bongos_minibuffer_model" }
 bongos_navigation = { path = "crates/bongos_navigation" }
@@ -862,6 +866,7 @@ serde_urlencoded = "0.7"
 sha2 = "0.10"
 shellexpand = "3.1"
 shlex = "1.3.0"
+signal-hook = "0.4.4"
 simplelog = "0.12.2"
 slotmap = "1.0.6"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
@@ -958,6 +963,7 @@ wgpu = { git = "https://github.com/zed-industries/wgpu.git", rev = "357a0c56e007
 windows-core = "0.61"
 yaml-rust2 = "0.8"
 yawc = "0.2.5"
+zbus = { version = "5.13.2", default-features = false, features = ["async-io"] }
 zeroize = "1.8"
 zstd = "0.11"
 

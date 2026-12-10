@@ -1277,6 +1277,27 @@ impl SerializableItem for Editor {
             "Deserialized editor {item_id:?} in workspace {workspace_id:?}, {serialized_editor:?}"
         );
 
+        // The session still holds the untitled buffer this tab showed: show it again rather than
+        // a second buffer made from the snapshot.
+        if serialized_editor.abs_path.is_none()
+            && serialized_editor.contents.is_some()
+            && let Some(buffer) = SessionUntitledBuffers::held(workspace_id, item_id, cx)
+        {
+            if !project.read(cx).opened_buffers(cx).contains(&buffer) {
+                return Task::ready(Err(anyhow!(
+                    "the session keeps this untitled buffer in another project"
+                )));
+            }
+            return Task::ready(Ok(deserialized_editor(
+                buffer,
+                project,
+                item_id,
+                workspace_id,
+                window,
+                cx,
+            )));
+        }
+
         match serialized_editor {
             SerializedEditor {
                 abs_path: None,
@@ -1342,9 +1363,9 @@ impl SerializableItem for Editor {
                             .context("Failed to open path in project")?;
 
                         if let Some(contents) = contents {
-                            buffer.update(cx, |buffer, cx| {
-                                restore_serialized_buffer_contents(buffer, contents, mtime, cx);
-                            });
+                            cx.update(|_, cx| {
+                                restore_serialized_buffer_contents(&buffer, contents, mtime, cx);
+                            })?;
                         }
 
                         cx.update(|window, cx| {
@@ -1366,9 +1387,11 @@ impl SerializableItem for Editor {
                                 })?;
 
                             if let Some(contents) = contents {
-                                buffer.update(cx, |buffer, cx| {
-                                    restore_serialized_buffer_contents(buffer, contents, mtime, cx);
-                                });
+                                cx.update(|_, cx| {
+                                    restore_serialized_buffer_contents(
+                                        &buffer, contents, mtime, cx,
+                                    );
+                                })?;
                             }
 
                             cx.update(|window, cx| {
@@ -1427,6 +1450,10 @@ impl SerializableItem for Editor {
         let workspace_id = workspace.database_id()?;
 
         let buffer = self.buffer().read(cx).as_singleton()?;
+
+        if buffer.read(cx).file().is_none() {
+            SessionUntitledBuffers::record(workspace_id, item_id, &buffer, cx);
+        }
 
         let db = EditorDb::global(cx);
 
@@ -1509,6 +1536,37 @@ impl SerializableItem for Editor {
 
 /// Builds the editor for a restored buffer and reads its saved metadata. When
 /// the buffer has no file, the untitled hook sees the editor as restored.
+/// The untitled buffers a long-lived session holds, by the editor row (workspace and item) that
+/// showed each one last, so a window that reopens while the process runs shows the session's
+/// buffer again instead of a second buffer made from its hot-exit snapshot.
+#[derive(Default)]
+struct SessionUntitledBuffers(HashMap<(WorkspaceId, ItemId), WeakEntity<Buffer>>);
+
+impl gpui::Global for SessionUntitledBuffers {}
+
+impl SessionUntitledBuffers {
+    fn record(workspace_id: WorkspaceId, item_id: ItemId, buffer: &Entity<Buffer>, cx: &mut App) {
+        if !workspace::session_buffers_by_recency(cx).contains(buffer) {
+            return;
+        }
+        let rows = &mut cx.default_global::<Self>().0;
+        rows.retain(|_, buffer| buffer.upgrade().is_some());
+        rows.insert((workspace_id, item_id), buffer.downgrade());
+    }
+
+    /// The untitled buffer the editor row showed, while the session still holds it.
+    fn held(workspace_id: WorkspaceId, item_id: ItemId, cx: &App) -> Option<Entity<Buffer>> {
+        let buffer = cx
+            .try_global::<Self>()?
+            .0
+            .get(&(workspace_id, item_id))?
+            .upgrade()?;
+        workspace::session_buffers_by_recency(cx)
+            .contains(&buffer)
+            .then_some(buffer)
+    }
+}
+
 fn deserialized_editor(
     buffer: Entity<Buffer>,
     project: Entity<Project>,
@@ -2209,21 +2267,30 @@ fn path_for_file<'a>(
 /// This is somewhat wasteful since we load the whole buffer from disk then overwrite it,
 /// but keeps implementation simple as we don't need to persist all metadata from loading
 /// (git diff base, etc.).
+///
+/// Nothing is restored into a buffer a long-lived session holds: its window closed while the
+/// process kept running, so the live buffer, which may have changed since, is newer than the
+/// saved contents.
 fn restore_serialized_buffer_contents(
-    buffer: &mut Buffer,
+    buffer: &Entity<Buffer>,
     contents: String,
     mtime: Option<MTime>,
-    cx: &mut Context<Buffer>,
+    cx: &mut App,
 ) {
-    // If we did restore an mtime, store it on the buffer so that
-    // the next edit will mark the buffer as dirty/conflicted.
-    if mtime.is_some() {
-        buffer.did_reload(buffer.version(), buffer.line_ending(), mtime, cx);
+    if workspace::session_buffers_by_recency(cx).contains(buffer) {
+        return;
     }
-    buffer.set_text(contents, cx);
-    if let Some(entry) = buffer.peek_undo_stack() {
-        buffer.forget_transaction(entry.transaction_id());
-    }
+    buffer.update(cx, |buffer, cx| {
+        // If we did restore an mtime, store it on the buffer so that
+        // the next edit will mark the buffer as dirty/conflicted.
+        if mtime.is_some() {
+            buffer.did_reload(buffer.version(), buffer.line_ending(), mtime, cx);
+        }
+        buffer.set_text(contents, cx);
+        if let Some(entry) = buffer.peek_undo_stack() {
+            buffer.forget_transaction(entry.transaction_id());
+        }
+    });
 }
 
 fn serialize_path_key(path_key: &PathKey) -> proto::PathKey {

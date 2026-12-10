@@ -29,6 +29,8 @@ fn setup(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
+                // A quit with the server on keeps unsaved files, so the prompt tests need it off.
+                content.server.get_or_insert_default().enabled = Some(false);
                 content.scratch_buffers.get_or_insert_default().enabled = Some(true);
                 let minibuffer = content.minibuffer.get_or_insert_default();
                 minibuffer.enabled_for = Some(vec![bongos_minibuffer::MESSAGES.to_string()]);

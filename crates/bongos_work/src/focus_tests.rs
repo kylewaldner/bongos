@@ -20,7 +20,7 @@ use project::{DisableAiSettings, Project};
 use serde_json::json;
 use settings::Settings as _;
 use tempfile::TempDir;
-use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace};
+use workspace::{AppState, MultiWorkspace, OpenOptions, SessionProjects, Workspace};
 
 use crate::command_tests::{dispatch, wait_until};
 use crate::commands::{WorkToast, init_palette, register};
@@ -93,7 +93,7 @@ struct Window {
     fs: Arc<FakeFs>,
     root: PathBuf,
     worktree: PathBuf,
-    _temp: TempDir,
+    _temp: Arc<TempDir>,
 }
 
 /// A window whose first workspace holds `/code` (or nothing, when `folders` is false), over a
@@ -165,7 +165,7 @@ async fn window(
             fs,
             root,
             worktree,
-            _temp: temp,
+            _temp: Arc::new(temp),
         },
         cx,
     )
@@ -544,4 +544,101 @@ async fn open_and_copy_commands_by_name(cx: &mut TestAppContext) {
         cx.dispatch_action(menu::Cancel);
         cx.run_until_parked();
     }
+}
+
+/// A second window over `/code`, sharing the store and file system of `first`.
+async fn second_window(first: &Window, cx: &mut VisualTestContext) -> (Window, VisualTestContext) {
+    let project = Project::test(first.fs.clone(), [Path::new("/code")], cx).await;
+    let handle = cx.update(|_, cx| {
+        cx.open_window(Default::default(), |window, cx| {
+            cx.new(|cx| MultiWorkspace::test_new(project, window, cx))
+        })
+        .unwrap()
+    });
+    let mut cx2 = VisualTestContext::from_window(handle.into(), &cx.cx);
+    let multi = handle.root(&mut cx2).unwrap();
+    let home = multi.read_with(&cx2, |multi, _| multi.workspace().clone());
+    cx2.run_until_parked();
+    (
+        Window {
+            multi,
+            home,
+            fs: first.fs.clone(),
+            root: first.root.clone(),
+            worktree: first.worktree.clone(),
+            _temp: first._temp.clone(),
+        },
+        cx2,
+    )
+}
+
+fn project_of(window: &Window, cx: &mut VisualTestContext) -> Entity<Project> {
+    window
+        .active(cx)
+        .read_with(cx, |workspace, _| workspace.project().clone())
+}
+
+#[gpui::test]
+async fn focusing_in_one_window_switches_the_other_with_the_session_on(cx: &mut TestAppContext) {
+    let (one, cx) = window(cx, true, true).await;
+    cx.update(|_, cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.focus(&mut cx2, "task::Focus", "backfill", &one.worktree.clone())
+        .await;
+    wait_until(cx, "window one to follow", |cx| {
+        one.roots(cx) == [one.worktree.clone()]
+    })
+    .await;
+    assert_ne!(one.active(cx), one.home);
+}
+
+#[gpui::test]
+async fn both_windows_show_the_same_project_entity(cx: &mut TestAppContext) {
+    let (one, cx) = window(cx, true, true).await;
+    cx.update(|_, cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.focus(&mut cx2, "task::Focus", "backfill", &one.worktree.clone())
+        .await;
+    wait_until(cx, "window one to follow", |cx| {
+        one.roots(cx) == [one.worktree.clone()]
+    })
+    .await;
+    assert_eq!(project_of(&one, cx), project_of(&two, &mut cx2));
+}
+
+#[gpui::test]
+async fn with_the_session_off_only_the_current_window_switches(cx: &mut TestAppContext) {
+    let (one, cx) = window(cx, true, true).await;
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.focus(&mut cx2, "task::Focus", "backfill", &one.worktree.clone())
+        .await;
+    cx.run_until_parked();
+    assert_eq!(one.active(cx), one.home);
+    assert_eq!(one.roots(cx), [PathBuf::from("/code")]);
+    assert_ne!(project_of(&one, cx), project_of(&two, &mut cx2));
+}
+
+#[gpui::test]
+async fn unfocus_returns_both_windows(cx: &mut TestAppContext) {
+    let (one, cx) = window(cx, true, true).await;
+    cx.update(|_, cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.focus(&mut cx2, "task::Focus", "backfill", &one.worktree.clone())
+        .await;
+    wait_until(cx, "window one to follow", |cx| {
+        one.roots(cx) == [one.worktree.clone()]
+    })
+    .await;
+
+    dispatch(&mut cx2, "task::Unfocus");
+    wait_until(&mut cx2, "window two home", |cx| two.active(cx) == two.home).await;
+    wait_until(cx, "window one home", |cx| one.active(cx) == one.home).await;
+    assert_eq!(one.focused(cx), None);
 }

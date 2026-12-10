@@ -23,6 +23,7 @@ default = []
 [dependencies]
 anyhow.workspace = true
 askpass.workspace = true
+bongos_server_model.workspace = true
 bongos_version.workspace = true
 chrono.workspace = true
 clap.workspace = true

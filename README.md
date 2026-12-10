@@ -1619,6 +1619,33 @@ Keys in the tree:
   returns to the text from before. **q** or **C-g** closes the tree and leaves the buffer, and the
   caret, as they were before **C-x u**.
 
+## Server and windows
+
+bongos keeps running after its last window closes, as `emacs --daemon` does. One background
+process owns the session: the open buffers, the running chats and the lanes. Windows are views of
+it, so closing one never loses an unsaved buffer. It is on by default; set `server.enabled` to
+false to quit with the last window instead.
+
+- `bongos --daemon` starts bongos with no window and keeps it running, or does nothing when it
+  already runs. `bongos --status` prints the process id and the window count and exits 1 when
+  nothing runs. `bongos --quit` asks it to quit.
+- `bongos --wait FILE` opens the file in the running bongos and returns when you are done with
+  it, so `EDITOR="bongos --wait"` works for `git commit` and the like. In the waited buffer,
+  C-c C-c saves it, closes it and lets the command go on (exit code 0); C-c C-k gives it up, asking
+  before it discards changes, and the command exits with 1.
+- Windows: C-x 5 2 opens a new window on the same project, C-x 5 0 closes this window (the
+  session keeps its unsaved buffers), C-x 5 1 closes every other window, C-x 5 o focuses the next
+  window in recency order (a prefix argument N picks the Nth), and C-x 5 l lists the windows.
+- C-x k kills the buffer of the active editor in every window, asking about unsaved changes.
+  C-x C-c quits: it lists the unsaved buffers, the running chats and the live runs, and asks
+  whether to save them all and quit, quit discarding them, or cancel.
+- While no window is open, a tray icon (`server.tray`, true) offers New Window and Quit. It shows
+  where the desktop has a tray, on Linux.
+- `bongos: toggle start at login` (M-x) starts bongos at login, with a systemd user unit or an
+  XDG autostart entry on Linux and a LaunchAgent on macOS. The first window offers it once.
+
+Two settings, under `server`: `server.enabled` (true) and `server.tray` (true).
+
 ## Keybinding profiles
 
 bongos has three keybinding profiles, set with `base_keymap` in settings: `"Emacs"` (the default),

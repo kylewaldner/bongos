@@ -189,6 +189,7 @@ bongos_notion.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
 bongos_scratch.workspace = true
+bongos_server_model.workspace = true
 bongos_mcp.workspace = true
 bongos_notes.workspace = true
 bongos_navigation.workspace = true
@@ -199,6 +200,7 @@ bongos_project_profile.workspace = true
 bongos_project_repo.workspace = true
 bongos_prompts.workspace = true
 bongos_query_replace.workspace = true
+bongos_server.workspace = true
 bongos_terraform.workspace = true
 bongos_undo_tree.workspace = true
 bongos_supervision.workspace = true
@@ -285,6 +287,7 @@ image.workspace = true
 
 [dev-dependencies]
 bongos_buffers = { workspace = true, features = ["test-support"] }
+bongos_server = { workspace = true, features = ["test-support"] }
 command_palette_hooks.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["input-latency-histogram", "test-support"] }

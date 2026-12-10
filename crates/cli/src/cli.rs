@@ -1,8 +1,11 @@
 pub mod lanes_cli;
+#[cfg(unix)]
+pub mod launch;
 
 use std::path::PathBuf;
 
 use anyhow::Result;
+use bongos_server_model::{QuitChoice, QuitSummary};
 use collections::HashMap;
 pub use ipc_channel::ipc;
 use serde::{Deserialize, Serialize};
@@ -55,7 +58,7 @@ pub enum CliBehaviorSetting {
     NewWindow,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum CliRequest {
     Open {
         paths: Vec<String>,
@@ -71,19 +74,48 @@ pub enum CliRequest {
         dev_container: bool,
         #[serde(default)]
         cwd: Option<PathBuf>,
+        /// Open in a new OS window of the shared session (`bongos -n`).
+        #[serde(default)]
+        new_window: bool,
     },
     SetOpenBehavior {
         behavior: CliBehaviorSetting,
     },
+    /// Asks the running instance for its process id and window count (`bongos --status`).
+    Status,
+    /// Starts the instance with no window (`bongos --daemon`).
+    Daemon,
+    /// Asks the running instance to quit (`bongos --quit`).
+    Quit {
+        /// Quit without asking about what would be lost (`--force`).
+        force: bool,
+        /// Whether the client can show the instance's questions to a person.
+        interactive: bool,
+    },
+    /// The person's answer to a [`CliResponse::QuitBlockers`] question.
+    QuitAnswer(QuitChoice),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum CliResponse {
     Ping,
-    Stdout { message: String },
-    Stderr { message: String },
-    Exit { status: i32 },
+    Stdout {
+        message: String,
+    },
+    Stderr {
+        message: String,
+    },
+    Exit {
+        status: i32,
+    },
     PromptOpenBehavior,
+    /// The reply to [`CliRequest::Status`].
+    Status {
+        pid: u32,
+        windows: usize,
+    },
+    /// What quitting would lose; the client answers with [`CliRequest::QuitAnswer`].
+    QuitBlockers(QuitSummary),
 }
 
 /// When bongos started not as an *.app but as a binary (e.g. local development),
