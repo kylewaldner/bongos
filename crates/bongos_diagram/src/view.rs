@@ -780,7 +780,8 @@ impl DiagramView {
     pub fn on_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if self.mode == CanvasMode::Freeform
             && event.button == MouseButton::Left
-            && crate::freeform::pointer::press(self, event, cx)
+            && (crate::freeform::tools::pan_with_space(self, event, cx)
+                || crate::freeform::pointer::press(self, event, cx))
         {
             return;
         }
@@ -1342,7 +1343,17 @@ impl DiagramView {
 
     /// `Esc`: selects nothing.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.mode == CanvasMode::Freeform {
+            crate::freeform::tools::cancel(self, cx);
+        }
         self.select_box(None, false, cx);
+    }
+
+    /// Starts a drag that pans, from `position`.
+    pub(crate) fn begin_pan(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.close_popover();
+        self.drag = Some(position);
+        cx.notify();
     }
 
     /// `q`: asks the pane to close the tab.

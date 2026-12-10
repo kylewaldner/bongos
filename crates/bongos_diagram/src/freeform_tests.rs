@@ -304,3 +304,214 @@ async fn the_banner_retry_resends_the_pending_batch_and_clears_the_banner(cx: &m
     // Nothing is pending now, so nothing is sent.
     assert!(!view.update(cx, |view, cx| commit::retry(view, cx)));
 }
+
+// Selection, tools and the palette.
+
+use super::{palette, select, tools};
+use crate::actions::{
+    ArrowTool, BoxTool, ClearSelection, DeleteSelection, Group, NoteTool, SelectAll, SelectTool,
+    TextTool, TogglePalette,
+};
+use bongos_diagram_model::Edge;
+use gpui::{KeyUpEvent, Keystroke, Modifiers, MouseButton};
+
+fn active_tool(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> tools::Tool {
+    view.read_with(cx, |view, _| tools::active(view))
+}
+
+fn marked(view: &Entity<DiagramView>, cx: &mut VisualTestContext) -> Vec<tools::Tool> {
+    view.read_with(cx, |view, _| {
+        palette::entries(view)
+            .into_iter()
+            .filter_map(|(tool, on)| on.then_some(tool))
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn each_tool_action_activates_its_tool_and_the_palette_marks_it(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (_, _, view, cx) = open(cx, &temp, true);
+    assert_eq!(marked(&view, cx), [tools::Tool::Select]);
+
+    cx.dispatch_action(BoxTool);
+    assert_eq!(active_tool(&view, cx), tools::Tool::Box);
+    assert_eq!(marked(&view, cx), [tools::Tool::Box]);
+    cx.dispatch_action(TextTool);
+    assert_eq!(marked(&view, cx), [tools::Tool::Text]);
+    cx.dispatch_action(ArrowTool);
+    assert_eq!(marked(&view, cx), [tools::Tool::Arrow]);
+    cx.dispatch_action(Group);
+    assert_eq!(marked(&view, cx), [tools::Tool::Group]);
+    cx.dispatch_action(NoteTool);
+    assert_eq!(marked(&view, cx), [tools::Tool::Note]);
+    cx.dispatch_action(SelectTool);
+    assert_eq!(marked(&view, cx), [tools::Tool::Select]);
+}
+
+#[gpui::test]
+async fn a_tool_stays_after_use_until_escape(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (_, _, view, cx) = open(cx, &temp, true);
+    cx.dispatch_action(ArrowTool);
+    view.update(cx, |view, cx| tools::after_use(view, cx));
+    assert_eq!(active_tool(&view, cx), tools::Tool::Arrow);
+    cx.dispatch_action(ClearSelection);
+    assert_eq!(active_tool(&view, cx), tools::Tool::Select);
+}
+
+#[gpui::test]
+async fn the_tool_actions_work_with_the_palette_hidden(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (_, _, view, cx) = open(cx, &temp, true);
+    assert!(view.read_with(cx, |view, cx| palette::visible(view, cx)));
+    cx.dispatch_action(TogglePalette);
+    assert!(!view.read_with(cx, |view, cx| palette::visible(view, cx)));
+    cx.dispatch_action(NoteTool);
+    assert_eq!(active_tool(&view, cx), tools::Tool::Note);
+    cx.dispatch_action(TogglePalette);
+    assert!(view.read_with(cx, |view, cx| palette::visible(view, cx)));
+}
+
+#[gpui::test]
+async fn select_all_selects_every_box_and_follows_the_view_selection(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (_, _, view, cx) = open(cx, &temp, true);
+    view.update(cx, |view, cx| view.select_box(Some("b".into()), false, cx));
+    cx.dispatch_action(SelectAll);
+    view.read_with(cx, |view, _| {
+        assert_eq!(select::ids(view), ["b", "a"], "the primary is first");
+        assert_eq!(select::primary(view), Some("b"));
+        assert_eq!(view.selected(), Some("b"));
+        assert!(select::contains(view, "a"));
+    });
+    // A selection command of the view makes the set that one box.
+    view.update(cx, |view, cx| view.select_box(Some("a".into()), false, cx));
+    view.read_with(cx, |view, _| assert_eq!(select::ids(view), ["a"]));
+    // Shift-click adds and removes.
+    view.update(cx, |view, cx| select::shift_click(view, "b", cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(select::ids(view), ["a", "b"]);
+        assert_eq!(view.selected(), Some("a"));
+    });
+    view.update(cx, |view, cx| select::shift_click(view, "a", cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(select::ids(view), ["b"]);
+        assert_eq!(view.selected(), Some("b"));
+    });
+}
+
+#[gpui::test]
+async fn deleting_two_boxes_removes_their_arrows_in_one_step_that_one_undo_restores(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, _, view, cx) = open(cx, &temp, true);
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "add",
+            vec![
+                DiagramEdit::AddNode(boxed("c", 440)),
+                DiagramEdit::AddNode(boxed("d", 660)),
+                DiagramEdit::AddEdge(Edge::new("e1", "a", "b")),
+                DiagramEdit::AddEdge(Edge::new("e2", "b", "c")),
+                DiagramEdit::AddEdge(Edge::new("e3", "c", "d")),
+            ],
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    let history = cx.update(|_, cx| commit::history(&task, "flow", cx));
+    let before = history.borrow().len();
+
+    view.update(cx, |view, cx| {
+        select::select(view, "a", cx);
+        select::shift_click(view, "b", cx);
+    });
+    cx.dispatch_action(DeleteSelection);
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        let shown = view.shown().unwrap();
+        let nodes: Vec<&str> = shown.nodes.iter().map(|n| n.id.as_str()).collect();
+        let edges: Vec<&str> = shown.edges.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(nodes, ["c", "d"]);
+        assert_eq!(edges, ["e3"]);
+        assert!(select::ids(view).is_empty());
+        assert_eq!(view.selected(), None);
+    });
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    assert_eq!(history.borrow().len(), before + 1, "one step");
+    assert_eq!(history.borrow().undo_label(), Some("delete"));
+
+    let mut fresh = on_disk(&task);
+    history.borrow_mut().undo(&mut fresh).unwrap();
+    assert_eq!(fresh.nodes.len(), 4);
+    assert_eq!(fresh.edges.len(), 3);
+}
+
+#[gpui::test]
+async fn a_selected_arrow_alone_deletes_only_that_arrow(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, _, view, cx) = open(cx, &temp, true);
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "add",
+            vec![DiagramEdit::AddEdge(Edge::new("e1", "a", "b"))],
+            cx,
+        )
+        .unwrap();
+        select::select_edge(view, "e1", cx);
+    });
+    cx.dispatch_action(DeleteSelection);
+    cx.run_until_parked();
+    let written = on_disk(&task);
+    assert_eq!(written.nodes.len(), 2);
+    assert!(written.edges.is_empty());
+}
+
+#[gpui::test]
+async fn space_down_then_a_drag_pans_with_the_box_tool(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (_, _, view, cx) = open(cx, &temp, true);
+    cx.dispatch_action(BoxTool);
+    let on_box = view.read_with(cx, |view, _| view.screen_point_in("b").unwrap());
+    let before = view.read_with(cx, |view, _| view.transform().pan);
+
+    cx.simulate_keystrokes("space");
+    assert!(view.read_with(cx, |view, _| tools::space_held(view)));
+    cx.simulate_mouse_down(on_box, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        on_box + gpui::point(gpui::px(30.0), gpui::px(20.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        on_box + gpui::point(gpui::px(30.0), gpui::px(20.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    let after = view.read_with(cx, |view, _| view.transform().pan);
+    assert_ne!(after.x, before.x, "the view panned");
+    assert_ne!(after.y, before.y);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected().map(str::to_string)),
+        None
+    );
+    assert_eq!(active_tool(&view, cx), tools::Tool::Box);
+
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").unwrap(),
+    });
+    assert!(!view.read_with(cx, |view, _| tools::space_held(view)));
+}
