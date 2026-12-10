@@ -72,8 +72,8 @@ impl ContextExtension for BuilderContext {
     }
 }
 
-/// Whether the catalog `TOOLS` lists `propose_tasks`. Until it does, chats are told to write
-/// proposal files and every text here stays as it was.
+/// Whether the catalog `TOOLS` lists `propose_tasks`. When it does, chats are told to propose with
+/// the tool; the file-writing texts stay for a catalog without it.
 pub fn tool_listed() -> bool {
     TOOLS.iter().any(|tool| tool.name == PROPOSE_TASKS.name)
 }

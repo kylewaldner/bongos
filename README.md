@@ -246,9 +246,10 @@ launch.
 
 ## IDE MCP server
 
-bongos runs an MCP server that lets agent sessions call back into the IDE: ten tools to read the
+bongos runs an MCP server that lets agent sessions call back into the IDE: eleven tools to read the
 session's context, list and create tasks, move a task's stage, add and read notes, list chats,
-read and annotate diagrams, and (workflow steps only) report a step's outcome. It is on by default;
+read and annotate diagrams, propose tasks (`propose_tasks`), and (workflow steps only) report a
+step's outcome. It is on by default;
 set `mcp.enabled` to `false` to turn it off (no socket is opened, and agent sessions get no IDE
 tools).
 
@@ -334,7 +335,10 @@ A new task starts with one todo, `plan`. A plan chat looks at the task and write
 text file that lays out the tasks below it; you read it one level at a time, edit it, preview it and
 apply it. It is on by default; `task_builder.enabled` set to `false` turns it off (new tasks get their
 kind's todos as before, nothing is added to a chat's context, nothing applies on its own, and the
-commands are hidden). Proposals are plain files, so they can still be written and edited.
+commands are hidden). Proposals are plain files, so they can still be written and edited. The
+agent in a chat or workflow step proposes through the `propose_tasks` tool, which takes the task
+tree as JSON and saves it as the next proposal; a cycle or other error comes back as the tool's
+error, naming the tasks, and nothing is saved.
 
 ```text
 <task dir>/proposals/<n>.proposal.txt     proposal n for that task (the root), numbered from 1, never overwritten

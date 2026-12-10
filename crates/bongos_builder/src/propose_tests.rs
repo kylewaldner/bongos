@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use crate::actions::LastToast;
 use crate::auto_apply::{auto_apply_allowed, effective_auto_apply, toggled_message};
 use crate::propose::{
-    LastPaste, hint, is_untouched, prefilled, propose_on, propose_with, tool_hint, write_next,
+    LastPaste, hint, is_untouched, prefilled, propose_with, tool_hint, write_next,
 };
 use crate::view_tests::{LAYERS, dispatch, harness, proposal, snapshot, wait_for_in};
 
@@ -133,13 +133,14 @@ fn prefilled_rewrites_only_the_header() {
 }
 
 #[gpui::test]
-async fn a_proposal_for_a_chat_names_it_and_the_hint_is_pasted_without_submitting(
+async fn with_the_tool_unlisted_a_proposal_for_a_chat_names_it_and_the_hint_is_pasted(
     cx: &mut TestAppContext,
 ) {
     let (h, workspace, cx) = harness(cx, true, Some("b"), &[]).await;
     cx.update(|_, cx| bongos_chat::ChatsSettings::register(cx));
     workspace.update_in(cx, |workspace, window, cx| {
-        propose_on(
+        propose_with(
+            false,
             "b".to_string(),
             Some("chat-7".to_string()),
             workspace,

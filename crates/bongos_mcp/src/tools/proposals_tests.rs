@@ -148,6 +148,36 @@ async fn propose_tasks_from_a_step_outside_its_scope_is_refused(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn propose_tasks_from_a_step_holds_every_named_id_to_its_scope(cx: &mut TestAppContext) {
+    let h = harness(cx, |root| {
+        project(root);
+    })
+    .await;
+    let sink = register(cx, Ok(output()));
+
+    // The step runs on t-5: its own subtree (t-6) is in scope, t-1 is not.
+    let mut inside = proposal(Some("t-5"));
+    inside["root"]["id"] = json!("t-5");
+    inside["root"]["children"] = json!([{ "label": "Monthly", "goal": "g", "id": "t-6" }]);
+    let (result, _) = propose(cx, &h.host, &step("t-5"), inside).await;
+    result.unwrap();
+    assert_eq!(submitted(&sink).len(), 1);
+
+    let mut outside = proposal(Some("t-5"));
+    outside["root"]["children"] = json!([{ "label": "Backfill", "goal": "g", "id": "t-1" }]);
+    let (result, _) = propose(cx, &h.host, &step("t-5"), outside).await;
+    let error = result.unwrap_err();
+    assert!(error.starts_with("outside this step's scope"), "{error}");
+    assert_eq!(submitted(&sink).len(), 1);
+
+    // An unknown root is refused before the sink hears of it.
+    let (result, _) = propose(cx, &h.host, &step("t-5"), proposal(Some("t-404"))).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("unknown task `t-404`"), "{error}");
+    assert_eq!(submitted(&sink).len(), 1);
+}
+
+#[gpui::test]
 async fn propose_tasks_sink_error_is_an_error_reply(cx: &mut TestAppContext) {
     let h = harness(cx, |root| {
         project(root);

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use bongos_mcp_model::{
-    ProposeTasksInput, ProposeTasksOutput, SessionIdentity, SessionKind, parse_input,
+    ProposeTasksInput, ProposeTasksOutput, ProposedTask, SessionIdentity, SessionKind, parse_input,
 };
 use gpui::{App, AppContext as _, Task};
 
@@ -31,6 +31,14 @@ pub trait ProposalSink: Send + Sync {
 pub struct ProposalSinkGlobal(pub Arc<dyn ProposalSink>);
 
 impl gpui::Global for ProposalSinkGlobal {}
+
+/// The ids of the existing tasks `task` and its descendants name.
+fn named_ids<'a>(task: &'a ProposedTask, out: &mut Vec<&'a str>) {
+    out.extend(task.id.as_deref());
+    for child in &task.children {
+        named_ids(child, out);
+    }
+}
 
 /// `propose_tasks`: hands the proposal to the registered sink for the calling session. The root
 /// is the task the input names, else the session's own task. A workflow step is held to its
@@ -61,6 +69,15 @@ pub fn propose_tasks(
                 .find(|entry| entry.id == task)
                 .ok_or_else(|| unknown_task(&task))?;
             context.check(&target_of(&context, entry))?;
+            // Every existing task the proposal names, with the tasks its `after` and
+            // `stacked_on` edges join (siblings in the same tree), is held to the scope too.
+            let mut named = Vec::new();
+            named_ids(&input.root, &mut named);
+            for id in named {
+                if let Some(entry) = entries.iter().find(|entry| entry.id == id) {
+                    context.check(&target_of(&context, entry))?;
+                }
+            }
         }
         let sink = cx
             .try_global::<ProposalSinkGlobal>()

@@ -350,7 +350,7 @@ async fn the_format_file_is_written_once_and_rewritten_only_when_different(
         path,
         Path::new("/home/.bongos/task-builder").join(FORMAT_FILE_NAME)
     );
-    let format = bongos_builder_model::help::FORMAT;
+    let format = crate::format_file::format_text(crate::context::tool_listed());
 
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());

@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::tools::{Callers, ToolSpec, tool};
 
-/// The `propose_tasks` tool. It is outside [`crate::TOOLS`], so it is neither listed nor routed
-/// until the catalog takes it in.
+/// The `propose_tasks` tool, the last entry of [`crate::TOOLS`].
 pub static PROPOSE_TASKS: ToolSpec = tool::<ProposeTasksInput>(
     "propose_tasks",
     "Propose tasks for a task's subtree: new tasks, changes, splits and dependencies. Any chat or \

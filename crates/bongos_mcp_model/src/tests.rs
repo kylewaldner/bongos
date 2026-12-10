@@ -12,7 +12,7 @@ fn tool(name: &str) -> &'static ToolSpec {
 #[test]
 fn inputs_reject_unknown_and_mistyped_fields() {
     // (tool, a field of its input, a valid object for it)
-    let table: [(&str, Option<&str>); 10] = [
+    let table: [(&str, Option<&str>); 11] = [
         ("get_context", None),
         ("list_tasks", Some("blocked")),
         ("create_task", Some("title")),
@@ -23,6 +23,7 @@ fn inputs_reject_unknown_and_mistyped_fields() {
         ("read_diagram", Some("diagram")),
         ("annotate_diagram_node", Some("text")),
         ("report_outcome", Some("kind")),
+        ("propose_tasks", Some("why")),
     ];
     for (name, field) in table {
         let spec = tool(name);
@@ -32,6 +33,7 @@ fn inputs_reject_unknown_and_mistyped_fields() {
             "add_note" => json!({ "title": "t", "body": "b" }),
             "annotate_diagram_node" => json!({ "diagram": "d", "node": "n", "text": "x" }),
             "report_outcome" => json!({ "kind": "none" }),
+            "propose_tasks" => json!({ "root": { "label": "a", "goal": "g" } }),
             _ => json!({}),
         };
         assert_eq!(spec.validate_input(arguments.clone()), Ok(()), "{name}");
@@ -54,12 +56,12 @@ fn inputs_reject_unknown_and_mistyped_fields() {
 }
 
 #[test]
-fn tools_are_ten_with_unique_names() {
-    assert_eq!(TOOLS.len(), 10);
+fn tools_are_eleven_with_unique_names() {
+    assert_eq!(TOOLS.len(), 11);
     let mut names: Vec<_> = TOOLS.iter().map(|tool| tool.name).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 11);
 }
 
 #[test]
@@ -82,6 +84,7 @@ fn write_flags_match_the_catalog() {
         "add_note",
         "annotate_diagram_node",
         "report_outcome",
+        "propose_tasks",
     ];
     for tool in &TOOLS {
         assert_eq!(tool.write, writes.contains(&tool.name), "{}", tool.name);
@@ -414,10 +417,64 @@ fn propose_schema_serializes_with_a_recursive_children_ref() {
 }
 
 #[test]
-fn propose_tasks_is_a_hidden_write_tool_for_any_caller() {
+fn propose_tasks_is_a_write_tool_for_any_caller_and_the_last_of_the_catalog() {
     assert_eq!(PROPOSE_TASKS.name, "propose_tasks");
     assert!(PROPOSE_TASKS.write);
     assert_eq!(PROPOSE_TASKS.callers, Callers::Any);
-    assert_eq!(TOOLS.len(), 10);
-    assert!(TOOLS.iter().all(|tool| tool.name != PROPOSE_TASKS.name));
+    assert_eq!(TOOLS.len(), 11);
+    assert_eq!(TOOLS[10].name, PROPOSE_TASKS.name);
+}
+
+#[test]
+fn tools_list_includes_propose_tasks_with_its_recursive_schema() {
+    let list = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }).to_string();
+    let reply = reply_of(dispatch(&list, &chat(), &READY));
+    let listed = reply["result"]["tools"].as_array().expect("a tool list");
+    let entry = listed
+        .iter()
+        .find(|entry| entry["name"] == "propose_tasks")
+        .expect("propose_tasks is listed");
+    let schema = &entry["inputSchema"];
+    assert_eq!(schema["required"], json!(["root"]));
+    assert_eq!(
+        schema["$defs"]["ProposedTask"]["properties"]["children"]["items"]["$ref"],
+        "#/$defs/ProposedTask",
+        "{schema}"
+    );
+}
+
+#[test]
+fn write_toggle_refuses_propose_tasks_without_parsing_it() {
+    let flags = DispatchFlags {
+        writes_disabled: true,
+        initialized: true,
+    };
+    for identity in [chat(), step(Scope::Task)] {
+        let line = call_line(
+            8,
+            "propose_tasks",
+            json!({ "root": { "label": "a", "goal": "g" } }),
+        );
+        let text = tool_error_text(dispatch(&line, &identity, &flags));
+        assert_eq!(text, "writes are disabled (mcp: toggle write tools)");
+    }
+}
+
+#[test]
+fn dispatch_routes_propose_tasks_to_its_handler_for_chats_and_steps() {
+    let arguments = json!({ "why": "split", "root": { "label": "a", "goal": "g" } });
+    for identity in [chat(), step(Scope::Task)] {
+        let line = call_line(9, "propose_tasks", arguments.clone());
+        match dispatch(&line, &identity, &READY) {
+            Dispatch::Call { id, tool, input } => {
+                assert_eq!(id, json!(9));
+                assert_eq!(tool.name, "propose_tasks");
+                assert_eq!(input, arguments);
+            }
+            other => panic!("expected a call, got {other:?}"),
+        }
+    }
+    let bad = call_line(10, "propose_tasks", json!({ "root": { "label": "a" } }));
+    let text = tool_error_text(dispatch(&bad, &chat(), &READY));
+    assert!(text.contains("root") && text.contains("`goal`"), "{text}");
 }

@@ -806,7 +806,7 @@ pub(crate) fn hold(root: &str, number: u32, reason: String, cx: &mut App) {
 /// Takes the scan in: keeps the state of auto-applies running or failed on unchanged files,
 /// judges every new file content once, queues the ones that may apply on their own and tells
 /// the registry.
-fn finish_scan(scanned: Vec<(PathBuf, Entry)>, cx: &mut App) {
+pub(crate) fn finish_scan(scanned: Vec<(PathBuf, Entry)>, cx: &mut App) {
     let later = cx.global_mut::<Later>();
     later.scanning = false;
     let baseline = !later.baseline_done;
@@ -820,6 +820,20 @@ fn finish_scan(scanned: Vec<(PathBuf, Entry)>, cx: &mut App) {
             && matches!(old.status, Status::Applying | Status::Failed(_))
         {
             entry.status = old.status.clone();
+        }
+        // A scan whose read began while the claim was empty and ended after `propose_tasks`
+        // queued or held its content: the attested content's entry stays, or the wait reason
+        // would be lost until the next scan.
+        if let Some(old) = later.entries.get(&path)
+            && matches!(old.status, Status::Applying | Status::Failed(_))
+            && later
+                .attested
+                .get(&path)
+                .is_some_and(|attestation| attestation.hash == old.hash)
+            && entry.bytes.is_empty()
+        {
+            entries.insert(path, old.clone());
+            continue;
         }
         // An empty file (a claimed number whose content has not landed) is not judged, so a
         // judgment made before the content lands stays.
