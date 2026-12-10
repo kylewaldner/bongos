@@ -75,6 +75,7 @@ use crate::select::{self, BoxSummary, EdgeChoice, Follow, Move, Placed};
 use crate::store::disk::WriteFailure;
 use crate::store::edit::DiagramEdit;
 use crate::store::{ActiveDiagram, DiagramEvent, DiagramStore, PendingEdit};
+use crate::suggest::ghost::{self, GhostState};
 use crate::text_cache::{TextCache, zoom_bucket};
 use crate::view_state::{self, SAVE_DEBOUNCE};
 use settings::DiagramReviewClickMode as ClickMode;
@@ -302,6 +303,10 @@ pub struct DiagramView {
     task_dir: PathBuf,
     mode: CanvasMode,
     pub(crate) store: Entity<DiagramStore>,
+    /// The project the tab is open in; invalid when it has none (a test).
+    project: WeakEntity<Project>,
+    /// The suggestions shown over the canvas, never in the diagram; see [`crate::suggest::ghost`].
+    pub(crate) ghosts: GhostState,
     diagram: Option<Arc<Diagram>>,
     load_error: Option<String>,
     pub(crate) scene: Rc<CanvasScene>,
@@ -397,11 +402,12 @@ pub fn task_dir_of(task_id: &str, cx: &App) -> Option<PathBuf> {
 
 impl DiagramView {
     /// A tab on the diagram `row.slug` of the task in `task_dir`, loaded through `store`, which it
-    /// makes the active diagram.
+    /// makes the active diagram, open in `project`.
     pub fn new(
         row: ViewRow,
         task_dir: PathBuf,
         store: Entity<DiagramStore>,
+        project: WeakEntity<Project>,
         cx: &mut Context<Self>,
     ) -> Self {
         let ours = ActiveDiagram {
@@ -457,6 +463,8 @@ impl DiagramView {
             if *task_dir != this.task_dir {
                 return;
             }
+            // An edit, from this tab or another, dismisses the suggestions shown.
+            this.clear_ghosts(cx);
             if this.press.is_some() {
                 // Never move a box under the pointer: the change shows after the drop.
                 this.reload_waiting = true;
@@ -498,6 +506,8 @@ impl DiagramView {
             task_dir,
             mode: CanvasMode::Review,
             store,
+            project,
+            ghosts: GhostState::default(),
             diagram: None,
             load_error: None,
             scene: Rc::new(CanvasScene::default()),
@@ -550,11 +560,12 @@ impl DiagramView {
     }
 
     /// The tab saved as `row`, its task in `task_dir` (`None` when the work store does not know
-    /// the task). Refused while `diagram.enabled` is false.
+    /// the task), open in `project`. Refused while `diagram.enabled` is false.
     pub fn from_row(
         row: &ViewRow,
         task_dir: Option<PathBuf>,
         store: Entity<DiagramStore>,
+        project: WeakEntity<Project>,
         cx: &mut App,
     ) -> Result<Entity<Self>> {
         anyhow::ensure!(
@@ -563,7 +574,7 @@ impl DiagramView {
         );
         let task_dir = task_dir.with_context(|| format!("no task {}", row.task_id))?;
         let row = row.clone();
-        let view = cx.new(|cx| Self::new(row, task_dir, store, cx));
+        let view = cx.new(|cx| Self::new(row, task_dir, store, project, cx));
         crate::review_artifacts::follow_head(&view, cx);
         Ok(view)
     }
@@ -588,7 +599,7 @@ impl DiagramView {
                 let fs = project.read(cx).fs().clone();
                 let store = DiagramStore::install(fs, cx);
                 let task_dir = task_dir_for(&row.task_id, cx);
-                Self::from_row(&row, task_dir, store, cx)
+                Self::from_row(&row, task_dir, store, project.downgrade(), cx)
             })?
         })
     }
@@ -596,6 +607,11 @@ impl DiagramView {
     /// The row this tab is saved as.
     pub fn row(&self) -> ViewRow {
         self.row.clone()
+    }
+
+    /// The project the tab is open in.
+    pub fn project(&self) -> &WeakEntity<Project> {
+        &self.project
     }
 
     pub fn task_dir(&self) -> &PathBuf {
@@ -1121,6 +1137,8 @@ impl DiagramView {
                 decorations.entry(new.clone()).or_default().selected = true;
             }
             self.selected = id;
+            // Suggestions are about the selection they were made for.
+            self.ghosts.clear();
         }
         if reveal {
             self.reveal_selected(cx);
@@ -1665,6 +1683,18 @@ impl Render for DiagramView {
         let strip_shown = strip.is_some();
         let freeform = self.mode == CanvasMode::Freeform;
         let overlays = crate::freeform::overlays(self, cx);
+        // Painted after the scene; drops the ghosts whose boxes are gone first.
+        let ghost_overlay = if strip_shown {
+            None
+        } else {
+            ghost::overlay(self, cx)
+        };
+        let key_context = ghost::key_context(
+            self.focus_strip.is_some(),
+            crate::freeform::title_edit::is_editing(self),
+            freeform,
+            self.ghosts.is_showing(),
+        );
         let click_notice = self.notice.clone().map(|notice| {
             div()
                 .px_2()
@@ -1719,16 +1749,7 @@ impl Render for DiagramView {
             }
         });
         let root = div()
-            .key_context(if self.focus_strip.is_some() {
-                "DiagramCanvas DiagramFocus"
-            } else if freeform && crate::freeform::title_edit::is_editing(self) {
-                // A title is being typed: the canvas keys must not take the letters.
-                "DiagramEditing"
-            } else if freeform {
-                crate::freeform::KEY_CONTEXT
-            } else {
-                "DiagramCanvas"
-            })
+            .key_context(key_context)
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
@@ -1778,6 +1799,10 @@ impl Render for DiagramView {
             .on_action(cx.listener(|this, _: &ToggleDirection, _, cx| this.toggle_direction(cx)))
             .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.fit_selection(cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                // Esc dismisses the suggestions shown, and does nothing else then.
+                if this.clear_ghosts(cx) {
+                    return;
+                }
                 if this.mode == CanvasMode::Freeform
                     && crate::freeform::arrows::cancel_pending(this, cx)
                 {
@@ -1925,6 +1950,7 @@ impl Render for DiagramView {
                     .size_full(),
                 )
             })
+            .children(ghost_overlay)
             .children(popover)
             .children(overlays)
             .children(notes_list)

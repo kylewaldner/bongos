@@ -200,8 +200,9 @@ pub fn open_tab(
         return;
     }
     let fs = workspace.project().read(cx).fs().clone();
+    let project = workspace.project().downgrade();
     let store = DiagramStore::install(fs, cx);
-    match DiagramView::from_row(&row, Some(chosen.task_dir.clone()), store, cx) {
+    match DiagramView::from_row(&row, Some(chosen.task_dir.clone()), store, project, cx) {
         Ok(view) => workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx),
         Err(error) => show_toast(workspace, error.to_string(), cx),
     }
