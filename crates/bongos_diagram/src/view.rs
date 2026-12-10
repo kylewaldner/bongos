@@ -645,6 +645,9 @@ impl DiagramView {
             return;
         }
         self.transform = transform;
+        if self.mode == CanvasMode::Freeform {
+            crate::freeform::title_edit::on_transform(self, cx);
+        }
         self.unsaved = true;
         self.save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DEBOUNCE).await;
@@ -1822,7 +1825,11 @@ impl Render for DiagramView {
                     {
                         this.press = None;
                         this.select_box(Some(id), false, cx);
-                        enter_focus_later(window, cx);
+                        if this.mode == CanvasMode::Freeform {
+                            crate::freeform::title_edit::begin_selected(this, window, cx);
+                        } else {
+                            enter_focus_later(window, cx);
+                        }
                     }
                 }),
             )

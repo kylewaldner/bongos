@@ -515,3 +515,171 @@ async fn space_down_then_a_drag_pans_with_the_box_tool(cx: &mut TestAppContext) 
     });
     assert!(!view.read_with(cx, |view, _| tools::space_held(view)));
 }
+
+use super::title_edit;
+
+/// Starts editing the box `id` of the tab, and draws.
+fn start_edit(view: &Entity<DiagramView>, id: &str, cx: &mut VisualTestContext) {
+    let began = view.update_in(cx, |view, window, cx| {
+        select::select(view, id, cx);
+        title_edit::begin(view, id, window, cx)
+    });
+    assert!(began);
+    cx.update(|window, cx| window.draw(cx).clear());
+}
+
+fn type_text(view: &Entity<DiagramView>, text: &str, cx: &mut VisualTestContext) {
+    let editor = view.read_with(cx, |view, _| title_edit::editor(view).unwrap());
+    editor.update_in(cx, |editor, window, cx| editor.insert(text, window, cx));
+}
+
+fn history_len(task: &Path, cx: &mut VisualTestContext) -> usize {
+    let history = cx.update(|_, cx| commit::history(task, "flow", cx));
+    let len = history.borrow().len();
+    len
+}
+
+fn text_of(view: &Entity<DiagramView>, id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, _| {
+        view.shown()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.text.clone())
+    })
+}
+
+#[gpui::test]
+async fn typing_then_escape_writes_one_set_text_and_one_history_step(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, _, view, cx) = open(cx, &temp, true);
+    start_edit(&view, "a", cx);
+    type_text(&view, " one", cx);
+    assert_eq!(
+        history_len(&task, cx),
+        0,
+        "nothing is recorded while typing"
+    );
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    assert_eq!(history_len(&task, cx), 1);
+    assert_eq!(text_of(&view, "a", cx).as_deref(), Some("# Box a one"));
+    let on_disk = on_disk(&task);
+    let node = on_disk.nodes.iter().find(|node| node.id == "a").unwrap();
+    assert_eq!(node.text.as_deref(), Some("# Box a one"));
+}
+
+#[gpui::test]
+async fn enter_keeps_editing_with_two_lines(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, _, view, cx) = open(cx, &temp, true);
+    start_edit(&view, "a", cx);
+    cx.simulate_keystrokes("enter");
+    type_text(&view, "second", cx);
+    assert!(view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    let editor = view.read_with(cx, |view, _| title_edit::editor(view).unwrap());
+    let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+    assert_eq!(text.lines().count(), 2, "{text:?}");
+    assert_eq!(history_len(&task, cx), 0);
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(text_of(&view, "a", cx).as_deref(), Some(text.as_str()));
+}
+
+#[gpui::test]
+async fn escape_with_no_change_records_nothing(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, _, view, cx) = open(cx, &temp, true);
+    start_edit(&view, "a", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    assert_eq!(history_len(&task, cx), 0);
+    assert_eq!(on_disk(&task).nodes[0].text.as_deref(), Some("# Box a"));
+}
+
+#[gpui::test]
+async fn editing_follows_zoom_and_pan(cx: &mut TestAppContext) {
+    use crate::paint::ViewportTransform;
+    use bongos_diagram_model::layout::Point;
+
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, _, view, cx) = open(cx, &temp, true);
+    start_edit(&view, "a", cx);
+    let size_at = |view: &Entity<DiagramView>, cx: &mut VisualTestContext| {
+        let editor = view.read_with(cx, |view, _| title_edit::editor(view).unwrap());
+        editor.read_with(cx, |editor, _| {
+            editor
+                .text_style_refinement()
+                .and_then(|style| style.font_size)
+        })
+    };
+    let at_one = size_at(&view, cx);
+    assert_eq!(at_one, Some(title_edit::font_size(1.0).into()));
+
+    view.update(cx, |view, cx| {
+        view.set_transform(ViewportTransform::new(Point::new(0.0, 0.0), 2.0), cx)
+    });
+    let at_two = size_at(&view, cx);
+    assert_eq!(at_two, Some(title_edit::font_size(2.0).into()));
+    assert_ne!(at_one, at_two, "the font scales with the zoom");
+
+    // A pan that takes the box off the view commits the edit.
+    type_text(&view, "!", cx);
+    view.update(cx, |view, cx| {
+        view.set_transform(ViewportTransform::new(Point::new(5000.0, 5000.0), 2.0), cx)
+    });
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    assert_eq!(history_len(&task, cx), 1);
+    assert_eq!(text_of(&view, "a", cx).as_deref(), Some("# Box a!"));
+}
+
+#[gpui::test]
+async fn a_text_node_edits_its_text_without_a_border(cx: &mut TestAppContext) {
+    use crate::paint::Shape;
+    use bongos_diagram_model::NodeRole;
+
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, _, view, cx) = open(cx, &temp, true);
+    view.update(cx, |view, cx| tools::activate(view, tools::Tool::Text, cx));
+    let origin = view.read_with(cx, |view, _| view.viewport.get().origin);
+    let click = origin + gpui::point(gpui::px(500.0), gpui::px(300.0));
+    cx.simulate_mouse_down(click, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(click, MouseButton::Left, Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(view.read_with(cx, |view, _| title_edit::is_editing(view)));
+    let id = view.read_with(cx, |view, _| title_edit::editing(view).unwrap().to_string());
+
+    type_text(&view, "note", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        let node = view
+            .shown()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap();
+        assert_eq!(node.text.as_deref(), Some("note"));
+        let role = node.bongos.as_ref().and_then(|meta| meta.role.clone());
+        assert_eq!(role, Some(NodeRole::Label));
+        assert_eq!(
+            Shape::in_freeform(node),
+            Shape::Label,
+            "a label has no border"
+        );
+    });
+    assert_eq!(history_len(&task, cx), 2, "the box, then its text");
+}
