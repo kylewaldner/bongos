@@ -399,6 +399,13 @@ fn main() {
         }
     };
 
+    // Only the process that took the instance lock free may offer (and delete) the recovery files
+    // an earlier run left behind.
+    #[cfg(unix)]
+    let took_instance_lock = instance_guard.is_some();
+    #[cfg(not(unix))]
+    let took_instance_lock = false;
+
     let app = build_application().with_assets(Assets);
 
     let app_db = db::AppDatabase::new();
@@ -914,6 +921,8 @@ fn main() {
         bongos_isearch::init(cx);
         bongos_query_replace::init(cx);
         bongos_server::init(cx);
+        // Before any window opens, so no buffer of this run can overwrite one of the files.
+        let recovery_leftovers = bongos_server::set_aside_leftovers(took_instance_lock, cx);
         zed::install_isearch_kill_source(cx);
         #[cfg(target_os = "windows")]
         etw_tracing::init(cx);
@@ -1064,8 +1073,15 @@ fn main() {
         cx.spawn({
             let db = workspace::WorkspaceDb::global(cx);
             let fs = app_state.fs.clone();
-            async move |_cx| {
+            async move |cx| {
                 restore_task.await;
+                // The first window's offers start here, the recovery offer first.
+                if let Some(leftovers) = recovery_leftovers {
+                    let fs = fs.clone();
+                    cx.update(|cx| {
+                        bongos_server::offer_recovery_at_first_window(leftovers, fs, cx)
+                    });
+                }
                 db.garbage_collect_workspaces(
                     fs.as_ref(),
                     &current_session_id,
