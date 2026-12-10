@@ -213,7 +213,9 @@ pub fn toggle_human_only(
 /// Gives the draft file `name` (`diagram-draft-<slug>[-<n>].json`) of the diagram `slug` of the
 /// task `task_id` a human-only entry when the diagram is human-only, so a regenerated diagram's
 /// draft is never shared; the entry may be written before the file exists. `None` when the diagram
-/// is shared or the task is not loaded: nothing is written.
+/// is shared or the task is not loaded: nothing is written. The diagram's visibility is checked
+/// again on the writer's turn, so a toggle queued before this write is not undone: when the diagram
+/// is shared by then, nothing is written and the task resolves `Ok`.
 pub fn hide_draft(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -227,11 +229,17 @@ pub fn hide_draft(
     if diagram_visibility(task, slug) != Visibility::HumanOnly {
         return None;
     }
-    let (id, key) = (task_id.to_string(), name.to_string());
+    let (id, slug, key) = (task_id.to_string(), slug.to_string(), name.to_string());
     let write = work.update(cx, |work, cx| {
         work.write(
             ctx,
             move |tree, ctx| {
+                let task = tree
+                    .task_by_id(&id)
+                    .ok_or_else(|| format!("no task {id} is loaded"))?;
+                if diagram_visibility(task, &slug) != Visibility::HumanOnly {
+                    return Err(DIAGRAM_SHARED.to_string());
+                }
                 set_visibility(
                     tree,
                     ctx,
@@ -243,7 +251,12 @@ pub fn hide_draft(
             cx,
         )
     });
-    Some(cx.background_spawn(async move { write.await.map(|_| ()) }))
+    Some(cx.background_spawn(async move {
+        match write.await {
+            Err(WriteError::Refused(reason)) if reason == DIAGRAM_SHARED => Ok(()),
+            other => other.map(|_| ()),
+        }
+    }))
 }
 
 /// The refusal the first request of [`write_box_note`] answers when the diagram is shared: there

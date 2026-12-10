@@ -2,9 +2,13 @@
 //! driven by the test executor's clock.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bongos_diagram_model::{Diagram, Direction, Node, NodeType, render};
-use fs::FakeFs;
+use bongos_work::{WorkDirs, WorkSettings, WorkStore};
+use bongos_work_model::commands::Context as WorkContext;
+use bongos_work_model::{PersonAtKeyboard, Visibility, layout, read_artifacts};
+use fs::{FakeFs, RealFs};
 use gpui::{
     AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
     VisualTestContext,
@@ -16,6 +20,7 @@ use super::{self as outline_file, DEBOUNCE, header};
 use crate::DiagramSettings;
 use crate::freeform::commit::commit;
 use crate::store::DiagramStore;
+use crate::store::artifacts::describe_with;
 use crate::store::disk::{canvas_path, outline_path};
 use crate::store::edit::DiagramEdit;
 use crate::view::{DiagramView, ViewRow};
@@ -26,8 +31,69 @@ fn init(cx: &mut TestAppContext, freeform: bool) {
         cx.set_global(store);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         DiagramSettings::register(cx);
+        WorkSettings::register(cx);
         set_freeform(cx, freeform);
+        set_work(cx, true);
     });
+}
+
+fn set_work(cx: &mut gpui::App, enabled: bool) {
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |content| {
+            content.work.get_or_insert_default().enabled = Some(enabled);
+            content.project_repository.get_or_insert_default().enabled = Some(false);
+        });
+    });
+}
+
+fn task_toml(id: &str, goal: &str) -> String {
+    format!(
+        "schema = 1\nid = \"{id}\"\ngoal = \"{goal}\"\nkind = \"pr-ship\"\nstatus = \"open\"\n\
+         created = 2020-01-01T10:00:00Z\n"
+    )
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// The work root under `temp`, by its canonical path as the work store reads it.
+fn root(temp: &TempDir) -> PathBuf {
+    std::fs::canonicalize(temp.path()).unwrap().join("work")
+}
+
+fn work_store(cx: &mut TestAppContext, root: &Path) -> Entity<WorkStore> {
+    // The work store reads and writes on real threads; awaiting its writes parks until they land.
+    cx.executor().allow_parking();
+    let fs = Arc::new(RealFs::new(None, cx.executor()));
+    let dirs = WorkDirs::for_test(root.to_path_buf());
+    cx.new(|cx| WorkStore::new(fs, dirs, cx))
+}
+
+/// Waits for the first load of `work` (a write waits for it) by writing the canvas's description.
+async fn loaded(work: &Entity<WorkStore>, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        describe_with(
+            work,
+            WorkContext::at_keyboard(PersonAtKeyboard::for_test()),
+            "l1",
+            "flow",
+            2,
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+}
+
+fn visibility_of(task: &Path, key: &str) -> Option<Visibility> {
+    read_artifacts(&layout::artifacts_file(task))
+        .ok()?
+        .artifacts
+        .into_iter()
+        .find(|entry| entry.path == key)
+        .and_then(|entry| entry.visibility)
 }
 
 fn set_freeform(cx: &mut gpui::App, freeform: bool) {
@@ -46,9 +112,17 @@ fn boxed(id: &str, x: i64) -> Node {
     node
 }
 
-/// A task directory under `root` whose diagram `flow` has two boxes, freeform or review.
+/// A project under the work root `root` with the task `l1`, whose diagram `flow` has two boxes,
+/// freeform or review. Returns the task's directory.
 fn seed(root: &Path, freeform: bool) -> PathBuf {
-    let task = root.join("task");
+    let project = layout::project_dir(root, "invoicing");
+    write(
+        &layout::project_file(&project),
+        "schema = 1\ntitle = \"Invoicing\"\nrepositories = [\"invoicing\"]\n",
+    );
+    write(&layout::task_file(&project), &task_toml("g1", "Invoicing"));
+    let task = layout::child_dir(&project, "backfill");
+    write(&layout::task_file(&task), &task_toml("l1", "Backfill"));
     let mut diagram = if freeform {
         Diagram::new_freeform("Flow", Direction::Right)
     } else {
@@ -61,7 +135,20 @@ fn seed(root: &Path, freeform: bool) -> PathBuf {
     task
 }
 
-fn open<'a>(
+/// Seeds the task under `temp` and a work store over it, loaded.
+async fn seeded(
+    cx: &mut TestAppContext,
+    temp: &TempDir,
+    freeform: bool,
+) -> (PathBuf, Entity<WorkStore>) {
+    let root = root(temp);
+    let task = seed(&root, freeform);
+    let work = work_store(cx, &root);
+    loaded(&work, cx).await;
+    (task, work)
+}
+
+async fn open<'a>(
     cx: &'a mut TestAppContext,
     temp: &TempDir,
     freeform: bool,
@@ -71,7 +158,22 @@ fn open<'a>(
     Entity<DiagramView>,
     &'a mut VisualTestContext,
 ) {
-    let task = seed(temp.path(), freeform);
+    let (task, work) = seeded(cx, temp, freeform).await;
+    let (store, view, cx) = open_tab(cx, temp, &task, work);
+    (task, store, view, cx)
+}
+
+/// Opens a tab on the diagram `flow` of the task in `task`, which writes through `work`.
+fn open_tab<'a>(
+    cx: &'a mut TestAppContext,
+    temp: &TempDir,
+    task: &Path,
+    work: Entity<WorkStore>,
+) -> (
+    Entity<DiagramStore>,
+    Entity<DiagramView>,
+    &'a mut VisualTestContext,
+) {
     let fs = FakeFs::new(cx.executor());
     let state = temp.path().join("state");
     let store = cx.new(|_| {
@@ -80,15 +182,19 @@ fn open<'a>(
         store
     });
     let (view, cx) = cx.add_window_view({
-        let (task, store) = (task.clone(), store.clone());
-        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx)
+        let (task, store) = (task.to_path_buf(), store.clone());
+        move |_, cx| {
+            let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task, store, cx);
+            view.set_work_store(Some(work));
+            view
+        }
     });
     view.update_in(cx, |view, window, cx| {
         window.focus(&view.focus_handle(cx), cx)
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
-    (task, store, view, cx)
+    (store, view, cx)
 }
 
 fn outline(task: &Path) -> String {
@@ -115,7 +221,7 @@ fn add_box(view: &Entity<DiagramView>, id: &str, x: i64, cx: &mut VisualTestCont
 async fn opening_writes_the_outline_with_its_header_and_the_boxes(cx: &mut TestAppContext) {
     init(cx, true);
     let temp = TempDir::new().unwrap();
-    let (task, _, _, _cx) = open(cx, &temp, true);
+    let (task, _, _, _cx) = open(cx, &temp, true).await;
 
     let text = outline(&task);
     assert!(
@@ -133,7 +239,7 @@ async fn an_edit_regenerates_the_outline_listing_the_new_box_after_the_debounce(
 ) {
     init(cx, true);
     let temp = TempDir::new().unwrap();
-    let (task, _, view, cx) = open(cx, &temp, true);
+    let (task, _, view, cx) = open(cx, &temp, true).await;
     assert!(!outline(&task).contains("- c "));
     let before = runs(&view, cx);
 
@@ -159,7 +265,7 @@ async fn an_edit_regenerates_the_outline_listing_the_new_box_after_the_debounce(
 async fn a_burst_of_edits_writes_the_outline_once(cx: &mut TestAppContext) {
     init(cx, true);
     let temp = TempDir::new().unwrap();
-    let (task, _, view, cx) = open(cx, &temp, true);
+    let (task, _, view, cx) = open(cx, &temp, true).await;
     let before = runs(&view, cx);
 
     add_box(&view, "c", 440, cx);
@@ -180,7 +286,7 @@ async fn changes_during_a_regeneration_cause_exactly_one_more_and_the_last_write
 ) {
     init(cx, true);
     let temp = TempDir::new().unwrap();
-    let (task, _, view, cx) = open(cx, &temp, true);
+    let (task, _, view, cx) = open(cx, &temp, true).await;
     let before = runs(&view, cx);
 
     // The first request starts a run; the two after it arrive while it is running.
@@ -218,11 +324,11 @@ async fn a_failed_write_is_reported_to_the_send_and_retried_by_the_next_change(
 ) {
     init(cx, true);
     let temp = TempDir::new().unwrap();
-    let task = seed(temp.path(), true);
+    let (task, work) = seeded(cx, &temp, true).await;
     // A directory where the file belongs: the atomic rename cannot replace it.
     let blocked = outline_path(&task, "flow");
     std::fs::create_dir_all(&blocked).unwrap();
-    let (task, _, view, cx) = open(cx, &temp, true);
+    let (_, view, cx) = open_tab(cx, &temp, &task, work);
     view.read_with(cx, |view, _| {
         assert!(view.freeform.outline_file.failure().is_some());
     });
@@ -251,7 +357,7 @@ async fn a_failed_write_is_reported_to_the_send_and_retried_by_the_next_change(
 async fn a_review_tab_writes_no_outline(cx: &mut TestAppContext) {
     init(cx, false);
     let temp = TempDir::new().unwrap();
-    let (task, _, view, cx) = open(cx, &temp, true);
+    let (task, _, view, cx) = open(cx, &temp, true).await;
 
     let none = view.update(cx, |view, cx| outline_file::ensure_current(view, cx));
     cx.run_until_parked();
@@ -259,4 +365,83 @@ async fn a_review_tab_writes_no_outline(cx: &mut TestAppContext) {
 
     assert!(!outline_path(&task, "flow").exists());
     assert!(canvas_path(&task, "flow").exists());
+}
+
+/// Gives the canvas `flow` of the task in `task` an explicit human-only entry; the outline has none.
+fn hide_canvas(task: &Path) {
+    write(
+        &layout::artifacts_file(task),
+        "schema = 1\n\n[[artifact]]\npath = \"diagrams/flow.canvas\"\ndescription = \"\"\n\
+         visibility = \"human-only\"\n",
+    );
+}
+
+#[gpui::test]
+async fn the_outline_of_a_human_only_canvas_is_hidden_before_it_is_written(
+    cx: &mut TestAppContext,
+) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    hide_canvas(&task);
+    let work = work_store(cx, &root);
+    loaded(&work, cx).await;
+    assert_eq!(visibility_of(&task, "diagrams/flow.outline.md"), None);
+
+    let (_, view, cx) = open_tab(cx, &temp, &task, work);
+    let written = view.update(cx, |view, cx| outline_file::ensure_current(view, cx));
+    written.await.unwrap();
+
+    assert!(outline(&task).contains("- a "));
+    assert_eq!(
+        visibility_of(&task, "diagrams/flow.outline.md"),
+        Some(Visibility::HumanOnly)
+    );
+    assert_eq!(
+        visibility_of(&task, "diagrams/flow.canvas"),
+        Some(Visibility::HumanOnly)
+    );
+}
+
+#[gpui::test]
+async fn no_outline_is_written_until_the_work_store_is_loaded(cx: &mut TestAppContext) {
+    init(cx, true);
+    cx.update(|cx| set_work(cx, false));
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let task = seed(&root, true);
+    hide_canvas(&task);
+    // Disabled, the store never loads: whether the canvas is human-only cannot be told.
+    let work = work_store(cx, &root);
+    let (_, view, cx) = open_tab(cx, &temp, &task, work.clone());
+
+    assert!(!outline_path(&task, "flow").exists());
+    view.read_with(cx, |view, _| {
+        let failure = view.freeform.outline_file.failure().unwrap_or_default();
+        assert!(
+            failure.contains("the work store is not loaded"),
+            "{failure}"
+        );
+    });
+    let refusal = view.update(cx, |view, cx| outline_file::ensure_current(view, cx));
+    cx.run_until_parked();
+    let reason = refusal.await.unwrap_err();
+    assert!(reason.contains("the work store is not loaded"), "{reason}");
+    assert!(!outline_path(&task, "flow").exists());
+
+    // Once it loads, the outline is hidden and written.
+    cx.update(|_, cx| set_work(cx, true));
+    loaded(&work, cx).await;
+    let written = view.update(cx, |view, cx| outline_file::ensure_current(view, cx));
+    written.await.unwrap();
+
+    assert!(outline(&task).contains("- a "));
+    assert_eq!(
+        visibility_of(&task, "diagrams/flow.outline.md"),
+        Some(Visibility::HumanOnly)
+    );
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.freeform.outline_file.failure(), None);
+    });
 }

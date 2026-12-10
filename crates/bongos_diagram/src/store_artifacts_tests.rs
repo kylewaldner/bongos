@@ -516,3 +516,33 @@ async fn human_only_hides_the_canvas_the_notes_and_the_outline_from_the_session_
         assert!(shared.contains(path), "{path} is not shared: {shared:?}");
     }
 }
+
+#[gpui::test]
+async fn a_draft_hidden_behind_a_queued_share_is_left_shared(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx))
+        .await
+        .unwrap();
+
+    // The snapshot says human-only, but the toggle queued first shares the diagram again.
+    let name = "diagram-draft-flow-3.json";
+    let (shared, hide) = cx.update(|cx| {
+        let shared = toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx);
+        let hide = hide_draft(&work, keyboard(), "l1", "flow", name, cx);
+        (shared, hide.expect("the snapshot still says human-only"))
+    });
+    assert_eq!(shared.await.unwrap(), Visibility::Shared);
+    hide.await.unwrap();
+
+    assert_eq!(
+        manifest_entry(&task, "diagrams/flow.canvas").and_then(|(_, visibility)| visibility),
+        Some(Visibility::Shared)
+    );
+    assert_eq!(manifest_entry(&task, name), None);
+}

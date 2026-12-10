@@ -10,7 +10,9 @@
 //! write is remembered ([`State::failure`]) and tried again by the next change; the on-demand call
 //! resolves with the reason, so a send can refuse with it. An outline of a human-only canvas is
 //! given its human-only manifest entry before its file is written, so it is hidden from agents
-//! the same way. The outline names its canvas, so one left behind by a crash between the canvas
+//! the same way. When the canvas's visibility cannot be told (no work store, the store not loaded
+//! yet, the task not in it) nothing is written: the run fails with the reason, and the work store's
+//! next change tries again. The outline names its canvas, so one left behind by a crash between the canvas
 //! write and the outline write is replaced when the canvas is opened again.
 
 use std::path::{Path, PathBuf};
@@ -18,11 +20,12 @@ use std::time::Duration;
 
 use bongos_diagram_model::Diagram;
 use bongos_diagram_model::outline::{OutlineNote, render};
+use bongos_work::WorkStore;
 use bongos_work_model::Visibility;
 use bongos_work_model::artifacts::manifest_visibility;
 use bongos_work_model::files::write_atomic;
 use futures::channel::oneshot;
-use gpui::{AnyElement, App, AppContext as _, Context, Div, Task};
+use gpui::{AnyElement, App, AppContext as _, Context, Div, Entity, Subscription, Task};
 
 use crate::notes::{self, DiagramNotes};
 use crate::store::artifacts::{DIAGRAM_AUTHOR, diagram_visibility, hide_draft, task_default};
@@ -45,6 +48,8 @@ pub struct State {
     waiters: Vec<Waiter>,
     failure: Option<String>,
     runs: usize,
+    /// Watches the work store after a run that could not tell the canvas's visibility.
+    retry: Option<Subscription>,
 }
 
 impl State {
@@ -147,26 +152,56 @@ fn request(
     }
 }
 
-/// Whether the outline of `slug` of the task `task_id` must be given a human-only entry before it
-/// is written: its diagram is human-only and the outline's own entry does not say so yet.
-fn needs_hiding(
-    work: &gpui::Entity<bongos_work::WorkStore>,
+/// What must happen before the outline of `slug` of the task `task_id` is written.
+enum VisibilityCheck {
+    /// The canvas is shared, or the outline is human-only already: write it.
+    Write,
+    /// The canvas is human-only and the outline's own entry does not say so yet: hide it first.
+    Hide,
+    /// Whether the canvas is human-only cannot be told, so the outline is not written; it could
+    /// end up shared with agents. The work store is watched when it is there, to try again.
+    Refuse(String, Option<Entity<WorkStore>>),
+}
+
+fn check_visibility(
+    work: Option<Entity<WorkStore>>,
     task_id: &str,
     slug: &str,
     cx: &App,
-) -> bool {
+) -> VisibilityCheck {
+    let Some(work) = work else {
+        return VisibilityCheck::Refuse(
+            "the work store is not available, so whether the canvas is human-only is unknown"
+                .to_string(),
+            None,
+        );
+    };
     let Some(tree) = work.read(cx).snapshot() else {
-        return false;
+        return VisibilityCheck::Refuse("the work store is not loaded".to_string(), Some(work));
     };
     let Some(task) = tree.task_by_id(task_id) else {
-        return false;
+        return VisibilityCheck::Refuse(format!("the task {task_id} is not loaded"), Some(work));
     };
-    diagram_visibility(task, slug) == Visibility::HumanOnly
-        && manifest_visibility(
+    let hidden = |visibility| visibility == Visibility::HumanOnly;
+    if !hidden(diagram_visibility(task, slug))
+        || hidden(manifest_visibility(
             task.artifacts.as_ref(),
             &outline_key(slug),
             task_default(task),
-        ) != Visibility::HumanOnly
+        ))
+    {
+        VisibilityCheck::Write
+    } else {
+        VisibilityCheck::Hide
+    }
+}
+
+/// Tries the outline again once `work` changes (its first load, a task that appears), once.
+fn retry_on_change(view: &mut DiagramView, work: Entity<WorkStore>, cx: &mut Context<DiagramView>) {
+    view.freeform.outline_file.retry = Some(cx.observe(&work, |view, _, cx| {
+        view.freeform.outline_file.retry = None;
+        request(view, true, None, cx);
+    }));
 }
 
 fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
@@ -186,17 +221,31 @@ fn start(view: &mut DiagramView, cx: &mut Context<DiagramView>) {
         );
         return;
     };
-    view.freeform.outline_file.running = true;
+    view.freeform.outline_file.retry = None;
     let (task_dir, slug, task_id) = (view.task_dir().clone(), view.row().slug, view.row().task_id);
-    let notes = view.notes().clone();
-    let hide = view
-        .work_store(cx)
-        .filter(|work| needs_hiding(work, &task_id, &slug, cx))
-        .and_then(|work| {
+    let work = view.work_store(cx);
+    let hide = match check_visibility(work.clone(), &task_id, &slug, cx) {
+        VisibilityCheck::Write => None,
+        VisibilityCheck::Hide => work.and_then(|work| {
             let ctx =
                 bongos_work_model::commands::Context::new(DIAGRAM_AUTHOR, bongos_work_model::now());
             hide_draft(&work, ctx, &task_id, &slug, &outline_key(&slug), cx)
-        });
+        }),
+        VisibilityCheck::Refuse(reason, watch) => {
+            finish(
+                view,
+                batch,
+                Err(format!("the outline was not written: {reason}")),
+                cx,
+            );
+            if let Some(work) = watch {
+                retry_on_change(view, work, cx);
+            }
+            return;
+        }
+    };
+    view.freeform.outline_file.running = true;
+    let notes = view.notes().clone();
     let path = outline_path(&task_dir, &slug);
     view.freeform.outline_file.run = Some(cx.spawn(async move |this, cx| {
         let result = async {

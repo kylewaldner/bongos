@@ -218,9 +218,31 @@ async fn an_agent_binding_proposal_shows_bound_by_agent_dimmed_and_p_clears_it(
         bongos_diagram_model::render(&shown).contains("boundBy"),
         "the shown box says who bound it"
     );
+    let scene = crate::paint::CanvasScene::freeform(&shown);
     assert!(
-        crate::paint::CanvasScene::freeform(&shown).boxes[0].agent_bound,
+        scene.boxes[0].agent_bound,
         "a freeform canvas paints it dimmed as bound by the agent"
+    );
+    let plan = crate::paint::plan(
+        &scene,
+        &crate::paint::ViewportTransform::default(),
+        gpui::size(gpui::px(2000.0), gpui::px(2000.0)),
+        &crate::paint::Decorations::new(),
+    );
+    let labels: Vec<(String, String)> = plan
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            crate::paint::DrawCommand::BoundBy { id, text, .. } => {
+                Some((id.to_string(), text.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [("writer".to_string(), "bound by agent".to_string())],
+        "the box says it is bound by the agent"
     );
     assert!(on_disk(&task).nodes[0].bongos.is_none());
 
