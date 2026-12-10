@@ -2653,7 +2653,7 @@ Linear (`api.linear.app`) is contacted only when `linear.enabled` is on (the def
 is set, for a linked task or a Linear command. The token is stored in the credential store and
 never written to a log or a file.
 
-Slack: `slack.com`, only after you connect and run a Slack command, step or chat request, with your token
+Slack: `slack.com`, only after you connect and run a Slack command, step or chat request, with your token.
 
 Notion: api.notion.com, only when you run a notion: command or add a Notion link, with your token.
 
