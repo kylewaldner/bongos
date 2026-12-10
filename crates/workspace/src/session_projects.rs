@@ -96,7 +96,7 @@ impl SessionProjects {
     }
 
     /// Stops keeping `buffers`, after the user chose to discard their edits.
-    pub(crate) fn forget_kept_buffers(buffers: &[Entity<Buffer>], cx: &mut App) {
+    pub fn forget_kept_buffers(buffers: &[Entity<Buffer>], cx: &mut App) {
         if !cx.has_global::<Self>() {
             return;
         }

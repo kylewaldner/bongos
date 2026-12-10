@@ -207,7 +207,7 @@ pub fn ensure_window(
 }
 
 /// The open window focused most recently, if any.
-fn most_recent_window(cx: &App) -> Option<gpui::WindowHandle<MultiWorkspace>> {
+pub(crate) fn most_recent_window(cx: &App) -> Option<gpui::WindowHandle<MultiWorkspace>> {
     let by_recency = Session::global(cx)
         .and_then(|session| session.read(cx).windows_by_recency(cx).first().copied());
     by_recency

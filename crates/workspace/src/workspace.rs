@@ -44,8 +44,8 @@ pub use remote::{
     RemoteConnectionIdentity, remote_connection_identity, same_remote_connection_identity,
 };
 pub use session_buffers::{
-    SessionBuffers, outlives_windows, session_buffers, session_buffers_by_recency,
-    set_outlives_windows, set_session_buffers,
+    SessionBuffers, outlives_windows, quit_answered, session_buffers, session_buffers_by_recency,
+    set_outlives_windows, set_quit_answered, set_session_buffers,
 };
 pub use session_projects::{SessionProjects, UnsavedBuffers, local_project};
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
@@ -3538,6 +3538,12 @@ impl Workspace {
                     this.removing = true;
                 }
             })?;
+
+            // The quit already asked about every unsaved buffer at once (saved, discarded, or
+            // kept in recovery files): no prompt per workspace.
+            if close_intent == CloseIntent::Quit && cx.update(|_window, cx| quit_answered(cx))? {
+                return Ok(true);
+            }
 
             // On Linux and Windows, closing the last window should restore the last workspace.
             // On macOS too while the process outlives its windows, so the next window reopens it.

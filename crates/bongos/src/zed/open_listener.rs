@@ -650,10 +650,47 @@ pub async fn handle_cli_connection(
                 // already running has nothing to add.
                 responses.send(CliResponse::Exit { status: 0 }).log_err();
             }
-            CliRequest::Quit { .. } => {
-                // The exit code goes out first: quitting ends this process.
-                responses.send(CliResponse::Exit { status: 0 }).log_err();
-                cx.update(|cx| super::quit(&zed_actions::Quit, cx));
+            CliRequest::Quit { force, interactive } => {
+                if !cx.update(|cx| bongos_server::quit::takes_over(cx)) {
+                    // The exit code goes out first: quitting ends this process.
+                    responses.send(CliResponse::Exit { status: 0 }).log_err();
+                    cx.update(|cx| super::quit(&zed_actions::Quit, cx));
+                    return;
+                }
+                // The server's quit: the list when something would be lost, then the exit code of
+                // the decision (0 only when the app quits).
+                let responses: std::rc::Rc<dyn CliResponseSink> = std::rc::Rc::from(responses);
+                let reply = {
+                    let responses = responses.clone();
+                    std::rc::Rc::new(move |reply| {
+                        let response = match reply {
+                            bongos_server::quit::CliReply::Blockers(summary) => {
+                                CliResponse::QuitBlockers(summary)
+                            }
+                            bongos_server::quit::CliReply::Stderr(message) => {
+                                CliResponse::Stderr { message }
+                            }
+                            bongos_server::quit::CliReply::Exit(status) => {
+                                CliResponse::Exit { status }
+                            }
+                        };
+                        responses.send(response).log_err();
+                    })
+                };
+                let answers = requests.filter_map(|request| async move {
+                    match request {
+                        CliRequest::QuitAnswer(choice) => Some(choice),
+                        _ => None,
+                    }
+                });
+                bongos_server::quit::quit_from_cli(
+                    force,
+                    interactive,
+                    Box::pin(answers),
+                    reply,
+                    cx,
+                )
+                .await;
             }
             CliRequest::QuitAnswer(_) => {
                 debug_panic!("unexpected QuitAnswer message");
