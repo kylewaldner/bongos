@@ -776,6 +776,29 @@ fn an_empty_null_or_wrong_typed_published_opens_and_round_trips() {
 }
 
 #[test]
+fn a_non_object_published_opens_and_is_written_back_unchanged() {
+    for published in [r#""x""#, "5", "[]"] {
+        let text =
+            format!(r#"{{"nodes": [], "edges": [], "bongos": {{"published": {published}}}}}"#);
+        let diagram = parse("diagrams/a.canvas", &text).unwrap();
+        assert!(diagram.bongos.as_ref().unwrap().published.is_none());
+        assert_kept(&text);
+    }
+}
+
+#[test]
+fn a_new_value_wins_over_a_wrong_typed_one_and_an_untouched_one_round_trips() {
+    let text = r#"{"nodes": [], "edges": [], "bongos": {"published": {"url": 3}}}"#;
+    assert_kept(text);
+    let mut diagram = parse("diagrams/a.canvas", text).unwrap();
+    let published = diagram.bongos.as_mut().unwrap().published.as_mut().unwrap();
+    published.url = Some("https://x.example/a".into());
+    let rendered = render(&diagram);
+    assert!(rendered.contains("https://x.example/a"));
+    assert!(!rendered.contains('3'));
+}
+
+#[test]
 fn format_rfc3339_writes_a_fixed_instant_in_utc_seconds() {
     use std::time::{Duration, UNIX_EPOCH};
     let t = UNIX_EPOCH + Duration::from_secs(1_796_904_000);

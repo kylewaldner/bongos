@@ -25,6 +25,10 @@ pub type Extra = Map<String, Value>;
 /// In front of the key of an `extra` entry that holds a known key's `null`.
 pub const NULL_MARK: &str = "\u{0}null:";
 
+/// In front of the key of an `extra` entry that holds a known key's value of a type the model
+/// cannot hold (a `published` that is not an object), written back as read.
+const RAW_MARK: &str = "\u{0}raw:";
+
 /// Declares an enum of known strings plus `Other(String)` for any other string, so a value written
 /// by a newer bongos or another tool survives a read and a write. It serializes as a plain string.
 macro_rules! open_string_enum {
@@ -441,23 +445,46 @@ impl Default for DiagramMeta {
 
 /// Where a diagram was last published. Every field is optional and a field of the wrong type is
 /// kept in `extra`, so a hand-edited or partial record still opens and is written back as read.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Published {
     /// The address of the published page.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// When it was published, as an RFC 3339 string.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
     /// The task the diagram was published for.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     /// The diagram's slug on the published site.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
-    /// Keys this model does not know, and known keys with a value of the wrong type.
-    #[serde(flatten)]
+    /// Keys this model does not know, and known keys with a value of the wrong type. A wrong-typed
+    /// value is not written while its typed field holds a value.
     pub extra: Extra,
+}
+
+impl Serialize for Published {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let typed = [
+            ("url", &self.url),
+            ("at", &self.at),
+            ("task", &self.task),
+            ("slug", &self.slug),
+        ];
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in typed {
+            if let Some(value) = value {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        for (key, value) in &self.extra {
+            let shadows = typed
+                .iter()
+                .any(|(name, value)| name == key && value.is_some());
+            if !shadows {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
 }
 
 impl<'de> Deserialize<'de> for Published {
@@ -752,6 +779,11 @@ fn mark_nulls(value: &mut Value, context: Context) {
             for (key, mut child) in std::mem::take(map) {
                 if child.is_null() && known.contains(&key.as_str()) {
                     map.insert(format!("{NULL_MARK}{key}"), child);
+                } else if matches!(context, Context::DiagramMeta)
+                    && key == "published"
+                    && !child.is_object()
+                {
+                    map.insert(format!("{RAW_MARK}{key}"), child);
                 } else {
                     mark_nulls(&mut child, context.child(&key));
                     map.insert(key, child);
@@ -912,11 +944,15 @@ fn write_value(out: &mut String, value: &Value, context: Context, depth: usize) 
             // own key, unless the object has a value for that key by now.
             let entries: Vec<(&str, &Value)> = map
                 .iter()
-                .filter_map(|(key, child)| match key.strip_prefix(NULL_MARK) {
-                    Some(own) if child.is_null() => {
-                        (!map.contains_key(own)).then_some((own, child))
+                .filter_map(|(key, child)| {
+                    let own = match key.strip_prefix(NULL_MARK) {
+                        Some(own) if child.is_null() => Some(own),
+                        _ => key.strip_prefix(RAW_MARK),
+                    };
+                    match own {
+                        Some(own) => (!map.contains_key(own)).then_some((own, child)),
+                        None => Some((key.as_str(), child)),
                     }
-                    _ => Some((key.as_str(), child)),
                 })
                 .collect();
             let first = context.key_order();
