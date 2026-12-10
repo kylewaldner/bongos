@@ -462,7 +462,10 @@ async fn open_published_and_unpublish_act_on_the_diagram_tab(cx: &mut TestAppCon
     assert_eq!(open.cx.opened_url(), None);
     open.run_command(super::unpublish);
     assert!(!open.modal_open(), "nothing is asked");
-    assert_eq!(open.toasts.borrow().len(), 2);
+    assert_eq!(
+        *open.toasts.borrow(),
+        ["Flow is not published", "Flow is not published"]
+    );
 
     open.set_record(URL);
     open.run_command(super::open_published);
@@ -477,6 +480,6 @@ async fn open_published_and_unpublish_act_on_the_diagram_tab(cx: &mut TestAppCon
     assert!(!open.modal_open());
     assert_eq!(open.published(), None);
     let last = open.toasts.borrow().last().cloned().unwrap_or_default();
-    assert!(last.contains("stays live"), "{last}");
+    assert_eq!(last, format!("Unpublished Flow; {URL} stays live (unlinked)"));
     assert!(!open.task.join("exports").exists(), "no job is written");
 }

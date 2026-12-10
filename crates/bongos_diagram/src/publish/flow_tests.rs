@@ -869,8 +869,43 @@ fn unpublish_adopts_a_left_over_result_and_removes_old_jobs_without_one(cx: &mut
         !old.exists(),
         "a job without a result older than twice the timeout is removed"
     );
-    assert!(young.exists(), "a younger one may be another process's");
+    assert!(
+        !young.exists(),
+        "the unpublish removes every job of the diagram"
+    );
 }
+
+#[gpui::test]
+fn unpublish_removes_pending_jobs_so_a_late_result_is_not_adopted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(Some(record(URL, "t1")), cx);
+    let pending = fixture.seed_job("pending", update_mode(), START - 30, None);
+    let outcome = fixture.unpublish(false, |_| unreachable!("kept live"), cx);
+    assert_eq!(
+        outcome,
+        UnpublishOutcome::KeptLive {
+            url: URL.to_string()
+        }
+    );
+    assert!(!pending.exists(), "the pending job is removed");
+
+    // A late result of the removed job has no request beside it, so the next publish ignores it.
+    std::fs::create_dir_all(&pending).unwrap();
+    std::fs::write(pending.join(RESULT_FILE), b"{\"schema\":1,\"action\":\"updated\"}").unwrap();
+    fixture.clock.advance(Duration::from_secs(5));
+    fixture.ports.go_on.set(false);
+    let outcome = fixture.publish(|_| unreachable!("cancelled"), cx);
+    assert_eq!(outcome, PublishOutcome::Cancelled);
+    assert_eq!(fixture.published(), None, "nothing is adopted");
+    assert!(
+        fixture
+            .messages()
+            .iter()
+            .all(|text| !text.starts_with("Recovered")),
+        "{:?}",
+        fixture.messages()
+    );
+}
+
 
 #[gpui::test]
 fn unpublish_during_a_publish_of_the_same_diagram_is_refused(cx: &mut TestAppContext) {

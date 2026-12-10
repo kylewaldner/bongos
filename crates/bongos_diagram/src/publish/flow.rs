@@ -285,6 +285,26 @@ pub fn scan_jobs(
     scan
 }
 
+/// Removes every job directory in `jobs_dir` of the diagram `slug` of the task `task_id`, with or
+/// without a result; one that cannot be removed is left.
+fn purge_jobs(jobs_dir: &Path, task_id: &str, slug: &str) {
+    let Ok(entries) = fs::read_dir(jobs_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        let Some(request) = read_request(&dir) else {
+            continue;
+        };
+        if request.task.as_deref() == Some(task_id) && request.slug.as_deref() == Some(slug) {
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+}
+
 fn read_request(dir: &Path) -> Option<PublishRequest> {
     let bytes = fs::read(dir.join(REQUEST_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -560,6 +580,15 @@ pub fn unpublish(target: PublishTarget, env: PublishEnv, cx: &mut App) -> Task<U
             let text = format!("Could not unpublish {}: {error}", target.title);
             cx.update(|cx| env.ports.message(text.clone(), cx));
             return UnpublishOutcome::Failed(text);
+        }
+
+        // Left behind, a late result of an earlier publish would be adopted by the next publish and
+        // record the page again; the recovery above already took the one worth unpublishing.
+        {
+            let jobs_dir = target.jobs_dir();
+            let (task_id, slug) = (target.task_id.clone(), target.slug.clone());
+            cx.background_spawn(async move { purge_jobs(&jobs_dir, &task_id, &slug) })
+                .await;
         }
 
         let delete = cx
