@@ -1161,9 +1161,28 @@ impl DiagramView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pick_with(
+            choices,
+            prompt,
+            |this, target, _window, cx| this.select_box(Some(target), true, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Asks which of `choices` and hands the `target` of the pick to `on_pick`, in the minibuffer
+    /// with `prompt`, or through the picker a test supplies.
+    pub(crate) fn pick_with(
+        &mut self,
+        choices: Vec<EdgeChoice>,
+        prompt: &str,
+        on_pick: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(picker) = &mut self.edge_picker {
             if let Some(choice) = picker(&choices).and_then(|index| choices.get(index)) {
-                self.select_box(Some(choice.target.clone()), true, cx);
+                on_pick(self, choice.target.clone(), window, cx);
             }
             return;
         }
@@ -1179,13 +1198,13 @@ impl DiagramView {
         let session = Session::completing_read("diagram", prompt.to_string())
             .source(Source::Fixed(candidates))
             .no_history()
-            .on_confirm(move |outcome, _window, cx| {
+            .on_confirm(move |outcome, window, cx| {
                 if let Outcome::Candidate(value) = outcome
                     && let Some(&index) = value.downcast_ref::<usize>()
                     && let Some(choice) = choices.get(index)
                 {
                     let target = choice.target.clone();
-                    this.update(cx, |this, cx| this.select_box(Some(target), true, cx))
+                    this.update(cx, |this, cx| on_pick(this, target, window, cx))
                         .ok();
                 }
             });

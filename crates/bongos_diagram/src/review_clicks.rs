@@ -26,8 +26,6 @@ use crate::view_state;
 pub const ONLY_CODE: &str = "only code bound";
 /// What a box with only hunks says when a click wanted the code.
 pub const ONLY_HUNKS: &str = "only hunks bound";
-/// What a click in mode `ask` says, because there is nothing to ask yet.
-pub const ASK_UNAVAILABLE: &str = "asking is not available yet; showing the diff";
 /// What a box bound to neither code nor hunks says.
 pub const NOTHING_BOUND: &str = "This box is bound to neither code nor hunks";
 /// What opening a diff says when the task has no Review tab.
@@ -113,6 +111,8 @@ impl Bound {
 pub enum Open {
     Diff,
     Code,
+    /// Ask which of the two, for a box bound to both.
+    Ask,
     Nothing,
 }
 
@@ -124,8 +124,8 @@ pub struct Decision {
 }
 
 /// What a click in `mode` opens for a box bound to `bound`. A box bound to only one of the two
-/// opens that one and says so when it was not what the mode asked for. Mode `ask` shows the diff
-/// until there is something to ask.
+/// opens that one and says so when it was not what the mode asked for. Mode `ask` asks between the
+/// diff and the code when the box has both.
 pub fn decide(mode: ClickMode, bound: &Bound) -> Decision {
     let (has_code, has_hunks) = (bound.code.is_some(), !bound.hunks.is_empty());
     let (wanted, ask) = match mode {
@@ -138,7 +138,8 @@ pub fn decide(mode: ClickMode, bound: &Bound) -> Decision {
         (_, false, false) => decision(Open::Nothing, Some(NOTHING_BOUND)),
         (Open::Diff, true, false) => decision(Open::Code, Some(ONLY_CODE)),
         (Open::Code, false, true) => decision(Open::Diff, Some(ONLY_HUNKS)),
-        (Open::Diff, _, true) => decision(Open::Diff, ask.then_some(ASK_UNAVAILABLE)),
+        (Open::Diff, true, true) if ask => decision(Open::Ask, None),
+        (Open::Diff, _, true) => decision(Open::Diff, None),
         (open, _, _) => decision(open, None),
     }
 }
@@ -259,6 +260,31 @@ impl DiagramView {
                 if let Some((path, start, end)) = bound.code {
                     open_code(path, start, end, window, cx);
                 }
+            }
+            Open::Ask => {
+                let choices = [("diff", "Diff"), ("code", "Code")]
+                    .into_iter()
+                    .map(|(target, label)| EdgeChoice {
+                        edge: String::new(),
+                        target: target.to_string(),
+                        label: label.to_string(),
+                    })
+                    .collect();
+                let id = id.to_string();
+                self.pick_with(
+                    choices,
+                    "Open: ",
+                    move |this, target, window, cx| {
+                        let choice = if target == "code" {
+                            ClickMode::Code
+                        } else {
+                            ClickMode::Diff
+                        };
+                        this.activate(&id, Some(choice), window, cx);
+                    },
+                    window,
+                    cx,
+                );
             }
         }
     }

@@ -64,11 +64,17 @@ pub fn task_default(task: &WorkTask) -> Visibility {
 }
 
 /// Whether the manifest key `key` is a draft the diagram workflow wrote for the diagram `slug`
-/// (`diagram-draft-<slug>.json` or `diagram-draft-<slug>-<n>.json` in the task's directory).
-fn is_draft_of(key: &str, slug: &str) -> bool {
-    key.strip_suffix(".json").is_some_and(|stem| {
-        crate::generate::draft_number(stem, &format!("diagram-draft-{slug}")).is_some()
-    })
+/// (`diagram-draft-<slug>.json` or `diagram-draft-<slug>-<n>.json` in the task's directory). A
+/// name that is also the draft of another diagram of the task (`flow-2` for `flow`) is not.
+fn is_draft_of(task: &WorkTask, key: &str, slug: &str) -> bool {
+    let Some(stem) = key.strip_suffix(".json") else {
+        return false;
+    };
+    if crate::generate::draft_number(stem, &format!("diagram-draft-{slug}")).is_none() {
+        return false;
+    }
+    let owner = stem.strip_prefix("diagram-draft-").unwrap_or(slug);
+    owner == slug || !task.files.contains_key(Path::new(&canvas_key(owner)))
 }
 
 /// The manifest keys of the diagram `slug` of `task`: its canvas, the files under its notes
@@ -81,7 +87,7 @@ pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<St
         task.files
             .keys()
             .filter_map(|path| artifact_key(path))
-            .filter(|key| key.starts_with(&prefix) || is_draft_of(key, slug)),
+            .filter(|key| key.starts_with(&prefix) || is_draft_of(task, key, slug)),
     );
     keys.extend(box_notes.iter().cloned());
     let mut seen = Vec::new();
@@ -202,6 +208,42 @@ pub fn toggle_human_only(
         let visibility = *chosen.lock().unwrap_or_else(PoisonError::into_inner);
         visibility.ok_or_else(|| WriteError::Failed("the visibility was not chosen".to_string()))
     })
+}
+
+/// Gives the draft file `name` (`diagram-draft-<slug>[-<n>].json`) of the diagram `slug` of the
+/// task `task_id` a human-only entry when the diagram is human-only, so a regenerated diagram's
+/// draft is never shared; the entry may be written before the file exists. `None` when the diagram
+/// is shared or the task is not loaded: nothing is written.
+pub fn hide_draft(
+    work: &Entity<WorkStore>,
+    ctx: WorkContext,
+    task_id: &str,
+    slug: &str,
+    name: &str,
+    cx: &mut App,
+) -> Option<Task<Result<(), WriteError>>> {
+    let tree = work.read(cx).snapshot()?;
+    let task = tree.task_by_id(task_id)?;
+    if diagram_visibility(task, slug) != Visibility::HumanOnly {
+        return None;
+    }
+    let (id, key) = (task_id.to_string(), name.to_string());
+    let write = work.update(cx, |work, cx| {
+        work.write(
+            ctx,
+            move |tree, ctx| {
+                set_visibility(
+                    tree,
+                    ctx,
+                    &id,
+                    std::slice::from_ref(&key),
+                    Visibility::HumanOnly,
+                )
+            },
+            cx,
+        )
+    });
+    Some(cx.background_spawn(async move { write.await.map(|_| ()) }))
 }
 
 /// The refusal the first request of [`write_box_note`] answers when the diagram is shared: there

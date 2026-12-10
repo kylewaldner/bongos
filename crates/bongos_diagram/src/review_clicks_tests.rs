@@ -253,7 +253,7 @@ fn a_box_opens_what_the_mode_says_and_falls_back_to_what_it_has() {
     );
     assert_eq!(
         decide(ClickMode::Ask, &bound(true, 1)),
-        said(Open::Diff, Some(ASK_UNAVAILABLE))
+        said(Open::Ask, None)
     );
     assert_eq!(
         decide(ClickMode::Diff, &bound(false, 0)),
@@ -362,9 +362,10 @@ async fn a_box_with_only_one_kind_of_binding_falls_back_and_says_so(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn in_mode_ask_the_diff_shows_and_says_asking_is_not_there_yet(cx: &mut TestAppContext) {
+async fn in_mode_ask_a_box_with_both_asks_and_a_box_with_one_opens_it(cx: &mut TestAppContext) {
     let (rig, cx) = rig(cx, true);
     set_mode(&rig, ClickMode::Ask, cx);
+    // Only hunks: nothing to ask, the diff opens.
     rig.view.update_in(cx, |view, window, cx| {
         view.select_box(Some("hunks".to_string()), false, cx);
         view.open_selected(None, window, cx);
@@ -373,6 +374,28 @@ async fn in_mode_ask_the_diff_shows_and_says_asking_is_not_there_yet(cx: &mut Te
     assert_eq!(
         chip(&rig, cx).map(|chip| chip.0).as_deref(),
         Some("Box hunks")
+    );
+
+    // Both: the pick offers the diff and the code, and the first is taken.
+    let offered: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+    rig.view.update(cx, |view, _| {
+        let offered = offered.clone();
+        view.set_edge_picker(Some(Box::new(move |choices| {
+            offered.set(choices.len());
+            assert_eq!(choices[0].target, "diff");
+            assert_eq!(choices[1].target, "code");
+            Some(0)
+        })));
+    });
+    rig.view.update_in(cx, |view, window, cx| {
+        view.select_box(Some("both".to_string()), false, cx);
+        view.open_selected(None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(offered.get(), 2);
+    assert_eq!(
+        chip(&rig, cx).map(|chip| chip.0).as_deref(),
+        Some("Box both")
     );
 }
 

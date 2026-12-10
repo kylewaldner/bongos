@@ -1280,7 +1280,11 @@ pub fn exit(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
         })
         .ok();
     if let Some(canvas) = canvas.filter(|canvas| workspace.center_panes().contains(canvas)) {
-        window.focus(&canvas.focus_handle(cx), cx);
+        // The diagram tab itself takes the keys, as on entering, not its pane.
+        match session.view.upgrade() {
+            Some(view) => window.focus(&view.focus_handle(cx), cx),
+            None => window.focus(&canvas.focus_handle(cx), cx),
+        }
     }
     cx.notify();
 }

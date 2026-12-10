@@ -15,7 +15,9 @@ use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use super::artifacts::{box_notes, describe_with, description, toggle_human_only, write_box_note};
+use super::artifacts::{
+    box_notes, describe_with, description, hide_draft, toggle_human_only, write_box_note,
+};
 use super::disk::canvas_path;
 use super::disk_tests::{diagram_text, node};
 
@@ -407,4 +409,63 @@ async fn human_only_hides_the_canvas_and_its_notes_from_the_session_context(
     for path in everything.iter().chain([&key]) {
         assert!(shared.contains(path), "{path} is not shared: {shared:?}");
     }
+}
+
+#[gpui::test]
+async fn a_draft_of_another_diagram_is_not_hidden_with_this_one(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    // A separate diagram `flow-2` owns `diagram-draft-flow-2.json`.
+    write(
+        &canvas_path(&task, "flow-2"),
+        &diagram_text("Flow 2", vec![node("a", 0, None)]),
+    );
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx))
+        .await
+        .unwrap();
+    let shared = shared_paths(&task);
+    assert!(
+        !shared.contains(&"diagram-draft-flow.json".to_string()),
+        "{shared:?}"
+    );
+    assert!(
+        shared.contains(&"diagram-draft-flow-2.json".to_string()),
+        "the draft of flow-2 stays shared: {shared:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_draft_of_a_human_only_diagram_is_hidden_before_it_exists(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    // A shared diagram writes nothing.
+    let name = "diagram-draft-flow-3.json";
+    assert!(
+        cx.update(|cx| hide_draft(&work, keyboard(), "l1", "flow", name, cx))
+            .is_none()
+    );
+    assert_eq!(manifest_entry(&task, name), None);
+
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx))
+        .await
+        .unwrap();
+    cx.update(|cx| hide_draft(&work, keyboard(), "l1", "flow", name, cx))
+        .expect("a human-only diagram hides its draft")
+        .await
+        .unwrap();
+    assert!(!task.join(name).exists());
+    assert_eq!(
+        manifest_entry(&task, name).and_then(|(_, visibility)| visibility),
+        Some(Visibility::HumanOnly)
+    );
 }

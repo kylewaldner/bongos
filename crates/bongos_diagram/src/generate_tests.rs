@@ -270,6 +270,21 @@ fn the_draft_the_run_delivered_wins_over_a_higher_numbered_one() {
 }
 
 #[test]
+fn a_numbered_draft_of_an_existing_diagram_is_not_taken_for_this_slug() {
+    let fixture = Fixture::new();
+    let dir = fixture.task.path();
+    std::fs::write(dir.join("diagram-draft-flow-2.json"), "{}").unwrap();
+    std::fs::create_dir_all(fixture.diagrams_dir()).unwrap();
+    std::fs::write(disk::canvas_path(dir, "flow-2"), "{}").unwrap();
+    assert!(find_draft(dir, "flow", None).is_none());
+    std::fs::write(dir.join("diagram-draft-flow-3.json"), "{}").unwrap();
+    assert_eq!(
+        find_draft(dir, "flow", None).unwrap(),
+        dir.join("diagram-draft-flow-3.json")
+    );
+}
+
+#[test]
 fn another_slugs_draft_is_not_taken_for_this_one() {
     let fixture = Fixture::new();
     for name in ["diagram-draft-flow-bar.json", "diagram-draft-flow-.json"] {

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use bongos_diagram_model::draft::{DEFAULT_MAX_BOXES, PrFiles, parse_draft, validate};
 use bongos_diagram_model::merge::merge;
 use bongos_diagram_model::{Diagram, DiagramMeta, GeneratedFrom, parse, render};
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::files::write_atomic_checked;
 use bongos_workflow::{RunId, RunStatus, StartRequest, WorkflowEngine, WorkflowEvent};
 use bongos_workflow_model::InputValue;
@@ -225,6 +226,10 @@ pub fn find_draft(task_dir: &Path, slug: &str, delivered: Option<&str>) -> Optio
         let Some(number) = draft_number(stem, &base) else {
             continue;
         };
+        // `diagram-draft-<slug>-<n>.json` is the draft of the diagram `<slug>-<n>` when it exists.
+        if number > 1 && disk::canvas_path(task_dir, &format!("{slug}-{number}")).exists() {
+            continue;
+        }
         if best.as_ref().is_none_or(|(known, _)| number > *known) {
             best = Some((number, entry.path()));
         }
@@ -460,6 +465,16 @@ pub fn on_event(event: &WorkflowEvent, cx: &mut App) {
             let delivered = cx
                 .try_global::<WorkflowEngine>()
                 .and_then(|engine| engine.lifecycle().run_dir(run).and_then(delivered_document));
+            if let Some(name) = delivered.as_deref().filter(|name| {
+                name.strip_suffix(".json")
+                    .and_then(|stem| {
+                        draft_number(stem, &format!("diagram-draft-{}", job.generation.slug))
+                    })
+                    .is_some_and(|number| number > 1)
+            }) {
+                let ctx = WorkContext::new("diagram generation", bongos_work_model::now());
+                hide_named_draft(&job.generation, name, ctx, cx);
+            }
             finish(&job.generation, run, delivered.as_deref())
         }
         RunStatus::Cancelled => Err(vec!["the run was cancelled".to_string()]),
@@ -593,8 +608,30 @@ fn begin(
     cx: &mut Context<Workspace>,
 ) {
     let handle = window.window_handle();
+    hide_draft(
+        &generation,
+        &format!("diagram-draft-{}.json", generation.slug),
+        window,
+        cx,
+    );
     let message = start_run(generation, handle, cx.entity().downgrade(), cx);
     show_toast(workspace, message, cx);
+}
+
+/// Writes the human-only entry of the draft file `name` of a human-only diagram, ahead of the file.
+fn hide_draft(generation: &Generation, name: &str, window: &Window, cx: &mut App) {
+    let ctx = crate::actions::at_keyboard(window, cx);
+    hide_named_draft(generation, name, ctx, cx);
+}
+
+fn hide_named_draft(generation: &Generation, name: &str, ctx: WorkContext, cx: &mut App) {
+    let Some(work) = bongos_work::WorkStore::global(cx) else {
+        return;
+    };
+    let (id, slug) = (&generation.task_id, &generation.slug);
+    if let Some(write) = crate::store::artifacts::hide_draft(&work, ctx, id, slug, name, cx) {
+        write.detach();
+    }
 }
 
 /// `diagram: generate`: draws the selection, or the symbol or file at point. `C-u` asks for the request

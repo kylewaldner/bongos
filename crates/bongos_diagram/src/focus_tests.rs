@@ -751,6 +751,10 @@ async fn esc_closes_only_the_two_panes_and_the_canvas_keeps_the_selection(cx: &m
         assert_eq!(view.selected(), Some("save"), "the last box stays selected");
         assert_eq!(view.focus_strip(), None);
     });
+    let has_keys = setup.view.update_in(cx, |view, window, cx| {
+        view.focus_handle(cx).is_focused(window)
+    });
+    assert!(has_keys, "the diagram tab takes the keys back");
     cx.read(|cx| {
         assert_eq!(setup.canvas.read(cx).items_len(), 1, "only the diagram");
         assert_eq!(other.read(cx).items_len(), 1);
