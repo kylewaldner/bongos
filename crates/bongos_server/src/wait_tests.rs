@@ -340,3 +340,43 @@ async fn test_outside_a_wait_buffer_both_echo(cx: &mut TestAppContext) {
     );
     assert_eq!(editor_count(&window, cx), 1, "nothing closed");
 }
+
+#[gpui::test]
+async fn test_failed_save_on_finish_keeps_waiting_and_echoes(cx: &mut TestAppContext) {
+    let (app_state, echoes) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let buffer = open_editor(&window, "a.txt", cx).await;
+    let mut outcome = register(&[&buffer], cx);
+    edit(&buffer, cx);
+    let editor = active_editor(&window, cx);
+
+    // A directory now stands where the file was, so the save cannot write it.
+    let file = PathBuf::from(path!("/root/a.txt"));
+    app_state
+        .fs
+        .remove_file(&file, fs::RemoveOptions::default())
+        .await
+        .unwrap();
+    app_state.fs.create_dir(&file).await.unwrap();
+    cx.run_until_parked();
+
+    cx.dispatch_action(window.window.into(), Finish);
+    cx.run_until_parked();
+    {
+        let echoes = echoes.borrow();
+        let last = echoes.last().expect("the failure is echoed");
+        assert!(last.starts_with("Could not save"), "echoed {last:?}");
+    }
+    assert_eq!(outcome.try_recv(), Ok(None), "the client keeps waiting");
+    assert!(buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
+    assert!(has_context(&window, &editor, cx), "still a waited buffer");
+    assert_eq!(editor_count(&window, cx), 1, "nothing closed");
+    assert!(!registry_is_empty(cx));
+
+    // The failed finish let go of the buffer, so another one is not turned away as busy.
+    cx.dispatch_action(window.window.into(), Finish);
+    cx.run_until_parked();
+    let echoes = echoes.borrow();
+    assert!(echoes.iter().all(|text| text != BUSY), "echoed {echoes:?}");
+    assert_eq!(echoes.len(), 2);
+}

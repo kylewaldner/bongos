@@ -580,8 +580,6 @@ fn begin(
     }
 }
 
-/// Releases the owned buffer with `outcome`, closes it in every window and lets the session stop
-/// holding it.
 /// Lets the session stop holding the `released` buffers, except those with unsaved edits.
 fn session_release(released: &[EntityId], cx: &mut App) {
     if released.is_empty() {
@@ -605,6 +603,8 @@ fn session_release(released: &[EntityId], cx: &mut App) {
     });
 }
 
+/// Releases the owned buffer with `outcome`, closes it in every window and lets the session stop
+/// holding it.
 fn release_and_close(
     buffer: Entity<Buffer>,
     ticket: u64,
