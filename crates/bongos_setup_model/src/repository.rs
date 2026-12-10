@@ -11,6 +11,9 @@ pub enum PathProblem {
     NotFound,
     NotADirectory,
     NotGit,
+    /// A part of the path is not a folder, or the symlinks on it loop; trying again does not
+    /// help.
+    Unresolvable(String),
     Unreadable(String),
 }
 
@@ -20,9 +23,23 @@ impl fmt::Display for PathProblem {
             PathProblem::NotFound => write!(f, "Folder not found"),
             PathProblem::NotADirectory => write!(f, "Not a folder"),
             PathProblem::NotGit => write!(f, "Not a git repository"),
+            PathProblem::Unresolvable(why) => write!(f, "Cannot resolve: {why}"),
             PathProblem::Unreadable(why) => write!(f, "Cannot read: {why}"),
         }
     }
+}
+
+/// Whether `error` says the path itself cannot be followed (a part of it is not a folder, or its
+/// symlinks loop), rather than that it could not be read this time.
+fn is_unresolvable(error: &std::io::Error) -> bool {
+    if error.kind() == ErrorKind::NotADirectory {
+        return true;
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    false
 }
 
 fn expand(input: &str, home: &Path, cwd: Option<&Path>) -> PathBuf {
@@ -46,6 +63,7 @@ pub fn normalize(input: &str, home: &Path, cwd: &Path) -> Result<PathBuf, PathPr
     let full = expand(input, home, Some(cwd));
     std::fs::canonicalize(&full).map_err(|error| match error.kind() {
         ErrorKind::NotFound => PathProblem::NotFound,
+        _ if is_unresolvable(&error) => PathProblem::Unresolvable(error.to_string()),
         _ => PathProblem::Unreadable(error.to_string()),
     })
 }
@@ -151,6 +169,8 @@ pub fn health(path_text: &str, home: &Path) -> RepositoryHealth {
         Err(PathProblem::NotFound) => RepositoryHealth::FolderNotFound,
         Err(PathProblem::NotADirectory) => RepositoryHealth::NotADirectory,
         Err(PathProblem::NotGit) => RepositoryHealth::NotGit,
-        Err(PathProblem::Unreadable(why)) => RepositoryHealth::Unreadable(why),
+        Err(PathProblem::Unresolvable(why) | PathProblem::Unreadable(why)) => {
+            RepositoryHealth::Unreadable(why)
+        }
     }
 }

@@ -79,6 +79,10 @@ pub use project_repos::{
     approve_proposal, project_repo_of, register_project_repo, register_project_repo_following,
     watch_landings,
 };
+pub use projects::{
+    OldFormatCreateError, create_old_format_project, create_request, locations_path,
+    named_repositories, open_created_project,
+};
 pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};
 pub use registry::{
