@@ -3228,6 +3228,25 @@
     "handoff_prompt": "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.",
     // How many pixels a diagram unit is in a PNG export.
     "export_scale": 2,
+    "suggestions": {
+      // Whether suggestions are on.
+      "enabled": false,
+      // The most model calls suggestions make.
+      "call_cap": 300,
+      // The model that makes suggestions.
+      "model": "claude-haiku-5-5",
+      // The address of a local model endpoint to use instead of the hosted model; null uses the
+      // hosted model.
+      "local_endpoint": null,
+      // Milliseconds to wait after the last edit before asking for a suggestion.
+      "idle_ms": 600,
+      // How many suggestions one model process answers before a new one starts.
+      "turns_per_process": 30,
+      // How many suggestions are shown before suggestions go quiet when too few were accepted.
+      "silence_after": 20,
+      // The fewest accepted suggestions among the last `silence_after` that keeps suggestions on.
+      "silence_min_accepted": 1,
+    },
   },
   "unattended_runs": {
     // Whether unattended runs are on. While false, runs behave as without this feature.
