@@ -45,8 +45,8 @@ pub use artifacts_view::{ROW_NOTE, STALE_LINE, artifacts_text, is_stale, stale_c
 pub use channel_server::{ChannelServer, MAX_SOCKET_PATH_BYTES, ReportHandler, SocketDirInputs};
 pub use cleanup::{Cleanup, KeepReason, cleanup_verdict};
 pub use commands::{
-    agent_choices, list_types, offer_resume_and_send, open_chat, start_chat_on_task,
-    start_chat_on_task_of_type,
+    agent_choices, list_types, offer_resume_and_send, open_chat, start_chat_for_handoff,
+    start_chat_on_task, start_chat_on_task_of_type,
 };
 pub use facts::task_facts;
 pub use health::{

@@ -61,8 +61,8 @@ const BADGE_INSET: f64 = 4.0;
 const MARKER_WIDTH: f64 = 4.0;
 const ARROW_LENGTH: f64 = 10.0;
 const ARROW_HALF_WIDTH: f64 = 4.0;
-const EDGE_WIDTH: f32 = 1.5;
-const BORDER_WIDTH: f32 = 1.0;
+pub(crate) const EDGE_WIDTH: f32 = 1.5;
+pub(crate) const BORDER_WIDTH: f32 = 1.0;
 /// The opacity of a dimmed box.
 const DIMMED: f32 = 0.35;
 /// The width a title bar gives each character of its title, in diagram units.
@@ -1305,7 +1305,7 @@ impl CanvasColors {
     }
 }
 
-fn dim(color: Hsla, dimmed: bool) -> Hsla {
+pub(crate) fn dim(color: Hsla, dimmed: bool) -> Hsla {
     if dimmed { color.opacity(DIMMED) } else { color }
 }
 
