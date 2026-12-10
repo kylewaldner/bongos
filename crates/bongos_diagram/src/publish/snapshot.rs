@@ -15,8 +15,8 @@ use std::fmt;
 use std::path::Path;
 
 use bongos_diagram_model::merge::unattached_notes;
-use bongos_diagram_model::notes::note_path;
-use bongos_diagram_model::{Diagram, Node};
+use bongos_diagram_model::notes::{find_header, note_path};
+use bongos_diagram_model::{Diagram, Node, NodeRole};
 use bongos_diagram_share::snapshot::{
     NoteSection, ShareBinding, ShareBox, ShareNote, SharedSnapshot,
 };
@@ -81,6 +81,12 @@ impl ShareRules {
             Ok(task.artifacts.clone())
         };
         Self::new(slug, manifest, task_default(task))
+    }
+
+    /// Whether the manifest could be read. When it could not, neither the diagram nor any note is
+    /// shared, since the canvas's own entry may be out of date too.
+    pub fn readable(&self) -> bool {
+        self.manifest.is_ok()
     }
 
     /// Whether the note `note` (its path relative to the task's directory) is shared.
@@ -212,9 +218,54 @@ pub fn sections(text: &str) -> Vec<NoteSection> {
     sections
 }
 
-/// The box of the snapshot for `node`: its title as the label, the rest of a text box's text as
-/// its text, and its code binding.
-fn share_box(node: &Node) -> ShareBox {
+/// The text of a note without its header line ([`find_header`]: the line after the `# ` title
+/// naming the diagram, the box and its bound code and hunks), which is bookkeeping for the editor
+/// and not for a published page. A note without a header is kept as it is.
+fn without_header(text: &str) -> String {
+    let Some((span, _)) = find_header(text) else {
+        return text.to_string();
+    };
+    let rest = &text[span.end..];
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))
+        .unwrap_or(rest);
+    format!("{}{rest}", &text[..span.start])
+}
+
+/// Whether the path `file` of a file box may name a note: it has a `notes` folder anywhere in it
+/// (the task's notes folder in any spelling, `./notes/x.md`, an absolute path or one through
+/// `..`). A code folder that happens to be named `notes` is counted too, which only costs it its
+/// label.
+fn note_like(file: &str) -> bool {
+    file.split(['/', '\\']).any(|name| name == NOTES_DIR)
+}
+
+/// The label of `node` in the snapshot: its title ([`notes::box_title`]). The title of a file box
+/// is its file's path, and the name of a note file can say as much as the note, so a box whose
+/// label is its file's path gets its id as its label instead when that path may name a note
+/// ([`note_like`]) or the box is a sticky, unless the diagram is `shared` and `rules` share the
+/// note as written (the shared note's text is in the snapshot anyway). A file box on any other
+/// file (code, a document outside the notes folder) keeps its path.
+fn share_label(node: &Node, shared: bool, rules: &ShareRules) -> String {
+    let label = notes::box_title(node);
+    let Some(file) = node.file.as_deref().filter(|file| *file == label) else {
+        return label;
+    };
+    let sticky = node
+        .bongos
+        .as_ref()
+        .is_some_and(|meta| meta.role == Some(NodeRole::Sticky));
+    if !(sticky || note_like(file)) || (shared && rules.shares(file)) {
+        label
+    } else {
+        node.id.clone()
+    }
+}
+
+/// The box of the snapshot for `node`: its label ([`share_label`]), the rest of a text box's text
+/// as its text, and its code binding.
+fn share_box(node: &Node, shared: bool, rules: &ShareRules) -> ShareBox {
     let text = node
         .text
         .as_deref()
@@ -223,7 +274,7 @@ fn share_box(node: &Node) -> ShareBox {
         .unwrap_or_default();
     ShareBox {
         id: node.id.clone(),
-        label: notes::box_title(node),
+        label: share_label(node, shared, rules),
         text,
         binding: node
             .bongos
@@ -238,13 +289,16 @@ fn share_box(node: &Node) -> ShareBox {
     }
 }
 
-/// The snapshot of `diagram` with `visibility`, holding `notes` (see [`read_shared_notes`]). A
-/// human-only diagram holds no note whatever `notes` holds, and is refused with that snapshot.
+/// The snapshot of `diagram` with `visibility`, holding `notes` (see [`read_shared_notes`]) without
+/// their header lines. A human-only diagram holds no note whatever `notes` holds, and is refused
+/// with that snapshot. `rules` decide which note file boxes keep their path as a label.
 pub fn build(
     diagram: &Diagram,
     notes: Vec<NoteText>,
     visibility: Visibility,
+    rules: &ShareRules,
 ) -> Result<SharedSnapshot, Refusal> {
+    let shared = visibility == Visibility::Shared;
     let meta = diagram.bongos.as_ref();
     let mut snapshot = SharedSnapshot {
         title: meta.and_then(|meta| meta.title.clone()).unwrap_or_default(),
@@ -256,7 +310,11 @@ pub fn build(
             .and_then(|meta| meta.direction.as_ref())
             .map(|direction| direction.as_str().to_string())
             .unwrap_or_default(),
-        boxes: diagram.nodes.iter().map(share_box).collect(),
+        boxes: diagram
+            .nodes
+            .iter()
+            .map(|node| share_box(node, shared, rules))
+            .collect(),
         notes: Vec::new(),
     };
     match visibility {
@@ -266,7 +324,7 @@ pub fn build(
                 .into_iter()
                 .map(|note| ShareNote {
                     box_id: note.box_id,
-                    sections: sections(&note.text),
+                    sections: sections(&without_header(&note.text)),
                 })
                 .collect();
             Ok(snapshot)
@@ -275,21 +333,26 @@ pub fn build(
 }
 
 /// The snapshot of the diagram `slug` of `task`, as it is now: [`build`] over the notes the
-/// manifest shares, none at all for a human-only diagram, whose notes are not even read. Reads
-/// the disk; call it off the main thread.
+/// manifest shares, none at all for a human-only diagram, whose notes are not even read. A
+/// manifest that cannot be read ([`ShareRules::of_task`]) makes the diagram human-only too: its
+/// last good parse may still call a canvas shared that the owner has since hidden. Reads the disk;
+/// call it off the main thread.
 pub fn snapshot_of(
     task: &WorkTask,
     slug: &str,
     diagram: &Diagram,
 ) -> Result<SharedSnapshot, Refusal> {
-    let visibility = diagram_visibility(task, slug);
+    let rules = ShareRules::of_task(task, slug);
+    let visibility = if rules.readable() {
+        diagram_visibility(task, slug)
+    } else {
+        Visibility::HumanOnly
+    };
     let notes = match visibility {
-        Visibility::Shared => {
-            read_shared_notes(&task.dir, diagram, &ShareRules::of_task(task, slug))
-        }
+        Visibility::Shared => read_shared_notes(&task.dir, diagram, &rules),
         Visibility::HumanOnly => Vec::new(),
     };
-    build(diagram, notes, visibility)
+    build(diagram, notes, visibility, &rules)
 }
 
 /// The decorations an image of `snapshot` is drawn with: the notes badge of each box counts its
