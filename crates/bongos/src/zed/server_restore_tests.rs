@@ -264,7 +264,7 @@ async fn test_after_a_sigterm_quit_windows_and_unsaved_text_come_back(
     restore(&second, cx_b).await;
     assert_eq!(layouts(cx_b), expected_layouts());
     let fs = second.fs.clone();
-    cx_b.update(|cx| bongos_server::offer_recovery_at_first_window(leftovers, fs, cx));
+    let _ = cx_b.update(|cx| bongos_server::offer_recovery_at_first_window(leftovers, fs, cx));
     cx_b.run_until_parked();
 
     let asking = cx_b

@@ -83,12 +83,12 @@ async fn start(
     );
     let window = open_window(app_state, cx).await;
     let fs = app_state.fs.clone();
-    cx.update(|cx| offer_recovery_at_first_window(leftovers, fs, cx));
+    let _ = cx.update(|cx| offer_recovery_at_first_window(leftovers, fs, cx));
     cx.run_until_parked();
     window
 }
 
-fn open_question(window: &OpenResult, cx: &mut TestAppContext) -> Option<String> {
+pub(crate) fn open_question(window: &OpenResult, cx: &mut TestAppContext) -> Option<String> {
     window.workspace.read_with(cx, |workspace, cx| {
         workspace
             .active_modal::<ReadKeyView>(cx)
@@ -96,7 +96,7 @@ fn open_question(window: &OpenResult, cx: &mut TestAppContext) -> Option<String>
     })
 }
 
-fn answer(window: &OpenResult, keys: &str, cx: &mut TestAppContext) {
+pub(crate) fn answer(window: &OpenResult, keys: &str, cx: &mut TestAppContext) {
     let mut window = VisualTestContext::from_window(window.window.into(), cx);
     window.simulate_keystrokes(keys);
     window.run_until_parked();
@@ -132,7 +132,7 @@ fn shown(window: &OpenResult, cx: &mut TestAppContext) -> Vec<(Option<PathBuf>, 
     shown
 }
 
-async fn init_test(cx: &mut TestAppContext) -> (Arc<AppState>, Harness) {
+pub(crate) async fn init_test(cx: &mut TestAppContext) -> (Arc<AppState>, Harness) {
     let (app_state, harness) = init_harness(cx).await;
     set_server_enabled(true, cx);
     (app_state, harness)
@@ -304,7 +304,7 @@ async fn test_a_corrupt_recovery_file_is_skipped_and_kept(cx: &mut TestAppContex
         .update(|cx| set_aside_leftovers(true, cx))
         .expect("the corrupt file waits");
     let fs = app_state.fs.clone();
-    cx.update(|cx| offer_recovery_at_first_window(leftovers, fs, cx));
+    let _ = cx.update(|cx| offer_recovery_at_first_window(leftovers, fs, cx));
     cx.run_until_parked();
     assert_eq!(open_question(&window, cx), None);
     assert_eq!(file_names(&offered), vec!["broken.json"]);
@@ -602,4 +602,44 @@ async fn test_dismissing_the_question_answers_yes(cx: &mut TestAppContext) {
         cx,
     )
     .await;
+}
+
+#[test]
+fn test_holds_text_is_false_after_an_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("k.json");
+    let write = |text: &str| {
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&record(None, text, None)).unwrap(),
+        )
+        .unwrap();
+    };
+    write("first");
+    assert!(crate::recovery::holds_text(&file, "first"));
+    write("second");
+    assert!(!crate::recovery::holds_text(&file, "first"));
+    assert!(!crate::recovery::holds_text(
+        &dir.path().join("none.json"),
+        "second"
+    ));
+}
+
+#[test]
+fn test_symlinked_spellings_of_one_path_are_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.txt");
+    std::fs::write(&real, "x").unwrap();
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let older = saved_at(record(real.to_str(), "old", None), 1);
+        let newer = saved_at(record(link.to_str(), "new", None), 2);
+        let records = vec![
+            (PathBuf::from("a.json"), older),
+            (PathBuf::from("b.json"), newer),
+        ];
+        assert_eq!(crate::recovery::older_copies(&records), vec![true, false]);
+    }
 }
