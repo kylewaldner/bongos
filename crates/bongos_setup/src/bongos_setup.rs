@@ -2,10 +2,15 @@
 //! screens.
 
 mod actions;
+pub mod apply;
 mod controls;
 mod settings;
 
 pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SetupPage, SetupToast, action_types, setup};
+pub use apply::{
+    ApplyEnv, ApplyReport, Failed, FailedStep, Skipped, Written, apply, apply_with, resume,
+    resume_with,
+};
 pub use controls::{
     ChoiceRow, ChoiceValue, EMACS_LINE, PROMPT_LINE, keymap_choices, keymap_from_content,
     keymap_to_content, problem_text, prompt_style_choices, repository_row, style_from_content,
@@ -21,5 +26,7 @@ pub fn init(cx: &mut App) {
     actions::init(cx);
 }
 
+#[cfg(test)]
+mod apply_tests;
 #[cfg(test)]
 mod tests;

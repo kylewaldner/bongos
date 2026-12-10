@@ -3369,13 +3369,22 @@ dependencies = [
 name = "bongos_setup"
 version = "0.1.0"
 dependencies = [
+ "bongos_minibuffer",
+ "bongos_project_repo",
  "bongos_setup_model",
+ "bongos_work",
+ "bongos_work_model",
  "command_palette_hooks",
+ "fs",
+ "futures 0.3.32",
  "gpui",
+ "log",
+ "paths",
  "project",
  "release_channel",
  "semver",
  "settings",
+ "tempfile",
  "ui",
  "workspace",
  "zed_actions",
