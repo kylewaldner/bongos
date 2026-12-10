@@ -1,18 +1,29 @@
 //! The window commands across real windows: a new window on the same project and buffer, closing
-//! one or the others without a prompt or a lost edit, and the last close keeping the app running.
+//! one or the others without a prompt or a lost edit, the last close keeping the app running,
+//! moving to another window in recency order, and the window list.
 
+use std::path::PathBuf;
+
+use bongos_emacs::actions::UniversalArgument;
+use bongos_minibuffer::SessionView;
+use bongos_work::{Focus, WorkDirs};
 use editor::Editor;
 use editor::actions::Undo;
-use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, WindowHandle};
+use gpui::{
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, KeyBinding,
+    TestAppContext, VisualTestContext, WindowHandle,
+};
 use language::Buffer;
+use util::path;
 use workspace::dock::DockPosition;
 use workspace::dock::test::TestPanel;
 use workspace::{MultiWorkspace, OpenResult, Workspace};
+use zed_actions::minibuffer;
 
 use crate::session::editor_buffer;
 use crate::session_tests::{init_harness, open_editor, open_window, session, set_server_enabled};
 use crate::survival_tests::{window_count, wire};
-use crate::windows::{Close, CloseOthers, New};
+use crate::windows::{Close, CloseOthers, List, New, Other, rows};
 
 /// Gives every new workspace a panel in its left dock, as the app gives every window its panels.
 fn add_left_panels(cx: &mut TestAppContext) {
@@ -349,6 +360,268 @@ async fn test_window_commands_do_nothing_with_the_server_off(cx: &mut TestAppCon
     cx.dispatch_action(window.window.into(), Close);
     cx.run_until_parked();
     assert_eq!(window_count(cx), 1);
+    cx.dispatch_action(window.window.into(), Other);
+    cx.dispatch_action(window.window.into(), List);
+    cx.run_until_parked();
+    assert_eq!(window_count(cx), 1);
+}
+
+/// Makes `window` the most recent window, as if it had just been focused.
+fn make_front(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+    session(cx).update(cx, |session, cx| session.bring_to_front(window, cx));
+    cx.run_until_parked();
+}
+
+fn recency(cx: &mut TestAppContext) -> Vec<WindowHandle<MultiWorkspace>> {
+    session(cx).read_with(cx, |session, cx| session.windows_by_recency(cx))
+}
+
+/// Focuses the editor of the window, where the keys of a test go.
+fn focus_editor(
+    window: WindowHandle<MultiWorkspace>,
+    editor: &Entity<Editor>,
+    cx: &mut TestAppContext,
+) {
+    window
+        .update(cx, |_, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Three windows, each showing `a.txt` in a focused editor, ordered by recency as `[c, b, a]`
+/// (`c` is the most recent).
+async fn three_windows(
+    app_state: &std::sync::Arc<workspace::AppState>,
+    cx: &mut TestAppContext,
+) -> [(WindowHandle<MultiWorkspace>, Entity<Editor>); 3] {
+    let mut opened = Vec::new();
+    for _ in 0..3 {
+        let (window, editor, _) = window_with_editor(app_state, cx).await;
+        focus_editor(window.window, &editor, cx);
+        opened.push((window.window, editor));
+    }
+    for (window, _) in &opened {
+        make_front(*window, cx);
+    }
+    let mut opened = opened.into_iter();
+    [
+        opened.next().unwrap(),
+        opened.next().unwrap(),
+        opened.next().unwrap(),
+    ]
+}
+
+#[gpui::test]
+async fn test_other_cycles_in_recency_order(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(true, cx);
+    let [(a, _), (b, _), (c, _)] = three_windows(&app_state, cx).await;
+    assert_eq!(recency(cx), vec![c, b, a]);
+
+    // Focusing a window makes it the most recent, so `Other` goes back and forth between the two
+    // most recent windows.
+    cx.dispatch_action(c.into(), Other);
+    cx.run_until_parked();
+    assert_eq!(recency(cx), vec![b, c, a]);
+    cx.dispatch_action(b.into(), Other);
+    cx.run_until_parked();
+    assert_eq!(recency(cx), vec![c, b, a]);
+    assert_eq!(window_count(cx), 3, "no window opens or closes");
+}
+
+#[gpui::test]
+async fn test_other_with_a_prefix_picks_that_window_of_the_recency_order(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    cx.update(|cx| {
+        bongos_minibuffer::init(cx);
+        bongos_emacs::init(cx);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-u", UniversalArgument, Some("Editor")),
+            KeyBinding::new("f3", Other, None),
+        ]);
+    });
+    set_server_enabled(true, cx);
+    let [(a, _), (b, _), (c, _)] = three_windows(&app_state, cx).await;
+    assert_eq!(recency(cx), vec![c, b, a]);
+
+    let mut in_c = VisualTestContext::from_window(c.into(), cx);
+    in_c.simulate_keystrokes("ctrl-u 2 f3");
+    in_c.run_until_parked();
+    assert_eq!(recency(cx), vec![b, c, a], "C-u 2 picks the second window");
+
+    let mut in_b = VisualTestContext::from_window(b.into(), cx);
+    in_b.simulate_keystrokes("ctrl-u 3 f3");
+    in_b.run_until_parked();
+    assert_eq!(recency(cx), vec![a, b, c], "C-u 3 picks the third window");
+
+    let mut in_a = VisualTestContext::from_window(a.into(), cx);
+    in_a.simulate_keystrokes("ctrl-u 4 f3");
+    in_a.run_until_parked();
+    assert_eq!(
+        recency(cx),
+        vec![a, b, c],
+        "no fourth window: nothing changes"
+    );
+}
+
+#[gpui::test]
+async fn test_other_with_one_window_does_nothing(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    set_server_enabled(true, cx);
+    let (window, _editor, _buffer) = window_with_editor(&app_state, cx).await;
+    let only = window.window;
+    make_front(only, cx);
+
+    cx.dispatch_action(only.into(), Other);
+    cx.run_until_parked();
+    assert_eq!(recency(cx), vec![only]);
+    assert_eq!(window_count(cx), 1);
+}
+
+/// Opens three windows showing `a.txt`, `b.txt` and `b.txt` in recency order `[first, second,
+/// third]` and opens the window list in `first`. Returns the windows and the context of `first`.
+async fn open_list(
+    app_state: &std::sync::Arc<workspace::AppState>,
+    cx: &mut TestAppContext,
+) -> (
+    [WindowHandle<MultiWorkspace>; 3],
+    Entity<Workspace>,
+    VisualTestContext,
+) {
+    let mut windows = Vec::new();
+    let mut first_workspace = None;
+    for name in ["a.txt", "b.txt", "b.txt"] {
+        let window = open_window(app_state, cx).await;
+        let (editor, _) = open_editor(&window, name, cx).await;
+        focus_editor(window.window, &editor, cx);
+        first_workspace.get_or_insert_with(|| window.workspace.clone());
+        windows.push(window.window);
+    }
+    for window in windows.iter().rev() {
+        make_front(*window, cx);
+    }
+    let [first, second, third] = [windows[0], windows[1], windows[2]];
+    assert_eq!(recency(cx), vec![first, second, third]);
+    let mut in_first = VisualTestContext::from_window(first.into(), cx);
+    in_first.dispatch_action(List);
+    in_first.run_until_parked();
+    ([first, second, third], first_workspace.unwrap(), in_first)
+}
+
+fn init_work(app_state: &std::sync::Arc<workspace::AppState>, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        bongos_minibuffer::init(cx);
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let minibuffer = content.minibuffer.get_or_insert_default();
+                minibuffer.enabled_for = Some(vec![crate::windows::HOST.to_string()]);
+                minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
+            });
+        });
+        bongos_work::init(
+            app_state.fs.clone(),
+            WorkDirs {
+                root: PathBuf::from(path!("/work")),
+                worktrees: PathBuf::from(path!("/work-trees")),
+                locations: None,
+                projects: None,
+            },
+            cx,
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_list_shows_one_row_per_window_with_its_item_and_task(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    init_work(&app_state, cx);
+    set_server_enabled(true, cx);
+    let (windows, workspace, in_first) = open_list(&app_state, cx).await;
+    let mut in_first = in_first;
+    assert!(
+        workspace.read_with(&in_first, |workspace, cx| workspace
+            .active_modal::<SessionView>(cx)
+            .is_some()),
+        "the list is open"
+    );
+    let labels = |cx: &mut VisualTestContext, workspace: &Entity<Workspace>| -> Vec<String> {
+        let current: AnyWindowHandle = windows[0].into();
+        cx.read(|cx| {
+            rows(current, workspace.read(cx), cx)
+                .iter()
+                .map(|row| row.primary.to_string())
+                .collect()
+        })
+    };
+
+    assert_eq!(
+        labels(&mut in_first, &workspace),
+        ["a.txt — no task", "b.txt — no task", "b.txt — no task"]
+    );
+    let focus = in_first.read(|cx| Focus::global(cx).expect("work init creates the focus"));
+    focus.update(&mut in_first, |focus, cx| {
+        focus.set(Some("t1".to_string()), cx)
+    });
+    in_first.run_until_parked();
+    assert_eq!(
+        labels(&mut in_first, &workspace),
+        ["a.txt — t1", "b.txt — t1", "b.txt — t1"]
+    );
+}
+
+#[gpui::test]
+async fn test_list_enter_focuses_the_chosen_window(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    init_work(&app_state, cx);
+    set_server_enabled(true, cx);
+    let (windows, _workspace, mut in_first) = open_list(&app_state, cx).await;
+    let [first, second, third] = windows;
+
+    // The second row is selected first; the next one is the third window. Browsing raises
+    // nothing and leaves the recency order alone.
+    let active = cx.update(|cx| cx.active_window());
+    in_first.dispatch_action(minibuffer::SelectNext);
+    in_first.run_until_parked();
+    assert_eq!(
+        recency(cx),
+        vec![first, second, third],
+        "highlighting keeps the order"
+    );
+    assert_eq!(
+        cx.update(|cx| cx.active_window()),
+        active,
+        "and the active window"
+    );
+    in_first.dispatch_action(minibuffer::Confirm);
+    in_first.run_until_parked();
+
+    assert_eq!(recency(cx).first(), Some(&third));
+    assert_ne!(recency(cx).first(), Some(&first));
+    assert_eq!(window_count(cx), 3, "RET closes nothing");
+}
+
+#[gpui::test]
+async fn test_list_m_o_close_closes_the_chosen_window(cx: &mut TestAppContext) {
+    let (app_state, _harness) = init_harness(cx).await;
+    init_work(&app_state, cx);
+    set_server_enabled(true, cx);
+    let _wiring = wire(cx);
+    let (windows, _workspace, mut in_first) = open_list(&app_state, cx).await;
+    let [first, second, third] = windows;
+
+    // The second row is selected first.
+    in_first.dispatch_action(minibuffer::Actions);
+    in_first.run_until_parked();
+    in_first.simulate_keystrokes("c");
+    in_first.run_until_parked();
+
+    assert!(!cx.has_pending_prompt(), "no save prompt");
+    let open = recency(cx);
+    assert_eq!(open.len(), 2);
+    assert!(!open.contains(&second), "the chosen window is closed");
+    assert!(open.contains(&first) && open.contains(&third));
 }
 
 mod perf_tests {

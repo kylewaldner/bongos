@@ -3533,6 +3533,7 @@ name = "bongos_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_emacs",
  "bongos_minibuffer",
  "bongos_server_model",
  "bongos_work",
@@ -3559,6 +3560,7 @@ dependencies = [
  "util",
  "workspace",
  "zbus",
+ "zed_actions",
 ]
 
 [[package]]
