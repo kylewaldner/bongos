@@ -123,6 +123,8 @@ enum Phase {
     Asking { prompt: Option<AnyWindowHandle> },
     /// Carrying out the answer, up to the end of the quit.
     Acting,
+    /// Everything is answered and the app's quit runs: a later quit is told the app quits.
+    Quitting,
 }
 
 #[derive(Default)]
@@ -300,6 +302,11 @@ pub async fn quit_from_cli(
     let asker = cx.update(|cx| {
         drop_stale_question(cx);
         let state = cx.default_global::<QuitState>();
+        if state.phase == Phase::Quitting {
+            // The app's quit already runs: nothing is left to ask or wait for.
+            reply(CliReply::Exit(0));
+            return None;
+        }
         if force {
             state.waiters.push(waiter);
             if state.phase != Phase::Acting {
@@ -506,23 +513,39 @@ fn settle_runs(window: Option<AnyWindowHandle>, cx: &mut App) -> Task<RunsSettle
     host.settle_runs(window, cx)
 }
 
-/// Everything is answered: tells the waiters the app quits, then runs the app's quit, which asks
-/// about no workspace.
+/// Everything is answered: writes every unsaved buffer to its recovery file, tells the waiters the
+/// app quits, then runs the app's quit, which asks about no workspace. The recovery files are on
+/// disk before the app's quit starts, so they never depend on its shutdown window.
 fn quit_answered(cx: &mut App) {
     cx.default_global::<QuitState>().phase = Phase::Acting;
-    keep_unsaved_in_recovery(cx);
-    conclude(QuitOutcome::Quitting, cx);
-    let Some(host) = host(cx) else {
-        cx.quit();
-        return;
-    };
-    workspace::set_quit_answered(true, cx);
-    let quitting = host.quit_now(cx);
+    let flushed = keep_unsaved_in_recovery(cx);
     cx.spawn(async move |cx| {
+        if let Some(flushed) = flushed {
+            flushed.await;
+        }
+        let quitting = cx.update(|cx| {
+            cx.default_global::<QuitState>().phase = Phase::Quitting;
+            conclude(QuitOutcome::Quitting, cx);
+            let Some(host) = host(cx) else {
+                cx.quit();
+                return None;
+            };
+            workspace::set_quit_answered(true, cx);
+            Some(host.quit_now(cx))
+        });
+        let Some(quitting) = quitting else {
+            return;
+        };
         let result = quitting.await;
         cx.update(|cx| {
             workspace::set_quit_answered(false, cx);
-            cx.default_global::<QuitState>().phase = Phase::Idle;
+            // The quit is over and the next may ask. No quit waits on this one (a later one was
+            // told the app quits at once), but should one, it learns the app keeps running.
+            let message = result
+                .as_ref()
+                .err()
+                .map(|error| format!("Quitting failed: {error:#}"));
+            conclude(QuitOutcome::Cancelled(message), cx);
         });
         if let Err(error) = result {
             log::error!("quitting failed: {error:#}");
@@ -547,22 +570,21 @@ fn fail(message: String, window: Option<AnyWindowHandle>, cx: &mut App) {
 }
 
 /// Has the recovery store watch every buffer still unsaved as the app quits (an edit that landed
-/// after the answer, or a forced quit's buffers), so its quit hook writes them all. Untitled
-/// buffers the person discarded are left out.
-fn keep_unsaved_in_recovery(cx: &mut App) {
+/// after the answer, or a forced quit's buffers) and write them all now; the returned future
+/// resolves once they are on disk. Untitled buffers the person discarded are left out.
+fn keep_unsaved_in_recovery(cx: &mut App) -> Option<impl Future<Output = ()> + use<>> {
     let discarded = std::mem::take(&mut cx.default_global::<QuitState>().discarded);
-    let Some(store) = RecoveryStore::global(cx) else {
-        return;
-    };
+    let store = RecoveryStore::global(cx)?;
     let buffers = unsaved_buffers(cx)
         .into_iter()
         .filter(|buffer| !discarded.contains(&buffer.downgrade()))
         .collect::<Vec<_>>();
-    store.update(cx, |store, cx| {
+    Some(store.update(cx, |store, cx| {
         for buffer in &buffers {
             store.track(buffer, cx);
         }
-    });
+        store.flush(cx)
+    }))
 }
 
 /// Tells every waiter how the quit ended. A cancelled quit is over: the next quit may ask again.
@@ -632,8 +654,24 @@ fn project_of(
 }
 
 /// Saves every buffer, each in its project. Every save runs to its end; the first failure names
-/// its file.
+/// its file. Nothing is saved when a buffer cannot be: an untitled one has no file to save to, and
+/// one whose file changed on disk since it was read is never written over.
 fn save_all(buffers: Vec<Entity<Buffer>>, cx: &mut App) -> Task<Result<(), String>> {
+    for buffer in &buffers {
+        let name = buffer_name(buffer, cx);
+        let buffer = buffer.read(cx);
+        if buffer.file().is_none() {
+            return Task::ready(Err(format!(
+                "Could not save {name}: it is untitled, and an untitled buffer can only be \
+                 discarded or the quit cancelled; not quitting"
+            )));
+        }
+        if buffer.has_conflict() {
+            return Task::ready(Err(format!(
+                "Could not save {name}: it changed on disk since it was read; not quitting"
+            )));
+        }
+    }
     let projects = projects(cx);
     let saves = buffers
         .into_iter()

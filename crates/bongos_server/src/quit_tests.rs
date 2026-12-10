@@ -10,7 +10,7 @@ use anyhow::Result;
 use bongos_minibuffer::ReadKeyView;
 use bongos_server_model::{QuitChoice, QuitSummary};
 use editor::Editor;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, Task, TestAppContext,
     VisualTestContext,
@@ -21,7 +21,7 @@ use workspace::{AppState, MinibufferRouting, OpenResult};
 
 use crate::quit::{self, CliReply, QuitHost, RunsSettled};
 use crate::session_tests::{Harness, init_harness, open_editor, open_window, set_server_enabled};
-use crate::{RECOVERY_DEBOUNCE, RecoveryRecord, RecoveryStore};
+use crate::{RECOVERY_DEBOUNCE, RecoveryRecord};
 
 /// Stands in for the app: the chats and runs it reports, the keep-or-stop answer it gives, and
 /// the quits it was asked for.
@@ -36,6 +36,12 @@ struct FakeHost {
     unasked_quits: Cell<usize>,
     /// Quits after the answer, which close the workspaces without asking.
     quits: Cell<usize>,
+    /// Whether the app's quit runs until the test ends it through `held_quit`.
+    hold_quits: Cell<bool>,
+    held_quit: RefCell<Option<oneshot::Sender<Result<()>>>>,
+    /// The recovery directory, and the texts of its files as the app's quit began.
+    recovery_dir: RefCell<Option<PathBuf>>,
+    recovery_at_quit: RefCell<Vec<String>>,
 }
 
 impl QuitHost for FakeHost {
@@ -67,14 +73,24 @@ impl QuitHost for FakeHost {
 
     fn quit_now(&self, cx: &mut App) -> Task<Result<()>> {
         self.quits.set(self.quits.get() + 1);
-        // What the app's quit hook does: every unsaved buffer the store watches goes to disk.
-        let flushed =
-            RecoveryStore::global(cx).map(|store| store.update(cx, |store, cx| store.flush(cx)));
+        if let Some(dir) = self.recovery_dir.borrow().as_ref() {
+            let mut texts = recovery_records(dir)
+                .into_iter()
+                .map(|record| record.text)
+                .collect::<Vec<_>>();
+            texts.sort();
+            *self.recovery_at_quit.borrow_mut() = texts;
+        }
+        // Writes no recovery file: the quit must have written them before it gets here.
+        if !self.hold_quits.get() {
+            return Task::ready(Ok(()));
+        }
+        let (finish, finished) = oneshot::channel();
+        *self.held_quit.borrow_mut() = Some(finish);
         cx.spawn(async move |_| {
-            if let Some(flushed) = flushed {
-                flushed.await;
-            }
-            Ok(())
+            finished
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("dropped")))
         })
     }
 }
@@ -93,6 +109,7 @@ async fn init_test(cx: &mut TestAppContext) -> Test {
     let echoes = Echoes::default();
     let log = echoes.clone();
     let host = Rc::new(FakeHost::default());
+    *host.recovery_dir.borrow_mut() = Some(harness.recovery_dir());
     let installed = host.clone();
     cx.update(|cx| {
         cx.default_global::<MinibufferRouting>()
@@ -539,5 +556,100 @@ async fn test_force_quits_keeping_recovery_files(cx: &mut TestAppContext) {
         ],
         "every unsaved edit is in a recovery file"
     );
+    assert_eq!(
+        *test.host.recovery_at_quit.borrow(),
+        texts,
+        "the recovery files were on disk before the app's quit began"
+    );
     assert!(is_dirty(&a, cx) && is_dirty(&b, cx));
+}
+
+#[gpui::test]
+async fn test_save_all_never_writes_over_a_file_changed_on_disk(cx: &mut TestAppContext) {
+    let test = init_test(cx).await;
+    let window = open_window(&test.app_state, cx).await;
+    let (_, a) = open_editor(&window, "a.txt", cx).await;
+    let (_, b) = open_editor(&window, "b.txt", cx).await;
+    edit(&a, cx);
+    edit(&b, cx);
+    // Another program writes a.txt while it has unsaved edits.
+    test.app_state
+        .fs
+        .write(Path::new(path!("/root/a.txt")), b"changed elsewhere\n")
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert!(a.read_with(cx, |buffer, _| buffer.has_conflict()));
+
+    start_quit(cx);
+    press(&window, "s", cx);
+
+    let echo = test.echoes.borrow().last().cloned().unwrap_or_default();
+    assert!(
+        echo.contains("Could not save a.txt") && echo.contains("changed on disk"),
+        "the echo names the file and why: {echo:?}"
+    );
+    assert_eq!(test.host.quits.get(), 0, "no quit");
+    assert!(!is_quitting(cx));
+    assert_eq!(
+        file_text(&test, "a.txt").await,
+        "changed elsewhere\n",
+        "the other program's text stays"
+    );
+    assert!(is_dirty(&a, cx), "a.txt keeps its edit");
+    assert_eq!(file_text(&test, "b.txt").await, "beta\n", "nothing saved");
+
+    // An untitled buffer cannot be saved either: it can only be discarded, or the quit cancelled.
+    let reloaded = a.update(cx, |buffer, cx| buffer.reload(cx));
+    cx.run_until_parked();
+    reloaded.await.unwrap();
+    assert!(!is_dirty(&a, cx));
+    let untitled = open_untitled(&window, cx);
+    edit(&untitled, cx);
+    start_quit(cx);
+    press(&window, "s", cx);
+    let echo = test.echoes.borrow().last().cloned().unwrap_or_default();
+    assert!(
+        echo.contains("untitled") && echo.contains("can only be discarded or the quit cancelled"),
+        "{echo:?}"
+    );
+    assert_eq!(test.host.quits.get(), 0);
+    assert!(!is_quitting(cx));
+}
+
+#[gpui::test]
+async fn test_cli_quit_while_the_app_quits_exits_0_at_once(cx: &mut TestAppContext) {
+    let test = init_test(cx).await;
+    let window = open_window(&test.app_state, cx).await;
+    let (_, a) = open_editor(&window, "a.txt", cx).await;
+    test.host.hold_quits.set(true);
+
+    // Nothing pending: the app's quit begins and runs on.
+    let (replies, _answers) = quit_from_cli(false, false, cx);
+    assert_eq!(*replies.borrow(), vec![CliReply::Exit(0)]);
+    assert_eq!(test.host.quits.get(), 1);
+    assert!(is_quitting(cx));
+
+    // An edit lands while it runs. Every later quit is told the app quits, and none waits.
+    edit(&a, cx);
+    for (force, interactive) in [(true, false), (false, false), (false, true)] {
+        let (replies, _answers) = quit_from_cli(force, interactive, cx);
+        assert_eq!(
+            *replies.borrow(),
+            vec![CliReply::Exit(0)],
+            "force {force}, interactive {interactive}"
+        );
+    }
+    start_quit(cx);
+    assert_eq!(open_question(&window, cx), None, "a window's quit is ignored");
+    assert_eq!(test.host.quits.get(), 1, "the app's quit runs once");
+
+    // The app's quit fails: the app keeps running and the next quit asks.
+    let finish = test.host.held_quit.borrow_mut().take().unwrap();
+    finish.send(Err(anyhow::anyhow!("a window refused"))).ok();
+    cx.run_until_parked();
+    assert!(!is_quitting(cx));
+    assert!(!cx.update(|cx| workspace::quit_answered(cx)));
+    start_quit(cx);
+    assert!(open_question(&window, cx).is_some());
 }
