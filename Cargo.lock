@@ -2529,6 +2529,7 @@ dependencies = [
  "anyhow",
  "bongos_chat",
  "bongos_diagram_model",
+ "bongos_diagram_share",
  "bongos_emacs",
  "bongos_isearch",
  "bongos_isearch_model",

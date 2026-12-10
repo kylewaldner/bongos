@@ -22,6 +22,12 @@ pub struct DiagramSettings {
     pub palette: bool,
     pub handoff_prompt: String,
     pub export_scale: u32,
+    /// Whether publishing a diagram is on. While false the publish commands are hidden and only
+    /// say "Diagram publishing is off (diagram.publish)".
+    pub publish: bool,
+    pub publish_permalinks: bool,
+    pub publish_hosts: Vec<String>,
+    pub publish_timeout_secs: u32,
 }
 
 impl Settings for DiagramSettings {
@@ -68,6 +74,18 @@ impl Settings for DiagramSettings {
             export_scale: diagram
                 .export_scale
                 .expect("default.json defines `diagram.export_scale`"),
+            publish: diagram
+                .publish
+                .expect("default.json defines `diagram.publish`"),
+            publish_permalinks: diagram
+                .publish_permalinks
+                .expect("default.json defines `diagram.publish_permalinks`"),
+            publish_hosts: diagram
+                .publish_hosts
+                .expect("default.json defines `diagram.publish_hosts`"),
+            publish_timeout_secs: diagram
+                .publish_timeout_secs
+                .expect("default.json defines `diagram.publish_timeout_secs`"),
         }
     }
 }
