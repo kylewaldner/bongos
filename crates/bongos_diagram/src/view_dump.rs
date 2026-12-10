@@ -98,6 +98,11 @@ impl DiagramView {
             "notes_total": self.notes.total(),
             "unattached": unattached,
             "focus_strip": self.focus_strip,
+            "mode": format!("{:?}", self.mode).to_lowercase(),
+            "freeform": {
+                "file": diagram.is_some_and(|diagram| diagram.is_freeform()),
+                "unwritten": self.freeform.commit.unwritten(),
+            },
             "moved_boxes": self.live_bindings().moved().len(),
             "search": self.search.as_ref().map(|search| json!({
                 "string": search.string(),

@@ -20,6 +20,15 @@ const MACOS: [&str; 3] = [
 
 const WORKSPACE: [&str; 2] = ["Workspace", "Pane"];
 const CANVAS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas"];
+const FREEFORM: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform"];
+/// A title being typed on a freeform canvas: the canvas is not `DiagramCanvas` meanwhile.
+const TITLE_EDIT: [&str; 5] = [
+    "Workspace",
+    "Pane",
+    "DiagramEditing",
+    "DiagramTitleEdit",
+    "Editor mode=full",
+];
 const FOCUS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas DiagramFocus"];
 const SEARCH: [&str; 5] = [
     "Workspace",
@@ -90,13 +99,78 @@ const KEYS: &[(&str, &[&str], &str)] = &[
     ("v", &FOCUS, "diagram::FocusChild"),
     ("s", &FOCUS, "diagram::ToggleStrip"),
     ("escape", &FOCUS, "diagram::ExitFocus"),
+    ("ctrl-c d n", &WORKSPACE, "diagram::NewFreeform"),
+    ("ctrl-c d r", &WORKSPACE, "diagram::ConvertToReview"),
+    ("ctrl-c d e", &WORKSPACE, "diagram::Export"),
+    ("ctrl-c d b", &WORKSPACE, "diagram::Rebind"),
+    ("v", &FREEFORM, "diagram::SelectTool"),
+    ("t", &FREEFORM, "diagram::TextTool"),
+    ("a", &FREEFORM, "diagram::ArrowTool"),
+    ("g", &FREEFORM, "diagram::Group"),
+    ("n", &FREEFORM, "diagram::NoteTool"),
+    ("b", &FREEFORM, "diagram::NewBox"),
+    ("p", &FREEFORM, "diagram::TogglePalette"),
+    ("k", &FREEFORM, "diagram::SetKind"),
+    ("l", &FREEFORM, "diagram::EditLabel"),
+    ("y", &FREEFORM, "diagram::ArrowStyle"),
+    ("r", &FREEFORM, "diagram::ReverseArrow"),
+    ("c", &FREEFORM, "diagram::Connect"),
+    ("shift-c", &FREEFORM, "diagram::Disconnect"),
+    ("-", &FREEFORM, "diagram::Collapse"),
+    ("+", &FREEFORM, "diagram::Expand"),
+    ("shift-l", &FREEFORM, "diagram::AutoLayout"),
+    ("0", &FREEFORM, "diagram::Fit"),
+    (";", &FREEFORM, "diagram::ToggleSnap"),
+    ("ctrl-enter", &FREEFORM, "diagram::NewBox"),
+    ("tab", &FREEFORM, "diagram::NewConnectedBox"),
+    ("ctrl-tab", &FREEFORM, "diagram::NewBranchBox"),
+    ("shift-tab", &FREEFORM, "diagram::ReturnToSource"),
+    ("delete", &FREEFORM, "diagram::DeleteSelection"),
+    ("backspace", &FREEFORM, "diagram::DeleteSelection"),
+    ("ctrl-a", &FREEFORM, "diagram::SelectAll"),
+    ("alt-w", &FREEFORM, "diagram::CopySelection"),
+    ("ctrl-w", &FREEFORM, "diagram::CutSelection"),
+    ("ctrl-y", &FREEFORM, "diagram::PasteClipboard"),
+    ("ctrl-d", &FREEFORM, "diagram::DuplicateSelection"),
+    ("ctrl-/", &FREEFORM, "diagram::UndoEdit"),
+    ("ctrl-?", &FREEFORM, "diagram::RedoEdit"),
+    ("ctrl-x u", &FREEFORM, "diagram::UndoTree"),
+    ("shift-up", &FREEFORM, "diagram::ResizeUp"),
+    ("shift-down", &FREEFORM, "diagram::ResizeDown"),
+    ("shift-left", &FREEFORM, "diagram::ResizeLeft"),
+    ("shift-right", &FREEFORM, "diagram::ResizeRight"),
+    ("ctrl-shift-up", &FREEFORM, "diagram::FineResizeUp"),
+    ("ctrl-shift-down", &FREEFORM, "diagram::FineResizeDown"),
+    ("ctrl-shift-left", &FREEFORM, "diagram::FineResizeLeft"),
+    ("ctrl-shift-right", &FREEFORM, "diagram::FineResizeRight"),
+    ("enter", &FREEFORM, "diagram::EditTitle"),
+    ("escape", &FREEFORM, "diagram::ClearSelection"),
+    ("ctrl-c d a l", &FREEFORM, "diagram::AlignLeft"),
+    ("ctrl-c d a r", &FREEFORM, "diagram::AlignRight"),
+    ("ctrl-c d a t", &FREEFORM, "diagram::AlignTop"),
+    ("ctrl-c d a b", &FREEFORM, "diagram::AlignBottom"),
+    ("ctrl-c d a c", &FREEFORM, "diagram::AlignCenter"),
+    ("ctrl-c d d h", &FREEFORM, "diagram::DistributeHorizontal"),
+    ("ctrl-c d d v", &FREEFORM, "diagram::DistributeVertical"),
+    ("escape", &TITLE_EDIT, "diagram::ClearSelection"),
+    ("tab", &TITLE_EDIT, "diagram::NewConnectedBox"),
+    ("ctrl-tab", &TITLE_EDIT, "diagram::NewBranchBox"),
+    ("shift-tab", &TITLE_EDIT, "diagram::ReturnToSource"),
+    ("up", &TITLE_EDIT, "diagram::NewSiblingUp"),
+    ("down", &TITLE_EDIT, "diagram::NewSiblingDown"),
+    ("ctrl-k", &TITLE_EDIT, "diagram::SetKind"),
     ("ctrl-s", &SEARCH, "diagram::SearchNext"),
     ("ctrl-r", &SEARCH, "diagram::SearchPrevious"),
     ("alt-r", &SEARCH, "diagram::ToggleSearchRegexp"),
 ];
 
 /// The actions with no key: they are in the command palette.
-const UNBOUND: &[&str] = &["diagram::DumpState", "diagram::RebindAllMoved"];
+const UNBOUND: &[&str] = &[
+    "diagram::DumpState",
+    "diagram::RebindAllMoved",
+    "diagram::DuplicateDiagram",
+    "diagram::BoxTool",
+];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> Vec<KeyBinding> {
     cx.update(|cx| {
@@ -133,6 +207,8 @@ fn all_actions() -> Vec<&'static str> {
         .chain(bongos_diagram::actions::READS)
         .chain(bongos_diagram::actions::COUNTED)
         .chain(bongos_diagram::actions::review::NAMES)
+        .chain(bongos_diagram::actions::FREEFORM_IGNORED)
+        .chain(bongos_diagram::actions::FREEFORM_COUNTED)
         .copied()
         .collect()
 }
@@ -175,6 +251,23 @@ async fn every_diagram_action_resolves_to_its_key_under_the_emacs_base(cx: &mut 
                         .any(|name| name.starts_with("diagram::")),
                     "{profile}: {input} typed in an editor"
                 );
+            }
+        }
+        // The freeform keys are the canvas's: not in an editor and not in a title being typed,
+        // where a letter is text.
+        for (input, _, _) in KEYS
+            .iter()
+            .filter(|(_, contexts, _)| **contexts == FREEFORM)
+        {
+            if input.len() == 1 {
+                for contexts in [&EDITOR[..], &TITLE_EDIT[..]] {
+                    assert!(
+                        !resolve(&keymap, input, contexts)
+                            .iter()
+                            .any(|name| name.starts_with("diagram::")),
+                        "{profile}: {input} typed in {contexts:?}"
+                    );
+                }
             }
         }
         // The search keys are the prompt's: in an editor C-s is still isearch.
@@ -248,6 +341,27 @@ async fn ctrl_c_d_keys_leave_the_keys_of_the_review_chat_and_work_prefixes_alone
         assert_eq!(
             resolve(&keymap, input, &WORKSPACE).first().copied(),
             Some(action)
+        );
+    }
+}
+
+#[gpui::test]
+async fn b_is_new_box_on_a_freeform_canvas_and_rebind_on_a_review_canvas(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for paths in [&LINUX[..], &MACOS[..]] {
+        let keymap = Keymap::new(load(paths, cx));
+        assert_eq!(
+            resolve(&keymap, "b", &FREEFORM).first().copied(),
+            Some("diagram::NewBox")
+        );
+        assert_eq!(
+            resolve(&keymap, "b", &CANVAS).first().copied(),
+            Some("diagram::Rebind")
+        );
+        // The workspace key rebinds on either canvas.
+        assert_eq!(
+            resolve(&keymap, "ctrl-c d b", &WORKSPACE).first().copied(),
+            Some("diagram::Rebind")
         );
     }
 }

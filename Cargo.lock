@@ -2552,6 +2552,7 @@ dependencies = [
  "log",
  "paths",
  "project",
+ "resvg",
  "schemars 1.0.4",
  "serde",
  "serde_json",
@@ -2561,8 +2562,10 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "usvg",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]

@@ -133,6 +133,109 @@ define_actions!(
     ],
 );
 
+/// Declares the actions of freeform diagrams, which are hidden and only say that freeform diagrams
+/// are off while `diagram.freeform` is false: `plain` ones ignore the prefix argument and `counted`
+/// ones carry a `count` field the prefix argument fills.
+macro_rules! define_freeform_actions {
+    (
+        plain: [$($plain:ident),* $(,)?],
+        counted: [$($counted:ident),* $(,)?] $(,)?
+    ) => {
+        gpui::actions!(diagram, [$($plain,)*]);
+
+        $(
+            #[derive(
+                PartialEq, Clone, Default, serde::Deserialize, schemars::JsonSchema, gpui::Action,
+            )]
+            #[action(namespace = diagram)]
+            #[serde(deny_unknown_fields)]
+            pub struct $counted {
+                /// How many steps to resize; 1 when absent. The prefix argument fills it.
+                #[serde(default)]
+                pub count: Option<u32>,
+            }
+        )*
+
+        /// Names of the freeform actions that have no use for a prefix argument.
+        pub const FREEFORM_IGNORED: &[&str] = &[$(concat!("diagram::", stringify!($plain))),*];
+
+        /// Names of the freeform actions with a `count` field.
+        pub const FREEFORM_COUNTED: &[&str] = &[$(concat!("diagram::", stringify!($counted))),*];
+
+        fn freeform_types() -> Vec<TypeId> {
+            vec![
+                $(TypeId::of::<$plain>(),)*
+                $(TypeId::of::<$counted>(),)*
+            ]
+        }
+
+        fn register_freeform_handlers(workspace: &mut Workspace) {
+            $(register_freeform_action::<$plain>(workspace);)*
+            $(register_freeform_action::<$counted>(workspace);)*
+        }
+    };
+}
+
+define_freeform_actions!(
+    plain: [
+        // Workspace: `C-c d n`, `r`, `e` (`rebind` is 22's `Rebind`).
+        NewFreeform,
+        DuplicateDiagram,
+        ConvertToReview,
+        Export,
+        // Tools: `v`, `t`, `a`, `g` (the same action as `Group`), `n`; `b` makes a box too.
+        SelectTool,
+        BoxTool,
+        TextTool,
+        ArrowTool,
+        NoteTool,
+        TogglePalette,
+        ToggleSnap,
+        // Creating and editing.
+        NewBox,
+        NewConnectedBox,
+        NewBranchBox,
+        NewSiblingUp,
+        NewSiblingDown,
+        ReturnToSource,
+        EditTitle,
+        EditLabel,
+        SetKind,
+        ArrowStyle,
+        ReverseArrow,
+        Connect,
+        Disconnect,
+        Group,
+        DeleteSelection,
+        SelectAll,
+        CopySelection,
+        CutSelection,
+        PasteClipboard,
+        DuplicateSelection,
+        UndoEdit,
+        RedoEdit,
+        UndoTree,
+        // Arranging.
+        AlignLeft,
+        AlignRight,
+        AlignTop,
+        AlignBottom,
+        AlignCenter,
+        DistributeHorizontal,
+        DistributeVertical,
+    ],
+    counted: [
+        ResizeUp,
+        ResizeDown,
+        ResizeLeft,
+        ResizeRight,
+        FineResizeUp,
+        FineResizeDown,
+        FineResizeLeft,
+        FineResizeRight,
+    ],
+);
+
 /// The actions of the `review` namespace that belong to diagrams.
 pub mod review {
     gpui::actions!(
@@ -157,21 +260,35 @@ pub fn action_types() -> Vec<TypeId> {
     types
 }
 
+/// Every action of freeform diagrams, for hiding them from the command palette while
+/// `diagram.freeform` is false.
+pub fn freeform_action_types() -> Vec<TypeId> {
+    freeform_types()
+}
+
 /// Hides the actions of diagrams from the command palette while `diagram.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init`.
+/// shows them while it is true; the actions of freeform diagrams also wait for `diagram.freeform`.
+/// Call after `command_palette_hooks::init`.
 pub fn init_palette(cx: &mut App) {
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
 }
 
 fn sync_palette(cx: &mut App) {
-    let enabled = DiagramSettings::get_global(cx).enabled;
+    let settings = DiagramSettings::get_global(cx);
+    let (enabled, freeform) = (settings.enabled, settings.freeform);
     let types = action_types();
+    let freeform_types = freeform_action_types();
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
             filter.show_action_types(&types);
         } else {
             filter.hide_action_types(&types);
+        }
+        if enabled && freeform {
+            filter.show_action_types(&freeform_types);
+        } else {
+            filter.hide_action_types(&freeform_types);
         }
     });
 }
@@ -181,6 +298,9 @@ pub struct DiagramToast;
 
 /// The toast a command shows while `diagram.enabled` is false.
 pub const OFF_MESSAGE: &str = "Diagrams are off (diagram.enabled)";
+
+/// The toast a freeform command shows while `diagram.freeform` is false.
+pub const FREEFORM_OFF_MESSAGE: &str = "Freeform diagrams are off (diagram.freeform)";
 
 pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
     workspace.show_toast(
@@ -235,6 +355,24 @@ fn register_action<A: gpui::Action>(workspace: &mut Workspace) {
     );
 }
 
+/// Registers the handler of the freeform action `A` on the workspace: the off toast while
+/// `diagram.enabled` or `diagram.freeform` is false, else what the action does on the workspace
+/// (see [`crate::freeform`]; the canvas actions are the tab's, through its `bind` hooks).
+fn register_freeform_action<A: gpui::Action>(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, action: &A, window: &mut Window, cx: &mut Context<Workspace>| {
+            let settings = DiagramSettings::get_global(cx);
+            if !settings.enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if !settings.freeform {
+                show_toast(workspace, FREEFORM_OFF_MESSAGE.to_string(), cx);
+            } else {
+                crate::freeform::handle(workspace, action as &dyn std::any::Any, window, cx);
+            }
+        },
+    );
+}
+
 /// The context of a write the person at the keyboard asked for through an action of `window`: the
 /// note commands of the diagram tab write as the person who pressed the key.
 pub(crate) fn at_keyboard(window: &Window, cx: &App) -> WorkContext {
@@ -279,6 +417,7 @@ fn toggle_human_only(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 /// Registers the handlers of the actions of diagrams on `workspace`.
 pub fn register(workspace: &mut Workspace) {
     register_diagram_handlers(workspace);
+    register_freeform_handlers(workspace);
     register_action::<review::SetNodeClick>(workspace);
     register_action::<review::ShowInDiagram>(workspace);
 }

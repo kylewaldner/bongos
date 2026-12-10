@@ -3215,6 +3215,19 @@
     "max_boxes": 2000,
     // The name of the workflow that generates a diagram.
     "generate_workflow": "diagram code",
+    // Whether freeform diagrams (sketches drawn by hand) are on. While false their commands are
+    // hidden and only say "Freeform diagrams are off (diagram.freeform)".
+    "freeform": true,
+    // The snap grid of a freeform diagram, in diagram units.
+    "grid_size": 16,
+    // Whether moving and resizing snap to the grid and to nearby boxes.
+    "snap": true,
+    // Whether the tool palette shows on a freeform diagram.
+    "palette": true,
+    // The prompt `diagram: send to chat` starts with on a freeform diagram.
+    "handoff_prompt": "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.",
+    // How many pixels a diagram unit is in a PNG export.
+    "export_scale": 2,
   },
   "unattended_runs": {
     // Whether unattended runs are on. While false, runs behave as without this feature.

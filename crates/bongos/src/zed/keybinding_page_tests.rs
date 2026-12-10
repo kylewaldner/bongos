@@ -43,12 +43,20 @@ const REVIEW_SUBMIT_DIALOG_VIM_NORMAL: [&str; 4] = [
     "Editor mode=full vim_mode=normal vim_operator=none VimControl",
 ];
 
+/// A freeform diagram canvas, where the align and distribute rows live.
+const FREEFORM_CANVAS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform"];
+
+/// The same canvas with the context the Vim `space` leader row names; the canvas is no editor, so
+/// the model has it carry `VimControl` itself.
+const FREEFORM_CANVAS_VIM: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform VimControl"];
+
 /// The contexts a derived row is resolved in: the plain stack, and the stack in vim's normal mode.
 fn stacks_of(context: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     match context {
         "Workspace" => Some((&WORKSPACE, &VIM_NORMAL)),
         "Editor" => Some((&EDITOR, &VIM_NORMAL)),
         "Editor && prompts" => Some((&PROMPTS_EDITOR, &PROMPTS_VIM_NORMAL)),
+        "DiagramCanvas && freeform" => Some((&FREEFORM_CANVAS, &FREEFORM_CANVAS_VIM)),
         "ReviewInput" => Some((&REVIEW_INPUT, &REVIEW_INPUT_VIM_NORMAL)),
         "ReviewSubmitDialog > Editor" => {
             Some((&REVIEW_SUBMIT_DIALOG, &REVIEW_SUBMIT_DIALOG_VIM_NORMAL))

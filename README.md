@@ -2144,6 +2144,76 @@ files are left out of the artifact list given to agents. `diagram.enabled: false
 diagram command, which then says "Diagrams are off (diagram.enabled)", and stops review diagrams.
 The other `diagram` settings are `direction`, `minimap`, `rebind_debounce_ms` and `max_boxes`.
 
+## Freeform diagrams
+
+A freeform diagram is a sketch drawn by hand: boxes, arrows and groups on an empty canvas, with no
+code behind them. `C-c d n` asks for a title and opens a new one in the current task
+(`diagrams/<slug>.canvas`, with `kind: freeform`). It is the same JSON Canvas file as a review
+diagram. `C-c d b` binds the selected box to the lines selected in a code editor, and `C-c d r`
+turns the sketch into a review diagram once a box is bound (it says so when none is).
+
+### Keys
+
+These work on a freeform canvas. The other keys of a review diagram work there too, except `v` `t` `n` `b` `RET` `Tab` and `S-Tab`, which a freeform canvas takes for itself.
+
+| Keys | Action |
+| --- | --- |
+| `v` `t` `a` `g` `n` | select, text, arrow, group, note tool (`g` with boxes selected wraps them in a group) |
+| `b` `C-RET` | new box, which also makes the box tool active; `C-RET` beside the selected box |
+| `Tab` `C-Tab` `S-Tab` | new box connected from the selected one, a branch across the flow, back to the source (its title is edited, so `Up` and `Down` make a sibling of it) |
+| `Up` `Down` in a title | on the first or last line, a sibling box across the flow; `C-k` asks the kind of the box, `Esc` ends the edit |
+| `p` | show or hide the tool palette |
+| `k` `l` `y` `r` | set the kind, edit the label of an arrow, arrow style, reverse the arrow |
+| `c` `C` | connect, disconnect two boxes |
+| `RET` | edit the title |
+| `-` `+` | collapse, expand a group |
+| `L` `0` `;` | auto layout, fit, snap on or off |
+| `M-w` `C-w` `C-y` `C-d` | copy, cut, paste, duplicate (a paste keeps the arrows among the boxes copied) |
+| `C-/` `C-?` `C-x u` | undo, redo, the undo tree |
+| `S-` arrows, `C-S-` arrows | resize by a grid step, by one unit |
+| `C-c d a` `l` `r` `t` `b` `c` | align left, right, top, bottom, center |
+| `C-c d d` `h` `v` | distribute horizontally, vertically |
+| `Esc` | the select tool, nothing selected |
+| `Delete` `Backspace` | delete the selection |
+
+The mouse works with the tools of the palette: a drag with the box or group tool draws one, a drag
+from box to box with the arrow tool draws an arrow, a double click on an arrow asks for its label.
+Dragging a box keeps its arrows attached, and moving a group moves its boxes. The note tool on a box
+adds the box's note (`notes/<slug>/<box-id>.md`); on empty canvas it writes a sticky note,
+`notes/<slug>/sticky-<n>.md`, which takes the first number not used by a file in the folder, so a
+sticky an agent wrote at the same time is never overwritten.
+
+### Settings
+
+| Setting | Default | |
+| --- | --- | --- |
+| `diagram.freeform` | `true` | freeform diagrams on; off hides their commands |
+| `diagram.grid_size` | `16` | the snap grid, in diagram units |
+| `diagram.snap` | `true` | moving and resizing snap to the grid and to nearby boxes |
+| `diagram.palette` | `true` | the tool palette shows when a sketch opens |
+| `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
+| `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
+
+They are also on the settings page under Diagrams.
+
+### Export
+
+`C-c d e` exports the diagram in view (a review diagram too) as SVG or PNG: it asks for the format,
+for the whole diagram or the selection when something is selected, and for a path
+(`exports/<slug>.svg` or `.png` in the task directory first); a file that exists asks before it is
+replaced. The picture covers the boxes and arrows with a margin of 16 units, and a PNG is the SVG
+at `diagram.export_scale` times its size.
+
+### Send to chat
+
+`C-c d c` on a sketch asks which of the task's running chats gets it, or starts a new Claude or
+Codex session, and then asks for the message: the path of the canvas, of its outline and of its
+notes, followed by `diagram.handoff_prompt`. `RET` sends and submits it. The outline,
+`diagrams/<slug>.outline.md`, is written from the canvas whenever it changes (it says so on its first
+line and is never to be edited): every box, arrow, group and note, with kinds, labels and the
+decisions a box still needs. A human-only sketch (`C-c d h`) is refused, and its outline and sticky
+notes are human-only from the moment they exist.
+
 ## Rich markdown
 
 A markdown file (`.md`) opens in the live view: the text is set in the UI font at 16 px (it follows

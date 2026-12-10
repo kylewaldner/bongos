@@ -48,9 +48,20 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
+| `diagram::AlignBottom` (`d a b`, in `DiagramCanvas && freeform`) | `ctrl-c d a b` / `ctrl-c d a b` | `ctrl-k b d a b`, `space d a b` / `cmd-k b d a b`, `space d a b` | `ctrl-k b d a b` / `cmd-k b d a b` |
+| `diagram::AlignCenter` (`d a c`, in `DiagramCanvas && freeform`) | `ctrl-c d a c` / `ctrl-c d a c` | `ctrl-k b d a c`, `space d a c` / `cmd-k b d a c`, `space d a c` | `ctrl-k b d a c` / `cmd-k b d a c` |
+| `diagram::AlignLeft` (`d a l`, in `DiagramCanvas && freeform`) | `ctrl-c d a l` / `ctrl-c d a l` | `ctrl-k b d a l`, `space d a l` / `cmd-k b d a l`, `space d a l` | `ctrl-k b d a l` / `cmd-k b d a l` |
+| `diagram::AlignRight` (`d a r`, in `DiagramCanvas && freeform`) | `ctrl-c d a r` / `ctrl-c d a r` | `ctrl-k b d a r`, `space d a r` / `cmd-k b d a r`, `space d a r` | `ctrl-k b d a r` / `cmd-k b d a r` |
+| `diagram::AlignTop` (`d a t`, in `DiagramCanvas && freeform`) | `ctrl-c d a t` / `ctrl-c d a t` | `ctrl-k b d a t`, `space d a t` / `cmd-k b d a t`, `space d a t` | `ctrl-k b d a t` / `cmd-k b d a t` |
+| `diagram::ConvertToReview` (`d r`) | `ctrl-c d r` / `ctrl-c d r` | `ctrl-k b d r`, `space d r` / `cmd-k b d r`, `space d r` | `ctrl-k b d r` / `cmd-k b d r` |
+| `diagram::DistributeHorizontal` (`d d h`, in `DiagramCanvas && freeform`) | `ctrl-c d d h` / `ctrl-c d d h` | `ctrl-k b d d h`, `space d d h` / `cmd-k b d d h`, `space d d h` | `ctrl-k b d d h` / `cmd-k b d d h` |
+| `diagram::DistributeVertical` (`d d v`, in `DiagramCanvas && freeform`) | `ctrl-c d d v` / `ctrl-c d d v` | `ctrl-k b d d v`, `space d d v` / `cmd-k b d d v`, `space d d v` | `ctrl-k b d d v` / `cmd-k b d d v` |
+| `diagram::Export` (`d e`) | `ctrl-c d e` / `ctrl-c d e` | `ctrl-k b d e`, `space d e` / `cmd-k b d e`, `space d e` | `ctrl-k b d e` / `cmd-k b d e` |
 | `diagram::Generate` (`d g`) | `ctrl-c d g` / `ctrl-c d g` | `ctrl-k b d g`, `space d g` / `cmd-k b d g`, `space d g` | `ctrl-k b d g` / `cmd-k b d g` |
 | `diagram::List` (`d l`) | `ctrl-c d l` / `ctrl-c d l` | `ctrl-k b d l`, `space d l` / `cmd-k b d l`, `space d l` | `ctrl-k b d l` / `cmd-k b d l` |
+| `diagram::NewFreeform` (`d n`) | `ctrl-c d n` / `ctrl-c d n` | `ctrl-k b d n`, `space d n` / `cmd-k b d n`, `space d n` | `ctrl-k b d n` / `cmd-k b d n` |
 | `diagram::Open` (`d o`) | `ctrl-c d o` / `ctrl-c d o` | `ctrl-k b d o`, `space d o` / `cmd-k b d o`, `space d o` | `ctrl-k b d o` / `cmd-k b d o` |
+| `diagram::Rebind` (`d b`) | `ctrl-c d b` / `ctrl-c d b` | `ctrl-k b d b`, `space d b` / `cmd-k b d b`, `space d b` | `ctrl-k b d b` / `cmd-k b d b` |
 | `diagram::Regenerate` (`d shift-g`) | `ctrl-c d shift-g` / `ctrl-c d shift-g` | `ctrl-k b d shift-g`, `space d shift-g` / `cmd-k b d shift-g`, `space d shift-g` | `ctrl-k b d shift-g` / `cmd-k b d shift-g` |
 | `diagram::RevealFiles` (`d f`) | `ctrl-c d f` / `ctrl-c d f` | `ctrl-k b d f`, `space d f` / `cmd-k b d f`, `space d f` | `ctrl-k b d f` / `cmd-k b d f` |
 | `diagram::SendToChat` (`d c`) | `ctrl-c d c` / `ctrl-c d c` | `ctrl-k b d c`, `space d c` / `cmd-k b d c`, `space d c` | `ctrl-k b d c` / `cmd-k b d c` |

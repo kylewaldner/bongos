@@ -45,6 +45,19 @@ pub fn canvas_key(slug: &str) -> String {
     format!("{DIAGRAMS_DIR}/{slug}.{EXTENSION}")
 }
 
+/// The suffix of the outline file kept beside a freeform canvas.
+pub const OUTLINE_SUFFIX: &str = "outline.md";
+
+/// The outline file of the diagram `slug` of the task in `task_dir`.
+pub fn outline_path(task_dir: &Path, slug: &str) -> PathBuf {
+    diagrams_dir(task_dir).join(format!("{slug}.{OUTLINE_SUFFIX}"))
+}
+
+/// The manifest key of the outline of the diagram `slug`: `diagrams/<slug>.outline.md`.
+pub fn outline_key(slug: &str) -> String {
+    format!("{DIAGRAMS_DIR}/{slug}.{OUTLINE_SUFFIX}")
+}
+
 /// The slug of a diagram file name: `a.canvas` is `a`. `None` for a hidden file (a temporary
 /// file of a write) or another extension.
 pub fn slug_of(name: &str) -> Option<&str> {

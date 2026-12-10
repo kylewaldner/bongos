@@ -469,3 +469,112 @@ async fn a_draft_of_a_human_only_diagram_is_hidden_before_it_exists(cx: &mut Tes
         Some(Visibility::HumanOnly)
     );
 }
+
+#[gpui::test]
+async fn a_draft_is_not_hidden_before_the_work_store_is_loaded(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    let name = "diagram-draft-flow-3.json";
+    // Nothing is loaded yet: no write is queued, so the caller refuses and tries again.
+    assert!(
+        cx.update(|cx| hide_draft(&work, keyboard(), "l1", "flow", name, cx))
+            .is_none()
+    );
+    assert_eq!(manifest_entry(&task, name), None);
+}
+
+#[gpui::test]
+async fn a_draft_of_a_task_that_is_not_loaded_is_not_hidden(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let name = "diagram-draft-flow-3.json";
+    assert!(
+        cx.update(|cx| hide_draft(&work, keyboard(), "nope", "flow", name, cx))
+            .is_none()
+    );
+    assert_eq!(manifest_entry(&task, name), None);
+}
+
+#[gpui::test]
+async fn human_only_hides_the_canvas_the_notes_and_the_outline_from_the_session_context(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    write(
+        &super::disk::outline_path(&task, "flow"),
+        "generated from flow.canvas; edit the canvas, not this file\n",
+    );
+    let work = work_store(cx, &root);
+    let three = [
+        "diagrams/flow.canvas".to_string(),
+        "notes/flow/a.md".to_string(),
+        "diagrams/flow.outline.md".to_string(),
+    ];
+    // Waits for the first load, which the toggle reads.
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let all = shared_paths(&task);
+    assert!(three.iter().all(|path| all.contains(path)), "{all:?}");
+
+    let diagram = bongos_diagram_model::parse(
+        "flow",
+        &std::fs::read_to_string(canvas_path(&task, "flow")).unwrap(),
+    )
+    .unwrap();
+    let notes = box_notes(&diagram);
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", notes.clone(), cx))
+        .await
+        .unwrap();
+    let shared = shared_paths(&task);
+    for path in &three {
+        assert!(!shared.contains(path), "{path} is still shared: {shared:?}");
+    }
+
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", notes, cx))
+        .await
+        .unwrap();
+    let shared = shared_paths(&task);
+    for path in &three {
+        assert!(shared.contains(path), "{path} is not shared: {shared:?}");
+    }
+}
+
+#[gpui::test]
+async fn a_draft_hidden_behind_a_queued_share_is_left_shared(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx))
+        .await
+        .unwrap();
+
+    // The snapshot says human-only, but the toggle queued first shares the diagram again.
+    let name = "diagram-draft-flow-3.json";
+    let (shared, hide) = cx.update(|cx| {
+        let shared = toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx);
+        let hide = hide_draft(&work, keyboard(), "l1", "flow", name, cx);
+        (shared, hide.expect("the snapshot still says human-only"))
+    });
+    assert_eq!(shared.await.unwrap(), Visibility::Shared);
+    hide.await.unwrap();
+
+    assert_eq!(
+        manifest_entry(&task, "diagrams/flow.canvas").and_then(|(_, visibility)| visibility),
+        Some(Visibility::Shared)
+    );
+    assert_eq!(manifest_entry(&task, name), None);
+}

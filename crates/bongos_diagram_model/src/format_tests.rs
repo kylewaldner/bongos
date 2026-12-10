@@ -537,3 +537,172 @@ fn fractional_and_large_coordinates_round_trip_untouched() {
     }
     assert_eq!(node(&diagram, "o").x.as_i64(), Some(9_007_199_254_740_993));
 }
+
+const FREEFORM: &str = r##"{
+  "nodes": [
+    {
+      "id": "g1",
+      "type": "group",
+      "x": 0,
+      "y": 0,
+      "width": 800,
+      "height": 400,
+      "label": "Backend",
+      "bongos": {
+        "role": "box"
+      }
+    },
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 40,
+      "y": 60,
+      "width": 240,
+      "height": 100,
+      "text": "# API\nserves requests",
+      "bongos": {
+        "kind": "service",
+        "parent": "g1",
+        "boundBy": "agent"
+      }
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 400,
+      "y": 60,
+      "width": 240,
+      "height": 100,
+      "text": "# Store",
+      "bongos": {
+        "kind": "db",
+        "parent": "g1"
+      }
+    },
+    {
+      "id": "n3",
+      "type": "text",
+      "x": 40,
+      "y": 460,
+      "width": 200,
+      "height": 40,
+      "text": "just a label",
+      "bongos": {
+        "role": "label"
+      }
+    },
+    {
+      "id": "n4",
+      "type": "text",
+      "x": 400,
+      "y": 460,
+      "width": 200,
+      "height": 120,
+      "text": "remember this",
+      "bongos": {
+        "role": "sticky"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "reads",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e2",
+      "fromNode": "n1",
+      "toNode": "n3",
+      "bongos": {
+        "style": "async"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Sketch",
+    "kind": "freeform",
+    "direction": "right"
+  }
+}
+"##;
+
+#[test]
+fn a_freeform_file_round_trips_byte_for_byte() {
+    let diagram = parse("diagrams/f.canvas", FREEFORM).unwrap();
+    assert_eq!(render(&diagram), FREEFORM);
+    assert!(diagram.is_freeform());
+    let meta = |id: &str| node(&diagram, id).bongos.clone().unwrap();
+    assert_eq!(meta("n1").kind, Some(Kind::Service));
+    assert_eq!(meta("n1").bound_by.as_deref(), Some("agent"));
+    assert_eq!(meta("n2").kind, Some(Kind::Db));
+    assert_eq!(meta("n3").role, Some(NodeRole::Label));
+    assert_eq!(meta("n4").role, Some(NodeRole::Sticky));
+    assert_eq!(meta("g1").role, Some(NodeRole::Box));
+}
+
+#[test]
+fn a_review_file_renders_unchanged_and_is_not_freeform() {
+    let diagram = parse("diagrams/b.canvas", BONGOS).unwrap();
+    assert_eq!(render(&diagram), BONGOS);
+    assert!(!diagram.is_freeform());
+}
+
+#[test]
+fn unknown_roles_and_kinds_survive_a_round_trip() {
+    let text = FREEFORM
+        .replace("\"role\": \"label\"", "\"role\": \"banner\"")
+        .replace("\"kind\": \"db\"", "\"kind\": \"cache\"");
+    let diagram = parse("diagrams/f.canvas", &text).unwrap();
+    assert_eq!(
+        node(&diagram, "n3").bongos.as_ref().unwrap().role,
+        Some(NodeRole::Other("banner".to_string()))
+    );
+    assert_eq!(
+        node(&diagram, "n2").bongos.as_ref().unwrap().kind,
+        Some(Kind::Other("cache".to_string()))
+    );
+    assert_eq!(render(&diagram), text);
+}
+
+#[test]
+fn a_plain_reader_sees_a_freeform_files_boxes_frames_and_arrows() {
+    let diagram = parse("diagrams/f.canvas", FREEFORM).unwrap();
+    let plain = json_of(&render(&diagram));
+    let nodes = plain["nodes"].as_array().unwrap();
+    let by_id = |id: &str| nodes.iter().find(|node| node["id"] == id).unwrap();
+    assert_eq!(by_id("g1")["type"], "group");
+    assert_eq!(by_id("g1")["label"], "Backend");
+    assert_eq!(by_id("n1")["text"], "# API\nserves requests");
+    assert_eq!(by_id("n2")["text"], "# Store");
+    assert_eq!(by_id("n3")["text"], "just a label");
+    let edges = plain["edges"].as_array().unwrap();
+    assert_eq!(edges[0]["label"], "reads");
+    assert_eq!(edges[0]["fromNode"], "n1");
+    assert_eq!(edges[0]["toNode"], "n2");
+}
+
+#[test]
+fn a_new_freeform_diagram_has_the_kind_and_no_nodes() {
+    let diagram = Diagram::new_freeform("Sketch", Direction::Right);
+    assert!(diagram.is_freeform());
+    assert!(diagram.nodes.is_empty() && diagram.edges.is_empty());
+    let text = render(&diagram);
+    let value = json_of(&text);
+    assert_eq!(value["bongos"]["kind"], "freeform");
+    assert_eq!(value["bongos"]["title"], "Sketch");
+    assert_eq!(value["nodes"], json!([]));
+    assert_eq!(parse("diagrams/f.canvas", &text).unwrap(), diagram);
+}
+
+#[test]
+fn an_empty_object_is_not_freeform() {
+    let diagram = parse("diagrams/e.canvas", "{}").unwrap();
+    assert!(!diagram.is_freeform());
+    assert!(!parse("diagrams/o.canvas", FOREIGN).unwrap().is_freeform());
+}

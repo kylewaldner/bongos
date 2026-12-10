@@ -1,7 +1,7 @@
 //! A diagram as artifacts of its task: the canvas and the notes of its boxes. Their descriptions
 //! and visibility are written into the task's `artifacts.toml` through the work store's writer,
 //! never directly. A description write leaves visibility alone; [`toggle_human_only`] hides or
-//! shares the canvas, its drafts and every note of the diagram in one write, and a new note of a human-only
+//! shares the canvas, its outline, its drafts and every note of the diagram in one write, and a new note of a human-only
 //! diagram gets its human-only entry before its file appears.
 
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bongos_diagram_model::Diagram;
 use bongos_diagram_model::notes::note_path;
 use bongos_review::strip::describe_artifacts;
-use bongos_work::{WorkStore, WriteError};
+use bongos_work::{WorkStore, WriteError, WriteOutcome};
 use bongos_work_model::artifacts::{artifact_key, manifest_visibility, normalize};
 use bongos_work_model::commands::{Change, Context as WorkContext, Outcome, Write};
 use bongos_work_model::files::write_atomic;
@@ -20,7 +20,7 @@ use bongos_work_model::store::{Task as WorkTask, WorkTree};
 use bongos_work_model::{Artifact, Extra, HistoryEntry, Visibility};
 use gpui::{App, AppContext as _, Entity, Task};
 
-use super::disk::canvas_key;
+use super::disk::{canvas_key, outline_key};
 
 /// Who the store's own description writes are recorded as.
 pub const DIAGRAM_AUTHOR: &str = "bongos diagrams";
@@ -77,12 +77,22 @@ fn is_draft_of(task: &WorkTask, key: &str, slug: &str) -> bool {
     owner == slug || !task.files.contains_key(Path::new(&canvas_key(owner)))
 }
 
-/// The manifest keys of the diagram `slug` of `task`: its canvas, the files under its notes
+/// The manifest key of the default export of the diagram `slug` in the format with `extension`.
+pub fn export_key(slug: &str, extension: &str) -> String {
+    format!("exports/{slug}.{extension}")
+}
+
+/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, its default exports, the files under its notes
 /// folder, its drafts and the notes `box_notes` its boxes name, each once. Paths that can never be
 /// artifacts are left out.
 pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<String> {
     let prefix = notes_prefix(slug);
-    let mut keys = vec![canvas_key(slug)];
+    let mut keys = vec![
+        canvas_key(slug),
+        outline_key(slug),
+        export_key(slug, "svg"),
+        export_key(slug, "png"),
+    ];
     keys.extend(
         task.files
             .keys()
@@ -213,7 +223,10 @@ pub fn toggle_human_only(
 /// Gives the draft file `name` (`diagram-draft-<slug>[-<n>].json`) of the diagram `slug` of the
 /// task `task_id` a human-only entry when the diagram is human-only, so a regenerated diagram's
 /// draft is never shared; the entry may be written before the file exists. `None` when the diagram
-/// is shared or the task is not loaded: nothing is written.
+/// is shared or the task is not loaded: nothing is written. The diagram's visibility is checked
+/// again on the writer's turn, so a toggle queued before this write is not undone: when the diagram
+/// is shared by then, nothing is written and the task resolves `Ok`. An entry that only waits to
+/// land resolves with an error, as the entry is not applied yet.
 pub fn hide_draft(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -227,11 +240,17 @@ pub fn hide_draft(
     if diagram_visibility(task, slug) != Visibility::HumanOnly {
         return None;
     }
-    let (id, key) = (task_id.to_string(), name.to_string());
+    let (id, slug, key) = (task_id.to_string(), slug.to_string(), name.to_string());
     let write = work.update(cx, |work, cx| {
-        work.write(
+        work.write_outcome(
             ctx,
             move |tree, ctx| {
+                let task = tree
+                    .task_by_id(&id)
+                    .ok_or_else(|| format!("no task {id} is loaded"))?;
+                if diagram_visibility(task, &slug) != Visibility::HumanOnly {
+                    return Err(DIAGRAM_SHARED.to_string());
+                }
                 set_visibility(
                     tree,
                     ctx,
@@ -243,7 +262,16 @@ pub fn hide_draft(
             cx,
         )
     });
-    Some(cx.background_spawn(async move { write.await.map(|_| ()) }))
+    Some(cx.background_spawn(async move {
+        match write.await {
+            Err(WriteError::Refused(reason)) if reason == DIAGRAM_SHARED => Ok(()),
+            // The entry only waits to land: the file would be written before it applies.
+            Ok(WriteOutcome::Landing { .. }) => Err(WriteError::Failed(
+                "the human-only entry is not applied yet".to_string(),
+            )),
+            other => other.map(|_| ()),
+        }
+    }))
 }
 
 /// The refusal the first request of [`write_box_note`] answers when the diagram is shared: there
@@ -252,17 +280,7 @@ const DIAGRAM_SHARED: &str = "the diagram is shared";
 
 /// Writes `text` as the note of the box `box_id` of the diagram `slug` of the task `task_id`
 /// (in `task_dir`), unless the note is there already. Resolves with the note's key, the path its
-/// box names.
-///
-/// Two requests are queued on the work store's writer back to back, in one update, so no other
-/// request (a queued toggle, say) runs between them. The first decides from the tree as it is on
-/// the writer's turn: for a human-only diagram it writes the note's human-only manifest entry and
-/// then the file, so the file is never shared for a moment, and nothing is written when that
-/// entry is refused or waits to land. For a shared diagram it writes nothing and the second, a
-/// files-only request ([`WorkStore::write_files`]), writes the note: no command runs, so no
-/// definition writer is needed and no history entry is recorded, and it is refused only as any
-/// file write to the task is. The only window left is an edit of `artifacts.toml` by another
-/// process between the two requests.
+/// box names. The note is written as [`write_new_note`] writes one.
 pub fn write_box_note(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -275,24 +293,62 @@ pub fn write_box_note(
 ) -> Task<Result<String, WriteError>> {
     let key = note_path(slug, box_id);
     let path = task_dir.join(&key);
+    let write = write_new_note(
+        work,
+        ctx,
+        task_id,
+        slug,
+        &key,
+        move || write_note_file(&path, &text),
+        cx,
+    );
+    cx.background_spawn(async move {
+        write.await?;
+        Ok(key)
+    })
+}
+
+/// Runs `op`, the write of the new note `key` of the diagram `slug` of the task `task_id`, on the
+/// work store's writer, after the note's human-only manifest entry when the diagram is human-only.
+/// Resolves with what `op` returned.
+///
+/// Two requests are queued on the work store's writer back to back, in one update, so no other
+/// request (a queued toggle, say) runs between them. The first decides from the tree as it is on
+/// the writer's turn: for a human-only diagram it writes the note's human-only manifest entry and
+/// then runs `op`, so the file is never shared for a moment, and `op` does not run when that
+/// entry is refused or waits to land. For a shared diagram it writes nothing and the second, a
+/// files-only request ([`WorkStore::write_files`]), runs `op`: no command runs, so no
+/// definition writer is needed and no history entry is recorded, and it is refused only as any
+/// file write to the task is. `op` runs once at most. The only window left is an edit of
+/// `artifacts.toml` by another process between the two requests.
+pub fn write_new_note<T: Send + 'static>(
+    work: &Entity<WorkStore>,
+    ctx: WorkContext,
+    task_id: &str,
+    slug: &str,
+    key: &str,
+    op: impl Fn() -> Result<T, WriteError> + Send + Sync + 'static,
+    cx: &mut App,
+) -> Task<Result<T, WriteError>> {
     // Set by the first request's last run when the diagram is shared; the second reads it.
     let shared = Arc::new(AtomicBool::new(false));
     let files_ctx = WorkContext::new(ctx.by.clone(), ctx.at);
+    let op = Arc::new(op);
     let hidden_op = {
-        let (path, text) = (path.clone(), text.clone());
-        move || write_note_file(&path, &text)
+        let op = op.clone();
+        move || op()
     };
     let shared_op = {
         let shared = shared.clone();
         move || {
             if shared.load(Ordering::SeqCst) {
-                write_note_file(&path, &text)
+                op().map(Some)
             } else {
-                Ok(())
+                Ok(None)
             }
         }
     };
-    let (id, slug, entry) = (task_id.to_string(), slug.to_string(), key.clone());
+    let (id, slug, entry) = (task_id.to_string(), slug.to_string(), key.to_string());
     let (hidden, files) = work.update(cx, |work, cx| {
         let hidden = work.write_with_files(
             ctx,
@@ -322,14 +378,12 @@ pub fn write_box_note(
     cx.background_spawn(async move {
         let hidden = hidden.await;
         let files = files.await;
-        match hidden {
+        let written = match hidden {
             Err(WriteError::Refused(reason)) if reason == DIAGRAM_SHARED => files?,
             Err(error) => return Err(error),
-            Ok((_, written)) => {
-                written.ok_or_else(|| WriteError::Failed("the note was not written".to_string()))?
-            }
-        }
-        Ok(key)
+            Ok((_, written)) => written,
+        };
+        written.ok_or_else(|| WriteError::Failed("the note was not written".to_string()))
     })
 }
 

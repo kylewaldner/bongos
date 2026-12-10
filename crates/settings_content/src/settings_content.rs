@@ -3025,6 +3025,32 @@ pub struct DiagramSettingsContent {
     ///
     /// Default: "diagram code"
     pub generate_workflow: Option<String>,
+    /// Whether freeform diagrams (sketches drawn by hand) are on. While false their commands are
+    /// hidden and only say "Freeform diagrams are off (diagram.freeform)", and a freeform file opens
+    /// read-only like a review diagram.
+    ///
+    /// Default: true
+    pub freeform: Option<bool>,
+    /// The snap grid of a freeform diagram, in diagram units.
+    ///
+    /// Default: 16
+    pub grid_size: Option<u32>,
+    /// Whether moving and resizing snap to the grid and to nearby boxes.
+    ///
+    /// Default: true
+    pub snap: Option<bool>,
+    /// Whether the tool palette shows on a freeform diagram.
+    ///
+    /// Default: true
+    pub palette: Option<bool>,
+    /// The prompt `diagram: send to chat` starts with on a freeform diagram.
+    ///
+    /// Default: "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
+    pub handoff_prompt: Option<String>,
+    /// How many pixels a diagram unit is in a PNG export.
+    ///
+    /// Default: 2
+    pub export_scale: Option<u32>,
 }
 
 /// Settings for confining jobs to their job tree, scratch directory and declared directories.

@@ -301,7 +301,7 @@ pub struct DiagramView {
     row: ViewRow,
     task_dir: PathBuf,
     mode: CanvasMode,
-    store: Entity<DiagramStore>,
+    pub(crate) store: Entity<DiagramStore>,
     diagram: Option<Arc<Diagram>>,
     load_error: Option<String>,
     pub(crate) scene: Rc<CanvasScene>,
@@ -325,7 +325,9 @@ pub struct DiagramView {
     /// The store changed during a drag; the change is shown after the drop.
     reload_waiting: bool,
     /// Why the last write or layout failed, until one succeeds.
-    error: Option<String>,
+    pub(crate) error: Option<String>,
+    /// What the parts of freeform diagrams keep, see [`crate::freeform`].
+    pub(crate) freeform: crate::freeform::State,
     edge_picker: Option<EdgePicker>,
     /// What the dated heading of a note reads the date from.
     clock: Arc<dyn Clock>,
@@ -373,6 +375,9 @@ pub struct DiagramView {
     _restore: Task<()>,
     _store_subscription: Subscription,
     _theme_subscription: Subscription,
+    _settings_subscription: Subscription,
+    /// Makes this tab's diagram the active one when the tab gets the keyboard.
+    _focus_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<DiagramViewEvent> for DiagramView {}
@@ -457,6 +462,7 @@ impl DiagramView {
                 this.reload_waiting = true;
                 return;
             }
+            crate::freeform::commit::settle(this, store.read(cx));
             let diagram = store.read(cx).diagram(&this.task_dir, &this.row.slug);
             // A diagram that is gone from the store leaves the view empty, but a load that
             // has not finished (or has failed) has nothing to clear.
@@ -476,6 +482,9 @@ impl DiagramView {
             // Shaped titles carry the colors of the theme they were shaped in.
             this.text_cache.borrow_mut().clear();
             cx.notify();
+        });
+        let settings_subscription = cx.observe_global::<settings::SettingsStore>(|this, cx| {
+            this.choose_mode(cx);
         });
         cx.on_release(move |this, cx| {
             this.store.update(cx, |store, _| store.detach_view(view_id));
@@ -507,6 +516,7 @@ impl DiagramView {
             generation: 0,
             reload_waiting: false,
             error: None,
+            freeform: crate::freeform::State::default(),
             edge_picker: None,
             clock: Arc::new(SystemClock),
             work: None,
@@ -534,6 +544,8 @@ impl DiagramView {
             _restore: restore,
             _store_subscription: subscription,
             _theme_subscription: theme_subscription,
+            _settings_subscription: settings_subscription,
+            _focus_subscription: None,
         }
     }
 
@@ -594,6 +606,25 @@ impl DiagramView {
         self.mode
     }
 
+    /// Chooses the mode: freeform when the file says `kind: freeform` and `diagram.freeform` is
+    /// on, else review, which is read-only for a freeform file.
+    fn choose_mode(&mut self, cx: &mut Context<Self>) {
+        let freeform = self
+            .diagram
+            .as_ref()
+            .is_some_and(|diagram| diagram.is_freeform())
+            && DiagramSettings::get_global(cx).freeform;
+        let mode = if freeform {
+            CanvasMode::Freeform
+        } else {
+            CanvasMode::Review
+        };
+        if mode != self.mode {
+            self.mode = mode;
+            cx.notify();
+        }
+    }
+
     /// The diagram shown, once loaded.
     pub fn diagram(&self) -> Option<&Arc<Diagram>> {
         self.diagram.as_ref()
@@ -618,6 +649,9 @@ impl DiagramView {
             return;
         }
         self.transform = transform;
+        if self.mode == CanvasMode::Freeform {
+            crate::freeform::title_edit::on_transform(self, cx);
+        }
         self.unsaved = true;
         self.save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DEBOUNCE).await;
@@ -750,7 +784,19 @@ impl DiagramView {
 
     /// A press of the left button on a box starts a click or a drag of the box. A press on empty
     /// canvas, or the middle button anywhere, starts a drag that pans.
-    pub fn on_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    pub fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode == CanvasMode::Freeform
+            && event.button == MouseButton::Left
+            && (crate::freeform::tools::pan_with_space(self, event, cx)
+                || crate::freeform::pointer::press(self, event, window, cx))
+        {
+            return;
+        }
         if let Some(press) = self.press.take() {
             self.finish_press(press, cx);
         }
@@ -775,6 +821,9 @@ impl DiagramView {
     }
 
     pub fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.mode == CanvasMode::Freeform && crate::freeform::pointer::drag(self, event, cx) {
+            return;
+        }
         if self.press.is_some() {
             if event.pressed_button.is_none() {
                 if let Some(press) = self.press.take() {
@@ -810,7 +859,17 @@ impl DiagramView {
         self.set_transform(pan_by(&self.transform, -dx, -dy), cx);
     }
 
-    pub fn on_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+    pub fn on_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode == CanvasMode::Freeform
+            && crate::freeform::pointer::release(self, event, window, cx)
+        {
+            return;
+        }
         if let Some(press) = self.press.take() {
             self.finish_press(press, cx);
         }
@@ -1303,7 +1362,17 @@ impl DiagramView {
 
     /// `Esc`: selects nothing.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.mode == CanvasMode::Freeform {
+            crate::freeform::tools::cancel(self, cx);
+        }
         self.select_box(None, false, cx);
+    }
+
+    /// Starts a drag that pans, from `position`.
+    pub(crate) fn begin_pan(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.close_popover();
+        self.drag = Some(position);
+        cx.notify();
     }
 
     /// `q`: asks the pane to close the tab.
@@ -1394,7 +1463,7 @@ impl DiagramView {
     /// Dims the proposed boxes and no others.
     fn dim_proposed(&mut self) {
         let proposed: std::collections::HashSet<&str> = match &self.proposal {
-            ProposalState::Valid(merged) => merged.ids().collect(),
+            ProposalState::Valid(merged) => merged.ids().chain(merged.bound_ids()).collect(),
             _ => Default::default(),
         };
         let decorations = Rc::make_mut(&mut self.decorations);
@@ -1487,16 +1556,18 @@ impl DiagramView {
         }
         self.diagram = diagram;
         self.load_error = None;
+        self.choose_mode(cx);
         self.rebuild(cx);
         self.read_notes(cx);
         self.read_proposal(cx);
         self.bindings_changed(cx);
+        crate::freeform::outline_file::changed(self, cx);
         cx.emit(DiagramViewEvent::Updated);
     }
 
     /// Makes the scene again from the diagram, the boxes nudged and not written yet, and the box
     /// being dragged. A selected box that no longer shows gives the selection to its group.
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn rebuild(&mut self, cx: &mut Context<Self>) {
         let mut placed: Placed = self
             .placed
             .iter()
@@ -1511,7 +1582,11 @@ impl DiagramView {
                 ),
             );
         }
-        let shown = self.diagram.as_ref().map(|diagram| {
+        let base = self
+            .diagram
+            .clone()
+            .map(|diagram| self.freeform.commit.with_unwritten(diagram));
+        let shown = base.as_ref().map(|diagram| {
             if placed.is_empty() {
                 diagram.clone()
             } else {
@@ -1524,7 +1599,16 @@ impl DiagramView {
             }
             (_, shown) => shown,
         };
-        let scene = shown.as_deref().map(CanvasScene::new).unwrap_or_default();
+        let scene = shown
+            .as_deref()
+            .map(|shown| {
+                if self.mode == CanvasMode::Freeform {
+                    CanvasScene::freeform(shown)
+                } else {
+                    CanvasScene::new(shown)
+                }
+            })
+            .unwrap_or_default();
         let ids: std::collections::HashSet<SharedString> = scene
             .boxes
             .iter()
@@ -1579,6 +1663,8 @@ impl Render for DiagramView {
         let strip = self.render_strip(cx);
         let minimap = self.render_minimap(cx);
         let strip_shown = strip.is_some();
+        let freeform = self.mode == CanvasMode::Freeform;
+        let overlays = crate::freeform::overlays(self, cx);
         let click_notice = self.notice.clone().map(|notice| {
             div()
                 .px_2()
@@ -1598,23 +1684,48 @@ impl Render for DiagramView {
                 .text_sm()
                 .child(notice)
         });
+        let retry = freeform
+            && (self.freeform.commit.unwritten() > 0
+                || crate::freeform::undo::has_failed(self, cx));
         let error = self.error.clone().map(|error| {
             let status = cx.theme().status();
-            div()
+            let banner = div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .right_0()
                 .px_2()
                 .py_1()
+                .flex()
+                .justify_between()
+                .gap_2()
                 .bg(status.error_background)
                 .text_color(status.error)
                 .text_sm()
-                .child(error)
+                .child(error);
+            if retry {
+                banner.child(
+                    div()
+                        .id("diagram-retry-write")
+                        .cursor_pointer()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Retry")
+                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                            crate::freeform::retry(this, cx);
+                        })),
+                )
+            } else {
+                banner
+            }
         });
-        div()
+        let root = div()
             .key_context(if self.focus_strip.is_some() {
                 "DiagramCanvas DiagramFocus"
+            } else if freeform && crate::freeform::title_edit::is_editing(self) {
+                // A title is being typed: the canvas keys must not take the letters.
+                "DiagramEditing"
+            } else if freeform {
+                crate::freeform::KEY_CONTEXT
             } else {
                 "DiagramCanvas"
             })
@@ -1666,7 +1777,20 @@ impl Render for DiagramView {
             }))
             .on_action(cx.listener(|this, _: &ToggleDirection, _, cx| this.toggle_direction(cx)))
             .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.fit_selection(cx)))
-            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
+            .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                if this.mode == CanvasMode::Freeform
+                    && crate::freeform::arrows::cancel_pending(this, cx)
+                {
+                    return;
+                }
+                // Esc in a title edit commits the title and gives the canvas its keys back.
+                if this.mode == CanvasMode::Freeform
+                    && crate::freeform::title_edit::commit_focus(this, window, cx)
+                {
+                    return;
+                }
+                this.clear_selection(cx)
+            }))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, _: &AddNote, window, cx| {
                 this.add_note(window, cx).detach();
@@ -1722,8 +1846,13 @@ impl Render for DiagramView {
                 }),
             )
             .on_action(cx.listener(|this, _: &Fit, _, cx| this.fit_all(cx)))
-            .on_scroll_wheel(cx.listener(|this, event, _, cx| this.on_scroll(event, cx)))
-            .on_pinch(cx.listener(|this, event, _, cx| this.on_pinch(event, cx)))
+            .on_scroll_wheel(cx.listener(|this, event, _, cx| this.on_scroll(event, cx)));
+        let root = if freeform {
+            crate::freeform::bind(root, cx)
+        } else {
+            root
+        };
+        root.on_pinch(cx.listener(|this, event, _, cx| this.on_pinch(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1732,7 +1861,7 @@ impl Render for DiagramView {
                     if on_box.is_some() {
                         window.prevent_default();
                     }
-                    this.on_mouse_down(event, cx);
+                    this.on_mouse_down(event, window, cx);
                     this.flush_click(window, cx);
                     // A double click on a box enters focus mode on it.
                     if event.click_count == 2
@@ -1740,13 +1869,23 @@ impl Render for DiagramView {
                     {
                         this.press = None;
                         this.select_box(Some(id), false, cx);
-                        enter_focus_later(window, cx);
+                        if this.mode == CanvasMode::Freeform {
+                            crate::freeform::title_edit::begin_selected(this, window, cx);
+                        } else {
+                            enter_focus_later(window, cx);
+                        }
+                    } else if event.click_count == 2
+                        && this.mode == CanvasMode::Freeform
+                        && on_box.is_none()
+                        && crate::freeform::arrows::double_click(this, event.position, window, cx)
+                    {
+                        this.press = None;
                     }
                 }),
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(|this, event, _, cx| this.on_mouse_down(event, cx)),
+                cx.listener(|this, event, window, cx| this.on_mouse_down(event, window, cx)),
             )
             .on_mouse_move(cx.listener(|this, event, window, cx| {
                 this.on_mouse_move(event, cx);
@@ -1755,18 +1894,18 @@ impl Render for DiagramView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
-                    this.on_mouse_up(event, cx);
+                    this.on_mouse_up(event, window, cx);
                     this.flush_click(window, cx);
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(|this, event, _, cx| this.on_mouse_up(event, cx)),
+                cx.listener(|this, event, window, cx| this.on_mouse_up(event, window, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
-                    this.on_mouse_up(event, cx);
+                    this.on_mouse_up(event, window, cx);
                     this.flush_click(window, cx);
                 }),
             )
@@ -1787,6 +1926,7 @@ impl Render for DiagramView {
                 )
             })
             .children(popover)
+            .children(overlays)
             .children(notes_list)
             .children(minimap)
             .children(error)
@@ -1934,6 +2074,29 @@ impl Item for DiagramView {
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         format!("Diagram {}", self.title()).into()
+    }
+
+    fn added_to_workspace(
+        &mut self,
+        _workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A tab already open becomes the active diagram when it is shown again, not only when it is made.
+        let focus_handle = self.focus_handle.clone();
+        self._focus_subscription = Some(cx.on_focus_in(&focus_handle, window, |this, _, cx| {
+            let ours = ActiveDiagram {
+                task_id: this.row.task_id.clone(),
+                task_dir: this.task_dir.clone(),
+                slug: this.row.slug.clone(),
+            };
+            let view_id = cx.entity_id();
+            this.store.update(cx, |store, _| {
+                if store.active() != Some(&ours) {
+                    store.attach_view(view_id, ours);
+                }
+            });
+        }));
     }
 }
 

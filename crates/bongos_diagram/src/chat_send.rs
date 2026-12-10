@@ -13,8 +13,10 @@ use bongos_diagram_model::DiagramKind;
 use bongos_work::WorkStore;
 use bongos_work_model::Visibility;
 use gpui::{App, Context, Entity, Task, Window};
+use settings::Settings as _;
 use workspace::Workspace;
 
+use crate::DiagramSettings;
 use crate::actions::{NO_DIAGRAM_MESSAGE, show_toast};
 use crate::store::DiagramStore;
 use crate::store::artifacts::diagram_visibility;
@@ -31,7 +33,7 @@ pub const NOT_SHARED_MESSAGE: &str = "This diagram is not shared with agents";
 
 /// Whether the diagram `slug` of the task `task_id` is shared with agents. When the work store
 /// cannot say, it is not.
-fn shared_with_agents(
+pub(crate) fn shared_with_agents(
     work: Option<&Entity<WorkStore>>,
     task_id: &str,
     slug: &str,
@@ -157,7 +159,7 @@ pub(crate) fn send_with(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<&'static str> {
-    let open = store.and_then(|store| {
+    let open = store.as_ref().and_then(|store| {
         let store = store.read(cx);
         let active = store.active()?.clone();
         let review = store
@@ -173,6 +175,14 @@ pub(crate) fn send_with(
     if !shared_with_agents(work.as_ref(), &active.task_id, &active.slug, cx) {
         show_toast(workspace, NOT_SHARED_MESSAGE.to_string(), cx);
         return Some(NOT_SHARED_MESSAGE);
+    }
+    // A sketch is handed to a chat with its own prompt; with `diagram.freeform` off it is shown, and
+    // sent, like any other diagram.
+    if DiagramSettings::try_get(cx).is_some_and(|settings| settings.freeform)
+        && is_freeform(store.as_ref(), &active, cx)
+        && crate::freeform::handoff::send(workspace, &active, window, cx)
+    {
+        return None;
     }
     let line = message(&canvas_path(&active.task_dir, &active.slug));
     match plan(running_chats(&active.task_id, cx), review) {
@@ -202,6 +212,17 @@ pub(crate) fn send_with(
         }
     }
     None
+}
+
+/// Whether the diagram `active` is a freeform one.
+fn is_freeform(
+    store: Option<&Entity<DiagramStore>>,
+    active: &crate::store::ActiveDiagram,
+    cx: &App,
+) -> bool {
+    store
+        .and_then(|store| store.read(cx).diagram(&active.task_dir, &active.slug))
+        .is_some_and(|diagram| diagram.is_freeform())
 }
 
 /// Registers this part of diagrams; nothing to register: the action is the workspace's.

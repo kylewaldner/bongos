@@ -109,6 +109,9 @@ pub struct DiagramStore {
     state_dir: Option<PathBuf>,
     before_compare: Option<BeforeCompare>,
     writer: Option<Writer>,
+    /// How many kept writes ([`Self::edit`], retries included) are in flight per task directory
+    /// and slug; see [`Self::is_writing`].
+    writing: HashMap<(PathBuf, String), usize>,
 }
 
 impl EventEmitter<DiagramEvent> for DiagramStore {}
@@ -127,6 +130,7 @@ impl DiagramStore {
             state_dir: None,
             before_compare: None,
             writer: None,
+            writing: HashMap::new(),
         }
     }
 
@@ -174,6 +178,14 @@ impl DiagramStore {
         self.tasks
             .get(task_dir)
             .map_or(&[], |task| task.pending.as_slice())
+    }
+
+    /// Whether an edit of the diagram `slug` of the task in `task_dir` that is kept on a failure
+    /// ([`Self::edit`], or a retry of a pending one) is being written. Such a write may still fail
+    /// and come back in [`Self::pending`], so an undo waits for it.
+    pub fn is_writing(&self, task_dir: &Path, slug: &str) -> bool {
+        self.writing
+            .contains_key(&(task_dir.to_path_buf(), slug.to_string()))
     }
 
     pub fn active(&self) -> Option<&ActiveDiagram> {
@@ -396,9 +408,35 @@ impl DiagramStore {
         edits: Vec<DiagramEdit>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Arc<Diagram>, WriteFailure>> {
+        self.write_edits(task_dir, slug, edits, true, cx)
+    }
+
+    /// [`Self::edit`] for edits that are not kept when their write fails: the caller tries them
+    /// again itself, or not at all (an undo moves the history only once its write went through).
+    pub fn edit_once(
+        &mut self,
+        task_dir: &Path,
+        slug: &str,
+        edits: Vec<DiagramEdit>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Arc<Diagram>, WriteFailure>> {
+        self.write_edits(task_dir, slug, edits, false, cx)
+    }
+
+    fn write_edits(
+        &mut self,
+        task_dir: &Path,
+        slug: &str,
+        edits: Vec<DiagramEdit>,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Arc<Diagram>, WriteFailure>> {
         self.open_task(task_dir, cx);
         let dir = task_dir.to_path_buf();
         let slug = slug.to_string();
+        if keep {
+            *self.writing.entry((dir.clone(), slug.clone())).or_default() += 1;
+        }
         let (reply, written) = oneshot::channel();
         let job = WriteJob {
             path: disk::canvas_path(&dir, &slug),
@@ -415,7 +453,7 @@ impl DiagramStore {
                 ))
             });
             let result = this.update(cx, |this, cx| {
-                this.finish_edit(&dir, slug, edits, written, cx)
+                this.finish_edit(&dir, slug, edits, written, keep, cx)
             });
             result.unwrap_or(Err(WriteFailure::Write(
                 "the diagram store closed".to_string(),
@@ -443,8 +481,18 @@ impl DiagramStore {
         slug: String,
         edits: Vec<DiagramEdit>,
         written: Result<Written, WriteFailure>,
+        keep: bool,
         cx: &mut Context<Self>,
     ) -> Result<Arc<Diagram>, WriteFailure> {
+        if keep {
+            let key = (dir.to_path_buf(), slug.clone());
+            if let Some(count) = self.writing.get_mut(&key) {
+                *count -= 1;
+                if *count == 0 {
+                    self.writing.remove(&key);
+                }
+            }
+        }
         let task = self.tasks.get_mut(dir);
         let result = match written {
             Ok(written) => {
@@ -461,6 +509,7 @@ impl DiagramStore {
                 log::warn!("could not write the diagram {slug}: {error}");
                 // Edits that do not fit the file (their box is gone) would fail on every retry.
                 if let Some(task) = task
+                    && keep
                     && !matches!(error, WriteFailure::Edit(_))
                 {
                     task.pending.push(PendingEdit {
