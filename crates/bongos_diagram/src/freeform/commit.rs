@@ -6,7 +6,8 @@
 //! [`DiagramStore::edit`](crate::store::DiagramStore::edit). The step's `forward` is the guarded
 //! form of the edits (a delete of a box refuses, on redo, when an arrow was drawn to it since). A
 //! write that fails keeps the edit on screen with the error banner of the tab and the store keeps
-//! it pending, so the next commit tries it again; the history step stays.
+//! it pending, so the next commit, or the retry button of the banner ([`retry`]), tries it again;
+//! the history step stays.
 //!
 //! The history of a diagram is kept in a global keyed by the task directory and the slug, so two
 //! tabs on one diagram share it. It is not saved.
@@ -130,8 +131,10 @@ pub fn commit(
             None => None,
         };
         let written = write.await;
-        this.update(cx, |view, cx| finish(view, id, retried, written, cx))
-            .ok();
+        this.update(cx, |view, cx| {
+            finish(view, retried, Some((id, written)), cx)
+        })
+        .ok();
     })
     .detach();
     Ok(step)
@@ -142,13 +145,36 @@ type Retried = (
     Vec<Result<Arc<Diagram>, WriteFailure>>,
 );
 
+/// Sends the batches the store keeps pending again, as the error banner's retry button does. The
+/// batches stay shown while they fail. False when nothing is pending, so nothing was sent.
+pub fn retry(view: &mut DiagramView, cx: &mut Context<DiagramView>) -> bool {
+    let task_dir = view.task_dir().clone();
+    let store = view.store.clone();
+    let (pending, results) = store.update(cx, |store, cx| {
+        let pending = store.pending(&task_dir).to_vec();
+        let results = (!pending.is_empty()).then(|| store.retry_pending(&task_dir, cx));
+        (pending, results)
+    });
+    let Some(results) = results else {
+        return false;
+    };
+    cx.spawn(async move |this, cx| {
+        let results = results.await;
+        this.update(cx, |view, cx| {
+            finish(view, Some((pending, results)), None, cx)
+        })
+        .ok();
+    })
+    .detach();
+    true
+}
+
 /// A write is over: a batch that went through, or that no retry would change, is not shown on top
 /// of the file any more; one that failed stays shown, with the banner.
 fn finish(
     view: &mut DiagramView,
-    id: u64,
     retried: Option<Retried>,
-    written: Result<Arc<Diagram>, WriteFailure>,
+    written: Option<(u64, Result<Arc<Diagram>, WriteFailure>)>,
     cx: &mut Context<DiagramView>,
 ) {
     let settled = |result: &Result<Arc<Diagram>, WriteFailure>| !matches!(result, Err(error) if !matches!(error, WriteFailure::Edit(_)));
@@ -169,14 +195,16 @@ fn finish(
         }
         failure = results.into_iter().find_map(Result::err);
     }
-    if settled(&written) {
-        view.freeform
-            .commit
-            .unwritten
-            .retain(|batch| batch.id != id);
-    }
-    if let Err(error) = written {
-        failure = Some(error);
+    if let Some((id, written)) = written {
+        if settled(&written) {
+            view.freeform
+                .commit
+                .unwritten
+                .retain(|batch| batch.id != id);
+        }
+        if let Err(error) = written {
+            failure = Some(error);
+        }
     }
     view.error = failure.map(|error| match error {
         WriteFailure::Edit(_) => format!("Could not save the diagram: {error}"),

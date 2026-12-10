@@ -1644,19 +1644,37 @@ impl Render for DiagramView {
                 .text_sm()
                 .child(notice)
         });
+        let retry = freeform && self.freeform.commit.unwritten() > 0;
         let error = self.error.clone().map(|error| {
             let status = cx.theme().status();
-            div()
+            let banner = div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .right_0()
                 .px_2()
                 .py_1()
+                .flex()
+                .justify_between()
+                .gap_2()
                 .bg(status.error_background)
                 .text_color(status.error)
                 .text_sm()
-                .child(error)
+                .child(error);
+            if retry {
+                banner.child(
+                    div()
+                        .id("diagram-retry-write")
+                        .cursor_pointer()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Retry")
+                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                            crate::freeform::commit::retry(this, cx);
+                        })),
+                )
+            } else {
+                banner
+            }
         });
         let root = div()
             .key_context(if self.focus_strip.is_some() {

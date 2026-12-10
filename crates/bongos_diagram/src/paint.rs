@@ -10,13 +10,26 @@
 //! external box has a dashed border. Edges are solid for calls, dashed for asynchronous calls and
 //! dotted for data, with arrowheads. Below [`TITLE_MIN_ZOOM`] a title is a bar, not text. The
 //! boxes inside a collapsed group, and the edges to them, are not in the scene.
+//!
+//! A freeform diagram is made with [`CanvasScene::freeform`]: a service has a status strip, a
+//! database a cylinder, a label no border and a sticky note a card. Its edges are routed around the
+//! boxes by [`ElbowRouter`] through a [`RouteCache`], an edge of a box inside a collapsed group runs
+//! to the group, an edge's label is painted at the middle of its route, and a box bound by the agent
+//! is dimmed. [`CanvasScene::move_boxes`] moves boxes in place for a drag: it updates the grid cells
+//! of the boxes and re-routes only the edges the cache says are out of date. [`plan_freeform`] adds
+//! what the freeform parts draw on top: outlines of the selected boxes, resize handles, snap guides
+//! and the rubber band.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bongos_diagram_model::nav;
 
+use bongos_diagram_model::geometry::{Axis, Guide, Handle};
 use bongos_diagram_model::layout::{Point, Rect, step_path};
-use bongos_diagram_model::{BindingState, Diagram, Direction, EdgeStyle, Kind, Node, NodeType};
+use bongos_diagram_model::route::{ElbowRouter, RouteCache};
+use bongos_diagram_model::{
+    BindingState, Diagram, Direction, EdgeStyle, Kind, Node, NodeRole, NodeType,
+};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Hsla, PathBuilder, Pixels, ShapedLine,
     SharedString, TextAlign, TextRun, TransformationMatrix, Window, fill, point, px, quad, size,
@@ -26,7 +39,7 @@ use theme::ActiveTheme as _;
 use ui::IconName;
 use util::ResultExt as _;
 
-use crate::grid_index::{GridIndex, SegmentRef, intersects, segment_bounds};
+use crate::grid_index::{CELL, GridIndex, SegmentRef, intersects, segment_bounds};
 use crate::text_cache::{TextCache, ZoomBucket, bucket_zoom, zoom_bucket};
 
 /// Below this zoom titles are painted as bars and boxes have no icon.
@@ -61,6 +74,17 @@ const SELECTION_WIDTH: f32 = 2.0;
 /// in pixels it is written at.
 const NOTE_COUNT_FONT_RATIO: f32 = 0.7;
 const NOTE_COUNT_MIN_FONT: f32 = 5.0;
+/// The height of the status strip of a service, and how far the round end of a database reaches in.
+const STRIP_HEIGHT: f64 = 6.0;
+const DB_CAP_DEPTH: f64 = 7.0;
+/// The size of a resize handle in pixels, and the width of a snap guide.
+const HANDLE_SIZE: f32 = 8.0;
+const GUIDE_WIDTH: f32 = 1.0;
+/// The width an edge label gives each character, as a part of its font size, and the room around it.
+const LABEL_CHAR_RATIO: f32 = 0.55;
+const LABEL_PADDING: f32 = 3.0;
+/// The `bound_by` of a box the agent placed and keeps in place.
+const AGENT: &str = "agent";
 
 /// Which part of the diagram the viewport shows: `pan` is the diagram point at the viewport's
 /// top-left corner and `zoom` the pixels per diagram unit.
@@ -132,6 +156,14 @@ pub enum Shape {
     Queue,
     /// A rectangle with a dashed border.
     External,
+    /// A rectangle with a status strip along its bottom.
+    Service,
+    /// A cylinder standing up.
+    Db,
+    /// Bare text with no border (a freeform diagram).
+    Label,
+    /// A card (a freeform diagram's sticky note).
+    Sticky,
     /// A box of no kind, or of a kind this version does not know.
     Plain,
     /// A frame around other boxes.
@@ -150,8 +182,23 @@ impl Shape {
             Some(Kind::Step) => Self::Step,
             Some(Kind::Queue) => Self::Queue,
             Some(Kind::External) => Self::External,
-            Some(Kind::Service | Kind::Db) => Self::Plain,
-            Some(Kind::Other(_)) | None => Self::Plain,
+            Some(Kind::Service | Kind::Db | Kind::Other(_)) | None => Self::Plain,
+        }
+    }
+
+    /// The shape of `node` in a freeform diagram: its role first, then its kind.
+    pub fn in_freeform(node: &Node) -> Self {
+        if node.node_type != NodeType::Group {
+            match node.bongos.as_ref().and_then(|meta| meta.role.as_ref()) {
+                Some(NodeRole::Label) => return Self::Label,
+                Some(NodeRole::Sticky) => return Self::Sticky,
+                _ => {}
+            }
+        }
+        match node.bongos.as_ref().and_then(|meta| meta.kind.as_ref()) {
+            Some(Kind::Service) if node.node_type != NodeType::Group => Self::Service,
+            Some(Kind::Db) if node.node_type != NodeType::Group => Self::Db,
+            _ => Self::of(node),
         }
     }
 
@@ -163,7 +210,9 @@ impl Shape {
             Self::Step => Some(IconName::PlayOutlined),
             Self::Queue => Some(IconName::ListTodo),
             Self::External => Some(IconName::ArrowUpRight),
-            Self::Plain | Self::Group => None,
+            Self::Service => Some(IconName::Server),
+            Self::Db => Some(IconName::DatabaseZap),
+            Self::Plain | Self::Group | Self::Label | Self::Sticky => None,
         }
     }
 
@@ -226,6 +275,9 @@ pub struct SceneBox {
     pub rect: Rect,
     pub shape: Shape,
     pub title: SharedString,
+    /// The agent placed the box and keeps it in place: it is painted dimmed. Only in a freeform
+    /// scene.
+    pub agent_bound: bool,
 }
 
 /// An edge of a scene: its step path in diagram coordinates.
@@ -236,15 +288,91 @@ pub struct SceneEdge {
     pub points: Vec<Point>,
     pub arrow_start: bool,
     pub arrow_end: bool,
+    /// The text painted at the middle of the route; empty for none, and always in a review scene.
+    pub label: SharedString,
+}
+
+/// How many boxes and routes a scene has made, to tell an update in place from a rebuild.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneCounters {
+    /// How many times the scene was made from a diagram: 1 for its whole life.
+    pub builds: u32,
+    /// How many routes the router computed, here and in every [`CanvasScene::move_boxes`].
+    pub routes: u64,
+}
+
+/// What [`CanvasScene::move_boxes`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MoveReport {
+    pub boxes_moved: usize,
+    /// Edges whose route was computed again.
+    pub routes_computed: u64,
+    /// Edges whose route is different now, and whose segments were filed again.
+    pub routes_changed: usize,
+}
+
+/// What a freeform scene keeps to route its edges again.
+struct Routing {
+    router: ElbowRouter,
+    cache: RouteCache,
+    /// The index in `boxes` of each box, by id.
+    by_id: HashMap<String, usize>,
+    /// The box each edge starts at and the one it ends at.
+    ends: Vec<(usize, usize)>,
+}
+
+impl std::fmt::Debug for Routing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Routing")
+            .field("routes", &self.cache.len())
+            .field("edges", &self.ends.len())
+            .finish()
+    }
 }
 
 /// A diagram made ready to paint; see the module documentation.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct CanvasScene {
     /// The boxes, groups first so they lie under what they hold.
     pub boxes: Vec<SceneBox>,
     pub edges: Vec<SceneEdge>,
     index: GridIndex,
+    routing: Option<Routing>,
+    counters: SceneCounters,
+}
+
+/// The boxes of `diagram` that are visible, groups first. Freeform boxes have roles, and a box
+/// bound by the agent is marked.
+fn scene_boxes(diagram: &Diagram, freeform: bool) -> Vec<SceneBox> {
+    let visible: std::collections::HashSet<String> =
+        nav::reading_order(diagram).into_iter().collect();
+    let mut boxes: Vec<SceneBox> = diagram
+        .nodes
+        .iter()
+        .filter(|node| visible.contains(&node.id))
+        .map(|node| SceneBox {
+            id: node.id.clone().into(),
+            rect: Rect {
+                x: node.x(),
+                y: node.y(),
+                width: node.width(),
+                height: node.height(),
+            },
+            shape: if freeform {
+                Shape::in_freeform(node)
+            } else {
+                Shape::of(node)
+            },
+            title: node.title().into(),
+            agent_bound: freeform
+                && node
+                    .bongos
+                    .as_ref()
+                    .is_some_and(|meta| meta.bound_by.as_deref() == Some(AGENT)),
+        })
+        .collect();
+    boxes.sort_by_key(|scene_box| scene_box.shape != Shape::Group);
+    boxes
 }
 
 impl CanvasScene {
@@ -254,25 +382,7 @@ impl CanvasScene {
             .as_ref()
             .and_then(|meta| meta.direction.clone())
             .unwrap_or(Direction::Right);
-        let visible: std::collections::HashSet<String> =
-            nav::reading_order(diagram).into_iter().collect();
-        let mut boxes: Vec<SceneBox> = diagram
-            .nodes
-            .iter()
-            .filter(|node| visible.contains(&node.id))
-            .map(|node| SceneBox {
-                id: node.id.clone().into(),
-                rect: Rect {
-                    x: node.x(),
-                    y: node.y(),
-                    width: node.width(),
-                    height: node.height(),
-                },
-                shape: Shape::of(node),
-                title: node.title().into(),
-            })
-            .collect();
-        boxes.sort_by_key(|scene_box| scene_box.shape != Shape::Group);
+        let boxes = scene_boxes(diagram, false);
         let rects: HashMap<&str, Rect> = boxes
             .iter()
             .map(|scene_box| (scene_box.id.as_ref(), scene_box.rect))
@@ -294,9 +404,88 @@ impl CanvasScene {
                     points: step_path(&[start, end], &direction),
                     arrow_start: edge.from_end.as_deref() == Some("arrow"),
                     arrow_end: edge.to_end.as_deref() != Some("none"),
+                    label: SharedString::default(),
                 })
             })
             .collect();
+        let index = Self::index_of(&boxes, &edges);
+        Self {
+            boxes,
+            edges,
+            index,
+            routing: None,
+            counters: SceneCounters {
+                builds: 1,
+                routes: 0,
+            },
+        }
+    }
+
+    /// The scene of a freeform diagram: shapes by role and kind, edges routed around the boxes and
+    /// labeled, the edges of the boxes inside a collapsed group running to the group.
+    pub fn freeform(diagram: &Diagram) -> Self {
+        let boxes = scene_boxes(diagram, true);
+        let by_id: HashMap<String, usize> = boxes
+            .iter()
+            .enumerate()
+            .map(|(i, scene_box)| (scene_box.id.to_string(), i))
+            .collect();
+        let parents: HashMap<&str, &str> = diagram
+            .nodes
+            .iter()
+            .filter_map(|node| Some((node.id.as_str(), node.bongos.as_ref()?.parent.as_deref()?)))
+            .collect();
+        // The box that shows `id`: itself, or the nearest collapsed ancestor.
+        let shown = |id: &str| -> Option<usize> {
+            let mut current = id;
+            for _ in 0..=diagram.nodes.len() {
+                if let Some(i) = by_id.get(current) {
+                    return Some(*i);
+                }
+                current = parents.get(current)?;
+            }
+            None
+        };
+        let mut cache = RouteCache::new(CELL / 2.0);
+        let router = ElbowRouter::new();
+        cache.set_obstacles(&obstacles(&boxes));
+        let mut edges = Vec::new();
+        let mut ends = Vec::new();
+        for edge in &diagram.edges {
+            let (Some(from), Some(to)) = (shown(&edge.from_node), shown(&edge.to_node)) else {
+                continue;
+            };
+            if from == to {
+                continue;
+            }
+            let points = route(&mut cache, &router, &edge.id, &boxes[from], &boxes[to]);
+            ends.push((from, to));
+            edges.push(SceneEdge {
+                id: edge.id.clone().into(),
+                stroke: EdgeStroke::of(edge.bongos.as_ref().and_then(|meta| meta.style.as_ref())),
+                points,
+                arrow_start: edge.from_end.as_deref() == Some("arrow"),
+                arrow_end: edge.to_end.as_deref() != Some("none"),
+                label: edge.label_text().to_string().into(),
+            });
+        }
+        let index = Self::index_of(&boxes, &edges);
+        let routes = cache.recomputed();
+        Self {
+            boxes,
+            edges,
+            index,
+            counters: SceneCounters { builds: 1, routes },
+            routing: Some(Routing {
+                router,
+                cache,
+                by_id,
+                ends,
+            }),
+        }
+    }
+
+    fn index_of(boxes: &[SceneBox], edges: &[SceneEdge]) -> GridIndex {
         let mut index = GridIndex::default();
         for (i, scene_box) in boxes.iter().enumerate() {
             index.insert_box(i, scene_box.rect);
@@ -306,16 +495,123 @@ impl CanvasScene {
                 index.insert_segment(SegmentRef { edge: i, segment }, pair[0], pair[1]);
             }
         }
-        Self {
-            boxes,
-            edges,
-            index,
-        }
+        index
     }
 
     pub fn index(&self) -> &GridIndex {
         &self.index
     }
+
+    pub fn counters(&self) -> SceneCounters {
+        self.counters
+    }
+
+    /// Moves boxes to new top-left corners, in place, as a drag does: each box's rectangle and
+    /// grid cells change, and an edge is routed again only when the route cache finds its own boxes
+    /// or the boxes around it changed. Nothing is built again. Does nothing for a scene that is not
+    /// freeform; ids not in the scene are skipped.
+    pub fn move_boxes(&mut self, moves: &[(&str, Point)]) -> MoveReport {
+        let Some(routing) = self.routing.as_mut() else {
+            return MoveReport::default();
+        };
+        let mut report = MoveReport::default();
+        for (id, to) in moves {
+            let Some(&i) = routing.by_id.get(*id) else {
+                continue;
+            };
+            let old = self.boxes[i].rect;
+            let new = Rect {
+                x: to.x,
+                y: to.y,
+                ..old
+            };
+            if new == old {
+                continue;
+            }
+            self.index.remove_box(i, old);
+            self.index.insert_box(i, new);
+            self.boxes[i].rect = new;
+            if self.boxes[i].shape != Shape::Group {
+                routing.cache.set_obstacle(id, Some(new));
+            }
+            report.boxes_moved += 1;
+        }
+        if report.boxes_moved == 0 {
+            return report;
+        }
+        let before = routing.cache.recomputed();
+        for (e, &(from, to)) in routing.ends.iter().enumerate() {
+            let points = route(
+                &mut routing.cache,
+                &routing.router,
+                &self.edges[e].id,
+                &self.boxes[from],
+                &self.boxes[to],
+            );
+            if points == self.edges[e].points {
+                continue;
+            }
+            for (segment, pair) in self.edges[e].points.windows(2).enumerate() {
+                self.index
+                    .remove_segment(SegmentRef { edge: e, segment }, pair[0], pair[1]);
+            }
+            for (segment, pair) in points.windows(2).enumerate() {
+                self.index
+                    .insert_segment(SegmentRef { edge: e, segment }, pair[0], pair[1]);
+            }
+            self.edges[e].points = points;
+            report.routes_changed += 1;
+        }
+        report.routes_computed = routing.cache.recomputed() - before;
+        self.counters.routes = routing.cache.recomputed();
+        report
+    }
+}
+
+/// The boxes an arrow goes around: every box but a group, which holds what it is drawn around.
+fn obstacles(boxes: &[SceneBox]) -> BTreeMap<String, Rect> {
+    boxes
+        .iter()
+        .filter(|scene_box| scene_box.shape != Shape::Group)
+        .map(|scene_box| (scene_box.id.to_string(), scene_box.rect))
+        .collect()
+}
+
+/// The route of the edge `key` from `from` to `to`, at least two points.
+fn route(
+    cache: &mut RouteCache,
+    router: &ElbowRouter,
+    key: &str,
+    from: &SceneBox,
+    to: &SceneBox,
+) -> Vec<Point> {
+    let points = cache.route_edge(router, key, from.rect, to.rect).to_vec();
+    if points.len() >= 2 {
+        points
+    } else {
+        vec![from.rect.center(), to.rect.center()]
+    }
+}
+
+/// The point halfway along `points`, by length.
+fn route_middle(points: &[Point]) -> Point {
+    let length: f64 = points
+        .windows(2)
+        .map(|pair| (pair[1].x - pair[0].x).abs() + (pair[1].y - pair[0].y).abs())
+        .sum();
+    let mut left = length / 2.0;
+    for pair in points.windows(2) {
+        let segment = (pair[1].x - pair[0].x).abs() + (pair[1].y - pair[0].y).abs();
+        if left <= segment && segment > 0.0 {
+            let t = left / segment;
+            return Point::new(
+                pair[0].x + (pair[1].x - pair[0].x) * t,
+                pair[0].y + (pair[1].y - pair[0].y) * t,
+            );
+        }
+        left -= segment;
+    }
+    points.last().copied().unwrap_or(Point::new(0.0, 0.0))
 }
 
 /// The middle of the side of `rect` named `side`, or, with no side named, of the side facing
@@ -373,6 +669,14 @@ pub enum DrawCommand {
         end_caps: Option<Pixels>,
         filled: bool,
         dimmed: bool,
+        /// The border is painted; a label has none.
+        bordered: bool,
+        /// A sticky note: filled with the sticky color.
+        card: bool,
+        /// The status strip along the bottom of a service.
+        strip: Option<Bounds<Pixels>>,
+        /// How far each round end of a database reaches in, top and bottom.
+        cylinder: Option<Pixels>,
     },
     Icon {
         id: SharedString,
@@ -418,6 +722,29 @@ pub enum DrawCommand {
         bounds: Bounds<Pixels>,
         corner_radius: Pixels,
     },
+    /// The label of an edge, centered at the middle of its route: `center` is that point and
+    /// `bounds` the room the text takes, with a little around it.
+    EdgeLabel {
+        id: SharedString,
+        text: SharedString,
+        font_size: Pixels,
+        center: gpui::Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    },
+    /// A guide a box snaps to: a line across the viewport.
+    SnapGuide {
+        axis: Axis,
+        from: gpui::Point<Pixels>,
+        to: gpui::Point<Pixels>,
+    },
+    /// The rectangle being dragged to select the boxes in it.
+    RubberBand { bounds: Bounds<Pixels> },
+    /// A handle to resize the single selected box by.
+    ResizeHandle {
+        id: SharedString,
+        handle: Handle,
+        bounds: Bounds<Pixels>,
+    },
 }
 
 /// What a frame paints, with counts of the work done to find it.
@@ -459,6 +786,116 @@ pub fn plan(
         plan_box(scene_box, transform, decoration, &mut plan.commands);
     }
     plan
+}
+
+/// What the parts of a freeform tab draw on top of the boxes, in diagram coordinates.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FreeformOverlay {
+    /// The ids of the selected boxes. A lone one also gets resize handles.
+    pub selected: Vec<String>,
+    /// The guides of a snap in progress.
+    pub guides: Vec<Guide>,
+    /// The rubber band of a drag that selects.
+    pub rubber_band: Option<Rect>,
+}
+
+/// The plan of a freeform frame: [`plan`], then the overlay: an outline around each selected box,
+/// the handles of a lone one, the snap guides across the viewport and the rubber band.
+pub fn plan_freeform(
+    scene: &CanvasScene,
+    transform: &ViewportTransform,
+    viewport: gpui::Size<Pixels>,
+    decorations: &Decorations,
+    overlay: &FreeformOverlay,
+) -> PaintPlan {
+    let mut plan = plan(scene, transform, viewport, decorations);
+    if !(transform.zoom.is_finite() && transform.zoom > 0.0) {
+        return plan;
+    }
+    let view = transform.visible(viewport);
+    let lone = overlay.selected.len() == 1;
+    for id in &overlay.selected {
+        let Some(scene_box) = scene.boxes.iter().find(|b| b.id.as_ref() == id.as_str()) else {
+            continue;
+        };
+        if !intersects(&scene_box.rect, &view) {
+            continue;
+        }
+        let bounds = transform.rect_to_screen(&scene_box.rect);
+        let corner_radius = corner_radius_of(scene_box.shape, &scene_box.rect, transform);
+        plan.commands.push(DrawCommand::Selection {
+            id: scene_box.id.clone(),
+            bounds: grown(bounds, SELECTION_GAP),
+            corner_radius: corner_radius + px(SELECTION_GAP),
+        });
+        if lone {
+            plan_handles(&scene_box.id, bounds, &mut plan.commands);
+        }
+    }
+    for guide in &overlay.guides {
+        let (a, b) = match guide.axis {
+            Axis::X => (
+                Point::new(guide.position, view.y),
+                Point::new(guide.position, view.bottom()),
+            ),
+            Axis::Y => (
+                Point::new(view.x, guide.position),
+                Point::new(view.right(), guide.position),
+            ),
+        };
+        plan.commands.push(DrawCommand::SnapGuide {
+            axis: guide.axis,
+            from: transform.to_screen(a),
+            to: transform.to_screen(b),
+        });
+    }
+    if let Some(band) = &overlay.rubber_band {
+        plan.commands.push(DrawCommand::RubberBand {
+            bounds: transform.rect_to_screen(band),
+        });
+    }
+    plan
+}
+
+/// `bounds` grown by `by` pixels on every side.
+fn grown(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        point(bounds.origin.x - px(by), bounds.origin.y - px(by)),
+        size(
+            bounds.size.width + px(2.0 * by),
+            bounds.size.height + px(2.0 * by),
+        ),
+    )
+}
+
+/// The eight handles of the box at `bounds`: its corners and the middles of its sides.
+fn plan_handles(id: &SharedString, bounds: Bounds<Pixels>, commands: &mut Vec<DrawCommand>) {
+    let (left, top) = (bounds.origin.x, bounds.origin.y);
+    let (right, bottom) = (left + bounds.size.width, top + bounds.size.height);
+    let (center_x, center_y) = (
+        left + bounds.size.width / 2.0,
+        top + bounds.size.height / 2.0,
+    );
+    let handles = [
+        (Handle::NorthWest, left, top),
+        (Handle::North, center_x, top),
+        (Handle::NorthEast, right, top),
+        (Handle::East, right, center_y),
+        (Handle::SouthEast, right, bottom),
+        (Handle::South, center_x, bottom),
+        (Handle::SouthWest, left, bottom),
+        (Handle::West, left, center_y),
+    ];
+    for (handle, x, y) in handles {
+        commands.push(DrawCommand::ResizeHandle {
+            id: id.clone(),
+            handle,
+            bounds: Bounds::new(
+                point(x - px(HANDLE_SIZE / 2.0), y - px(HANDLE_SIZE / 2.0)),
+                size(px(HANDLE_SIZE), px(HANDLE_SIZE)),
+            ),
+        });
+    }
 }
 
 fn plan_edges(
@@ -532,6 +969,32 @@ fn plan_edges(
                 transform,
             ));
         }
+        if !edge.label.is_empty() && transform.zoom >= TITLE_MIN_ZOOM {
+            let middle = route_middle(&edge.points);
+            if intersects(&segment_bounds(middle, middle), view) {
+                plan.commands.push(edge_label(edge, middle, transform));
+            }
+        }
+    }
+}
+
+/// The label of `edge`, centered at `middle`.
+fn edge_label(edge: &SceneEdge, middle: Point, transform: &ViewportTransform) -> DrawCommand {
+    let bucket = zoom_bucket(transform.zoom);
+    let font_size = (TITLE_FONT_SIZE * bucket_zoom(bucket)) as f32;
+    let center = transform.to_screen(middle);
+    let width =
+        font_size * LABEL_CHAR_RATIO * edge.label.chars().count() as f32 + 2.0 * LABEL_PADDING;
+    let height = font_size * 1.3 + 2.0 * LABEL_PADDING;
+    DrawCommand::EdgeLabel {
+        id: edge.id.clone(),
+        text: edge.label.clone(),
+        font_size: px(font_size),
+        center,
+        bounds: Bounds::new(
+            point(center.x - px(width / 2.0), center.y - px(height / 2.0)),
+            size(px(width), px(height)),
+        ),
     }
 }
 
@@ -557,6 +1020,18 @@ fn arrowhead(
     }
 }
 
+/// The radius of the corners of a box of `shape` and size `rect`.
+fn corner_radius_of(shape: Shape, rect: &Rect, transform: &ViewportTransform) -> Pixels {
+    match shape {
+        Shape::Class | Shape::Queue | Shape::Db | Shape::Label => px(0.0),
+        Shape::Function | Shape::Group => transform.scale(CORNER_RADIUS),
+        Shape::Step => transform.scale(rect.height.min(rect.width) / 2.0),
+        Shape::External | Shape::Plain | Shape::Service | Shape::Sticky => {
+            transform.scale(SMALL_RADIUS)
+        }
+    }
+}
+
 fn plan_box(
     scene_box: &SceneBox,
     transform: &ViewportTransform,
@@ -567,14 +1042,9 @@ fn plan_box(
     let id = &scene_box.id;
     let bounds = transform.rect_to_screen(&rect);
     let shape = scene_box.shape;
-    let dimmed = decoration.is_some_and(|decoration| decoration.dimmed);
+    let dimmed = scene_box.agent_bound || decoration.is_some_and(|decoration| decoration.dimmed);
     let header_height = HEADER_HEIGHT.min(rect.height * 0.5);
-    let corner_radius = match shape {
-        Shape::Class | Shape::Queue => px(0.0),
-        Shape::Function | Shape::Group => transform.scale(CORNER_RADIUS),
-        Shape::Step => transform.scale(rect.height.min(rect.width) / 2.0),
-        Shape::External | Shape::Plain => transform.scale(SMALL_RADIUS),
-    };
+    let corner_radius = corner_radius_of(shape, &rect, transform);
     commands.push(DrawCommand::Box {
         id: id.clone(),
         shape,
@@ -588,8 +1058,20 @@ fn plan_box(
         }),
         dashed_border: shape == Shape::External,
         end_caps: (shape == Shape::Queue).then(|| transform.scale(CAP_DEPTH.min(rect.width / 4.0))),
-        filled: shape != Shape::Group,
+        filled: !matches!(shape, Shape::Group | Shape::Label),
         dimmed,
+        bordered: shape != Shape::Label,
+        card: shape == Shape::Sticky,
+        strip: (shape == Shape::Service).then(|| {
+            let height = STRIP_HEIGHT.min(rect.height * 0.25);
+            transform.rect_to_screen(&Rect {
+                y: rect.bottom() - height,
+                height,
+                ..rect
+            })
+        }),
+        cylinder: (shape == Shape::Db)
+            .then(|| transform.scale(DB_CAP_DEPTH.min(rect.height / 4.0))),
     });
 
     let center_y = if shape.title_on_top() {
@@ -725,6 +1207,8 @@ pub struct CanvasColors {
     pub binding_moved: Hsla,
     pub binding_stale: Hsla,
     pub selection: Hsla,
+    pub sticky: Hsla,
+    pub label_background: Hsla,
 }
 
 impl CanvasColors {
@@ -745,6 +1229,8 @@ impl CanvasColors {
             binding_moved: status.warning,
             binding_stale: status.error,
             selection: colors.text_accent,
+            sticky: status.warning_background,
+            label_background: colors.editor_background,
         }
     }
 
@@ -809,10 +1295,16 @@ pub fn submit(
                     end_caps,
                     filled,
                     dimmed,
+                    bordered,
+                    card,
+                    strip,
+                    cylinder,
                     ..
                 } => {
                     let body = shift_bounds(*bounds);
-                    let background = if *filled {
+                    let background = if *card {
+                        dim(colors.sticky, *dimmed)
+                    } else if *filled {
                         dim(colors.box_fill, *dimmed)
                     } else {
                         transparent_black()
@@ -826,10 +1318,16 @@ pub fn submit(
                         body,
                         *corner_radius,
                         background,
-                        px(BORDER_WIDTH),
+                        px(if *bordered { BORDER_WIDTH } else { 0.0 }),
                         dim(colors.border, *dimmed),
                         border_style,
                     ));
+                    if let Some(strip) = strip {
+                        window.paint_quad(fill(shift_bounds(*strip), dim(colors.header, *dimmed)));
+                    }
+                    if let Some(depth) = cylinder {
+                        paint_cylinder_caps(body, *depth, dim(colors.border, *dimmed), window);
+                    }
                     if let Some(header) = header {
                         window.paint_quad(fill(shift_bounds(*header), dim(colors.header, *dimmed)));
                     }
@@ -942,6 +1440,62 @@ pub fn submit(
                         BorderStyle::Solid,
                     ));
                 }
+                DrawCommand::EdgeLabel {
+                    text,
+                    font_size,
+                    bounds,
+                    ..
+                } => {
+                    let body = shift_bounds(*bounds);
+                    window.paint_quad(fill(body, colors.label_background).corner_radii(px(3.0)));
+                    let run = TextRun {
+                        len: text.len(),
+                        font: font.clone(),
+                        color: colors.text,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line =
+                        window
+                            .text_system()
+                            .shape_line(text.clone(), *font_size, &[run], None);
+                    let line_height = *font_size * 1.3;
+                    let at = point(
+                        body.origin.x + (body.size.width - line.width) / 2.0,
+                        body.origin.y + (body.size.height - line_height) / 2.0,
+                    );
+                    line.paint(at, line_height, TextAlign::Left, None, window, cx)
+                        .log_err();
+                }
+                DrawCommand::SnapGuide { from, to, .. } => {
+                    let mut builder = PathBuilder::stroke(px(GUIDE_WIDTH));
+                    builder.move_to(shift(*from));
+                    builder.line_to(shift(*to));
+                    if let Some(path) = builder.build().log_err() {
+                        window.paint_path(path, colors.selection.opacity(0.7));
+                    }
+                }
+                DrawCommand::RubberBand { bounds } => {
+                    window.paint_quad(quad(
+                        shift_bounds(*bounds),
+                        px(0.0),
+                        colors.selection.opacity(0.1),
+                        px(BORDER_WIDTH),
+                        colors.selection,
+                        BorderStyle::Solid,
+                    ));
+                }
+                DrawCommand::ResizeHandle { bounds, .. } => {
+                    window.paint_quad(quad(
+                        shift_bounds(*bounds),
+                        px(1.0),
+                        colors.box_fill,
+                        px(BORDER_WIDTH),
+                        colors.selection,
+                        BorderStyle::Solid,
+                    ));
+                }
                 DrawCommand::BindingMarker { state, bounds, .. } => {
                     window.paint_quad(
                         fill(shift_bounds(*bounds), colors.binding(state)).corner_radii(Corners {
@@ -976,6 +1530,29 @@ fn paint_end_caps(body: Bounds<Pixels>, depth: Pixels, color: Hsla, window: &mut
     }
 }
 
+/// The two round ends of a database: a full ellipse at the top and the visible half of one at the
+/// bottom, each reaching `depth` into the body.
+fn paint_cylinder_caps(body: Bounds<Pixels>, depth: Pixels, color: Hsla, window: &mut Window) {
+    let radii = point(body.size.width / 2.0, depth);
+    let left = body.origin.x;
+    let right = body.origin.x + body.size.width;
+    let top = body.origin.y + depth;
+    let bottom = body.origin.y + body.size.height - depth;
+    let mut builder = PathBuilder::stroke(px(BORDER_WIDTH));
+    builder.move_to(point(left, top));
+    builder.arc_to(radii, px(0.0), false, true, point(right, top));
+    builder.arc_to(radii, px(0.0), false, true, point(left, top));
+    builder.move_to(point(left, bottom));
+    builder.arc_to(radii, px(0.0), false, false, point(right, bottom));
+    if let Some(path) = builder.build().log_err() {
+        window.paint_path(path, color);
+    }
+}
+
 #[cfg(test)]
 #[path = "paint_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "paint_freeform_tests.rs"]
+mod freeform_tests;
