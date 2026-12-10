@@ -28,7 +28,7 @@ use settings::Settings as _;
 use theme::ActiveTheme as _;
 
 use super::tools::{self, Tool};
-use super::{ToolGesture, select, title_edit};
+use super::{ToolGesture, arrows, select, title_edit};
 use crate::DiagramSettings;
 use crate::paint::CanvasScene;
 use crate::store::edit::DiagramEdit;
@@ -143,8 +143,9 @@ pub fn press(
         Tool::Box => Box::new(CreateGesture::default()),
         Tool::Text if view.box_at(event.position).is_none() => Box::new(TextGesture),
         Tool::Select | Tool::Text => Box::new(SelectGesture::default()),
+        Tool::Arrow => Box::new(arrows::ArrowGesture::default()),
         Tool::Group => Box::new(super::groups::GroupGesture::default()),
-        Tool::Arrow | Tool::Note => return false,
+        Tool::Note => return false,
     };
     if !gesture.press(view, event, window, cx) {
         return false;
