@@ -1,7 +1,7 @@
 //! A diagram as artifacts of its task: the canvas and the notes of its boxes. Their descriptions
 //! and visibility are written into the task's `artifacts.toml` through the work store's writer,
 //! never directly. A description write leaves visibility alone; [`toggle_human_only`] hides or
-//! shares the canvas, its drafts and every note of the diagram in one write, and a new note of a human-only
+//! shares the canvas, its outline, its drafts and every note of the diagram in one write, and a new note of a human-only
 //! diagram gets its human-only entry before its file appears.
 
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use bongos_work_model::store::{Task as WorkTask, WorkTree};
 use bongos_work_model::{Artifact, Extra, HistoryEntry, Visibility};
 use gpui::{App, AppContext as _, Entity, Task};
 
-use super::disk::canvas_key;
+use super::disk::{canvas_key, outline_key};
 
 /// Who the store's own description writes are recorded as.
 pub const DIAGRAM_AUTHOR: &str = "bongos diagrams";
@@ -77,12 +77,12 @@ fn is_draft_of(task: &WorkTask, key: &str, slug: &str) -> bool {
     owner == slug || !task.files.contains_key(Path::new(&canvas_key(owner)))
 }
 
-/// The manifest keys of the diagram `slug` of `task`: its canvas, the files under its notes
+/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, the files under its notes
 /// folder, its drafts and the notes `box_notes` its boxes name, each once. Paths that can never be
 /// artifacts are left out.
 pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<String> {
     let prefix = notes_prefix(slug);
-    let mut keys = vec![canvas_key(slug)];
+    let mut keys = vec![canvas_key(slug), outline_key(slug)];
     keys.extend(
         task.files
             .keys()
@@ -213,7 +213,9 @@ pub fn toggle_human_only(
 /// Gives the draft file `name` (`diagram-draft-<slug>[-<n>].json`) of the diagram `slug` of the
 /// task `task_id` a human-only entry when the diagram is human-only, so a regenerated diagram's
 /// draft is never shared; the entry may be written before the file exists. `None` when the diagram
-/// is shared or the task is not loaded: nothing is written.
+/// is shared or the task is not loaded: nothing is written. The diagram's visibility is checked
+/// again on the writer's turn, so a toggle queued before this write is not undone: when the diagram
+/// is shared by then, nothing is written and the task resolves `Ok`.
 pub fn hide_draft(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -227,11 +229,17 @@ pub fn hide_draft(
     if diagram_visibility(task, slug) != Visibility::HumanOnly {
         return None;
     }
-    let (id, key) = (task_id.to_string(), name.to_string());
+    let (id, slug, key) = (task_id.to_string(), slug.to_string(), name.to_string());
     let write = work.update(cx, |work, cx| {
         work.write(
             ctx,
             move |tree, ctx| {
+                let task = tree
+                    .task_by_id(&id)
+                    .ok_or_else(|| format!("no task {id} is loaded"))?;
+                if diagram_visibility(task, &slug) != Visibility::HumanOnly {
+                    return Err(DIAGRAM_SHARED.to_string());
+                }
                 set_visibility(
                     tree,
                     ctx,
@@ -243,7 +251,12 @@ pub fn hide_draft(
             cx,
         )
     });
-    Some(cx.background_spawn(async move { write.await.map(|_| ()) }))
+    Some(cx.background_spawn(async move {
+        match write.await {
+            Err(WriteError::Refused(reason)) if reason == DIAGRAM_SHARED => Ok(()),
+            other => other.map(|_| ()),
+        }
+    }))
 }
 
 /// The refusal the first request of [`write_box_note`] answers when the diagram is shared: there

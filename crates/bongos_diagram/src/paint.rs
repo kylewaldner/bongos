@@ -85,6 +85,9 @@ const LABEL_CHAR_RATIO: f32 = 0.55;
 const LABEL_PADDING: f32 = 3.0;
 /// The `bound_by` of a box the agent placed and keeps in place.
 const AGENT: &str = "agent";
+/// The label written on a box bound by the agent, and its size as a part of a title's.
+pub const BOUND_BY_AGENT: &str = "bound by agent";
+const BOUND_BY_FONT_RATIO: f64 = 0.75;
 
 /// Which part of the diagram the viewport shows: `pan` is the diagram point at the viewport's
 /// top-left corner and `zoom` the pixels per diagram unit.
@@ -719,6 +722,16 @@ pub enum DrawCommand {
         bounds: Bounds<Pixels>,
         dimmed: bool,
     },
+    /// The small dimmed label in the bottom left of a box bound by the agent:
+    /// [`BOUND_BY_AGENT`]. `origin` is the top-left of its line and `clip` the room it may use.
+    BoundBy {
+        id: SharedString,
+        text: SharedString,
+        font_size: Pixels,
+        origin: gpui::Point<Pixels>,
+        line_height: Pixels,
+        clip: Bounds<Pixels>,
+    },
     NoteBadge {
         id: SharedString,
         bounds: Bounds<Pixels>,
@@ -1152,6 +1165,28 @@ fn plan_box(
             });
         }
     }
+    if scene_box.agent_bound && transform.zoom >= TITLE_MIN_ZOOM {
+        let font_size =
+            TITLE_FONT_SIZE * BOUND_BY_FONT_RATIO * bucket_zoom(zoom_bucket(transform.zoom));
+        let line_height = font_size * 1.3;
+        let width = (rect.width - 2.0 * PADDING).max(0.0);
+        let top = rect.bottom() - PADDING / 2.0 - line_height / transform.zoom;
+        if width > 0.0 && top > rect.y {
+            commands.push(DrawCommand::BoundBy {
+                id: id.clone(),
+                text: BOUND_BY_AGENT.into(),
+                font_size: px(font_size as f32),
+                origin: transform.to_screen(Point::new(rect.x + PADDING, top)),
+                line_height: px(line_height as f32),
+                clip: transform.rect_to_screen(&Rect {
+                    x: rect.x + PADDING,
+                    y: rect.y,
+                    width,
+                    height: rect.height,
+                }),
+            });
+        }
+    }
 
     let Some(decoration) = decoration else {
         return;
@@ -1415,6 +1450,41 @@ pub fn submit(
                         fill(shift_bounds(*bounds), dim(colors.title_bar, *dimmed))
                             .corner_radii(radius),
                     );
+                }
+                DrawCommand::BoundBy {
+                    text,
+                    font_size,
+                    origin: line_origin,
+                    line_height,
+                    clip,
+                    ..
+                } => {
+                    let run = TextRun {
+                        len: text.len(),
+                        font: font.clone(),
+                        color: dim(colors.title_bar, true),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line =
+                        window
+                            .text_system()
+                            .shape_line(text.clone(), *font_size, &[run], None);
+                    let mask = ContentMask {
+                        bounds: shift_bounds(*clip),
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        line.paint(
+                            shift(*line_origin),
+                            *line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .log_err();
+                    });
                 }
                 DrawCommand::NoteBadge { bounds, .. } => {
                     let radius = bounds.size.height / 2.0;

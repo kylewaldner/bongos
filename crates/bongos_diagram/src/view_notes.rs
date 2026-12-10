@@ -74,6 +74,12 @@ impl DiagramView {
         self.work = work;
     }
 
+    /// The work store the tab writes manifest entries through: the one it was given, else the
+    /// global one.
+    pub(crate) fn work_store(&self, cx: &gpui::App) -> Option<Entity<WorkStore>> {
+        self.work.clone().or_else(|| WorkStore::global(cx))
+    }
+
     /// The notes of the diagram that exist, as last read.
     pub fn notes(&self) -> &DiagramNotes {
         &self.notes
@@ -104,6 +110,7 @@ impl DiagramView {
                 if this.notes != found {
                     this.notes = found;
                     this.apply_note_counts();
+                    crate::freeform::outline_file::changed(this, cx);
                     cx.notify();
                 }
             })
