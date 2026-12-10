@@ -1836,7 +1836,7 @@ pub struct NotesSettingsContent {
 pub struct ServerSettingsContent {
     /// Whether bongos keeps running after its last window closes.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// Whether a tray icon shows while the server runs without a window.
     ///
