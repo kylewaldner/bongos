@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_diagram_model::{
-    CodeBinding, Diagram, Direction, Node, NodeMeta, NodeRole, NodeType, render,
+    CodeBinding, Diagram, Direction, Edge, Node, NodeMeta, NodeRole, NodeType, render,
 };
 use bongos_diagram_share::snapshot::{ShareBinding, ShareBox, SharedSnapshot};
 use bongos_diagram_share::summary::SummaryMode;
@@ -43,7 +43,8 @@ const SHARED: &str = "SENTINEL-SHARED-50aa";
 const HIDDEN: &str = "SENTINEL-HIDDEN-71cd";
 const STICKY: &str = "SENTINEL-STICKY-0e4b";
 const NAME: &str = "SENTINEL-NAME-9f21";
-const PRIVATE: [&str; 3] = [HIDDEN, STICKY, NAME];
+const EDGE: &str = "SENTINEL-EDGE-3c8d";
+const PRIVATE: [&str; 4] = [HIDDEN, STICKY, NAME, EDGE];
 const NS: &str = "http://www.w3.org/2000/svg";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const LINK: &str =
@@ -224,6 +225,9 @@ fn sketch() -> Diagram {
         }),
         ..NodeMeta::default()
     });
+    let mut arrow = Edge::new("e1", "a", "b");
+    arrow.label = Some(EDGE.to_string());
+    diagram.edges = vec![arrow];
     diagram.nodes = vec![
         parse,
         text_box("b", 300, "# Check"),
@@ -249,7 +253,7 @@ fn entry(path: &str, visibility: &str) -> String {
     )
 }
 
-fn seed(root: &Path) -> PathBuf {
+fn seed(root: &Path, canvas: &str) -> PathBuf {
     let toml = |id: &str, goal: &str| {
         format!(
             "schema = 1\nid = \"{id}\"\ngoal = \"{goal}\"\nkind = \"pr-ship\"\nstatus = \"open\"\n\
@@ -279,7 +283,7 @@ fn seed(root: &Path) -> PathBuf {
         &format!("{HIDDEN}\n"),
     );
     let manifest = [
-        entry("diagrams/flow.canvas", "shared"),
+        entry("diagrams/flow.canvas", canvas),
         entry("notes/flow/a.md", "shared"),
         entry("notes/flow/b.md", "human-only"),
         entry("notes/flow/sticky-1.md", "human-only"),
@@ -330,6 +334,11 @@ fn set_diagram(publish: bool, permalinks: bool, cx: &mut VisualTestContext) {
 /// A window with the sketch `flow` of the task `l1` open and active, `diagram.publish` and
 /// `diagram.publish_permalinks` on, and its code in `<temp>/repo`.
 async fn open<'a>(cx: &'a mut TestAppContext, temp: &TempDir) -> Open<'a> {
+    open_as(cx, temp, "shared").await
+}
+
+/// [`open`] with the canvas listed in the manifest as `canvas` (`shared` or `human-only`).
+async fn open_as<'a>(cx: &'a mut TestAppContext, temp: &TempDir, canvas: &str) -> Open<'a> {
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -350,7 +359,7 @@ async fn open<'a>(cx: &'a mut TestAppContext, temp: &TempDir) -> Open<'a> {
         app_state
     });
     let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
-    let task = seed(&root);
+    let task = seed(&root, canvas);
     // The work store reads and writes on real threads; awaiting its writes parks until they land.
     cx.executor().allow_parking();
     let fs = Arc::new(RealFs::new(None, cx.executor()));
@@ -534,6 +543,23 @@ async fn export_shows_the_summary_then_writes_a_self_contained_page(cx: &mut Tes
     press("menu::SelectNext", open.cx);
     press("menu::Confirm", open.cx);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), html);
+}
+
+#[gpui::test]
+async fn a_human_only_diagram_exports_no_notes_and_a_human_only_entry(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let mut open = open_as(cx, &temp, "human-only").await;
+    export_through(&mut open, None);
+
+    let html = std::fs::read_to_string(html_path(&open.task)).expect("exports/flow.html");
+    assert_self_contained(&html, &[]);
+    assert!(!html.contains(SHARED), "no note of a human-only diagram");
+    assert!(leaked(&html).is_empty(), "{:?}", leaked(&html));
+    let manifest = std::fs::read_to_string(open.task.join("artifacts.toml")).unwrap();
+    assert!(
+        manifest.contains(&entry("exports/flow.html", "human-only")[1..]),
+        "{manifest}"
+    );
 }
 
 #[gpui::test]

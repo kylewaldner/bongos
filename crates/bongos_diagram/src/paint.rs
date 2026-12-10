@@ -516,7 +516,7 @@ impl CanvasScene {
     }
 
     /// A copy of this scene to paint once, with every box titled by `title` (a box it answers
-    /// `None` for is left untitled) and nothing kept to route again.
+    /// `None` for is left untitled), every edge label blanked and nothing kept to route again.
     pub fn retitled(&self, title: impl Fn(&SceneBox) -> Option<SharedString>) -> Self {
         let boxes: Vec<SceneBox> = self
             .boxes
@@ -526,7 +526,14 @@ impl CanvasScene {
                 ..scene_box.clone()
             })
             .collect();
-        let edges = self.edges.clone();
+        let edges: Vec<SceneEdge> = self
+            .edges
+            .iter()
+            .map(|edge| SceneEdge {
+                label: SharedString::default(),
+                ..edge.clone()
+            })
+            .collect();
         let index = Self::index_of(&boxes, &edges);
         Self {
             boxes,
