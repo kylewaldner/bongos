@@ -1,0 +1,8 @@
+schema = 1
+description = "Publishes a diagram: runs only the publish-diagram skill"
+layout = "chat-only"       # dual | chat-only
+skills = ["publish-diagram"] # skill names, looked up in ../skills/<name>/ then ~/.claude/skills/<name>/
+task_context = false       # task file, notes directory, worktree, dependencies
+review_context = false     # PR links from the task's [result]
+thinking = false           # tells the session the task is in thinking mode
+artifacts = false          # the shared artifact list
