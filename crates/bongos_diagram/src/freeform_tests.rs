@@ -260,3 +260,47 @@ async fn a_failed_funnel_write_keeps_the_edit_shown_and_the_step_recorded(cx: &m
     });
     assert_eq!(history.borrow().len(), 2);
 }
+
+#[gpui::test]
+async fn the_banner_retry_resends_the_pending_batch_and_clears_the_banner(cx: &mut TestAppContext) {
+    init(cx, true);
+    let temp = TempDir::new().unwrap();
+    let (task, store, view, cx) = open(cx, &temp, true);
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(|_| Err(std::io::Error::other("disk full")))))
+    });
+    view.update(cx, |view, cx| {
+        commit(
+            view,
+            "add box",
+            vec![DiagramEdit::AddNode(boxed("c", 440))],
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(view.error().is_some()));
+
+    // Still failing: the retry keeps the edit shown, the banner up and the batch pending.
+    assert!(view.update(cx, |view, cx| commit::retry(view, cx)));
+    cx.run_until_parked();
+    assert_eq!(on_disk(&task).nodes.len(), 2);
+    view.read_with(cx, |view, _| {
+        assert!(view.error().unwrap().contains("disk full"));
+        assert_eq!(view.shown().unwrap().nodes.len(), 3);
+    });
+    store.read_with(cx, |store, _| assert_eq!(store.pending(&task).len(), 1));
+
+    // The disk works again: the retry writes the batch once, with no new commit.
+    store.update(cx, |store, _| store.set_before_compare(None));
+    assert!(view.update(cx, |view, cx| commit::retry(view, cx)));
+    cx.run_until_parked();
+    assert_eq!(on_disk(&task).nodes.len(), 3);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.error(), None);
+        assert_eq!(view.shown().unwrap().nodes.len(), 3);
+    });
+    store.read_with(cx, |store, _| assert!(store.pending(&task).is_empty()));
+    // Nothing is pending now, so nothing is sent.
+    assert!(!view.update(cx, |view, cx| commit::retry(view, cx)));
+}
