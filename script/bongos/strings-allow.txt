@@ -65,9 +65,6 @@ crates/copilot_chat/src/copilot_chat.rs 1 service: the Editor-Version header Git
 crates/dap/src/client.rs 2 pending-step-21: DAP clientName next to clientID "zed" (test mirror of dap_command.rs)
 crates/dap_adapters/src/go.rs 1 service: the GitHub repository name of the delve shim that is downloaded
 crates/debugger_ui/src/debugger_panel.rs 2 pending-step-14: "Debugger Docs" links
-crates/dev_container/src/devcontainer_api.rs 1 pending-step-8: the dev_container crate is deleted
-crates/dev_container/src/devcontainer_json.rs 7 pending-step-8: the dev_container crate is deleted
-crates/dev_container/src/devcontainer_manifest.rs 7 pending-step-8: the dev_container crate is deleted
 crates/edit_prediction/src/mercury.rs 1 permanent: internal provider name "zed" and id "zed-predict"
 crates/edit_prediction/src/zed_edit_prediction_delegate.rs 1 permanent: internal provider name "zed" and id "zed-predict"
 crates/edit_prediction_ui/src/edit_prediction_button.rs 2 pending-step-23: edit prediction menu line and element id
@@ -148,8 +145,6 @@ crates/project/src/debugger/session.rs 1 service: the @zed-industries/js-debug-c
 crates/project/src/project.rs 1 pending-step-15: docs link
 crates/proto/build.rs 1 permanent: the zed.proto file and zed.messages package name
 crates/proto/src/proto.rs 1 permanent: the zed.proto file and zed.messages package name
-crates/recent_projects/src/recent_projects.rs 1 pending-step-8: remote modules of recent_projects are deleted (docs link, WSL text)
-crates/recent_projects/src/remote_servers.rs 1 pending-step-8: remote modules of recent_projects are deleted (docs link, WSL text)
 crates/release_channel/src/lib.rs 9 pending-step-15: docs_url links to the Zed documentation (step 15); the Zed-Editor-<channel> Windows app ids shared with the installer and AppxManifest stay
 crates/remote/src/remote_identity.rs 2 permanent: remote-server binary and test identifiers (the remote crate stays)
 crates/remote/src/transport.rs 2 pending-step-15: remote transport docs link

@@ -3063,6 +3063,81 @@ mod tests {
         );
     }
 
+    const REMOVED_REMOTE_SETTING_KEYS: &[&str] = &[
+        "ssh_connections",
+        "wsl_connections",
+        "dev_container_connections",
+        "read_ssh_config",
+        "use_podman",
+        "dev_container_use_buildkit",
+    ];
+
+    #[gpui::test]
+    fn test_old_remote_settings_keys_load_silently(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        store.register_setting::<AutoUpdateSetting>();
+
+        let old_user_settings = r#"{
+            "auto_update": false,
+            "ssh_connections": [
+                { "host": "example-box", "projects": [{ "paths": ["/home/user/code"] }] }
+            ],
+            "wsl_connections": [{ "distro_name": "Ubuntu", "projects": [] }],
+            "dev_container_connections": [
+                {
+                    "name": "box",
+                    "remote_user": "dev",
+                    "container_id": "abc",
+                    "use_podman": false,
+                    "extension_ids": [],
+                    "remote_env": {}
+                }
+            ],
+            "read_ssh_config": false,
+            "use_podman": true,
+            "dev_container_use_buildkit": false
+        }"#;
+        let result = store.set_user_settings(old_user_settings, cx);
+        assert_eq!(result.parse_error(), None);
+        assert!(
+            !result.requires_user_action(),
+            "old remote settings keys must load without an error or a migration prompt"
+        );
+        assert_eq!(
+            store.get::<AutoUpdateSetting>(None),
+            &AutoUpdateSetting { auto_update: false },
+            "the rest of the file still applies"
+        );
+    }
+
+    #[gpui::test]
+    fn test_settings_schema_has_no_remote_settings_keys(cx: &mut App) {
+        SettingsStore::test(cx);
+
+        let schema = SettingsStore::json_schema(&SettingsJsonSchemaParams {
+            language_names: &[],
+            font_names: &[],
+            theme_names: &[],
+            icon_theme_names: &[],
+            lsp_adapter_names: &[],
+            action_names: &[],
+            action_documentation: &HashMap::default(),
+            deprecations: &HashMap::default(),
+            deprecation_messages: &HashMap::default(),
+        });
+        let schema_text = schema.to_string();
+        assert!(
+            schema_text.contains("\"auto_update\""),
+            "the schema should describe the user settings"
+        );
+        for key in REMOVED_REMOTE_SETTING_KEYS {
+            assert!(
+                !schema_text.contains(&format!("\"{key}\"")),
+                "the settings schema still mentions {key}"
+            );
+        }
+    }
+
     #[gpui::test]
     fn test_lsp_project_settings_schema_generation(cx: &mut App) {
         SettingsStore::test(cx);
