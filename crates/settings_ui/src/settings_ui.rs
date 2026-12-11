@@ -56,8 +56,8 @@ use zed_actions::{
 
 use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
-    SettingsSectionHeader, font_picker, icon_theme_picker, render_ollama_model_picker,
-    text_field_a11y_state, theme_picker,
+    SettingsSectionHeader, font_picker, render_ollama_model_picker, text_field_a11y_state,
+    theme_picker,
 };
 use crate::pages::{CustomAgentForm, McpServerForm, render_output_audio_device_dropdown};
 
@@ -676,8 +676,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::ThemeSelectionDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::ThemeAppearanceMode>(render_dropdown)
         .add_basic_renderer::<settings::ThemeName>(render_theme_picker)
-        .add_basic_renderer::<settings::IconThemeSelectionDiscriminants>(render_dropdown)
-        .add_basic_renderer::<settings::IconThemeName>(render_icon_theme_picker)
         .add_basic_renderer::<settings::BufferLineHeightDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::AutosaveSettingDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::WorkingDirectoryDiscriminants>(render_dropdown)
@@ -5224,64 +5222,6 @@ fn render_theme_picker(
         .into_any_element()
 }
 
-fn render_icon_theme_picker(
-    field: SettingField<settings::IconThemeName>,
-    file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
-    _window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
-    let current_value = value
-        .cloned()
-        .map(|theme_name| theme_name.0.into())
-        .unwrap_or_else(|| cx.theme().name.clone());
-
-    let handle = ui::PopoverMenuHandle::default();
-    PopoverMenu::new("icon-theme-picker")
-        .trigger(wire_picker_trigger_a11y(
-            render_picker_trigger_button("icon_theme_picker_trigger".into(), current_value.clone())
-                .when_some(a11y_label_for_json_path(field.json_path), |this, label| {
-                    this.aria_label(format!("{}: {}", label, current_value.clone()))
-                }),
-            handle.clone(),
-        ))
-        .menu(move |window, cx| {
-            Some(cx.new(|cx| {
-                let file = file.clone();
-                let current_value = current_value.clone();
-                icon_theme_picker(
-                    current_value,
-                    move |theme_name, window, cx| {
-                        update_settings_file(
-                            file.clone(),
-                            field.json_path,
-                            window,
-                            cx,
-                            move |settings, app| {
-                                (field.write)(
-                                    settings,
-                                    Some(settings::IconThemeName(theme_name.into())),
-                                    app,
-                                );
-                            },
-                        )
-                        .log_err(); // todo(settings_ui) don't log err
-                    },
-                    window,
-                    cx,
-                )
-            }))
-        })
-        .anchor(gpui::Anchor::TopLeft)
-        .offset(gpui::Point {
-            x: px(0.0),
-            y: px(2.0),
-        })
-        .with_handle(handle)
-        .into_any_element()
-}
-
 #[cfg(test)]
 pub mod test {
 
@@ -6575,6 +6515,42 @@ pub mod test {
             !rows
                 .iter()
                 .any(|(_, _, path)| path.is_some_and(|path| path.contains("input_audio_device")))
+        );
+    }
+
+    #[gpui::test]
+    async fn test_no_settings_item_names_the_icon_theme(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| register_settings(cx));
+        cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state, cx);
+        });
+        let offenders: Vec<_> = cx.update(|cx| {
+            crate::page_data::settings_data(cx)
+                .into_iter()
+                .flat_map(|page| page.items.into_vec())
+                .flat_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => vec![item],
+                    SettingsPageItem::DynamicItem(dynamic) => {
+                        let mut items = vec![dynamic.discriminant];
+                        items.extend(dynamic.fields.into_iter().flatten());
+                        items
+                    }
+                    _ => Vec::new(),
+                })
+                .filter(|item| {
+                    item.title.to_lowercase().contains("icon theme")
+                        || item
+                            .field
+                            .json_path()
+                            .is_some_and(|path| path.starts_with("icon_theme"))
+                })
+                .map(|item| item.title)
+                .collect()
+        });
+        assert!(
+            offenders.is_empty(),
+            "icon theme rows remain: {offenders:?}"
         );
     }
 
