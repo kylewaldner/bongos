@@ -205,7 +205,10 @@ pub fn resolve(
     })
 }
 
-fn find_skill(name: &str, types_root: &Path, claude_home: &Path) -> Option<ResolvedSkill> {
+/// The skill `name` a resolve would use: `<types_root>/skills/<name>/SKILL.md` first, then
+/// `<claude_home>/skills/<name>/SKILL.md`. `None` when neither is a readable file, or the name is
+/// not a plain path component.
+pub fn find_skill(name: &str, types_root: &Path, claude_home: &Path) -> Option<ResolvedSkill> {
     if !valid_skill_name(name) {
         return None;
     }

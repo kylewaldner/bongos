@@ -105,6 +105,9 @@ const KEYS: &[(&str, &[&str], &str)] = &[
     ("ctrl-c d r", &WORKSPACE, "diagram::ConvertToReview"),
     ("ctrl-c d e", &WORKSPACE, "diagram::Export"),
     ("ctrl-c d b", &WORKSPACE, "diagram::Rebind"),
+    ("ctrl-c d p", &WORKSPACE, "diagram::Publish"),
+    ("ctrl-c d w", &WORKSPACE, "diagram::OpenPublished"),
+    ("ctrl-c d u", &WORKSPACE, "diagram::Unpublish"),
     ("ctrl-c d s", &WORKSPACE, "diagram::ToggleSuggestions"),
     ("tab", &SUGGESTION, "diagram::AcceptSuggestion"),
     ("alt-]", &CANVAS, "diagram::NextSuggestion"),
@@ -215,6 +218,7 @@ fn all_actions() -> Vec<&'static str> {
         .chain(bongos_diagram::actions::READS)
         .chain(bongos_diagram::actions::COUNTED)
         .chain(bongos_diagram::actions::review::NAMES)
+        .chain(bongos_diagram::actions::publish::NAMES)
         .chain(bongos_diagram::actions::FREEFORM_IGNORED)
         .chain(bongos_diagram::actions::FREEFORM_COUNTED)
         .copied()

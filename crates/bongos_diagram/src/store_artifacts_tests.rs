@@ -16,7 +16,8 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use super::artifacts::{
-    box_notes, describe_with, description, hide_draft, toggle_human_only, write_box_note,
+    box_notes, describe_with, description, hide_draft, inherit_human_only, set_visibility,
+    toggle_human_only, write_box_note,
 };
 use super::disk::canvas_path;
 use super::disk_tests::{diagram_text, node};
@@ -471,6 +472,43 @@ async fn a_draft_of_a_human_only_diagram_is_hidden_before_it_exists(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn a_draft_of_a_diagram_whose_manifest_never_parsed_is_hidden_or_refused(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let broken = "[[artifacts]\npath = \n";
+    write(&layout::artifacts_file(&task), broken);
+    let work = work_store(cx, &root);
+    // Waits for the first load; the write itself is refused, as the task has an error badge.
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .ok();
+    let loaded = cx.update(|cx| {
+        work.read(cx)
+            .snapshot()
+            .and_then(|tree| tree.task_by_id("l1").cloned())
+    });
+    let loaded = loaded.expect("the task is loaded");
+    assert!(loaded.artifacts.is_none(), "the manifest did not parse");
+
+    // The diagram counts as human-only, as its snapshot does: a hide is queued, never skipped as
+    // if the diagram were shared, and its refusal reaches the caller.
+    let name = "diagram-draft-flow-3.json";
+    let hide = cx
+        .update(|cx| hide_draft(&work, keyboard(), "l1", "flow", name, cx))
+        .expect("an unreadable manifest makes the diagram human-only");
+    let result = hide.await;
+    assert!(matches!(result, Err(WriteError::Refused(_))), "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(layout::artifacts_file(&task)).unwrap(),
+        broken,
+        "the broken manifest is left as it is"
+    );
+}
+
+#[gpui::test]
 async fn a_draft_is_not_hidden_before_the_work_store_is_loaded(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
@@ -577,4 +615,173 @@ async fn a_draft_hidden_behind_a_queued_share_is_left_shared(cx: &mut TestAppCon
         Some(Visibility::Shared)
     );
     assert_eq!(manifest_entry(&task, name), None);
+}
+
+#[gpui::test]
+async fn making_a_diagram_human_only_hides_its_html_export_and_publish_job_files(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    write(&task.join("exports/flow.html"), "<!DOCTYPE html>\n");
+    write(&task.join("exports/.publish/flow/job.json"), "{}\n");
+    write(&task.join("exports/.publish/flow-2/job.json"), "{}\n");
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let ours = [
+        "exports/flow.html".to_string(),
+        "exports/.publish/flow/job.json".to_string(),
+    ];
+    let theirs = "exports/.publish/flow-2/job.json".to_string();
+    let all = shared_paths(&task);
+    assert!(
+        ours.iter().chain([&theirs]).all(|path| all.contains(path)),
+        "{all:?}"
+    );
+
+    let toggled = cx
+        .update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", Vec::new(), cx))
+        .await
+        .unwrap();
+    assert_eq!(toggled, Visibility::HumanOnly);
+    let shared = shared_paths(&task);
+    for hidden in &ours {
+        assert!(
+            !shared.contains(hidden),
+            "{hidden} is still shared: {shared:?}"
+        );
+    }
+    assert!(
+        shared.contains(&theirs),
+        "another diagram's job stays shared"
+    );
+    assert_eq!(
+        manifest_entry(&task, "exports/.publish/flow").and_then(|(_, visibility)| visibility),
+        Some(Visibility::HumanOnly)
+    );
+}
+
+#[gpui::test]
+async fn a_copy_hides_what_its_original_hides(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let notes = vec!["notes/flow/a.md".to_string()];
+    let visibility_of =
+        |key: &str| manifest_entry(&task, key).and_then(|(_, visibility)| visibility);
+
+    // A shared diagram with a shared note: nothing is hidden, nothing is written.
+    assert!(
+        cx.update(|cx| inherit_human_only(
+            &work,
+            keyboard(),
+            "l1",
+            "flow",
+            "flow-copy",
+            &notes,
+            cx
+        ))
+        .is_none()
+    );
+
+    // A shared diagram with one human-only note: only the copy of that note is hidden.
+    let hidden = notes.clone();
+    cx.update(|cx| {
+        let write = work.update(cx, |work, cx| {
+            work.write(
+                keyboard(),
+                move |tree, ctx| set_visibility(tree, ctx, "l1", &hidden, Visibility::HumanOnly),
+                cx,
+            )
+        });
+        cx.background_spawn(async move { write.await.map(|_| ()) })
+    })
+    .await
+    .unwrap();
+    cx.update(|cx| inherit_human_only(&work, keyboard(), "l1", "flow", "flow-copy", &notes, cx))
+        .expect("a human-only note is hidden in the copy")
+        .await
+        .unwrap();
+    assert_eq!(
+        visibility_of("notes/flow-copy/a.md"),
+        Some(Visibility::HumanOnly)
+    );
+    assert_eq!(visibility_of("diagrams/flow-copy.canvas"), None);
+
+    // A human-only diagram: its copy and the copies of its notes are hidden.
+    cx.update(|cx| toggle_human_only(&work, keyboard(), "l1", "flow", notes.clone(), cx))
+        .await
+        .unwrap();
+    cx.update(|cx| inherit_human_only(&work, keyboard(), "l1", "flow", "flow-copy-2", &notes, cx))
+        .expect("a human-only diagram is hidden in the copy")
+        .await
+        .unwrap();
+    assert_eq!(
+        visibility_of("diagrams/flow-copy-2.canvas"),
+        Some(Visibility::HumanOnly)
+    );
+    assert_eq!(
+        visibility_of("notes/flow-copy-2/a.md"),
+        Some(Visibility::HumanOnly)
+    );
+}
+
+#[gpui::test]
+async fn a_copy_hides_the_notes_it_copied_even_when_no_open_view_shows_their_box(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    // A box that exists only on disk, with its note file.
+    write(
+        &canvas_path(&task, "flow"),
+        &diagram_text(
+            "Flow",
+            vec![
+                node("a", 0, Some("notes/flow/a.md")),
+                node("c", 200, Some("notes/flow/c.md")),
+            ],
+        ),
+    );
+    write(&task.join("notes/flow/c.md"), "# Box c\n");
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let hidden = vec!["notes/flow/c.md".to_string()];
+    cx.update(|cx| {
+        let write = work.update(cx, |work, cx| {
+            work.write(
+                keyboard(),
+                move |tree, ctx| set_visibility(tree, ctx, "l1", &hidden, Visibility::HumanOnly),
+                cx,
+            )
+        });
+        cx.background_spawn(async move { write.await.map(|_| ()) })
+    })
+    .await
+    .unwrap();
+
+    let copied = crate::freeform::lifecycle::copied_notes(&task, "flow").unwrap();
+    assert_eq!(copied, ["notes/flow/a.md", "notes/flow/c.md"]);
+    cx.update(|cx| inherit_human_only(&work, keyboard(), "l1", "flow", "flow-copy", &copied, cx))
+        .expect("the note only the disk knows is hidden in the copy")
+        .await
+        .unwrap();
+
+    let visibility_of =
+        |key: &str| manifest_entry(&task, key).and_then(|(_, visibility)| visibility);
+    assert_eq!(
+        visibility_of("notes/flow-copy/c.md"),
+        Some(Visibility::HumanOnly)
+    );
+    assert_eq!(visibility_of("notes/flow-copy/a.md"), None);
 }

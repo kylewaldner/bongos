@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use bongos_diagram_model::{Diagram, DiagramKind, DiagramMeta, Node, NodeType, render};
+use bongos_diagram_model::{Diagram, DiagramKind, DiagramMeta, Node, NodeType, Published, render};
 use fs::FakeFs;
 use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext};
 use project::Project;
@@ -15,7 +15,7 @@ use workspace::{AppState, Workspace};
 
 use super::{Listed, format_modified, label, listed, open_tab, state_json};
 use crate::DiagramSettings;
-use crate::store::disk::canvas_path;
+use crate::store::disk::{canvas_path, summarize};
 use crate::store::{ActiveDiagram, DiagramStore};
 use crate::view::{DiagramView, ViewRow};
 
@@ -45,6 +45,51 @@ fn new_store(cx: &mut TestAppContext, state_dir: &Path) -> Entity<DiagramStore> 
         store.set_state_dir(state_dir);
         store
     })
+}
+
+#[test]
+fn the_row_reads_published_only_for_an_applicable_record() {
+    let row = |published: Option<Published>, task_id: &str| {
+        let diagram = Diagram {
+            bongos: Some(DiagramMeta {
+                title: Some("Flow".to_string()),
+                published,
+                ..DiagramMeta::default()
+            }),
+            ..Diagram::default()
+        };
+        let summary = summarize(
+            "flow",
+            PathBuf::from("/t/diagrams/flow.canvas"),
+            render(&diagram).as_bytes(),
+            Some(UNIX_EPOCH),
+        );
+        label(&Listed {
+            task_id: task_id.to_string(),
+            task_dir: PathBuf::from("/t"),
+            summary,
+        })
+    };
+    let record = |url: &str| Published {
+        url: Some(url.to_string()),
+        at: Some("2026-12-10T12:34:56Z".to_string()),
+        task: Some("t1".to_string()),
+        slug: Some("flow".to_string()),
+        ..Published::default()
+    };
+    let https = record("https://claude.ai/public/artifacts/one");
+    assert_eq!(
+        row(Some(https.clone()), "t1"),
+        "Flow  [diagram]  0 boxes  1970-01-01 00:00  published 2026-12-10 12:34"
+    );
+    assert_eq!(
+        row(None, "t1"),
+        "Flow  [diagram]  0 boxes  1970-01-01 00:00"
+    );
+    // A copy listed under another task, or a record that is not https, is not this one's.
+    assert!(!row(Some(https), "t2").contains("published"));
+    let http = record("http://claude.ai/public/artifacts/one");
+    assert!(!row(Some(http), "t1").contains("published"));
 }
 
 #[test]

@@ -3082,6 +3082,23 @@ pub struct DiagramSettingsContent {
     ///
     /// Default: 2
     pub export_scale: Option<u32>,
+    /// Whether publishing a diagram as a web page is on. While false the publish commands are
+    /// hidden and only say "Diagram publishing is off (diagram.publish)".
+    ///
+    /// Default: true
+    pub publish: Option<bool>,
+    /// Whether a box bound to code links to its lines on GitHub, at the repository's HEAD, on a page.
+    ///
+    /// Default: false
+    pub publish_permalinks: Option<bool>,
+    /// The hosts a diagram may be published to.
+    ///
+    /// Default: ["claude.ai"]
+    pub publish_hosts: Option<Vec<String>>,
+    /// Seconds a publish may take before it gives up.
+    ///
+    /// Default: 600
+    pub publish_timeout_secs: Option<u32>,
     /// Settings for diagram autocomplete suggestions.
     pub suggestions: Option<DiagramSuggestionsContent>,
 }

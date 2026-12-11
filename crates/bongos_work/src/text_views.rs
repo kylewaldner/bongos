@@ -1,4 +1,4 @@
-//! Two small views other crates open: a read-only buffer that follows a changing text, and a
+//! Small views other crates open: a read-only buffer, one that follows a changing text, and a
 //! file opened with the cursor on a line.
 
 use std::path::PathBuf;
@@ -76,6 +76,49 @@ pub fn open_following_text(
                 break;
             }
         }
+    })
+    .detach();
+}
+
+/// Opens `text` in a new read-only buffer titled `title`, then runs `then` once the tab is in the
+/// active pane. When the buffer cannot be made, a toast says so and `then` does not run.
+pub fn open_read_only_text(
+    workspace: &mut Workspace,
+    title: String,
+    text: String,
+    then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let buffer = project.update(cx, |project, cx| project.create_buffer(None, false, cx));
+    cx.spawn_in(window, async move |workspace, cx| {
+        let Ok(buffer) = buffer.await else {
+            workspace
+                .update(cx, |workspace, cx| {
+                    show_toast(workspace, format!("Could not open {title}"), cx)
+                })
+                .log_err();
+            return;
+        };
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_text(text, cx);
+            buffer.set_capability(Capability::ReadOnly, cx);
+        });
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let multi_buffer =
+                    cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title(title));
+                let editor = cx.new(|cx| {
+                    let mut editor =
+                        Editor::for_multibuffer(multi_buffer, Some(project), window, cx);
+                    editor.set_read_only(true);
+                    editor
+                });
+                workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+                then(workspace, window, cx);
+            })
+            .log_err();
     })
     .detach();
 }

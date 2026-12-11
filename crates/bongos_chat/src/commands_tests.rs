@@ -217,6 +217,8 @@ fn test_session_types_list_shipped_first() {
     write(&root.join("skills/model-routing/SKILL.md"), "skill\n");
     write(&root.join("broken/type.toml"), "schema = \n");
     std::fs::create_dir_all(root.join("empty")).unwrap();
+    // The seeded `publish` type is hidden from the pickers.
+    assert!(root.join("publish/type.toml").is_file());
     let names: Vec<String> = list_types(&root)
         .into_iter()
         .map(|(name, _)| name)

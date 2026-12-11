@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bongos_diagram_model::{Diagram, parse, render};
+use bongos_diagram_model::{Diagram, Published, parse, render};
 use fs::{FakeFs, PathEventKind};
 use gpui::{AppContext as _, Entity, Subscription, TestAppContext};
 use tempfile::TempDir;
@@ -184,6 +184,117 @@ async fn a_failed_write_keeps_the_edit_and_the_file(cx: &mut TestAppContext) {
     store.read_with(cx, |store, _| {
         assert_eq!(store.pending(&dir).len(), 1);
     });
+}
+
+fn published_record() -> Published {
+    Published {
+        url: Some("https://claude.ai/public/artifacts/flow".to_string()),
+        at: Some("2026-01-02T03:04:05Z".to_string()),
+        task: Some("t1".to_string()),
+        slug: Some("flow".to_string()),
+        ..Published::default()
+    }
+}
+
+fn published_of(path: &Path) -> Option<Published> {
+    let diagram = parse("test", &std::fs::read_to_string(path).unwrap()).unwrap();
+    diagram.bongos.and_then(|meta| meta.published)
+}
+
+#[gpui::test]
+async fn set_published_writes_and_clears_the_record_and_keeps_a_concurrent_edit(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path().to_path_buf();
+    let path = seed(&dir);
+    let (_fs, store) = new_store(cx);
+    // Another tool nudges `b` once, between the store's read and its write of the record.
+    let outside_writes = Arc::new(AtomicUsize::new(0));
+    store.update(cx, |store, _| {
+        let outside_writes = outside_writes.clone();
+        store.set_before_compare(Some(Arc::new(move |path: &Path| {
+            if outside_writes.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Ok(());
+            }
+            let mut diagram: Diagram =
+                parse("test", &std::fs::read_to_string(path)?).map_err(std::io::Error::other)?;
+            apply(&mut diagram, &nudge("b", 1)).map_err(std::io::Error::other)?;
+            std::fs::write(path, render(&diagram))
+        })));
+    });
+    // A canvas edit queued right after the record lands on top of it.
+    let (publish, canvas) = store.update(cx, |store, cx| {
+        (
+            store.edit_once(
+                &dir,
+                "flow",
+                vec![DiagramEdit::SetPublished(Some(published_record()))],
+                cx,
+            ),
+            store.edit(&dir, "flow", vec![nudge("a", 10)], cx),
+        )
+    });
+    publish.await.unwrap();
+    canvas.await.unwrap();
+    assert_eq!(published_of(&path), Some(published_record()));
+    assert_eq!(x_of(&path, "b"), 101, "the outside nudge survives");
+    assert_eq!(x_of(&path, "a"), 10, "the canvas edit survives");
+
+    store.update(cx, |store, _| store.set_before_compare(None));
+    store
+        .update(cx, |store, cx| {
+            store.edit_once(&dir, "flow", vec![DiagramEdit::SetPublished(None)], cx)
+        })
+        .await
+        .unwrap();
+    assert_eq!(published_of(&path), None);
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("published")
+    );
+    assert_eq!((x_of(&path, "a"), x_of(&path, "b")), (10, 101));
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| assert!(store.pending(&dir).is_empty()));
+}
+
+#[gpui::test]
+async fn a_set_published_whose_write_fails_errs_and_leaves_the_file(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path().to_path_buf();
+    let path = seed(&dir);
+    let before = std::fs::read(&path).unwrap();
+    let (_fs, store) = new_store(cx);
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(|_: &Path| {
+            Err(std::io::Error::other("the disk went away"))
+        })));
+    });
+    let result = store
+        .update(cx, |store, cx| {
+            store.edit_once(
+                &dir,
+                "flow",
+                vec![DiagramEdit::SetPublished(Some(published_record()))],
+                cx,
+            )
+        })
+        .await;
+    assert!(matches!(result, Err(WriteFailure::Write(_))), "{result:?}");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the file is unchanged"
+    );
+    let mut names: Vec<_> = std::fs::read_dir(diagrams_dir(&dir))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["flow.canvas"], "no temporary file is left");
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| assert!(store.pending(&dir).is_empty()));
 }
 
 #[gpui::test]

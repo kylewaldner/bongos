@@ -13,7 +13,7 @@ use std::fmt;
 
 use bongos_diagram_model::{
     CodeBinding, Diagram, DiagramKind, DiagramMeta, Direction, Edge, EdgeMeta, EdgeStyle, Kind,
-    Node, NodeMeta, NodeRole,
+    Node, NodeMeta, NodeRole, Published,
 };
 use serde_json::Number;
 
@@ -94,6 +94,9 @@ pub enum DiagramEdit {
     },
     /// Sets or clears what the whole diagram is for.
     SetDiagramKind { kind: Option<DiagramKind> },
+    /// Sets or clears where the diagram was last published (`bongos.published`). A publish is not
+    /// a change to the canvas: it is written on its own, never recorded in the undo history.
+    SetPublished(Option<Published>),
     /// Adds back a box that was removed, with every key it had. Fails when its id is taken.
     Restore(Node),
     /// Adds back an arrow that was removed, with every key it had. Fails when its id is taken or
@@ -392,6 +395,19 @@ pub fn apply(diagram: &mut Diagram, edit: &DiagramEdit) -> Result<(), EditError>
                 }
             }
         },
+        DiagramEdit::SetPublished(published) => match published {
+            Some(published) => {
+                diagram
+                    .bongos
+                    .get_or_insert_with(Default::default)
+                    .published = Some(published.clone())
+            }
+            None => {
+                if let Some(meta) = &mut diagram.bongos {
+                    meta.published = None;
+                }
+            }
+        },
         DiagramEdit::Restore(restored) => {
             if diagram.nodes.iter().any(|node| node.id == restored.id) {
                 return Err(EditError::Taken(restored.id.clone()));
@@ -686,6 +702,13 @@ pub fn invert(edit: &DiagramEdit, before: &Diagram) -> Vec<DiagramEdit> {
                 kind.is_some(),
                 DiagramEdit::SetDiagramKind { kind: old },
             )
+        }
+        DiagramEdit::SetPublished(published) => {
+            let old = before
+                .bongos
+                .as_ref()
+                .and_then(|meta| meta.published.clone());
+            diagram_inverse(before, published.is_some(), DiagramEdit::SetPublished(old))
         }
         DiagramEdit::RenameNote { old, .. } => invert_rename(before, old),
         DiagramEdit::AddNode(added) | DiagramEdit::Restore(added) => {

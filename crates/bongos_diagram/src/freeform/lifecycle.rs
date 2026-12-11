@@ -16,6 +16,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use bongos_diagram_model::{Diagram, DiagramKind, Direction, parse, render};
+use bongos_work::WorkStore;
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::NOTES_DIR;
 use gpui::{AnyElement, App, AppContext as _, Context, Div, Window};
 use settings::{DiagramDirection, Settings as _};
@@ -27,6 +29,7 @@ use crate::freeform::commit;
 use crate::notes::note_file;
 use crate::open::{self, Listed, NO_TASK_MESSAGE};
 use crate::store::DiagramStore;
+use crate::store::artifacts::DIAGRAM_AUTHOR;
 use crate::store::disk;
 use crate::store::edit::DiagramEdit;
 use crate::view::DiagramView;
@@ -216,8 +219,43 @@ pub fn write_new_freeform(
 /// The notes under `notes/<slug>/` are copied to `notes/<new>/` first, each through [`write_new`],
 /// and the canvas last, naming the copies. A crash in between leaves stray notes at most, never a
 /// canvas whose notes are missing. A note that is not under the folder of the diagram is shared,
-/// not copied, and the copy keeps naming it.
+/// not copied, and the copy keeps naming it. The copy forgets where the diagram was published: its
+/// canvas is written once, without the record, so it never names the original's page.
 pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
+    copy_diagram_hiding(task_dir, slug, &mut |_| Ok(()))
+}
+
+/// The notes a copy of the diagram `slug` copies: those the canvas on disk names under
+/// `notes/<slug>/` whose file exists. They are what a copy must hide when their originals are
+/// human-only, whatever the open view shows.
+pub fn copied_notes(task_dir: &Path, slug: &str) -> io::Result<Vec<String>> {
+    let text = std::fs::read_to_string(disk::canvas_path(task_dir, slug))?;
+    let source = parse(slug, &text).map_err(io::Error::other)?;
+    let prefix = format!("{NOTES_DIR}/{slug}/");
+    let mut notes: Vec<String> = Vec::new();
+    for note in crate::store::artifacts::box_notes(&source) {
+        let exists = note_file(task_dir, &note).is_some_and(|file| file.is_file());
+        if note.starts_with(&prefix) && exists && !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    Ok(notes)
+}
+
+/// The slug [`copy_diagram`] would give the copy of `slug` now.
+pub fn preview_copy_slug(task_dir: &Path, slug: &str) -> io::Result<String> {
+    Ok(first_free(&format!("{slug}-copy"), &taken_slugs(task_dir)?))
+}
+
+/// [`copy_diagram`] that calls `hide` with the slug of the copy before anything of that copy is
+/// written, so the manifest can hide the copies of what is human-only before any file exists. An
+/// error of `hide` stops the copy before it writes. A slug that is then taken is hidden for
+/// nothing: `hide` runs again for the next one.
+pub fn copy_diagram_hiding(
+    task_dir: &Path,
+    slug: &str,
+    hide: &mut dyn FnMut(&str) -> io::Result<()>,
+) -> io::Result<String> {
     let text = std::fs::read_to_string(disk::canvas_path(task_dir, slug))?;
     let source = parse(slug, &text).map_err(io::Error::other)?;
     let old_prefix = format!("{NOTES_DIR}/{slug}/");
@@ -226,10 +264,12 @@ pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
         &format!("{slug}-copy"),
         &mut |_| {},
         &mut |new_slug| {
+            hide(new_slug)?;
             let new_prefix = format!("{NOTES_DIR}/{new_slug}/");
             let mut copy = source.clone();
             if let Some(meta) = copy.bongos.as_mut() {
                 meta.title = meta.title.as_ref().map(|title| format!("{title} copy"));
+                meta.published = None;
             }
             // Each source note is copied once per attempt; boxes sharing a note share the copy.
             let mut copied: HashMap<String, String> = HashMap::new();
@@ -364,8 +404,46 @@ pub fn duplicate(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
     };
     let (row, task_dir) = view.read_with(cx, |view, _| (view.row(), view.task_dir().clone()));
     let dir = task_dir.clone();
-    let write = cx.background_spawn(async move { copy_diagram(&dir, &row.slug) });
+    let source = row.slug.clone();
     let task_id = view.read(cx).row().task_id;
+    // The copy is as private as the original: what the original hides is hidden for the copy's
+    // slug, and that write is awaited, before the first file of the copy is written. The slug is
+    // chosen here; the copy writes only under it and fails if it was taken meanwhile.
+    let write = cx.spawn({
+        let task_id = task_id.clone();
+        async move |_, cx| {
+            let chosen = preview_copy_slug(&dir, &row.slug)?;
+            let source_notes = copied_notes(&dir, &row.slug)?;
+            let hidden = cx.update(|cx| {
+                let work = WorkStore::global(cx)?;
+                crate::store::artifacts::inherit_human_only(
+                    &work,
+                    WorkContext::new(DIAGRAM_AUTHOR, bongos_work_model::now()),
+                    &task_id,
+                    &source,
+                    &chosen,
+                    &source_notes,
+                    cx,
+                )
+            });
+            if let Some(hidden) = hidden {
+                hidden.await.map_err(|error| {
+                    io::Error::other(format!("{chosen} is not hidden: {error}"))
+                })?;
+            }
+            let (dir, slug) = (dir.clone(), row.slug.clone());
+            cx.background_spawn(async move {
+                copy_diagram_hiding(&dir, &slug, &mut |new_slug| {
+                    if new_slug == chosen {
+                        Ok(())
+                    } else {
+                        Err(io::Error::from(io::ErrorKind::AlreadyExists))
+                    }
+                })
+            })
+            .await
+        }
+    });
     finish(task_id, task_dir, write, "copy", window, cx);
 }
 

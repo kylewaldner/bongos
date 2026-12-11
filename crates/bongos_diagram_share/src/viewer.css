@@ -1,0 +1,20 @@
+html, body { margin: 0; height: 100%; }
+body { background: var(--bd-label-background); color: var(--bd-text); font: 14px system-ui, sans-serif; overflow: hidden; }
+#bd-stage { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
+#bd-stage.dragging { cursor: grabbing; }
+#bd-stage > svg { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; }
+rect.box[data-id] { cursor: pointer; }
+rect.box[data-id]:hover { stroke: var(--bd-selection); }
+rect.box[data-id]:focus, rect.box.selected { outline: none; stroke: var(--bd-selection); stroke-width: 2; }
+#bd-panel { position: absolute; top: 0; right: 0; bottom: 0; width: 22rem; max-width: 90%; box-sizing: border-box; padding: 1rem; overflow: auto; background: var(--bd-box-fill); color: var(--bd-text); border-left: 1px solid var(--bd-border); }
+#bd-panel[hidden] { display: none; }
+#bd-panel h2 { margin: 0 2rem 0.5rem 0; font-size: 1.1rem; }
+#bd-close { position: absolute; top: 0.5rem; right: 0.5rem; background: none; border: 1px solid var(--bd-border); color: var(--bd-text); border-radius: 4px; cursor: pointer; }
+#bd-panel a { color: var(--bd-selection); }
+.bd-binding { font-family: ui-monospace, monospace; margin-bottom: 0.75rem; }
+.bd-text { white-space: pre-wrap; margin-bottom: 0.75rem; }
+.bd-section { border-top: 1px solid var(--bd-border); padding-top: 0.5rem; margin-top: 0.5rem; }
+.bd-section h3 { margin: 0 0 0.25rem 0; font-size: 0.95rem; }
+.bd-body { white-space: pre-wrap; }
+.bd-section.agent-section { border-left: 3px solid var(--bd-badge); padding-left: 0.5rem; }
+.agent-badge { display: inline-block; margin-left: 0.5rem; padding: 0 0.4rem; border-radius: 3px; background: var(--bd-badge); color: var(--bd-box-fill); font-size: 0.75rem; font-weight: normal; }

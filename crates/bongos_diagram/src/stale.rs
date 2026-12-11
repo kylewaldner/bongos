@@ -449,7 +449,7 @@ impl DiagramView {
         self.stale.after_read = hook;
     }
 
-    pub(super) fn code_root(&self, cx: &App) -> Option<PathBuf> {
+    pub(crate) fn code_root(&self, cx: &App) -> Option<PathBuf> {
         self.stale
             .code_root
             .clone()

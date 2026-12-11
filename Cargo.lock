@@ -2534,6 +2534,7 @@ dependencies = [
  "anyhow",
  "bongos_chat",
  "bongos_diagram_model",
+ "bongos_diagram_share",
  "bongos_emacs",
  "bongos_isearch",
  "bongos_isearch_model",
@@ -2580,10 +2581,20 @@ version = "0.1.0"
 dependencies = [
  "bongos_isearch_model",
  "bongos_review_model",
+ "chrono",
  "dugong",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_diagram_share"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
