@@ -497,7 +497,10 @@ impl PickerDelegate for SessionDelegate {
     }
 
     fn placeholder_text(&self, _: &mut Window, _: &mut App) -> Arc<str> {
-        self.core.prompt.borrow().to_string().into()
+        match (&self.core.default, self.core.default_as_placeholder) {
+            (Some(default), true) => default.as_str().into(),
+            _ => self.core.prompt.borrow().to_string().into(),
+        }
     }
 
     fn prompt_label(&self, _: &App) -> Option<SharedString> {
