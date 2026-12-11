@@ -448,6 +448,7 @@ async fn the_status_item_shows_the_mode_line_of_the_active_editor(cx: &mut TestA
     let (editor, cx) = open_editor(cx, true, "prompts.txt", THREE).await;
     let status = cx.update(|_, cx| cx.new(|_| PromptsModeLine::new()));
     assert_eq!(status.read_with(cx, |status, cx| status.text(cx)), None);
+    assert!(!status.read_with(cx, |status, cx| status.is_shown(cx)));
     status.update_in(cx, |status, window, cx| {
         status.set_active_pane_item(Some(&editor), window, cx)
     });
@@ -457,6 +458,7 @@ async fn the_status_item_shows_the_mode_line_of_the_active_editor(cx: &mut TestA
             .as_deref(),
         Some("prompt 1/4 · pending · auto-submit on")
     );
+    assert!(status.read_with(cx, |status, cx| status.is_shown(cx)));
     move_to(&editor, 4, cx);
     assert_eq!(
         status
@@ -467,6 +469,15 @@ async fn the_status_item_shows_the_mode_line_of_the_active_editor(cx: &mut TestA
     set_enabled(cx, false);
     cx.run_until_parked();
     assert_eq!(status.read_with(cx, |status, cx| status.text(cx)), None);
+    assert!(!status.read_with(cx, |status, cx| status.is_shown(cx)));
+}
+
+#[test]
+fn the_mode_line_is_muted_status_text() {
+    assert_eq!(
+        crate::mode_line::mode_line_tone(),
+        workspace::StatusTone::Muted
+    );
 }
 
 #[gpui::test]
@@ -477,6 +488,7 @@ async fn the_status_item_is_empty_for_a_plain_editor(cx: &mut TestAppContext) {
         status.set_active_pane_item(Some(&editor), window, cx)
     });
     assert_eq!(status.read_with(cx, |status, cx| status.text(cx)), None);
+    assert!(!status.read_with(cx, |status, cx| status.is_shown(cx)));
 }
 
 #[gpui::test]

@@ -1,12 +1,15 @@
 use editor::Editor;
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, WeakEntity,
-    Window, div,
+    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, Styled,
+    Subscription, WeakEntity, Window, div,
 };
 use language::LanguageName;
 use settings::Settings as _;
-use ui::{Button, ButtonCommon, Clickable, FluentBuilder, LabelSize, Tooltip};
-use workspace::{HideStatusItem, StatusBarSettings, StatusItemView, Workspace, item::ItemHandle};
+use ui::{ButtonCommon, Clickable, FluentBuilder, Tooltip};
+use workspace::{
+    HideStatusItem, StatusBarSettings, StatusItemView, StatusText, StatusTone, Workspace,
+    item::ItemHandle, status_button,
+};
 
 use crate::{LanguageSelector, Toggle};
 
@@ -45,16 +48,20 @@ impl Render for ActiveBufferLanguage {
             return div().hidden();
         }
 
-        div().when_some(self.active_language.as_ref(), |el, active_language| {
-            let active_language_text = if let Some(active_language_text) = active_language {
-                active_language_text.to_string()
-            } else {
-                "Unknown".to_string()
-            };
+        div().debug_selector(|| "change-language".into()).when_some(
+            self.active_language.as_ref(),
+            |el, active_language| {
+                let active_language_text = if let Some(active_language_text) = active_language {
+                    active_language_text.to_string()
+                } else {
+                    "Unknown".to_string()
+                };
 
-            el.child(
-                Button::new("change-language", active_language_text)
-                    .label_size(LabelSize::Small)
+                el.child(
+                    status_button(
+                        "change-language",
+                        StatusText::new(active_language_text, StatusTone::Muted),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(workspace) = this.workspace.upgrade() {
                             workspace.update(cx, |workspace, cx| {
@@ -63,8 +70,9 @@ impl Render for ActiveBufferLanguage {
                         }
                     }))
                     .tooltip(|_window, cx| Tooltip::for_action("Select Language", &Toggle, cx)),
-            )
-        })
+                )
+            },
+        )
     }
 }
 
@@ -85,6 +93,10 @@ impl StatusItemView for ActiveBufferLanguage {
         }
 
         cx.notify();
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        StatusBarSettings::get_global(cx).active_language_button && self.active_language.is_some()
     }
 
     fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {

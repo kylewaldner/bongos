@@ -19,11 +19,12 @@ pub enum BadgeKind {
     Unverified,
     Checks,
     Pr,
+    Inbox,
 }
 
 impl BadgeKind {
     /// Every kind, in vocabulary order.
-    pub const ALL: [BadgeKind; 8] = [
+    pub const ALL: [BadgeKind; 9] = [
         BadgeKind::NeedsYou,
         BadgeKind::Blocked,
         BadgeKind::Stale,
@@ -32,6 +33,7 @@ impl BadgeKind {
         BadgeKind::Unverified,
         BadgeKind::Checks,
         BadgeKind::Pr,
+        BadgeKind::Inbox,
     ];
 
     /// The fixed color of the kind, resolved from the theme at render time.
@@ -45,6 +47,7 @@ impl BadgeKind {
             BadgeKind::Unverified => Color::Error,
             BadgeKind::Checks => Color::Muted,
             BadgeKind::Pr => Color::Info,
+            BadgeKind::Inbox => Color::Info,
         }
     }
 
@@ -56,7 +59,7 @@ impl BadgeKind {
             BadgeKind::Waiting => Some("waiting"),
             BadgeKind::Healed => Some("healed"),
             BadgeKind::Unverified => Some("unverified"),
-            BadgeKind::Checks | BadgeKind::Pr => None,
+            BadgeKind::Checks | BadgeKind::Pr | BadgeKind::Inbox => None,
         }
     }
 }
@@ -124,6 +127,22 @@ impl Badge {
         }
     }
 
+    /// `N need you`, the attention pill.
+    pub fn need_you(count: u64) -> Self {
+        Self {
+            kind: BadgeKind::NeedsYou,
+            count: Some(count),
+        }
+    }
+
+    /// `inbox N`, or `inbox 99+` above 99.
+    pub fn inbox(count: u64) -> Self {
+        Self {
+            kind: BadgeKind::Inbox,
+            count: Some(count),
+        }
+    }
+
     pub fn kind(&self) -> BadgeKind {
         self.kind
     }
@@ -131,6 +150,9 @@ impl Badge {
     pub fn label(&self) -> SharedString {
         match (self.kind, self.count) {
             (BadgeKind::Checks, Some(n)) => format!("checks {n}").into(),
+            (BadgeKind::NeedsYou, Some(n)) => format!("{n} need you").into(),
+            (BadgeKind::Inbox, Some(n)) if n > 99 => "inbox 99+".into(),
+            (BadgeKind::Inbox, Some(n)) => format!("inbox {n}").into(),
             (_, Some(n)) => n.to_string().into(),
             (kind, None) => kind.fixed_word().unwrap_or_default().into(),
         }
@@ -197,6 +219,9 @@ impl Component for Badge {
             ),
             single_example("Checks", Badge::checks(2).into_any_element()),
             single_example("Number", Badge::number(941).into_any_element()),
+            single_example("Need you", Badge::need_you(2).into_any_element()),
+            single_example("Inbox", Badge::inbox(14).into_any_element()),
+            single_example("Inbox, capped", Badge::inbox(100).into_any_element()),
         ];
 
         example_group(examples).vertical().into_any_element()
