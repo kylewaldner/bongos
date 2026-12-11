@@ -614,7 +614,14 @@ impl<D: PickerDelegate> Picker<D> {
         // The input line comes after the list: the list is a deferred box above this line, so
         // the line is the last in-flow child.
         let input_line = strip_input(count, prompt, editor, line_height);
-        let list_box = strip_list(list, detail, self.minibuffer.list_bounds.clone(), cx);
+        let list_box = strip_list(
+            list,
+            detail,
+            self.minibuffer.list_bounds.clone(),
+            line_height,
+            window,
+            cx,
+        );
 
         let list_bounds = self.minibuffer.list_bounds.clone();
         self.with_minibuffer_actions(v_flex(), cx)
