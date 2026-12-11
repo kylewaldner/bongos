@@ -38,7 +38,6 @@ gpui = { workspace = true, features = ["test-support"] }
 menu.workspace = true
 picker = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
-remote_connection = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tab_switcher = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
