@@ -90,6 +90,77 @@ const KEPT_ACTIONS: &[&str] = &[
     "zed::ReloadExtensions",
 ];
 
+/// Names removed by the Zed leftovers removal, one slice per removal step. An entry ending in `::` is a
+/// namespace: every action in it is removed. Each step fills only its own slice.
+const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
+    // Step 3: the three bongos themes.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 4: the icon theme choice.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 5: the icon theme setting and its readers.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 6: Import Zed Settings.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 7: the remote ways in from the app and command line.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 8: recent projects trimmed to local projects.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 9: the callers of the remote connection crates.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 10: the remote connection and remote server crates.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 11: the Jupyter REPL crate and its commands.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 12: the jupyter and repl settings.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 13: Zed documentation links in the app crate and starter files.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 14: Zed links and buttons in the theme selector, debugger panel and Python banner.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 15: Zed links in workspace, editor, client, settings, project, release channel and remote.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 16: the extension marketplace buttons.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 17: dead settings rows.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 18: settings keys of removed features.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 19: dead commands.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 20: the zed action namespace renamed to bongos.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 21: what other programs see.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 22: the keyring label.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 23: Zed in the font aliases, edit prediction line and create-skill skill.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 24: Zed in log messages and other remaining text.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+];
+
 #[gpui::test]
 async fn available_actions(cx: &mut TestAppContext) {
     init_keymap_test(cx);
@@ -102,6 +173,15 @@ async fn available_actions(cx: &mut TestAppContext) {
             let flat = name.replace('_', "").to_lowercase();
             if REMOVED_NAMESPACES.contains(&namespace)
                 || REMOVED_ACTIONS.contains(name)
+                || REMOVED_BY_ZED_LEFTOVERS
+                    .iter()
+                    .flat_map(|slice| slice.iter())
+                    .any(|removed| match removed.strip_suffix("::") {
+                        Some(removed_namespace) => {
+                            namespace == removed_namespace || name.starts_with(removed)
+                        }
+                        None => name == removed,
+                    })
                 || REMOVED_WORDS.iter().any(|word| flat.contains(word))
             {
                 offenders.push(*name);

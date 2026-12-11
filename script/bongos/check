@@ -48,6 +48,8 @@ fi
 
 run_check hosts "$here/check-hosts"
 
+run_check strings-self-test "$here/check-strings" --self-test
+
 run_check strings "$here/check-strings"
 
 run_check licenses "$BONGOS_ROOT/script/check-licenses"
