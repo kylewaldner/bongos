@@ -9432,7 +9432,8 @@ pub async fn apply_restored_multiworkspace_state(
         let mut resolved_groups: Vec<SerializedProjectGroupState> = Vec::new();
         for serialized in project_groups.iter().cloned() {
             let SerializedProjectGroupState { key, expanded } = serialized.into_restored_state();
-            if key.path_list().paths().is_empty() {
+            if key.path_list().paths().is_empty() || key.host().is_some() {
+                // Remote groups are skipped, never deleted from the database.
                 continue;
             }
             let mut resolved_paths = Vec::new();

@@ -286,8 +286,9 @@ pub fn init(cx: &mut App) {
                 cx.defer(move |cx| {
                     multi_workspace
                         .update(cx, |multi_workspace, window, cx| {
-                            let window_project_groups: Vec<ProjectGroupKey> =
+                            let mut window_project_groups: Vec<ProjectGroupKey> =
                                 multi_workspace.project_group_keys();
+                            window_project_groups.retain(|k| k.host().is_none());
 
                             let workspace = multi_workspace.workspace().clone();
                             workspace.update(cx, |workspace, cx| {
