@@ -244,7 +244,7 @@ async fn test_save_debug_scenario_to_file(executor: BackgroundExecutor, cx: &mut
                 .selections
                 .newest::<Point>(&editor.display_snapshot(cx))
                 .head(),
-            Point::new(5, 2)
+            Point::new(2, 2)
         )
     });
 
