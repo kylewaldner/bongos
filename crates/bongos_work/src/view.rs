@@ -563,11 +563,12 @@ fn add_task(
     let shape = derive::shape(task, tree);
     let mut title = Line::new(key.clone(), LineKind::Title, group_name(task));
     let mut details: Vec<String> = Vec::new();
+    let mut marks = None;
     match shape {
         Shape::Group => {
             let roll = rollup(task, tree, needs_set);
+            marks = Some(RollupMarks::of(&roll));
             title.progress = Some((roll.done, roll.total));
-            title.rollup = Some(RollupMarks::of(&roll));
             title.disclosure = Some(
                 key.as_ref()
                     .is_some_and(|key| inputs.expanded.contains(key)),
@@ -608,11 +609,9 @@ fn add_task(
         level.groups.insert(key.clone(), shape == Shape::Group);
     }
     level.lines.push(title);
-    level.lines.push(Line::new(
-        key.clone(),
-        LineKind::Detail,
-        details.join(" · "),
-    ));
+    let mut detail = Line::new(key.clone(), LineKind::Detail, details.join(" · "));
+    detail.rollup = marks;
+    level.lines.push(detail);
     if let Some(key) = &key
         && inputs.expanded.contains(key)
     {
@@ -835,13 +834,14 @@ fn add_activity(
         title.trailing = age_text(inputs.now, time);
     }
     title.progress = Some((total.done, total.total));
-    title.rollup = Some(RollupMarks::of(&total));
     title.disclosure = Some(inputs.expanded.contains(&key));
     level.groups.insert(key.clone(), true);
     level.lines.push(title);
-    level.lines.push(Line::new(
+    let mut detail = Line::new(
         Some(key),
         LineKind::Detail,
         format!("one-offs, {}", rollup_text(&total)),
-    ));
+    );
+    detail.rollup = Some(RollupMarks::of(&total));
+    level.lines.push(detail);
 }

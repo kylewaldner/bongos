@@ -757,6 +757,9 @@ fn detail_text(line: &Line, quiet_color: Color) -> AnyElement {
         .into_any_element()
 }
 
+/// The text an activity's detail line starts with, before its roll-up.
+const ONEOFFS_PREFIX: &str = "one-offs, ";
+
 /// Splits `text`, which starts with the roll-up `done/total`, its `, N blocked` and its
 /// `, N needs you`, into colored pieces. `None` when the text does not have that shape.
 fn rollup_segments(
@@ -766,6 +769,10 @@ fn rollup_segments(
 ) -> Option<Vec<(String, Color)>> {
     let mut rest = text;
     let mut segments = Vec::new();
+    if let Some(after) = rest.strip_prefix(ONEOFFS_PREFIX) {
+        segments.push((ONEOFFS_PREFIX.to_string(), quiet_color));
+        rest = after;
+    }
     let progress = format!("{}/{}", marks.done, marks.total);
     let mut pieces = vec![(progress, quiet_color)];
     if marks.blocked > 0 {
@@ -1017,4 +1024,50 @@ fn dump_view(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         Err(error) => format!("Could not write the Work view: {error}"),
     };
     show_toast(workspace, message, cx);
+}
+
+#[cfg(test)]
+mod rollup_segment_tests {
+    use super::*;
+
+    fn marks(done: usize, total: usize, blocked: usize, needs_you: usize) -> RollupMarks {
+        RollupMarks {
+            done,
+            total,
+            blocked,
+            needs_you,
+        }
+    }
+
+    #[test]
+    fn colors_blocked_and_needs_you_and_keeps_the_text() {
+        let text = "2/5, 1 blocked, 3 needs you · LIN-1";
+        let segments = rollup_segments(text, &marks(2, 5, 1, 3), Color::Muted).unwrap();
+        assert_eq!(
+            segments,
+            vec![
+                ("2/5".to_string(), Color::Muted),
+                (", 1 blocked".to_string(), Color::Error),
+                (", 3 needs you".to_string(), Color::Warning),
+                (" · LIN-1".to_string(), Color::Muted),
+            ]
+        );
+        let joined: String = segments.into_iter().map(|(text, _)| text).collect();
+        assert_eq!(joined, text);
+    }
+
+    #[test]
+    fn handles_the_one_offs_prefix() {
+        let text = "one-offs, 0/2, 2 blocked";
+        let segments = rollup_segments(text, &marks(0, 2, 2, 0), Color::Muted).unwrap();
+        assert_eq!(segments[0], ("one-offs, ".to_string(), Color::Muted));
+        assert_eq!(segments[2], (", 2 blocked".to_string(), Color::Error));
+        let joined: String = segments.into_iter().map(|(text, _)| text).collect();
+        assert_eq!(joined, text);
+    }
+
+    #[test]
+    fn falls_back_when_the_text_does_not_match() {
+        assert!(rollup_segments("other", &marks(1, 2, 0, 0), Color::Muted).is_none());
+    }
 }
