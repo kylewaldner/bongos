@@ -25,6 +25,8 @@ fn settings() -> AuthoritySettings {
     AuthoritySettings {
         enabled: true,
         retry_default: RetryPolicy::default(),
+        fresh_seconds: 10,
+        refresh_interval_seconds: 60,
     }
 }
 

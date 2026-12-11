@@ -2867,12 +2867,16 @@
   },
   // Project authority: who may write a project's state. While it is off, nothing here is used.
   // The retry values are the defaults for a refused write; a project's `state.retry_max`,
-  // `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win.
+  // `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win. A value fetched from the
+  // remote within `fresh_seconds` is shown as remote, an older one as cache; the cache is
+  // refreshed from the remote every `refresh_interval_seconds`.
   "project_authority": {
     "enabled": false,
     "retry_max": 5,
     "retry_base_delay_ms": 200,
     "retry_max_delay_ms": 5000,
+    "fresh_seconds": 10,
+    "refresh_interval_seconds": 60,
   },
   "chats": {
     // Whether chat sessions are on. While they are off, bongos neither indexes
