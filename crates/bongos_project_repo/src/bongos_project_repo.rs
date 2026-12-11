@@ -71,7 +71,9 @@ pub use authority::{
     RemoteLanding, RemoteMain, RetryWaiter, SharedLocks, SharedState, SharedWrites, StateError,
     SwapOutcome, Swapped, Versioned, swap_with_retry,
 };
-pub use authority_settings::AuthoritySettings;
+pub use authority_settings::{
+    AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_REFRESH_INTERVAL_SECONDS,
+};
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
     DRIVE_FAILURE_SENTENCE, LAST_SNAPSHOT_KEY, NOT_BACKED_UP_NO_REMOTE, PUSH_TIMEOUT, PushResult,

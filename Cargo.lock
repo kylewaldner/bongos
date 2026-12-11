@@ -2307,9 +2307,11 @@ dependencies = [
  "futures 0.3.32",
  "gpui",
  "log",
+ "parking_lot",
  "serde",
  "tempfile",
  "toml 0.8.23",
+ "util",
  "uuid",
 ]
 

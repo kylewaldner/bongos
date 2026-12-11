@@ -10,7 +10,16 @@ pub struct AuthoritySettings {
     pub enabled: bool,
     /// The retry policy of a project that sets none of its own.
     pub retry_default: RetryPolicy,
+    /// How many seconds after a fetch a value still counts as read from the remote.
+    pub fresh_seconds: u64,
+    /// How many seconds pass between two automatic refreshes of the cache; at least one.
+    pub refresh_interval_seconds: u64,
 }
+
+/// The default of `fresh_seconds`.
+pub const DEFAULT_FRESH_SECONDS: u64 = 10;
+/// The default of `refresh_interval_seconds`.
+pub const DEFAULT_REFRESH_INTERVAL_SECONDS: u64 = 60;
 
 /// A retry policy from raw numbers, made sane: the base delay is at least one millisecond and
 /// the max delay is at least the base delay.
@@ -45,6 +54,11 @@ impl Settings for AuthoritySettings {
                     .retry_max_delay_ms
                     .unwrap_or(millis(defaults.max_delay)),
             ),
+            fresh_seconds: settings.fresh_seconds.unwrap_or(DEFAULT_FRESH_SECONDS),
+            refresh_interval_seconds: settings
+                .refresh_interval_seconds
+                .unwrap_or(DEFAULT_REFRESH_INTERVAL_SECONDS)
+                .max(1),
         }
     }
 }
@@ -73,6 +87,21 @@ mod tests {
         let settings = AuthoritySettings::from_settings(&content);
         assert!(!settings.enabled);
         assert_eq!(settings.retry_default, RetryPolicy::default());
+        assert_eq!(settings.fresh_seconds, DEFAULT_FRESH_SECONDS);
+        assert_eq!(
+            settings.refresh_interval_seconds,
+            DEFAULT_REFRESH_INTERVAL_SECONDS
+        );
+    }
+
+    #[test]
+    fn freshness_and_refresh_interval_are_taken_and_the_interval_is_never_zero() {
+        let settings = settings_from(
+            r#"{ "project_authority": { "enabled": true, "fresh_seconds": 30,
+                 "refresh_interval_seconds": 0 } }"#,
+        );
+        assert_eq!(settings.fresh_seconds, 30);
+        assert_eq!(settings.refresh_interval_seconds, 1);
     }
 
     #[test]

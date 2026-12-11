@@ -164,6 +164,21 @@ impl RemoteStore {
         }
     }
 
+    /// The handoff number this store reads and writes under.
+    pub fn handoff(&self) -> u64 {
+        self.inner.config.handoff
+    }
+
+    /// Fetches every record of the remote's state: each ref that names a record of this
+    /// schema, with its commit and body. Records of another handoff, unreadable records and
+    /// refs that are not records are left out. Nothing local but the fetched copies changes.
+    pub fn fetch_all(&self) -> Task<Result<Vec<(RecordKey, Versioned)>, StateError>> {
+        let inner = self.inner.clone();
+        self.inner
+            .executor
+            .spawn(async move { inner.fetch_all().await })
+    }
+
     /// The entries of `engine`'s ledger, oldest first, in first-parent order. Entries written
     /// under another handoff are left out.
     pub fn read_ledger(&self, engine: EngineId) -> Task<Result<Vec<String>, StateError>> {
@@ -297,6 +312,34 @@ impl Inner {
             }
         }
         Ok(fresh)
+    }
+
+    async fn fetch_all(&self) -> Result<Vec<(RecordKey, Versioned)>, StateError> {
+        let remote = self.fetch().await?;
+        let mut present: Vec<(RecordKey, String)> = remote
+            .into_iter()
+            .filter_map(|(name, commit)| Some((RecordKey::parse_ref(&name)?, commit)))
+            .collect();
+        if present.is_empty() {
+            return Ok(Vec::new());
+        }
+        present.sort_by_key(|(key, _)| key.ref_name());
+        let commits: Vec<String> = present.iter().map(|(_, commit)| commit.clone()).collect();
+        let records = self.load(&commits).await?;
+        Ok(present
+            .into_iter()
+            .zip(records)
+            .filter_map(|((key, commit), record)| {
+                let record = record.filter(|record| record.handoff == self.config.handoff)?;
+                Some((
+                    key,
+                    Versioned {
+                        version: commit,
+                        body: record.body,
+                    },
+                ))
+            })
+            .collect())
     }
 
     /// The meta commit of `remote` after checking that it exists, is readable by this schema
