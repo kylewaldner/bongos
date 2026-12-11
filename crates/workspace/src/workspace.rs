@@ -1757,9 +1757,9 @@ impl Workspace {
         let status_bar = cx.new(|cx| {
             let mut status_bar =
                 StatusBar::new(&center_pane.clone(), multi_workspace.clone(), window, cx);
-            status_bar.add_left_item(left_dock_buttons, window, cx);
-            status_bar.add_right_item(right_dock_buttons, window, cx);
-            status_bar.add_right_item(bottom_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::LeftDock, left_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::RightDock, right_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::BottomDock, bottom_dock_buttons, window, cx);
             status_bar
         });
 
