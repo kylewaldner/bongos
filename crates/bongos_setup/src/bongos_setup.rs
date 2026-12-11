@@ -7,6 +7,7 @@ mod controls;
 mod flow;
 mod general;
 mod settings;
+pub mod startup;
 
 pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SetupToast, action_types, setup};
 pub use apply::{
@@ -39,5 +40,7 @@ mod apply_tests;
 mod flow_tests;
 #[cfg(test)]
 mod general_tests;
+#[cfg(test)]
+mod startup_tests;
 #[cfg(test)]
 mod tests;
