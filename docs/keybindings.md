@@ -66,6 +66,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `diagram::RevealFiles` (`d f`) | `ctrl-c d f` / `ctrl-c d f` | `ctrl-k b d f`, `space d f` / `cmd-k b d f`, `space d f` | `ctrl-k b d f` / `cmd-k b d f` |
 | `diagram::SendToChat` (`d c`) | `ctrl-c d c` / `ctrl-c d c` | `ctrl-k b d c`, `space d c` / `cmd-k b d c`, `space d c` | `ctrl-k b d c` / `cmd-k b d c` |
 | `diagram::ToggleHumanOnly` (`d h`) | `ctrl-c d h` / `ctrl-c d h` | `ctrl-k b d h`, `space d h` / `cmd-k b d h`, `space d h` | `ctrl-k b d h` / `cmd-k b d h` |
+| `diagram::ToggleSuggestions` (`d s`) | `ctrl-c d s` / `ctrl-c d s` | `ctrl-k b d s`, `space d s` / `cmd-k b d s`, `space d s` | `ctrl-k b d s` / `cmd-k b d s` |
 
 ## graph
 
