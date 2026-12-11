@@ -2298,6 +2298,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_authority"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "serde",
+ "tempfile",
+ "toml 0.8.23",
+ "uuid",
+]
+
+[[package]]
 name = "bongos_avy"
 version = "0.1.0"
 dependencies = [

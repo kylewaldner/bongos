@@ -1,0 +1,511 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bongos_project_repo::{
+    Decision, Fresh, Git, Identity, LedgerAppend, RecordWrite, RefSwap, RetryWaiter, SharedState,
+    StateError, SwapOutcome, swap_with_retry,
+};
+use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy, STATE_SCHEMA};
+use futures::executor::block_on;
+use futures::future::pending;
+use gpui::{Task, TestAppContext};
+use tempfile::TempDir;
+
+use crate::store::{RecordFile, RemoteConfig, RemoteStore, write_record_commit};
+
+struct NoWait;
+
+impl RetryWaiter for NoWait {
+    fn jitter(&self) -> f64 {
+        0.0
+    }
+    fn wait(&self, _delay: Duration) -> Task<()> {
+        Task::ready(())
+    }
+}
+
+fn git() -> Git {
+    Git::locate().expect("git is installed").isolated()
+}
+
+/// A bare remote and a seeding repository in one fresh temporary folder.
+struct Fixture {
+    root: TempDir,
+    git: Git,
+    remote: PathBuf,
+    seed: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let git = git();
+        let remote = root.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        block_on(git.run(&remote, &["init", "--bare", "-q", "."])).unwrap();
+        let seed = Self::repository(&git, root.path(), "seed");
+        Fixture {
+            root,
+            git,
+            remote,
+            seed,
+        }
+    }
+
+    fn repository(git: &Git, root: &Path, name: &str) -> PathBuf {
+        let directory = root.join(name);
+        std::fs::create_dir(&directory).unwrap();
+        block_on(git.init_repo(&directory, "main")).unwrap();
+        directory
+    }
+
+    fn url(&self) -> String {
+        self.remote.to_string_lossy().to_string()
+    }
+
+    fn store(&self, cx: &TestAppContext, name: &str, handoff: u64) -> RemoteStore {
+        self.store_at(cx, name, handoff, self.url())
+    }
+
+    fn store_at(
+        &self,
+        cx: &TestAppContext,
+        name: &str,
+        handoff: u64,
+        remote: String,
+    ) -> RemoteStore {
+        let directory = Self::repository(&self.git, self.root.path(), name);
+        RemoteStore::new(
+            RemoteConfig {
+                git: self.git.clone(),
+                directory,
+                remote,
+                engine: EngineId::new(name).unwrap(),
+                handoff,
+                retry: RetryPolicy {
+                    max: 3,
+                    base_delay: Duration::from_millis(1),
+                    max_delay: Duration::from_millis(1),
+                },
+            },
+            Arc::new(NoWait),
+            cx.executor(),
+        )
+    }
+
+    /// The commit `key` holds on the remote.
+    fn remote_value(&self, key: &RecordKey) -> Option<String> {
+        let reference = key.ref_name();
+        block_on(
+            self.git
+                .list_remote_refs(&self.seed, &self.url(), &[&reference], pending()),
+        )
+        .unwrap()
+        .into_iter()
+        .find(|(name, _)| *name == reference)
+        .map(|(_, oid)| oid)
+    }
+
+    /// Sets `key` on the remote to `record`, whatever it held.
+    fn put(&self, key: &RecordKey, record: RecordFile) -> String {
+        let commit = block_on(write_record_commit(
+            &self.git,
+            &self.seed,
+            &Identity::default(),
+            &record,
+            &[],
+            &format!("seed {}", key.ref_name()),
+        ))
+        .unwrap();
+        let swap = RefSwap {
+            reference: key.ref_name(),
+            new: Some(commit.clone()),
+            expected: self.remote_value(key),
+        };
+        block_on(
+            self.git
+                .push_cas(&self.seed, &self.url(), &[swap], pending()),
+        )
+        .unwrap();
+        commit
+    }
+
+    fn put_meta(&self, handoff: u64) -> String {
+        self.put(&RecordKey::Meta, RecordFile::new(handoff, "meta"))
+    }
+}
+
+fn task(name: &str) -> RecordKey {
+    RecordKey::Task(name.to_string())
+}
+
+fn create(key: RecordKey, body: &str) -> RecordWrite {
+    RecordWrite {
+        key,
+        expected: None,
+        body: Some(body.to_string()),
+    }
+}
+
+fn replace(key: RecordKey, expected: &str, body: &str) -> RecordWrite {
+    RecordWrite {
+        key,
+        expected: Some(expected.to_string()),
+        body: Some(body.to_string()),
+    }
+}
+
+async fn body(store: &RemoteStore, key: &RecordKey) -> Option<String> {
+    store
+        .read_fresh(std::slice::from_ref(key))
+        .await
+        .unwrap()
+        .get(key)
+        .map(|record| record.body.clone())
+}
+
+#[gpui::test]
+async fn first_use_with_no_meta_refuses_writes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let store = fixture.store(cx, "engine-a", 0);
+    let error = store
+        .swap(vec![create(task("t1"), "one")])
+        .await
+        .unwrap_err();
+    assert_eq!(error, StateError::NoRemoteState);
+    assert_eq!(
+        error.to_string(),
+        "the project has no remote state at this handoff"
+    );
+    let error = store
+        .append(LedgerAppend {
+            engine: EngineId::new("engine-a").unwrap(),
+            entry: "first".to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error, StateError::NoRemoteState);
+    assert_eq!(fixture.remote_value(&task("t1")), None);
+}
+
+#[gpui::test]
+async fn an_unreachable_remote_leaves_local_state_untouched(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let missing = fixture.root.path().join("no-such-remote.git");
+    let store = fixture.store_at(cx, "engine-a", 1, missing.to_string_lossy().to_string());
+    let local = fixture.root.path().join("engine-a");
+    let refs_before = block_on(fixture.git.run(&local, &["for-each-ref"])).unwrap();
+    let objects_before = block_on(fixture.git.run(&local, &["count-objects"])).unwrap();
+
+    let error = store
+        .swap(vec![create(task("t1"), "one")])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, StateError::RemoteUnreachable(_)),
+        "{error:?}"
+    );
+    let error = store
+        .append(LedgerAppend {
+            engine: EngineId::new("engine-a").unwrap(),
+            entry: "first".to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, StateError::RemoteUnreachable(_)),
+        "{error:?}"
+    );
+    let error = store.read_fresh(&[task("t1")]).await.unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<StateError>(),
+            Some(StateError::RemoteUnreachable(_))
+        ),
+        "{error:?}"
+    );
+
+    assert_eq!(
+        block_on(fixture.git.run(&local, &["for-each-ref"])).unwrap(),
+        refs_before
+    );
+    assert_eq!(
+        block_on(fixture.git.run(&local, &["count-objects"])).unwrap(),
+        objects_before
+    );
+}
+
+#[gpui::test]
+async fn a_multi_record_change_is_one_atomic_push(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let a = fixture.store(cx, "engine-a", 1);
+    let b = fixture.store(cx, "engine-b", 1);
+
+    let swapped = a
+        .swap(vec![create(task("t1"), "a1"), create(task("t2"), "b1")])
+        .await
+        .unwrap();
+    assert_eq!(swapped.versions.len(), 2);
+    let fresh = a.read_fresh(&[task("t1"), task("t2")]).await.unwrap();
+    let t1 = fresh.version(&task("t1")).unwrap();
+    let t2 = fresh.version(&task("t2")).unwrap();
+    assert_eq!(fixture.remote_value(&task("t1")), Some(t1.clone()));
+    assert_eq!(fixture.remote_value(&task("t2")), Some(t2.clone()));
+
+    // Another engine moves t2, so a's lease on it is stale.
+    b.swap(vec![replace(task("t2"), &t2, "b2")]).await.unwrap();
+    let moved = fixture.remote_value(&task("t2"));
+
+    let error = a
+        .swap(vec![
+            replace(task("t1"), &t1, "a2"),
+            replace(task("t2"), &t2, "a2"),
+        ])
+        .await
+        .unwrap_err();
+    assert_eq!(error, StateError::Contention { attempts: 1 });
+    // Nothing of the change landed.
+    assert_eq!(fixture.remote_value(&task("t1")), Some(t1));
+    assert_eq!(fixture.remote_value(&task("t2")), moved);
+    assert_eq!(body(&a, &task("t1")).await.as_deref(), Some("a1"));
+    assert_eq!(body(&a, &task("t2")).await.as_deref(), Some("b2"));
+}
+
+#[gpui::test]
+async fn records_of_another_handoff_are_dropped_by_readers(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    fixture.put(&task("retained"), RecordFile::new(2, "newer marker"));
+    fixture.put(&task("old"), RecordFile::new(0, "older"));
+    fixture.put(&task("current"), RecordFile::new(1, "current"));
+    let store = fixture.store(cx, "engine-a", 1);
+
+    let fresh = store
+        .read_fresh(&[
+            task("retained"),
+            task("old"),
+            task("current"),
+            task("absent"),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(fresh.records.len(), 1);
+    assert_eq!(fresh.get(&task("current")).unwrap().body, "current");
+}
+
+#[gpui::test]
+async fn a_record_of_an_older_handoff_is_replaced_by_a_create(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let old = fixture.put(&task("t1"), RecordFile::new(0, "older"));
+    let store = fixture.store(cx, "engine-a", 1);
+    assert_eq!(body(&store, &task("t1")).await, None);
+
+    let swapped = store
+        .swap(vec![create(task("t1"), "current")])
+        .await
+        .unwrap();
+    let written = swapped.versions[0].1.clone().unwrap();
+    assert_ne!(written, old);
+    assert_eq!(fixture.remote_value(&task("t1")), Some(written));
+    let reader = fixture.store(cx, "engine-b", 1);
+    assert_eq!(body(&reader, &task("t1")).await.as_deref(), Some("current"));
+}
+
+#[gpui::test]
+async fn two_swaps_on_one_task_one_wins_and_the_loser_re_reads(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let a = fixture.store(cx, "engine-a", 1);
+    let b = fixture.store(cx, "engine-b", 1);
+
+    let (from_a, from_b) = futures::join!(
+        a.swap(vec![create(task("t1"), "from a")]),
+        b.swap(vec![create(task("t1"), "from b")]),
+    );
+    let (winner, loser, loser_body) = match (&from_a, &from_b) {
+        (Ok(_), Err(error)) => {
+            assert_eq!(*error, StateError::Contention { attempts: 1 });
+            ("from a", &b, "from b")
+        }
+        (Err(error), Ok(_)) => {
+            assert_eq!(*error, StateError::Contention { attempts: 1 });
+            ("from b", &a, "from a")
+        }
+        other => panic!("exactly one swap must win: {other:?}"),
+    };
+    assert_eq!(body(loser, &task("t1")).await.as_deref(), Some(winner));
+
+    let mut seen = Vec::new();
+    let outcome = swap_with_retry(
+        loser,
+        &[task("t1")],
+        |fresh: &Fresh| {
+            let record = fresh.get(&task("t1"));
+            seen.push(record.map(|record| record.body.clone()));
+            Decision::Writes(vec![RecordWrite {
+                key: task("t1"),
+                expected: fresh.version(&task("t1")),
+                body: Some(loser_body.to_string()),
+            }])
+        },
+        RetryPolicy::default(),
+        &NoWait,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, SwapOutcome::Written(_)));
+    assert_eq!(seen, [Some(winner.to_string())]);
+    assert_eq!(body(loser, &task("t1")).await.as_deref(), Some(loser_body));
+}
+
+#[gpui::test]
+async fn a_write_after_the_meta_moved_is_handed_over(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let store = fixture.store(cx, "engine-a", 1);
+    store.swap(vec![create(task("t1"), "one")]).await.unwrap();
+    let version = store
+        .read_fresh(&[task("t1")])
+        .await
+        .unwrap()
+        .version(&task("t1"))
+        .unwrap();
+
+    fixture.put_meta(2);
+    let error = store
+        .swap(vec![replace(task("t1"), &version, "two")])
+        .await
+        .unwrap_err();
+    assert_eq!(error, StateError::HandedOver { ours: 1, theirs: 2 });
+    let error = store
+        .append(LedgerAppend {
+            engine: EngineId::new("engine-a").unwrap(),
+            entry: "late".to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error, StateError::HandedOver { ours: 1, theirs: 2 });
+    assert_eq!(fixture.remote_value(&task("t1")), Some(version));
+}
+
+#[gpui::test]
+async fn a_record_of_a_newer_schema_is_never_written_over(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let newer = fixture.put(
+        &task("t1"),
+        RecordFile {
+            schema: STATE_SCHEMA + 1,
+            handoff: 1,
+            body: "from the future".to_string(),
+        },
+    );
+    fixture.put(
+        &task("t0"),
+        RecordFile {
+            schema: STATE_SCHEMA - 1,
+            handoff: 1,
+            body: "from the past".to_string(),
+        },
+    );
+    let store = fixture.store(cx, "engine-a", 1);
+
+    let error = store
+        .swap(vec![replace(task("t1"), &newer, "mine")])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        StateError::SchemaTooNew {
+            found: STATE_SCHEMA + 1
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the remote state was written by a newer bongos (schema {}); update this bongos",
+            STATE_SCHEMA + 1
+        )
+    );
+    assert_eq!(fixture.remote_value(&task("t1")), Some(newer));
+    // An older record is read and upgraded in memory.
+    assert_eq!(
+        body(&store, &task("t0")).await.as_deref(),
+        Some("from the past")
+    );
+}
+
+#[gpui::test]
+async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let store = fixture.store(cx, "engine-a", 1);
+    let engine = EngineId::new("engine-a").unwrap();
+    for entry in ["first", "second", "third"] {
+        store
+            .append(LedgerAppend {
+                engine: engine.clone(),
+                entry: entry.to_string(),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.read_ledger(engine.clone()).await.unwrap(),
+        ["first", "second", "third"]
+    );
+
+    // Each entry's first parent is the entry before it; the first has none.
+    let local = fixture.root.path().join("engine-a");
+    let mut commit = fixture
+        .remote_value(&RecordKey::Ledger(engine.clone()))
+        .unwrap();
+    let mut length = 1;
+    loop {
+        let parents = block_on(fixture.git.parents_of(&local, &commit)).unwrap();
+        assert!(parents.len() <= 1, "{parents:?}");
+        match parents.into_iter().next() {
+            Some(parent) => {
+                commit = parent;
+                length += 1;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(length, 3);
+
+    // Another engine's ledger and lanes are never written by this one.
+    let other = EngineId::new("engine-b").unwrap();
+    let error = store
+        .append(LedgerAppend {
+            engine: other.clone(),
+            entry: "not mine".to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StateError::Denied(_)), "{error:?}");
+    let error = store
+        .swap(vec![create(
+            RecordKey::Lane {
+                engine: other.clone(),
+                lane: "l1".to_string(),
+            },
+            "not mine",
+        )])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StateError::Denied(_)), "{error:?}");
+    assert_eq!(fixture.remote_value(&RecordKey::Ledger(other)), None);
+}
