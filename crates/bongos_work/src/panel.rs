@@ -133,6 +133,7 @@ impl WorkPanel {
                     let live = |id: &str| LiveModesRegistry::live_modes(id, app);
                     let changed = |id: &str| store.changed_files(id);
                     let chips = |id: &str| RowChipsRegistry::chips(id, app);
+                    let badges = |id: &str| RowChipsRegistry::badges(id, app);
                     let summaries = |id: &str| TaskSectionsRegistry::summaries(id, app);
                     Some(view::build(
                         &self.path,
@@ -142,6 +143,7 @@ impl WorkPanel {
                             rebase: store.rebase_states(),
                             live_modes: &live,
                             row_chips: &chips,
+                            row_badges: &badges,
                             task_summaries: &summaries,
                             changed_files: &changed,
                             now,
