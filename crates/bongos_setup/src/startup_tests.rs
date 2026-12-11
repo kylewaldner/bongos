@@ -18,8 +18,7 @@ use crate::apply::{ApplyEnv, current_keymap, current_style};
 use crate::flow::SetupFlowView;
 use crate::startup::{
     FirstRun, StartupDirs, detect_then_ensure, first_run_flow_closed, first_run_flow_open,
-    gate_from_defaults,
-    gate_from_text, register, set_first_run,
+    gate_from_defaults, gate_from_text, register, set_first_run,
 };
 
 fn git_never_run() -> Result<Git, GitError> {
@@ -320,7 +319,11 @@ async fn a_question_for_the_first_window_waits_until_the_flow_closes(cx: &mut Te
         .detach();
     });
     cx.run_until_parked();
-    assert_eq!(closed.try_recv().unwrap(), Some(()), "released by the close");
+    assert_eq!(
+        closed.try_recv().unwrap(),
+        Some(()),
+        "released by the close"
+    );
     assert_eq!(later.try_recv().unwrap(), Some(()), "released by the close");
 
     let mut after = cx.update(|_, cx| first_run_flow_closed(cx));
