@@ -21,7 +21,6 @@ use project::DirectoryLister;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::Settings;
-use strum::IntoEnumIterator as _;
 use theme_settings::ThemeSettings;
 use ui::{ListItem, ListItemSpacing, ScrollableHandle as _, Tooltip, WithScrollbar, prelude::*};
 use util::ResultExt;
@@ -107,6 +106,38 @@ fn rebuild_candidates_from_store(cx: &App) -> Vec<Arc<ExtensionManifest>> {
         .cloned()
         .collect();
     rebuild_candidates(dev_extensions, &git_records(cx))
+}
+
+/// An install button in the header of the Extensions page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallButton {
+    FromGit,
+    DevExtension,
+}
+
+impl InstallButton {
+    const ALL: [Self; 2] = [Self::FromGit, Self::DevExtension];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::FromGit => "install-from-git",
+            Self::DevExtension => "install-dev-extension",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::FromGit => "Install from Git",
+            Self::DevExtension => "Install Dev Extension",
+        }
+    }
+
+    fn action(self) -> Box<dyn gpui::Action> {
+        match self {
+            Self::FromGit => Box::new(bongos_extensions::InstallFromGit::default()),
+            Self::DevExtension => Box::new(InstallDevExtension),
+        }
+    }
 }
 
 /// A button on the card of a git-installed extension.
@@ -367,22 +398,6 @@ pub fn init(cx: &mut App) {
     })
     .detach();
 }
-fn extension_provides_label(provides: ExtensionProvides) -> &'static str {
-    match provides {
-        ExtensionProvides::Themes => "Themes",
-        ExtensionProvides::IconThemes => "Icon Themes",
-        ExtensionProvides::Languages => "Languages",
-        ExtensionProvides::Grammars => "Grammars",
-        ExtensionProvides::LanguageServers => "Language Servers",
-        ExtensionProvides::ContextServers => "MCP Servers",
-        ExtensionProvides::AgentServers => "Agent Servers",
-        ExtensionProvides::SlashCommands => "Slash Commands",
-        ExtensionProvides::IndexedDocsProviders => "Indexed Docs Providers",
-        ExtensionProvides::Snippets => "Snippets",
-        ExtensionProvides::DebugAdapters => "Debug Adapters",
-    }
-}
-
 pub struct ExtensionsPage {
     list: UniformListScrollHandle,
     entries: Vec<(Arc<ExtensionManifest>, bool)>,
@@ -741,6 +756,17 @@ impl ExtensionsPage {
         }
     }
 
+    fn render_install_buttons() -> impl IntoElement {
+        h_flex()
+            .gap_1p5()
+            .children(InstallButton::ALL.into_iter().map(|button| {
+                Button::new(button.id(), button.label())
+                    .style(ButtonStyle::Outlined)
+                    .size(ButtonSize::Medium)
+                    .on_click(move |_event, window, cx| window.dispatch_action(button.action(), cx))
+            }))
+    }
+
     fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let message = if self.search_query(cx).is_some() || self.provides_filter.is_some() {
             "No installed extensions that match your search."
@@ -748,7 +774,11 @@ impl ExtensionsPage {
             "No installed extensions."
         };
 
-        h_flex().py_4().gap_1p5().child(Label::new(message))
+        v_flex()
+            .py_4()
+            .gap_3()
+            .child(Label::new(message))
+            .child(Self::render_install_buttons())
     }
 }
 
@@ -933,14 +963,7 @@ impl Render for ExtensionsPage {
                             .gap_1p5()
                             .justify_between()
                             .child(Headline::new("Extensions").size(HeadlineSize::Large))
-                            .child(
-                                Button::new("install-dev-extension", "Install Dev Extension")
-                                    .style(ButtonStyle::Outlined)
-                                    .size(ButtonSize::Medium)
-                                    .on_click(|_event, window, cx| {
-                                        window.dispatch_action(Box::new(InstallDevExtension), cx)
-                                    }),
-                            ),
+                            .child(Self::render_install_buttons()),
                     )
                     .child(
                         h_flex()
@@ -948,57 +971,6 @@ impl Render for ExtensionsPage {
                             .flex_wrap()
                             .gap_2()
                             .child(self.render_search(cx)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .id("filter-row")
-                    .gap_2()
-                    .py_2p5()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .overflow_x_scroll()
-                    .child(
-                        Button::new("filter-all-categories", "All")
-                            .when(self.provides_filter.is_none(), |button| {
-                                button.style(ButtonStyle::Filled)
-                            })
-                            .when(self.provides_filter.is_some(), |button| {
-                                button.style(ButtonStyle::Subtle)
-                            })
-                            .toggle_state(self.provides_filter.is_none())
-                            .on_click(cx.listener(|this, _event, _, cx| {
-                                this.change_provides_filter(None, cx);
-                            })),
-                    )
-                    .children(
-                        ExtensionProvides::iter()
-                            .filter(|provides| match provides {
-                                ExtensionProvides::AgentServers
-                                | ExtensionProvides::Grammars // grammars do not add anything of value to users currently
-                                | ExtensionProvides::IndexedDocsProviders
-                                | ExtensionProvides::SlashCommands => false,
-                                _ => true,
-                            })
-                            .map(|provides| {
-                                let label = extension_provides_label(provides);
-                                let button_id =
-                                    SharedString::from(format!("filter-category-{}", label));
-
-                                Button::new(button_id, label)
-                                    .style(if self.provides_filter == Some(provides) {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Subtle
-                                    })
-                                    .toggle_state(self.provides_filter == Some(provides))
-                                    .on_click({
-                                        cx.listener(move |this, _event, _, cx| {
-                                            this.change_provides_filter(Some(provides), cx);
-                                        })
-                                    })
-                            }),
                     ),
             )
             .child(v_flex().px_4().size_full().overflow_y_hidden().map(|this| {
@@ -1095,6 +1067,26 @@ mod tests {
             debug_locators: Default::default(),
             language_model_providers: Default::default(),
         })
+    }
+
+    #[test]
+    fn install_buttons_dispatch_install_actions() {
+        assert_eq!(
+            InstallButton::FromGit.action().name(),
+            "extensions::InstallFromGit"
+        );
+        assert!(
+            InstallButton::DevExtension
+                .action()
+                .as_any()
+                .is::<InstallDevExtension>()
+        );
+        assert!(
+            InstallButton::FromGit
+                .action()
+                .as_any()
+                .is::<bongos_extensions::InstallFromGit>()
+        );
     }
 
     #[test]
