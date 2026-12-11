@@ -740,8 +740,10 @@ async fn minibuffer_yes_or_no_in_minibuffer_style_keeps_the_read_key_line(cx: &m
 fn placeholder(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
     let view = session_view(workspace, cx).expect("a session is open");
     view.update_in(cx, |view, window, cx| {
-        picker::PickerDelegate::placeholder_text(&view.picker.read(cx).delegate, window, cx)
-            .to_string()
+        let picker = view.picker.clone();
+        picker.update(cx, |picker, cx| {
+            picker::PickerDelegate::placeholder_text(&picker.delegate, window, cx).to_string()
+        })
     })
 }
 
