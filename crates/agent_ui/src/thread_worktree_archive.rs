@@ -399,47 +399,24 @@ async fn find_or_create_repository(
     let app_state =
         current_app_state(cx).context("no app state available for temporary project")?;
 
-    // For remote paths, create a fresh RemoteClient through the connection
-    // pool (reusing the existing SSH transport) and build a temporary
-    // remote project. Each RemoteClient gets its own server-side headless
-    // project, so there are no RPC routing conflicts with other projects.
-    let temp_project = if let Some(connection) = remote_connection_owned {
-        let remote_client = cx
-            .update(|cx| {
-                if !remote::has_active_connection(&connection, cx) {
-                    anyhow::bail!("cannot open repository on disconnected remote machine");
-                }
-                Ok(remote_connection::connect_reusing_pool(connection, cx))
-            })?
-            .await?
-            .context("remote connection was canceled")?;
+    // Remote repositories can no longer be reached; only local temporary
+    // projects are supported.
+    if remote_connection_owned.is_some() {
+        anyhow::bail!("remote repositories are not supported");
+    }
 
-        cx.update(|cx| {
-            Project::remote(
-                remote_client,
-                app_state.client.clone(),
-                app_state.node_runtime.clone(),
-                app_state.user_store.clone(),
-                app_state.languages.clone(),
-                app_state.fs.clone(),
-                false,
-                cx,
-            )
-        })
-    } else {
-        cx.update(|cx| {
-            Project::local(
-                app_state.client.clone(),
-                app_state.node_runtime.clone(),
-                app_state.user_store.clone(),
-                app_state.languages.clone(),
-                app_state.fs.clone(),
-                None,
-                LocalProjectFlags::default(),
-                cx,
-            )
-        })
-    };
+    let temp_project = cx.update(|cx| {
+        Project::local(
+            app_state.client.clone(),
+            app_state.node_runtime.clone(),
+            app_state.user_store.clone(),
+            app_state.languages.clone(),
+            app_state.fs.clone(),
+            None,
+            LocalProjectFlags::default(),
+            cx,
+        )
+    });
 
     let repo_path_for_worktree = repo_path.to_path_buf();
     let create_worktree = temp_project.update(cx, |project, cx| {
@@ -825,6 +802,15 @@ pub async fn cleanup_archived_worktree_record(
     remote_connection: Option<&RemoteConnectionOptions>,
     cx: &mut AsyncApp,
 ) {
+    // Remote rows cannot be reached any more: keep the row and its ref.
+    if remote_connection.is_some() {
+        log::info!(
+            "Skipping cleanup of archived worktree {}: remote connections are not supported",
+            row.id
+        );
+        return;
+    }
+
     // Delete the git ref from the main repo
     if let Ok((main_repo, _temp_project)) =
         find_or_create_repository(&row.main_repo_path, remote_connection, cx).await
@@ -954,6 +940,7 @@ fn current_app_state(cx: &mut AsyncApp) -> Option<Arc<AppState>> {
             .map(|workspace| workspace.read(cx).app_state().clone())
     })
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1744,5 +1731,57 @@ mod tests {
             has_worktree,
             "rollback should have re-added the worktree to the project"
         );
+    }
+
+    #[gpui::test]
+    async fn test_cleanup_archived_worktree_record_skips_remote_row(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| crate::thread_metadata_store::ThreadMetadataStore::init_global(cx));
+        let store = cx.update(|cx| crate::thread_metadata_store::ThreadMetadataStore::global(cx));
+
+        let id = store
+            .read_with(cx, |store, cx| {
+                store.create_archived_worktree(
+                    "/remote/worktree".to_string(),
+                    "/remote/main".to_string(),
+                    Some("feature".to_string()),
+                    "staged".to_string(),
+                    "unstaged".to_string(),
+                    "original".to_string(),
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        let thread_id = crate::thread_metadata_store::ThreadId::new();
+        store
+            .read_with(cx, |store, cx| {
+                store.link_thread_to_archived_worktree(thread_id, id, cx)
+            })
+            .await
+            .unwrap();
+
+        let row = ArchivedGitWorktree {
+            id,
+            worktree_path: PathBuf::from("/remote/worktree"),
+            main_repo_path: PathBuf::from("/remote/main"),
+            branch_name: Some("feature".to_string()),
+            staged_commit_hash: "staged".to_string(),
+            unstaged_commit_hash: "unstaged".to_string(),
+            original_commit_hash: "original".to_string(),
+        };
+        let remote: RemoteConnectionOptions = remote::MockConnectionOptions { id: 7 }.into();
+
+        let mut async_cx = cx.to_async();
+        cleanup_archived_worktree_record(&row, Some(&remote), &mut async_cx).await;
+
+        let rows = store
+            .read_with(cx, |store, cx| {
+                store.get_archived_worktrees_for_thread(thread_id, cx)
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "remote row must be kept");
+        assert_eq!(rows[0].id, id);
     }
 }
