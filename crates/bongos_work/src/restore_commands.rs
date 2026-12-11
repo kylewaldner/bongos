@@ -1,13 +1,15 @@
 //! The handlers of `project: add existing`, which adds a project repository from a folder or a
 //! remote address, and `project: restore` (and `project: restore from`, which picks the source),
-//! which shows what a restore replaces in a read-only buffer and asks before it runs.
+//! which shows what a restore replaces in a read-only buffer and asks before it runs. Under an
+//! authority that keeps the state on its remote (its backups are off), both ask and then import
+//! every record from the remote instead.
 
 use std::path::{Path, PathBuf};
 
 use bongos_project_repo::{
-    AddExistingRequest, AddExistingSource, AddedProject, Git, ProjectRepo,
-    ProjectRepositorySettings, RepositoryLocations, RestoreOutcome, RestorePreview, RestoreSource,
-    registered_checks,
+    AddExistingRequest, AddExistingSource, AddedProject, BackupMode, Git, ProjectRepo,
+    ProjectRepositorySettings, RemoteRestore, RepositoryLocations, RestoreOutcome, RestorePreview,
+    RestoreSource, registered_checks,
 };
 use bongos_work_model::slug::slugify;
 use gpui::{AppContext as _, Context, Window};
@@ -172,6 +174,61 @@ fn preview_label(preview: &RestorePreview) -> String {
     .label()
 }
 
+/// What a person is told after a restore from the authority's remote; `None` when no system
+/// that keeps the state on a remote is open.
+pub(crate) fn remote_restore_message(outcome: Option<&RemoteRestore>) -> String {
+    match outcome {
+        None => "Not restored: this project's authority system is not open yet; restore again \
+                 once it is"
+            .to_string(),
+        Some(RemoteRestore::Refused { activity }) => restore_message(&RestoreOutcome::Refused {
+            activity: activity.clone(),
+        }),
+        Some(RemoteRestore::Imported(report)) => {
+            let count = report.changed.len();
+            format!(
+                "Restored the state from the authority's remote: imported every record ({count} {})",
+                if count == 1 { "record" } else { "records" }
+            )
+        }
+    }
+}
+
+/// Under an authority that keeps the state on its remote, snapshots are not the state: asks,
+/// then imports every record from the remote.
+fn restore_from_remote(
+    repo: ProjectRepo,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    modals::pick(
+        workspace,
+        "Replace the live state with every record of the authority's remote?",
+        vec!["Restore".to_string(), "Cancel".to_string()],
+        1,
+        Box::new(move |choice, _, _, cx| {
+            if choice != 0 {
+                return;
+            }
+            let restored =
+                cx.background_spawn(async move { repo.restore_from_authority().await });
+            cx.spawn(async move |workspace, cx| {
+                let message = match restored.await {
+                    Ok(outcome) => remote_restore_message(outcome.as_ref()),
+                    Err(error) => format!("Restore: {error:#}"),
+                };
+                workspace
+                    .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                    .log_err();
+            })
+            .detach();
+        }),
+        window,
+        cx,
+    );
+}
+
 fn restore(
     workspace: &mut Workspace,
     pick: bool,
@@ -180,6 +237,10 @@ fn restore(
 ) {
     with_repo(workspace, window, cx, move |repo, workspace, window, cx| {
         let repo = configured(repo, cx);
+        if matches!(repo.backup_mode(), BackupMode::Off { .. }) {
+            restore_from_remote(repo, workspace, window, cx);
+            return;
+        }
         if !pick {
             preview_and_ask(repo, RestoreSource::Newest, workspace, window, cx);
             return;
