@@ -26,6 +26,9 @@ use crate::store::{Inner, RemoteRefs, RemoteStore};
 
 /// The prefix of the first-sighting keys in the authority's `kv` namespace.
 const FIRST_SEEN_PREFIX: &str = "lock/";
+/// The prefix of the keys holding the last `taken_at` this engine wrote for each lock; it must
+/// not start with [`FIRST_SEEN_PREFIX`], whose stale keys are swept.
+const LAST_TAKEN_PREFIX: &str = "lock-taken/";
 
 /// The time as this engine sees it. Injected so tests control it.
 pub trait LockClock: Send + Sync + 'static {
@@ -184,9 +187,43 @@ impl LocksInner {
             .into_iter()
             .next()
             .flatten();
-        Ok(record
-            .filter(|record| record.handoff == self.store.config.handoff)
-            .and_then(|record| LockRecord::parse(&record.body).ok()))
+        let Some(record) = record.filter(|record| record.handoff == self.store.config.handoff)
+        else {
+            return Ok(None);
+        };
+        match LockRecord::parse(&record.body) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(error) => {
+                log::warn!("the lock at commit {commit} does not read as a lock: {error}");
+                Ok(None)
+            }
+        }
+    }
+
+    /// The `taken_at` of a new record of the lock `name`: at least `at_least`, and later than
+    /// every record this engine wrote for it before, so no take or renewal ever repeats an
+    /// earlier record (a break from a view of the old one cannot remove the new one, and a
+    /// reader never counts the new one's age from the old one's first sighting).
+    fn claim_taken_at(&self, name: &str, at_least: UnixSeconds) -> Result<UnixSeconds, StateError> {
+        let key = format!("{LAST_TAKEN_PREFIX}{name}");
+        self.state
+            .transact(|tx| {
+                let mut kv = tx.authority_kv();
+                let last = kv
+                    .get(&key)?
+                    .and_then(|value| value.as_integer())
+                    .and_then(|value| u64::try_from(value).ok());
+                let taken_at = match last {
+                    Some(last) => at_least.max(last.saturating_add(1)),
+                    None => at_least,
+                };
+                let stored = i64::try_from(taken_at).unwrap_or(i64::MAX);
+                kv.put(&key, toml::Value::Integer(stored))?;
+                Ok(taken_at)
+            })
+            .map_err(|error| {
+                StateError::Denied(format!("recording when a lock was last taken: {error:#}"))
+            })
     }
 
     /// The lock `reference` of `remote`: its commit and, when readable, its record.
@@ -242,6 +279,8 @@ impl LocksInner {
                 // break from a view of the old one cannot remove the new one.
                 taken_at = taken_at.max(record.taken_at.saturating_add(1));
             }
+            // A lock this engine released (or had broken) and takes again must differ too.
+            let taken_at = self.claim_taken_at(name, taken_at)?;
             // A ref that does not read as a lock of this handoff is replaced under its lease.
             let expected = current.map(|(commit, _)| commit);
             let record = LockRecord {
@@ -313,7 +352,8 @@ impl LocksInner {
         };
         // Each renewal is a new record, so a view of an older one never breaks it.
         let record = LockRecord {
-            taken_at: self.clock.now().max(old.taken_at.saturating_add(1)),
+            taken_at: self
+                .claim_taken_at(name, self.clock.now().max(old.taken_at.saturating_add(1)))?,
             expiry_seconds: self.expiry_seconds,
             ..old
         };

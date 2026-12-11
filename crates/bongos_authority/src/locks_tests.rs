@@ -290,6 +290,57 @@ async fn a_retained_lock_is_held_and_a_renewed_lock_survives_a_stale_break(
 }
 
 #[gpui::test]
+async fn a_lock_taken_again_in_the_same_second_survives_a_break_from_a_stale_view(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let a = engine(&fixture, cx, "engine-a");
+    let c = engine(&fixture, cx, "engine-c");
+    let first = a.locks.take(LOCK, "deploy").await.unwrap();
+    let stale = c.view().await;
+    assert_eq!(stale.record, first);
+
+    // Released and taken again with the same purpose at the same clock value.
+    a.locks.release(LOCK).await.unwrap();
+    let again = a.locks.take(LOCK, "deploy").await.unwrap();
+    assert_ne!(again, first);
+    assert!(again.taken_at > first.taken_at);
+    let live = fixture.remote_value(&lock_key()).unwrap();
+    assert_ne!(live, stale.commit);
+
+    let error = c.locks.break_lock(LOCK, &stale.record).await.unwrap_err();
+    assert_eq!(error, StateError::Contention { attempts: 1 });
+    assert_eq!(fixture.remote_value(&lock_key()), Some(live));
+    assert_eq!(a.view().await.record, again);
+}
+
+#[gpui::test]
+async fn a_lock_taken_again_does_not_inherit_the_old_first_sighting(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let a = engine(&fixture, cx, "engine-a");
+    let c = engine(&fixture, cx, "engine-c");
+    a.locks.take(LOCK, "deploy").await.unwrap();
+    let old = c.view().await;
+    assert_eq!(old.first_seen, START);
+
+    // The old lock would be expired for the reader by now.
+    c.clock.advance(EXPIRY);
+    a.locks.release(LOCK).await.unwrap();
+    a.locks.take(LOCK, "deploy").await.unwrap();
+
+    let fresh = c.view().await;
+    assert_ne!(fresh.commit, old.commit);
+    assert_ne!(fresh.record, old.record);
+    assert_eq!(fresh.first_seen, START + EXPIRY);
+    assert_eq!(fresh.age_seconds, 0);
+    assert!(!fresh.expired);
+}
+
+#[gpui::test]
 async fn two_takers_race_and_exactly_one_wins(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new();
