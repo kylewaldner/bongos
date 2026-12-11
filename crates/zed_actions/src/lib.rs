@@ -61,8 +61,6 @@ actions!(
         Quit,
         /// Shows information about bongos.
         About,
-        /// Opens the documentation website.
-        OpenDocs,
         /// Views open source licenses.
         OpenLicenses,
         /// Opens the performance profiler.

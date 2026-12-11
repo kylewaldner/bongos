@@ -276,16 +276,10 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         Menu {
             name: "Help".into(),
             disabled: false,
-            items: vec![
-                MenuItem::action("View Dependency Licenses", zed_actions::OpenLicenses),
-                MenuItem::separator(),
-                MenuItem::action(
-                    "Documentation",
-                    super::OpenBrowser {
-                        url: "https://zed.dev/docs".into(),
-                    },
-                ),
-            ],
+            items: vec![MenuItem::action(
+                "View Dependency Licenses",
+                zed_actions::OpenLicenses,
+            )],
         },
     ]
 }

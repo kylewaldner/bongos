@@ -38,7 +38,7 @@ use util::{
 };
 use workspace::{Item, SaveIntent, Workspace, notifications::NotifyResultExt};
 use workspace::{SplitDirection, notifications::DetachAndPromptErr};
-use zed_actions::{OpenDocs, RevealTarget};
+use zed_actions::RevealTarget;
 
 use crate::{
     ToggleMarksView, ToggleRegistersView, Vim, VimSettings,
@@ -1789,7 +1789,6 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
         VimCommand::new(("cpp", "link"), editor::actions::CopyPermalinkToLine).range(act_on_range),
         VimCommand::str(("opt", "ions"), "zed::OpenDefaultSettings"),
         VimCommand::str(("map", ""), "vim::OpenDefaultKeymap"),
-        VimCommand::new(("h", "elp"), OpenDocs),
     ]
 }
 
@@ -3710,5 +3709,16 @@ mod test {
                 .and_then(|command| command.action_name)
         });
         assert_eq!(name, Some("tab_switcher::Toggle"));
+    }
+
+    #[gpui::test]
+    async fn test_colon_help_is_not_a_command(cx: &mut TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+        let found = cx.update(|_, cx| {
+            super::commands(cx)
+                .iter()
+                .any(|command| command.get_parsed_query("help".to_string()).is_some())
+        });
+        assert!(!found);
     }
 }
