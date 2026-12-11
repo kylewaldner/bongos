@@ -1,20 +1,15 @@
 //! The setup actions, hidden from the command palette while `setup.enabled` is false, and their
 //! handlers. While it is false each handler only says that setup is off. While it is true
-//! `RunFirstRunSetup` opens the setup flow and the general settings action opens a placeholder tab
-//! in the active pane.
+//! `setup: run first run setup` opens the setup flow and `settings: open general` opens or
+//! focuses the General settings page.
 
 use std::any::TypeId;
 
 use command_palette_hooks::CommandPaletteFilter;
 #[cfg(test)]
 use gpui::Global;
-use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, actions,
-};
+use gpui::{App, Context, actions};
 use settings::{Settings as _, SettingsStore};
-use ui::{Color, Label, LabelCommon as _, prelude::*};
-use workspace::item::Item;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
@@ -88,14 +83,12 @@ pub(crate) fn register(workspace: &mut Workspace) {
             if say_off(workspace, cx) {
                 return;
             }
-            let pane = workspace.active_pane().clone();
-            let page = cx.new(|cx| SetupPage::new("General settings", cx));
-            workspace.add_item(pane, Box::new(page), None, true, true, window, cx);
+            crate::general::open_or_focus(workspace, window, cx);
         },
     );
 }
 
-/// Whether setup is off, in which case a toast says so.
+/// Shows the off toast and returns true while `setup.enabled` is false.
 fn say_off(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
     if SetupSettings::get_global(cx).enabled {
         return false;
@@ -107,54 +100,4 @@ fn say_off(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
         cx,
     );
     true
-}
-
-/// The placeholder tab of the general settings action.
-pub struct SetupPage {
-    title: &'static str,
-    focus_handle: FocusHandle,
-}
-
-impl SetupPage {
-    fn new(title: &'static str, cx: &mut Context<Self>) -> Self {
-        Self {
-            title,
-            focus_handle: cx.focus_handle(),
-        }
-    }
-
-    /// The title of the tab.
-    pub fn title(&self) -> &'static str {
-        self.title
-    }
-}
-
-impl EventEmitter<()> for SetupPage {}
-
-impl Focusable for SetupPage {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for SetupPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        v_flex()
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .p_4()
-            .gap_2()
-            .bg(colors.editor_background)
-            .child(Label::new(self.title))
-            .child(Label::new("Not finished yet").color(Color::Muted))
-    }
-}
-
-impl Item for SetupPage {
-    type Event = ();
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        self.title.into()
-    }
 }
