@@ -97,12 +97,9 @@ settle
 # The Setup tab is the only tab and has the focus: the keys below go straight to the flow.
 grep -qF 'first-run setup: flow opened' "$LOG_FILE" || fail "the first start did not open the flow: $(tail -n 20 "$LOG_FILE")"
 
-# A first start also asks "Start bongos at login?" at some point after the window opens, and that
-# question takes the keys while it is up. Wait for it to be asked and shown, then answer no.
-poll 60 "the start at login question" file_has "$LOG_FILE" 'start at login: asked'
-wait_for_settled
-act keys n
+# The "Start bongos at login?" question waits until the flow closes, so it is not asked yet.
 wait_proxy_quiet
+[ "$(grep -c 'start at login: asked' "$LOG_FILE")" = 0 ] || fail "the login question came up while the flow was open"
 proxy_settled=$(proxy_lines)
 
 shot setup-keymap
@@ -135,6 +132,13 @@ frame_has_ui setup-summary || fail "setup-summary.png is blank"
 # Finish: writes the settings and opens the Work panel.
 act keys Return
 poll 30 "settings.json to name the fixture" file_has "$SETTINGS_FILE" "$FIXTURE_CANON"
+settle
+
+# Once the flow has closed, the first start asks "Start bongos at login?": wait for it to be shown,
+# then answer no.
+poll 60 "the start at login question" file_has "$LOG_FILE" 'start at login: asked'
+wait_for_settled
+act keys n
 settle
 shot work-panel
 frame_has_ui work-panel || fail "work-panel.png is blank"

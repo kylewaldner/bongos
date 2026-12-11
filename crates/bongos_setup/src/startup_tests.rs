@@ -17,7 +17,8 @@ use crate::actions::LastToast;
 use crate::apply::{ApplyEnv, current_keymap, current_style};
 use crate::flow::SetupFlowView;
 use crate::startup::{
-    FirstRun, StartupDirs, detect_then_ensure, first_run_flow_open, gate_from_defaults,
+    FirstRun, StartupDirs, detect_then_ensure, first_run_flow_closed, first_run_flow_open,
+    gate_from_defaults,
     gate_from_text, register, set_first_run,
 };
 
@@ -287,6 +288,43 @@ async fn a_fresh_home_writes_pending_before_ensure_and_opens_the_flow(cx: &mut T
     cx.run_until_parked();
     assert!(!cx.update(|_, cx| first_run_flow_open(cx)));
     assert_eq!(marker_state(&dirs), Some(MarkerState::Done));
+}
+
+#[gpui::test]
+async fn a_question_for_the_first_window_waits_until_the_flow_closes(cx: &mut TestAppContext) {
+    let (dir, root) = temp_root();
+    let dirs = dirs_in(&root);
+    let first_run = detect_then_ensure(&dirs, true, || {});
+    let (_startup, app_state) = start(Some(first_run), (dir, root), cx);
+
+    // Asked before the window exists: the flow is about to open, so the wait is pending.
+    let mut closed = cx.update(|cx| first_run_flow_closed(cx));
+    let (workspace, cx) = open_window(&app_state, cx).await;
+    assert!(
+        closed.try_recv().unwrap().is_none(),
+        "no answer while the flow is about to open or open"
+    );
+    let view = flow_in(&workspace, cx).expect("the flow opened");
+    let mut later = cx.update(|_, cx| first_run_flow_closed(cx));
+    assert!(later.try_recv().unwrap().is_none(), "the flow is open");
+
+    let id = view.entity_id();
+    drop(view);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace
+            .pane_for_item_id(id)
+            .expect("the tab is in a pane");
+        pane.update(cx, |pane, cx| {
+            pane.close_item_by_id(id, SaveIntent::Close, window, cx)
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    assert_eq!(closed.try_recv().unwrap(), Some(()), "released by the close");
+    assert_eq!(later.try_recv().unwrap(), Some(()), "released by the close");
+
+    let mut after = cx.update(|_, cx| first_run_flow_closed(cx));
+    assert_eq!(after.try_recv().unwrap(), Some(()), "nothing to wait for");
 }
 
 #[gpui::test]

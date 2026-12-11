@@ -1124,6 +1124,10 @@ fn main() {
                         if let Some(recovery_done) = recovery_done {
                             recovery_done.await.ok();
                         }
+                        // The first-run setup flow takes the keys while it is open.
+                        cx.update(|cx| bongos_setup::startup::first_run_flow_closed(cx))
+                            .await
+                            .ok();
                         cx.update(|cx| bongos_server::offer_login_at_first_window(kvp, cx))
                             .await
                             .ok();

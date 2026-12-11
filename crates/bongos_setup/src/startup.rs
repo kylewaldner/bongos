@@ -8,8 +8,12 @@
 //! and [`init`] acts on it once per process, on the first workspace with a window: it opens the
 //! flow, or resumes an apply a crash interrupted.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use futures::channel::oneshot;
 
 use bongos_setup_model::{
     Marker, MarkerRead, ProbeInputs, exists, probe, read_marker, write_marker,
@@ -155,6 +159,56 @@ pub fn first_run_flow_open(cx: &App) -> bool {
             });
     }
     first_run(cx) == FirstRun::Show && SetupSettings::get_global(cx).enabled
+}
+
+/// Resolves once the first-run flow is not open: at once when it is not open now, otherwise when
+/// its tab closes (or its window goes away). A question for the first window waits on this, so it
+/// never takes the keys from the flow.
+pub fn first_run_flow_closed(cx: &mut App) -> oneshot::Receiver<()> {
+    let (done, finished) = oneshot::channel();
+    watch_flow(Rc::new(RefCell::new(Some(done))), cx);
+    finished
+}
+
+type FlowDone = Rc<RefCell<Option<oneshot::Sender<()>>>>;
+
+fn watch_flow(done: FlowDone, cx: &mut App) {
+    if done.borrow().is_none() {
+        return;
+    }
+    if !first_run_flow_open(cx) {
+        if let Some(done) = done.borrow_mut().take() {
+            done.send(()).ok();
+        }
+        return;
+    }
+    let opened_in = cx
+        .try_global::<HookActed>()
+        .and_then(|acted| acted.0.as_ref())
+        .and_then(WeakEntity::upgrade);
+    let Some(workspace) = opened_in else {
+        // The flow is about to open: look again once the startup hook has acted.
+        cx.observe_global::<HookActed>(move |cx| watch_flow(done.clone(), cx))
+            .detach();
+        return;
+    };
+    cx.subscribe(&workspace, {
+        let done = done.clone();
+        move |_, _: &workspace::Event, cx| {
+            if !first_run_flow_open(cx)
+                && let Some(done) = done.borrow_mut().take()
+            {
+                done.send(()).ok();
+            }
+        }
+    })
+    .detach();
+    cx.observe_release(&workspace, move |_, _| {
+        if let Some(done) = done.borrow_mut().take() {
+            done.send(()).ok();
+        }
+    })
+    .detach();
 }
 
 /// Whether the app's startup hook has acted; once per process.
