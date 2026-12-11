@@ -8,9 +8,8 @@ use editor::{
 };
 use fs::Fs;
 use gpui::{
-    Action, Anchor, Animation, AnimationExt, App, AsyncWindowContext, Entity, FocusHandle,
-    Focusable, IntoElement, ParentElement, Render, Subscription, TaskExt, WeakEntity, actions, div,
-    pulsating_between,
+    Action, Anchor, App, AsyncWindowContext, Entity, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Subscription, TaskExt, WeakEntity, actions, div,
 };
 use indoc::indoc;
 use language::{
@@ -25,11 +24,10 @@ use settings::{Settings, SettingsStore, update_settings_file};
 use std::{
     rc::Rc,
     sync::{Arc, LazyLock},
-    time::Duration,
 };
 use ui::{
     Clickable, ContextMenu, ContextMenuEntry, DocumentationSide, IconButton, IconButtonShape,
-    Indicator, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
+    PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -65,10 +63,88 @@ pub struct EditPredictionButton {
     project: WeakEntity<Project>,
 }
 
+/// What the button's icon says about its provider. The icon is tinted for it; there is no dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IconState {
+    /// Working; the icon keeps its own color.
+    Normal,
+    /// The provider cannot work: a missing key or a limit reached.
+    Error,
+    /// Turned off for this file.
+    Disabled,
+    /// Working, but its predictions are hidden in the editor.
+    Muted,
+}
+
+/// The color the icon is tinted in for `state`, or `None` to keep its own color.
+fn icon_color_of(state: IconState) -> Option<Color> {
+    match state {
+        IconState::Normal => None,
+        IconState::Error => Some(Color::Error),
+        IconState::Disabled => Some(Color::Ignored),
+        IconState::Muted => Some(Color::Muted),
+    }
+}
+
+fn codestral_state(has_api_key: bool, enabled: bool) -> IconState {
+    if !has_api_key {
+        IconState::Error
+    } else if !enabled {
+        IconState::Disabled
+    } else {
+        IconState::Normal
+    }
+}
+
+fn disabled_state(enabled: bool) -> IconState {
+    if enabled {
+        IconState::Normal
+    } else {
+        IconState::Disabled
+    }
+}
+
+fn mercury_state(
+    provider_unavailable: bool,
+    enabled: bool,
+    show_editor_predictions: bool,
+) -> IconState {
+    if provider_unavailable {
+        IconState::Error
+    } else if enabled && !show_editor_predictions {
+        IconState::Muted
+    } else {
+        IconState::Normal
+    }
+}
+
+/// Whether the button draws anything: not while AI is off or the provider is none, and for
+/// Copilot only once the project has a Copilot.
+fn is_button_shown(disable_ai: bool, provider: &EditPredictionProvider, has_copilot: bool) -> bool {
+    !disable_ai
+        && match provider {
+            EditPredictionProvider::None => false,
+            EditPredictionProvider::Copilot => has_copilot,
+            _ => true,
+        }
+}
+
+impl EditPredictionButton {
+    fn is_shown(&self, cx: &App) -> bool {
+        let has_copilot = EditPredictionStore::try_global(cx)
+            .zip(self.project.upgrade())
+            .is_some_and(|(store, project)| store.read(cx).copilot_for_project(&project).is_some());
+        is_button_shown(
+            DisableAiSettings::get_global(cx).disable_ai,
+            &all_language_settings(None, cx).edit_predictions.provider,
+            has_copilot,
+        )
+    }
+}
+
 impl Render for EditPredictionButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Return empty div if AI is disabled
-        if DisableAiSettings::get_global(cx).disable_ai {
+        if !self.is_shown(cx) {
             return div().hidden();
         }
 
@@ -211,18 +287,10 @@ impl Render for EditPredictionButton {
                         .trigger_with_tooltip(
                             IconButton::new("codestral-icon", IconName::AiMistral)
                                 .shape(IconButtonShape::Square)
-                                .when(!has_api_key, |this| {
-                                    this.indicator(Indicator::dot().color(Color::Error))
-                                        .indicator_border_color(Some(
-                                            cx.theme().colors().status_bar_background,
-                                        ))
-                                })
-                                .when(has_api_key && !enabled, |this| {
-                                    this.indicator(Indicator::dot().color(Color::Ignored))
-                                        .indicator_border_color(Some(
-                                            cx.theme().colors().status_bar_background,
-                                        ))
-                                }),
+                                .when_some(
+                                    icon_color_of(codestral_state(has_api_key, enabled)),
+                                    |this, color| this.icon_color(color),
+                                ),
                             move |_window, cx| {
                                 Tooltip::with_meta(
                                     "Edit Prediction",
@@ -255,12 +323,10 @@ impl Render for EditPredictionButton {
                         .trigger(
                             IconButton::new("openai-compatible-api-icon", IconName::AiOpenAiCompat)
                                 .shape(IconButtonShape::Square)
-                                .when(!enabled, |this| {
-                                    this.indicator(Indicator::dot().color(Color::Ignored))
-                                        .indicator_border_color(Some(
-                                            cx.theme().colors().status_bar_background,
-                                        ))
-                                }),
+                                .when_some(
+                                    icon_color_of(disabled_state(enabled)),
+                                    |this, color| this.icon_color(color),
+                                ),
                         )
                         .with_handle(self.popover_menu_handle.clone()),
                 )
@@ -285,12 +351,10 @@ impl Render for EditPredictionButton {
                         .trigger_with_tooltip(
                             IconButton::new("ollama-icon", IconName::AiOllama)
                                 .shape(IconButtonShape::Square)
-                                .when(!enabled, |this| {
-                                    this.indicator(Indicator::dot().color(Color::Ignored))
-                                        .indicator_border_color(Some(
-                                            cx.theme().colors().status_bar_background,
-                                        ))
-                                }),
+                                .when_some(
+                                    icon_color_of(disabled_state(enabled)),
+                                    |this, color| this.icon_color(color),
+                                ),
                             move |_window, cx| {
                                 let settings = all_language_settings(None, cx);
                                 let tooltip_meta = match settings.edit_predictions.ollama.as_ref() {
@@ -343,22 +407,16 @@ impl Render for EditPredictionButton {
 
                 let show_editor_predictions = self.editor_show_predictions;
 
-                let indicator_color = if missing_token || mercury_has_error {
-                    Some(Color::Error)
-                } else if enabled && !show_editor_predictions {
-                    Some(Color::Muted)
-                } else {
-                    None
-                };
-
                 let provider_unavailable = missing_token || mercury_has_error;
+                let icon_color = icon_color_of(mercury_state(
+                    provider_unavailable,
+                    enabled,
+                    show_editor_predictions,
+                ));
 
                 let icon_button = IconButton::new("zed-predict-pending-button", ep_icon)
                     .shape(IconButtonShape::Square)
-                    .when_some(indicator_color, |this, color| {
-                        this.indicator(Indicator::dot().color(color))
-                            .indicator_border_color(Some(cx.theme().colors().status_bar_background))
-                    })
+                    .when_some(icon_color, |this, color| this.icon_color(color))
                     .when(!self.popover_menu_handle.is_deployed(), |element| {
                         element.tooltip(move |_window, cx| {
                             let description = if !enabled {
@@ -380,7 +438,7 @@ impl Render for EditPredictionButton {
 
                 let this = cx.weak_entity();
 
-                let mut popover_menu = PopoverMenu::new("edit-prediction")
+                let popover_menu = PopoverMenu::new("edit-prediction")
                     .on_open({
                         let file = file.clone();
                         let language = language;
@@ -409,26 +467,8 @@ impl Render for EditPredictionButton {
                         })
                     })
                     .anchor(Anchor::BottomRight)
-                    .with_handle(self.popover_menu_handle.clone());
-
-                let is_refreshing = self
-                    .edit_prediction_provider
-                    .as_ref()
-                    .is_some_and(|provider| provider.is_refreshing(cx));
-
-                if is_refreshing {
-                    popover_menu = popover_menu.trigger(
-                        icon_button.with_animation(
-                            "pulsating-label",
-                            Animation::new(Duration::from_secs(2))
-                                .repeat()
-                                .with_easing(pulsating_between(0.2, 1.0)),
-                            |icon_button, delta| icon_button.alpha(delta),
-                        ),
-                    );
-                } else {
-                    popover_menu = popover_menu.trigger(icon_button);
-                }
+                    .with_handle(self.popover_menu_handle.clone())
+                    .trigger(icon_button);
 
                 div().child(popover_menu.into_any_element())
             }
@@ -933,6 +973,10 @@ impl StatusItemView for EditPredictionButton {
         // settings.
         None
     }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        EditPredictionButton::is_shown(self, cx)
+    }
 }
 
 async fn open_disabled_globs_setting_in_editor(
@@ -1147,6 +1191,49 @@ fn copilot_settings_url(enterprise_uri: Option<&str>) -> Arc<str> {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[test]
+    fn each_state_is_an_icon_color_not_a_dot() {
+        assert_eq!(icon_color_of(IconState::Normal), None);
+        assert_eq!(icon_color_of(IconState::Error), Some(Color::Error));
+        assert_eq!(icon_color_of(IconState::Disabled), Some(Color::Ignored));
+        assert_eq!(icon_color_of(IconState::Muted), Some(Color::Muted));
+    }
+
+    #[test]
+    fn codestral_is_an_error_without_a_key_and_disabled_when_off() {
+        assert_eq!(codestral_state(false, true), IconState::Error);
+        assert_eq!(codestral_state(false, false), IconState::Error);
+        assert_eq!(codestral_state(true, false), IconState::Disabled);
+        assert_eq!(codestral_state(true, true), IconState::Normal);
+    }
+
+    #[test]
+    fn the_other_providers_are_disabled_when_off() {
+        assert_eq!(disabled_state(false), IconState::Disabled);
+        assert_eq!(disabled_state(true), IconState::Normal);
+    }
+
+    #[test]
+    fn mercury_is_an_error_when_unavailable_and_muted_when_hidden() {
+        assert_eq!(mercury_state(true, true, true), IconState::Error);
+        assert_eq!(mercury_state(true, false, false), IconState::Error);
+        assert_eq!(mercury_state(false, true, false), IconState::Muted);
+        assert_eq!(mercury_state(false, false, false), IconState::Normal);
+        assert_eq!(mercury_state(false, true, true), IconState::Normal);
+    }
+
+    #[test]
+    fn the_button_is_shown_only_for_a_working_provider() {
+        use EditPredictionProvider::*;
+        assert!(!is_button_shown(true, &Mercury, true));
+        assert!(!is_button_shown(false, &None, true));
+        assert!(!is_button_shown(false, &Copilot, false));
+        assert!(is_button_shown(false, &Copilot, true));
+        for provider in [Codestral, OpenAiCompatibleApi, Ollama, Mercury] {
+            assert!(is_button_shown(false, &provider, false), "{provider:?}");
+        }
+    }
 
     #[gpui::test]
     async fn test_copilot_settings_url_with_enterprise_uri(cx: &mut TestAppContext) {
