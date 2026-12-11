@@ -326,6 +326,42 @@ fn a_waiting_run_gets_no_command_and_a_cleared_key_starts_again() {
 }
 
 /// A refused start that waits: the trees it left and the wait of the whole run.
+#[test]
+fn an_unreachable_remote_waits_and_counts_against_no_retries() {
+    let definition = parse(SINGLE).unwrap();
+    let limits = Limits {
+        retries: 0,
+        ..Limits::default()
+    };
+    let failure = Failure::new(
+        FailureReason::RemoteUnreachable,
+        Some(key("work")),
+        "origin",
+    );
+    assert_eq!(failure.class, FailureClass::Environment);
+    let mut events = vec![
+        Event::Created,
+        started("work", 1),
+        failed("work", 1, FailureReason::RemoteUnreachable),
+    ];
+    assert_eq!(replay(&events).env_waits_due().len(), 1);
+    events.push(Event::EnvWaitStarted {
+        key: Some(key("work")),
+        wait: EnvWait::for_failure(&failure, WaitAction::Ask, "2026-01-01T00:00:00Z"),
+    });
+    assert!(step(&definition, &replay(&events), &limits, 6).is_empty());
+    events.push(Event::EnvWaitCleared {
+        key: Some(key("work")),
+        by: ClearedBy::Person,
+        at: None,
+    });
+    // With no retries the cleared key starts all the same: the unreachable remote counted none.
+    assert_eq!(
+        step(&definition, &replay(&events), &limits, 6),
+        [Command::Start(key("work"))]
+    );
+}
+
 fn refused_start() -> Vec<Event> {
     vec![
         Event::Created,

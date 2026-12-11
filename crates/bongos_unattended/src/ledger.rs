@@ -9,17 +9,19 @@
 //! start and drain. The `ledger` state exporter ([`LedgerExporter`]) writes the snapshot's
 //! `ledger/*.tsv` files and reads them back.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use bongos_engine_host::{WriterParticipant, WriterParticipants};
 use bongos_lanes::{LANES_NAMESPACE, read_state};
 use bongos_lanes_model::LanesState;
 use bongos_project_repo::{
-    StateEvent, StateExporter, StateExporters, StateHandle, StateRead, StateTx, StateWriter,
+    LedgerAppend, SharedState, SharedWrites, StateEvent, StateExporter, StateExporters,
+    StateHandle, StateRead, StateTx, StateWriter,
 };
+use bongos_project_repo_model::authority::EngineId;
 use bongos_unattended_model::history::{TryStats, try_stats};
 use bongos_unattended_model::hook::{self, LogLine};
 use bongos_unattended_model::ledger::{
@@ -36,7 +38,7 @@ use bongos_workflow_model::NodeKey;
 use bongos_workflow_model::record::{Event, RunState, RunToml, parse_log};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::StreamExt as _;
-use gpui::{App, Global, Task};
+use gpui::{App, BackgroundExecutor, Global, Task};
 use settings::Settings as _;
 use util::rel_path::{RelPath, RelPathBuf};
 
@@ -47,6 +49,97 @@ use crate::prereq_waits::PrereqSources as _;
 #[derive(Clone)]
 pub struct Ledger {
     writer: Arc<StateWriter>,
+    /// Where each row is also appended, under a remote authority.
+    remote: Option<RemoteRows>,
+}
+
+/// The rows of one engine's ledger appended to `ledger/<engine id>` on the remote. A row the
+/// remote did not take stays queued and goes out, in order, before the next row; a failed append
+/// never fails or blocks the run, because the local row is already written.
+#[derive(Clone)]
+pub struct RemoteRows {
+    engine: EngineId,
+    state: Arc<dyn SharedState>,
+    executor: BackgroundExecutor,
+    queue: Arc<Mutex<RemoteQueue>>,
+}
+
+#[derive(Default)]
+struct RemoteQueue {
+    pending: VecDeque<String>,
+    /// Whether a task is delivering the pending rows now.
+    flushing: bool,
+}
+
+impl RemoteRows {
+    pub fn new(
+        engine: EngineId,
+        state: Arc<dyn SharedState>,
+        executor: BackgroundExecutor,
+    ) -> Self {
+        Self {
+            engine,
+            state,
+            executor,
+            queue: Arc::default(),
+        }
+    }
+
+    /// Queues `entries` behind the rows still pending and starts delivering them.
+    fn push(&self, entries: Vec<String>) {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        queue.pending.extend(entries);
+        if queue.flushing || queue.pending.is_empty() {
+            return;
+        }
+        queue.flushing = true;
+        drop(queue);
+        let (engine, state, shared) = (self.engine.clone(), self.state.clone(), self.queue.clone());
+        self.executor
+            .spawn(async move {
+                loop {
+                    let entry = {
+                        let mut queue = shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        match queue.pending.front().cloned() {
+                            Some(entry) => entry,
+                            None => {
+                                queue.flushing = false;
+                                return;
+                            }
+                        }
+                    };
+                    let append = LedgerAppend {
+                        engine: engine.clone(),
+                        entry,
+                    };
+                    let result = state.append(append).await;
+                    let mut queue = shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    match result {
+                        Ok(()) => {
+                            queue.pending.pop_front();
+                        }
+                        Err(error) => {
+                            log::warn!("ledger: appending to the remote ledger: {error}");
+                            queue.flushing = false;
+                            return;
+                        }
+                    }
+                }
+            })
+            .detach();
+    }
+}
+
+/// A row as one line of the remote ledger.
+fn remote_line(key: &str, value: &toml::Value) -> String {
+    format!("{key} {value}")
 }
 
 fn scan_rows(read: &StateRead, prefix: &str) -> Result<Vec<Row>> {
@@ -279,7 +372,32 @@ pub fn throughput_in(
 
 impl Ledger {
     pub fn new(writer: Arc<StateWriter>) -> Self {
-        Self { writer }
+        Self {
+            writer,
+            remote: None,
+        }
+    }
+
+    /// A ledger that also appends each row to the remote ledger when `shared` is `Remote`;
+    /// under `InTransaction` nothing extra happens.
+    pub fn with_shared(
+        writer: Arc<StateWriter>,
+        shared: SharedWrites,
+        engine: EngineId,
+        executor: BackgroundExecutor,
+    ) -> Self {
+        let remote = match shared {
+            SharedWrites::InTransaction => None,
+            SharedWrites::Remote(state) => Some(RemoteRows::new(engine, state, executor)),
+        };
+        Self { writer, remote }
+    }
+
+    /// Appends rows just written to the remote ledger, after the ones still pending.
+    fn mirror(&self, rows: Vec<String>) {
+        if let Some(remote) = &self.remote {
+            remote.push(rows);
+        }
     }
 
     pub fn writer(&self) -> &Arc<StateWriter> {
@@ -321,8 +439,11 @@ impl Ledger {
     pub fn write_sample(&self, row: SampleRow) -> Result<()> {
         let key = sample_key(&row.at);
         let value = Row::Sample(row).to_value()?;
+        let line = remote_line(&key, &value);
         self.writer
-            .transact(|tx| tx.kv(LEDGER_NAMESPACE).put(&key, value))
+            .transact(|tx| tx.kv(LEDGER_NAMESPACE).put(&key, value))?;
+        self.mirror(vec![line]);
+        Ok(())
     }
 
     /// Deletes the samples taken before `before`; how many.
@@ -406,8 +527,15 @@ impl Ledger {
                     kv.put(key, value.clone())?;
                 }
             }
-            Ok(true)
-        })
+            Ok(())
+        })?;
+        self.mirror(
+            want.iter()
+                .filter(|(key, value)| have.get(*key) != Some(*value))
+                .map(|(key, value)| remote_line(key, value))
+                .collect(),
+        );
+        Ok(true)
     }
 
     /// Rebuilds the rows of one run from its records and writes them ([`rows_for`]).
@@ -467,7 +595,9 @@ impl Ledger {
         patterns: &SecretPatterns,
     ) -> Result<usize> {
         let at = time_text(at);
-        self.writer.transact(|tx| {
+        let mut lines = Vec::new();
+        let written = self.writer.transact(|tx| {
+            lines.clear();
             let mut kv = tx.kv(LEDGER_NAMESPACE);
             let mut written = 0;
             for record in state.lanes.values() {
@@ -493,12 +623,17 @@ impl Ledger {
                     .as_ref()
                     .is_some_and(|last| last.state == new.state && last.reason == new.reason);
                 if !same {
-                    kv.put(&lane_key(&lane, &at), Row::Lane(new).to_value()?)?;
+                    let key = lane_key(&lane, &at);
+                    let value = Row::Lane(new).to_value()?;
+                    lines.push(remote_line(&key, &value));
+                    kv.put(&key, value)?;
                     written += 1;
                 }
             }
             Ok(written)
-        })
+        })?;
+        self.mirror(lines);
+        Ok(written)
     }
 
     /// Reads the lanes' state and records what changed since the last row of each lane.
@@ -520,10 +655,13 @@ impl Ledger {
             event,
             table_commit: table_commit.to_string(),
         });
-        self.writer.transact(|tx| {
-            tx.kv(LEDGER_NAMESPACE)
-                .put(&dispatcher_key(&at), row.to_value()?)
-        })
+        let key = dispatcher_key(&at);
+        let value = row.to_value()?;
+        let line = remote_line(&key, &value);
+        self.writer
+            .transact(|tx| tx.kv(LEDGER_NAMESPACE).put(&key, value))?;
+        self.mirror(vec![line]);
+        Ok(())
     }
 }
 
@@ -706,6 +844,7 @@ fn follow_lanes(project: &str, ledger: &Ledger, cx: &mut App) {
     }
     let mut events = ledger.writer.subscribe();
     let weak = Arc::downgrade(&ledger.writer);
+    let remote = ledger.remote.clone();
     let owner = project.to_string();
     let task = cx.spawn(async move |cx| {
         while let Some(event) = events.next().await {
@@ -724,7 +863,12 @@ fn follow_lanes(project: &str, ledger: &Ledger, cx: &mut App) {
             };
             if lanes {
                 let patterns = cx.update(|cx| crate::judge::secret_patterns(cx));
-                if let Err(error) = (Ledger { writer }).sync_lanes(Utc::now(), &patterns) {
+                if let Err(error) = (Ledger {
+                    writer,
+                    remote: remote.clone(),
+                })
+                .sync_lanes(Utc::now(), &patterns)
+                {
                     log::error!("ledger: recording a lane's state: {error:#}");
                 }
             }
