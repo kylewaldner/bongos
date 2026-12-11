@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use ::project::File as ProjectFile;
 use bongos_project_repo::{
-    ChangeFilter, ChangeRow, CheckOutcome, LandMode, LandOptions, LandRequest, LandingResult,
-    NeedsSignature, ProjectRepo, ProjectRepositorySettings, clean_name, fresh_name,
+    AuthoritySettings, ChangeFilter, ChangeRow, CheckOutcome, LandMode, LandOptions, LandRequest,
+    LandingResult, NeedsSignature, ProjectRepo, ProjectRepositorySettings, clean_name, fresh_name,
 };
 use bongos_project_repo_model::checks::SizeLimits;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
@@ -319,6 +319,7 @@ pub(crate) fn land_options(settings: &ProjectRepositorySettings) -> LandOptions 
             image_limit_bytes: settings.image_limit_bytes,
         },
         secret_patterns: settings.secret_patterns.clone(),
+        ..LandOptions::default()
     }
 }
 
@@ -498,7 +499,10 @@ fn start_landing_marked(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    repo.set_land_options(land_options(ProjectRepositorySettings::get_global(cx)));
+    repo.set_land_options(LandOptions {
+        authority_enabled: AuthoritySettings::get_global(cx).enabled,
+        ..land_options(ProjectRepositorySettings::get_global(cx))
+    });
     let mut meta = ChangeMeta::new(subject, keyboard_author(window, cx));
     meta.compatibility = compatibility;
     let request = LandRequest { meta, mode };

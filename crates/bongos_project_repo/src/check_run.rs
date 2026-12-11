@@ -161,6 +161,7 @@ impl CheckRun {
             staged_moves: &self.staged_moves,
             size_limits: options.size_limits,
             secret_patterns: &options.secret_patterns,
+            authority_enabled: options.authority_enabled,
         }
     }
 }
