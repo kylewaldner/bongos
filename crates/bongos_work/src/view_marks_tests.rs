@@ -206,8 +206,16 @@ fn lines_carry_dots_badges_and_roll_up_marks() {
     let group = title(&level, "grp");
     assert_eq!(group.disclosure, Some(false));
     assert_eq!(group.progress, Some((1, 2)));
+    assert_eq!(group.rollup, None);
+    let group_index = level
+        .lines
+        .iter()
+        .position(|line| line.kind == LineKind::Title && line.text == "grp")
+        .expect("grp title");
+    let group_detail = &level.lines[group_index + 1];
+    assert_eq!(group_detail.kind, LineKind::Detail);
     assert_eq!(
-        group.rollup,
+        group_detail.rollup,
         Some(RollupMarks {
             done: 1,
             total: 2,
