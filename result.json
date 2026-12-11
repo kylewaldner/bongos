@@ -1,0 +1,147 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [
+   {
+    "base": "34132a150ec0b9dda09d8f62483c3db0e4371724",
+    "binary": "bongos_work",
+    "cause": "",
+    "head": "621c3da74aec99d7013bebefd416b30ad0ece2e3",
+    "job": "34-diagram-autocomplete-finish",
+    "test": "working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer"
+   }
+  ],
+  "lines": [
+   "flaky-cleared: working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer (passes alone 2/2 at tip 621c3da74a and 2/2 at base 34132a150e, first-time flake: add its FLAKY-TESTS entry)",
+   "flaky-draft: /mnt/bongos-workspace/scratch/logs/flaky-draft-working_copy_tests_project_land_lands_the_working_copy_of_the_current_buffer-621c3da74a.md"
+  ],
+  "ok": true,
+  "rows": [
+   {
+    "at": 1796955712,
+    "base": "34132a150ec0b9dda09d8f62483c3db0e4371724",
+    "base_runs": [
+     "pass",
+     "pass"
+    ],
+    "binary": "bongos_work",
+    "failure_excerpt": "FAIL [   0.792s] (1792/2129) bongos_work working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer\nFAIL [   0.792s] (1792/2129) bongos_work working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer",
+    "fb": "topic/34-diagram-autocomplete",
+    "gate": "test-all",
+    "head": "621c3da74aec99d7013bebefd416b30ad0ece2e3",
+    "key": "621c3da74aec99d7013bebefd416b30ad0ece2e3+a608ca48e80ff1f1",
+    "lane": "shard7",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 4.29,
+     "load1": 3.31,
+     "load15": 2.09,
+     "load5": 3.53,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1796955035.431,
+     "t": 1796955271.799
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.6,
+      "load1": 3.31,
+      "load15": 2.09,
+      "load5": 3.53,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1796955275.823
+     },
+     {
+      "cpu_psi_some_avg10": 2.95,
+      "load1": 3.13,
+      "load15": 2.08,
+      "load5": 3.48,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1796955278.748
+     }
+    ],
+    "t": 1796955712.4379401,
+    "test": "working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer",
+    "tip": [
+     "pass",
+     "pass"
+    ],
+    "v": 1,
+    "verdict": "flaky-first-time"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "agent_skills",
+  "agent_ui",
+  "bongos_approvals",
+  "bongos_builder_model",
+  "bongos_graph",
+  "bongos_inbox",
+  "bongos_isearch",
+  "bongos_isearch_model",
+  "bongos_java",
+  "bongos_markdown_model",
+  "bongos_net",
+  "bongos_project_repo",
+  "bongos_wait_graph",
+  "bongos_wait_graph_model",
+  "bongos_work",
+  "codestral",
+  "csv_preview",
+  "debugger_ui",
+  "deepseek",
+  "feature_flags",
+  "file_icons",
+  "gpui_wgpu",
+  "html_to_markdown",
+  "input_latency_ui",
+  "language_model",
+  "language_model_core",
+  "markdown",
+  "miniprofiler_ui",
+  "outline_panel",
+  "picker",
+  "platform_title_bar",
+  "remote_server",
+  "settings_json",
+  "system_specs",
+  "theme",
+  "ui_prompt",
+  "zed_extension_api"
+ ],
+ "excerpts": {
+  "working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer": "        FAIL [   0.792s] (1792/2129) bongos_work working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer ... FAILED\n\n    failures:\n\n    failures:\n        working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 294 filtered out; finished in 0.77s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer' (63232) panicked at crates/bongos_work/src/working_copy_tests.rs:432:5:\n    assertion failed: std::fs::metadata(repository.join(\"definitions/plan.md\")).unwrap().permissions().readonly()\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 230.804s] 2129 tests run: 2128 passed, 1 failed, 7 skipped\n        FAIL [   0.792s] (1792/2129) bongos_work working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer\nerror: test run failed\ntest-all: FAIL 236s exit=100 passed=2128 failed=1 skipped=7 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261211-021035.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_work",
+   "working_copy_tests::project_land_lands_the_working_copy_of_the_current_buffer"
+  ]
+ ],
+ "flaky_blob": "d0d1b152fcf1ae2df77c2aa89c68b828fae56c3b",
+ "flaky_tests": [],
+ "head": "621c3da74aec99d7013bebefd416b30ad0ece2e3",
+ "line": "test-all: FAIL failed=1 passed=2128 543s",
+ "passed": 2128,
+ "per_crate_secs": {},
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "48694892870",
+ "secs": {
+  "classify": 440,
+  "compile": 306,
+  "setup": 0,
+  "test": 236
+ },
+ "shard": "7/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "a608ca48e80ff1f170c112a5e5f78a88bee40b4d",
+ "v": 1,
+ "whole_run": false
+}
