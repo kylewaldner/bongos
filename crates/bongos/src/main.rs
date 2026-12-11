@@ -334,7 +334,13 @@ fn main() {
         return;
     }
 
-    bongos_app::ensure_config_files();
+    // Decide what this start does about first-run setup before the initial config files are
+    // written, so writing them never makes a fresh machine look set up.
+    let first_run = bongos_setup::startup::detect_then_ensure(
+        &bongos_setup::startup::StartupDirs::from_paths(),
+        bongos_setup::startup::gate_from_defaults(),
+        bongos_app::ensure_config_files,
+    );
 
     zlog::init();
 
@@ -488,6 +494,7 @@ fn main() {
             AppCommitSha::set_global(app_commit_sha, cx);
         }
         settings::init(cx);
+        bongos_setup::startup::set_first_run(first_run, cx);
         settings_profile_selector::restore_active_profile(paths::state_dir(), cx);
         zlog_settings::init(cx);
         zed::watch_settings_files(fs.clone(), cx);
@@ -866,6 +873,7 @@ fn main() {
         which_key::init(cx);
         bongos_minibuffer::init(cx);
         bongos_setup::init(cx);
+        bongos_setup::startup::init(cx);
         bongos_emacs::init(cx);
         bongos_window::init(cx);
         bongos_navigation::init(cx);
