@@ -106,8 +106,7 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
     // Step 7: the remote ways in from the app and command line.
-    // Add names this step removes; an entry ending in `::` is a namespace.
-    &[],
+    &["remote_debug::"],
     // Step 8: recent projects trimmed to local projects.
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
