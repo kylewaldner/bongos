@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bongos_project_repo_model::checks::{
-    CANNOT_DISABLE, CheckOutcome, CheckPhase, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
-    SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, Stamp,
+    CANNOT_DISABLE, CheckOutcome, CheckPhase, NO_CYCLE_CHECK, NO_STATE_CHECK,
+    PROTECTED_CHANGES_CHECK, REFERENCES_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK,
+    STARTED_UNCHANGED_CHECK, Stamp,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_project_repo_model::{ChangeSummary, Problem};
@@ -20,7 +21,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use crate::landing_checks::{AmendingCheck, CheckInput, CheckRegistry, LandingCheck};
 
 /// The built-in checks this crate runs, in their order (check 9, approval, is not here).
-pub(crate) const BUILTIN_CHECKS: [&str; 7] = [
+pub(crate) const BUILTIN_CHECKS: [&str; 8] = [
     SCHEMA_CHECK,
     NO_STATE_CHECK,
     NO_CYCLE_CHECK,
@@ -28,6 +29,7 @@ pub(crate) const BUILTIN_CHECKS: [&str; 7] = [
     STARTED_UNCHANGED_CHECK,
     SIZE_AND_KIND_CHECK,
     SECRETS_CHECK,
+    PROTECTED_CHANGES_CHECK,
 ];
 
 /// The kind a `workflow` entry needs; `bongos_workflow` registers it.

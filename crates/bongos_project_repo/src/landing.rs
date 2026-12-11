@@ -114,6 +114,9 @@ pub struct LandOptions {
     pub size_limits: SizeLimits,
     /// The patterns of the `secrets` check.
     pub secret_patterns: Vec<String>,
+    /// Whether project authority is on (`project_authority.enabled`); the `protected-changes`
+    /// check guards the `[release]` table only then.
+    pub authority_enabled: bool,
 }
 
 impl Default for LandOptions {
@@ -125,6 +128,7 @@ impl Default for LandOptions {
             branch_prefix: "work/".to_string(),
             size_limits: SizeLimits::default(),
             secret_patterns: DEFAULT_SECRET_PATTERNS.map(str::to_string).to_vec(),
+            authority_enabled: false,
         }
     }
 }

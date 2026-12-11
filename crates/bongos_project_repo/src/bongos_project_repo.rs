@@ -33,6 +33,7 @@ mod moves;
 mod peer;
 mod pins;
 mod project_values;
+mod protected;
 mod quick_edit;
 mod registries;
 mod release;
@@ -223,6 +224,8 @@ mod moves_tests;
 mod peer_tests;
 #[cfg(test)]
 mod project_values_tests;
+#[cfg(test)]
+mod protected_tests;
 #[cfg(test)]
 mod quick_edit_approval_tests;
 #[cfg(test)]

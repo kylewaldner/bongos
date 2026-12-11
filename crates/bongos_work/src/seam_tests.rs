@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bongos_project_repo::{
-    Git, Identity, LoadedProject, Location, MAIN_BRANCH, ProjectRepo, ProjectRepositorySettings,
-    StateApplyHooks, StateHandle, StateStore,
+    AuthoritySettings, Git, Identity, LandOptions, LoadedProject, Location, MAIN_BRANCH,
+    ProjectRepo, ProjectRepositorySettings, StateApplyHooks, StateHandle, StateStore,
 };
 use bongos_work_model::commands::{self, Change, Context};
 use bongos_work_model::layout;
@@ -543,4 +543,62 @@ async fn a_master_changed_outside_landing_shows_a_warning_on_its_project_row(
     cx.update(|cx| crate::project_repos::note_master_warning("project-1", None, cx));
     let chips = cx.update(|cx| crate::RowChipsRegistry::chips("g1", cx));
     assert!(!chips.iter().any(is_warning), "{chips:?}");
+}
+
+fn set_authority(cx: &mut TestAppContext, enabled: bool) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |settings, cx| {
+            settings.update_user_settings(cx, |content| {
+                content.project_authority.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+    });
+}
+
+#[test]
+fn applying_authority_sets_only_the_flag_of_the_land_options() {
+    let temp = TempDir::new().unwrap();
+    let repo = project_repo(&canonical(&temp).join("project"));
+    let mut options = repo.land_options();
+    options.keep_landed = true;
+    repo.set_land_options(options.clone());
+    assert!(!repo.land_options().authority_enabled);
+
+    crate::project_repos::apply_authority(&repo, true);
+    assert_eq!(
+        repo.land_options(),
+        LandOptions {
+            authority_enabled: true,
+            ..options.clone()
+        }
+    );
+    crate::project_repos::apply_authority(&repo, false);
+    assert_eq!(repo.land_options(), options);
+}
+
+#[gpui::test]
+async fn a_job_landing_reads_project_authority_without_a_person_landing_first(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp).join("work");
+    let _store = new_store(cx, &root);
+    cx.update(|cx| {
+        AuthoritySettings::register(cx);
+        crate::project_repos::follow_authority(cx);
+    });
+    set_authority(cx, true);
+    let repo = project_repo(&canonical(&temp).join("project"));
+    assert!(!repo.land_options().authority_enabled);
+
+    // Opening the repository pushes the setting into the options every landing reads.
+    let loaded = LoadedProject::new(repo.clone());
+    let _registration = cx.update(|cx| crate::register_project_repo(loaded, cx));
+    assert!(repo.land_options().authority_enabled);
+
+    // A change of the setting reaches the open repository at once.
+    set_authority(cx, false);
+    assert!(!repo.land_options().authority_enabled);
+    set_authority(cx, true);
+    assert!(repo.land_options().authority_enabled);
 }
