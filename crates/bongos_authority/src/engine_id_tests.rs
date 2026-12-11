@@ -50,6 +50,27 @@ fn the_environment_wins_and_is_never_written() {
 }
 
 #[test]
+fn an_empty_engine_id_file_is_made_again_and_garbage_is_refused() {
+    let state = TempDir::new().unwrap();
+    let path = engine_id_path(state.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "").unwrap();
+    let id = load_or_create(state.path(), no_env).unwrap();
+    assert_eq!(
+        uuid::Uuid::parse_str(id.as_str())
+            .unwrap()
+            .get_version_num(),
+        7
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), id.as_str());
+    assert_eq!(load_or_create(state.path(), no_env).unwrap(), id);
+
+    std::fs::write(&path, "a/b\n").unwrap();
+    assert!(load_or_create(state.path(), no_env).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a/b\n");
+}
+
+#[test]
 fn an_invalid_engine_id_in_the_environment_is_refused() {
     let state = TempDir::new().unwrap();
     let error = load_or_create(state.path(), |_| Some("a/b".to_string())).unwrap_err();
