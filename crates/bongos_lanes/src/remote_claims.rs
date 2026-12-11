@@ -18,7 +18,10 @@
 //!   reached (nothing is started and nothing is written).
 //! - [`decide`] is the pure choice [`claim`] makes from each fresh read.
 //! - [`recover`] repairs a crash between the swap and the cache write: it answers the task the
-//!   remote says the lane holds, and [`adopted_owner`] gives the owner record the cache lacks.
+//!   remote says the lane holds, and [`adopted_owner`] gives the owner record the cache lacks,
+//!   unless the task ended ([`task_ended`]).
+//! - [`release`] deletes both refs of a claim once its task ended or its lane did not use it,
+//!   so a later recovery cannot bring the task back.
 //!
 //! A task whose owner names a lane whose ref is gone (or no longer names the task) is a
 //! retained claim: it is reported ([`Skip::Retained`]) and never taken again by a lane; whether
@@ -29,7 +32,9 @@ use std::hash::{BuildHasher as _, Hasher as _};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bongos_lanes_model::{Author, LaneId, LanesState, OwnerRecord, OwnerState, TaskId, WaitReason};
+use bongos_lanes_model::{
+    Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, TaskId, WaitReason,
+};
 use bongos_project_repo::{
     AuthoritySystem, Decision, Fresh, RecordWrite, RetryWaiter, SharedState, StateError,
     SwapOutcome, swap_with_retry,
@@ -435,16 +440,31 @@ pub async fn recover(
         .then_some(held.task))
 }
 
+/// Whether `task` ended by `graph`: the graph has it and every leaf under it finished (as the
+/// picker decides a task is done). A task the graph lacks, or one with no leaves, has not.
+pub fn task_ended(graph: &PickGraph, task: &TaskId) -> bool {
+    if graph.task(task).is_none() {
+        return false;
+    }
+    let leaves = graph.leaves_under(task);
+    !leaves.is_empty() && leaves.iter().all(|leaf| leaf.is_finished())
+}
+
 /// The owner record the cache lacks for `task`, which the remote says `lane` holds: active on
-/// the lane. `None` when the cache already has an owner for the task or the lane already holds
-/// another task there, so a recovered claim never overwrites what the cache knows.
+/// the lane. `None` when the cache already has an owner for the task, the lane already holds
+/// another task there, or the task ended by `graph`, so a recovered claim never overwrites what
+/// the cache knows and never brings back a task that is over.
 pub fn adopted_owner(
     state: &LanesState,
+    graph: &PickGraph,
     lane: &LaneId,
     task: &TaskId,
     now: &str,
 ) -> Option<OwnerRecord> {
-    if state.owners.contains_key(task) || held_task(state, lane).is_some() {
+    if state.owners.contains_key(task)
+        || held_task(state, lane).is_some()
+        || task_ended(graph, task)
+    {
         return None;
     }
     Some(OwnerRecord {
@@ -456,6 +476,67 @@ pub fn adopted_owner(
         prepared_commit: None,
         refreshed: false,
     })
+}
+
+/// Releases the claim of `lane` on `engine` on `task`, once the task ended or the lane did not
+/// use it: one atomic swap deletes, each at the version read, the task's ref when it still names
+/// the lane and the lane's ref when it still names the task. A ref that names someone else is
+/// left alone. A lost swap reads again ([`swap_with_retry`]). Answers whether a ref was deleted;
+/// an error (the remote cannot be reached, or contention) leaves both refs as they were.
+pub async fn release(
+    state: &dyn SharedState,
+    engine: &EngineId,
+    lane: &LaneId,
+    task: &TaskId,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let Ok(task_ref) = task_key(task) else {
+        return Ok(false);
+    };
+    let own = lane_key(engine, lane);
+    let keys = [task_ref.clone(), own.clone()];
+    let outcome = swap_with_retry(
+        state,
+        &keys,
+        |fresh| {
+            let mut writes = Vec::new();
+            let names_lane = |body: &str| {
+                toml::from_str::<TaskClaim>(body)
+                    .is_ok_and(|claim| &claim.engine == engine && &claim.lane == lane)
+            };
+            let names_task = |body: &str| {
+                toml::from_str::<LaneClaim>(body).is_ok_and(|claim| &claim.task == task)
+            };
+            if let Some(record) = fresh.get(&task_ref)
+                && names_lane(&record.body)
+            {
+                writes.push(RecordWrite {
+                    key: task_ref.clone(),
+                    expected: Some(record.version.clone()),
+                    body: None,
+                });
+            }
+            if let Some(record) = fresh.get(&own)
+                && names_task(&record.body)
+            {
+                writes.push(RecordWrite {
+                    key: own.clone(),
+                    expected: Some(record.version.clone()),
+                    body: None,
+                });
+            }
+            if writes.is_empty() {
+                Decision::GiveUp
+            } else {
+                Decision::Writes(writes)
+            }
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    Ok(matches!(outcome, SwapOutcome::Written(_)))
 }
 
 /// A read error as a [`StateError`]; any error that is not one is an unreachable remote.

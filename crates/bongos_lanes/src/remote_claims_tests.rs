@@ -14,13 +14,15 @@ use bongos_project_repo::{
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, Provenance, RecordKey, RetryPolicy,
 };
-use gpui::{Task, TestAppContext};
+use bongos_workflow::RunStatus;
+use futures::channel::oneshot;
+use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 
-use crate::dispatcher_tests::{Harness, builds, harness, leaf, start, start_request};
+use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
     ClaimOutcome, ClaimRequest, Decided, LaneClaim, LanesAuthority, Skip, TaskClaim, adopted_owner,
-    claim, decide, lane_key, recover, task_key,
+    claim, decide, lane_key, recover, release, task_ended, task_key,
 };
 
 type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
@@ -39,6 +41,10 @@ pub(crate) struct FakeRemote {
     contend: Mutex<u32>,
     /// Runs once, right before the next swap is checked: another engine's swap landing first.
     before_swap: Mutex<Option<Hook>>,
+    /// Every read fails as if the remote could not be reached.
+    unreadable: Mutex<bool>,
+    /// The next swap lands at once but its answer waits until the gate opens.
+    gate: Mutex<Option<(BackgroundExecutor, oneshot::Receiver<()>)>>,
 }
 
 impl FakeRemote {
@@ -114,6 +120,12 @@ impl FakeRemote {
 
 impl SharedState for FakeRemote {
     fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        if *self.unreadable.lock() {
+            return Task::ready(Err(StateError::RemoteUnreachable(
+                "the remote did not answer".to_string(),
+            )
+            .into()));
+        }
         Task::ready(Ok(self.snapshot(keys)))
     }
 
@@ -125,7 +137,7 @@ impl SharedState for FakeRemote {
         }
         if *self.unreachable.lock() {
             return Task::ready(Err(StateError::RemoteUnreachable(
-                "github.com did not answer".to_string(),
+                "the remote did not answer".to_string(),
             )));
         }
         {
@@ -135,7 +147,15 @@ impl SharedState for FakeRemote {
                 return Task::ready(Err(StateError::Contention { attempts: 1 }));
             }
         }
-        Task::ready(self.apply(&writes))
+        let swapped = self.apply(&writes);
+        let gate = self.gate.lock().take();
+        match gate {
+            Some((executor, gate)) => executor.spawn(async move {
+                gate.await.ok();
+                swapped
+            }),
+            None => Task::ready(swapped),
+        }
     }
 
     fn append(&self, _append: LedgerAppend) -> Task<Result<(), StateError>> {
@@ -344,7 +364,7 @@ async fn a_won_swap_whose_cache_write_was_lost_is_recovered_and_adopted(_cx: &mu
         .await
         .unwrap();
     assert_eq!(held, Some(task("t1")));
-    let owner = adopted_owner(&cache, &build(1), &task("t1"), "now").unwrap();
+    let owner = adopted_owner(&cache, &one_leaf(), &build(1), &task("t1"), "now").unwrap();
     assert_eq!(owner.lane, Some(build(1)));
     assert_eq!(owner.state, OwnerState::Active);
 
@@ -369,7 +389,7 @@ async fn a_won_swap_whose_cache_write_was_lost_is_recovered_and_adopted(_cx: &mu
     );
     let mut known = LanesState::default();
     known.owners.insert(task("t1"), owner);
-    assert!(adopted_owner(&known, &build(1), &task("t1"), "now").is_none());
+    assert!(adopted_owner(&known, &one_leaf(), &build(1), &task("t1"), "now").is_none());
 }
 
 #[gpui::test]
@@ -510,8 +530,18 @@ fn one_leaf() -> PickGraph {
     PickGraph::new(vec![task("a")], vec![leaf("a")])
 }
 
+fn finished_leaf() -> PickGraph {
+    let mut tasks = vec![leaf("a")];
+    finish(&mut tasks, "a");
+    PickGraph::new(vec![task("a")], tasks)
+}
+
 fn remote_harness(remote: &Arc<FakeRemote>) -> Harness {
-    let harness = harness(&builds(1), one_leaf(), &[]);
+    remote_harness_with(remote, one_leaf())
+}
+
+fn remote_harness_with(remote: &Arc<FakeRemote>, graph: PickGraph) -> Harness {
+    let harness = harness(&builds(1), graph, &[]);
     let system = RemoteSystem {
         engine: engine(),
         record: AuthorityRecord::default(),
@@ -636,4 +666,281 @@ async fn in_transaction_claims_take_the_old_path_unchanged(cx: &mut TestAppConte
     };
     assert_eq!(normalized(&plain), normalized(&local));
     assert_eq!(local.lane("build", 1).runs_on, None);
+}
+
+// Releasing claims.
+
+async fn release_on(remote: &FakeRemote, lane: u32, id: &str) -> Result<bool, StateError> {
+    let waiter = InstantWaiter::default();
+    release(
+        remote,
+        &engine(),
+        &build(lane),
+        &task(id),
+        policy(),
+        &waiter,
+    )
+    .await
+}
+
+#[gpui::test]
+async fn a_release_deletes_both_refs_in_one_swap(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &request(1, &["t1"])).await;
+    let versions = remote.snapshot(&[tkey("t1"), lane_key(&engine(), &build(1))]);
+    let swaps = remote.swap_count();
+
+    assert_eq!(release_on(&remote, 1, "t1").await, Ok(true));
+
+    let all = remote.swaps.lock().clone();
+    assert_eq!(all.len(), swaps + 1, "one atomic change");
+    let deletes = &all[swaps];
+    assert_eq!(deletes.len(), 2);
+    for write in deletes {
+        assert_eq!(write.body, None, "{write:?}");
+        assert_eq!(write.expected, versions.version(&write.key), "{write:?}");
+    }
+    assert!(remote.records.lock().is_empty());
+
+    // Nothing left to release writes nothing.
+    assert_eq!(release_on(&remote, 1, "t1").await, Ok(false));
+    assert_eq!(remote.swap_count(), swaps + 1);
+}
+
+#[gpui::test]
+async fn a_release_leaves_refs_that_name_someone_else(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &request(2, &["t1"])).await;
+    // Lane 1 holds t2, not t1.
+    claim_on(&remote, &request(1, &["t2"])).await;
+    let before = remote.snapshot(&[
+        tkey("t1"),
+        tkey("t2"),
+        lane_key(&engine(), &build(1)),
+        lane_key(&engine(), &build(2)),
+    ]);
+
+    assert_eq!(release_on(&remote, 1, "t1").await, Ok(false));
+
+    let after = remote.snapshot(&[
+        tkey("t1"),
+        tkey("t2"),
+        lane_key(&engine(), &build(1)),
+        lane_key(&engine(), &build(2)),
+    ]);
+    assert_eq!(before, after);
+}
+
+#[gpui::test]
+async fn a_failed_release_leaves_both_refs(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &request(1, &["t1"])).await;
+    let keys = [tkey("t1"), lane_key(&engine(), &build(1))];
+    let before = remote.snapshot(&keys);
+
+    *remote.unreachable.lock() = true;
+    let unreachable = release_on(&remote, 1, "t1").await;
+    assert!(
+        matches!(unreachable, Err(StateError::RemoteUnreachable(_))),
+        "{unreachable:?}"
+    );
+    *remote.unreachable.lock() = false;
+    *remote.contend.lock() = u32::MAX;
+    let contended = release_on(&remote, 1, "t1").await;
+    assert!(
+        matches!(contended, Err(StateError::Contention { .. })),
+        "{contended:?}"
+    );
+
+    assert_eq!(remote.snapshot(&keys), before);
+}
+
+#[gpui::test]
+async fn an_ended_task_is_never_adopted(_cx: &mut TestAppContext) {
+    assert!(task_ended(&finished_leaf(), &task("a")));
+    assert!(!task_ended(&one_leaf(), &task("a")));
+    assert!(!task_ended(&one_leaf(), &task("missing")));
+    let cache = LanesState::default();
+    assert!(adopted_owner(&cache, &finished_leaf(), &build(1), &task("a"), "now").is_none());
+    assert!(adopted_owner(&cache, &one_leaf(), &build(1), &task("a"), "now").is_some());
+}
+
+#[gpui::test]
+async fn the_dispatcher_releases_the_claim_of_a_task_that_ended(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness(&remote);
+    let _started = start(&harness, start_request(), cx).await;
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    assert!(task_claim(&remote, "a").is_some());
+
+    harness.update_graph(|tasks| finish(tasks, "a"));
+    harness.set_run("a", RunStatus::Succeeded, cx);
+
+    assert!(remote.records.lock().is_empty(), "both refs are released");
+    assert!(!harness.state().owners.contains_key(&task("a")));
+}
+
+#[gpui::test]
+async fn a_failed_release_keeps_the_refs_and_the_run_goes_on(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness(&remote);
+    let started = start(&harness, start_request(), cx).await;
+    let keys = [tkey("a"), lane_key(&engine(), &build(1))];
+
+    *remote.unreachable.lock() = true;
+    harness.update_graph(|tasks| finish(tasks, "a"));
+    harness.set_run("a", RunStatus::Succeeded, cx);
+
+    assert_eq!(remote.snapshot(&keys).records.len(), 2, "the refs stay");
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle, "{:?}", lane.reason);
+    assert!(lane.job.is_none());
+
+    // The release is tried again at the next pass.
+    *remote.unreachable.lock() = false;
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+    assert!(remote.records.lock().is_empty(), "released on the retry");
+}
+
+#[gpui::test]
+async fn a_finished_task_is_not_re_adopted_after_a_crash(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    // The claim outlived its task: the engine crashed before releasing it.
+    claim_on(&remote, &request(1, &["a"])).await;
+    let harness = remote_harness_with(&remote, finished_leaf());
+
+    start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert!(
+        harness.state().owners.is_empty(),
+        "{:?}",
+        harness.state().owners
+    );
+    assert!(
+        remote.records.lock().is_empty(),
+        "the stale claim is released"
+    );
+}
+
+/// Gates the next swap's answer; the returned sender opens it.
+fn gate_next_swap(remote: &FakeRemote, cx: &TestAppContext) -> oneshot::Sender<()> {
+    let (open, gate) = oneshot::channel();
+    *remote.gate.lock() = Some((cx.background_executor.clone(), gate));
+    open
+}
+
+#[gpui::test]
+async fn a_won_claim_the_lane_no_longer_picks_is_released_for_the_new_pick(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let graph = PickGraph::new(vec![task("a"), task("b")], vec![leaf("a"), leaf("b")]);
+    let harness = remote_harness_with(&remote, graph);
+    let open = gate_next_swap(&remote, cx);
+
+    let _started = start(&harness, start_request(), cx).await;
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1), "a is won");
+    assert!(harness.engine.job_tasks().is_empty());
+
+    // Between the win and the lane's next evaluation, a finished.
+    harness.update_graph(|tasks| finish(tasks, "a"));
+    open.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+    assert!(
+        task_claim(&remote, "a").is_none(),
+        "the unused claim is released"
+    );
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(1));
+    assert_eq!(
+        lane_claim(&remote, &engine(), &build(1)).unwrap().task,
+        task("b")
+    );
+}
+
+#[gpui::test]
+async fn a_won_claim_the_lane_no_longer_picks_is_released_when_it_picks_nothing(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness(&remote);
+    let open = gate_next_swap(&remote, cx);
+
+    let _started = start(&harness, start_request(), cx).await;
+    assert!(task_claim(&remote, "a").is_some());
+
+    harness.update_graph(|tasks| finish(tasks, "a"));
+    open.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert!(harness.state().owners.is_empty());
+    assert!(remote.records.lock().is_empty(), "both refs are released");
+}
+
+#[gpui::test]
+async fn a_lane_that_lost_to_contention_claims_on_the_next_full_pass(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    *remote.contend.lock() = u32::MAX;
+    let harness = remote_harness(&remote);
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(harness.lane("build", 1).state, LaneState::Idle);
+
+    *remote.contend.lock() = 0;
+    // A pass that is not full leaves the declined task alone.
+    cx.update(|cx| dispatcher.evaluate(false, cx));
+    cx.run_until_parked();
+    assert!(harness.engine.job_tasks().is_empty());
+
+    cx.update(|cx| dispatcher.pick_now(cx));
+    cx.run_until_parked();
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+}
+
+#[gpui::test]
+async fn a_lane_that_waited_on_an_unreachable_remote_claims_on_the_next_full_pass(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    *remote.unreachable.lock() = true;
+    let harness = remote_harness(&remote);
+    let started = start(&harness, start_request(), cx).await;
+    assert_eq!(harness.lane("build", 1).state, LaneState::Waiting);
+
+    *remote.unreachable.lock() = false;
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    assert_eq!(harness.lane("build", 1).state, LaneState::Running);
+}
+
+#[gpui::test]
+async fn a_failed_recovery_read_leaves_the_lane_waiting_and_is_retried(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    *remote.unreadable.lock() = true;
+    let harness = remote_harness(&remote);
+    let started = start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(remote.swap_count(), 0);
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Waiting);
+    assert!(
+        matches!(&lane.reason, Some(WaitReason::Environment(text)) if text.contains("cannot be reached")),
+        "{:?}",
+        lane.reason
+    );
+
+    *remote.unreadable.lock() = false;
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
 }

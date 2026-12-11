@@ -126,6 +126,9 @@ impl Dispatcher {
         let writer = self.parts().writer.clone();
         let mut state = writer.read(read_state)?;
         let seen = done_owners(&state);
+        // Under a remote authority an ended task's claim is released there before its owner
+        // goes, so a later recovery cannot bring the task back.
+        self.release_ended(&state, cx);
         let trees = LaneTaskTrees::global(cx);
         let graph = if !seen.is_empty() || trees.is_some() {
             self.parts().host.graph(cx)
