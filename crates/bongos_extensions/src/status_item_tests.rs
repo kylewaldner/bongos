@@ -3,18 +3,28 @@
 //! no window.
 
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use bongos_extensions_model::{LanguageList, SourceUrl};
+use bongos_extensions_model::{
+    ApiVersion, LanguageList, Layout, Probe, SourceUrl, ToolProbe,
+};
 use editor::Editor;
 use fs::Fs;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, BorrowAppContext as _, TestAppContext, VisualTestContext, WeakEntity};
 use project::Project;
 use serde_json::json;
-use workspace::{AppState, MultiWorkspace};
+use settings::SettingsStore;
+use workspace::{AppState, MultiWorkspace, StatusItemView as _, StatusTone};
 
-use super::{StatusLine, open_read_only, status_line};
-use crate::installer::{Failure, Installed, Operation, Phase, RequestKey};
+use super::{ExtensionBuildStatus, StatusLine, open_read_only, status_line, status_tone};
+use crate::build_log::FixedClock;
+use crate::git::FakeGit;
+use crate::host::FakeHost;
+use crate::installer::{
+    Failure, FixedTools, Installed, Installer, InstallerDeps, Operation, Phase, RequestKey, Trust,
+};
 
 const COMMIT: &str = "1111111111111111111111111111111111111111";
 
@@ -192,4 +202,108 @@ async fn show_log_opens_the_file_read_only(cx: &mut TestAppContext) {
         editor.read(cx).read_only(cx)
     });
     assert!(read_only);
+}
+
+#[test]
+fn the_more_count_appears_only_above_one_build() {
+    let now = 10;
+    assert_eq!(
+        status_line(
+            &[],
+            None,
+            None,
+            &list(),
+            UNIX_EPOCH + Duration::from_secs(now)
+        ),
+        None
+    );
+    let one = [operation(Phase::Cloning, 0)];
+    assert_eq!(
+        working(&one, now),
+        "Swift extension: cloning (10s)",
+        "one build has no count"
+    );
+    let two = [operation(Phase::Cloning, 0), operation(Phase::Cloning, 1)];
+    assert_eq!(
+        working(&two, now),
+        "Swift extension: cloning (10s) (+1 more)"
+    );
+}
+
+#[test]
+fn working_and_installed_are_muted_and_a_failure_is_an_error() {
+    assert_eq!(
+        status_tone(&StatusLine::Working("Swift extension: cloning (1s)".into())),
+        StatusTone::Muted
+    );
+    assert_eq!(
+        status_tone(&StatusLine::Installed("Swift installed".into())),
+        StatusTone::Muted
+    );
+    assert_eq!(
+        status_tone(&StatusLine::Failed("Swift extension failed to build: x".into())),
+        StatusTone::Error
+    );
+}
+
+#[gpui::test]
+async fn the_item_is_shown_exactly_while_a_line_is_shown(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        AppState::test(cx);
+        crate::init(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(r#"{"language_extensions": {"enabled": true}}"#, cx)
+                .result()
+                .unwrap();
+        })
+    });
+    let layout = Layout::new("/extensions".into());
+    let deps = InstallerDeps {
+        layout: layout.clone(),
+        git: Arc::new(FakeGit::new()),
+        host: Rc::new(FakeHost::new(layout, ApiVersion::new(0, 7, 0))),
+        tools: Arc::new(FixedTools(ToolProbe {
+            git: Probe::Found,
+            cargo: Probe::Found,
+            rustc_sysroot: Probe::Found,
+            wasm_target: Probe::Found,
+            rustup: Probe::Found,
+        })),
+        clock: Arc::new(FixedClock(UNIX_EPOCH + Duration::from_secs(1_700_000_000))),
+        list: Arc::new(list()),
+        is_blocked_host: bongos_net::is_blocked_host,
+        write_record: bongos_extensions_model::write_atomic,
+    };
+    let installer = cx.update(|cx| {
+        let installer = cx.new(|_| Installer::new(deps));
+        Installer::set_global(installer.clone(), cx);
+        installer
+    });
+    let (item, cx) = cx.add_window_view(|_, cx| ExtensionBuildStatus::new(WeakEntity::new_invalid(), cx));
+    assert!(!item.read_with(cx, |item, cx| item.is_shown(cx)), "no builds");
+
+    let _task = installer.update(cx, |installer, cx| {
+        installer.install(
+            "https://example.com/acme/swift-extension",
+            None,
+            None,
+            Trust::Listed,
+            cx,
+        )
+    });
+    assert!(item.read_with(cx, |item, cx| item.is_shown(cx)), "one build");
+
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(r#"{"language_extensions": {"enabled": false}}"#, cx)
+                .result()
+                .unwrap();
+        })
+    });
+    assert!(
+        !item.read_with(cx, |item, cx| item.is_shown(cx)),
+        "the feature is off"
+    );
 }
