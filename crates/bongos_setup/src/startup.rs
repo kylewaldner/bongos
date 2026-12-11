@@ -192,6 +192,7 @@ fn act(
     }
     match first_run(cx) {
         FirstRun::Show => {
+            log::info!("first-run setup: flow opened");
             let env = env.unwrap_or_else(|| ApplyEnv::from_app(cx));
             show_with_env(workspace, env, window, cx);
             let opened_in = cx.entity().downgrade();
@@ -223,6 +224,7 @@ fn act(
             .detach();
         }
         FirstRun::SetUp | FirstRun::SetUpExisting => {
+            log::info!("first-run setup: no flow on this start");
             cx.set_global(HookActed(None));
         }
     }

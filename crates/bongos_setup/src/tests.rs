@@ -236,3 +236,13 @@ fn setup_crates_depend_on_no_network_crate() {
         }
     }
 }
+
+#[gpui::test]
+async fn setup_is_on_by_default(cx: &mut TestAppContext) {
+    use_default_settings(cx);
+    cx.update(|cx| {
+        use settings::Settings as _;
+        assert!(crate::SetupSettings::get_global(cx).enabled);
+        assert!(crate::startup::gate_from_defaults());
+    });
+}

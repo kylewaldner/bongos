@@ -65,6 +65,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::submenu(Menu::new("Settings").items([
                     MenuItem::action("Open Settings", zed_actions::OpenSettings),
+                    MenuItem::action("General Settings", zed_actions::settings::OpenGeneral),
+                    MenuItem::action("Run First-Run Setup", bongos_setup::setup::RunFirstRunSetup),
                     MenuItem::action("Open Settings File", super::OpenSettingsFile),
                     MenuItem::action("Open Project Settings", zed_actions::OpenProjectSettings),
                     MenuItem::action("Open Project Settings File", super::OpenProjectSettingsFile),
@@ -294,4 +296,39 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             ],
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn settings_submenu_has_the_setup_items(cx: &mut TestAppContext) {
+        let menus = cx.update(app_menus);
+        let settings = menus
+            .iter()
+            .flat_map(|menu| menu.items.iter())
+            .find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name == "Settings" => Some(menu),
+                _ => None,
+            })
+            .expect("the Settings submenu exists");
+        let action_named = |label: &str| {
+            settings.items.iter().find_map(|item| match item {
+                MenuItem::Action { name, action, .. } if name.as_ref() == label => {
+                    Some(action.name())
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            action_named("General Settings"),
+            Some("settings::OpenGeneral")
+        );
+        assert_eq!(
+            action_named("Run First-Run Setup"),
+            Some("setup::RunFirstRunSetup")
+        );
+    }
 }
