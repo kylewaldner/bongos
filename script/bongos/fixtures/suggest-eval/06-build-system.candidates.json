@@ -1,0 +1,50 @@
+{
+  "context": {
+    "task_goal": "Report progress while building",
+    "plan_headings": [
+      "Progress events",
+      "Reporter"
+    ],
+    "module_names": [
+      "planner",
+      "scheduler",
+      "cache"
+    ],
+    "diagram_titles": [
+      "Remote execution"
+    ]
+  },
+  "candidates": {
+    "origin": "call_hierarchy",
+    "items": [
+      {
+        "title": "Reporter",
+        "binding": {
+          "path": "src/reporter.kt",
+          "startLine": 10,
+          "endLine": 40,
+          "symbol": "Reporter"
+        },
+        "label": "progress"
+      },
+      {
+        "title": "ErrorTranslator",
+        "binding": {
+          "path": "src/errortranslator.kt",
+          "startLine": 5,
+          "endLine": 25,
+          "symbol": "ErrorTranslator"
+        }
+      },
+      {
+        "title": "MetricsRecorder",
+        "binding": {
+          "path": "src/metricsrecorder.kt",
+          "startLine": 6,
+          "endLine": 26,
+          "symbol": "MetricsRecorder"
+        }
+      }
+    ]
+  }
+}
