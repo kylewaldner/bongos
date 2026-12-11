@@ -410,6 +410,21 @@ async fn idle_shutdown_and_drop_kill_the_process(cx: &mut TestAppContext) {
     assert!(!process.alive());
 }
 
+#[gpui::test]
+async fn a_turn_without_a_result_times_out_and_counts_one_call(cx: &mut TestAppContext) {
+    let rig = Rig::new(config(), found(), cx);
+    let task = rig.ask(1, "a", cx);
+    assert!(rig.timer.pending().contains(&TURN_TIMEOUT));
+    assert!(rig.host.process(0).alive());
+    rig.timer.fire(TURN_TIMEOUT);
+    cx.run_until_parked();
+    assert!(task.await.is_err());
+    assert!(!rig.host.process(0).alive());
+    let budget = rig.session.budget();
+    assert_eq!(budget.calls(), 1);
+    assert_spend(&budget, 0.0);
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {
