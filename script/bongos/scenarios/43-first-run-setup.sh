@@ -96,6 +96,12 @@ settle
 
 # The Setup tab is the only tab and has the focus: the keys below go straight to the flow.
 grep -qF 'first-run setup: flow opened' "$LOG_FILE" || fail "the first start did not open the flow: $(tail -n 20 "$LOG_FILE")"
+
+# A first start also asks "Start bongos at login?" at some point after the window opens, and that
+# question takes the keys while it is up. Wait for it to be asked and shown, then answer no.
+poll 60 "the start at login question" file_has "$LOG_FILE" 'start at login: asked'
+wait_for_settled
+act keys n
 wait_proxy_quiet
 proxy_settled=$(proxy_lines)
 
