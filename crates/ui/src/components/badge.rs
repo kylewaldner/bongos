@@ -19,12 +19,13 @@ pub enum BadgeKind {
     Unverified,
     Checks,
     Pr,
+    Preview,
     Inbox,
 }
 
 impl BadgeKind {
     /// Every kind, in vocabulary order.
-    pub const ALL: [BadgeKind; 9] = [
+    pub const ALL: [BadgeKind; 10] = [
         BadgeKind::NeedsYou,
         BadgeKind::Blocked,
         BadgeKind::Stale,
@@ -33,6 +34,7 @@ impl BadgeKind {
         BadgeKind::Unverified,
         BadgeKind::Checks,
         BadgeKind::Pr,
+        BadgeKind::Preview,
         BadgeKind::Inbox,
     ];
 
@@ -47,6 +49,7 @@ impl BadgeKind {
             BadgeKind::Unverified => Color::Error,
             BadgeKind::Checks => Color::Muted,
             BadgeKind::Pr => Color::Info,
+            BadgeKind::Preview => Color::Muted,
             BadgeKind::Inbox => Color::Info,
         }
     }
@@ -59,6 +62,7 @@ impl BadgeKind {
             BadgeKind::Waiting => Some("waiting"),
             BadgeKind::Healed => Some("healed"),
             BadgeKind::Unverified => Some("unverified"),
+            BadgeKind::Preview => Some("preview"),
             BadgeKind::Checks | BadgeKind::Pr | BadgeKind::Inbox => None,
         }
     }
@@ -219,6 +223,7 @@ impl Component for Badge {
             ),
             single_example("Checks", Badge::checks(2).into_any_element()),
             single_example("Number", Badge::number(941).into_any_element()),
+            single_example("Preview", Badge::new(BadgeKind::Preview).into_any_element()),
             single_example("Need you", Badge::need_you(2).into_any_element()),
             single_example("Inbox", Badge::inbox(14).into_any_element()),
             single_example("Inbox, capped", Badge::inbox(100).into_any_element()),

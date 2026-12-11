@@ -3,21 +3,44 @@
 //! parts also fill the body of a centered dialog (`modal_host`).
 
 mod modal_host;
+mod strip_input;
+mod strip_list;
 
 use std::{cell::Cell, rc::Rc};
 
 use bongos_minibuffer_model::{common_prefix, count_text, hint_keys};
 use gpui::{
-    Action, AnyElement, Bounds, Div, Focusable as _, KeyDownEvent, MouseDownEvent, Pixels, canvas,
-    deferred, prelude::*, uniform_list,
+    Action, AnyElement, Bounds, BoxShadow, Div, FocusHandle, Focusable as _, KeyDownEvent,
+    MouseDownEvent, Pixels, point, prelude::*,
 };
-use ui::{ListItem, ListItemSpacing, prelude::*};
+use ui::prelude::*;
 use workspace::{MinibufferHost, MinibufferMessageKind, MinibufferRouting, PromptPlacement};
 use zed_actions::minibuffer;
 
-use crate::{
-    Direction, ElementContainer, Picker, PickerDelegate, footer::PickerAction, head::Head,
-};
+use crate::{Direction, Picker, PickerDelegate, footer::PickerAction, head::Head};
+use strip_input::strip_input;
+pub use strip_input::{strip_count, strip_hints_text};
+use strip_list::strip_list;
+
+/// The height of the strip's input line.
+pub const STRIP_HEIGHT: Pixels = px(34.);
+/// The padding inside the strip's list box.
+pub const STRIP_LIST_PADDING: Pixels = px(6.);
+/// The gap between two rows of the strip's list.
+pub const STRIP_ROW_GAP: Pixels = px(1.);
+/// The text size of the strip's key hints.
+pub const STRIP_HINT_TEXT_SIZE: Pixels = px(12.);
+
+/// The shadow the strip's list box casts upward over the editor.
+pub fn strip_list_shadow() -> BoxShadow {
+    BoxShadow {
+        color: gpui::hsla(0., 0., 0., 0x40 as f32 / 255.),
+        offset: point(px(0.), px(-8.)),
+        blur_radius: px(24.),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
 
 /// What the echo area says when M-o finds nothing to list.
 const NO_ACTIONS: &str = "no actions";
@@ -55,19 +78,41 @@ pub struct MinibufferParts {
 /// (`C-c w d a`, `M-g g`), or `None` when it is bound to none.
 pub fn emacs_binding_text(
     action: &dyn Action,
-    focus: &gpui::FocusHandle,
+    focus: &FocusHandle,
     window: &Window,
 ) -> Option<SharedString> {
+    binding_text(action, focus, window)
+}
+
+/// A row's binding in Emacs notation (`C-x r k`, `C-x SPC`): the keys of the highest-precedence
+/// binding of `action` in the context of `focus_handle`, found as the minibuffer's hints find
+/// theirs, or `None` when it is bound to none.
+pub fn binding_text(
+    action: &dyn Action,
+    focus_handle: &FocusHandle,
+    window: &Window,
+) -> Option<SharedString> {
+    let keys = binding_keys(action, focus_handle, window)?;
+    Some(bongos_minibuffer_model::emacs_notation(&keys).into())
+}
+
+/// The keys of the highest-precedence binding of `action` in the context of `focus`, falling
+/// back to the window's own context, or `None` when it is bound to none.
+fn binding_keys(
+    action: &dyn Action,
+    focus: &FocusHandle,
+    window: &Window,
+) -> Option<Vec<bongos_minibuffer_model::Keystroke>> {
     let binding = window
         .highest_precedence_binding_for_action_in(action, focus)
         .or_else(|| window.highest_precedence_binding_for_action(action))?;
-    Some(emacs_keys_text(
-        &binding
+    Some(
+        binding
             .keystrokes()
             .iter()
-            .map(|keystroke| keystroke.inner().clone())
-            .collect::<Vec<_>>(),
-    ))
+            .map(|keystroke| model_keystroke(keystroke.inner()))
+            .collect(),
+    )
 }
 
 /// A key sequence in Emacs notation.
@@ -442,6 +487,16 @@ impl<D: PickerDelegate> Picker<D> {
 
     /// What the minibuffer shows, as data that does not know where it is drawn.
     pub fn minibuffer_parts(&self, window: &mut Window, cx: &mut Context<Self>) -> MinibufferParts {
+        self.minibuffer_parts_with_row_gap(px(0.), window, cx)
+    }
+
+    /// [`Self::minibuffer_parts`] with `row_gap` under every candidate row (the strip's look).
+    fn minibuffer_parts_with_row_gap(
+        &self,
+        row_gap: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> MinibufferParts {
         let (max_rows, _) = Self::minibuffer_display(cx);
         let line_height = window.line_height();
         let count = self.minibuffer_count(cx).map(SharedString::from);
@@ -455,7 +510,7 @@ impl<D: PickerDelegate> Picker<D> {
             Head::Editor(editor) => editor.render(window, cx),
             Head::Empty(head) => div().child(head.clone()).into_any_element(),
         };
-        let list = self.render_minibuffer_list(max_rows, line_height, window, cx);
+        let list = self.render_minibuffer_list(max_rows, line_height, row_gap, window, cx);
         let detail = match self.minibuffer.menu {
             Some(_) => None,
             None => self.delegate.render_detail(window, cx),
@@ -513,16 +568,7 @@ impl<D: PickerDelegate> Picker<D> {
         hints
             .into_iter()
             .filter_map(|hint| {
-                let binding = window
-                    .highest_precedence_binding_for_action_in(hint.action.as_ref(), &focus)
-                    .or_else(|| {
-                        window.highest_precedence_binding_for_action(hint.action.as_ref())
-                    })?;
-                let keys: Vec<_> = binding
-                    .keystrokes()
-                    .iter()
-                    .map(|keystroke| model_keystroke(keystroke.inner()))
-                    .collect();
+                let keys = binding_keys(hint.action.as_ref(), &focus, window)?;
                 Some((SharedString::from(hint_keys(&keys)), hint.label))
             })
             .collect()
@@ -561,73 +607,33 @@ impl<D: PickerDelegate> Picker<D> {
             })
     }
 
+    /// The strip: the input line, with the list box drawn above it while there is a list.
     pub(crate) fn render_minibuffer(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let line_height = window.line_height();
-        let colors = cx.theme().colors().clone();
         let MinibufferParts {
             count,
             prompt,
             editor,
+            status,
+            hints,
             list,
             detail,
-            ..
-        } = self.minibuffer_parts(window, cx);
-        let count = count.map(|text| Label::new(text).color(Color::Muted));
-        // The editor comes after the list and after the prompt: the list is a deferred box
-        // above this row, so the row is the last in-flow child.
-        let input_row = h_flex()
-            .id("minibuffer-input")
-            .debug_selector(|| "minibuffer-input".into())
-            .w_full()
-            .h(line_height)
-            .px_2()
-            .gap_2()
-            .items_center()
-            .children(count)
-            .child(
-                Label::new(prompt)
-                    .color(Color::Accent)
-                    .single_line()
-                    .into_any_element(),
-            )
-            .child(div().flex_1().min_w_0().child(editor));
-
-        let list_bounds = self.minibuffer.list_bounds.clone();
-        let list_box = match list {
-            Some(list) => Some(deferred(
-                v_flex()
-                    .id("minibuffer-list")
-                    .debug_selector(|| "minibuffer-list".into())
-                    .absolute()
-                    .bottom_full()
-                    .left_0()
-                    .w_full()
-                    .occlude()
-                    .bg(colors.elevated_surface_background)
-                    .border_t_1()
-                    .border_color(colors.border)
-                    .child(
-                        canvas(
-                            move |bounds, _window, _cx| list_bounds.set(Some(bounds)),
-                            |_bounds, _state, _window, _cx| {},
-                        )
-                        .size_full()
-                        .absolute()
-                        .top_0()
-                        .left_0(),
-                    )
-                    .child(list)
-                    .children(detail),
-            )),
-            None => {
-                list_bounds.set(None);
-                None
-            }
-        };
+        } = self.minibuffer_parts_with_row_gap(crate::STRIP_ROW_GAP, window, cx);
+        // The input line comes after the list: the list is a deferred box above this line, so
+        // the line is the last in-flow child.
+        let input_line = strip_input(count, prompt, editor, status, &hints, cx);
+        // The strip is `STRIP_HEIGHT` tall with its 1 px border, so the input row is one less.
+        let list_box = strip_list(
+            list,
+            detail,
+            self.minibuffer.list_bounds.clone(),
+            crate::STRIP_HEIGHT - px(1.),
+            window,
+            cx,
+        );
 
         let list_bounds = self.minibuffer.list_bounds.clone();
         self.with_minibuffer_actions(v_flex(), cx)
@@ -649,107 +655,7 @@ impl<D: PickerDelegate> Picker<D> {
                 }),
             )
             .children(list_box)
-            .child(input_row)
+            .child(input_line)
             .into_any_element()
-    }
-
-    /// The list area: the actions menu while it is open, else the candidates, capped at
-    /// `max_rows`, else "no match".
-    fn render_minibuffer_list(
-        &self,
-        max_rows: usize,
-        line_height: Pixels,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if let Some(menu) = &self.minibuffer.menu {
-            let hover_background = cx.theme().colors().ghost_element_hover;
-            return Some(
-                v_flex()
-                    .id("minibuffer-menu")
-                    .debug_selector(|| "minibuffer-menu".into())
-                    .max_h(line_height * max_rows as f32)
-                    .overflow_y_scroll()
-                    .children(menu.iter().enumerate().map(|(ix, entry)| {
-                        h_flex()
-                            .id(("minibuffer-menu-entry", ix))
-                            .h(line_height)
-                            .px_2()
-                            .gap_2()
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover_background))
-                            .child(Label::new(format!("[{}]", entry.key)).color(Color::Accent))
-                            .child(Label::new(entry.label.clone()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.run_minibuffer_menu_entry(ix, window, cx)
-                            }))
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if self.delegate.match_count() == 0 {
-            return self.delegate.no_matches_text(window, cx).map(|_| {
-                v_flex()
-                    .py_1()
-                    .child(
-                        ListItem::new("minibuffer-no-match")
-                            .inset(true)
-                            .spacing(ListItemSpacing::Sparse)
-                            .disabled(true)
-                            .child(Label::new("no match").color(Color::Muted)),
-                    )
-                    .into_any_element()
-            });
-        }
-        // Rows are as tall as the delegate draws them; until one has been measured, a row is a
-        // line plus the padding of a default list item.
-        let row_height = self
-            .item_bounds
-            .borrow()
-            .values()
-            .map(|bounds| bounds.size.height)
-            .fold(None, |tallest: Option<Pixels>, height| {
-                Some(tallest.map_or(height, |tallest| tallest.max(height)))
-            })
-            .unwrap_or(line_height + px(8.));
-        Some(
-            v_flex()
-                .id("element-container")
-                .relative()
-                .min_h_0()
-                .max_h(row_height * max_rows as f32)
-                .overflow_hidden()
-                .child(self.render_minibuffer_candidates(cx))
-                .into_any_element(),
-        )
-    }
-
-    fn render_minibuffer_candidates(&self, cx: &mut Context<Self>) -> AnyElement {
-        match &self.element_container {
-            ElementContainer::UniformList(scroll_handle) => uniform_list(
-                "candidates",
-                self.delegate.match_count(),
-                cx.processor(
-                    move |picker, visible_range: std::ops::Range<usize>, window, cx| {
-                        visible_range
-                            .map(|ix| picker.render_element(window, cx, ix))
-                            .collect()
-                    },
-                ),
-            )
-            .with_sizing_behavior(gpui::ListSizingBehavior::Infer)
-            .flex_grow_1()
-            .track_scroll(scroll_handle)
-            .into_any_element(),
-            ElementContainer::List(state) => gpui::list(
-                state.clone(),
-                cx.processor(|this, ix, window, cx| {
-                    this.render_element(window, cx, ix).into_any_element()
-                }),
-            )
-            .with_sizing_behavior(gpui::ListSizingBehavior::Infer)
-            .flex_grow_1()
-            .into_any_element(),
-        }
     }
 }

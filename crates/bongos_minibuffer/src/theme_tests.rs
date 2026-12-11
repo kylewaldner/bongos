@@ -1,5 +1,5 @@
 //! Tests that the strip takes its colors from the theme, in One Light and in One Dark: the line
-//! uses `status_bar_background` and `border`, the candidate list `elevated_surface_background`,
+//! uses `editor_background` and `border`, the candidate list `elevated_surface_background`,
 //! and the input text is readable on the line.
 
 use std::sync::Arc;
@@ -72,7 +72,7 @@ fn expected(cx: &mut VisualTestContext) -> Expected {
     cx.update(|_, cx| {
         let colors = cx.theme().colors();
         Expected {
-            line: colors.status_bar_background,
+            line: colors.editor_background,
             border: colors.border,
             list: colors.elevated_surface_background,
             text: colors.text,
@@ -141,8 +141,16 @@ async fn minibuffer_strip_colors_come_from_the_theme_in_one_light_and_one_dark(
             "{name}: the candidate list is drawn"
         );
 
-        // The list sits on the elevated surface, apart from the line it rises from.
-        assert_ne!(theme.list, theme.line, "{name}: list and line differ");
+        // The list sits on the elevated surface. The line is on the editor background, which The
+        // Inner Light shares with the elevated surface (the border and shadow set them apart).
+        if name == "The Inner Light" {
+            assert_eq!(
+                theme.list, theme.line,
+                "{name}: list and line are one color"
+            );
+        } else {
+            assert_ne!(theme.list, theme.line, "{name}: list and line differ");
+        }
         // The input has no background of its own, so its text must read on the line.
         assert_ne!(theme.text, theme.line, "{name}: input text and line differ");
         assert!(

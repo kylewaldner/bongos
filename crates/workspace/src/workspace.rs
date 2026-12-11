@@ -1410,6 +1410,8 @@ pub struct Workspace {
     toast_layer: Entity<ToastLayer>,
     titlebar_item: Option<AnyView>,
     bottom_item: Option<AnyView>,
+    /// The height the status bar was last drawn at, for what is laid out above it.
+    status_bar_drawn_height: Rc<Cell<Pixels>>,
     notifications: Notifications,
     suppressed_notifications: HashSet<NotificationId>,
     project: Entity<Project>,
@@ -1831,6 +1833,7 @@ impl Workspace {
             toast_layer,
             titlebar_item: None,
             bottom_item: None,
+            status_bar_drawn_height: Rc::new(Cell::new(px(0.))),
             notifications: Notifications::default(),
             suppressed_notifications: HashSet::default(),
             left_dock,
@@ -2718,6 +2721,21 @@ impl Workspace {
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
         StatusBarSettings::get_global(cx).show
+    }
+
+    /// The bounds of the center area, as last drawn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn center_bounds_for_test(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// The height the status bar is drawn at; zero while it is hidden.
+    pub fn status_bar_height(&self, cx: &App) -> Pixels {
+        if self.status_bar_visible(cx) {
+            self.status_bar_drawn_height.get()
+        } else {
+            px(0.)
+        }
     }
 
     pub fn multi_workspace(&self) -> Option<&WeakEntity<MultiWorkspace>> {
@@ -9561,12 +9579,49 @@ impl Render for Workspace {
                             .children(self.render_notifications(window, cx)),
                     )
                     .when(self.status_bar_visible(cx), |parent| {
-                        parent.child(self.status_bar.clone())
+                        let drawn_height = self.status_bar_drawn_height.clone();
+                        parent.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .debug_selector(|| "status-bar".into())
+                                .child(
+                                    gpui::canvas(
+                                        move |bounds, window, cx| {
+                                            // A plain refresh is ignored while drawing, so ask
+                                            // for one once the draw is done: whatever is placed
+                                            // above the status bar then follows its new height.
+                                            if drawn_height.replace(bounds.size.height)
+                                                != bounds.size.height
+                                            {
+                                                window.defer(cx, |window, _| window.refresh());
+                                            }
+                                        },
+                                        |_bounds, _state, _window, _cx| {},
+                                    )
+                                    .size_full()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0(),
+                                )
+                                .child(self.status_bar.clone()),
+                        )
                     })
                     .children(self.bottom_item.clone())
                     .child(self.toast_layer.clone()),
             )
     }
+}
+
+/// The height of the status bar of the workspace showing in `window`, for placing a list right
+/// above it. Zero without a workspace.
+pub fn strip_list_lift(window: &Window, cx: &App) -> Pixels {
+    let workspace = if let Some(multi_workspace) = window.root::<MultiWorkspace>() {
+        multi_workspace.map(|multi_workspace| multi_workspace.read(cx).workspace().clone())
+    } else {
+        window.root::<Workspace>().flatten()
+    };
+    workspace.map_or(px(0.), |workspace| workspace.read(cx).status_bar_height(cx))
 }
 
 impl WorkspaceStore {
