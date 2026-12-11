@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_diagram::suggest::Suggester;
+use bongos_diagram::suggest::{Suggester, update_suggest_status};
 use bongos_suggest_model::accept::CallBudget;
 use bongos_suggest_model::prompt::{SYSTEM_PROMPT, parse_reply};
 use bongos_suggest_model::types::{SuggestReply, SuggestRequest};
@@ -59,16 +59,22 @@ impl LocalSuggester {
 
 impl Suggester for LocalSuggester {
     fn suggest(&self, req: SuggestRequest, cx: &mut App) -> Task<Result<SuggestReply>> {
-        {
+        let refused = {
             let mut budget = self.budget.borrow_mut();
             if budget.cap_reached() {
-                return Task::ready(Err(anyhow!(
-                    "diagram suggestions reached their call cap of {} (diagram.suggestions.call_cap)",
-                    budget.cap()
-                )));
+                Some(budget.cap())
+            } else {
+                // Counted when sent, so a cancelled or failed call still counts.
+                budget.record_call(0.0);
+                None
             }
-            // Counted when sent, so a cancelled or failed call still counts.
-            budget.record_call(0.0);
+        };
+        let snapshot = self.budget();
+        update_suggest_status(cx, |status| snapshot.fill_status(status));
+        if let Some(cap) = refused {
+            return Task::ready(Err(anyhow!(
+                "diagram suggestions reached their call cap of {cap} (diagram.suggestions.call_cap)"
+            )));
         }
         let model = req.model.unwrap_or_else(|| self.model.clone());
         let body = json!({
@@ -159,6 +165,27 @@ mod tests {
         let result = cx.update(|cx| local.suggest(request(), cx)).await;
         assert!(result.is_err());
         assert_eq!(local.budget().calls(), 0);
+    }
+
+    #[gpui::test]
+    async fn local_calls_are_published_to_the_status(cx: &mut TestAppContext) {
+        let client = FakeHttpClient::create(|_| async {
+            let body = json!({ "response": ONE }).to_string();
+            Ok(Response::builder().status(200).body(body.into()).unwrap())
+        });
+        let local = suggester(client, 2);
+        for expected in 1..=2 {
+            cx.update(|cx| local.suggest(request(), cx)).await.unwrap();
+            let status = cx.update(|cx| bongos_diagram::suggest::suggest_status(cx));
+            assert_eq!(status.calls, expected);
+            assert_eq!(status.call_cap, 2);
+            assert_eq!(status.spend_usd, 0.0);
+        }
+        let refused = cx.update(|cx| local.suggest(request(), cx)).await;
+        assert!(refused.is_err());
+        let status = cx.update(|cx| bongos_diagram::suggest::suggest_status(cx));
+        assert_eq!(status.calls, 2);
+        assert_eq!(status.calls, status.call_cap);
     }
 
     struct SetOnDrop(Arc<AtomicBool>);
