@@ -235,8 +235,15 @@ pub fn begin(
         move |this, _, event: &EditorEvent, window, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
                 // Typing dismisses the suggestions shown; a title ghost is made again for the
-                // new text.
+                // new text. A lookup running is the new text's and stays.
+                let query = this.ghosts.take_title_query();
                 this.clear_ghosts(cx);
+                this.ghosts.set_title_query(query);
+            }
+            if matches!(event, EditorEvent::Edited { .. }) {
+                // The ghosts go first, then the lookup for the new text starts.
+                this.clear_ghosts(cx);
+                crate::suggest::title_complete::on_edit(this, cx);
             }
             if matches!(event, EditorEvent::Blurred) {
                 // Deferred, so a click on the editor itself does not end the edit.
@@ -277,6 +284,7 @@ pub fn commit_edit(view: &mut DiagramView, cx: &mut Context<DiagramView>) -> boo
         return false;
     };
     view.set_title_ghost(None, cx);
+    crate::suggest::title_complete::cancel(view);
     let text = session.editor.read(cx).text(cx);
     if text != session.original
         && view
