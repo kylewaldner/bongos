@@ -56,6 +56,16 @@ impl Label {
         }
     }
 
+    /// The text of the label.
+    pub fn text(&self) -> &str {
+        &self.label
+    }
+
+    /// The size, weight, color and font of the label.
+    pub fn style_parts(&self) -> &LabelLike {
+        &self.base
+    }
+
     /// When enabled, text wrapped in backticks (e.g. `` `code` ``) will be
     /// rendered in the buffer (monospace) font.
     pub fn render_code_spans(mut self) -> Self {
