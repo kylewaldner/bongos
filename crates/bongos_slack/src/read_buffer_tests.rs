@@ -450,8 +450,5 @@ async fn a_rate_limit_on_a_page_stops_fetching_further_thread_replies(cx: &mut T
         .count();
     assert_eq!(replies, 2, "the limited request and its repeat only");
     let shown = text(&buffer, cx);
-    assert!(
-        shown.contains("2 replies (slack: read thread)"),
-        "{shown}"
-    );
+    assert!(shown.contains("2 replies (slack: read thread)"), "{shown}");
 }
