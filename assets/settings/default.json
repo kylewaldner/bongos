@@ -2865,6 +2865,15 @@
     "ask_work_kind": false,
     "default_snapshot_interval_minutes": 15,
   },
+  // Project authority: who may write a project's state. While it is off, nothing here is used.
+  // The retry values are the defaults for a refused write; a project's `state.retry_max`,
+  // `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win.
+  "project_authority": {
+    "enabled": false,
+    "retry_max": 5,
+    "retry_base_delay_ms": 200,
+    "retry_max_delay_ms": 5000,
+  },
   "chats": {
     // Whether chat sessions are on. While they are off, bongos neither indexes
     // chat records nor seeds the session types, and the chat commands are hidden.

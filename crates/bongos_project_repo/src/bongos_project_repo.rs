@@ -6,6 +6,7 @@ mod adoption;
 mod amending;
 mod approval;
 mod approval_audit;
+mod authority_settings;
 mod backup;
 mod builtin_checks;
 mod changes;
@@ -61,6 +62,7 @@ pub use approval_audit::{
     COULD_NOT_READ_COMMIT, COULD_NOT_READ_MAIN, NO_LANDING_RECORD,
     ROOT_CHANGED_SINCE_FIRST_LANDING,
 };
+pub use authority_settings::AuthoritySettings;
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
     DRIVE_FAILURE_SENTENCE, LAST_SNAPSHOT_KEY, NOT_BACKED_UP_NO_REMOTE, PUSH_TIMEOUT, PushResult,
@@ -122,7 +124,8 @@ pub use peer::{ClientKind, PeerIdentity, peer_identity};
 pub use pins::PinGuard;
 pub use project_values::{
     OVERRIDABLE_PROJECT_KEYS, ProjectValue, ProjectValueOverride, ProjectValueOverrides,
-    SNAPSHOT_INTERVAL_KEY, ValueSource,
+    SNAPSHOT_INTERVAL_KEY, STATE_RETRY_BASE_DELAY_KEY, STATE_RETRY_MAX_DELAY_KEY,
+    STATE_RETRY_MAX_KEY, ValueSource,
 };
 pub use quick_edit::{
     LANDING_MARK, NOT_LANDED_MARK, QUICK_EDIT_APPROVAL_GONE, QUICK_EDIT_APPROVAL_WAIT,
@@ -157,6 +160,7 @@ pub use working_copies::{
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
+    AuthoritySettings::register(cx);
 }
 
 #[cfg(test)]
