@@ -1,8 +1,5 @@
 // bongos settings
 //
-// For information on how to configure bongos, see the
-// documentation: https://zed.dev/docs/configuring-zed
-//
 // To see all of the default settings without changing your
 // custom settings, run `bongos: open default settings` from the
 // command palette (cmd-shift-p / ctrl-shift-p)
