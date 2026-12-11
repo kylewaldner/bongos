@@ -4,8 +4,8 @@
 
 use editor::Editor;
 use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div};
-use ui::{Label, LabelSize, prelude::*};
-use workspace::{ItemHandle, StatusItemView};
+use ui::prelude::*;
+use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone};
 
 use crate::attach;
 use crate::mode::{PromptsMode, mode_of};
@@ -66,13 +66,18 @@ impl PromptsModeLine {
     }
 }
 
+/// The tone of the mode line: normal system text.
+pub(crate) fn mode_line_tone() -> StatusTone {
+    StatusTone::Muted
+}
+
 impl Render for PromptsModeLine {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(text) = self.text(cx) else {
             return div().hidden().into_any_element();
         };
         div()
-            .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+            .child(StatusText::new(text, mode_line_tone()))
             .into_any_element()
     }
 }
@@ -91,6 +96,10 @@ impl StatusItemView for PromptsModeLine {
             .as_ref()
             .map(|editor| cx.observe(editor, |_, _, cx| cx.notify()));
         cx.notify();
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        self.text(cx).is_some()
     }
 
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
