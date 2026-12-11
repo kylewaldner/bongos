@@ -174,7 +174,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 44);
+    assert_eq!(FailureReason::ALL.len(), 45);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -199,6 +199,7 @@ fn serde_names_are_stable_and_distinct() {
         (GraphEditRefused, "graph_edit_refused"),
         (PartlyMerged, "partly_merged"),
         (PoolRefused, "pool_refused"),
+        (RemoteUnreachable, "remote_unreachable"),
         (ProfileVerifyFailed, "profile_verify_failed"),
         (NoOutcomeReported, "no_outcome_reported"),
     ] {
