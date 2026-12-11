@@ -515,13 +515,6 @@
     "space": "•",
     "tab": "→",
   },
-  // Settings related to calls in bongos
-  "calls": {
-    // Inert in bongos, which has no calls.
-    "mute_on_join": false,
-    // Inert in bongos, which has no calls.
-    "share_on_join": false,
-  },
   // Toolbar related settings
   "toolbar": {
     // Whether to show breadcrumbs.
@@ -556,14 +549,6 @@
     "show_branch_name": true,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
-    // Inert in bongos, which has no onboarding banners.
-    "show_onboarding_banner": true,
-    // Inert in bongos, which has no signed-in user.
-    "show_user_picture": true,
-    // Inert in bongos, which has no user menu.
-    "show_user_menu": true,
-    // Inert in bongos, which has no sign in.
-    "show_sign_in": true,
     // Whether to show the menus in the titlebar.
     "show_menus": false,
     // The layout of window control buttons in the title bar (Linux only).
@@ -574,10 +559,6 @@
     // `null` means use system default.
     // Any unrecognized output device will fall back to system default.
     "experimental.output_audio_device": null,
-    // Select specific input audio device.
-    // `null` means use system default.
-    // Any unrecognized input device will fall back to system default.
-    "experimental.input_audio_device": null,
   },
   // Scrollbar related settings
   "scrollbar": {
@@ -972,11 +953,6 @@
     // Default depth to expand outline items in the current file.
     // Set to 0 to collapse all items that have children, 1 or higher to collapse items at that depth or deeper.
     "expand_outlines_with_depth": 100,
-  },
-  "collaboration_panel": {
-    // There is no collaboration panel. The agent and editor layout presets
-    // still read and write this dock position.
-    "dock": "right",
   },
   "git_panel": {
     // Whether to show the git panel button in the status bar.
@@ -1541,14 +1517,6 @@
   //
   // Default: true
   "word_diff_enabled": true,
-  // Bongos sends no telemetry or crash reports. `diagnostics` and `metrics` are inert.
-  "telemetry": {
-    "diagnostics": true,
-    "metrics": true,
-    // Allow sending requests to Anthropic models that cannot be offered with
-    // Zero Data Retention
-    "anthropic_retention": false,
-  },
   // Whether to disable all AI features in bongos.
   //
   // Default: false
@@ -1590,8 +1558,6 @@
     // Null uses the `terraform` on the worktree's PATH, else `tofu`.
     "binary": null,
   },
-  // Inert in bongos, which never checks for updates.
-  "auto_update": true,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:
@@ -3191,9 +3157,6 @@
       "codex": ["~/.codex"],
     },
   },
-  // The server to connect to. If the environment variable
-  // ZED_SERVER_URL is set, it will override this setting.
-  "server_url": "https://bongos.invalid",
   // Settings overrides to use when using bongos Preview.
   // Mostly useful for developers who are managing multiple instances of bongos.
   "preview": {

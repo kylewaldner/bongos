@@ -29,9 +29,6 @@ crates/ui/src/components/collab/collab_notification.rs zed.dev
 # cloud AI (step 23), web search and edit prediction (step 24) provider ids
 crates/editor/src/edit_prediction.rs zed.dev
 
-# feedback (step 19), marketplace (step 19a) and settings page entries (step 24)
-crates/settings_ui/src/page_data.rs zed.dev
-
 # The harness's own patterns. They name the hosts to detect or block, so they stay.
 # lib.sh zed_hosts and assert_no_marketplace_host grep the proxy log for these hosts; the guard check needs the names
 script/bongos/lib.sh zed\.dev
