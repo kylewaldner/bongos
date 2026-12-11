@@ -4,9 +4,12 @@
 //! and every other key are never overridden: an override offered for one is ignored and logged.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use bongos_project_repo_model::authority::RetryPolicy;
 use parking_lot::Mutex;
 
+use crate::authority_settings::sane_retry_policy;
 use crate::create::ProjectRepo;
 
 pub const SNAPSHOT_INTERVAL_KEY: &str = "repository.snapshot_interval_minutes";
@@ -14,14 +17,20 @@ pub const PUSH_RETRY_MIN_KEY: &str = "repository.push_retry_min_minutes";
 pub const PUSH_RETRY_MAX_KEY: &str = "repository.push_retry_max_minutes";
 pub const RUN_RECORD_COPY_INTERVAL_KEY: &str = "repository.run_record_copy_interval_minutes";
 pub const QUEUE_LIMIT_KEY: &str = "landing.queue_limit_seconds";
+pub const STATE_RETRY_MAX_KEY: &str = "state.retry_max";
+pub const STATE_RETRY_BASE_DELAY_KEY: &str = "state.retry_base_delay_ms";
+pub const STATE_RETRY_MAX_DELAY_KEY: &str = "state.retry_max_delay_ms";
 
 /// The only keys an override may change.
-pub const OVERRIDABLE_PROJECT_KEYS: [&str; 5] = [
+pub const OVERRIDABLE_PROJECT_KEYS: [&str; 8] = [
     SNAPSHOT_INTERVAL_KEY,
     PUSH_RETRY_MIN_KEY,
     PUSH_RETRY_MAX_KEY,
     RUN_RECORD_COPY_INTERVAL_KEY,
     QUEUE_LIMIT_KEY,
+    STATE_RETRY_MAX_KEY,
+    STATE_RETRY_BASE_DELAY_KEY,
+    STATE_RETRY_MAX_DELAY_KEY,
 ];
 
 /// Gives a value of a project's key in place of its `project.toml` (a feature that runs the
@@ -158,6 +167,40 @@ impl ProjectRepo {
             source: ValueSource::UserDefault,
             ignored_overrides,
         }
+    }
+
+    /// The retry policy of this project: each of its `state.retry_*` values, or the matching
+    /// field of `defaults` (the user's settings) when the project sets none or a malformed one
+    /// (logged). The result is sane: a base delay of at least a millisecond, a max delay of at
+    /// least the base delay.
+    pub fn retry_policy(&self, defaults: &RetryPolicy) -> RetryPolicy {
+        let millis = |duration: Duration| u32::try_from(duration.as_millis()).unwrap_or(u32::MAX);
+        let max = self.retry_number(STATE_RETRY_MAX_KEY, defaults.max, 0);
+        let base_delay_ms =
+            self.retry_number(STATE_RETRY_BASE_DELAY_KEY, millis(defaults.base_delay), 1);
+        let max_delay_ms =
+            self.retry_number(STATE_RETRY_MAX_DELAY_KEY, millis(defaults.max_delay), 1);
+        sane_retry_policy(max, base_delay_ms, max_delay_ms)
+    }
+
+    /// The whole number at `key` that is at least `minimum`, `fallback` (with a warning) when
+    /// the project sets one that is not.
+    fn retry_number(&self, key: &str, fallback: u32, minimum: u32) -> u32 {
+        let value = self.project_value(key);
+        let Some(raw) = value.value.as_ref() else {
+            return fallback;
+        };
+        let number = raw
+            .as_integer()
+            .and_then(|number| u32::try_from(number).ok())
+            .filter(|number| *number >= minimum);
+        number.unwrap_or_else(|| {
+            log::warn!(
+                "{key} of project {} is {raw}, not a whole number of at least {minimum}; using {fallback}",
+                self.location.id
+            );
+            fallback
+        })
     }
 
     /// `key` in the `project.toml` of the definitions the writer holds (the verified commit's).
