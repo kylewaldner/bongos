@@ -196,7 +196,7 @@ fn keymap_rows_offer_none_only_when_it_is_current() {
 }
 
 #[test]
-fn the_emacs_and_prompt_lines_carry_the_prd_words() {
+fn the_emacs_and_prompt_lines_carry_the_specified_words() {
     let rows = keymap_choices(KeymapChoice::Emacs);
     let emacs = rows[0].line.to_string();
     assert_eq!(emacs, EMACS_LINE);

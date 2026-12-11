@@ -112,7 +112,7 @@ pub fn ensure_oneoffs_project_headless(
     if oneoffs_project(tree, &title).is_some() {
         return Task::ready(Ok(Some(title)));
     }
-    let request = create_request(&settings, &title);
+    let request = create_request(&settings, &title, Vec::new());
     cx.spawn(async move |cx| {
         let (location, _) = cx
             .background_spawn(async move {

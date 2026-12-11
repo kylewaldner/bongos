@@ -1851,7 +1851,7 @@ pub struct ScratchSettingsContent {
 pub struct SetupSettingsContent {
     /// Whether the first-run setup screen can show on a first start.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
 }
 

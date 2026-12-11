@@ -55,8 +55,25 @@ click_window() { xdo mousemove --window "$WIN" "$1" "$2" click 1; }
 # The first-run flow's own page is up when the screen has stopped changing and shows UI.
 settle() {
   wait_for_settled
-  sleep 0.5
+  poll 30 "a rendered frame" ui_rendered
   wait_for_settled
+}
+
+# The proxy log has stopped growing: its line count is the same on two polls a second apart.
+PROXY_PREV=-1
+proxy_quiet() {
+  local now
+  now=$(proxy_lines)
+  if [ "$now" = "$PROXY_PREV" ]; then
+    return 0
+  fi
+  PROXY_PREV=$now
+  sleep 1
+  return 1
+}
+wait_proxy_quiet() {
+  PROXY_PREV=-1
+  poll 60 "the proxy log to stop growing" proxy_quiet
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -79,6 +96,7 @@ settle
 
 # The Setup tab is the only tab and has the focus: the keys below go straight to the flow.
 grep -qF 'first-run setup: flow opened' "$LOG_FILE" || fail "the first start did not open the flow: $(tail -n 20 "$LOG_FILE")"
+wait_proxy_quiet
 proxy_settled=$(proxy_lines)
 
 shot setup-keymap
@@ -103,7 +121,7 @@ frame_has_ui setup-repos || fail "setup-repos.png is blank"
 
 # The cursor is clamped to the last row, which is Next; Enter goes on to the summary.
 keys Down Down Down Down Down
-sleep 0.5
+wait_for_settled
 act keys Return
 shot setup-summary
 frame_has_ui setup-summary || fail "setup-summary.png is blank"
@@ -118,6 +136,7 @@ frame_has_ui work-panel || fail "work-panel.png is blank"
 # The flow itself makes no request: no proxy line appeared between the settled start and Finish. The
 # start-up requests before that go only to the agent registry CDN and the local host, and no
 # manifest is fetched, since no .kt file was opened.
+wait_proxy_quiet
 [ "$(proxy_lines)" = "$proxy_settled" ] || fail "the first-run flow made a request: $(tail -n +$((proxy_settled + 1)) "$RUN/proxy.log")"
 startup_hosts=$(head -n "$proxy_settled" "$RUN/proxy.log" | tail -n +$((proxy_before + 1)) | awk '{print $2}' | sort -u)
 for host in $startup_hosts; do
