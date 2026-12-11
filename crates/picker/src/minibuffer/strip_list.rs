@@ -7,7 +7,7 @@ use gpui::{AnyElement, Bounds, Pixels, canvas, deferred, prelude::*, uniform_lis
 use ui::{ListItem, ListItemSpacing, prelude::*};
 
 use crate::{
-    ElementContainer, Picker, PickerDelegate, STRIP_LIST_PADDING, STRIP_ROW_GAP, strip_list_shadow,
+    ElementContainer, Picker, PickerDelegate, STRIP_LIST_PADDING, strip_list_shadow,
 };
 
 /// The box above the input line holding the list and the detail, or `None` without a list.
@@ -23,9 +23,9 @@ pub(super) fn strip_list(
     cx: &App,
 ) -> Option<AnyElement> {
     let colors = cx.theme().colors();
-    // The strip's `border_t_1` is a 1 px border above its `line_height` input row, so the strip
-    // is `input_height + 1 px` tall (`input_height` is the line height) and the status bar's
-    // bottom edge is the border's top edge.
+    // The strip's `border_t_1` is a 1 px border above its input row, which is `STRIP_HEIGHT - 1 px`
+    // tall, so the strip is `input_height + 1 px` tall (`input_height` is that row's height) and
+    // the status bar's bottom edge is the border's top edge.
     let bottom = input_height + px(1.) + workspace::strip_list_lift(window, cx);
     match list {
         Some(list) => Some(
@@ -72,6 +72,7 @@ impl<D: PickerDelegate> Picker<D> {
         &self,
         max_rows: usize,
         line_height: Pixels,
+        row_gap: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -125,7 +126,7 @@ impl<D: PickerDelegate> Picker<D> {
                 Some(tallest.map_or(height, |tallest| tallest.max(height)))
             })
             .unwrap_or(line_height + px(8.))
-            + STRIP_ROW_GAP;
+            + row_gap;
         Some(
             v_flex()
                 .id("element-container")
@@ -133,12 +134,12 @@ impl<D: PickerDelegate> Picker<D> {
                 .min_h_0()
                 .max_h(row_height * max_rows as f32)
                 .overflow_hidden()
-                .child(self.render_minibuffer_candidates(cx))
+                .child(self.render_minibuffer_candidates(row_gap, cx))
                 .into_any_element(),
         )
     }
 
-    fn render_minibuffer_candidates(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_minibuffer_candidates(&self, row_gap: Pixels, cx: &mut Context<Self>) -> AnyElement {
         match &self.element_container {
             ElementContainer::UniformList(scroll_handle) => uniform_list(
                 "candidates",
@@ -148,7 +149,7 @@ impl<D: PickerDelegate> Picker<D> {
                         visible_range
                             .map(|ix| {
                                 div()
-                                    .pb(STRIP_ROW_GAP)
+                                    .pb(row_gap)
                                     .child(picker.render_element(window, cx, ix))
                             })
                             .collect()
@@ -163,7 +164,7 @@ impl<D: PickerDelegate> Picker<D> {
                 state.clone(),
                 cx.processor(|this, ix, window, cx| {
                     div()
-                        .pb(STRIP_ROW_GAP)
+                        .pb(row_gap)
                         .child(this.render_element(window, cx, ix))
                         .into_any_element()
                 }),

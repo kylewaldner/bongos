@@ -487,6 +487,16 @@ impl<D: PickerDelegate> Picker<D> {
 
     /// What the minibuffer shows, as data that does not know where it is drawn.
     pub fn minibuffer_parts(&self, window: &mut Window, cx: &mut Context<Self>) -> MinibufferParts {
+        self.minibuffer_parts_with_row_gap(px(0.), window, cx)
+    }
+
+    /// [`Self::minibuffer_parts`] with `row_gap` under every candidate row (the strip's look).
+    fn minibuffer_parts_with_row_gap(
+        &self,
+        row_gap: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> MinibufferParts {
         let (max_rows, _) = Self::minibuffer_display(cx);
         let line_height = window.line_height();
         let count = self.minibuffer_count(cx).map(SharedString::from);
@@ -500,7 +510,7 @@ impl<D: PickerDelegate> Picker<D> {
             Head::Editor(editor) => editor.render(window, cx),
             Head::Empty(head) => div().child(head.clone()).into_any_element(),
         };
-        let list = self.render_minibuffer_list(max_rows, line_height, window, cx);
+        let list = self.render_minibuffer_list(max_rows, line_height, row_gap, window, cx);
         let detail = match self.minibuffer.menu {
             Some(_) => None,
             None => self.delegate.render_detail(window, cx),
@@ -611,7 +621,7 @@ impl<D: PickerDelegate> Picker<D> {
             hints,
             list,
             detail,
-        } = self.minibuffer_parts(window, cx);
+        } = self.minibuffer_parts_with_row_gap(crate::STRIP_ROW_GAP, window, cx);
         // The input line comes after the list: the list is a deferred box above this line, so
         // the line is the last in-flow child.
         let input_line = strip_input(count, prompt, editor, status, &hints, cx);

@@ -753,17 +753,17 @@ impl PickerDelegate for SessionDelegate {
     ) -> Option<Self::ListItem> {
         let candidate = self.candidate(ix)?;
         let (highlights, color) = primary_style(candidate);
-        let in_dialog = workspace::minibuffer_host(self.core.host, self.core.placement, cx)
-            == Some(MinibufferHost::Dialog);
+        let host = workspace::minibuffer_host(self.core.host, self.core.placement, cx);
+        let in_dialog = host == Some(MinibufferHost::Dialog);
         let icon = candidate.leading_icon.filter(|_| in_dialog).map(|name| {
             Icon::new(name)
                 .size(IconSize::XSmall)
                 .color(Color::Custom(cx.theme().colors().icon_muted))
         });
-        if !in_dialog {
+        if host == Some(MinibufferHost::Strip) {
             return Some(strip_row(ix, selected, candidate));
         }
-        let right_aligned = candidate.secondary_right_aligned;
+        let right_aligned = in_dialog && candidate.secondary_right_aligned;
         let secondary = candidate.secondary.clone().map(|secondary| {
             let label = Label::new(secondary)
                 .color(Color::Muted)
