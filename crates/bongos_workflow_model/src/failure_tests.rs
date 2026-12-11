@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 44] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 45] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -57,6 +57,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 44] = [
     (DiskBelowFloor, "disk below floor", Environment),
     (MountMissing, "mount missing", Environment),
     (NetworkUnavailable, "network unavailable", Environment),
+    (RemoteUnreachable, "remote unreachable", Environment),
     (PoolUnavailable, "pool unavailable", Environment),
     (ClaimNotVerified, "claim not verified", Task),
     (NoProgress, "no progress", Task),
@@ -107,6 +108,7 @@ fn every_variant_is_named(reason: FailureReason) {
         | DiskBelowFloor
         | MountMissing
         | NetworkUnavailable
+        | RemoteUnreachable
         | PoolUnavailable
         | ClaimNotVerified
         | NoProgress
@@ -172,7 +174,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 44);
+    assert_eq!(FailureReason::ALL.len(), 45);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -197,6 +199,7 @@ fn serde_names_are_stable_and_distinct() {
         (GraphEditRefused, "graph_edit_refused"),
         (PartlyMerged, "partly_merged"),
         (PoolRefused, "pool_refused"),
+        (RemoteUnreachable, "remote_unreachable"),
         (ProfileVerifyFailed, "profile_verify_failed"),
         (NoOutcomeReported, "no_outcome_reported"),
     ] {
@@ -267,4 +270,14 @@ fn an_old_record_without_a_key_gets_one() {
     assert_eq!(failure.key, "");
     failure.ensure_key();
     assert_eq!(failure.key, "environment:disk below floor:build##");
+}
+
+#[test]
+fn a_remote_unreachable_is_an_environment_failure_beside_the_network() {
+    assert_eq!(RemoteUnreachable.class(), Environment);
+    assert_eq!(RemoteUnreachable.class_for_cap(true), Environment);
+    assert_eq!(RemoteUnreachable.label(), "remote unreachable");
+    assert!(!RemoteUnreachable.is_retry_dependent_cap());
+    let failure = Failure::new(RemoteUnreachable, None, "origin");
+    assert_eq!(failure.class, Environment);
 }
