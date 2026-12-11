@@ -245,6 +245,10 @@ mod session_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod strip_line_tests;
+#[cfg(test)]
+mod strip_list_tests;
+#[cfg(test)]
 mod strip_tests;
 #[cfg(test)]
 mod style_command_tests;

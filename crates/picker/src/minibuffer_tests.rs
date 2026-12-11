@@ -279,6 +279,35 @@ async fn minibuffer_parts_drop_an_unbound_hint_and_read_a_bound_one(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn binding_text_reads_a_bound_action_in_emacs_notation(cx: &mut TestAppContext) {
+    init(cx, &["test"], 5, true);
+    cx.update(|cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("ctrl-x r k", minibuffer::Confirm, Some("Picker")),
+            gpui::KeyBinding::new("ctrl-x space", minibuffer::PageUp, Some("Picker")),
+        ]);
+    });
+    let (delegate, _) = TestDelegate::new(numbered(3));
+    let (picker, cx) = build(cx, delegate);
+    let texts = picker.update_in(cx, |picker, window, cx| {
+        let focus = gpui::Focusable::focus_handle(picker, cx);
+        [
+            crate::binding_text(&minibuffer::Confirm, &focus, window),
+            crate::binding_text(&minibuffer::PageUp, &focus, window),
+            crate::binding_text(&minibuffer::PageDown, &focus, window),
+        ]
+    });
+    assert_eq!(
+        texts,
+        [
+            Some(SharedString::from("C-x r k")),
+            Some(SharedString::from("C-x SPC")),
+            None,
+        ]
+    );
+}
+
+#[gpui::test]
 async fn minibuffer_picker_is_a_modal_unless_routed(cx: &mut TestAppContext) {
     init(cx, &[], 15, true);
     let (delegate, _) = TestDelegate::new(numbered(3));
