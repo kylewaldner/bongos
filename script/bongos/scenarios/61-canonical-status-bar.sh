@@ -15,14 +15,14 @@
 #   4. Mode light: the design's calm view (design-status-calm-light).
 #   5. Launch 2 (kotlin.server intellij, the EULA not accepted): the design's trouble view in dark
 #      (design-status-trouble-dark) and then in light (design-status-trouble-light).
-#   6. Inbox items delivered as files while the app runs; the status bar frame changes
-#      (status-inbox-light).
+#   Before the calm view, 14 inbox items are delivered as files while the app runs (the inbox pill)
+#   and a proposal file without an attestation is dropped in the focused task's proposals/ (it
+#   waits for the owner: the needs-you pill); both stay in every later frame.
 # Checked: every frame shows a UI; the most frequent colors of the dark and light frames differ; the
 # trouble frames hold the warning color of their theme (#f2c55c dark, #a46704 light) in the bottom
 # 30 rows, and more of it than the calm frames of the same theme.
-# Not driven: the needs-you pill (its sources are workflow runs waiting at a gate and pending
-# proposals, and the harness starts no run here) and the MCP items (no MCP server is running in this
-# harness), so the pill and `MCP down` are absent from the frames.
+# Not driven: the MCP items (no MCP server is running in this harness), so `MCP down` is absent from
+# the frames.
 # The scenario leaves the app quit, restores settings and never writes final.png.
 
 if [ -n "${stock:-}" ]; then
@@ -93,8 +93,7 @@ write_settings() {
   "base_keymap": "Emacs",
   "theme": {"mode": "$1", "light": "The Inner Light", "dark": "True Dark"},
   "kotlin": { "server": "$2" },
-  "project_repository": { "enabled": false },
-  "task_builder": { "enabled": false }
+  "project_repository": { "enabled": false }
 }
 JSON
 }
@@ -268,27 +267,45 @@ act keys ctrl+c w w
 act keys ctrl+alt+b
 focus_editor
 wait_for_settled
+# 14 inbox items delivered as files while the app runs, then a proposal that waits for the owner
+# in the focused task (the needs-you pill); the bar changes for each.
+poll 30 "the inbox directories" test -d "$INBOX/new" -a -d "$INBOX/tmp"
+LAST_BAR=$(bar_hash)
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do post_inbox "$n"; done
+poll 30 "the status bar to change with the inbox items" bar_changed
+wait_for_settled
+TASK_DIR=$(dirname "$(ls "$HOME"/.bongos/projects/*/tasks/*/tasks/round-line-amounts/task.toml | head -n1)")
+TASK_ID=$(sed -n 's/^id = "\(.*\)"$/\1/p' "$TASK_DIR/task.toml" | head -n1)
+[ -n "$TASK_ID" ] || fail "no task id in $TASK_DIR/task.toml"
+mkdir -p "$TASK_DIR/proposals"
+LAST_BAR=$(bar_hash)
+printf 'proposal 1\nfor %s\nby kyle\nwhy status bar smoke\n\ntask round-line-amounts: Round line amounts | id %s\n  task helper: Rounding helper\n    result a helper in code\n' \
+  "$TASK_ID" "$TASK_ID" >"$TASK_DIR/proposals/1.proposal.txt"
+poll 30 "the status bar to change with the pending proposal" bar_changed
+wait_for_settled
+dismiss_toasts
 capture design-status-calm-dark
 
 # ---------------------------------------------------------------------------------------------
 step "Status bar hint: C-x pending"
-# The hint shows after the key hint delay; the screen changes when it does.
+# The hint shows after the key hint delay: wait for the bottom rows to change.
+LAST_BAR=$(bar_hash)
 act keys ctrl+x
+poll 30 "the key hint in the status bar" bar_changed
+wait_for_settled
 capture design-status-hint-dark
 act keys ctrl+g
 dismiss_toasts
 
 # ---------------------------------------------------------------------------------------------
 step "Status bar calm in light"
-write_settings light kotlin-lsp
-wait_for_settled
+act write_settings light kotlin-lsp
 capture design-status-calm-light
 
 # ---------------------------------------------------------------------------------------------
 step "Status bar busy: an extension install held at its fetch"
 # Last in this launch: a finished install leaves its line in the bar.
-write_settings dark kotlin-lsp
-wait_for_settled
+act write_settings dark kotlin-lsp
 : >"$HOLD_GATE"
 palette 'extensions: install language'
 act type_text Quokka
@@ -311,18 +328,8 @@ wait_for_kotlin_log 'state .* kotlin-lsp ready'
 focus_editor
 dismiss_toasts
 capture design-status-trouble-dark
-write_settings light intellij
-wait_for_settled
+act write_settings light intellij
 capture design-status-trouble-light
-
-# ---------------------------------------------------------------------------------------------
-step "Status bar inbox: items delivered while the app runs"
-poll 30 "the inbox directories" test -d "$INBOX/new" -a -d "$INBOX/tmp"
-LAST_BAR=$(bar_hash)
-for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do post_inbox "$n"; done
-poll 30 "the status bar to change with the inbox items" bar_changed
-wait_for_settled
-capture status-inbox-light
 quit_app
 
 # ---------------------------------------------------------------------------------------------
