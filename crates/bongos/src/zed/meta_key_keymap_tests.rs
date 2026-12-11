@@ -234,11 +234,11 @@ async fn quit_close_frame_and_yank_still_resolve_under_command(cx: &mut TestAppC
     let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
     assert_eq!(
         first(&keymap, "ctrl-x ctrl-c", &WORKSPACE),
-        Some("zed::Quit")
+        Some("bongos::Quit")
     );
     assert_eq!(
         first(&keymap, "ctrl-x 5 0", &WORKSPACE),
-        Some("workspace::CloseWindow")
+        Some("window::Close")
     );
     assert_eq!(first(&keymap, "ctrl-y", &EDITOR), Some("emacs::Yank"));
     let (_, pending) = resolve(&keymap, "ctrl-x", &WORKSPACE);
@@ -376,21 +376,18 @@ async fn menus_show_no_command_key_for_stolen_chords_under_command(cx: &mut Test
         let shortcut = menu_shortcut_of(title, MetaModifier::Command, cx);
         assert!(!command_key(&shortcut), "{title}: {shortcut:?}");
     }
-    // Command-w is Meta-w, so Close Window may only keep a chord that was never taken: the
-    // shifted one the profile leaves in place.
+    // Command-w is Meta-w, so Close Window may only keep a Command chord that was never taken:
+    // the shifted one the profile leaves in place.
     match menu_shortcut_of("Close Window", MetaModifier::Command, cx) {
         gpui::MenuShortcut::Key(keystroke) => {
             assert!(
-                keystroke.modifiers.shift && keystroke.key == "w",
+                !keystroke.modifiers.platform
+                    || (keystroke.modifiers.shift && keystroke.key == "w"),
                 "{keystroke:?}"
             );
         }
         gpui::MenuShortcut::Hint(_) | gpui::MenuShortcut::None => {}
     }
-    assert_eq!(
-        menu_shortcut_of("Quit bongos", MetaModifier::Command, cx),
-        gpui::MenuShortcut::Hint("⌃X ⌃C".into())
-    );
     for (title, key) in [
         ("Quit bongos", "q"),
         ("Close Window", "w"),

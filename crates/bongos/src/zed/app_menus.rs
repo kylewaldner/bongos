@@ -4,7 +4,7 @@ use terminal_view::terminal_panel;
 use zed_actions::{debug_panel, dev};
 
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
-    use zed_actions::Quit;
+    let server_on = bongos_server::survival::keeps_running(cx);
 
     let mut view_items = vec![
         MenuItem::action(
@@ -99,7 +99,11 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 #[cfg(target_os = "macos")]
                 MenuItem::action("Show All", super::ShowAll),
                 MenuItem::separator(),
-                MenuItem::action("Quit bongos", Quit),
+                if server_on {
+                    MenuItem::action("Quit bongos", bongos_server::Quit)
+                } else {
+                    MenuItem::action("Quit bongos", zed_actions::Quit)
+                },
             ],
         },
         Menu {
@@ -136,7 +140,11 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                     },
                 ),
                 MenuItem::action("Close Project", workspace::CloseProject),
-                MenuItem::action("Close Window", workspace::CloseWindow),
+                if server_on {
+                    MenuItem::action("Close Window", bongos_server::windows::Close)
+                } else {
+                    MenuItem::action("Close Window", workspace::CloseWindow)
+                },
             ],
         },
         Menu {

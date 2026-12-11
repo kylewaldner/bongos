@@ -1437,6 +1437,11 @@ impl App {
         self.quit_mode = mode;
     }
 
+    /// When the application quits on its own, as set by [`App::set_quit_mode`].
+    pub fn quit_mode(&self) -> QuitMode {
+        self.quit_mode
+    }
+
     /// Returns the SVG renderer used by the application.
     pub fn svg_renderer(&self) -> SvgRenderer {
         self.svg_renderer.clone()

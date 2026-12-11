@@ -16,11 +16,11 @@ use bongos_work_model::rules::Place;
 use bongos_work_model::store::WorkTree;
 use db::kvp::KeyValueStore;
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, Entity, Global, Subscription, WeakEntity,
-    Window, WindowHandle,
+    App, AppContext as _, AsyncApp, Context, Entity, Global, Subscription, WeakEntity, Window,
+    WindowHandle,
 };
 use util::ResultExt as _;
-use workspace::{MultiWorkspace, OpenMode, PathList, Workspace};
+use workspace::{MultiWorkspace, OpenMode, PathList, SessionProjects, Workspace};
 
 use crate::actions::{project, task};
 use crate::commands::{ready, show_toast, task_choices, with_project};
@@ -47,8 +47,13 @@ pub struct Focus {
     home: Option<WeakEntity<Workspace>>,
     /// The workspaces focus opened or switched to.
     opened: Vec<WeakEntity<Workspace>>,
+    /// With the session on, the windows focus switched and the workspace each had active before;
+    /// `task: unfocus` returns them there.
+    switched: Vec<(WindowHandle<MultiWorkspace>, WeakEntity<Workspace>)>,
     _store: Option<Subscription>,
 }
+
+type Switched = Vec<(WindowHandle<MultiWorkspace>, WeakEntity<Workspace>)>;
 
 struct GlobalFocus(Entity<Focus>);
 
@@ -65,6 +70,7 @@ pub fn init(cx: &mut App) {
             task,
             home: None,
             opened: Vec::new(),
+            switched: Vec::new(),
             _store: store.map(|store| cx.subscribe(&store, Focus::store_changed)),
         };
         if let Some(tree) = tree {
@@ -130,6 +136,13 @@ impl Focus {
         self.set(Some(id), cx);
     }
 
+    /// Remembers `prior` as what `window` showed before focus switched it, unless it is known.
+    fn switched(&mut self, window: WindowHandle<MultiWorkspace>, prior: WeakEntity<Workspace>) {
+        if !self.switched.iter().any(|(known, _)| *known == window) {
+            self.switched.push((window, prior));
+        }
+    }
+
     fn opened(&mut self, workspace: &Entity<Workspace>) {
         let workspace = workspace.downgrade();
         if self.home.as_ref() != Some(&workspace) && !self.opened.contains(&workspace) {
@@ -143,13 +156,15 @@ impl Focus {
         &mut self,
         current: &WeakEntity<Workspace>,
         cx: &mut Context<Self>,
-    ) -> Result<Option<Entity<Workspace>>, String> {
+    ) -> Result<(Option<Entity<Workspace>>, Switched), String> {
         if self.task.is_none() {
             return Err("No task is focused".to_string());
         }
         self.set(None, cx);
         let home = self.home.take().and_then(|home| home.upgrade());
-        Ok(home.filter(|home| self.opened.contains(current) && home.downgrade() != *current))
+        let home =
+            home.filter(|home| self.opened.contains(current) && home.downgrade() != *current);
+        Ok((home, std::mem::take(&mut self.switched)))
     }
 }
 
@@ -318,8 +333,18 @@ pub(crate) fn focus_task_then(
     let leaving = cx.entity().downgrade();
     let id = id.to_string();
     cx.spawn_in(window, async move |workspace, cx| {
-        match activate_paths(handle, vec![path], cx).await {
+        let mut app = cx.update(|_, cx| cx.to_async()).log_err();
+        let result = match app.as_mut() {
+            Some(app) => activate_paths(handle, vec![path.clone()], app).await,
+            None => Err(anyhow::anyhow!("the window is gone")),
+        };
+        match result {
             Ok(opened) => {
+                // With the session on, every other window follows to the same paths, which share
+                // one project.
+                if let Some(app) = app.as_mut() {
+                    follow_in_other_windows(handle, leaving.clone(), &path, &focus, app).await;
+                }
                 cx.update(|_, cx| {
                     focus.update(cx, |focus, cx| {
                         focus.focus(id, leaving, cx);
@@ -351,6 +376,45 @@ pub(crate) fn focus_task_then(
     .detach();
 }
 
+/// With the session on, switches every window but `current` to `path`, and remembers what each
+/// showed so unfocus can return it.
+async fn follow_in_other_windows(
+    current: WindowHandle<MultiWorkspace>,
+    leaving: WeakEntity<Workspace>,
+    path: &std::path::Path,
+    focus: &Entity<Focus>,
+    cx: &mut AsyncApp,
+) {
+    let others: Vec<WindowHandle<MultiWorkspace>> = cx.update(|cx| {
+        if !SessionProjects::enabled(cx) {
+            return Vec::new();
+        }
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<MultiWorkspace>())
+            .filter(|window| *window != current)
+            .collect()
+    });
+    if !others.is_empty() {
+        focus.update(cx, |focus, _| focus.switched(current, leaving));
+    }
+    for window in others {
+        let Some(prior) = window
+            .update(cx, |multi, _, _| multi.workspace().downgrade())
+            .log_err()
+        else {
+            continue;
+        };
+        if activate_paths(window, vec![path.to_path_buf()], cx)
+            .await
+            .log_err()
+            .is_some()
+        {
+            focus.update(cx, |focus, _| focus.switched(window, prior));
+        }
+    }
+}
+
 /// Activates the workspace of `paths` in the window, creating it when the window has none.
 ///
 /// The active workspace is retained first, so it stays alive when it is left even while the
@@ -361,7 +425,7 @@ pub(crate) fn focus_task_then(
 async fn activate_paths(
     handle: WindowHandle<MultiWorkspace>,
     paths: Vec<PathBuf>,
-    cx: &mut AsyncWindowContext,
+    cx: &mut AsyncApp,
 ) -> Result<Entity<Workspace>> {
     let opening = handle.update(cx, |multi, window, cx| {
         multi.retain_active_workspace(cx);
@@ -398,9 +462,8 @@ fn unfocus(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
         return;
     };
     let current = cx.entity().downgrade();
-    let home = match focus.update(cx, |focus, cx| focus.unfocus(&current, cx)) {
-        Ok(Some(home)) => home,
-        Ok(None) => return,
+    let (home, switched) = match focus.update(cx, |focus, cx| focus.unfocus(&current, cx)) {
+        Ok(result) => result,
         Err(message) => {
             show_toast(workspace, message, cx);
             return;
@@ -409,15 +472,29 @@ fn unfocus(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     let Some(handle) = window.window_handle().downcast::<MultiWorkspace>() else {
         return;
     };
+    let mut back: Vec<_> = switched
+        .into_iter()
+        .filter_map(|(window, prior)| Some((window, prior.upgrade()?)))
+        .collect();
+    if let Some(home) = home
+        && !back.iter().any(|(window, _)| *window == handle)
+    {
+        back.push((handle, home));
+    }
+    if back.is_empty() {
+        return;
+    }
     cx.spawn_in(window, async move |_, cx| {
-        handle
-            .update(cx, |multi, window, cx| {
-                if multi.workspaces().any(|workspace| *workspace == home) {
-                    multi.retain_active_workspace(cx);
-                    multi.activate(home, None, window, cx);
-                }
-            })
-            .log_err();
+        for (window, home) in back {
+            window
+                .update(cx, |multi, window, cx| {
+                    if multi.workspaces().any(|workspace| *workspace == home) {
+                        multi.retain_active_workspace(cx);
+                        multi.activate(home, None, window, cx);
+                    }
+                })
+                .log_err();
+        }
     })
     .detach();
 }
