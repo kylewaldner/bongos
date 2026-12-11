@@ -11,13 +11,10 @@ use editor::Editor;
 use fs::Fs;
 use gpui::{
     App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window,
+    Subscription, Window, div,
 };
-use ui::{
-    Button, ButtonCommon as _, ButtonSize, Clickable as _, Color, Label, LabelCommon as _,
-    LabelSize, h_flex,
-};
-use workspace::{ItemHandle, StatusItemView};
+use ui::{Button, ButtonCommon as _, ButtonSize, Clickable as _, h_flex};
+use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone};
 
 use crate::installer::Installer;
 use crate::{InstallLanguage, LanguageExtensionsSettings};
@@ -39,7 +36,7 @@ impl LanguageOffer {
     }
 
     /// The list entry on offer for the active editor, or `None` when the line is hidden.
-    pub fn offered(&self, cx: &mut App) -> Option<ListEntry> {
+    pub fn offered(&self, cx: &App) -> Option<ListEntry> {
         let settings = LanguageExtensionsSettings::get_global(cx);
         if !settings.enabled || !settings.offer {
             return None;
@@ -56,7 +53,8 @@ impl LanguageOffer {
         if registry.language_for_file_path(&path).is_some() {
             return None;
         }
-        let installer = Installer::global(cx);
+        // The installer exists whenever the feature is on, so a missing one means nothing to offer.
+        let installer = Installer::try_global(cx)?;
         let installer = installer.read(cx);
         let entry = installer.list().entry_for_path(&path)?;
         if never_offer.contains(&entry.id)
@@ -69,9 +67,9 @@ impl LanguageOffer {
     }
 
     /// The text of the line, or `None` when it is hidden.
-    pub fn text(&self, cx: &mut App) -> Option<SharedString> {
+    pub fn text(&self, cx: &App) -> Option<SharedString> {
         let entry = self.offered(cx)?;
-        Some(format!("{} support is available", entry.name).into())
+        Some(offer_text(&entry).into())
     }
 
     /// Installs the language through the `InstallLanguage` action.
@@ -111,33 +109,58 @@ impl LanguageOffer {
     }
 }
 
+/// How strongly the text shrinks against the buttons beside it: the text ellipsizes first while
+/// the buttons keep their size.
+const TEXT_SHRINK: f32 = 1e6;
+
+/// The words of the line for `entry`.
+pub(crate) fn offer_text(entry: &ListEntry) -> String {
+    format!("{} support is available", entry.name)
+}
+
+/// The tone of the line: an offer is normal system text.
+pub(crate) fn offer_tone() -> StatusTone {
+    StatusTone::Muted
+}
+
 impl Render for LanguageOffer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(entry) = self.offered(cx) else {
             return h_flex().hidden().into_any_element();
         };
-        let text = format!("{} support is available", entry.name);
         h_flex()
             .gap_1()
-            .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+            .min_w_0()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_shrink(TEXT_SHRINK)
+                    .child(StatusText::new(offer_text(&entry), offer_tone())),
+            )
             .child({
                 let entry = entry.clone();
-                Button::new("language-offer-install", "Install")
-                    .size(ButtonSize::Compact)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.install(&entry, window, cx);
-                    }))
+                div().flex_shrink_0().child(
+                    Button::new("language-offer-install", "Install")
+                        .size(ButtonSize::Compact)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.install(&entry, window, cx);
+                        })),
+                )
             })
             .child({
                 let entry = entry.clone();
-                Button::new("language-offer-not-now", "Not now")
-                    .size(ButtonSize::Compact)
-                    .on_click(cx.listener(move |this, _, _, cx| this.not_now(&entry, cx)))
+                div().flex_shrink_0().child(
+                    Button::new("language-offer-not-now", "Not now")
+                        .size(ButtonSize::Compact)
+                        .on_click(cx.listener(move |this, _, _, cx| this.not_now(&entry, cx))),
+                )
             })
             .child({
-                Button::new("language-offer-never", "Don't offer again")
-                    .size(ButtonSize::Compact)
-                    .on_click(cx.listener(move |this, _, _, cx| this.never_offer(&entry, cx)))
+                div().flex_shrink_0().child(
+                    Button::new("language-offer-never", "Don't offer again")
+                        .size(ButtonSize::Compact)
+                        .on_click(cx.listener(move |this, _, _, cx| this.never_offer(&entry, cx))),
+                )
             })
             .into_any_element()
     }
@@ -158,6 +181,10 @@ impl StatusItemView for LanguageOffer {
         self._installer_observation = Installer::try_global(cx)
             .map(|installer| cx.observe(&installer, |_, _, cx| cx.notify()));
         cx.notify();
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        self.offered(cx).is_some()
     }
 
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
