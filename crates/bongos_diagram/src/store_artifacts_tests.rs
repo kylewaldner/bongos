@@ -732,3 +732,58 @@ async fn a_copy_hides_what_its_original_hides(cx: &mut TestAppContext) {
         Some(Visibility::HumanOnly)
     );
 }
+
+#[gpui::test]
+async fn a_copy_hides_the_notes_it_copied_even_when_no_open_view_shows_their_box(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    let task = seed(&root);
+    // A box that exists only on disk, with its note file.
+    write(
+        &canvas_path(&task, "flow"),
+        &diagram_text(
+            "Flow",
+            vec![
+                node("a", 0, Some("notes/flow/a.md")),
+                node("c", 200, Some("notes/flow/c.md")),
+            ],
+        ),
+    );
+    write(&task.join("notes/flow/c.md"), "# Box c\n");
+    let work = work_store(cx, &root);
+    cx.update(|cx| describe_with(&work, keyboard(), "l1", "flow", 2, cx))
+        .await
+        .unwrap();
+    let hidden = vec!["notes/flow/c.md".to_string()];
+    cx.update(|cx| {
+        let write = work.update(cx, |work, cx| {
+            work.write(
+                keyboard(),
+                move |tree, ctx| set_visibility(tree, ctx, "l1", &hidden, Visibility::HumanOnly),
+                cx,
+            )
+        });
+        cx.background_spawn(async move { write.await.map(|_| ()) })
+    })
+    .await
+    .unwrap();
+
+    let copied = crate::freeform::lifecycle::copied_notes(&task, "flow").unwrap();
+    assert_eq!(copied, ["notes/flow/a.md", "notes/flow/c.md"]);
+    cx.update(|cx| {
+        inherit_human_only(&work, keyboard(), "l1", "flow", "flow-copy", &copied, cx)
+    })
+    .expect("the note only the disk knows is hidden in the copy")
+    .await
+    .unwrap();
+
+    let visibility_of =
+        |key: &str| manifest_entry(&task, key).and_then(|(_, visibility)| visibility);
+    assert_eq!(
+        visibility_of("notes/flow-copy/c.md"),
+        Some(Visibility::HumanOnly)
+    );
+    assert_eq!(visibility_of("notes/flow-copy/a.md"), None);
+}

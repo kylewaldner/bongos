@@ -22,6 +22,7 @@ use gpui::{
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
+use workspace::item::ItemHandle as _;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
 
 use super::AppPorts;
@@ -449,6 +450,36 @@ async fn escape_at_the_publish_confirmation_releases_the_publish_guard(cx: &mut 
         "the dismissed confirmation let go of the place"
     );
     assert!(runner.jobs.borrow().is_empty());
+}
+
+#[gpui::test]
+async fn escape_at_the_confirmation_makes_the_diagram_tab_active_again(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let mut open = open(cx, &temp, "shared").await;
+    let ports = open.ports("l1");
+    let view_id = open.view.entity_id();
+    let active_id = |open: &mut Open<'_>| {
+        open.workspace.update_in(open.cx, |workspace, _, cx| {
+            workspace.active_item(cx).map(|item| item.item_id())
+        })
+    };
+    assert_eq!(active_id(&mut open), Some(view_id));
+
+    let asked = open.ask(move |cx| ports.confirm("summary".to_string(), mode(), cx));
+    assert!(open.modal_open());
+    assert_ne!(
+        active_id(&mut open),
+        Some(view_id),
+        "the summary tab is shown while asking"
+    );
+
+    open.press("menu::Cancel");
+    assert_eq!(*asked.borrow(), Some(false));
+    assert_eq!(
+        active_id(&mut open),
+        Some(view_id),
+        "Escape shows the diagram tab again"
+    );
 }
 
 #[gpui::test]

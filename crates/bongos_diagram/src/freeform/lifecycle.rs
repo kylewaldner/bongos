@@ -225,6 +225,23 @@ pub fn copy_diagram(task_dir: &Path, slug: &str) -> io::Result<String> {
     copy_diagram_hiding(task_dir, slug, &mut |_| Ok(()))
 }
 
+/// The notes a copy of the diagram `slug` copies: those the canvas on disk names under
+/// `notes/<slug>/` whose file exists. They are what a copy must hide when their originals are
+/// human-only, whatever the open view shows.
+pub fn copied_notes(task_dir: &Path, slug: &str) -> io::Result<Vec<String>> {
+    let text = std::fs::read_to_string(disk::canvas_path(task_dir, slug))?;
+    let source = parse(slug, &text).map_err(io::Error::other)?;
+    let prefix = format!("{NOTES_DIR}/{slug}/");
+    let mut notes: Vec<String> = Vec::new();
+    for note in crate::store::artifacts::box_notes(&source) {
+        let exists = note_file(task_dir, &note).is_some_and(|file| file.is_file());
+        if note.starts_with(&prefix) && exists && !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    Ok(notes)
+}
+
 /// The slug [`copy_diagram`] would give the copy of `slug` now.
 pub fn preview_copy_slug(task_dir: &Path, slug: &str) -> io::Result<String> {
     Ok(first_free(&format!("{slug}-copy"), &taken_slugs(task_dir)?))
@@ -388,11 +405,6 @@ pub fn duplicate(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
     let (row, task_dir) = view.read_with(cx, |view, _| (view.row(), view.task_dir().clone()));
     let dir = task_dir.clone();
     let source = row.slug.clone();
-    let source_notes = view
-        .read(cx)
-        .diagram()
-        .map(|diagram| crate::store::artifacts::box_notes(diagram))
-        .unwrap_or_default();
     let task_id = view.read(cx).row().task_id;
     // The copy is as private as the original: what the original hides is hidden for the copy's
     // slug, and that write is awaited, before the first file of the copy is written. The slug is
@@ -401,6 +413,7 @@ pub fn duplicate(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
         let task_id = task_id.clone();
         async move |_, cx| {
             let chosen = preview_copy_slug(&dir, &row.slug)?;
+            let source_notes = copied_notes(&dir, &row.slug)?;
             let hidden = cx.update(|cx| {
                 let work = WorkStore::global(cx)?;
                 crate::store::artifacts::inherit_human_only(

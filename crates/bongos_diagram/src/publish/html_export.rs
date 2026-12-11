@@ -331,6 +331,23 @@ pub fn confirm(
     // The tab that was active, shown again once the choice is made so the diagram's own commands
     // still find their diagram.
     let previous = workspace.active_item(cx);
+    // The answer comes back through a channel, so a dismissed pick (Escape drops its continuation)
+    // still shows the diagram tab again.
+    let (sender, receiver) = futures::channel::oneshot::channel::<usize>();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let index = receiver.await.ok();
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                if let Some(previous) = &previous {
+                    workspace.activate_item(previous.as_ref(), true, true, window, cx);
+                }
+                if index == Some(1) {
+                    then((), workspace, window, cx);
+                }
+            })
+            .ok();
+    })
+    .detach();
     bongos_work::open_read_only_text(
         workspace,
         summary_title(slug),
@@ -341,13 +358,8 @@ pub fn confirm(
                 prompt,
                 choices,
                 0,
-                Box::new(move |index, workspace, window, cx| {
-                    if let Some(previous) = &previous {
-                        workspace.activate_item(previous.as_ref(), true, true, window, cx);
-                    }
-                    if index == 1 {
-                        then((), workspace, window, cx);
-                    }
+                Box::new(move |index, _workspace, _window, _cx| {
+                    sender.send(index).ok();
                 }),
                 window,
                 cx,
