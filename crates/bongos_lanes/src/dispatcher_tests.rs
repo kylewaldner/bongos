@@ -520,13 +520,13 @@ impl Harness {
             .unwrap_or_else(|| panic!("no lane works on {task}"))
     }
 
-    fn set_run(&self, task: &str, status: RunStatus, cx: &mut TestAppContext) {
+    pub(crate) fn set_run(&self, task: &str, status: RunStatus, cx: &mut TestAppContext) {
         let run = self.run_of(task);
         cx.update(|cx| self.engine.set(&run, status, cx));
         cx.run_until_parked();
     }
 
-    fn update_graph(&self, f: impl FnOnce(&mut Vec<PickTask>)) {
+    pub(crate) fn update_graph(&self, f: impl FnOnce(&mut Vec<PickTask>)) {
         let graph = self.host.graph.borrow().clone();
         let top = graph.top().to_vec();
         let mut tasks: Vec<PickTask> = graph.walk().cloned().collect();
