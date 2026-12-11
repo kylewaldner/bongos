@@ -279,6 +279,8 @@ mod structure_tests;
 #[cfg(test)]
 mod top_level_tests;
 #[cfg(test)]
+mod view_marks_tests;
+#[cfg(test)]
 mod working_copy_tests;
 #[cfg(test)]
 mod worktree_root_tests;

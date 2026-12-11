@@ -135,6 +135,11 @@ impl Global for LiveModesSources {}
 /// Something that adds chips to the row of a task, such as the state of its Linear ticket.
 pub trait RowChipsSource: 'static {
     fn chips(&self, task_id: &str, cx: &App) -> Vec<SharedString>;
+
+    /// The badges of the row of `task_id`, drawn after the ones the view derives.
+    fn badges(&self, _task_id: &str, _cx: &App) -> Vec<ui::Badge> {
+        Vec::new()
+    }
 }
 
 #[derive(Default)]
@@ -178,6 +183,18 @@ impl RowChipsRegistry {
         sources
             .into_iter()
             .flat_map(|source| source.chips(task_id, cx))
+            .collect()
+    }
+
+    /// The badges of `task_id` across all sources, in the order the sources were added.
+    pub fn badges(task_id: &str, cx: &App) -> Vec<ui::Badge> {
+        let sources: Vec<_> = cx
+            .try_global::<RowChipsSources>()
+            .map(|sources| sources.0.iter().map(|(_, source)| source.clone()).collect())
+            .unwrap_or_default();
+        sources
+            .into_iter()
+            .flat_map(|source| source.badges(task_id, cx))
             .collect()
     }
 }
