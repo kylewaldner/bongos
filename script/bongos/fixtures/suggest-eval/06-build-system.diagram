@@ -1,0 +1,138 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "BuildPlanner",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 320,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "TaskGraph",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n3",
+      "type": "text",
+      "x": 640,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "Scheduler",
+      "bongos": {
+        "kind": "service"
+      }
+    },
+    {
+      "id": "n4",
+      "type": "text",
+      "x": 0,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "WorkerPool",
+      "bongos": {
+        "kind": "service"
+      }
+    },
+    {
+      "id": "n5",
+      "type": "text",
+      "x": 320,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "ArtifactCache",
+      "bongos": {
+        "kind": "db"
+      }
+    },
+    {
+      "id": "n6",
+      "type": "text",
+      "x": 640,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "Reporter",
+      "bongos": {
+        "kind": "function"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "builds",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e2",
+      "fromNode": "n2",
+      "toNode": "n3",
+      "label": "ready tasks",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e3",
+      "fromNode": "n3",
+      "toNode": "n4",
+      "label": "dispatch",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e4",
+      "fromNode": "n4",
+      "toNode": "n5",
+      "label": "store outputs",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e5",
+      "fromNode": "n3",
+      "toNode": "n6",
+      "label": "progress",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e6",
+      "fromNode": "n4",
+      "toNode": "n6",
+      "label": "uses",
+      "bongos": {
+        "style": "call"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Build graph",
+    "kind": "review",
+    "direction": "right"
+  }
+}

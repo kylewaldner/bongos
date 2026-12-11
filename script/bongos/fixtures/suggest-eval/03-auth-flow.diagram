@@ -1,0 +1,159 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "LoginHandler",
+      "bongos": {
+        "kind": "function"
+      }
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 320,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "CredentialStore",
+      "bongos": {
+        "kind": "db"
+      }
+    },
+    {
+      "id": "n3",
+      "type": "text",
+      "x": 640,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "TokenIssuer",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n4",
+      "type": "text",
+      "x": 0,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "RateLimiter",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n5",
+      "type": "text",
+      "x": 320,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "AuditLog",
+      "bongos": {
+        "kind": "queue"
+      }
+    },
+    {
+      "id": "n6",
+      "type": "text",
+      "x": 640,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "SessionCache",
+      "bongos": {
+        "kind": "db"
+      }
+    },
+    {
+      "id": "n7",
+      "type": "text",
+      "x": 0,
+      "y": 400,
+      "width": 240,
+      "height": 96,
+      "text": "MfaVerifier",
+      "bongos": {
+        "kind": "external"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "verify password",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e2",
+      "fromNode": "n1",
+      "toNode": "n3",
+      "label": "issue token",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e3",
+      "fromNode": "n1",
+      "toNode": "n4",
+      "label": "check limit",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e4",
+      "fromNode": "n3",
+      "toNode": "n6",
+      "label": "store session",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e5",
+      "fromNode": "n1",
+      "toNode": "n7",
+      "label": "second factor",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e6",
+      "fromNode": "n1",
+      "toNode": "n5",
+      "label": "record attempt",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e7",
+      "fromNode": "n3",
+      "toNode": "n2",
+      "label": "uses",
+      "bongos": {
+        "style": "call"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Login flow",
+    "kind": "review",
+    "direction": "right"
+  }
+}
