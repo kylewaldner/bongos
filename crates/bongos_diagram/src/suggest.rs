@@ -14,7 +14,7 @@ use bongos_diagram_model::CodeBinding;
 use bongos_suggest_model::types::{
     Candidates, ProjectContext, SuggestReply, SuggestRequest, SuggestStatus, TitleCandidate,
 };
-use gpui::{App, Global, Task, WeakEntity};
+use gpui::{App, BorrowAppContext as _, Global, Task, WeakEntity};
 use project::Project;
 
 /// Starts the suggestion part of diagrams: Tab accepts a ghost before it creates a box.
@@ -89,9 +89,10 @@ pub fn suggest_status(cx: &App) -> SuggestStatus {
         .unwrap_or_default()
 }
 
-/// Changes the status in place, creating it first if needed.
+/// Changes the status in place, creating it first if needed, and tells whoever observes the
+/// global (the status bar item).
 pub fn update_suggest_status(cx: &mut App, f: impl FnOnce(&mut SuggestStatus)) {
-    f(&mut cx.default_global::<GlobalSuggestStatus>().0);
+    cx.update_default_global::<GlobalSuggestStatus, _>(|status, _| f(&mut status.0));
 }
 
 #[cfg(test)]

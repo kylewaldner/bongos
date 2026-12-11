@@ -848,6 +848,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
+        let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
         #[cfg(unix)]
         bongos_mcp::register_workspace(workspace, cx);
         #[cfg(unix)]
@@ -871,6 +872,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(extension_build_status, window, cx);
             status_bar.add_left_item(work_focus, window, cx);
             status_bar.add_left_item(workflow_status, window, cx);
+            status_bar.add_left_item(suggest_status, window, cx);
             #[cfg(unix)]
             status_bar.add_left_item(mcp_status, window, cx);
             status_bar.add_left_item(prompts_mode_line, window, cx);
