@@ -19,6 +19,7 @@ use zed_actions::minibuffer;
 
 use crate::{Direction, Picker, PickerDelegate, footer::PickerAction, head::Head};
 use strip_input::strip_input;
+pub use strip_input::{strip_count, strip_hints_text};
 use strip_list::strip_list;
 
 /// The height of the strip's input line.
@@ -602,23 +603,24 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let line_height = window.line_height();
         let MinibufferParts {
             count,
             prompt,
             editor,
+            status,
+            hints,
             list,
             detail,
-            ..
         } = self.minibuffer_parts(window, cx);
         // The input line comes after the list: the list is a deferred box above this line, so
         // the line is the last in-flow child.
-        let input_line = strip_input(count, prompt, editor, line_height);
+        let input_line = strip_input(count, prompt, editor, status, &hints, cx);
+        // The strip is `STRIP_HEIGHT` tall with its 1 px border, so the input row is one less.
         let list_box = strip_list(
             list,
             detail,
             self.minibuffer.list_bounds.clone(),
-            line_height,
+            crate::STRIP_HEIGHT - px(1.),
             window,
             cx,
         );
