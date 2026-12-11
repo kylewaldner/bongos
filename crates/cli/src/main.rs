@@ -31,7 +31,11 @@ use walkdir::WalkDir;
 
 use std::io::IsTerminal;
 
-const URL_PREFIX: [&'static str; 4] = ["bongos://", "http://", "https://", "file://"];
+const URL_PREFIX: [&'static str; 5] = ["bongos://", "http://", "https://", "file://", "ssh://"];
+
+fn is_url(arg: &str) -> bool {
+    URL_PREFIX.iter().any(|&prefix| arg.starts_with(prefix))
+}
 
 struct Detect;
 
@@ -309,6 +313,14 @@ mod tests {
         let result = f();
         env::set_current_dir(old_cwd)?;
         result
+    }
+
+    #[test]
+    fn test_ssh_argument_is_a_url_not_a_path() {
+        assert!(is_url("ssh://me@host/tmp"));
+        assert!(is_url("file:///tmp/a"));
+        assert!(!is_url("ssh:/me@host/tmp"));
+        assert!(!is_url("some/path"));
     }
 
     #[test]
@@ -621,7 +633,7 @@ fn run() -> Result<()> {
     }
 
     for path in args.paths_with_position.iter() {
-        if URL_PREFIX.iter().any(|&prefix| path.starts_with(prefix)) {
+        if is_url(path) {
             urls.push(path.to_string());
         } else if path == "-" && args.paths_with_position.len() == 1 {
             let file = NamedTempFile::new()?;

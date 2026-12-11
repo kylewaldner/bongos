@@ -1446,10 +1446,9 @@ pub(crate) async fn restore_or_create_workspace(
             }
         }
 
-        // If the user cancelled a failed remote connection at startup,
-        // open_remote_project returns Ok but removes the window, so error_count
-        // stays 0 and the toast fallback above does not trigger. Without this
-        // check, Zed would exit silently.
+        // If every request left no window open (for example an unhandled url),
+        // error_count stays 0 and the toast fallback above does not trigger.
+        // Without this check, the app would exit silently.
         if cx.update(|cx| cx.windows().is_empty()) {
             cx.update(|cx| {
                 workspace::open_new(
@@ -1757,6 +1756,7 @@ fn parse_url_arg(arg: &str) -> String {
             if arg.starts_with("file://")
                 || arg.starts_with("bongos://")
                 || arg.starts_with("bongos-cli://")
+                || arg.starts_with("ssh://")
             {
                 arg.into()
             } else {
@@ -1968,4 +1968,15 @@ fn force_backtrace() {
             std::process::exit(1);
         }
     }));
+}
+
+#[cfg(test)]
+mod url_arg_tests {
+    use super::parse_url_arg;
+
+    #[test]
+    fn test_ssh_url_argument_is_passed_through() {
+        assert_eq!(parse_url_arg("ssh://me@host/tmp"), "ssh://me@host/tmp");
+        assert_eq!(parse_url_arg("bongos://open"), "bongos://open");
+    }
 }

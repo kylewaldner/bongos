@@ -2169,7 +2169,6 @@ dependencies = [
  "rayon",
  "recent_projects",
  "release_channel",
- "remote",
  "repl",
  "reqwest_client",
  "rope",
