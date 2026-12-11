@@ -23,6 +23,7 @@ fn badge_styles_follow_the_vocabulary(cx: &mut TestAppContext) {
             (BadgeKind::Unverified, cx.theme().status().error),
             (BadgeKind::Checks, cx.theme().colors().text_muted),
             (BadgeKind::Pr, cx.theme().status().info),
+            (BadgeKind::Inbox, cx.theme().status().info),
         ];
         assert_eq!(expected.len(), BadgeKind::ALL.len());
         for (kind, color) in expected {
@@ -137,4 +138,48 @@ fn unverified_pill_is_drawn_dashed(cx: &mut TestAppContext) {
         assert!(style.dashed);
         assert_eq!(style.fill, None);
     });
+}
+
+#[test]
+fn attention_pill_labels() {
+    assert_eq!(Badge::need_you(2).label().to_string(), "2 need you");
+    assert_eq!(Badge::need_you(2).kind(), BadgeKind::NeedsYou);
+    assert_eq!(Badge::inbox(14).label().to_string(), "inbox 14");
+    assert_eq!(Badge::inbox(14).kind(), BadgeKind::Inbox);
+    assert_eq!(Badge::inbox(99).label().to_string(), "inbox 99");
+    assert_eq!(Badge::inbox(100).label().to_string(), "inbox 99+");
+    assert_eq!(
+        Badge::new(BadgeKind::NeedsYou).label().to_string(),
+        "needs you"
+    );
+}
+
+#[gpui::test]
+fn attention_pill_colors(cx: &mut TestAppContext) {
+    styled(cx, |cx| {
+        let status = cx.theme().status();
+        let need_you = BadgeStyle::of(Badge::need_you(2).kind(), cx);
+        assert_eq!(need_you.text, status.warning);
+        assert_eq!(
+            need_you.fill,
+            Some(status.warning.opacity(BADGE_FILL_OPACITY))
+        );
+        let inbox = BadgeStyle::of(Badge::inbox(14).kind(), cx);
+        assert_eq!(inbox.text, status.info);
+        assert_eq!(inbox.fill, Some(status.info.opacity(BADGE_FILL_OPACITY)));
+        assert!(!inbox.dashed);
+    });
+}
+
+#[gpui::test]
+fn attention_pills_are_17px_tall(cx: &mut TestAppContext) {
+    let badges = [
+        (Badge::need_you(2), "badge-2 need you"),
+        (Badge::inbox(14), "badge-inbox 14"),
+        (Badge::inbox(100), "badge-inbox 99+"),
+    ];
+    for (badge, selector) in badges {
+        let bounds = draw_pill(cx, badge, selector);
+        assert_eq!(bounds.size.height, px(17.), "{selector}");
+    }
 }
