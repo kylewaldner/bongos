@@ -12,7 +12,10 @@ use crate::{deserialize_user_theme, load_bundled_themes, refine_theme_family};
 
 const TRUE_DARK_PATH: &str = "themes/true-dark/true-dark.json";
 const TRUE_DARK_JSON: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
-const ONE_JSON: &str = include_str!("../../../assets/themes/one/one.json");
+const INNER_LIGHT_JSON: &str = include_str!("../../../assets/themes/inner-light/inner-light.json");
+
+/// The theme keys every bundled bongos theme leaves null.
+pub(super) const NULL_KEYS: [&str; 2] = ["pane.focused_border", "panel.focused_border"];
 
 /// The WCAG relative luminance of a `#rrggbb` or `#rrggbbaa` color (alpha ignored).
 pub(super) fn relative_luminance(hex: &str) -> f64 {
@@ -73,15 +76,10 @@ fn true_dark_parses_refines_and_is_named_true_dark() {
 }
 
 #[test]
-fn true_dark_keeps_one_dark_key_set() {
-    let one: Value = serde_json::from_str(ONE_JSON).expect("One is valid JSON");
-    let one_dark = one["themes"]
-        .as_array()
-        .expect("themes array")
-        .iter()
-        .find(|theme| theme["name"] == "One Dark")
-        .expect("One Dark exists")["style"]
-        .clone();
+fn true_dark_keeps_the_bundled_key_set() {
+    let inner_light: Value =
+        serde_json::from_str(INNER_LIGHT_JSON).expect("The Inner Light is valid JSON");
+    let reference = inner_light["themes"][0]["style"].clone();
     let style = true_dark_style();
 
     let keys = |value: &Value| {
@@ -95,36 +93,27 @@ fn true_dark_keeps_one_dark_key_set() {
         keys
     };
     let style_keys = keys(&style);
-    let one_keys = keys(&one_dark);
-    for key in &one_keys {
-        assert!(style_keys.contains(key), "True Dark is missing {key}");
+    assert_eq!(style_keys, keys(&reference));
+    for key in [
+        "editor.indent_guide",
+        "editor.indent_guide_active",
+        "pane_group.border",
+    ] {
+        assert!(
+            style_keys.contains(&key.to_string()),
+            "True Dark is missing {key}"
+        );
     }
-    let extra = style_keys
-        .iter()
-        .filter(|key| !one_keys.contains(key))
-        .cloned()
-        .collect::<Vec<_>>();
-    assert_eq!(
-        extra,
-        [
-            "editor.indent_guide",
-            "editor.indent_guide_active",
-            "pane_group.border"
-        ]
-    );
     assert_eq!(color(&style, "pane_group.border"), "#2a2a2aff");
     assert_eq!(color(&style, "editor.indent_guide"), "#1a1a1aff");
     assert_eq!(color(&style, "editor.indent_guide_active"), "#2a2a2aff");
-    assert_eq!(keys(&style["syntax"]), keys(&one_dark["syntax"]));
-    assert_eq!(
-        style["players"].as_array().map(Vec::len),
-        one_dark["players"].as_array().map(Vec::len)
-    );
-    for (key, value) in one_dark.as_object().expect("object") {
+    assert_eq!(keys(&style["syntax"]), keys(&reference["syntax"]));
+    assert_eq!(style["players"].as_array().map(Vec::len), Some(8));
+    for (key, value) in style.as_object().expect("object") {
         assert_eq!(
             value.is_null(),
-            style[key].is_null(),
-            "{key} must be null exactly where One Dark is"
+            NULL_KEYS.contains(&key.as_str()),
+            "{key} must be null exactly where the pinned null keys say"
         );
     }
 }
