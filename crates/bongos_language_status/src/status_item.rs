@@ -12,11 +12,11 @@ use language::{BinaryStatus, LanguageName};
 use lsp::{LanguageServerName, LanguageServerSelector};
 use project::{LspStoreEvent, Project};
 use ui::{
-    Button, Color, ContextMenu, ContextMenuEntry, IconButton, IconName, IconSize, LabelSize,
-    ParentElement as _, PopoverMenu, PopoverMenuHandle, Styled as _, Tooltip, prelude::*,
+    ContextMenu, ContextMenuEntry, IconButton, IconName, IconSize, ParentElement as _, PopoverMenu,
+    PopoverMenuHandle, Styled as _, Tooltip, prelude::*,
 };
 use util::truncate_and_trailoff;
-use workspace::{OpenOptions, StatusItemView, Workspace};
+use workspace::{OpenOptions, StatusItemView, StatusText, StatusTone, Workspace, status_button};
 
 use crate::{
     CancelDownload, LanguageNotices, NoticeList, RetryServer, ShowLogs,
@@ -301,6 +301,10 @@ impl StatusItemView for LanguageStatusItem {
             .and_then(|buffer| buffer.read(cx).language().map(|language| language.name()));
     }
 
+    fn is_shown(&self, cx: &App) -> bool {
+        self.line(cx).is_some()
+    }
+
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
         None
     }
@@ -311,22 +315,18 @@ impl Render for LanguageStatusItem {
         let Some(line) = self.line(cx) else {
             return div().hidden().into_any_element();
         };
-        let color = match line.tone {
-            Tone::Warning => Color::Warning,
-            Tone::Normal => Color::Default,
-        };
         let this = cx.weak_entity();
         div()
             .flex()
             .items_center()
             .child(
-                Button::new(
+                status_button(
                     "language-status",
-                    truncate_and_trailoff(&line.text, MAX_TEXT_CHARS),
+                    StatusText::new(
+                        truncate_and_trailoff(&line.text, MAX_TEXT_CHARS),
+                        status_tone(&line),
+                    ),
                 )
-                .label_size(LabelSize::Small)
-                .color(color)
-                .loading(line.kind == Kind::Downloading)
                 .tooltip(Tooltip::text(line.text.clone()))
                 .on_click(|_, window, cx| {
                     window.dispatch_action(ShowLogs.boxed_clone(), cx);
@@ -349,6 +349,16 @@ impl Render for LanguageStatusItem {
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// The tone of a line: a server that is unavailable is an error, a notice is a warning, and a
+/// download in progress is normal text.
+pub(crate) fn status_tone(line: &Line) -> StatusTone {
+    match (line.kind, line.tone) {
+        (Kind::Unavailable, _) => StatusTone::Error,
+        (_, Tone::Warning) => StatusTone::Warning,
+        (_, Tone::Normal) => StatusTone::Muted,
     }
 }
 
@@ -500,12 +510,16 @@ mod tests {
         let server = name("fake-rust-server");
 
         assert_eq!(text(&item, cx), None);
+        assert!(!item.read_with(cx, |item, cx| item.is_shown(cx)));
         registry.update_lsp_binary_status(server.clone(), BinaryStatus::Downloading);
         cx.run_until_parked();
         assert_eq!(
             text(&item, cx).unwrap(),
             "Rust: installing fake-rust-server"
         );
+        let line = item.read_with(cx, |item, cx| item.line(cx)).unwrap();
+        assert_eq!(status_tone(&line), StatusTone::Muted);
+        assert!(item.read_with(cx, |item, cx| item.is_shown(cx)));
 
         registry.update_lsp_binary_status(
             server.clone(),
@@ -521,6 +535,7 @@ mod tests {
         );
         assert_eq!(line.kind, Kind::Unavailable);
         assert_eq!(line.tone, Tone::Warning);
+        assert_eq!(status_tone(&line), StatusTone::Error);
 
         // A new attempt and its success clear the line.
         registry.update_lsp_binary_status(server.clone(), BinaryStatus::Downloading);
