@@ -200,9 +200,10 @@ buffer_line_of() {
   awk -v want="$1" '/^  \| / { n++; t = substr($0, 5); if (t ~ (want "$")) { print n; exit } }' "$STATE_FILE"
 }
 
-# Puts the cursor on line <$1> of the active editor (VS Code keymap: ctrl+g).
+# Puts the cursor on line <$1> of the active editor with `emacs: goto line` from the palette (C-g is
+# keyboard-quit in the Emacs keymap, and the palette names the one command, unlike a key chord).
 go_to_line() {
-  act keys ctrl+g
+  palette "emacs: goto line"
   act type_text "$1"
   act keys Return
 }
@@ -385,7 +386,9 @@ build_seed() {
   printf '* text=auto\n' >"$SEED/.gitattributes"
   : >"$SEED/definitions/plan.md"
   PROJECT_ID=$(new_id)
-  printf 'schema = 1\nid = "%s"\ntitle = "Comms"\nrepositories = ["comms"]\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
+  # The graph rebalancer is off: the tasks have no edges, and every landing that records a started
+  # task would otherwise send it to the fake agent (see scenario 52).
+  printf 'schema = 1\nid = "%s"\ntitle = "Comms"\nrepositories = ["comms"]\n\n[rebalance]\non_landing = false\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
   cat >"$SEED/definitions/task.toml" <<TOML
 schema = 1
 id = "$PROJECT_ID"
@@ -725,7 +728,8 @@ say "smoke: Comms added from $BARE; two tasks started; the window is the writer"
 
 # ---------------------------------------------------------------------------------------------
 step "Slack 9: attended: bongos run slack note posts to #release at once"
-cli_ok run "slack note" --task "$ANNOUNCE_ID"
+# Runs are unattended by default (`unattended_runs.runs_unattended`), so this start says attended.
+cli_ok run "slack note" --task "$ANNOUNCE_ID" --unattended off
 grep -q '^Started the run ' "$CLI_OUT" || fail "bongos run said: $(cat "$CLI_OUT")"
 wait_fake '^chat\.postMessage C0RELEASE thread=none text=Announce release is out auth=present$' 1 60
 poll 60 "the attended run's post node to finish" events_has '"event":"NodeFinished","key":\{"node":"post".*"channel":"C0RELEASE"' ||
