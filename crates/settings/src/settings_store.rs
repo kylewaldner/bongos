@@ -561,6 +561,19 @@ impl SettingsStore {
         fs: Arc<dyn Fs>,
         update: impl 'static + Send + FnOnce(String, AsyncApp) -> Result<String>,
     ) -> oneshot::Receiver<Result<()>> {
+        self.update_settings_file_inner_with(fs, true, update)
+    }
+
+    /// Writes the settings file with the text `update` makes from the current text. When
+    /// `parse_error_fails` is false, a parse error in the written text (such as a badly typed
+    /// field the file already had) is logged rather than returned, so the result says only
+    /// whether the file was written.
+    fn update_settings_file_inner_with(
+        &self,
+        fs: Arc<dyn Fs>,
+        parse_error_fails: bool,
+        update: impl 'static + Send + FnOnce(String, AsyncApp) -> Result<String>,
+    ) -> oneshot::Receiver<Result<()>> {
         let (tx, rx) = oneshot::channel::<Result<()>>();
         self.setting_file_updates_tx
             .unbounded_send(Box::new(move |cx: AsyncApp| {
@@ -593,7 +606,14 @@ impl SettingsStore {
                         }
 
                         cx.update_global(|store: &mut SettingsStore, cx| {
-                            store.set_user_settings(&new_text, cx).result().map(|_| ())
+                            let parsed = store.set_user_settings(&new_text, cx);
+                            if parse_error_fails {
+                                return parsed.result().map(|_| ());
+                            }
+                            if let Some(error) = parsed.parse_error() {
+                                log::warn!("the written settings file has errors: {error}");
+                            }
+                            Ok(())
                         })
                     }
                     .await;
@@ -630,6 +650,19 @@ impl SettingsStore {
             cx.read_global(|store: &SettingsStore, cx| {
                 store.new_text_for_update(old_text, |content| update(content, cx))
             })
+        })
+    }
+
+    /// Writes the settings file with the text `update` makes from its current text, in turn
+    /// with the other settings writes. The result is `Ok` once the file is written: an error the
+    /// written text has (such as a badly typed field it already had) is logged, not returned.
+    pub fn update_settings_text_with_completion(
+        &self,
+        fs: Arc<dyn Fs>,
+        update: impl 'static + Send + FnOnce(String, &SettingsStore, &App) -> Result<String>,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.update_settings_file_inner_with(fs, false, move |old_text: String, cx: AsyncApp| {
+            cx.read_global(|store: &SettingsStore, cx| update(old_text, store, cx))
         })
     }
 

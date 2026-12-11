@@ -7,7 +7,7 @@
 //! `Changed`, `NeedsYouChanged`, `LiveModesChanged` or `ChangedFilesChanged` event announced. What
 //! each row says is decided in [`crate::view`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use chrono::TimeDelta;
@@ -35,6 +35,7 @@ use crate::focus::focus_task;
 use crate::registry::{LiveModesRegistry, RowChipsRegistry};
 use crate::view::{self, Inputs, Key, Level, Line, LineKind, RollupMarks};
 use crate::{WorkSettings, WorkStore, WriteError};
+use bongos_setup_model::RepositoryHealth;
 use bongos_work_model::Kind;
 
 /// A number of days as a duration.
@@ -136,6 +137,11 @@ impl WorkPanel {
                     let chips = |id: &str| RowChipsRegistry::chips(id, app);
                     let badges = |id: &str| RowChipsRegistry::badges(id, app);
                     let summaries = |id: &str| TaskSectionsRegistry::summaries(id, app);
+                    let repositories: BTreeMap<String, RepositoryHealth> = store
+                        .repository_overview()
+                        .iter()
+                        .map(|row| (row.name.clone(), row.checkout.clone()))
+                        .collect();
                     Some(view::build(
                         &self.path,
                         &Inputs {
@@ -153,6 +159,7 @@ impl WorkPanel {
                             fade,
                             stale,
                             graph: self.view == ViewMode::Graph,
+                            repositories: &repositories,
                         },
                     ))
                 }

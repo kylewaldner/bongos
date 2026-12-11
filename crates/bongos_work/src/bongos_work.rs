@@ -65,6 +65,7 @@ pub use attention::NeedsYouPill;
 pub use blockers::{
     BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
 };
+pub use bongos_setup_model::RepositoryHealth;
 pub use changes::CHANGES_INTERVAL;
 pub use code_root::code_root;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
@@ -89,6 +90,10 @@ pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, abandon_proposal, approve_and_watch,
     approve_proposal, project_repo_of, register_project_repo, register_project_repo_following,
     watch_landings,
+};
+pub use projects::{
+    OldFormatCreateError, create_old_format_project, create_request, locations_path,
+    named_repositories, open_created_project,
 };
 pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};

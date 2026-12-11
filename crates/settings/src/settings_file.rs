@@ -279,3 +279,12 @@ pub fn update_settings_file_with_completion(
 ) -> futures::channel::oneshot::Receiver<anyhow::Result<()>> {
     SettingsStore::global(cx).update_settings_file_with_completion(fs, update)
 }
+
+/// See [`SettingsStore::update_settings_text_with_completion`].
+pub fn update_settings_text_with_completion(
+    fs: Arc<dyn Fs>,
+    cx: &App,
+    update: impl 'static + Send + FnOnce(String, &SettingsStore, &App) -> anyhow::Result<String>,
+) -> futures::channel::oneshot::Receiver<anyhow::Result<()>> {
+    SettingsStore::global(cx).update_settings_text_with_completion(fs, update)
+}

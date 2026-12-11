@@ -527,7 +527,9 @@ pub mod settings {
             #[action(deprecated_aliases = ["settings_profile_selector::Toggle"])]
             SwitchProfile,
             /// Opens the base keymap picker.
-            SetKeybindings
+            SetKeybindings,
+            /// Opens the general settings page.
+            OpenGeneral
         ]
     );
 }

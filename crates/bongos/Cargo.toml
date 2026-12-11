@@ -189,6 +189,7 @@ bongos_notion.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
 bongos_scratch.workspace = true
+bongos_setup.workspace = true
 bongos_server_model.workspace = true
 bongos_mcp.workspace = true
 bongos_notes.workspace = true
