@@ -1,0 +1,50 @@
+{
+  "context": {
+    "task_goal": "Lock accounts after repeated failures",
+    "plan_headings": [
+      "Lockout policy",
+      "Audit"
+    ],
+    "module_names": [
+      "auth",
+      "session",
+      "audit"
+    ],
+    "diagram_titles": [
+      "Password reset"
+    ]
+  },
+  "candidates": {
+    "origin": "call_hierarchy",
+    "items": [
+      {
+        "title": "MfaVerifier",
+        "binding": {
+          "path": "src/mfaverifier.kt",
+          "startLine": 10,
+          "endLine": 40,
+          "symbol": "MfaVerifier"
+        },
+        "label": "second factor"
+      },
+      {
+        "title": "ErrorTranslator",
+        "binding": {
+          "path": "src/errortranslator.kt",
+          "startLine": 5,
+          "endLine": 25,
+          "symbol": "ErrorTranslator"
+        }
+      },
+      {
+        "title": "MetricsRecorder",
+        "binding": {
+          "path": "src/metricsrecorder.kt",
+          "startLine": 6,
+          "endLine": 26,
+          "symbol": "MetricsRecorder"
+        }
+      }
+    ]
+  }
+}

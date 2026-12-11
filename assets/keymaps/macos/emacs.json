@@ -577,6 +577,7 @@
       "ctrl-c d r": "diagram::ConvertToReview", // turn a freeform diagram into a review diagram
       "ctrl-c d e": "diagram::Export", // export the diagram as SVG or PNG
       "ctrl-c d b": "diagram::Rebind", // rebind a box of the diagram to the code at point
+      "ctrl-c d s": "diagram::ToggleSuggestions", // turn the suggestions of diagrams on or off
     },
   },
   {
@@ -651,6 +652,16 @@
       "ctrl--": "diagram::ZoomOut",
       "escape": "diagram::ClearSelection",
       "q": "diagram::Close",
+      "alt-]": "diagram::NextSuggestion",
+      "alt-[": "diagram::PreviousSuggestion",
+    },
+  },
+  {
+    // A suggestion is shown on the canvas: Tab accepts it. Keep this block after the `DiagramCanvas`
+    // block, which it outranks (Tab is the next box without a suggestion).
+    "context": "DiagramCanvas && suggestion",
+    "bindings": {
+      "tab": "diagram::AcceptSuggestion",
     },
   },
   {
@@ -722,6 +733,8 @@
       "up": "diagram::NewSiblingUp",
       "down": "diagram::NewSiblingDown",
       "ctrl-k": "diagram::SetKind",
+      "alt-]": "diagram::NextSuggestion", // outranks the next edit prediction
+      "alt-[": "diagram::PreviousSuggestion",
     },
   },
   {

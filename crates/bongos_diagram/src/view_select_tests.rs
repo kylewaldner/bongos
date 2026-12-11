@@ -246,8 +246,15 @@ fn drag(view: &Entity<DiagramView>, cx: &mut VisualTestContext, id: &str, dx: f3
 async fn tab_reaches_every_box_and_collapsed_children_once_expanded(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(true));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
 
     let mut seen = Vec::new();
@@ -294,8 +301,15 @@ async fn arrows_arrows_followed_parent_and_child_move_as_the_navigation_says(
 ) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(false));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
     let select = |id: &str, cx: &mut VisualTestContext| {
         view.update(cx, |view, cx| {
@@ -375,8 +389,15 @@ async fn a_dragged_box_is_written_as_a_pin_and_stays_after_reopening(cx: &mut Te
     let temp = TempDir::new().unwrap();
     let diagram = fixture(false);
     let (task, store) = setup(cx, &temp, &diagram);
-    let (view, vcx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, vcx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, vcx);
 
     drag(&view, vcx, "b", 40.0, 25.0);
@@ -404,7 +425,15 @@ async fn a_dragged_box_is_written_as_a_pin_and_stays_after_reopening(cx: &mut Te
     vcx.run_until_parked();
     let store = new_store(cx, &temp.path().join("state"));
     let reopened = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| {
+            DiagramView::from_row(
+                &row(),
+                Some(task.clone()),
+                store.clone(),
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            )
+        })
         .unwrap();
     cx.run_until_parked();
     reopened.read_with(cx, |view, _| {
@@ -421,8 +450,15 @@ async fn auto_layout_moves_everything_keeps_a_nudge_and_clears_it_with_the_prefi
     let temp = TempDir::new().unwrap();
     let start = chain();
     let (task, store) = setup(cx, &temp, &start);
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
 
     // No pins: every box goes where the engine puts it.
@@ -474,8 +510,15 @@ async fn auto_layout_moves_everything_keeps_a_nudge_and_clears_it_with_the_prefi
 async fn toggle_direction_flips_the_flow_in_the_file_and_keeps_pins(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &chain());
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
     cx.dispatch_action(AutoLayout);
     cx.run_until_parked();
@@ -510,8 +553,15 @@ async fn toggle_direction_flips_the_flow_in_the_file_and_keeps_pins(cx: &mut Tes
 async fn collapse_is_written_to_the_file_and_stays_after_reopening(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(false));
-    let (view, vcx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, vcx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, vcx);
     view.update(vcx, |view, cx| {
         view.select_box(Some("k1".to_string()), true, cx)
@@ -539,7 +589,15 @@ async fn collapse_is_written_to_the_file_and_stays_after_reopening(cx: &mut Test
     vcx.run_until_parked();
     let store = new_store(cx, &temp.path().join("state"));
     let reopened = cx
-        .update(|cx| DiagramView::from_row(&row(), Some(task.clone()), store.clone(), cx))
+        .update(|cx| {
+            DiagramView::from_row(
+                &row(),
+                Some(task.clone()),
+                store.clone(),
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            )
+        })
         .unwrap();
     cx.run_until_parked();
     reopened.read_with(cx, |view, _| {
@@ -578,8 +636,15 @@ async fn a_click_selects_and_shows_the_popover_without_taking_focus(cx: &mut Tes
     )
     .unwrap();
     let store = new_store(cx, &temp.path().join("state"));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
     let focused = |view: &Entity<DiagramView>, cx: &mut VisualTestContext| {
@@ -617,8 +682,15 @@ async fn a_failed_write_keeps_the_nudge_on_screen_and_the_next_edit_retries_it(
 ) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(false));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
     store.update(cx, |store, _| {
         store.set_before_compare(Some(Arc::new(|_| Err(std::io::Error::other("disk full")))))
@@ -670,8 +742,15 @@ async fn a_failed_write_keeps_the_nudge_on_screen_and_the_next_edit_retries_it(
 async fn an_outside_change_during_a_drag_waits_for_the_drop(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(false));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
 
     let start = inside(&view, cx, "a");
@@ -722,8 +801,15 @@ async fn an_outside_change_during_a_drag_waits_for_the_drop(cx: &mut TestAppCont
 async fn a_failed_drop_writes_nothing_neither_the_position_nor_the_pin(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(false));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
     let before = std::fs::read(canvas_path(&task, "flow")).unwrap();
     store.update(cx, |store, _| {
@@ -768,8 +854,15 @@ async fn a_retry_writes_the_box_where_it_was_shown_after_an_outside_change(
 ) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(false));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
     store.update(cx, |store, _| {
         store.set_before_compare(Some(Arc::new(|_| Err(std::io::Error::other("disk full")))))
@@ -807,8 +900,15 @@ async fn a_retry_writes_the_box_where_it_was_shown_after_an_outside_change(
 async fn a_drop_on_a_box_deleted_outside_is_reported_once_and_dropped(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(false));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
 
     // Another writer deletes a while it is dragged.
@@ -841,8 +941,15 @@ async fn a_drop_on_a_box_deleted_outside_is_reported_once_and_dropped(cx: &mut T
 async fn every_canvas_action_is_handled_by_name_while_the_tab_has_focus(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let (task, store) = setup(cx, &temp, &fixture(false));
-    let (view, cx) =
-        cx.add_window_view(|_, cx| DiagramView::new(row(), task.clone(), store.clone(), cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        DiagramView::new(
+            row(),
+            task.clone(),
+            store.clone(),
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
+    });
     ready(&view, cx);
     for name in super::CANVAS_ACTIONS {
         cx.update(|window, cx| {

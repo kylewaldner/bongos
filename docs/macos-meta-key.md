@@ -68,7 +68,9 @@ style bindings), generated from `assets/keymaps/macos/emacs.json` and
 - `cmd->`
 - `cmd-?`
 - `cmd-@`
+- `cmd-[`
 - `cmd-\`
+- `cmd-]`
 - `cmd-^`
 - `cmd-_`
 - `cmd-a`

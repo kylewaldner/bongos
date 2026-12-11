@@ -1,0 +1,138 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "Query Parser",
+      "bongos": {
+        "kind": "function"
+      }
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 320,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "Index Reader",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n3",
+      "type": "text",
+      "x": 640,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "Ranker",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n4",
+      "type": "text",
+      "x": 0,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "Result Cache",
+      "bongos": {
+        "kind": "db"
+      }
+    },
+    {
+      "id": "n5",
+      "type": "text",
+      "x": 320,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "Crawler",
+      "bongos": {
+        "kind": "service"
+      }
+    },
+    {
+      "id": "n6",
+      "type": "text",
+      "x": 640,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "Index Writer",
+      "bongos": {
+        "kind": "class"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "terms",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e2",
+      "fromNode": "n2",
+      "toNode": "n3",
+      "label": "hits",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e3",
+      "fromNode": "n3",
+      "toNode": "n4",
+      "label": "cache top results",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e4",
+      "fromNode": "n5",
+      "toNode": "n6",
+      "label": "pages",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e5",
+      "fromNode": "n6",
+      "toNode": "n2",
+      "label": "segments",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e6",
+      "fromNode": "n1",
+      "toNode": "n3",
+      "label": "uses",
+      "bongos": {
+        "style": "call"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Search service",
+    "kind": "freeform",
+    "direction": "right"
+  }
+}
