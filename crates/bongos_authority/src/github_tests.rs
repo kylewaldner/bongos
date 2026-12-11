@@ -7,10 +7,10 @@ use std::time::Duration;
 use anyhow::Result;
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AuthorityOpen, AuthoritySettings, AuthoritySystem,
-    AuthoritySystems, BackupMode, BackupOptions, EngineEnvironment, Git, Identity, LandingRoute,
-    Location, ProjectRepo, ProjectValueOverrides, RecordWrite, RefSwap, RemoteRestore, RetryWaiter,
-    SharedWrites, StateApplyHooks, StateError, StateExporter, StateHandle, StateRead, StateStore,
-    StateTx, StateWriter,
+    AuthoritySystems, BackupMode, BackupOptions, EngineEnvironment, Git, Identity, LandOptions,
+    LandingRoute, Location, ProjectRepo, ProjectValueOverrides, RecordWrite, RefSwap,
+    RemoteRestore, RetryWaiter, SharedWrites, StateApplyHooks, StateError, StateExporter,
+    StateHandle, StateRead, StateStore, StateTx, StateWriter,
 };
 use bongos_project_repo_model::DefinitionTree;
 use bongos_project_repo_model::authority::{
@@ -19,7 +19,7 @@ use bongos_project_repo_model::authority::{
 use bongos_work_model::ProjectFile;
 use chrono::{DateTime, Utc};
 use futures::future::pending;
-use gpui::{Task, TestAppContext};
+use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 use util::rel_path::RelPathBuf;
@@ -148,6 +148,55 @@ fn engine() -> EngineId {
     EngineId::new("engine-a").unwrap()
 }
 
+/// Sets whether project authority is on in the land options of `repo`, as the app does.
+fn authority_on(repo: &ProjectRepo, enabled: bool) {
+    repo.set_land_options(LandOptions {
+        authority_enabled: enabled,
+        ..repo.land_options()
+    });
+}
+
+/// Systems with `github` registered, as while project authority is on.
+fn registered(cx: &TestAppContext) -> AuthoritySystems {
+    let systems = AuthoritySystems::new();
+    assert!(sync_registration(&systems, &settings(true), &cx.executor()));
+    systems
+}
+
+/// The options of a system opened in a test: fixed clocks, no waits, the kv exporters.
+fn test_options(executor: BackgroundExecutor) -> GithubOptions {
+    let exporters: Vec<Arc<dyn StateExporter>> = NAMESPACES
+        .iter()
+        .map(|name| Arc::new(KvExporter(name.to_string())) as Arc<dyn StateExporter>)
+        .collect();
+    let clock = Arc::new(FixedClock(AtomicU64::new(START)));
+    GithubOptions {
+        executor,
+        clock: clock.clone(),
+        lock_clock: clock,
+        retry_waiter: Arc::new(NoWait),
+        budget_waiter: Arc::new(NoWait),
+        exporters: Some(exporters),
+        network_timeout: Duration::from_secs(60),
+    }
+}
+
+/// Systems with `github` registered to open with [`test_options`], with no automatic refresh.
+fn registered_for_tests(cx: &TestAppContext) -> AuthoritySystems {
+    let systems = AuthoritySystems::new();
+    let executor = cx.executor();
+    systems.register(
+        GITHUB,
+        Arc::new(
+            move |open: AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
+                let options = test_options(executor.clone());
+                Ok(Arc::new(GithubAuthority::open(open, options)?))
+            },
+        ),
+    );
+    systems
+}
+
 fn at(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(1_772_000_000 + seconds, 0).unwrap()
 }
@@ -241,11 +290,6 @@ impl Fixture {
     }
 
     fn open(&self, cx: &TestAppContext) -> GithubAuthority {
-        let exporters: Vec<Arc<dyn StateExporter>> = NAMESPACES
-            .iter()
-            .map(|name| Arc::new(KvExporter(name.to_string())) as Arc<dyn StateExporter>)
-            .collect();
-        let clock = Arc::new(FixedClock(AtomicU64::new(START)));
         GithubAuthority::open(
             AuthorityOpen {
                 repo: self.repo.clone(),
@@ -254,15 +298,7 @@ impl Fixture {
                 settings: settings(true),
                 retry: RetryPolicy::default(),
             },
-            GithubOptions {
-                executor: cx.executor(),
-                clock: clock.clone(),
-                lock_clock: clock,
-                retry_waiter: Arc::new(NoWait),
-                budget_waiter: Arc::new(NoWait),
-                exporters: Some(exporters),
-                network_timeout: Duration::from_secs(60),
-            },
+            test_options(cx.executor()),
         )
         .unwrap()
     }
@@ -471,16 +507,16 @@ async fn turning_authority_off_lets_go_of_the_opened_system(cx: &mut TestAppCont
     let off = BackupMode::Off {
         sentence: BACKUP_OFF_SENTENCE.to_string(),
     };
+    let systems = registered(cx);
+    authority_on(&fixture.repo, true);
     // Before the system is opened the backup status says what the opened system says.
-    assert_eq!(fixture.repo.backup_mode(), off);
+    assert_eq!(fixture.repo.backup_mode_with(&systems), off);
 
-    let systems = AuthoritySystems::new();
-    assert!(sync_registration(&systems, &settings(true), &cx.executor()));
     let opened = fixture
         .repo
         .authority_with(engine(), &settings(true), &systems)
         .unwrap();
-    assert_eq!(fixture.repo.backup_mode(), off);
+    assert_eq!(fixture.repo.backup_mode_with(&systems), off);
     assert!(fixture.source.held());
     let again = fixture
         .repo
@@ -601,6 +637,63 @@ async fn no_snapshot_push_is_scheduled_and_the_backup_status_says_why(cx: &mut T
 }
 
 #[gpui::test]
+async fn a_project_whose_system_would_not_open_is_backed_up_by_snapshots(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let state_branch = "refs/heads/bongos/state";
+    fixture.github();
+    let off = BackupMode::Off {
+        sentence: BACKUP_OFF_SENTENCE.to_string(),
+    };
+
+    // Only a registered system, while project authority is on, keeps the state in its refs.
+    let systems = registered(cx);
+    let unregistered = AuthoritySystems::new();
+    authority_on(&fixture.repo, true);
+    assert_eq!(fixture.repo.backup_mode_with(&systems), off);
+    assert_eq!(
+        fixture.repo.backup_mode_with(&unregistered),
+        BackupMode::Snapshots
+    );
+    authority_on(&fixture.repo, false);
+    assert_eq!(
+        fixture.repo.backup_mode_with(&systems),
+        BackupMode::Snapshots
+    );
+    assert!(fixture.repo.opened_authority().is_none());
+
+    // Project authority off: the timer snapshots and pushes, and the status is the usual one.
+    assert_eq!(fixture.repo.backup_mode(), BackupMode::Snapshots);
+    fixture.change_state("first");
+    fixture.repo.backup_tick(at(0)).await;
+    assert!(fixture.repo.last_snapshot().unwrap().is_some());
+    assert!(
+        fixture.remote_value(state_branch).is_some(),
+        "the snapshot is pushed"
+    );
+    let status = fixture.repo.backup_status(at(1)).await.unwrap();
+    assert_eq!(status.backup_off, None);
+    assert!(
+        !status.render().contains(BACKUP_OFF_SENTENCE),
+        "{}",
+        status.render()
+    );
+
+    // A restore from the remote refuses to open the system while authority is off.
+    let refused = fixture
+        .repo
+        .restore_from_authority_with(engine(), &settings(false), &systems)
+        .await
+        .err()
+        .expect("authority is off");
+    assert!(
+        refused.to_string().starts_with("project authority is off"),
+        "{refused}"
+    );
+    assert!(fixture.repo.opened_authority().is_none());
+}
+
+#[gpui::test]
 async fn restore_into_an_empty_state_db_imports_every_record(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new();
@@ -628,13 +721,22 @@ async fn restore_into_an_empty_state_db_imports_every_record(cx: &mut TestAppCon
         RecordFile::new(0, "an older handoff"),
     );
     fixture.github();
-    let system: Arc<dyn AuthoritySystem> = Arc::new(fixture.open(cx));
-    fixture.repo.use_authority(system.clone());
     for namespace in NAMESPACES {
         assert_eq!(fixture.kv(namespace), [], "{namespace} starts empty");
     }
 
-    let restored = fixture.repo.restore_from_authority().await.unwrap();
+    // Nothing opened the system yet: the restore opens it.
+    assert!(fixture.repo.opened_authority().is_none());
+    let systems = registered_for_tests(cx);
+    let restored = fixture
+        .repo
+        .restore_from_authority_with(engine(), &settings(true), &systems)
+        .await
+        .unwrap();
+    let system = fixture
+        .repo
+        .opened_authority()
+        .expect("the restore opened the system");
     let Some(RemoteRestore::Imported(report)) = restored else {
         panic!("expected an import, got {restored:?}");
     };
@@ -667,7 +769,15 @@ async fn restore_into_an_empty_state_db_imports_every_record(cx: &mut TestAppCon
     );
 
     // A second restore imports every record again, not only the changed ones.
-    let again = fixture.repo.restore_from_authority().await.unwrap();
+    let again = fixture
+        .repo
+        .restore_from_authority_with(engine(), &settings(true), &systems)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &system,
+        &fixture.repo.opened_authority().unwrap()
+    ));
     let Some(RemoteRestore::Imported(report)) = again else {
         panic!("expected an import, got {again:?}");
     };

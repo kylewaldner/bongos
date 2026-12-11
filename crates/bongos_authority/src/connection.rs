@@ -577,7 +577,8 @@ impl Inner {
     /// Adds this controller's hold to (or takes it from) the count of each source, telling a
     /// source to hold only when its count leaves 0 and to release only when it comes back to 0.
     /// The sources are called under the count's lock, so holds and releases of the controllers
-    /// of a project reach them in the order they were counted.
+    /// of a project reach them in the order they were counted. That lock is one for the whole
+    /// process, shared by the controllers of every project, so a source must answer quickly.
     fn apply_hold(&self, hold: bool) {
         let project = &self.config.project_id;
         let mut holds = HOLDS.lock();

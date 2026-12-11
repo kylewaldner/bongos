@@ -667,17 +667,30 @@ impl ProjectRepo {
     }
 
     /// Whether the project's state is backed up by snapshots, as its authority system says.
-    /// Before a system is opened, a project under the local system (or whose definitions cannot
-    /// be read here) is backed up, and any other keeps its state in its remote's refs, so it
-    /// says what an opened remote system says ([`REMOTE_REFS_BACKUP_OFF`]).
+    /// Before a system is opened, only a project whose system would open (one this bongos
+    /// registered, while project authority is on in its land options) keeps its state in its
+    /// remote's refs, so it says what an opened remote system says ([`REMOTE_REFS_BACKUP_OFF`]).
+    /// Any other (under the local system, under a system that would be refused, or whose
+    /// definitions cannot be read here) is backed up by snapshots.
     pub fn backup_mode(&self) -> BackupMode {
+        self.backup_mode_with(AuthoritySystems::global())
+    }
+
+    /// [`Self::backup_mode`] with `systems`.
+    pub fn backup_mode_with(&self, systems: &AuthoritySystems) -> BackupMode {
         if let Some(system) = self.opened_authority() {
             return system.backup();
         }
         match self.authority_record() {
-            Ok(record) if record.system != LOCAL => BackupMode::Off {
-                sentence: REMOTE_REFS_BACKUP_OFF.to_string(),
-            },
+            Ok(record)
+                if record.system != LOCAL
+                    && self.land_options().authority_enabled
+                    && systems.factory(&record.system).is_some() =>
+            {
+                BackupMode::Off {
+                    sentence: REMOTE_REFS_BACKUP_OFF.to_string(),
+                }
+            }
             _ => BackupMode::Snapshots,
         }
     }
@@ -687,13 +700,27 @@ impl ProjectRepo {
         self.backup_mode() == BackupMode::Snapshots
     }
 
-    /// Restores the whole state from the opened authority system's remote; `None` when the
-    /// system restores from snapshots (see [`Self::restore`]).
-    pub async fn restore_from_authority(&self) -> Result<Option<RemoteRestore>> {
-        let Some(restore) = self
-            .opened_authority()
-            .and_then(|system| system.restore_from_remote())
-        else {
+    /// Restores the whole state from the remote of the project's authority system, opening the
+    /// system for `engine` first (see [`Self::authority`]) when nothing opened it yet; `None`
+    /// when the system restores from snapshots (see [`Self::restore`]).
+    pub async fn restore_from_authority(
+        &self,
+        engine: EngineId,
+        settings: &AuthoritySettings,
+    ) -> Result<Option<RemoteRestore>> {
+        self.restore_from_authority_with(engine, settings, AuthoritySystems::global())
+            .await
+    }
+
+    /// [`Self::restore_from_authority`] with `systems`.
+    pub async fn restore_from_authority_with(
+        &self,
+        engine: EngineId,
+        settings: &AuthoritySettings,
+        systems: &AuthoritySystems,
+    ) -> Result<Option<RemoteRestore>> {
+        let system = self.authority_with(engine, settings, systems)?;
+        let Some(restore) = system.restore_from_remote() else {
             return Ok(None);
         };
         restore.await.map(Some)

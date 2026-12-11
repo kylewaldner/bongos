@@ -6,10 +6,11 @@
 
 use std::path::{Path, PathBuf};
 
+use bongos_authority::engine_id;
 use bongos_project_repo::{
-    AddExistingRequest, AddExistingSource, AddedProject, BackupMode, Git, ProjectRepo,
-    ProjectRepositorySettings, RemoteRestore, RepositoryLocations, RestoreOutcome, RestorePreview,
-    RestoreSource, registered_checks,
+    AddExistingRequest, AddExistingSource, AddedProject, AuthoritySettings, BackupMode, Git,
+    ProjectRepo, ProjectRepositorySettings, RemoteRestore, RepositoryLocations, RestoreOutcome,
+    RestorePreview, RestoreSource, registered_checks,
 };
 use bongos_work_model::slug::slugify;
 use gpui::{AppContext as _, Context, Window};
@@ -174,12 +175,12 @@ fn preview_label(preview: &RestorePreview) -> String {
     .label()
 }
 
-/// What a person is told after a restore from the authority's remote; `None` when no system
-/// that keeps the state on a remote is open.
+/// What a person is told after a restore from the authority's remote; `None` when the opened
+/// system keeps no state on a remote.
 pub(crate) fn remote_restore_message(outcome: Option<&RemoteRestore>) -> String {
     match outcome {
-        None => "Not restored: this project's authority system is not open yet; restore again \
-                 once it is"
+        None => "Not restored: this project's authority system keeps no state on a remote; \
+                 restore from a snapshot instead"
             .to_string(),
         Some(RemoteRestore::Refused { activity }) => restore_message(&RestoreOutcome::Refused {
             activity: activity.clone(),
@@ -195,7 +196,8 @@ pub(crate) fn remote_restore_message(outcome: Option<&RemoteRestore>) -> String 
 }
 
 /// Under an authority that keeps the state on its remote, snapshots are not the state: asks,
-/// then imports every record from the remote.
+/// then opens the authority system for this machine's engine (unless it is open already) and
+/// imports every record from the remote.
 fn restore_from_remote(
     repo: ProjectRepo,
     workspace: &mut Workspace,
@@ -211,7 +213,12 @@ fn restore_from_remote(
             if choice != 0 {
                 return;
             }
-            let restored = cx.background_spawn(async move { repo.restore_from_authority().await });
+            let settings = AuthoritySettings::get_global(cx).clone();
+            let restored = cx.background_spawn(async move {
+                let engine =
+                    engine_id::load_or_create(paths::state_dir(), |name| std::env::var(name).ok())?;
+                repo.restore_from_authority(engine, &settings).await
+            });
             cx.spawn(async move |workspace, cx| {
                 let message = match restored.await {
                     Ok(outcome) => remote_restore_message(outcome.as_ref()),

@@ -3941,6 +3941,7 @@ dependencies = [
  "anyhow",
  "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_authority",
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",

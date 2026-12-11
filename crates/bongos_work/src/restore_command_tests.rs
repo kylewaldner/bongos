@@ -47,7 +47,8 @@ fn add_existing_tells_a_folder_from_a_remote_address() {
 fn a_restore_from_the_authoritys_remote_says_what_it_did() {
     assert_eq!(
         remote_restore_message(None),
-        "Not restored: this project's authority system is not open yet; restore again once it is"
+        "Not restored: this project's authority system keeps no state on a remote; restore from \
+         a snapshot instead"
     );
     assert_eq!(
         remote_restore_message(Some(&RemoteRestore::Refused {

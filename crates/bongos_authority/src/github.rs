@@ -423,11 +423,11 @@ impl AuthoritySystem for GithubAuthority {
         false
     }
 
-    /// What the system needs: the remote is named and reachable, its state is readable by this schema at this
-    /// handoff, and a credential can write `refs/bongos/` (a dry-run push of a probe ref); a
-    /// pull-request landing also needs a credential other than a job's `GITHUB_TOKEN`. Each
-    /// missing thing is one entry; what cannot be checked without the one before it (nothing
-    /// past an unnamed or unreachable remote) is not listed.
+    /// What the system needs: the remote is named and reachable, its state is readable by this
+    /// schema at this handoff, and a credential can write `refs/bongos/` (a dry-run push of a
+    /// probe ref); a pull-request landing also needs a credential other than a job's
+    /// `GITHUB_TOKEN`. Each missing thing is one entry; what cannot be checked without the one
+    /// before it (nothing past an unnamed or unreachable remote) is not listed.
     fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<Missing>> {
         self.executor.spawn(Self::check_readiness(
             self.record.clone(),
