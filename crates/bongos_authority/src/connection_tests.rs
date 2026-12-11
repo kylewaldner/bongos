@@ -9,6 +9,7 @@ use bongos_project_repo::{
     Location, RefSwap, RetryWaiter, StateApplyHooks, StateError, StateStore, StateWriter,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy, UnixSeconds};
+use futures::FutureExt as _;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use futures::executor::block_on;
@@ -511,10 +512,70 @@ async fn a_write_waiting_for_the_budget_fails_when_the_remote_became_unreachable
     });
     fixture.requested.next().await.unwrap();
 
+    // The failed refresh alone ends the wait: the timer is never ticked.
     fixture.set_reachable(false);
     control.refresh(&cache, || Some(1)).await.unwrap_err();
-    fixture.tick.unbounded_send(()).unwrap();
     assert!(is_unreachable(&seventh.await));
     assert_eq!(calls.lock().len(), 6);
     assert_eq!(fixture.source.counts(), (2, 1));
+    assert!(fixture.requested.try_recv().is_err());
+}
+
+#[gpui::test]
+async fn a_stop_wakes_the_write_waiting_for_the_budget_and_fails_later_writes_at_once(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let mut fixture = Fixture::new(cx);
+    let cache = fixture.cache(cx);
+    let control = fixture.control(cx);
+    control.refresh(&cache, || Some(1)).await.unwrap();
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    for index in 0..6 {
+        control.write(recorded(&calls, index)).await.unwrap();
+    }
+    let seventh = cx.executor().spawn({
+        let control = control.clone();
+        let op = recorded(&calls, 6);
+        async move { control.write(op).await }
+    });
+    assert_eq!(
+        fixture.requested.next().await,
+        Some(Duration::from_secs(60))
+    );
+    // Queued behind the seventh while the connection is still reachable.
+    let eighth = cx.executor().spawn({
+        let control = control.clone();
+        let op = recorded(&calls, 7);
+        async move { control.write(op).await }
+    });
+
+    // The stop lands half way through the minute; the timer is never ticked.
+    fixture.clock.set(START + 30);
+    control.observe_handoff(2);
+    let handed_over = || Err(StateError::HandedOver { ours: 1, theirs: 2 });
+    assert_eq!(seventh.await, handed_over());
+    assert_eq!(eighth.await, handed_over());
+    // A write after the stop fails in its first poll.
+    assert_eq!(
+        control.write(recorded(&calls, 8)).now_or_never(),
+        Some(handed_over())
+    );
+    assert_eq!(*calls.lock(), [0, 1, 2, 3, 4, 5]);
+    assert!(fixture.requested.try_recv().is_err());
+
+    // No rejected write took a slot: once the first six age out, six writes go through
+    // without waiting.
+    control.observe_handoff(1);
+    assert_eq!(control.state(), Connection::Reachable);
+    fixture.clock.set(START + 60);
+    for index in 10..16 {
+        assert_eq!(
+            control.write(recorded(&calls, index)).now_or_never(),
+            Some(Ok(index))
+        );
+    }
+    assert!(fixture.requested.try_recv().is_err());
+    assert_eq!(control.status_text(START + 60), None);
 }

@@ -22,7 +22,8 @@
 //! Remote writes go through [`ConnectionControl::write`], which also keeps the write budget: at
 //! most `max_writes_per_minute` writes of this engine start in any sliding minute. A write over
 //! the budget waits (through the injected [`BudgetWaiter`]) until the oldest write of the minute
-//! ages out, and is then written exactly once.
+//! ages out, and is then written exactly once; when the connection leaves `Reachable` meanwhile,
+//! the wait ends and the write fails at once without taking a slot.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -33,6 +34,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{ActivitySource, ActivitySources, StateError, StateWriter};
 use bongos_project_repo_model::authority::UnixSeconds;
+use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +155,11 @@ struct State {
     writes: VecDeque<UnixSeconds>,
     /// Whether a write waits for the budget.
     budget_waiting: bool,
+    /// Wakes the write waiting for the budget when the connection leaves `Reachable`.
+    left_reachable: Vec<oneshot::Sender<()>>,
+    /// Whether storing the last change of `stopped` failed, so the next observation of the
+    /// definitions stores it again.
+    marker_unsaved: bool,
 }
 
 impl State {
@@ -230,6 +237,8 @@ impl ConnectionControl {
                     held: false,
                     writes: VecDeque::new(),
                     budget_waiting: false,
+                    left_reachable: Vec::new(),
+                    marker_unsaved: false,
                 }),
                 refreshing: futures::lock::Mutex::new(()),
                 reserving: futures::lock::Mutex::new(()),
@@ -315,11 +324,14 @@ impl ConnectionControl {
     /// Runs the remote write `op`, unless the remote cannot be used now.
     ///
     /// While `Unreachable` it answers [`StateError::RemoteUnreachable`] and while `Stopped`
-    /// [`StateError::HandedOver`], without calling `op`. Otherwise it takes a slot of the write
-    /// budget, waiting for one when the minute's budget is spent (and checking the connection
-    /// again after the wait); the check and the slot are taken together, and `op` starts right
-    /// after, so `op` never starts once the connection left `Reachable`. An `op` that fails
-    /// with `RemoteUnreachable` makes the connection `Unreachable`.
+    /// [`StateError::HandedOver`] at once, without calling `op` or taking a budget slot.
+    /// Otherwise it takes a slot of the write budget, waiting for one when the minute's budget
+    /// is spent. A wait ends early when the connection leaves `Reachable`, and the write then
+    /// fails at once with the error above, as do the writes queued behind it. The check and the
+    /// slot are taken together under one lock and `op` starts right after, outside it, so a
+    /// transition that lands between the reservation and the start of `op` does not stop `op`;
+    /// the remote's own answer decides that write. An `op` that fails with `RemoteUnreachable`
+    /// makes the connection `Unreachable`.
     pub async fn write<T, F, Fut>(&self, op: F) -> Result<T, StateError>
     where
         F: FnOnce() -> Fut,
@@ -334,12 +346,17 @@ impl ConnectionControl {
     }
 
     /// Takes a slot of the write budget for a write starting now, waiting for one if need be.
+    ///
+    /// Fails at once while the connection is not `Reachable`, both before queueing behind
+    /// another reserving write and after each wait; a wait races the signal that the
+    /// connection left `Reachable`, so it ends as soon as that happens.
     async fn reserve(&self) -> Result<(), StateError> {
         let inner = &self.inner;
+        inner.usable(&inner.state.lock())?;
         let _reserving = inner.reserving.lock().await;
         let budget = inner.config.max_writes_per_minute.max(1) as usize;
         loop {
-            let wait = {
+            let (wait, left) = {
                 let mut state = inner.state.lock();
                 inner.usable(&state)?;
                 let now = inner.config.clock.now();
@@ -353,7 +370,15 @@ impl ConnectionControl {
                 match state.writes.front().copied() {
                     Some(oldest) if state.writes.len() >= budget => {
                         state.budget_waiting = true;
-                        Duration::from_secs(oldest + BUDGET_WINDOW_SECONDS - now)
+                        // Registered under the state lock, after the check, so a transition
+                        // away from `Reachable` cannot slip between the two unseen.
+                        let (sender, receiver) = oneshot::channel();
+                        state.left_reachable.retain(|sender| !sender.is_canceled());
+                        state.left_reachable.push(sender);
+                        (
+                            Duration::from_secs(oldest + BUDGET_WINDOW_SECONDS - now),
+                            receiver,
+                        )
                     }
                     _ => {
                         state.writes.push_back(now);
@@ -362,7 +387,8 @@ impl ConnectionControl {
                 }
             };
             let _waiting = BudgetWaiting(inner);
-            inner.config.waiter.wait(wait).await;
+            // Either way the loop checks the connection again before taking a slot.
+            futures::future::select(inner.config.waiter.wait(wait), left).await;
         }
     }
 }
@@ -400,6 +426,10 @@ impl Inner {
     }
 
     /// Stops on a higher handoff number, un-stops on this engine's own, and stores the change.
+    ///
+    /// The in-memory state changes even when storing fails, so writes stop at once; the
+    /// failure is logged and the next observation (the next good refresh) stores it again. Until
+    /// then a restart would not know about the stop.
     fn observe(&self, state: &mut State, definitions: u64) {
         let ours = self.config.handoff;
         let stopped = if definitions > ours {
@@ -413,7 +443,7 @@ impl Inner {
             );
             return;
         };
-        if state.stopped == stopped {
+        if state.stopped == stopped && !state.marker_unsaved {
             return;
         }
         state.stopped = stopped;
@@ -425,9 +455,10 @@ impl Inner {
             }
             None => tx.authority_kv().delete(STOPPED_KEY),
         });
+        state.marker_unsaved = stored.is_err();
         if let Err(error) = stored {
             log::error!(
-                "storing the stop of project {} failed: {error:#}",
+                "storing the stop of project {} failed, retrying on the next refresh: {error:#}",
                 self.config.project_id
             );
         }
@@ -442,6 +473,11 @@ impl Inner {
             return;
         }
         state.held = hold;
+        if hold {
+            for sender in state.left_reachable.drain(..) {
+                sender.send(()).ok();
+            }
+        }
         let project = &self.config.project_id;
         for source in &self.config.sources {
             let called = std::panic::catch_unwind(AssertUnwindSafe(|| {
