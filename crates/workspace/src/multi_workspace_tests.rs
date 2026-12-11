@@ -152,6 +152,43 @@ async fn test_project_group_keys_initial(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_restore_skips_remote_project_groups(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/restore_local", json!({ "file.txt": "" }))
+        .await;
+    let project = Project::test(fs.clone(), ["/restore_local".as_ref()], cx).await;
+
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+
+    let local_key = ProjectGroupKey::new(None, PathList::new(&[PathBuf::from("/restore_other")]));
+    let remote_key = ProjectGroupKey::new(
+        Some(RemoteConnectionOptions::Mock(remote::MockConnectionOptions {
+            id: 7,
+        })),
+        PathList::new(&[PathBuf::from("/restore_remote")]),
+    );
+    let state = crate::persistence::model::MultiWorkspaceState {
+        project_groups: vec![
+            crate::persistence::model::SerializedProjectGroup::from_group(&remote_key, true),
+            crate::persistence::model::SerializedProjectGroup::from_group(&local_key, true),
+        ],
+        ..Default::default()
+    };
+
+    apply_restored_multiworkspace_state(window, &state, fs, &mut cx.to_async()).await;
+
+    window
+        .read_with(cx, |mw, _cx| {
+            let keys = mw.project_group_keys();
+            assert!(keys.contains(&local_key));
+            assert!(!keys.contains(&remote_key));
+            assert!(keys.iter().all(|key| key.host().is_none()));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 async fn test_project_group_keys_add_workspace(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
