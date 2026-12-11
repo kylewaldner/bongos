@@ -142,6 +142,7 @@ fn settings() -> AuthoritySettings {
         retry_default: RetryPolicy::default(),
         fresh_seconds: 10,
         refresh_interval_seconds: 60,
+        max_writes_per_minute: 6,
     }
 }
 

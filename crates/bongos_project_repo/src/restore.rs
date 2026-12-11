@@ -1489,6 +1489,11 @@ impl ProjectRepo {
         source: &RestoreSource,
         now: DateTime<Utc>,
     ) -> Result<RestoreOutcome> {
+        // Under a system that backs nothing up, snapshots are not the state: it restores from
+        // where it keeps the state (see [`ProjectRepo::restore_from_authority`]).
+        if let crate::BackupMode::Off { sentence } = self.backup_mode() {
+            bail!("{sentence}; restore imports the state from the authority's remote instead");
+        }
         let activity = self.activity();
         if !activity.is_empty() {
             return Ok(RestoreOutcome::Refused { activity });

@@ -27,6 +27,7 @@ fn settings() -> AuthoritySettings {
         retry_default: RetryPolicy::default(),
         fresh_seconds: 10,
         refresh_interval_seconds: 60,
+        max_writes_per_minute: 6,
     }
 }
 
@@ -62,7 +63,12 @@ async fn the_local_system_writes_in_the_transaction_and_lands_through_the_queue(
     assert!(system.locks().is_none());
     assert_eq!(system.provenance("tasks"), Provenance::Live);
     assert!(system.approvals_here());
-    assert!(system.readiness(&EngineEnvironment::default()).is_empty());
+    assert!(
+        system
+            .readiness(&EngineEnvironment::default())
+            .await
+            .is_empty()
+    );
     let report = system.refresh().await.unwrap();
     assert!(report.changed.is_empty());
     assert_eq!(report.at, None);

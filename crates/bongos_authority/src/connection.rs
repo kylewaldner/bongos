@@ -14,10 +14,18 @@
 //!   [`STOPPED_KEY`]), so it survives a restart, and is cleared only once the definitions name
 //!   this engine's handoff number again; reachability changes never end it.
 //!
-//! New work is held exactly while the state is not `Reachable`: the sources are told to hold on
-//! the transition away from `Reachable` and to release on the transition back, once each. Both
-//! are decided and called under one lock, so racing callers never hold or release twice. The
-//! hold lives in memory only; a new controller derives it again.
+//! New work is held exactly while the state is not `Reachable` or a restore runs
+//! ([`ConnectionControl::hold_for_restore`]): the sources are told to hold when the first of
+//! those begins and to release when the last ends, once each. Both are decided and called under
+//! one lock, so racing callers never hold or release twice, and a restore and the connection
+//! never end each other's hold. The hold lives in memory only; a new controller derives it
+//! again, and a controller dropped while holding gives up its hold.
+//!
+//! Several controllers of one project can be alive at once (a replaced one lingers until its
+//! last clone is dropped), and the sources keep no count of their own, so the holds are counted
+//! here, per project and source, across all controllers: a source is told to hold when the
+//! first controller holds and to release when the last one stops holding. A controller that
+//! goes away therefore never ends the hold of another.
 //!
 //! Remote writes go through [`ConnectionControl::write`], which also keeps the write budget: at
 //! most `max_writes_per_minute` writes of this engine start in any sliding minute. A write over
@@ -25,14 +33,17 @@
 //! ages out, and is then written exactly once; when the connection leaves `Reachable` meanwhile,
 //! the wait ends and the write fails at once without taking a slot.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use bongos_project_repo::{ActivitySource, ActivitySources, StateError, StateWriter};
+use bongos_project_repo::{
+    ActivitySource, ActivitySources, DEFAULT_MAX_WRITES_PER_MINUTE, StateError, StateWriter,
+};
 use bongos_project_repo_model::authority::UnixSeconds;
 use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, Task};
@@ -43,8 +54,10 @@ use crate::cache::{Cache, CacheClock, CacheRefresh, ExecutorTimer, SystemCacheCl
 /// The key, in the `authority` namespace, of the retained `Stopped` marker.
 pub const STOPPED_KEY: &str = "connection/stopped";
 
-/// The write budget used until a setting provides one.
-pub const DEFAULT_MAX_WRITES_PER_MINUTE: u32 = 6;
+/// The holds of new work of every controller alive, per project and source (by address): how
+/// many controllers hold that source for that project now.
+static HOLDS: parking_lot::Mutex<Option<HashMap<(String, usize), u32>>> =
+    parking_lot::Mutex::new(None);
 
 /// The length of the write budget's sliding window, in seconds.
 const BUDGET_WINDOW_SECONDS: u64 = 60;
@@ -141,6 +154,8 @@ struct Inner {
     /// Held by the one write that is reserving a slot of the budget (waiting for it if need
     /// be), so writes over the budget take their slots one at a time.
     reserving: futures::lock::Mutex<()>,
+    /// How many remote writes may start in any sliding minute now; at least 1.
+    budget: AtomicU32,
 }
 
 struct State {
@@ -160,6 +175,8 @@ struct State {
     /// Whether storing the last change of `stopped` failed, so the next observation of the
     /// definitions stores it again.
     marker_unsaved: bool,
+    /// How many restores hold new work now.
+    restoring: u32,
 }
 
 impl State {
@@ -227,8 +244,10 @@ impl ConnectionControl {
             }
         })?;
         let now = config.clock.now();
+        let budget = AtomicU32::new(config.max_writes_per_minute.max(1));
         let control = ConnectionControl {
             inner: Arc::new(Inner {
+                budget,
                 config,
                 state: parking_lot::Mutex::new(State {
                     stopped,
@@ -239,6 +258,7 @@ impl ConnectionControl {
                     budget_waiting: false,
                     left_reachable: Vec::new(),
                     marker_unsaved: false,
+                    restoring: 0,
                 }),
                 refreshing: futures::lock::Mutex::new(()),
                 reserving: futures::lock::Mutex::new(()),
@@ -287,8 +307,54 @@ impl ConnectionControl {
         cache: &Cache,
         definitions_handoff: impl FnOnce() -> Option<u64>,
     ) -> Result<CacheRefresh> {
+        self.refresh_with(cache, false, definitions_handoff).await
+    }
+
+    /// [`Self::refresh`] through [`Cache::refresh_whole`]: every record of the remote imported.
+    pub async fn refresh_whole(
+        &self,
+        cache: &Cache,
+        definitions_handoff: impl FnOnce() -> Option<u64>,
+    ) -> Result<CacheRefresh> {
+        self.refresh_with(cache, true, definitions_handoff).await
+    }
+
+    /// Holds new work in every source until the answer is dropped, on top of (never instead
+    /// of) the connection's own hold: the sources are released only once neither holds.
+    pub fn hold_for_restore(&self) -> RestoreHold {
+        let mut state = self.inner.state.lock();
+        state.restoring += 1;
+        self.inner.settle(&mut state);
+        RestoreHold {
+            inner: self.inner.clone(),
+        }
+    }
+
+    /// Whether this controller holds new work in the activity sources now.
+    pub fn holding_new_work(&self) -> bool {
+        self.inner.state.lock().held
+    }
+
+    /// Changes the write budget; 0 counts as 1. A write waiting for a slot now keeps its wait,
+    /// and the next reservation counts with the new budget.
+    pub fn set_max_writes_per_minute(&self, max_writes_per_minute: u32) {
+        self.inner
+            .budget
+            .store(max_writes_per_minute.max(1), Ordering::SeqCst);
+    }
+
+    async fn refresh_with(
+        &self,
+        cache: &Cache,
+        whole: bool,
+        definitions_handoff: impl FnOnce() -> Option<u64>,
+    ) -> Result<CacheRefresh> {
         let _refreshing = self.inner.refreshing.lock().await;
-        let refreshed = cache.refresh().await;
+        let refreshed = if whole {
+            cache.refresh_whole().await
+        } else {
+            cache.refresh().await
+        };
         let now = self.inner.config.clock.now();
         match refreshed {
             Ok(refreshed) => {
@@ -354,8 +420,8 @@ impl ConnectionControl {
         let inner = &self.inner;
         inner.usable(&inner.state.lock())?;
         let _reserving = inner.reserving.lock().await;
-        let budget = inner.config.max_writes_per_minute.max(1) as usize;
         loop {
+            let budget = inner.budget.load(Ordering::SeqCst).max(1) as usize;
             let (wait, left) = {
                 let mut state = inner.state.lock();
                 inner.usable(&state)?;
@@ -390,6 +456,33 @@ impl ConnectionControl {
             // Either way the loop checks the connection again before taking a slot.
             futures::future::select(inner.config.waiter.wait(wait), left).await;
         }
+    }
+}
+
+/// New work held for a restore; dropping it ends this restore's hold.
+pub struct RestoreHold {
+    inner: Arc<Inner>,
+}
+
+impl Drop for RestoreHold {
+    fn drop(&mut self) {
+        let mut state = self.inner.state.lock();
+        state.restoring = state.restoring.saturating_sub(1);
+        self.inner.settle(&mut state);
+    }
+}
+
+impl Drop for Inner {
+    /// A controller that goes away while holding new work gives up its hold, so no source stays
+    /// held by a controller nobody can settle any more; a source another controller still holds
+    /// stays held.
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        if !state.held {
+            return;
+        }
+        state.held = false;
+        self.apply_hold(false);
     }
 }
 
@@ -468,7 +561,7 @@ impl Inner {
     /// came back; does nothing otherwise. Sources are called under the state lock, so they
     /// must not call back into the controller.
     fn settle(&self, state: &mut State) {
-        let hold = state.connection() != Connection::Reachable;
+        let hold = state.connection() != Connection::Reachable || state.restoring > 0;
         if hold == state.held {
             return;
         }
@@ -478,8 +571,36 @@ impl Inner {
                 sender.send(()).ok();
             }
         }
+        self.apply_hold(hold);
+    }
+
+    /// Adds this controller's hold to (or takes it from) the count of each source, telling a
+    /// source to hold only when its count leaves 0 and to release only when it comes back to 0.
+    /// The sources are called under the count's lock, so holds and releases of the controllers
+    /// of a project reach them in the order they were counted. That lock is one for the whole
+    /// process, shared by the controllers of every project, so a source must answer quickly.
+    fn apply_hold(&self, hold: bool) {
         let project = &self.config.project_id;
+        let mut holds = HOLDS.lock();
+        let holds = holds.get_or_insert_with(HashMap::new);
         for source in &self.config.sources {
+            let key = (project.clone(), Arc::as_ptr(source).cast::<()>() as usize);
+            let count = holds.entry(key.clone()).or_insert(0);
+            let edge = if hold {
+                *count += 1;
+                *count == 1
+            } else if *count > 0 {
+                *count -= 1;
+                *count == 0
+            } else {
+                false
+            };
+            if *count == 0 {
+                holds.remove(&key);
+            }
+            if !edge {
+                continue;
+            }
             let called = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 if hold {
                     source.hold_new_work(project);
