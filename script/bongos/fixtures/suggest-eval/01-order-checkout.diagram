@@ -1,0 +1,138 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "CheckoutController",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 320,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "CartService",
+      "bongos": {
+        "kind": "service"
+      }
+    },
+    {
+      "id": "n3",
+      "type": "text",
+      "x": 640,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "PricingEngine",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n4",
+      "type": "text",
+      "x": 0,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "PaymentGateway",
+      "bongos": {
+        "kind": "external"
+      }
+    },
+    {
+      "id": "n5",
+      "type": "text",
+      "x": 320,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "OrderRepository",
+      "bongos": {
+        "kind": "db"
+      }
+    },
+    {
+      "id": "n6",
+      "type": "text",
+      "x": 640,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "ReceiptMailer",
+      "bongos": {
+        "kind": "function"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "load cart",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e2",
+      "fromNode": "n2",
+      "toNode": "n3",
+      "label": "price items",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e3",
+      "fromNode": "n1",
+      "toNode": "n4",
+      "label": "charge",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e4",
+      "fromNode": "n1",
+      "toNode": "n6",
+      "label": "send receipt",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e5",
+      "fromNode": "n1",
+      "toNode": "n5",
+      "label": "save order",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e6",
+      "fromNode": "n6",
+      "toNode": "n1",
+      "label": "uses",
+      "bongos": {
+        "style": "call"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Order checkout",
+    "kind": "review",
+    "direction": "right"
+  }
+}

@@ -713,6 +713,7 @@ fn main() {
         bongos_checks::init(cx);
         bongos_review::init(cx);
         bongos_diagram::init(cx);
+        bongos_suggest::init(fs.clone(), cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
         bongos_mcp::init(

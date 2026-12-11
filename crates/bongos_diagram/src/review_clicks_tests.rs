@@ -165,7 +165,13 @@ fn rig(cx: &mut TestAppContext, review: bool) -> (Rig, &mut VisualTestContext) {
     let review = review.then(|| review_tab(cx, &root));
     let store = new_store(cx, &root.join("state"));
     let (view, cx) = cx.add_window_view(move |_, cx| {
-        DiagramView::new(ViewRow::new(TASK, "flow"), task, store, cx)
+        DiagramView::new(
+            ViewRow::new(TASK, "flow"),
+            task,
+            store,
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
     });
     cx.run_until_parked();
     view.update_in(cx, |view, window, cx| window.focus(&view.focus_handle, cx));
@@ -448,7 +454,13 @@ async fn the_mode_survives_a_new_store_and_keeps_the_rest_of_the_file(cx: &mut T
     let store = new_store(cx, &state);
     let task = root.join("task");
     let (again, cx) = cx.add_window_view(move |_, cx| {
-        DiagramView::new(ViewRow::new(TASK, "flow"), task, store, cx)
+        DiagramView::new(
+            ViewRow::new(TASK, "flow"),
+            task,
+            store,
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
     });
     cx.run_until_parked();
     again.read_with(cx, |view, cx| {
@@ -571,7 +583,13 @@ async fn app_rig(
     let mut owned = VisualTestContext::from_window(window.into(), cx);
     let review = review_tab(cx, &root);
     let view = owned.new_window_entity(|_, cx| {
-        DiagramView::new(ViewRow::new(TASK, "flow"), task.clone(), store, cx)
+        DiagramView::new(
+            ViewRow::new(TASK, "flow"),
+            task.clone(),
+            store,
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        )
     });
     workspace.update_in(&mut owned, |workspace, window, cx| {
         workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx)
