@@ -5663,15 +5663,6 @@ impl AgentPanel {
                                 .header("MCP Servers")
                                 .action("Add Custom Server…", Box::new(AddContextServer::local()))
                                 .action("Add Remote Server…", Box::new(AddContextServer::remote()))
-                                .action(
-                                    "Install New Servers…",
-                                    Box::new(zed_actions::Extensions {
-                                        category_filter: Some(
-                                            zed_actions::ExtensionCategoryFilter::ContextServers,
-                                        ),
-                                        id: None,
-                                    }),
-                                )
                                 .separator()
                                 .header("Context")
                                 .action("Skills", Box::new(ManageSkills));
