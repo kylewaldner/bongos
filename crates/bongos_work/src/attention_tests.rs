@@ -100,7 +100,9 @@ async fn two_windows_read_the_same_count(cx: &mut TestAppContext) {
     let (harness, first_cx) = harness(cx, true, true).await;
     let first = place(first_cx, &harness.workspace);
 
-    let fs = harness.project.read_with(first_cx, |project, _| project.fs().clone());
+    let fs = harness
+        .project
+        .read_with(first_cx, |project, _| project.fs().clone());
     let project = project::Project::test(fs, [], first_cx).await;
     let handle: WindowHandle<MultiWorkspace> =
         first_cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
