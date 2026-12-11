@@ -81,6 +81,11 @@ impl HighlightedLabel {
         self
     }
 
+    /// The weight of the highlighted runs, when one is set.
+    pub fn highlighted_weight(&self) -> Option<FontWeight> {
+        self.highlight_weight
+    }
+
     /// The style of the highlighted runs, in the given color.
     fn highlight_style(&self, color: Hsla) -> HighlightStyle {
         HighlightStyle {
