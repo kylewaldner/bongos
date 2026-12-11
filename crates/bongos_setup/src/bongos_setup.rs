@@ -6,6 +6,7 @@ pub mod apply;
 mod controls;
 mod flow;
 mod settings;
+pub mod startup;
 
 pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SetupPage, SetupToast, action_types, setup};
 pub use apply::{
@@ -35,5 +36,7 @@ pub fn init(cx: &mut App) {
 mod apply_tests;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod startup_tests;
 #[cfg(test)]
 mod tests;
