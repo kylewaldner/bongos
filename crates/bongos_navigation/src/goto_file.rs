@@ -259,7 +259,7 @@ pub(crate) fn start(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<SessionHandle> {
-    let preview = cx.new(|cx| PreviewSession::new(workspace, cx));
+    let preview = cx.new(|cx| PreviewSession::new(workspace, cx).with_badge());
     let (index, project) = {
         let workspace = workspace.read(cx);
         (
