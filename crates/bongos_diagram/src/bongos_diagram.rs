@@ -84,4 +84,5 @@ fn register_parts(cx: &mut App) {
     proposals::register(cx);
     palette_cmds::register(cx);
     freeform::register(cx);
+    suggest::init(cx);
 }

@@ -17,6 +17,11 @@ use bongos_suggest_model::types::{
 use gpui::{App, Global, Task, WeakEntity};
 use project::Project;
 
+/// Starts the suggestion part of diagrams: Tab accepts a ghost before it creates a box.
+pub fn init(cx: &mut App) {
+    crate::view::set_tab_hook(cx);
+}
+
 /// Asks a model for diagram proposals.
 pub trait Suggester: 'static {
     /// Starts a request and resolves to the model's reply.
