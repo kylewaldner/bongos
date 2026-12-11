@@ -14,7 +14,7 @@ use tempfile::TempDir;
 
 use crate::store::{RecordFile, RemoteConfig, RemoteStore, write_record_commit};
 
-struct NoWait;
+pub(crate) struct NoWait;
 
 impl RetryWaiter for NoWait {
     fn jitter(&self) -> f64 {
@@ -25,20 +25,20 @@ impl RetryWaiter for NoWait {
     }
 }
 
-fn git() -> Git {
+pub(crate) fn git() -> Git {
     Git::locate().expect("git is installed").isolated()
 }
 
 /// A bare remote and a seeding repository in one fresh temporary folder.
-struct Fixture {
-    root: TempDir,
-    git: Git,
-    remote: PathBuf,
-    seed: PathBuf,
+pub(crate) struct Fixture {
+    pub(crate) root: TempDir,
+    pub(crate) git: Git,
+    pub(crate) remote: PathBuf,
+    pub(crate) seed: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = TempDir::new().unwrap();
         let git = git();
         let remote = root.path().join("remote.git");
@@ -53,14 +53,14 @@ impl Fixture {
         }
     }
 
-    fn repository(git: &Git, root: &Path, name: &str) -> PathBuf {
+    pub(crate) fn repository(git: &Git, root: &Path, name: &str) -> PathBuf {
         let directory = root.join(name);
         std::fs::create_dir(&directory).unwrap();
         block_on(git.init_repo(&directory, "main")).unwrap();
         directory
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         self.remote.to_string_lossy().to_string()
     }
 
@@ -95,7 +95,7 @@ impl Fixture {
     }
 
     /// The commit `key` holds on the remote.
-    fn remote_value(&self, key: &RecordKey) -> Option<String> {
+    pub(crate) fn remote_value(&self, key: &RecordKey) -> Option<String> {
         let reference = key.ref_name();
         block_on(
             self.git
@@ -108,7 +108,7 @@ impl Fixture {
     }
 
     /// Sets `key` on the remote to `record`, whatever it held.
-    fn put(&self, key: &RecordKey, record: RecordFile) -> String {
+    pub(crate) fn put(&self, key: &RecordKey, record: RecordFile) -> String {
         let commit = block_on(write_record_commit(
             &self.git,
             &self.seed,
@@ -131,7 +131,7 @@ impl Fixture {
         commit
     }
 
-    fn put_meta(&self, handoff: u64) -> String {
+    pub(crate) fn put_meta(&self, handoff: u64) -> String {
         self.put(&RecordKey::Meta, RecordFile::new(handoff, "meta"))
     }
 }
