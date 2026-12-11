@@ -11,7 +11,9 @@ use crate::controls::{
     EMACS_LINE, PROMPT_LINE, keymap_choices, keymap_from_content, keymap_to_content,
     prompt_style_choices, style_from_content, style_to_content,
 };
-use crate::{ENABLED_ACTIONS, OFF_MESSAGE, SetupPage, SetupToast, action_types};
+use crate::{
+    ENABLED_ACTIONS, GeneralSettingsView, OFF_MESSAGE, SetupFlowView, SetupToast, action_types,
+};
 
 fn use_default_settings(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -104,22 +106,21 @@ fn toast_shown(workspace: &gpui::Entity<Workspace>, cx: &mut VisualTestContext) 
     })
 }
 
-fn page_titles(workspace: &gpui::Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    workspace.read_with(cx, |workspace, cx| {
-        workspace
-            .active_pane()
-            .read(cx)
-            .items_of_type::<SetupPage>()
-            .map(|page| page.read(cx).title().to_string())
-            .collect()
-    })
-}
-
 #[gpui::test]
-async fn setup_dispatch_by_name_toasts_while_off_and_opens_a_page_while_on(
+async fn setup_dispatch_by_name_toasts_while_off_and_opens_its_view_while_on(
     cx: &mut TestAppContext,
 ) {
     let (workspace, cx) = workspace_with_actions(cx).await;
+    let flows = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<SetupFlowView>(cx).count()
+        })
+    };
+    let general_pages = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<GeneralSettingsView>(cx).count()
+        })
+    };
     set_enabled_in(cx, false);
     for name in ENABLED_ACTIONS {
         workspace.update(cx, |workspace, cx| {
@@ -129,21 +130,24 @@ async fn setup_dispatch_by_name_toasts_while_off_and_opens_a_page_while_on(
         assert!(toast_shown(&workspace, cx), "{name} shows the off toast");
         cx.update(|_, cx| assert_eq!(cx.global::<LastToast>().0, OFF_MESSAGE));
     }
-    assert!(page_titles(&workspace, cx).is_empty());
+    assert_eq!(flows(cx), 0);
+    assert_eq!(general_pages(cx), 0);
 
     set_enabled_in(cx, true);
     dispatch("setup::RunFirstRunSetup", cx);
-    assert!(page_titles(&workspace, cx).is_empty());
-    let flows = |cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |workspace, cx| {
-            workspace.items_of_type::<crate::SetupFlowView>(cx).count()
-        })
-    };
     assert_eq!(flows(cx), 1);
+    assert_eq!(general_pages(cx), 0);
     dispatch("setup::RunFirstRunSetup", cx);
     assert_eq!(flows(cx), 1, "the flow already open is not opened twice");
     dispatch("settings::OpenGeneral", cx);
-    assert_eq!(page_titles(&workspace, cx), vec!["General settings"]);
+    assert_eq!(general_pages(cx), 1);
+    assert_eq!(flows(cx), 1);
+    dispatch("settings::OpenGeneral", cx);
+    assert_eq!(
+        general_pages(cx),
+        1,
+        "the open page is focused, not opened again"
+    );
 }
 
 fn set_enabled_in(cx: &mut VisualTestContext, enabled: bool) {
