@@ -1083,7 +1083,7 @@ mod tests {
     fn launchpad_is_not_offered_as_a_choice() {
         let names = <RestoreOnStartupBehavior as strum::VariantNames>::VARIANTS;
         assert!(!names.is_empty());
-        assert!(!names.contains(&"launchpad"));
+        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("launchpad")));
         for variant in <RestoreOnStartupBehavior as strum::VariantArray>::VARIANTS {
             assert_ne!(serde_json::to_value(variant).unwrap(), json!("launchpad"));
         }
