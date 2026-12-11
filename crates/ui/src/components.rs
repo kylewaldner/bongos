@@ -1,5 +1,8 @@
 mod ai;
 mod avatar;
+mod badge;
+#[cfg(test)]
+mod badge_tests;
 mod banner;
 mod button;
 mod callout;
@@ -34,6 +37,7 @@ mod redistributable_columns;
 mod right_click_menu;
 mod scrollbar;
 mod stack;
+mod status_dot;
 mod sticky_items;
 mod tab;
 mod tab_bar;
@@ -43,6 +47,7 @@ mod tree_view_item;
 
 pub use ai::*;
 pub use avatar::*;
+pub use badge::*;
 pub use banner::*;
 pub use button::*;
 pub use callout::*;
@@ -77,6 +82,7 @@ pub use redistributable_columns::*;
 pub use right_click_menu::*;
 pub use scrollbar::*;
 pub use stack::*;
+pub use status_dot::*;
 pub use sticky_items::*;
 pub use tab::*;
 pub use tab_bar::*;
