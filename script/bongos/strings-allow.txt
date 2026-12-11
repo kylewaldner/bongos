@@ -14,7 +14,7 @@ assets/keymaps/macos/vscode.json 1 pending-step-20: bundled keymap rows and head
 assets/keymaps/specific-overrides.json 3 permanent: gpui's built-in zed::Unbind keeps its name
 assets/keymaps/vim.json 8 pending-step-20: bundled keymap rows and header comments of the zed namespace
 assets/licenses.md 17 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
-assets/settings/default.json 12 queued-fix: "Zed (Default)" stored icon theme id (step 5 removes it), the zed config globs and the "zed" undo grouping value are queued; examples and "zed:" action names in comments follow step 20
+assets/settings/default.json 10 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples and "zed:" action names in comments follow step 20
 assets/settings/initial_debug_tasks.json 1 pending-step-13: starter file header names the Zed documentation
 assets/settings/initial_local_debug_tasks.json 1 pending-step-13: starter file header names the Zed documentation
 assets/settings/initial_local_settings.json 1 pending-step-13: starter file header names the Zed documentation
@@ -163,13 +163,12 @@ crates/settings_content/src/language.rs 2 permanent: "zed" is accepted for setti
 crates/settings_content/src/project.rs 3 pending-step-18: schema description text, in a crate step 18 edits
 crates/settings_content/src/settings_content.rs 3 pending-step-20: doc comment names the zed: open performance profiler action; the "zed" undo grouping value is a stored value
 crates/settings_content/src/theme.rs 1 pending-step-18: schema description text, in a crate step 18 edits
-crates/settings_ui/src/page_data.rs 2 pending-step-20: executor profiler row text names the zed: action; the Server URL placeholder goes in step 18
+crates/settings_ui/src/page_data.rs 1 pending-step-20: executor profiler row text names the zed: action; the Server URL placeholder goes in step 18
 crates/settings_ui/src/settings_ui.rs 5 permanent: "Zed Keybind Context" language name and .zed/settings.json test paths (declared permanent)
 crates/task/src/task_template.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/tasks_ui/src/tasks_ui.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/alacritty/hyperlinks.rs 6 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/terminal.rs 4 pending-step-21: TERM_PROGRAM=zed, ZED_TERM and test links
-crates/theme/src/icon_theme.rs 2 pending-step-5: "Zed (Default)" default icon theme id, matching default.json; step 5 names it bongos
 crates/theme_selector/src/theme_selector.rs 1 pending-step-14: "View Theme Docs" link
 crates/ui/src/components/ai/skills_illustration.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/ui/src/components/ai/thread_item.rs 15 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim

@@ -75,7 +75,7 @@ use zed::{
     handle_keymap_file_changes, initialize_workspace, open_paths_with_positions,
 };
 
-use crate::zed::{OpenRequestKind, eager_load_active_theme_and_icon_theme};
+use crate::zed::{OpenRequestKind, eager_load_active_theme};
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -740,7 +740,7 @@ fn main() {
         );
 
         theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
-        eager_load_active_theme_and_icon_theme(fs.clone(), cx);
+        eager_load_active_theme(fs.clone(), cx);
         theme_extension::init(
             extension_host_proxy,
             ThemeRegistry::global(cx),
