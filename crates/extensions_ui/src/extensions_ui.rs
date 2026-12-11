@@ -6,7 +6,6 @@ use std::sync::Arc;
 use bongos_extensions::commands::git_installs;
 use bongos_extensions::installer::Installer;
 use bongos_extensions_model::InstallRecord;
-use cloud_api_types::ExtensionProvides;
 use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, EditorElement, EditorStyle};
 use extension_host::{ExtensionManifest, ExtensionStore};
@@ -29,7 +28,6 @@ use workspace::{
     item::{Item, ItemEvent},
     workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
-use zed_actions::ExtensionCategoryFilter;
 
 use crate::components::ExtensionCard;
 
@@ -112,15 +110,17 @@ fn rebuild_candidates_from_store(cx: &App) -> Vec<Arc<ExtensionManifest>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InstallButton {
     FromGit,
+    Language,
     DevExtension,
 }
 
 impl InstallButton {
-    const ALL: [Self; 2] = [Self::FromGit, Self::DevExtension];
+    const ALL: [Self; 3] = [Self::FromGit, Self::Language, Self::DevExtension];
 
     fn id(self) -> &'static str {
         match self {
             Self::FromGit => "install-from-git",
+            Self::Language => "install-language",
             Self::DevExtension => "install-dev-extension",
         }
     }
@@ -128,6 +128,7 @@ impl InstallButton {
     fn label(self) -> &'static str {
         match self {
             Self::FromGit => "Install from Git",
+            Self::Language => "Install Language",
             Self::DevExtension => "Install Dev Extension",
         }
     }
@@ -135,6 +136,7 @@ impl InstallButton {
     fn action(self) -> Box<dyn gpui::Action> {
         match self {
             Self::FromGit => Box::new(bongos_extensions::InstallFromGit::default()),
+            Self::Language => Box::new(bongos_extensions::InstallLanguage::default()),
             Self::DevExtension => Box::new(InstallDevExtension),
         }
     }
@@ -240,21 +242,6 @@ pub fn init(cx: &mut App) {
         workspace
             .register_action(
                 move |workspace, action: &zed_actions::Extensions, window, cx| {
-                    let provides_filter = action.category_filter.map(|category| match category {
-                        ExtensionCategoryFilter::Themes => ExtensionProvides::Themes,
-                        ExtensionCategoryFilter::IconThemes => ExtensionProvides::IconThemes,
-                        ExtensionCategoryFilter::Languages => ExtensionProvides::Languages,
-                        ExtensionCategoryFilter::Grammars => ExtensionProvides::Grammars,
-                        ExtensionCategoryFilter::LanguageServers => {
-                            ExtensionProvides::LanguageServers
-                        }
-                        ExtensionCategoryFilter::ContextServers => {
-                            ExtensionProvides::ContextServers
-                        }
-                        ExtensionCategoryFilter::Snippets => ExtensionProvides::Snippets,
-                        ExtensionCategoryFilter::DebugAdapters => ExtensionProvides::DebugAdapters,
-                    });
-
                     let existing = workspace
                         .active_pane()
                         .read(cx)
@@ -263,9 +250,6 @@ pub fn init(cx: &mut App) {
 
                     if let Some(existing) = existing {
                         existing.update(cx, |extensions_page, cx| {
-                            if provides_filter.is_some() {
-                                extensions_page.change_provides_filter(provides_filter, cx);
-                            }
                             if let Some(id) = action.id.as_ref() {
                                 extensions_page.focus_extension(id, window, cx);
                             }
@@ -273,8 +257,7 @@ pub fn init(cx: &mut App) {
 
                         workspace.activate_item(&existing, true, true, window, cx);
                     } else {
-                        let extensions_page =
-                            ExtensionsPage::new(provides_filter, action.id.as_deref(), window, cx);
+                        let extensions_page = ExtensionsPage::new(action.id.as_deref(), window, cx);
                         workspace.add_item_to_active_pane(
                             Box::new(extensions_page),
                             None,
@@ -403,13 +386,11 @@ pub struct ExtensionsPage {
     entries: Vec<(Arc<ExtensionManifest>, bool)>,
     records: Vec<InstallRecord>,
     query_editor: Entity<Editor>,
-    provides_filter: Option<ExtensionProvides>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl ExtensionsPage {
     pub fn new(
-        provides_filter: Option<ExtensionProvides>,
         focus_extension_id: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
@@ -447,7 +428,6 @@ impl ExtensionsPage {
                 entries: Vec::new(),
                 records: Vec::new(),
                 query_editor,
-                provides_filter,
                 _subscriptions: subscriptions,
             };
             this.refresh_entries(cx);
@@ -457,15 +437,10 @@ impl ExtensionsPage {
 
     fn refresh_entries(&mut self, cx: &mut Context<Self>) {
         let query = self.search_query(cx).map(|query| query.to_lowercase());
-        let provides_filter = self.provides_filter;
         let entries = ExtensionStore::global(cx)
             .read(cx)
             .installed_extensions()
             .values()
-            .filter(|entry| match provides_filter {
-                Some(provides) => entry.manifest.provides().contains(&provides),
-                None => true,
-            })
             .filter(|entry| match &query {
                 Some(query) => {
                     entry.manifest.name.to_lowercase().contains(query)
@@ -738,15 +713,6 @@ impl ExtensionsPage {
         self.refresh_entries(cx);
     }
 
-    pub fn change_provides_filter(
-        &mut self,
-        provides_filter: Option<ExtensionProvides>,
-        cx: &mut Context<Self>,
-    ) {
-        self.provides_filter = provides_filter;
-        self.refresh_entries(cx);
-    }
-
     pub fn search_query(&self, cx: &mut App) -> Option<String> {
         let search = self.query_editor.read(cx).text(cx);
         if search.trim().is_empty() {
@@ -768,7 +734,7 @@ impl ExtensionsPage {
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let message = if self.search_query(cx).is_some() || self.provides_filter.is_some() {
+        let message = if self.search_query(cx).is_some() {
             "No installed extensions that match your search."
         } else {
             "No installed extensions."
@@ -1075,6 +1041,11 @@ mod tests {
             InstallButton::FromGit.action().name(),
             "extensions::InstallFromGit"
         );
+        assert_eq!(
+            InstallButton::Language.action().name(),
+            "extensions::InstallLanguage"
+        );
+        assert_eq!(InstallButton::ALL.len(), 3);
         assert!(
             InstallButton::DevExtension
                 .action()
