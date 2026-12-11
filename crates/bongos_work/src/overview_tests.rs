@@ -564,7 +564,7 @@ fn project_detail(listed: &[(&str, RepositoryHealth)]) -> String {
             row_badges: &|_| Vec::new(),
             task_summaries: &|_| Vec::new(),
             changed_files: &|_| None,
-            now: chrono::Utc::now(),
+            now: "2020-01-02T10:00:00Z".parse().unwrap(),
             expanded: &expanded,
             filters: &filters,
             fade: chrono::TimeDelta::days(365),
