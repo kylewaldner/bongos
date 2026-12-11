@@ -2193,7 +2193,7 @@ sticky an agent wrote at the same time is never overwritten.
 | `diagram.palette` | `true` | the tool palette shows when a sketch opens |
 | `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
 | `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
-| `diagram.suggestions.enabled` | `false` | autocomplete suggestions on |
+| `diagram.suggestions.enabled` | `true` | autocomplete suggestions on |
 | `diagram.suggestions.call_cap` | `300` | the most model calls suggestions make |
 | `diagram.suggestions.model` | `claude-haiku-5-5` | the model that makes suggestions |
 | `diagram.suggestions.local_endpoint` | `null` | a local model endpoint; null uses the hosted model |
@@ -2221,6 +2221,22 @@ notes, followed by `diagram.handoff_prompt`. `RET` sends and submits it. The out
 line and is never to be edited): every box, arrow, group and note, with kinds, labels and the
 decisions a box still needs. A human-only sketch (`C-c d h`) is refused, and its outline and sticky
 notes are human-only from the moment they exist.
+
+## Diagram suggestions
+
+While a diagram sits idle, bongos proposes the next boxes, edges and titles as ghosts, drawn dimmed
+on the canvas. `Tab` accepts the ghost in view, `M-]` and `M-[` show the next and the previous
+proposal. A box title being typed in a sketch is completed the
+same way, and `M-]` and `M-[` there cycle the proposals instead of the edit predictions of an editor.
+`C-c d s` turns suggestions on or off.
+
+Suggestions use your Claude CLI login, so there is nothing to configure; with
+`diagram.suggestions.local_endpoint` set to the address of a local model they go there instead. The
+settings, all under `diagram.suggestions` and on the settings page under Diagrams (user level
+only), are listed in the table of the freeform diagram settings. `call_cap` is the most model calls
+suggestions make (300 by default), and `idle_ms` is how long a diagram sits idle before one is
+asked for. Suggestions silence themselves when they are not wanted: after `silence_after` (20)
+shown with fewer than `silence_min_accepted` (1) accepted, they stop.
 
 ## Rich markdown
 

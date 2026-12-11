@@ -3061,7 +3061,7 @@ pub struct DiagramSettingsContent {
 pub struct DiagramSuggestionsContent {
     /// Whether suggestions are on.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// The most model calls suggestions make.
     ///
