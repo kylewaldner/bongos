@@ -5,7 +5,7 @@
 # in dev builds (debug assertions) alone and deletes its file on a disconnect.
 #
 # script/bongos/fixtures/fake_slack.py is the Slack Web API on 127.0.0.1 (workspace Fake Team, user
-# kyle; #general with 60 messages and a thread, #team, #release). It accepts one token, given to it
+# dana; #general with 60 messages and a thread, #team, #release). It accepts one token, given to it
 # alone through its environment, and logs `<method> <details> auth=<present|absent>` per request to
 # $RUN/fake-slack.log, never a header value. The app is started with BONGOS_SLACK_API_URL at it,
 # NO_PROXY=127.0.0.1 and ZED_RELEASE_CHANNEL=dev (the debug build's stable channel stores secrets in

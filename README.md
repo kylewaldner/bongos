@@ -504,7 +504,8 @@ is in the palette and bound to no key.
   project's allowed list, and otherwise the post waits, with its exact text, for your answer. An
   unattended workflow waits at its start gate and the run shows the needs-you reason `slack:
   post to #name waits for you`; run `slack: allow channel` for the destination, or approve the
-  post with `slack: review pending posts`. A chat agent's waiting post shows the same reason and
+  post with `workflow: approve` or in the run view. `slack: review pending posts` handles the
+  posts of chat agents. A chat agent's waiting post shows the same reason and
   is held in memory only: a restart drops it unposted, and `post-status` then says so. A run with
   no project is allowed nothing.
 - **Scopes.** Bongos asks for no admin scope: `channels:history`, `groups:history`,
@@ -538,6 +539,7 @@ is in the palette and bound to no key.
 
 - **Token.** The token is kept in the system credential store and is never written to a log, a
   toast, the clipboard or a chat's context; `connection.toml` and `allowed.toml` hold no secret.
+  A process of the same user can edit `allowed.toml`, so it can allow itself to post without asking.
   A debug build (the Dev release channel) stores it instead in a plain file, `development_credentials`
   in the config directory, unless `ZED_DEVELOPMENT_USE_KEYCHAIN` is set. Another process running
   as the same user can read the token.

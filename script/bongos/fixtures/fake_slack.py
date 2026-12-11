@@ -6,7 +6,7 @@ writes the port to <port file> once it is listening; the app is pointed at
 http://127.0.0.1:<port>/api/ through BONGOS_SLACK_API_URL. The one token it accepts is read from
 the environment variable FAKE_SLACK_TOKEN; any other bearer token is answered `invalid_auth`.
 
-It holds one workspace (Fake Team, user kyle), the channels #general (60 messages, one of them
+It holds one workspace (Fake Team, user dana), the channels #general (60 messages, one of them
 with a thread of two replies), #team and #release, and answers the methods the bongos client
 sends: auth.test, conversations.list, conversations.history, conversations.replies, users.info,
 users.list and chat.postMessage (whose posts are kept, so a read shows them). Every request is
@@ -40,7 +40,7 @@ SCOPES = (
 )
 TEAM = {"team": "Fake Team", "team_id": "T0FAKE", "url": "https://fake-team.slack.com/"}
 USERS = {
-    "U0KYLE": {"id": "U0KYLE", "name": "kyle", "real_name": "Kyle", "profile": {"display_name": "kyle"}},
+    "U0DANA": {"id": "U0DANA", "name": "dana", "real_name": "Dana", "profile": {"display_name": "dana"}},
     "U0ANA": {"id": "U0ANA", "name": "ana", "real_name": "Ana", "profile": {"display_name": "ana"}},
 }
 CHANNELS = [
@@ -66,14 +66,14 @@ for number in range(1, 61):
     message = {
         "type": "message",
         "ts": ts_of(BASE_TS + number),
-        "user": "U0ANA" if number % 2 else "U0KYLE",
+        "user": "U0ANA" if number % 2 else "U0DANA",
         "text": "general message %d" % number,
     }
     if number == THREAD_PARENT:
         message["thread_ts"] = message["ts"]
         message["reply_count"] = 2
         REPLIES[message["ts"]] = [
-            {"type": "message", "ts": ts_of(BASE_TS + 100 + i), "user": "U0KYLE",
+            {"type": "message", "ts": ts_of(BASE_TS + 100 + i), "user": "U0DANA",
              "text": "thread reply %d" % i, "thread_ts": message["ts"]}
             for i in (1, 2)
         ]
@@ -129,7 +129,7 @@ def answer_post(params):
     thread = params.get("thread_ts")
     NEXT_TS[0] += 1
     ts = ts_of(NEXT_TS[0])
-    message = {"type": "message", "ts": ts, "user": "U0KYLE", "text": text}
+    message = {"type": "message", "ts": ts, "user": "U0DANA", "text": text}
     if thread:
         message["thread_ts"] = thread
         REPLIES.setdefault(thread, []).append(message)
@@ -146,7 +146,7 @@ def answer_post(params):
 def answer(method, params):
     """The body, the extra headers and the log details of a call with the good token."""
     if method == "auth.test":
-        body = dict(TEAM, ok=True, user="kyle", user_id="U0KYLE")
+        body = dict(TEAM, ok=True, user="dana", user_id="U0DANA")
         return body, {"x-oauth-scopes": SCOPES}, ""
     if method == "conversations.list":
         channels = [dict(c, is_private=False, is_im=False, is_mpim=False) for c in CHANNELS]
