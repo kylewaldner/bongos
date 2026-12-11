@@ -4,7 +4,7 @@
 #
 # `minibuffer.style` is `modal` by default, so settings.json says nothing about `minibuffer`; it holds
 # `"base_keymap": "Emacs"` and the theme. The scenario builds its own project, with Rectangle.kt open.
-# For a dark theme (One Dark) and then a light one (One Light) it captures, as full frames:
+# For a dark theme (True Dark) and then a light one (The Inner Light) it captures, as full frames:
 #   1. the calm window (design-calm-dark): no prompt, no strip row above the status bar;
 #   2. C-x C-f and `inv svc`: the large go to file dialog (design-go-to-file-<theme>), then Esc, which
 #      leaves the window as the calm frame was (the status bar is masked: its items vary);
@@ -92,7 +92,7 @@ round() {
 }
 
 # ---------------------------------------------------------------------------------------------
-step "Modal minibuffer: go to file, M-x and a yes/no question in a dialog, One Dark and One Light"
+step "Modal minibuffer: go to file, M-x and a yes/no question in a dialog, True Dark and The Inner Light"
 mkdir -p "$RUN/config-backup"
 cp "$SETTINGS_FILE" "$RUN/config-backup/settings-35.json"
 
@@ -136,7 +136,7 @@ printf 'package com.acme.billing\n\nclass InvoiceStatusService\n' \
   >"$PROJ/billing/src/main/kotlin/com/acme/billing/status/InvoiceStatusService.kt"
 git -C "$PROJ" init -q
 
-write_settings "One Dark"
+write_settings "True Dark"
 launch "$PROJ" "$PROJ/Rectangle.kt"
 wait_for_window
 wait_for_title 'Rectangle\.kt'
@@ -150,7 +150,7 @@ capture design-calm-dark
 round dark design-calm-dark
 
 # The same in the light theme.
-act write_settings "One Light"
+act write_settings "The Inner Light"
 capture design-calm-light
 [ "$(bottom_column_colors design-calm-light 20)" = 1 ] ||
   fail "the light calm frame has a strip row below the status bar"

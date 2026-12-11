@@ -181,7 +181,6 @@ crates/task/src/task_template.rs 2 permanent: test fixtures and preview examples
 crates/tasks_ui/src/tasks_ui.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/alacritty/hyperlinks.rs 6 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/terminal.rs 4 pending-step-21: TERM_PROGRAM=zed, ZED_TERM and test links
-crates/theme/src/fallback_themes.rs 2 pending-step-3: "Zed Default" is the fallback theme family name; step 3 renames the fallback to a bundled name
 crates/theme/src/icon_theme.rs 2 pending-step-5: "Zed (Default)" default icon theme id, matching default.json; step 5 names it bongos
 crates/theme_selector/src/icon_theme_selector.rs 1 pending-step-4: icon theme docs link; the icon theme selector is removed
 crates/theme_selector/src/theme_selector.rs 1 pending-step-14: "View Theme Docs" link
