@@ -123,12 +123,12 @@ fn fixed_field(line: usize, name: &str, field_type: FieldType) -> OutputField {
     }
 }
 
-/// The fixed output of a `slack-read` node, every field on `line`: `messages` (the JSON array of
-/// the messages, oldest first, as text), `quoted` (the messages quoted as data for a prompt),
+/// The fixed output of a `slack-read` node, every field on `line`: `messages` (the array of
+/// message rows, oldest first, as data), `quoted` (the messages quoted as data for a prompt),
 /// `count` and `has_older`.
 pub fn slack_read_output(line: usize) -> Vec<OutputField> {
     vec![
-        fixed_field(line, "messages", FieldType::Text),
+        fixed_field(line, "messages", FieldType::Data),
         fixed_field(line, "quoted", FieldType::Text),
         fixed_field(line, "count", FieldType::Number),
         fixed_field(

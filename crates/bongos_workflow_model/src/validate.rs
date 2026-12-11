@@ -1016,7 +1016,7 @@ impl<'a> Validator<'a> {
         } else {
             (
                 slack_read_output(node.line),
-                "messages (text), quoted (text), count (number), has_older (choice: yes, no)",
+                "messages (data), quoted (text), count (number), has_older (choice: yes, no)",
                 SLACK_READ_WITH_KEYS,
             )
         };
