@@ -71,7 +71,6 @@ mod navigation_keymap_tests;
 #[cfg(test)]
 mod notes_keymap_tests;
 mod open_listener;
-mod open_url_modal;
 #[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
@@ -226,14 +225,6 @@ actions!(
         TestPanic,
         /// Triggers a hard crash for debugging.
         TestCrash,
-    ]
-);
-
-actions!(
-    dev,
-    [
-        /// Opens a prompt to enter a URL to open.
-        OpenUrlPrompt,
     ]
 );
 
@@ -1176,11 +1167,6 @@ fn register_actions(
                 ..Default::default()
             })
         })
-        .register_action(|workspace, _: &OpenUrlPrompt, window, cx| {
-            workspace.toggle_modal(window, cx, |window, cx| {
-                open_url_modal::OpenUrlModal::new(window, cx)
-            });
-        })
         .register_action(|workspace, action: &OpenBrowser, _window, cx| {
             // Parse and validate the URL to ensure it's properly formatted
             match url::Url::parse(&action.url) {
@@ -1344,15 +1330,15 @@ fn register_actions(
                 }
             }
         })
-        .register_action(|_, _: &install_cli::RegisterZedScheme, window, cx| {
+        .register_action(|_, _: &install_cli::RegisterBongosScheme, window, cx| {
             cx.spawn_in(window, async move |workspace, cx| {
-                install_cli::register_zed_scheme(cx).await?;
+                install_cli::register_bongos_scheme(cx).await?;
                 workspace.update_in(cx, |workspace, _, cx| {
-                    struct RegisterZedScheme;
+                    struct RegisterBongosScheme;
 
                     workspace.show_toast(
                         Toast::new(
-                            NotificationId::unique::<RegisterZedScheme>(),
+                            NotificationId::unique::<RegisterBongosScheme>(),
                             format!(
                                 "bongos:// links will now open in {}.",
                                 ReleaseChannel::global(cx).display_name()
@@ -5754,7 +5740,6 @@ mod tests {
                 "inline_assistant",
                 "isearch",
                 "java",
-                "journal",
                 "keymap_editor",
                 "keystroke_input",
                 "kotlin",

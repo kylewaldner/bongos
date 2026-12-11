@@ -55,7 +55,6 @@ crates/cloud_api_client/src/cloud_api_client.rs 1 permanent: cloud wire names: x
 crates/cloud_api_types/src/cloud_api_types.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/cloud_api_types/src/websocket_protocol.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/command_palette/src/command_palette.rs 4 pending-step-20: strips the "zed:" namespace display and its test
-crates/component_preview/src/component_preview.rs 1 pending-step-19: the component_preview crate is deleted
 crates/context_server/src/context_server.rs 1 pending-step-21: MCP clientInfo name sent to servers
 crates/context_server/src/listener.rs 1 permanent: internal temp prefix and provider name
 crates/context_server/src/oauth.rs 5 pending-step-21: OAuth client_name and CIMD document URL registered with the hosted client metadata (CIMD) identity, and its test

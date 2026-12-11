@@ -2057,7 +2057,6 @@ dependencies = [
  "command_palette",
  "command_palette_hooks",
  "component",
- "component_preview",
  "copilot",
  "copilot_chat",
  "copilot_ui",
@@ -2096,7 +2095,6 @@ dependencies = [
  "inspector_ui",
  "install_cli",
  "itertools 0.14.0",
- "journal",
  "json_schema_store",
  "keymap_editor",
  "language",
@@ -4422,38 +4420,6 @@ dependencies = [
  "parking_lot",
  "strum 0.27.2",
  "theme",
-]
-
-[[package]]
-name = "component_preview"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "assets",
- "client",
- "collections",
- "component",
- "db",
- "editor",
- "env_logger 0.11.8",
- "fs",
- "gpui",
- "gpui_platform",
- "language",
- "log",
- "node_runtime",
- "notifications",
- "project",
- "release_channel",
- "reqwest_client",
- "session",
- "settings",
- "theme",
- "theme_settings",
- "ui",
- "ui_input",
- "uuid",
- "workspace",
 ]
 
 [[package]]
@@ -9250,21 +9216,6 @@ checksum = "9afb3de4395d6b3e67a780b6de64b51c978ecf11cb9a462c66be7d4ca9039d33"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
-]
-
-[[package]]
-name = "journal"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "editor",
- "gpui",
- "log",
- "serde",
- "settings",
- "shellexpand",
- "workspace",
 ]
 
 [[package]]
