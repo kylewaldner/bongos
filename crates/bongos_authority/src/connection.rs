@@ -1,0 +1,463 @@
+//! Whether this engine can reach a project's remote authority, and what that allows.
+//!
+//! A [`ConnectionControl`] follows the refreshes of a project's [`Cache`] and says which of
+//! three states the connection is in ([`Connection`]):
+//!
+//! - `Reachable`: the last refresh succeeded; remote writes go through.
+//! - `Unreachable`: no refresh succeeded yet, or the last fetch failed. The cache is shown with
+//!   its age, new work is held back in every [`ActivitySource`], and remote writes fail at once
+//!   with [`StateError::RemoteUnreachable`]. A controller starts here: until a fetch succeeds,
+//!   nothing says the remote is reachable.
+//! - `Stopped`: the project's definitions name a higher handoff number than this engine's, so
+//!   the authority was handed over and this machine now follows it. Work stays held and writes
+//!   fail with [`StateError::HandedOver`]. The stop is kept in the `authority` namespace (key
+//!   [`STOPPED_KEY`]), so it survives a restart, and is cleared only once the definitions name
+//!   this engine's handoff number again; reachability changes never end it.
+//!
+//! New work is held exactly while the state is not `Reachable`: the sources are told to hold on
+//! the transition away from `Reachable` and to release on the transition back, once each. Both
+//! are decided and called under one lock, so racing callers never hold or release twice. The
+//! hold lives in memory only; a new controller derives it again.
+//!
+//! Remote writes go through [`ConnectionControl::write`], which also keeps the write budget: at
+//! most `max_writes_per_minute` writes of this engine start in any sliding minute. A write over
+//! the budget waits (through the injected [`BudgetWaiter`]) until the oldest write of the minute
+//! ages out, and is then written exactly once.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use bongos_project_repo::{ActivitySource, ActivitySources, StateError, StateWriter};
+use bongos_project_repo_model::authority::UnixSeconds;
+use gpui::{BackgroundExecutor, Task};
+use serde::{Deserialize, Serialize};
+
+use crate::cache::{Cache, CacheClock, CacheRefresh, ExecutorTimer, SystemCacheClock};
+
+/// The key, in the `authority` namespace, of the retained `Stopped` marker.
+pub const STOPPED_KEY: &str = "connection/stopped";
+
+/// The write budget used until a setting provides one.
+pub const DEFAULT_MAX_WRITES_PER_MINUTE: u32 = 6;
+
+/// The length of the write budget's sliding window, in seconds.
+const BUDGET_WINDOW_SECONDS: u64 = 60;
+
+/// The status shown while a write waits for the budget.
+const BUDGET_WAITING: &str = "write budget reached, waiting";
+
+/// The state of the connection to the remote authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Connection {
+    Reachable,
+    Unreachable {
+        /// When the remote stopped answering (or the controller started without a good fetch).
+        since: UnixSeconds,
+        /// When the last fetch succeeded, `None` when none did since this controller started.
+        last_good: Option<UnixSeconds>,
+    },
+    Stopped {
+        /// Why, in words.
+        reason: String,
+    },
+}
+
+/// Waits for the write budget to free a slot. Injected so tests wait on events, never on time.
+pub trait BudgetWaiter: Send + Sync + 'static {
+    /// Resolves once `duration` has passed.
+    fn wait(&self, duration: Duration) -> Task<()>;
+}
+
+impl BudgetWaiter for ExecutorTimer {
+    fn wait(&self, duration: Duration) -> Task<()> {
+        self.0.timer(duration)
+    }
+}
+
+/// What a [`ConnectionControl`] works on.
+#[derive(Clone)]
+pub struct ConnectionConfig {
+    /// The project, as the activity sources are told.
+    pub project_id: String,
+    /// This engine's handoff number, the one its remote store was opened for.
+    pub handoff: u64,
+    /// The store that keeps the `Stopped` marker.
+    pub writer: Arc<StateWriter>,
+    /// The sources whose new work is held while the remote cannot be used.
+    pub sources: Vec<Arc<dyn ActivitySource>>,
+    pub clock: Arc<dyn CacheClock>,
+    pub waiter: Arc<dyn BudgetWaiter>,
+    /// How many remote writes may start in any sliding minute; 0 counts as 1.
+    pub max_writes_per_minute: u32,
+}
+
+impl ConnectionConfig {
+    /// A controller for `project_id` at `handoff`, with the activity sources registered so far,
+    /// the wall clock, the executor's timer and the default write budget.
+    pub fn new(
+        project_id: impl Into<String>,
+        handoff: u64,
+        writer: Arc<StateWriter>,
+        executor: BackgroundExecutor,
+    ) -> Self {
+        ConnectionConfig {
+            project_id: project_id.into(),
+            handoff,
+            writer,
+            sources: ActivitySources::global().all(),
+            clock: Arc::new(SystemCacheClock),
+            waiter: Arc::new(ExecutorTimer(executor)),
+            max_writes_per_minute: DEFAULT_MAX_WRITES_PER_MINUTE,
+        }
+    }
+}
+
+/// The retained `Stopped` marker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct StoppedMarker {
+    /// The engine's handoff number when it stopped.
+    ours: u64,
+    /// The higher handoff number the definitions named.
+    theirs: u64,
+}
+
+/// Follows the connection to a project's remote authority. Cloning shares the controller.
+#[derive(Clone)]
+pub struct ConnectionControl {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    config: ConnectionConfig,
+    state: parking_lot::Mutex<State>,
+    /// Held across a refresh and the transition it causes, so two refreshes apply in order.
+    refreshing: futures::lock::Mutex<()>,
+    /// Held by the one write that is reserving a slot of the budget (waiting for it if need
+    /// be), so writes over the budget take their slots one at a time.
+    reserving: futures::lock::Mutex<()>,
+}
+
+struct State {
+    /// The higher handoff number the authority was handed over to, while stopped.
+    stopped: Option<u64>,
+    /// When the remote stopped answering; `None` while it answers.
+    unreachable_since: Option<UnixSeconds>,
+    last_good: Option<UnixSeconds>,
+    /// Whether the activity sources were told to hold new work.
+    held: bool,
+    /// The start times of this engine's remote writes in the current window, oldest first.
+    writes: VecDeque<UnixSeconds>,
+    /// Whether a write waits for the budget.
+    budget_waiting: bool,
+}
+
+impl State {
+    fn connection(&self) -> Connection {
+        if let Some(theirs) = self.stopped {
+            Connection::Stopped {
+                reason: handed_over_reason(theirs),
+            }
+        } else if let Some(since) = self.unreachable_since {
+            Connection::Unreachable {
+                since,
+                last_good: self.last_good,
+            }
+        } else {
+            Connection::Reachable
+        }
+    }
+}
+
+fn handed_over_reason(theirs: u64) -> String {
+    format!("this project was handed over (handoff {theirs}); this machine now follows it")
+}
+
+fn unreachable() -> StateError {
+    StateError::RemoteUnreachable("remote unreachable".to_string())
+}
+
+/// The age between `at` and `now`, worded as [`bongos_project_repo_model::authority::Provenance`]
+/// labels word it ("4 s", "4 min", "2 h", "3 d").
+fn age(at: UnixSeconds, now: UnixSeconds) -> String {
+    let seconds = now.saturating_sub(at);
+    match seconds {
+        0..=59 => format!("{seconds} s"),
+        60..=3599 => format!("{} min", seconds / 60),
+        3600..=86399 => format!("{} h", seconds / 3600),
+        _ => format!("{} d", seconds / 86400),
+    }
+}
+
+impl ConnectionControl {
+    /// Starts the controller: `Stopped` when a marker of this engine's handoff number is
+    /// stored, otherwise `Unreachable` until a refresh succeeds. Either way new work is held in
+    /// every source from here. A marker of another handoff number is a leftover and is deleted.
+    pub fn open(config: ConnectionConfig) -> Result<ConnectionControl> {
+        let handoff = config.handoff;
+        let stopped = config.writer.transact(|tx| {
+            let Some(value) = tx.authority_kv().get(STOPPED_KEY)? else {
+                return Ok(None);
+            };
+            match value.try_into::<StoppedMarker>() {
+                Ok(marker) if marker.ours == handoff => Ok(Some(marker.theirs)),
+                Ok(marker) => {
+                    log::info!(
+                        "discarding the stopped marker of handoff {} (this is {handoff})",
+                        marker.ours
+                    );
+                    tx.authority_kv().delete(STOPPED_KEY)?;
+                    Ok(None)
+                }
+                Err(error) => {
+                    log::warn!("discarding an unreadable stopped marker: {error}");
+                    tx.authority_kv().delete(STOPPED_KEY)?;
+                    Ok(None)
+                }
+            }
+        })?;
+        let now = config.clock.now();
+        let control = ConnectionControl {
+            inner: Arc::new(Inner {
+                config,
+                state: parking_lot::Mutex::new(State {
+                    stopped,
+                    unreachable_since: Some(now),
+                    last_good: None,
+                    held: false,
+                    writes: VecDeque::new(),
+                    budget_waiting: false,
+                }),
+                refreshing: futures::lock::Mutex::new(()),
+                reserving: futures::lock::Mutex::new(()),
+            }),
+        };
+        control.inner.settle(&mut control.inner.state.lock());
+        Ok(control)
+    }
+
+    /// The state of the connection now.
+    pub fn state(&self) -> Connection {
+        self.inner.state.lock().connection()
+    }
+
+    /// The status line to show at `now`, `None` while the remote is reachable and no write
+    /// waits for the budget.
+    pub fn status_text(&self, now: UnixSeconds) -> Option<String> {
+        let state = self.inner.state.lock();
+        match state.connection() {
+            Connection::Stopped { reason } => Some(reason),
+            Connection::Unreachable {
+                last_good: Some(at),
+                ..
+            } => Some(format!(
+                "remote unreachable, showing cache from {} ago",
+                age(at, now)
+            )),
+            Connection::Unreachable {
+                last_good: None, ..
+            } => Some("remote unreachable, no fetch succeeded yet".to_string()),
+            Connection::Reachable if state.budget_waiting => Some(BUDGET_WAITING.to_string()),
+            Connection::Reachable => None,
+        }
+    }
+
+    /// Refreshes `cache` and moves the connection with the result.
+    ///
+    /// A failed fetch (the error is a [`StateError`]) makes the connection `Unreachable`,
+    /// keeping the time it first became so. A failed import reached the remote, so it changes
+    /// nothing here; its error is returned all the same. After a good refresh,
+    /// `definitions_handoff` is asked for the handoff number of the just fetched definitions
+    /// (`None` when it cannot tell), which stops or un-stops the controller (see
+    /// [`Self::observe_handoff`]); then the connection is `Reachable` unless stopped.
+    pub async fn refresh(
+        &self,
+        cache: &Cache,
+        definitions_handoff: impl FnOnce() -> Option<u64>,
+    ) -> Result<CacheRefresh> {
+        let _refreshing = self.inner.refreshing.lock().await;
+        let refreshed = cache.refresh().await;
+        let now = self.inner.config.clock.now();
+        match refreshed {
+            Ok(refreshed) => {
+                let definitions = definitions_handoff();
+                let mut state = self.inner.state.lock();
+                state.unreachable_since = None;
+                state.last_good = Some(now);
+                if let Some(definitions) = definitions {
+                    self.inner.observe(&mut state, definitions);
+                }
+                self.inner.settle(&mut state);
+                Ok(refreshed)
+            }
+            Err(error) => {
+                if error.downcast_ref::<StateError>().is_some() {
+                    self.inner.mark_unreachable(now);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Compares the handoff number the project's definitions name with this engine's: a
+    /// higher one stops the controller (and stores the marker), an equal one clears a stop.
+    /// [`Self::refresh`] calls it after each good refresh; call it on open with the definitions
+    /// as read.
+    pub fn observe_handoff(&self, definitions: u64) {
+        let mut state = self.inner.state.lock();
+        self.inner.observe(&mut state, definitions);
+        self.inner.settle(&mut state);
+    }
+
+    /// Runs the remote write `op`, unless the remote cannot be used now.
+    ///
+    /// While `Unreachable` it answers [`StateError::RemoteUnreachable`] and while `Stopped`
+    /// [`StateError::HandedOver`], without calling `op`. Otherwise it takes a slot of the write
+    /// budget, waiting for one when the minute's budget is spent (and checking the connection
+    /// again after the wait); the check and the slot are taken together, and `op` starts right
+    /// after, so `op` never starts once the connection left `Reachable`. An `op` that fails
+    /// with `RemoteUnreachable` makes the connection `Unreachable`.
+    pub async fn write<T, F, Fut>(&self, op: F) -> Result<T, StateError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, StateError>>,
+    {
+        self.reserve().await?;
+        let result = op().await;
+        if let Err(StateError::RemoteUnreachable(_)) = &result {
+            self.inner.mark_unreachable(self.inner.config.clock.now());
+        }
+        result
+    }
+
+    /// Takes a slot of the write budget for a write starting now, waiting for one if need be.
+    async fn reserve(&self) -> Result<(), StateError> {
+        let inner = &self.inner;
+        let _reserving = inner.reserving.lock().await;
+        let budget = inner.config.max_writes_per_minute.max(1) as usize;
+        loop {
+            let wait = {
+                let mut state = inner.state.lock();
+                inner.usable(&state)?;
+                let now = inner.config.clock.now();
+                while state
+                    .writes
+                    .front()
+                    .is_some_and(|start| start + BUDGET_WINDOW_SECONDS <= now)
+                {
+                    state.writes.pop_front();
+                }
+                match state.writes.front().copied() {
+                    Some(oldest) if state.writes.len() >= budget => {
+                        state.budget_waiting = true;
+                        Duration::from_secs(oldest + BUDGET_WINDOW_SECONDS - now)
+                    }
+                    _ => {
+                        state.writes.push_back(now);
+                        return Ok(());
+                    }
+                }
+            };
+            let _waiting = BudgetWaiting(inner);
+            inner.config.waiter.wait(wait).await;
+        }
+    }
+}
+
+/// Clears the budget status when a wait for the budget ends, or is dropped.
+struct BudgetWaiting<'a>(&'a Inner);
+
+impl Drop for BudgetWaiting<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().budget_waiting = false;
+    }
+}
+
+impl Inner {
+    /// The error a write gets in `state`, if any.
+    fn usable(&self, state: &State) -> Result<(), StateError> {
+        if let Some(theirs) = state.stopped {
+            Err(StateError::HandedOver {
+                ours: self.config.handoff,
+                theirs,
+            })
+        } else if state.unreachable_since.is_some() {
+            Err(unreachable())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn mark_unreachable(&self, now: UnixSeconds) {
+        let mut state = self.state.lock();
+        if state.unreachable_since.is_none() {
+            state.unreachable_since = Some(now);
+        }
+        self.settle(&mut state);
+    }
+
+    /// Stops on a higher handoff number, un-stops on this engine's own, and stores the change.
+    fn observe(&self, state: &mut State, definitions: u64) {
+        let ours = self.config.handoff;
+        let stopped = if definitions > ours {
+            Some(definitions)
+        } else if definitions == ours {
+            None
+        } else {
+            log::warn!(
+                "the definitions of project {} name handoff {definitions}, below this engine's {ours}",
+                self.config.project_id
+            );
+            return;
+        };
+        if state.stopped == stopped {
+            return;
+        }
+        state.stopped = stopped;
+        let stored = self.config.writer.transact(|tx| match stopped {
+            Some(theirs) => {
+                let marker = toml::Value::try_from(StoppedMarker { ours, theirs })
+                    .context("serializing the stopped marker")?;
+                tx.authority_kv().put(STOPPED_KEY, marker)
+            }
+            None => tx.authority_kv().delete(STOPPED_KEY),
+        });
+        if let Err(error) = stored {
+            log::error!(
+                "storing the stop of project {} failed: {error:#}",
+                self.config.project_id
+            );
+        }
+    }
+
+    /// Holds new work in every source when the state left `Reachable`, releases it when it
+    /// came back; does nothing otherwise. Sources are called under the state lock, so they
+    /// must not call back into the controller.
+    fn settle(&self, state: &mut State) {
+        let hold = state.connection() != Connection::Reachable;
+        if hold == state.held {
+            return;
+        }
+        state.held = hold;
+        let project = &self.config.project_id;
+        for source in &self.config.sources {
+            let called = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                if hold {
+                    source.hold_new_work(project);
+                } else {
+                    source.release_new_work(project);
+                }
+            }));
+            if called.is_err() {
+                log::error!(
+                    "the activity source {} panicked when asked to {} new work",
+                    source.name(),
+                    if hold { "hold" } else { "release" }
+                );
+            }
+        }
+    }
+}
