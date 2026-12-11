@@ -53,6 +53,7 @@ fn phase_level(tree: &bongos_work_model::store::WorkTree, graph: bool) -> Level 
             fade: TimeDelta::days(365),
             stale: TimeDelta::days(365),
             graph,
+            repositories: &BTreeMap::new(),
         },
     )
 }

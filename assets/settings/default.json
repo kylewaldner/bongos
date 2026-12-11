@@ -2703,7 +2703,7 @@
     // "scratch_write_file", "scratch_overwrite", "notes_list", "notes_title", "notes_url",
     // "notes_scope", "notes_default", "notes_delete",
     // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
-    // "notion_confirm", "notion_new_page".
+    // "notion_confirm", "notion_new_page", "setup_repository_path".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2748,7 +2748,8 @@
       "notion_pull",
       "notion_push",
       "notion_confirm",
-      "notion_new_page"
+      "notion_new_page",
+      "setup_repository_path"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -3039,6 +3040,11 @@
       // asking. The default is "ask". A project can only tighten this.
       "unsandboxed": "ask",
     },
+  },
+  "setup": {
+    // Whether the first-run setup screen can show on a first start, and whether the setup
+    // actions and General Settings are available. Set to false to turn them all off.
+    "enabled": true,
   },
   "scratch": {
     // Whether scratch notes are on. While it is off, the scratch commands are hidden and only

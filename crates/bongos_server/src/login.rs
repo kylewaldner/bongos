@@ -333,6 +333,7 @@ async fn offer_login(
         log::error!("could not ask about starting at login: {error:#}");
         return;
     }
+    log::info!("start at login: asked");
     // A window closed without an answer leaves the question for the next start.
     let Ok(yes) = answered.await else {
         return;

@@ -350,6 +350,9 @@ pub struct SettingsContent {
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
 
+    /// Settings for first-run setup: the screen that asks for a keymap, a prompt style and
+    /// repositories on the first start.
+    pub setup: Option<SetupSettingsContent>,
     /// Settings for signed, verifiable person approvals of changes.
     pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
 
@@ -1840,6 +1843,16 @@ pub struct ScratchSettingsContent {
     ///
     /// Default: 1000
     pub autosave_delay: Option<u64>,
+}
+
+/// Settings for first-run setup.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SetupSettingsContent {
+    /// Whether the first-run setup screen can show on a first start.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
 }
 
 /// Settings for task notes.
@@ -3372,6 +3385,30 @@ mod base_keymap_tests {
         for name in names {
             assert!(schema.contains(name), "{name} missing from {schema}");
         }
+    }
+}
+
+#[cfg(test)]
+mod setup_settings_tests {
+    use super::SettingsContent;
+
+    #[test]
+    fn setup_enabled_parses_and_is_unset_when_absent() {
+        let content: SettingsContent =
+            serde_json::from_str(r#"{ "setup": { "enabled": true } }"#).unwrap();
+        assert_eq!(content.setup.and_then(|setup| setup.enabled), Some(true));
+
+        let content: SettingsContent = serde_json::from_str(r#"{ "setup": {} }"#).unwrap();
+        assert_eq!(content.setup.and_then(|setup| setup.enabled), None);
+
+        let content: SettingsContent = serde_json::from_str("{}").unwrap();
+        assert!(content.setup.is_none());
+        assert!(
+            !content
+                .setup
+                .and_then(|setup| setup.enabled)
+                .unwrap_or(false)
+        );
     }
 }
 

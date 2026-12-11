@@ -255,6 +255,7 @@ impl VsCodeSettings {
             review: None,
             diagram: None,
             confinement: None,
+            setup: None,
             approval_integrity: None,
             modeline_lines: None,
             feature_flags: None,
