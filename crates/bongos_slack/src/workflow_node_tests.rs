@@ -1069,16 +1069,41 @@ async fn a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_
     }
     world.add(&read_200(), false);
     world.drive(cx);
+    // The runtime retries a failed read, so the step's own end is its first try's finish,
+    // with the history calls counted when it came in.
+    let mut first_try = None;
     for _ in 0..12 {
         cx.executor().advance_clock(Duration::from_secs(60));
         world.drive(cx);
+        if first_try.is_none() {
+            first_try = first_try_failure(&world, "read")
+                .map(|failure| (failure, history_calls(world.fake())));
+        }
     }
 
-    let state = world.state();
-    let finished = state.last_finish(&NodeKey::new("read", 1)).unwrap();
-    let failure = finished.failure.clone().expect("the read fails");
+    let (failure, calls) = first_try.expect("the first try of the read fails");
     assert_eq!(failure.reason, FailureReason::ServiceUnavailable);
     assert!(failure.detail.contains("rate limit"), "{}", failure.detail);
     // Five minutes of waiting allow five limits; the sixth ends the step.
-    assert_eq!(history_calls(world.fake()), 11);
+    assert_eq!(calls, 11);
+}
+
+/// The failure try 1 of `node` finished with, once it has finished.
+fn first_try_failure(world: &World, node: &str) -> Option<Failure> {
+    let key = NodeKey::new(node, 1);
+    world
+        .runtime
+        .events(RUN)
+        .unwrap()
+        .iter()
+        .find_map(|event| match event {
+            Event::NodeFinished {
+                key: finished,
+                try_number: 1,
+                failure,
+                ..
+            } if *finished == key => Some(failure.clone()),
+            _ => None,
+        })
+        .map(|failure| failure.expect("try 1 fails"))
 }
