@@ -29,6 +29,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_keymap_naming_old_scheme_action_loads(cx: &mut App) {
+        let content = r#"[{ "bindings": { "ctrl-alt-shift-r": "cli::RegisterZedScheme" } }]"#;
+        let key_bindings = match settings::KeymapFile::load(content, cx) {
+            settings::KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+            other => panic!("expected Success, got {other:?}"),
+        };
+        assert_eq!(key_bindings.len(), 1);
+        assert!(key_bindings[0].action().partial_eq(&RegisterBongosScheme));
+    }
+
+    #[gpui::test]
     fn test_register_zed_scheme_alias_builds_current_action(cx: &mut App) {
         let action = cx
             .build_action("cli::RegisterZedScheme", None)
