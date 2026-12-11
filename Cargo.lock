@@ -2923,7 +2923,6 @@ dependencies = [
  "menu",
  "picker",
  "project",
- "remote_connection",
  "settings",
  "tab_switcher",
  "theme",
@@ -3816,16 +3815,6 @@ dependencies = [
  "once_cell",
  "rustix 1.1.2",
  "winx",
-]
-
-[[package]]
-name = "cargo_toml"
-version = "0.21.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5fbd1fe9db3ebf71b89060adaf7b0504c2d6a425cf061313099547e382c2e472"
-dependencies = [
- "serde",
- "toml 0.8.23",
 ]
 
 [[package]]
@@ -6783,7 +6772,6 @@ dependencies = [
  "pretty_assertions",
  "project",
  "project_panel",
- "remote_connection",
  "serde",
  "serde_json",
  "settings",
@@ -13224,7 +13212,6 @@ dependencies = [
  "pretty_assertions",
  "project",
  "rayon",
- "remote_connection",
  "schemars 1.0.4",
  "search",
  "serde",
@@ -13838,7 +13825,6 @@ dependencies = [
  "picker",
  "project",
  "remote",
- "remote_connection",
  "serde_json",
  "settings",
  "ui",
@@ -14018,107 +14004,6 @@ dependencies = [
  "urlencoding",
  "util",
  "which 6.0.3",
-]
-
-[[package]]
-name = "remote_connection"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "askpass",
- "auto_update",
- "futures 0.3.32",
- "gpui",
- "log",
- "markdown",
- "menu",
- "release_channel",
- "remote",
- "semver",
- "settings",
- "theme_settings",
- "ui",
- "ui_input",
- "workspace",
-]
-
-[[package]]
-name = "remote_server"
-version = "0.1.0"
-dependencies = [
- "acp_thread",
- "action_log",
- "agent",
- "agent-client-protocol",
- "anyhow",
- "askpass",
- "async-channel 2.5.0",
- "bongos_net",
- "cargo_toml",
- "clap",
- "client",
- "clock",
- "collections",
- "crash-handler",
- "crashes",
- "dap_adapters",
- "debug_adapter_extension",
- "editor",
- "env_logger 0.11.8",
- "extension",
- "extension_host",
- "fork",
- "fs",
- "futures 0.3.32",
- "git",
- "git_hosting_providers",
- "gpui",
- "gpui_platform",
- "gpui_tokio",
- "http_client",
- "image",
- "json_schema_store",
- "language",
- "language_extension",
- "language_model",
- "languages",
- "libc",
- "log",
- "lsp",
- "minidumper",
- "net",
- "node_runtime",
- "paths",
- "pretty_assertions",
- "project",
- "proto",
- "rayon",
- "release_channel",
- "remote",
- "reqwest_client",
- "rpc",
- "rust-embed",
- "semver",
- "serde",
- "serde_json",
- "settings",
- "shellexpand",
- "smol",
- "sysinfo 0.37.2",
- "task",
- "telemetry",
- "tempfile",
- "theme",
- "theme_settings",
- "thiserror 2.0.17",
- "toml 0.8.23",
- "unindent",
- "util",
- "uuid",
- "watch",
- "windows 0.61.3",
- "worktree",
- "zlog",
 ]
 
 [[package]]

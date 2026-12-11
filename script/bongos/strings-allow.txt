@@ -149,8 +149,6 @@ crates/remote/src/transport.rs 2 pending-step-15: remote transport docs link
 crates/remote/src/transport/docker.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
 crates/remote/src/transport/ssh.rs 5 pending-step-15: remote transport docs link; remote-server temp names and env test stay
 crates/remote/src/transport/wsl.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
-crates/remote_server/build.rs 1 pending-step-10: the remote_server crate is deleted
-crates/remote_server/src/server.rs 7 pending-step-10: the remote_server crate is deleted
 crates/reqwest_client/src/reqwest_client.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/sandbox/src/linux_bubblewrap.rs 28 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/macos_seatbelt.rs 5 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
