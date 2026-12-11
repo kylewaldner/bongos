@@ -1,4 +1,4 @@
-use bongos_diagram_model::{CodeBinding, DiagramKind, DiagramMeta};
+use bongos_diagram_model::{DiagramKind, DiagramMeta};
 
 use super::*;
 
@@ -373,4 +373,64 @@ fn group_nodes_are_not_boxes() {
     assert!(to_edits(&add_box("g", "Cache", None), &diagram).is_empty());
     assert!(to_edits(&add_edge("a", "g", None), &diagram).is_empty());
     assert!(to_edits(&set_kind("g", "db"), &diagram).is_empty());
+}
+
+#[test]
+fn candidates_already_on_the_canvas_are_removed() {
+    let mut diagram = review();
+    // `a` is titled "Parser" and bound to `charge`.
+    diagram.nodes[0].bongos = Some(NodeMeta {
+        code: Some(binding("charge")),
+        ..NodeMeta::default()
+    });
+    let found = candidates(
+        CandidateOrigin::CallHierarchy,
+        &["charge", "Lexer", "invoice"],
+    );
+    let left = remove_on_canvas(found, &diagram);
+    assert_eq!(left.origin, CandidateOrigin::CallHierarchy);
+    assert_eq!(left.items, vec![candidate("invoice")]);
+
+    let all_on_canvas = candidates(CandidateOrigin::References, &["charge", "Lexer"]);
+    let left = remove_on_canvas(all_on_canvas, &diagram);
+    assert!(left.items.is_empty());
+    assert_eq!(left.origin, CandidateOrigin::ModelOnly);
+}
+
+#[test]
+fn one_candidate_makes_a_bound_box_with_no_model() {
+    let diagram = review();
+    let one = candidates(CandidateOrigin::CallHierarchy, &["invoice"]);
+    let proposal = single_candidate(&one, "a").unwrap();
+    assert_eq!(
+        proposal.op,
+        SuggestOp::AddBox {
+            anchor: "a".into(),
+            title: "invoice".into(),
+            kind: None,
+            edge_label: Some("calls".into()),
+            binding: Some(candidate("invoice")),
+        }
+    );
+    // It passes validation as a model's pick would.
+    assert_eq!(
+        validate(vec![proposal.clone()], &diagram, Some(&one)),
+        vec![proposal]
+    );
+
+    let mut unlabeled = one;
+    unlabeled.items[0].label = None;
+    let proposal = single_candidate(&unlabeled, "a").unwrap();
+    assert!(matches!(
+        proposal.op,
+        SuggestOp::AddBox { edge_label: Some(label), .. } if label == SINGLE_CANDIDATE_LABEL
+    ));
+
+    let two = candidates(CandidateOrigin::CallHierarchy, &["invoice", "ledger"]);
+    assert_eq!(single_candidate(&two, "a"), None);
+    let model_only = Candidates {
+        origin: CandidateOrigin::ModelOnly,
+        items: vec![candidate("invoice")],
+    };
+    assert_eq!(single_candidate(&model_only, "a"), None);
 }

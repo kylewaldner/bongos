@@ -8,8 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use bongos_diagram_model::{CodeBinding, NodeMeta};
 use bongos_diagram_model::{Diagram, Direction, Node, NodeType, render};
-use bongos_suggest_model::types::{Proposal, SuggestOp, SuggestReply, SuggestRequest};
+use bongos_suggest_model::accept::CallBudget;
+use bongos_suggest_model::types::{
+    CandidateOrigin, CandidateRef, Candidates, Proposal, SuggestOp, SuggestReply, SuggestRequest,
+};
 use bongos_work::{WorkDirs, WorkSettings, WorkStore};
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::{PersonAtKeyboard, layout};
@@ -24,7 +28,7 @@ use gpui::{
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use super::{FAILED_NOTE, KVP_NAMESPACE, OFF, PAUSED, calls, diagram_key, is_on, is_paused};
+use super::{FAILED_NOTE, KVP_NAMESPACE, OFF, PAUSED, diagram_key, is_on, is_paused};
 use crate::DiagramSettings;
 use crate::actions::{ClearSelection, ToggleSuggestions};
 use crate::freeform::commit::commit;
@@ -32,7 +36,10 @@ use crate::store::DiagramStore;
 use crate::store::artifacts::describe_with;
 use crate::store::disk::canvas_path;
 use crate::store::edit::DiagramEdit;
-use crate::suggest::{GlobalSuggester, Suggester, suggest_status};
+use crate::suggest::{
+    CandidateSource, GlobalCandidateSource, GlobalSuggester, Suggester, suggest_status,
+    update_suggest_status,
+};
 use crate::view::{DiagramView, ViewRow};
 
 const IDLE: Duration = Duration::from_millis(600);
@@ -51,6 +58,9 @@ struct FakeState {
     requests: Vec<SuggestRequest>,
     held: Vec<oneshot::Sender<Result<SuggestReply>>>,
     mode: Option<Mode>,
+    /// Set, the fake keeps one call count and spend for the app as a session does: it refuses
+    /// at the cap and writes the count to the status.
+    budget: Option<CallBudget>,
 }
 
 #[derive(Clone, Default)]
@@ -78,6 +88,14 @@ impl Suggester for Fake {
     fn suggest(&self, req: SuggestRequest, cx: &mut App) -> Task<Result<SuggestReply>> {
         let mut state = self.0.lock().unwrap();
         state.requests.push(req);
+        if let Some(budget) = state.budget.as_mut() {
+            if budget.cap_reached() {
+                return Task::ready(Err(anyhow!("the session reached its call cap")));
+            }
+            budget.record_call(0.25);
+            let budget = budget.clone();
+            update_suggest_status(cx, |status| budget.fill_status(status));
+        }
         match state.mode.clone().unwrap_or(Mode::Hold) {
             Mode::Reply(reply) => Task::ready(Ok(reply)),
             Mode::Fail => Task::ready(Err(anyhow!("the model process exited"))),
@@ -149,6 +167,77 @@ fn fake(cx: &mut TestAppContext, mode: Mode) -> Fake {
     let suggester: Arc<dyn Suggester> = Arc::new(fake.clone());
     cx.update(|cx| cx.set_global(GlobalSuggester(suggester)));
     fake
+}
+
+/// Registers a fake suggester that keeps one call count and spend for the app, as the session
+/// does, capped at `cap`, and returns it.
+fn session_fake(cx: &mut TestAppContext, mode: Mode, cap: u32) -> Fake {
+    let fake = fake(cx, mode);
+    fake.0.lock().unwrap().budget = Some(CallBudget::new(cap));
+    fake
+}
+
+/// A candidate source answering every lookup with `items` from the call hierarchy, counting the
+/// lookups.
+#[derive(Clone, Default)]
+struct FakeCandidates(Arc<Mutex<(Vec<CandidateRef>, usize)>>);
+
+impl CandidateSource for FakeCandidates {
+    fn candidates(
+        &self,
+        _project: WeakEntity<project::Project>,
+        _binding: CodeBinding,
+        _cx: &mut App,
+    ) -> Task<Candidates> {
+        let mut state = self.0.lock().unwrap();
+        state.1 += 1;
+        Task::ready(Candidates {
+            origin: CandidateOrigin::CallHierarchy,
+            items: state.0.clone(),
+        })
+    }
+}
+
+fn fake_candidates(cx: &mut TestAppContext, items: Vec<CandidateRef>) -> FakeCandidates {
+    let source = FakeCandidates(Arc::new(Mutex::new((items, 0))));
+    let global: Arc<dyn CandidateSource> = Arc::new(source.clone());
+    cx.update(|cx| cx.set_global(GlobalCandidateSource(global)));
+    source
+}
+
+fn code(symbol: &str) -> CodeBinding {
+    CodeBinding {
+        path: "src/billing.kt".into(),
+        start_line: 1,
+        end_line: 5,
+        symbol: Some(symbol.into()),
+        snippet: None,
+        state: None,
+        proposal: None,
+        extra: Default::default(),
+    }
+}
+
+fn candidate(title: &str) -> CandidateRef {
+    CandidateRef {
+        title: title.into(),
+        binding: Some(code(title)),
+        label: Some("calls".into()),
+    }
+}
+
+/// Binds the box `a` of the review diagram `flow` to `charge` and the box `b` to `refund`.
+fn bind_boxes(task: &Path) {
+    let mut diagram = Diagram::default();
+    diagram.nodes = vec![boxed("a", 0), boxed("b", 220), boxed("c", 440)];
+    for (id, symbol) in [("a", "charge"), ("b", "refund")] {
+        let node = diagram.nodes.iter_mut().find(|node| node.id == id).unwrap();
+        node.bongos = Some(NodeMeta {
+            code: Some(code(symbol)),
+            ..NodeMeta::default()
+        });
+    }
+    write(&canvas_path(task, "flow"), &render(&diagram));
 }
 
 fn write(path: &Path, text: &str) {
@@ -308,7 +397,7 @@ fn saved(view: &Entity<DiagramView>, cx: &mut TestAppContext) -> Option<String> 
 #[gpui::test]
 async fn a_selection_left_idle_asks_once_and_the_reply_shows_a_ghost(cx: &mut TestAppContext) {
     init(cx, false);
-    let fake = fake(cx, Mode::Reply(reply(vec![add_edge("a", "b")])));
+    let fake = session_fake(cx, Mode::Reply(reply(vec![add_edge("a", "b")])), 300);
     let temp = TempDir::new().unwrap();
     let (task, work) = seeded(cx, &temp, false, |_| {}).await;
     let store = store(cx, &temp);
@@ -476,10 +565,71 @@ async fn twenty_ignored_suggestions_pause_that_diagram_only(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn the_call_cap_stops_requests(cx: &mut TestAppContext) {
+async fn the_session_spend_stays_in_the_status_after_a_shown_reply(cx: &mut TestAppContext) {
     init(cx, false);
-    set_call_cap(cx, 2);
-    let fake = fake(cx, Mode::Reply(reply(vec![add_edge("a", "b")])));
+    let fake = session_fake(cx, Mode::Reply(reply(vec![add_edge("a", "b")])), 300);
+    let temp = TempDir::new().unwrap();
+    let (task, work) = seeded(cx, &temp, false, |_| {}).await;
+    let store = store(cx, &temp);
+    let view = open(cx, &task, "flow", &store, &work);
+
+    for id in ["a", "b"] {
+        select(&view, id, cx);
+        idle(cx);
+        assert!(showing(&view, cx));
+    }
+    assert_eq!(fake.calls(), 2);
+    let status = cx.update(|cx| suggest_status(cx));
+    assert_eq!((status.calls, status.call_cap), (2, 300));
+    assert!(
+        (status.spend_usd - 0.5).abs() < 1e-9,
+        "{}",
+        status.spend_usd
+    );
+
+    // A reply from the cache, and the switch, leave the session's count alone too.
+    select(&view, "a", cx);
+    idle(cx);
+    assert!(showing(&view, cx));
+    view.update(cx, |view, cx| super::super::commands::toggle(view, cx));
+    cx.run_until_parked();
+    let status = cx.update(|cx| suggest_status(cx));
+    assert_eq!((status.calls, status.call_cap), (2, 300));
+    assert!(
+        (status.spend_usd - 0.5).abs() < 1e-9,
+        "{}",
+        status.spend_usd
+    );
+}
+
+#[gpui::test]
+async fn the_session_cap_holds_across_diagrams(cx: &mut TestAppContext) {
+    init(cx, false);
+    let fake = session_fake(cx, Mode::Reply(reply(vec![add_edge("a", "b")])), 2);
+    let temp = TempDir::new().unwrap();
+    let (task, work) = seeded(cx, &temp, false, |_| {}).await;
+    let store = store(cx, &temp);
+    let flow = open(cx, &task, "flow", &store, &work);
+    let other = open(cx, &task, "other", &store, &work);
+
+    select(&flow, "a", cx);
+    idle(cx);
+    select(&other, "b", cx);
+    idle(cx);
+    assert!(showing(&other, cx));
+    select(&other, "c", cx);
+    idle(cx);
+    assert!(!showing(&other, cx), "the session refused the third call");
+    assert_eq!(fake.calls(), 3);
+    let status = cx.update(|cx| suggest_status(cx));
+    assert_eq!((status.calls, status.call_cap), (2, 2), "cap reached");
+}
+
+#[gpui::test]
+async fn refused_requests_cost_a_diagram_nothing(cx: &mut TestAppContext) {
+    init(cx, false);
+    set_call_cap(cx, 1);
+    let fake = fake(cx, Mode::Fail);
     let temp = TempDir::new().unwrap();
     let (task, work) = seeded(cx, &temp, false, |_| {}).await;
     let store = store(cx, &temp);
@@ -489,11 +639,91 @@ async fn the_call_cap_stops_requests(cx: &mut TestAppContext) {
         select(&view, id, cx);
         idle(cx);
     }
-    assert_eq!(fake.calls(), 2);
-    assert!(!showing(&view, cx));
-    assert_eq!(view.update(cx, |view, cx| calls(view, cx)), 2);
+    assert_eq!(
+        fake.calls(),
+        3,
+        "the scheduler leaves the cap to the suggester"
+    );
     let status = cx.update(|cx| suggest_status(cx));
-    assert_eq!((status.calls, status.call_cap), (2, 2));
+    assert_eq!((status.calls, status.call_cap), (0, 0));
+
+    fake.set_mode(Mode::Reply(reply(vec![add_edge("a", "b")])));
+    select(&view, "a", cx);
+    idle(cx);
+    assert_eq!(fake.calls(), 4);
+    assert!(showing(&view, cx));
+}
+
+#[gpui::test]
+async fn one_candidate_left_shows_its_box_with_no_model_call(cx: &mut TestAppContext) {
+    init(cx, false);
+    let fake = fake(cx, Mode::Reply(reply(vec![add_edge("a", "c")])));
+    let source = fake_candidates(cx, vec![candidate("invoice")]);
+    let temp = TempDir::new().unwrap();
+    let (task, work) = seeded(cx, &temp, false, bind_boxes).await;
+    let store = store(cx, &temp);
+    let view = open(cx, &task, "flow", &store, &work);
+
+    select(&view, "a", cx);
+    idle(cx);
+    assert_eq!(source.0.lock().unwrap().1, 1);
+    assert_eq!(fake.calls(), 0, "one candidate needs no model");
+    let current = view.read_with(cx, |view, _| view.ghosts().current().cloned());
+    assert_eq!(
+        current.map(|proposal| proposal.op),
+        Some(SuggestOp::AddBox {
+            anchor: "a".into(),
+            title: "invoice".into(),
+            kind: None,
+            edge_label: Some("calls".into()),
+            binding: Some(candidate("invoice")),
+        })
+    );
+    let status = cx.update(|cx| suggest_status(cx));
+    assert_eq!(status.origin, Some(CandidateOrigin::CallHierarchy));
+    assert!(!status.fetching);
+}
+
+#[gpui::test]
+async fn candidates_on_the_canvas_are_dropped_before_asking(cx: &mut TestAppContext) {
+    init(cx, false);
+    let fake = fake(cx, Mode::Reply(reply(vec![add_edge("a", "c")])));
+    // `refund` is bound to the box `b` and `Box c` is the title of the box `c`.
+    let source = fake_candidates(
+        cx,
+        vec![
+            candidate("refund"),
+            candidate("Box c"),
+            candidate("invoice"),
+            candidate("ledger"),
+        ],
+    );
+    let temp = TempDir::new().unwrap();
+    let (task, work) = seeded(cx, &temp, false, bind_boxes).await;
+    let store = store(cx, &temp);
+    let view = open(cx, &task, "flow", &store, &work);
+
+    select(&view, "a", cx);
+    idle(cx);
+    assert_eq!(fake.calls(), 1, "two candidates are left: the model picks");
+    let prompt = fake.request(0).prompt;
+    assert!(
+        prompt.contains("- \"invoice\"") && prompt.contains("- \"ledger\""),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("- \"refund\""), "{prompt}");
+    assert!(!prompt.contains("- \"Box c\""), "{prompt}");
+
+    // With `ledger` gone too, the one left needs no call.
+    source.0.lock().unwrap().0 = vec![
+        candidate("refund"),
+        candidate("Box c"),
+        candidate("invoice"),
+    ];
+    select(&view, "b", cx);
+    idle(cx);
+    assert_eq!(fake.calls(), 1);
+    assert!(showing(&view, cx));
 }
 
 #[gpui::test]

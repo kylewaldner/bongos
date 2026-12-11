@@ -7,6 +7,7 @@ use std::time::Duration;
 use bongos_diagram::suggest::CandidateSource;
 use bongos_diagram_model::CodeBinding;
 use bongos_suggest_model::types::{CandidateOrigin, CandidateRef, Candidates};
+use bongos_suggest_model::validate::same_code;
 use gpui::{App, Task, WeakEntity};
 use lsp::LanguageServer;
 use project::Project;
@@ -322,15 +323,6 @@ pub fn remove_bound(
             None => true,
         })
         .collect()
-}
-
-/// Whether two bindings name the same code: same file and symbol, or same file and lines.
-fn same_code(a: &CodeBinding, b: &CodeBinding) -> bool {
-    a.path == b.path
-        && match (&a.symbol, &b.symbol) {
-            (Some(x), Some(y)) => x == y,
-            _ => a.start_line == b.start_line && a.end_line == b.end_line,
-        }
 }
 
 /// Keeps the first of candidates that bind the same code.

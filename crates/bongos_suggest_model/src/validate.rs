@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use bongos_diagram_model::geometry::{self, Size};
 use bongos_diagram_model::layout::Rect;
 use bongos_diagram_model::{
-    Diagram, Direction, Edge, EdgeMeta, EdgeStyle, Kind, Node, NodeMeta, NodeType,
+    CodeBinding, Diagram, Direction, Edge, EdgeMeta, EdgeStyle, Kind, Node, NodeMeta, NodeType,
 };
 
 use crate::prompt::is_review;
@@ -150,6 +150,72 @@ fn resolve(
             Some(SuggestOp::SetKind { id, kind })
         }
     }
+}
+
+/// Whether two bindings name the same code: same file and symbol, or same file and lines.
+pub fn same_code(a: &CodeBinding, b: &CodeBinding) -> bool {
+    a.path == b.path
+        && match (&a.symbol, &b.symbol) {
+            (Some(x), Some(y)) => x == y,
+            _ => a.start_line == b.start_line && a.end_line == b.end_line,
+        }
+}
+
+/// `candidates` without the ones already on `diagram`: a candidate whose code a box is bound to,
+/// or whose title a box has. With none left the origin becomes [`CandidateOrigin::ModelOnly`].
+pub fn remove_on_canvas(mut candidates: Candidates, diagram: &Diagram) -> Candidates {
+    let bound: Vec<&CodeBinding> = diagram
+        .nodes
+        .iter()
+        .filter_map(|node| node.bongos.as_ref()?.code.as_ref())
+        .collect();
+    let titles: BTreeSet<String> = diagram
+        .nodes
+        .iter()
+        .map(|node| node.title().trim().to_string())
+        .filter(|title| !title.is_empty())
+        .collect();
+    candidates.items.retain(|item| {
+        let on_canvas = item
+            .binding
+            .as_ref()
+            .is_some_and(|binding| bound.iter().any(|other| same_code(binding, other)));
+        !on_canvas && !titles.contains(item.title.trim())
+    });
+    if candidates.items.is_empty() {
+        candidates.origin = CandidateOrigin::ModelOnly;
+    }
+    candidates
+}
+
+/// The label of the arrow to a lone candidate that has none.
+pub const SINGLE_CANDIDATE_LABEL: &str = "calls";
+
+/// The proposal for the one code candidate left, made without asking a model: a box for it
+/// beside `anchor`, joined by the candidate's label (`calls` when it has none). `None` unless
+/// exactly one candidate came from the code.
+pub fn single_candidate(candidates: &Candidates, anchor: &str) -> Option<Proposal> {
+    if candidates.origin == CandidateOrigin::ModelOnly {
+        return None;
+    }
+    let [candidate] = candidates.items.as_slice() else {
+        return None;
+    };
+    let label = candidate
+        .label
+        .clone()
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or_else(|| SINGLE_CANDIDATE_LABEL.to_string());
+    Some(Proposal {
+        op: SuggestOp::AddBox {
+            anchor: anchor.to_string(),
+            title: candidate.title.trim().to_string(),
+            kind: None,
+            edge_label: Some(label),
+            binding: Some(candidate.clone()),
+        },
+        why: None,
+    })
 }
 
 /// The candidate a review `AddBox` stands for: same title, and when the op names a binding, the

@@ -4,9 +4,11 @@
 //! same view replaces the waiting one, whose task fails). A request whose task is dropped before
 //! its turn is sent is never sent; one dropped while its turn is in flight runs to its `result`
 //! event (stream-json has no reliable way to stop a turn), and its reply is discarded but counted
-//! toward the call cap and the spend. The process is started on the first request, replaced when
-//! idle after `turns_per_process` turns (the conversation, and so each turn's cost, grows), shut
-//! down after ten minutes without a request, and killed when the session is dropped or bongos
+//! toward the call cap and the spend. The process is started when a diagram tab opens (or on the
+//! first request, when none is open or the first start failed), replaced when idle after
+//! `turns_per_process` turns (the conversation, and so each turn's cost, grows), kept while any
+//! diagram tab is open, shut down ten minutes after the last one closes (or after ten minutes
+//! without a request when none was ever open), and killed when the session is dropped or bongos
 //! quits. A process that dies (or answers nothing within [`TURN_TIMEOUT`]) fails its turn; the
 //! next request starts another after a backoff of 1, 4 and 16 seconds, and after three failed
 //! restarts in a row the session stops and says so in the status.
@@ -46,7 +48,7 @@ use crate::process::{
     parse_result_line, turn_id, user_turn_line,
 };
 
-/// How long the process may sit without a request before it is shut down.
+/// How long the process may sit idle with no diagram open before it is shut down.
 pub const IDLE_SHUTDOWN: Duration = Duration::from_secs(10 * 60);
 /// The waits before the first, second and third restart after a failure; after the third
 /// restart fails too the session stops.
@@ -177,6 +179,10 @@ struct Shared {
     status_notes: u32,
     discarded: u32,
     next_turn: u64,
+    /// Diagram tabs open now.
+    open_diagrams: u32,
+    /// A process should be started while idle, before any request.
+    warm: bool,
 }
 
 impl Shared {
@@ -215,7 +221,8 @@ impl ClaudeSession {
         )
     }
 
-    /// A session starting processes through `host`. Nothing is started until the first request.
+    /// A session starting processes through `host`. Nothing is started until a diagram opens or
+    /// the first request comes.
     pub fn new(
         config: SessionConfig,
         host: Rc<dyn ProcessHost>,
@@ -233,6 +240,8 @@ impl ClaudeSession {
             status_notes: 0,
             discarded: 0,
             next_turn: 1,
+            open_diagrams: 0,
+            warm: false,
         }));
         let (wake, woken) = mpsc::unbounded();
         let task = cx.spawn({
@@ -273,12 +282,14 @@ impl ClaudeSession {
         self.shared.borrow().status_notes
     }
 
-    /// Queues `req`, or says at once why it cannot be served.
-    fn admit(
-        &self,
-        req: SuggestRequest,
-        cx: &mut App,
-    ) -> Result<oneshot::Receiver<Result<SuggestReply>>> {
+    /// Diagram tabs open now.
+    pub fn open_diagrams(&self) -> u32 {
+        self.shared.borrow().open_diagrams
+    }
+
+    /// Asks the gate whether Claude can be used, keeping the program to start and putting one
+    /// note in the status when it cannot.
+    fn check_gate(&self, cx: &mut App) -> Result<()> {
         let gate = (self.gate)(cx);
         let mut shared = self.shared.borrow_mut();
         match gate {
@@ -293,7 +304,7 @@ impl ClaudeSession {
                         status.note = Some(status_note);
                     });
                 }
-                return Err(anyhow!(note));
+                Err(anyhow!(note))
             }
             Ok(program) => {
                 if shared.refusal.take().is_some() {
@@ -304,8 +315,19 @@ impl ClaudeSession {
                     });
                 }
                 shared.launch = Some(program);
+                Ok(())
             }
         }
+    }
+
+    /// Queues `req`, or says at once why it cannot be served.
+    fn admit(
+        &self,
+        req: SuggestRequest,
+        cx: &mut App,
+    ) -> Result<oneshot::Receiver<Result<SuggestReply>>> {
+        self.check_gate(cx)?;
+        let mut shared = self.shared.borrow_mut();
         if let Some(note) = &shared.stopped {
             return Err(anyhow!(note.clone()));
         }
@@ -351,6 +373,27 @@ impl Suggester for ClaudeSession {
             }),
         }
     }
+
+    fn diagram_opened(&self, cx: &mut App) {
+        let usable = self.check_gate(cx).is_ok();
+        let mut shared = self.shared.borrow_mut();
+        shared.open_diagrams += 1;
+        if usable && shared.stopped.is_none() && !shared.budget.cap_reached() {
+            shared.warm = true;
+        }
+        drop(shared);
+        self.wake.unbounded_send(()).ok();
+    }
+
+    fn diagram_closed(&self) {
+        let mut shared = self.shared.borrow_mut();
+        shared.open_diagrams = shared.open_diagrams.saturating_sub(1);
+        if shared.open_diagrams == 0 {
+            shared.warm = false;
+        }
+        drop(shared);
+        self.wake.unbounded_send(()).ok();
+    }
 }
 
 /// The process in use.
@@ -383,22 +426,59 @@ async fn drive(
         let next = shared.borrow_mut().next_job();
         let Some(job) = next else {
             publish(&shared, false, &cx);
-            let (turns_per_process, idle_shutdown) = {
+            let (turns_per_process, idle_shutdown, open_diagrams) = {
                 let shared = shared.borrow();
-                (shared.config.turns_per_process, shared.config.idle_shutdown)
+                (
+                    shared.config.turns_per_process,
+                    shared.config.idle_shutdown,
+                    shared.open_diagrams,
+                )
             };
             if live
                 .as_ref()
                 .is_some_and(|live| live.turns >= turns_per_process)
             {
-                // Replaced while idle; the next request starts a fresh conversation.
+                // Replaced while idle with a fresh conversation, at once while a diagram is open.
                 live = None;
+                if open_diagrams > 0 {
+                    shared.borrow_mut().warm = true;
+                }
+            }
+            let warm = std::mem::take(&mut shared.borrow_mut().warm);
+            if live.is_none() && warm && failures == 0 && refusal(&shared).is_none() {
+                // A diagram opened: the process starts now so the first turn does not wait.
+                let model = shared.borrow().config.model.clone();
+                match start(&shared, host.as_ref(), &model) {
+                    Ok(io) => {
+                        live = Some(Live {
+                            io,
+                            model,
+                            turns: 0,
+                            last_total: 0.0,
+                        });
+                    }
+                    Err(error) => {
+                        log::warn!("diagram suggestions: {error:#}");
+                        failures += 1;
+                        stop_if_exhausted(&shared, failures, &cx);
+                    }
+                }
+                continue;
             }
             let idle = match live.as_mut() {
                 None => match woken.next().await {
                     Some(()) => Idle::Woken,
                     None => Idle::Closed,
                 },
+                // The idle shutdown counts from the last diagram closing.
+                Some(process) if open_diagrams > 0 => {
+                    wait_idle(
+                        process,
+                        &mut woken,
+                        futures::future::pending().boxed_local(),
+                    )
+                    .await
+                }
                 Some(process) => wait_idle(process, &mut woken, timer.sleep(idle_shutdown)).await,
             };
             match idle {

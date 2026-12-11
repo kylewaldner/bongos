@@ -526,7 +526,7 @@ impl DiagramView {
             store,
             project,
             ghosts: GhostState::default(),
-            suggest: Default::default(),
+            suggest: crate::suggest::schedule::State::opened(cx),
             diagram: None,
             load_error: None,
             scene: Rc::new(CanvasScene::default()),
