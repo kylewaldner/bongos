@@ -353,6 +353,8 @@ pub fn confirm(
         summary_title(slug),
         summary,
         move |workspace, window, cx| {
+            // Logged once the pick has focus, so a driver can wait for it before typing.
+            let asked = format!("publish summary question open: {prompt}");
             bongos_work::pick(
                 workspace,
                 prompt,
@@ -364,6 +366,7 @@ pub fn confirm(
                 window,
                 cx,
             );
+            log::info!("{asked}");
         },
         window,
         cx,
