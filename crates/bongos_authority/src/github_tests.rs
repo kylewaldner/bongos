@@ -1,0 +1,701 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use anyhow::Result;
+use bongos_project_repo::{
+    AUTHORITY_NAMESPACE, ActivitySource, AuthorityOpen, AuthoritySettings, AuthoritySystem,
+    AuthoritySystems, BackupMode, BackupOptions, EngineEnvironment, Git, Identity, LandingRoute,
+    Location, ProjectRepo, ProjectValueOverrides, RecordWrite, RefSwap, RemoteRestore, RetryWaiter,
+    SharedWrites, StateApplyHooks, StateError, StateExporter, StateHandle, StateRead, StateStore,
+    StateTx, StateWriter,
+};
+use bongos_project_repo_model::DefinitionTree;
+use bongos_project_repo_model::authority::{
+    EngineId, LockRecord, Provenance, RecordKey, RetryPolicy, UnixSeconds,
+};
+use bongos_work_model::ProjectFile;
+use chrono::{DateTime, Utc};
+use futures::future::pending;
+use gpui::{Task, TestAppContext};
+use parking_lot::Mutex;
+use tempfile::TempDir;
+use util::rel_path::RelPathBuf;
+
+use crate::cache::CacheClock;
+use crate::connection::{BudgetWaiter, Connection};
+use crate::github::{
+    BACKUP_OFF_SENTENCE, GITHUB, GithubAuthority, GithubOptions, sentence, sync_registration,
+};
+use crate::locks::LockClock;
+use crate::store::{RecordFile, write_record_commit};
+
+const PROJECT: &str = "project-1";
+const START: UnixSeconds = 1_000_000;
+const NAMESPACES: [&str; 5] = ["queues", "pools", "triggers", "inbox", "lanes"];
+
+struct NoWait;
+
+impl RetryWaiter for NoWait {
+    fn jitter(&self) -> f64 {
+        0.0
+    }
+    fn wait(&self, _delay: Duration) -> Task<()> {
+        Task::ready(())
+    }
+}
+
+impl BudgetWaiter for NoWait {
+    fn wait(&self, _duration: Duration) -> Task<()> {
+        Task::ready(())
+    }
+}
+
+struct FixedClock(AtomicU64);
+
+impl CacheClock for FixedClock {
+    fn now(&self) -> UnixSeconds {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl LockClock for FixedClock {
+    fn now(&self) -> UnixSeconds {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Counts the holds and releases of new work, and reports the activity it is given.
+#[derive(Default)]
+struct CountingSource {
+    calls: Mutex<HashMap<String, (u32, u32)>>,
+    running: Mutex<Vec<String>>,
+}
+
+impl CountingSource {
+    fn counts(&self) -> (u32, u32) {
+        self.calls.lock().get(PROJECT).copied().unwrap_or_default()
+    }
+
+    fn held(&self) -> bool {
+        let (holds, releases) = self.counts();
+        holds > releases
+    }
+}
+
+impl ActivitySource for CountingSource {
+    fn name(&self) -> &str {
+        "lanes"
+    }
+
+    fn activity(&self, _project_id: &str) -> Vec<String> {
+        self.running.lock().clone()
+    }
+
+    fn hold_new_work(&self, project_id: &str) {
+        self.calls
+            .lock()
+            .entry(project_id.to_string())
+            .or_default()
+            .0 += 1;
+    }
+
+    fn release_new_work(&self, project_id: &str) {
+        self.calls
+            .lock()
+            .entry(project_id.to_string())
+            .or_default()
+            .1 += 1;
+    }
+}
+
+/// Keeps each file of an import as a `kv` entry of its namespace (file path to body), after
+/// clearing the namespace.
+struct KvExporter(String);
+
+impl StateExporter for KvExporter {
+    fn namespace(&self) -> &str {
+        &self.0
+    }
+
+    fn export(&self, _read: &StateRead) -> Result<Vec<(RelPathBuf, String)>> {
+        Ok(Vec::new())
+    }
+
+    fn import(&self, tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> Result<()> {
+        tx.kv(&self.0).clear()?;
+        for (path, body) in files {
+            tx.kv(&self.0)
+                .put(path.as_unix_str(), toml::Value::String(body.clone()))?;
+        }
+        Ok(())
+    }
+}
+
+fn settings(enabled: bool) -> AuthoritySettings {
+    AuthoritySettings {
+        enabled,
+        retry_default: RetryPolicy::default(),
+        fresh_seconds: 10,
+        refresh_interval_seconds: 60,
+        max_writes_per_minute: 6,
+    }
+}
+
+fn engine() -> EngineId {
+    EngineId::new("engine-a").unwrap()
+}
+
+fn at(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(1_772_000_000 + seconds, 0).unwrap()
+}
+
+/// A bare remote, a seeding repository and a project (its repository with one commit on main
+/// and its state store), all in one fresh temporary folder.
+struct Fixture {
+    root: TempDir,
+    git: Git,
+    remote: PathBuf,
+    seed: PathBuf,
+    repo: ProjectRepo,
+    writer: Arc<StateWriter>,
+    source: Arc<CountingSource>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let git = Git::locate().expect("git is installed").isolated();
+        let remote = root.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        futures::executor::block_on(git.run(&remote, &["init", "--bare", "-q", "."])).unwrap();
+        let seed = root.path().join("seed");
+        std::fs::create_dir(&seed).unwrap();
+        futures::executor::block_on(git.init_repo(&seed, "main")).unwrap();
+
+        let folder = root.path().join("project");
+        let state = folder.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let location = Location {
+            id: PROJECT.to_string(),
+            repository: folder.join("repository"),
+            working_copies: folder.join("working-copies"),
+            files: folder.join("files"),
+            state,
+            folder: folder.clone(),
+            remote: Some(remote.to_string_lossy().to_string()),
+            converted_from: None,
+        };
+        std::fs::create_dir_all(&location.files).unwrap();
+        std::fs::create_dir_all(&location.repository).unwrap();
+        std::fs::write(location.repository.join("README"), "project\n").unwrap();
+        futures::executor::block_on(async {
+            git.init_repo(&location.repository, "main").await.unwrap();
+            git.commit_all(&location.repository, "create", &Identity::default())
+                .await
+                .unwrap();
+        });
+        let writer = Arc::new(
+            StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap(),
+        );
+        let repo =
+            ProjectRepo::new(location, git.clone()).with_state(StateHandle::Writer(writer.clone()));
+        let source = Arc::new(CountingSource::default());
+        repo.set_backup_options(BackupOptions::default());
+        repo.use_exporters(Vec::new());
+        repo.use_value_overrides(Arc::new(ProjectValueOverrides::new()));
+        repo.use_activity_sources(vec![source.clone()]);
+        repo.set_push_timeout(Arc::new(|| Box::pin(pending())));
+        Fixture {
+            root,
+            git,
+            remote,
+            seed,
+            repo,
+            writer,
+            source,
+        }
+    }
+
+    fn url(&self) -> String {
+        self.remote.to_string_lossy().to_string()
+    }
+
+    /// Gives the project's definitions the `[authority]` table `table`.
+    fn set_authority(&self, table: toml::Table) {
+        let mut project = ProjectFile::new("Invoicing");
+        project
+            .extra
+            .insert(AUTHORITY_NAMESPACE.to_string(), toml::Value::Table(table));
+        self.writer.set_definitions(Arc::new(DefinitionTree {
+            project: Some(project),
+            ..DefinitionTree::default()
+        }));
+    }
+
+    /// The github authority on the fixture's remote at handoff 1.
+    fn github(&self) {
+        self.set_authority(authority(Some(self.url()), None));
+    }
+
+    fn open(&self, cx: &TestAppContext) -> GithubAuthority {
+        let exporters: Vec<Arc<dyn StateExporter>> = NAMESPACES
+            .iter()
+            .map(|name| Arc::new(KvExporter(name.to_string())) as Arc<dyn StateExporter>)
+            .collect();
+        let clock = Arc::new(FixedClock(AtomicU64::new(START)));
+        GithubAuthority::open(
+            AuthorityOpen {
+                repo: self.repo.clone(),
+                engine: engine(),
+                record: self.repo.authority_record().unwrap(),
+                settings: settings(true),
+                retry: RetryPolicy::default(),
+            },
+            GithubOptions {
+                executor: cx.executor(),
+                clock: clock.clone(),
+                lock_clock: clock,
+                retry_waiter: Arc::new(NoWait),
+                budget_waiter: Arc::new(NoWait),
+                exporters: Some(exporters),
+                network_timeout: Duration::from_secs(60),
+            },
+        )
+        .unwrap()
+    }
+
+    fn remote_value(&self, reference: &str) -> Option<String> {
+        futures::executor::block_on(self.git.list_remote_refs(
+            &self.seed,
+            &self.url(),
+            &[reference],
+            pending(),
+        ))
+        .unwrap()
+        .into_iter()
+        .find(|(name, _)| name == reference)
+        .map(|(_, oid)| oid)
+    }
+
+    /// Sets `key` on the remote to `record`, whatever it held.
+    fn put_record(&self, key: &RecordKey, record: RecordFile) -> String {
+        let commit = futures::executor::block_on(write_record_commit(
+            &self.git,
+            &self.seed,
+            &Identity::default(),
+            &record,
+            &[],
+            &format!("seed {}", key.ref_name()),
+        ))
+        .unwrap();
+        let swap = RefSwap {
+            reference: key.ref_name(),
+            new: Some(commit.clone()),
+            expected: self.remote_value(&key.ref_name()),
+        };
+        futures::executor::block_on(
+            self.git
+                .push_cas(&self.seed, &self.url(), &[swap], pending()),
+        )
+        .unwrap();
+        commit
+    }
+
+    fn put(&self, key: &RecordKey, body: &str) -> String {
+        self.put_record(key, RecordFile::new(1, body))
+    }
+
+    fn kv(&self, namespace: &str) -> Vec<(String, String)> {
+        self.writer
+            .read(|read| read.kv(namespace).scan(""))
+            .unwrap()
+            .into_iter()
+            .map(|(key, value)| (key, value.as_str().unwrap_or_default().to_string()))
+            .collect()
+    }
+
+    /// A change of the state, so a timer snapshot is due.
+    fn change_state(&self, value: &str) {
+        self.writer
+            .transact(|tx| {
+                tx.kv("notes")
+                    .put("note", toml::Value::String(value.to_string()))
+            })
+            .unwrap();
+    }
+
+    fn git_in_repository(&self, args: &[&str]) {
+        futures::executor::block_on(self.git.run(&self.repo.location().repository, args)).unwrap();
+    }
+}
+
+/// An `[authority]` table naming `system` at `handoff`, with the remote and landing given.
+fn authority(remote: Option<String>, landing: Option<&str>) -> toml::Table {
+    let mut table = toml::Table::new();
+    table.insert("system".into(), toml::Value::String(GITHUB.to_string()));
+    table.insert("handoff".into(), toml::Value::Integer(1));
+    if let Some(remote) = remote {
+        table.insert("remote".into(), toml::Value::String(remote));
+    }
+    if let Some(landing) = landing {
+        table.insert("landing".into(), toml::Value::String(landing.to_string()));
+    }
+    table
+}
+
+fn whats(missing: &[bongos_project_repo::Missing]) -> Vec<String> {
+    missing.iter().map(|missing| missing.what.clone()).collect()
+}
+
+#[gpui::test]
+async fn readiness_lists_each_missing_thing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let job = EngineEnvironment {
+        programs: vec!["git".to_string()],
+        variables: vec!["GITHUB_TOKEN".to_string()],
+    };
+
+    // No remote named, and a pull-request landing with only the job's own token.
+    fixture.set_authority(authority(None, Some("pull-request")));
+    let missing = fixture.open(cx).readiness(&job).await;
+    assert_eq!(
+        whats(&missing),
+        [
+            "the only credential is GITHUB_TOKEN, whose pull requests start no workflow runs, \
+             so required checks never run",
+            "no remote is named in the project's [authority] table",
+        ]
+    );
+    assert!(missing.iter().all(|missing| !missing.fix.is_empty()));
+
+    // A remote named that cannot be reached.
+    let gone = fixture.root.path().join("gone.git");
+    fixture.set_authority(authority(Some(gone.to_string_lossy().to_string()), None));
+    let missing = fixture.open(cx).readiness(&job).await;
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].what.starts_with(&format!(
+            "the remote `{}` cannot be reached",
+            gone.display()
+        )),
+        "{missing:?}"
+    );
+
+    // A reachable remote whose state a newer bongos wrote, and that no credential here may
+    // push to (its receive side refuses every push).
+    fixture.put_record(
+        &RecordKey::Meta,
+        RecordFile {
+            schema: 2,
+            handoff: 1,
+            body: "meta".to_string(),
+        },
+    );
+    fixture.git_in_repository(&["remote", "add", "origin", &fixture.url()]);
+    fixture.git_in_repository(&["config", "remote.origin.receivepack", "false"]);
+    fixture.set_authority(authority(Some("origin".to_string()), None));
+    let missing = fixture.open(cx).readiness(&job).await;
+    assert_eq!(
+        whats(&missing),
+        [
+            "the remote state was written by a newer bongos (schema 2) on remote `origin`",
+            "no credential can write refs/bongos on remote `origin`",
+        ]
+    );
+
+    // A remote with no state at this handoff.
+    let empty = fixture.root.path().join("empty.git");
+    std::fs::create_dir(&empty).unwrap();
+    futures::executor::block_on(fixture.git.run(&empty, &["init", "--bare", "-q", "."])).unwrap();
+    fixture.set_authority(authority(Some(empty.to_string_lossy().to_string()), None));
+    let missing = fixture.open(cx).readiness(&job).await;
+    assert_eq!(
+        whats(&missing),
+        [format!(
+            "the remote `{}` holds no state at handoff 1",
+            empty.display()
+        )]
+    );
+
+    // Everything in place: nothing is missing.
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.github();
+    let missing = fixture.open(cx).readiness(&job).await;
+    assert_eq!(missing, []);
+}
+
+#[gpui::test]
+async fn a_disabled_setting_leaves_the_system_unregistered(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.github();
+    let systems = AuthoritySystems::new();
+
+    assert!(!sync_registration(
+        &systems,
+        &settings(false),
+        &cx.executor()
+    ));
+    assert!(systems.names().is_empty());
+    let refused = fixture
+        .repo
+        .authority_with(engine(), &settings(false), &systems)
+        .err()
+        .expect("an unregistered system is refused");
+    assert_eq!(
+        refused.to_string(),
+        "this project's authority system `github` is not known to this bongos"
+    );
+
+    assert!(sync_registration(&systems, &settings(true), &cx.executor()));
+    assert_eq!(systems.names(), [GITHUB]);
+
+    assert!(!sync_registration(
+        &systems,
+        &settings(false),
+        &cx.executor()
+    ));
+    assert!(systems.names().is_empty());
+    assert!(systems.factory(GITHUB).is_none());
+}
+
+#[gpui::test]
+async fn no_snapshot_push_is_scheduled_and_the_backup_status_says_why(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let state_branch = "refs/heads/bongos/state";
+
+    // Under the local system the timer snapshots and pushes.
+    fixture.change_state("first");
+    assert_eq!(fixture.repo.backup_mode(), BackupMode::Snapshots);
+    fixture.repo.backup_tick(at(0)).await;
+    let pushed = fixture
+        .remote_value(state_branch)
+        .expect("the local system pushes its snapshot");
+    let snapshot = fixture.repo.last_snapshot().unwrap().unwrap();
+
+    // Under github nothing is snapshotted or pushed by the timer, and no push starts.
+    fixture.github();
+    let system: Arc<dyn AuthoritySystem> = Arc::new(fixture.open(cx));
+    fixture.repo.use_authority(system.clone());
+    assert_eq!(
+        fixture.repo.backup_mode(),
+        BackupMode::Off {
+            sentence: BACKUP_OFF_SENTENCE.to_string()
+        }
+    );
+    fixture.change_state("second");
+    fixture.repo.backup_tick(at(86_400)).await;
+    assert_eq!(fixture.repo.last_snapshot().unwrap(), Some(snapshot));
+    assert!(!fixture.repo.push_now(at(86_401)).await.unwrap());
+    assert!(!fixture.repo.push_if_due(at(86_402)).await.unwrap());
+    fixture.repo.backup_now(at(86_403)).await.unwrap();
+    assert_eq!(fixture.remote_value(state_branch), Some(pushed));
+
+    let status = fixture.repo.backup_status(at(86_404)).await.unwrap();
+    assert_eq!(status.backup_off.as_deref(), Some(BACKUP_OFF_SENTENCE));
+    assert_eq!(
+        status.render(),
+        "Backup status\n\nthe state is the remote refs; nothing to back up\n"
+    );
+    assert_eq!(
+        BACKUP_OFF_SENTENCE,
+        "the state is the remote refs; nothing to back up"
+    );
+
+    // A snapshot restore is refused: the remote refs are the state.
+    let refused = fixture
+        .repo
+        .restore(&bongos_project_repo::RestoreSource::Newest, at(86_405))
+        .await
+        .err()
+        .expect("a snapshot restore is refused under github");
+    assert!(
+        refused.to_string().starts_with(BACKUP_OFF_SENTENCE),
+        "{refused}"
+    );
+}
+
+#[gpui::test]
+async fn restore_into_an_empty_state_db_imports_every_record(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    let cached = [
+        (RecordKey::Queue("q1".to_string()), "queue one"),
+        (RecordKey::Queue("q2".to_string()), "queue two"),
+        (RecordKey::Pool("gpu".to_string()), "two holds"),
+        (RecordKey::Trigger("nightly".to_string()), "fired"),
+        (RecordKey::Inbox("i1".to_string()), "an item"),
+        (
+            RecordKey::Lane {
+                engine: EngineId::new("engine-b").unwrap(),
+                lane: "l1".to_string(),
+            },
+            "a lane",
+        ),
+    ];
+    for (key, body) in &cached {
+        fixture.put(key, body);
+    }
+    // A record of another handoff is not this state.
+    fixture.put_record(
+        &RecordKey::Queue("old".to_string()),
+        RecordFile::new(0, "an older handoff"),
+    );
+    fixture.github();
+    let system: Arc<dyn AuthoritySystem> = Arc::new(fixture.open(cx));
+    fixture.repo.use_authority(system.clone());
+    for namespace in NAMESPACES {
+        assert_eq!(fixture.kv(namespace), [], "{namespace} starts empty");
+    }
+
+    let restored = fixture.repo.restore_from_authority().await.unwrap();
+    let Some(RemoteRestore::Imported(report)) = restored else {
+        panic!("expected an import, got {restored:?}");
+    };
+    let mut expected: Vec<RecordKey> = cached.iter().map(|(key, _)| key.clone()).collect();
+    expected.sort_by_key(|key| key.ref_name());
+    assert_eq!(report.changed, expected);
+    assert_eq!(report.at, Some(START));
+    assert_eq!(
+        fixture.kv("queues"),
+        [
+            ("queues/q1.toml".to_string(), "queue one".to_string()),
+            ("queues/q2.toml".to_string(), "queue two".to_string()),
+        ]
+    );
+    assert_eq!(
+        fixture.kv("pools"),
+        [("pools/gpu.toml".to_string(), "two holds".to_string())]
+    );
+    assert_eq!(
+        fixture.kv("triggers"),
+        [("triggers/nightly.toml".to_string(), "fired".to_string())]
+    );
+    assert_eq!(
+        fixture.kv("inbox"),
+        [("inbox/i1.toml".to_string(), "an item".to_string())]
+    );
+    assert_eq!(
+        fixture.kv("lanes"),
+        [("lanes/engine-b/l1.toml".to_string(), "a lane".to_string())]
+    );
+
+    // A second restore imports every record again, not only the changed ones.
+    let again = fixture.repo.restore_from_authority().await.unwrap();
+    let Some(RemoteRestore::Imported(report)) = again else {
+        panic!("expected an import, got {again:?}");
+    };
+    assert_eq!(report.changed, expected);
+
+    // The first restore ran under the connection's hold (from open until the first good fetch),
+    // and both ended together, once; the second, with the remote reachable, held new work on its
+    // own while it imported.
+    assert_eq!(fixture.source.counts(), (2, 2));
+    assert_eq!(
+        system.provenance("queues"),
+        Provenance::Remote { at: START }
+    );
+}
+
+#[gpui::test]
+async fn a_restore_never_ends_the_connections_hold(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.github();
+    let system = fixture.open(cx);
+    assert!(fixture.source.held());
+
+    // Work runs: refused, and the connection still holds.
+    fixture
+        .source
+        .running
+        .lock()
+        .push("lane 1: task t1".to_string());
+    let refused = system.restore_from_remote().unwrap().await.unwrap();
+    assert_eq!(
+        refused,
+        RemoteRestore::Refused {
+            activity: vec!["lanes: lane 1: task t1".to_string()]
+        }
+    );
+    assert!(fixture.source.held());
+    fixture.source.running.lock().clear();
+
+    // The remote cannot be reached: the restore fails and the connection still holds.
+    let moved = fixture.root.path().join("moved.git");
+    std::fs::rename(&fixture.remote, &moved).unwrap();
+    assert!(system.restore_from_remote().unwrap().await.is_err());
+    assert!(fixture.source.held());
+    assert!(matches!(
+        system.connection().state(),
+        Connection::Unreachable { .. }
+    ));
+    assert_eq!(fixture.source.counts(), (1, 0));
+
+    // Reachable again: a restore succeeds and the one hold ends.
+    std::fs::rename(&moved, &fixture.remote).unwrap();
+    system.restore_from_remote().unwrap().await.unwrap();
+    assert_eq!(fixture.source.counts(), (1, 1));
+    assert_eq!(system.connection().state(), Connection::Reachable);
+}
+
+#[gpui::test]
+async fn shared_writes_go_through_the_connection(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.github();
+    let system = fixture.open(cx);
+
+    assert_eq!(system.sentence(), sentence(Some(&fixture.url())));
+    assert_eq!(
+        sentence(Some("origin")),
+        "Authority: github. Definitions, run state and claims live on the remote `origin`; \
+         this machine keeps a cache and can be off without stopping work."
+    );
+    assert!(!system.approvals_here());
+    assert!(matches!(system.landing(), LandingRoute::LocalQueue));
+    assert_eq!(system.provenance("queues"), Provenance::Cache { at: None });
+    let SharedWrites::Remote(state) = system.shared() else {
+        panic!("github writes the remote");
+    };
+    let locks = system.locks().expect("github has remote locks");
+    let queue = RecordKey::Queue("q1".to_string());
+    let write = || RecordWrite {
+        key: queue.clone(),
+        expected: None,
+        body: Some("item".to_string()),
+    };
+
+    // Before a good fetch the connection is unreachable: writes fail at once, nothing written.
+    assert!(matches!(
+        state.swap(vec![write()]).await,
+        Err(StateError::RemoteUnreachable(_))
+    ));
+    assert!(matches!(
+        locks.take("landing", "land").await,
+        Err(StateError::RemoteUnreachable(_))
+    ));
+    assert_eq!(fixture.remote_value(&queue.ref_name()), None);
+    assert_eq!(
+        fixture.remote_value(&RecordKey::Lock("landing".to_string()).ref_name()),
+        None
+    );
+
+    // After a refresh they reach the remote.
+    system.refresh().await.unwrap();
+    let swapped = state.swap(vec![write()]).await.unwrap();
+    assert_eq!(
+        fixture.remote_value(&queue.ref_name()),
+        swapped.versions[0].1
+    );
+    let taken: LockRecord = locks.take("landing", "land").await.unwrap();
+    assert_eq!(taken.holder, engine());
+    locks.release("landing").await.unwrap();
+}

@@ -225,6 +225,15 @@ impl CacheConfig {
         self
     }
 
+    /// Imports through the exporters `source` answers at each refresh.
+    pub fn with_exporter_source(
+        mut self,
+        source: impl Fn() -> Vec<Arc<dyn StateExporter>> + Send + Sync + 'static,
+    ) -> Self {
+        self.exporters = Arc::new(source);
+        self
+    }
+
     /// Runs the hooks of `hooks` instead of the global registry's.
     pub fn with_hooks(mut self, hooks: &'static AfterRefreshHooks) -> Self {
         self.hooks = Arc::new(move || hooks.all());
@@ -306,8 +315,20 @@ impl Cache {
     /// once run one after the other; the second fetches again and sees the first's import, so
     /// it reports only what changed since. An error changes nothing local and runs no hook.
     pub async fn refresh(&self) -> Result<CacheRefresh> {
+        self.refresh_with(false).await
+    }
+
+    /// A refresh that imports every namespace whole, whatever its marks say: the restore of a
+    /// remote authority (the state is the remote's records, so every record is imported, not
+    /// only the changed ones). The report names every record of the remote the cache keeps,
+    /// and every record the marks knew that the remote no longer has.
+    pub async fn refresh_whole(&self) -> Result<CacheRefresh> {
+        self.refresh_with(true).await
+    }
+
+    async fn refresh_with(&self, whole: bool) -> Result<CacheRefresh> {
         let _refreshing = self.inner.refreshing.lock().await;
-        match self.inner.refresh().await {
+        match self.inner.refresh(whole).await {
             Ok(refreshed) => {
                 self.inner.view.lock().last_succeeded = true;
                 let report = refreshed.report();
@@ -364,7 +385,7 @@ impl Cache {
 }
 
 impl Inner {
-    async fn refresh(&self) -> Result<CacheRefresh> {
+    async fn refresh(&self, whole: bool) -> Result<CacheRefresh> {
         let config = &self.config;
         let records = config
             .store
@@ -414,14 +435,14 @@ impl Inner {
             // A namespace with no mark (never fetched, or its mark was from another handoff) is
             // imported whole even when the remote has no records for it, which clears whatever
             // local state an earlier handoff left behind.
-            let unmarked = !previous.contains_key(namespace);
+            let unmarked = whole || !previous.contains_key(namespace);
             let before = previous
                 .get(namespace)
                 .map(|mark| mark.records.clone())
                 .unwrap_or_default();
             let moved: Vec<&String> = now
                 .iter()
-                .filter(|(name, version)| before.get(*name) != Some(*version))
+                .filter(|(name, version)| whole || before.get(*name) != Some(*version))
                 .map(|(name, _)| name)
                 .chain(before.keys().filter(|name| !now.contains_key(*name)))
                 .collect();

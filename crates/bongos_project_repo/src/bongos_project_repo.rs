@@ -66,13 +66,14 @@ pub use approval_audit::{
 };
 pub use authority::{
     AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityFactory, AuthorityOpen,
-    AuthoritySystem, AuthoritySystems, Decision, EngineEnvironment, Fresh, HandoffBundle,
-    HandoffSide, LandingRoute, LedgerAppend, LocalAuthority, Missing, RecordWrite, RefreshReport,
-    RemoteLanding, RemoteMain, RetryWaiter, SharedLocks, SharedState, SharedWrites, StateError,
-    SwapOutcome, Swapped, Versioned, swap_with_retry,
+    AuthoritySystem, AuthoritySystems, BackupMode, Decision, EngineEnvironment, Fresh,
+    HandoffBundle, HandoffSide, LandingRoute, LedgerAppend, LocalAuthority, Missing, RecordWrite,
+    RefreshReport, RemoteLanding, RemoteMain, RemoteRestore, RetryWaiter, SharedLocks, SharedState,
+    SharedWrites, StateError, SwapOutcome, Swapped, Versioned, swap_with_retry,
 };
 pub use authority_settings::{
-    AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_REFRESH_INTERVAL_SECONDS,
+    AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,
+    DEFAULT_REFRESH_INTERVAL_SECONDS,
 };
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,

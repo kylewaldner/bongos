@@ -2869,7 +2869,9 @@
   // The retry values are the defaults for a refused write; a project's `state.retry_max`,
   // `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win. A value fetched from the
   // remote within `fresh_seconds` is shown as remote, an older one as cache; the cache is
-  // refreshed from the remote every `refresh_interval_seconds`.
+  // refreshed from the remote every `refresh_interval_seconds`. At most `max_writes_per_minute`
+  // remote writes start in any minute (GitHub recommends at most 6 pushes a minute per
+  // repository); a write over it waits.
   "project_authority": {
     "enabled": false,
     "retry_max": 5,
@@ -2877,6 +2879,7 @@
     "retry_max_delay_ms": 5000,
     "fresh_seconds": 10,
     "refresh_interval_seconds": 60,
+    "max_writes_per_minute": 6,
   },
   "chats": {
     // Whether chat sessions are on. While they are off, bongos neither indexes

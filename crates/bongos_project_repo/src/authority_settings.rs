@@ -14,12 +14,17 @@ pub struct AuthoritySettings {
     pub fresh_seconds: u64,
     /// How many seconds pass between two automatic refreshes of the cache; at least one.
     pub refresh_interval_seconds: u64,
+    /// How many remote writes this engine starts in any sliding minute; at least one.
+    pub max_writes_per_minute: u32,
 }
 
 /// The default of `fresh_seconds`.
 pub const DEFAULT_FRESH_SECONDS: u64 = 10;
 /// The default of `refresh_interval_seconds`.
 pub const DEFAULT_REFRESH_INTERVAL_SECONDS: u64 = 60;
+/// The default of `max_writes_per_minute`: GitHub recommends at most 6 pushes a minute per
+/// repository, and every remote write is a push.
+pub const DEFAULT_MAX_WRITES_PER_MINUTE: u32 = 6;
 
 /// A retry policy from raw numbers, made sane: the base delay is at least one millisecond and
 /// the max delay is at least the base delay.
@@ -59,6 +64,10 @@ impl Settings for AuthoritySettings {
                 .refresh_interval_seconds
                 .unwrap_or(DEFAULT_REFRESH_INTERVAL_SECONDS)
                 .max(1),
+            max_writes_per_minute: settings
+                .max_writes_per_minute
+                .unwrap_or(DEFAULT_MAX_WRITES_PER_MINUTE)
+                .max(1),
         }
     }
 }
@@ -92,6 +101,22 @@ mod tests {
             settings.refresh_interval_seconds,
             DEFAULT_REFRESH_INTERVAL_SECONDS
         );
+        assert_eq!(
+            settings.max_writes_per_minute,
+            DEFAULT_MAX_WRITES_PER_MINUTE
+        );
+    }
+
+    #[test]
+    fn the_write_budget_is_taken_and_never_zero() {
+        let settings = settings_from(
+            r#"{ "project_authority": { "enabled": true, "max_writes_per_minute": 12 } }"#,
+        );
+        assert_eq!(settings.max_writes_per_minute, 12);
+        let settings = settings_from(
+            r#"{ "project_authority": { "enabled": true, "max_writes_per_minute": 0 } }"#,
+        );
+        assert_eq!(settings.max_writes_per_minute, 1);
     }
 
     #[test]

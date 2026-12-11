@@ -1694,6 +1694,11 @@ pub struct ProjectAuthoritySettingsContent {
     ///
     /// Default: 60
     pub refresh_interval_seconds: Option<u64>,
+    /// How many remote writes (pushes, lock renewals among them) this machine starts in any
+    /// sliding minute; a write over it waits for the window and is never dropped.
+    ///
+    /// Default: 6
+    pub max_writes_per_minute: Option<u32>,
 }
 
 #[with_fallible_options]

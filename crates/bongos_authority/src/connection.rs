@@ -14,10 +14,12 @@
 //!   [`STOPPED_KEY`]), so it survives a restart, and is cleared only once the definitions name
 //!   this engine's handoff number again; reachability changes never end it.
 //!
-//! New work is held exactly while the state is not `Reachable`: the sources are told to hold on
-//! the transition away from `Reachable` and to release on the transition back, once each. Both
-//! are decided and called under one lock, so racing callers never hold or release twice. The
-//! hold lives in memory only; a new controller derives it again.
+//! New work is held exactly while the state is not `Reachable` or a restore runs
+//! ([`ConnectionControl::hold_for_restore`]): the sources are told to hold when the first of
+//! those begins and to release when the last ends, once each. Both are decided and called under
+//! one lock, so racing callers never hold or release twice, and a restore and the connection
+//! never end each other's hold. The hold lives in memory only; a new controller derives it
+//! again, and a controller dropped while holding releases.
 //!
 //! Remote writes go through [`ConnectionControl::write`], which also keeps the write budget: at
 //! most `max_writes_per_minute` writes of this engine start in any sliding minute. A write over
@@ -160,6 +162,8 @@ struct State {
     /// Whether storing the last change of `stopped` failed, so the next observation of the
     /// definitions stores it again.
     marker_unsaved: bool,
+    /// How many restores hold new work now.
+    restoring: u32,
 }
 
 impl State {
@@ -239,6 +243,7 @@ impl ConnectionControl {
                     budget_waiting: false,
                     left_reachable: Vec::new(),
                     marker_unsaved: false,
+                    restoring: 0,
                 }),
                 refreshing: futures::lock::Mutex::new(()),
                 reserving: futures::lock::Mutex::new(()),
@@ -287,8 +292,46 @@ impl ConnectionControl {
         cache: &Cache,
         definitions_handoff: impl FnOnce() -> Option<u64>,
     ) -> Result<CacheRefresh> {
+        self.refresh_with(cache, false, definitions_handoff).await
+    }
+
+    /// [`Self::refresh`] through [`Cache::refresh_whole`]: every record of the remote imported.
+    pub async fn refresh_whole(
+        &self,
+        cache: &Cache,
+        definitions_handoff: impl FnOnce() -> Option<u64>,
+    ) -> Result<CacheRefresh> {
+        self.refresh_with(cache, true, definitions_handoff).await
+    }
+
+    /// Holds new work in every source until the answer is dropped, on top of (never instead
+    /// of) the connection's own hold: the sources are released only once neither holds.
+    pub fn hold_for_restore(&self) -> RestoreHold {
+        let mut state = self.inner.state.lock();
+        state.restoring += 1;
+        self.inner.settle(&mut state);
+        RestoreHold {
+            inner: self.inner.clone(),
+        }
+    }
+
+    /// Whether the activity sources are told to hold new work now.
+    pub fn holding_new_work(&self) -> bool {
+        self.inner.state.lock().held
+    }
+
+    async fn refresh_with(
+        &self,
+        cache: &Cache,
+        whole: bool,
+        definitions_handoff: impl FnOnce() -> Option<u64>,
+    ) -> Result<CacheRefresh> {
         let _refreshing = self.inner.refreshing.lock().await;
-        let refreshed = cache.refresh().await;
+        let refreshed = if whole {
+            cache.refresh_whole().await
+        } else {
+            cache.refresh().await
+        };
         let now = self.inner.config.clock.now();
         match refreshed {
             Ok(refreshed) => {
@@ -393,6 +436,43 @@ impl ConnectionControl {
     }
 }
 
+/// New work held for a restore; dropping it ends this restore's hold.
+pub struct RestoreHold {
+    inner: Arc<Inner>,
+}
+
+impl Drop for RestoreHold {
+    fn drop(&mut self) {
+        let mut state = self.inner.state.lock();
+        state.restoring = state.restoring.saturating_sub(1);
+        self.inner.settle(&mut state);
+    }
+}
+
+impl Drop for Inner {
+    /// A controller that goes away while holding new work releases it, so no source stays held
+    /// by a controller nobody can settle any more.
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        if !state.held {
+            return;
+        }
+        let mut released = State {
+            stopped: None,
+            unreachable_since: None,
+            last_good: None,
+            held: true,
+            writes: VecDeque::new(),
+            budget_waiting: false,
+            left_reachable: Vec::new(),
+            marker_unsaved: false,
+            restoring: 0,
+        };
+        state.held = false;
+        self.settle(&mut released);
+    }
+}
+
 /// Clears the budget status when a wait for the budget ends, or is dropped.
 struct BudgetWaiting<'a>(&'a Inner);
 
@@ -468,7 +548,7 @@ impl Inner {
     /// came back; does nothing otherwise. Sources are called under the state lock, so they
     /// must not call back into the controller.
     fn settle(&self, state: &mut State) {
-        let hold = state.connection() != Connection::Reachable;
+        let hold = state.connection() != Connection::Reachable || state.restoring > 0;
         if hold == state.held {
             return;
         }

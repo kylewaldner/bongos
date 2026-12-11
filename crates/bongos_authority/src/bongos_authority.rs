@@ -2,13 +2,40 @@
 //! ([`store::RemoteStore`]), its local cache with the age and source of what it shows
 //! ([`cache::Cache`]), whether the remote can be used now and how fast it may be written
 //! ([`connection::ConnectionControl`]), the locks shared between engines on that remote
-//! ([`locks::RemoteLocks`]) and the id of this machine's engine ([`engine_id`]).
+//! ([`locks::RemoteLocks`]) and the id of this machine's engine ([`engine_id`]), composed into
+//! the `github` authority system ([`github::GithubAuthority`]), which [`init`] registers while
+//! project authority is on.
 
 pub mod cache;
 pub mod connection;
 pub mod engine_id;
+pub mod github;
 pub mod locks;
 pub mod store;
+
+use bongos_project_repo::{AuthoritySettings, AuthoritySystems};
+use settings::{Settings as _, SettingsStore};
+
+/// Registers the `github` system in the app's [`AuthoritySystems`] while
+/// `project_authority.enabled` is on, and follows the setting: turning it off removes the system
+/// (a project naming it then refuses to open), turning it on adds it. Needs the authority
+/// settings registered (`bongos_project_repo::init`).
+pub fn init(cx: &mut gpui::App) {
+    let executor = cx.background_executor().clone();
+    github::sync_registration(
+        AuthoritySystems::global(),
+        AuthoritySettings::get_global(cx),
+        &executor,
+    );
+    cx.observe_global::<SettingsStore>(move |cx| {
+        github::sync_registration(
+            AuthoritySystems::global(),
+            AuthoritySettings::get_global(cx),
+            &executor,
+        );
+    })
+    .detach();
+}
 
 #[cfg(test)]
 mod cache_tests;
@@ -16,6 +43,8 @@ mod cache_tests;
 mod connection_tests;
 #[cfg(test)]
 mod engine_id_tests;
+#[cfg(test)]
+mod github_tests;
 #[cfg(test)]
 mod locks_tests;
 #[cfg(test)]

@@ -238,6 +238,7 @@ impl Fixture {
             retry_default: RetryPolicy::default(),
             fresh_seconds: 10,
             refresh_interval_seconds: 60,
+            max_writes_per_minute: 6,
         };
         let hooks: &'static AfterRefreshHooks = Box::leak(Box::new(AfterRefreshHooks::new()));
         Cache::open(
