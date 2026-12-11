@@ -61,6 +61,8 @@ pub(crate) struct TestHost {
     /// An ahead job's landings resolve only when the test sends what they came to.
     pub(crate) landing_gated: Cell<bool>,
     landing_gates: RefCell<Vec<(String, oneshot::Sender<AheadLanding>)>>,
+    /// The project's authority, when a test gives it one.
+    pub(crate) authority: RefCell<Option<crate::remote_claims::LanesAuthority>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -99,6 +101,14 @@ impl LanesHost for TestHost {
     ) -> gpui::Task<Result<Staleness, String>> {
         self.staleness_checks.borrow_mut().push(check);
         gpui::Task::ready(self.staleness.borrow().clone())
+    }
+
+    fn authority(&self) -> Option<crate::remote_claims::LanesAuthority> {
+        self.authority.borrow().clone()
+    }
+
+    fn claim_waiter(&self, _cx: &App) -> Arc<dyn bongos_project_repo::RetryWaiter> {
+        Arc::new(crate::remote_claims_tests::InstantWaiter::default())
     }
 
     fn snapshot_after_job(&self, lane: &LaneId, run: &str, status: RunStatus, _cx: &mut App) {
@@ -452,6 +462,7 @@ fn harness_of(
         snapshots: RefCell::new(Vec::new()),
         landing_gated: Cell::new(false),
         landing_gates: RefCell::new(Vec::new()),
+        authority: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {

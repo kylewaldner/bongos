@@ -2936,6 +2936,7 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "parking_lot",
  "project",
  "release_channel",
  "semver",

@@ -22,9 +22,10 @@ use bongos_lanes_model::{
     RunSubject, StampFile, TaskId, TokenValues, WaitReason, from_work_tree, parse, short_run,
 };
 use bongos_project_repo::{
-    ChangeFilter, ChangeState, LandingEvent, LandingResult, PeerIdentity, PersonClaim, ProjectRepo,
-    RepoEvent, SnapshotReason,
+    AuthoritySettings, ChangeFilter, ChangeState, LandingEvent, LandingResult, PeerIdentity,
+    PersonClaim, ProjectRepo, RepoEvent, SnapshotReason,
 };
+use bongos_project_repo_model::authority::EngineId;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work::{OpenProjectRepos, WorkStore};
 use bongos_work_model::store::WorkTree;
@@ -56,6 +57,7 @@ use crate::locations::{LocationInputs, check_lanes};
 use crate::prepare::{PrepareRequest, system_free_space};
 use crate::profile::LaneProfiles;
 use crate::read_modes::{Pick, load, pick_answer, read_pick_state};
+use crate::remote_claims::LanesAuthority;
 use crate::staleness::PinnedTree;
 use crate::store::read_state;
 use crate::task_trees::LaneTaskTrees;
@@ -573,6 +575,9 @@ pub struct ProjectLanesHost {
     loaded: Rc<RefCell<HashMap<String, AtCommit>>>,
     /// How [`LanesHost::host_id`] names this process: [`WINDOW_PREFIX`] or [`HOST_PREFIX`].
     pub id_prefix: &'static str,
+    /// The project's authority, once [`Self::open_authority`] opened it; `None` writes lane
+    /// claims in the lanes transaction.
+    pub authority: Option<LanesAuthority>,
 }
 
 /// The prefix of a window's host id.
@@ -608,7 +613,17 @@ impl ProjectLanesHost {
             repo,
             loaded: Rc::default(),
             id_prefix: WINDOW_PREFIX,
+            authority: None,
         }
+    }
+
+    /// Opens the project's authority for the engine `engine` (`ProjectRepo::authority`) with the
+    /// project's retry policy, so the dispatcher writes lane claims the way that authority says.
+    pub fn open_authority(&mut self, engine: EngineId, settings: &AuthoritySettings) -> Result<()> {
+        let system = self.repo.authority(engine, settings)?;
+        let retry = self.repo.retry_policy(&settings.retry_default);
+        self.authority = Some(LanesAuthority { system, retry });
+        Ok(())
     }
 
     fn table_path() -> String {
@@ -645,6 +660,10 @@ impl LanesHost for ProjectLanesHost {
 
     fn is_repository_project(&self) -> bool {
         true
+    }
+
+    fn authority(&self) -> Option<LanesAuthority> {
+        self.authority.clone()
     }
 
     /// The project repository's events: a landed definition change or a new accepted stamp moves

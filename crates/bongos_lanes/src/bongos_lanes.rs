@@ -48,6 +48,7 @@ mod prepare;
 mod profile;
 mod read_modes;
 mod recovery;
+pub mod remote_claims;
 mod roots;
 mod runs;
 mod scope;
@@ -158,6 +159,7 @@ pub use recovery::{
     HOST_STOPPED, INTERRUPTIONS_PREFIX, InterruptionRecord, RECOVERY_RETRY, Recovered,
     interruption_policy, read_interruption, recover,
 };
+pub use remote_claims::{ClaimOutcome, ClaimRequest, LanesAuthority};
 pub use roots::{LaneRootResolver, LaneTables};
 pub use runs::{LaneActivity, LaneLiveSource, LaneRuns, OwnedScope, SOURCE_NAME};
 pub use scope::LaneRunScope;
@@ -266,6 +268,8 @@ mod last_window_tests;
 mod locations_tests;
 #[cfg(test)]
 mod prepare_tests;
+#[cfg(test)]
+mod remote_claims_tests;
 #[cfg(test)]
 mod roots_tests;
 #[cfg(test)]
