@@ -191,6 +191,9 @@ pub enum StateError {
     RemoteUnreachable(String),
     #[error("the remote refused the write: {0}")]
     Denied(String),
+    /// The remote holds no shared state (no meta record) for the handoff this engine has.
+    #[error("the project has no remote state at this handoff")]
+    NoRemoteState,
     /// The shared state was stopped (for a handoff) at `commit`; nothing more is written.
     #[error("the shared state was stopped at commit {commit} and takes no more writes")]
     Stopped { commit: String },
