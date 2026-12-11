@@ -23,6 +23,7 @@ fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
+menu.workspace = true
 paths.workspace = true
 serde_json.workspace = true
 settings.workspace = true
@@ -32,6 +33,7 @@ zed_actions.workspace = true
 
 [dev-dependencies]
 bongos_work_model.workspace = true
+db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
