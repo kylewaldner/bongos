@@ -76,8 +76,6 @@ crates/project/src/project.rs zed.dev
 crates/release_channel/src/lib.rs zed.dev
 crates/remote/src/transport.rs zed.dev
 crates/remote/src/transport/ssh.rs zed.dev
-crates/repl/src/repl.rs zed.dev
-crates/repl/src/repl_sessions_ui.rs zed.dev
 crates/sandbox/src/sandbox.rs zed.dev
 crates/settings/src/keymap_file.rs zed.dev
 crates/terminal/src/terminal.rs zed.dev
@@ -89,7 +87,6 @@ crates/workspace/src/notifications.rs zed.dev
 crates/workspace/src/workspace_error.rs zed.dev
 crates/bongos/Cargo.toml zed.dev
 crates/bongos/src/main.rs zed.dev
-crates/bongos/src/zed/quick_action_bar/repl_menu.rs zed.dev
 
 # bongos never contacts bongos.rocks; the guard in the harness detects it
 # lib.sh greps the proxy log for the host and fails the smoke run if it appears

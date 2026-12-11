@@ -39,7 +39,6 @@ crates/bongos/src/zed.rs 2 permanent: the zed namespace in test_action_namespace
 crates/bongos/src/zed/app_menus.rs 1 permanent: the no-Import-Zed-Settings menu test names Zed
 crates/bongos/src/zed/edit_prediction_registry.rs 2 permanent: test that a settings file with the old "zed" provider still loads
 crates/bongos/src/zed/open_listener.rs 5 permanent: test fixtures: clone URLs of the real zed-industries repository
-crates/bongos/src/zed/quick_action_bar/repl_menu.rs 1 pending-step-11: REPL toolbar menu docs link; deleted with the repl crate
 crates/bongos_net/src/bongos_net.rs 5 permanent: the blocked host list names the Zed hosts it blocks, and its tests
 crates/bongos_version/src/bongos_version.rs 4 permanent: provenance, "forked from Zed" version text and its test
 crates/client/src/client.rs 5 permanent: x-zed-* protocol header names of the cloud wire format
@@ -146,10 +145,6 @@ crates/remote/src/transport/ssh.rs 5 pending-step-15: remote transport docs link
 crates/remote/src/transport/wsl.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
 crates/remote_server/build.rs 1 pending-step-10: the remote_server crate is deleted
 crates/remote_server/src/server.rs 7 pending-step-10: the remote_server crate is deleted
-crates/repl/src/kernels/native_kernel.rs 3 pending-step-11: the repl crate is deleted
-crates/repl/src/kernels/wsl_kernel.rs 2 pending-step-11: the repl crate is deleted
-crates/repl/src/repl.rs 1 pending-step-11: the repl crate is deleted
-crates/repl/src/repl_sessions_ui.rs 1 pending-step-11: the repl crate is deleted
 crates/reqwest_client/src/reqwest_client.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/sandbox/src/linux_bubblewrap.rs 28 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/macos_seatbelt.rs 5 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix

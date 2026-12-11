@@ -20558,10 +20558,6 @@ USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 * [aws-lc-sys 0.40.0]( https://github.com/aws/aws-lc-rs )
 * [exr 1.74.0]( https://github.com/johannesvollmer/exrs )
-* [jupyter-protocol 1.4.0]( https://github.com/runtimed/runtimed )
-* [jupyter-websocket-client 1.1.0]( https://github.com/runtimed/runtimed )
-* [nbformat 1.2.0]( https://github.com/runtimed/runtimed )
-* [runtimelib 1.4.0]( https://github.com/runtimed/runtimed )
 * [sha1_smol 1.0.1]( https://github.com/mitsuhiko/sha1-smol )
 
 Copyright (c) <year> <owner>. 

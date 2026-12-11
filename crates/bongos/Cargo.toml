@@ -24,7 +24,6 @@ test-support = [
     "terminal_view/test-support",
     "image_viewer/test-support",
     "recent_projects/test-support",
-    "repl/test-support",
     "title_bar/test-support",
 ]
 visual-tests = [
@@ -198,7 +197,6 @@ bongos_version.workspace = true
 bongos_work.workspace = true
 bongos_workflow.workspace = true
 release_channel.workspace = true
-repl.workspace = true
 reqwest.workspace = true
 reqwest_client.workspace = true
 rope.workspace = true
@@ -291,7 +289,6 @@ image.workspace = true
 agent_ui = { workspace = true, features = ["test-support"] }
 search = { workspace = true, features = ["test-support"] }
 bongos_inbox_model.workspace = true
-repl = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 ttf-parser = "0.25"
 
