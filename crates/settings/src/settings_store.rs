@@ -32,9 +32,9 @@ use util::{
 use crate::editorconfig_store::EditorconfigStore;
 
 use crate::{
-    ActiveSettingsProfileName, FontFamilyName, IconThemeName, LanguageSettingsContent,
-    LanguageToSettingsMap, LspSettings, LspSettingsMap, SemanticTokenRules, ThemeName,
-    UserSettingsContentExt, VsCodeSettings, WorktreeId,
+    ActiveSettingsProfileName, FontFamilyName, LanguageSettingsContent, LanguageToSettingsMap,
+    LspSettings, LspSettingsMap, SemanticTokenRules, ThemeName, UserSettingsContentExt,
+    VsCodeSettings, WorktreeId,
     settings_content::{
         ExtensionsSettingsContent, ProfileBase, ProjectSettingsContent, RootUserSettings,
         SettingsContent, UserSettingsContent, merge_from::MergeFrom,
@@ -276,7 +276,6 @@ pub struct SettingsJsonSchemaParams<'a> {
     pub language_names: &'a [String],
     pub font_names: &'a [String],
     pub theme_names: &'a [SharedString],
-    pub icon_theme_names: &'a [SharedString],
     pub lsp_adapter_names: &'a [String],
     pub action_names: &'a [&'a str],
     pub action_documentation: &'a HashMap<&'a str, &'a str>,
@@ -1277,15 +1276,6 @@ impl SettingsStore {
             });
         }
 
-        if !params.icon_theme_names.is_empty() {
-            replace_subschema::<IconThemeName>(&mut generator, || {
-                json_schema!({
-                    "type": "string",
-                    "enum": params.icon_theme_names,
-                })
-            });
-        }
-
         if !params.action_names.is_empty() {
             replace_subschema::<CommandAliasTarget>(&mut generator, || {
                 CommandAliasTarget::build_schema(
@@ -2029,6 +2019,28 @@ mod tests {
             store.get::<HelixModeSetting>(None),
             &HelixModeSetting { helix_mode: true }
         );
+    }
+
+    #[gpui::test]
+    fn test_removed_icon_theme_setting_is_tolerated(cx: &mut App) {
+        let cases = [
+            r#"{ "icon_theme": "Z\u0065d (Default)", "helix_mode": true }"#,
+            r#"{ "icon_theme": "Some Other Icons", "helix_mode": true }"#,
+            r#"{ "icon_theme": { "mode": "system", "light": "A", "dark": "B" }, "helix_mode": true }"#,
+        ];
+        for case in cases {
+            let mut store = SettingsStore::new(cx, &test_settings());
+            store.register_setting::<HelixModeSetting>();
+            let result = store.set_user_settings(case, cx);
+            assert_eq!(result.parse_error(), None, "{case}");
+            assert_eq!(result.result().unwrap(), false, "{case}");
+            assert!(store.error_for_file(SettingsFile::User).is_none(), "{case}");
+            assert_eq!(
+                store.get::<HelixModeSetting>(None),
+                &HelixModeSetting { helix_mode: true },
+                "{case}"
+            );
+        }
     }
 
     #[track_caller]
@@ -3016,7 +3028,6 @@ mod tests {
             language_names: &["Rust".to_string(), "TypeScript".to_string()],
             font_names: &["Lilex".to_string()],
             theme_names: &["One Dark".into()],
-            icon_theme_names: &["Test Icons".into()],
             lsp_adapter_names: &[
                 "rust-analyzer".to_string(),
                 "typescript-language-server".to_string(),
@@ -3118,7 +3129,6 @@ mod tests {
             language_names: &[],
             font_names: &[],
             theme_names: &[],
-            icon_theme_names: &[],
             lsp_adapter_names: &[],
             action_names: &[],
             action_documentation: &HashMap::default(),
@@ -3250,7 +3260,6 @@ mod tests {
             language_names: &[],
             font_names: &[],
             theme_names: &[],
-            icon_theme_names: &[],
             lsp_adapter_names: &[],
             action_names: &[],
             action_documentation: &HashMap::default(),
@@ -3288,7 +3297,6 @@ mod tests {
             language_names: &["Rust".to_string(), "TypeScript".to_string()],
             font_names: &["Lilex".to_string()],
             theme_names: &["One Dark".into()],
-            icon_theme_names: &["Test Icons".into()],
             lsp_adapter_names: &[
                 "rust-analyzer".to_string(),
                 "typescript-language-server".to_string(),
@@ -3343,7 +3351,6 @@ mod tests {
             language_names: &["Rust".to_string()],
             font_names: &["Lilex".to_string()],
             theme_names: &["One Dark".into()],
-            icon_theme_names: &["Test Icons".into()],
             lsp_adapter_names: &["rust-analyzer".to_string()],
             action_names: &[],
             action_documentation: &HashMap::default(),
