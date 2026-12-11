@@ -7,6 +7,11 @@
 //! scrolls or moves its selections. The slot is cleared when the picker confirms or cancels, when
 //! the session is released, and when the pane holding it is removed.
 //!
+//! A transient editor in a pane slot is framed by [`PreviewFrame`]: a header in the toolbar's
+//! place with the file's breadcrumbs and, when the session asks for it ([`PreviewSession::with_badge`]),
+//! a `preview` badge. An open item previewed as itself keeps its own toolbar, and a one-line
+//! message has no header.
+//!
 //! When the picker's host is a large minibuffer dialog, the preview goes to the dialog's preview
 //! column instead (see `Workspace::offer_modal_preview`) and no pane slot is used. There an open
 //! item is never drawn through its own view: an editor item previews through a transient editor
@@ -16,6 +21,7 @@ use std::{ops::Range, rc::Rc};
 
 use anyhow::Result;
 use bongos_navigation_model::size;
+use breadcrumbs::Breadcrumbs;
 use editor::{
     Editor, HighlightKey, RowHighlightOptions, SelectionEffects, ToPoint as _, scroll::Autoscroll,
 };
@@ -23,9 +29,11 @@ use gpui::{AnyView, App, Entity, EntityId, Subscription, Task, TextStyleRefineme
 use language::{Buffer, Point};
 use project::{Project, ProjectPath};
 use settings::Settings as _;
-use ui::{TextSize, prelude::*};
+use ui::{Badge, BadgeKind, TextSize, prelude::*};
 use util::ResultExt as _;
-use workspace::{DialogSize, ItemHandle, ModalPreview, Pane, Workspace, pane};
+use workspace::{
+    DialogSize, ItemHandle, ModalPreview, Pane, ToolbarItemView as _, Workspace, pane,
+};
 
 use crate::NavigationSettings;
 
@@ -96,6 +104,10 @@ pub struct PreviewSession {
     generation: usize,
     load: Option<Task<()>>,
     load_buffer: LoadBuffer,
+    /// Whether the header of a transient editor in a pane slot carries the `preview` badge.
+    badge: bool,
+    /// The frame of the transient editor this session shows in a pane slot.
+    frame: Option<Entity<PreviewFrame>>,
 }
 
 impl PreviewSession {
@@ -113,7 +125,15 @@ impl PreviewSession {
             load_buffer: Rc::new(|project, path, cx| {
                 project.update(cx, |project, cx| project.open_buffer(path, cx))
             }),
+            badge: false,
+            frame: None,
         }
+    }
+
+    /// Puts the `preview` badge in the header of a transient editor in a pane slot.
+    pub fn with_badge(mut self) -> Self {
+        self.badge = true;
+        self
     }
 
     pub fn update(&mut self, preview: Preview, window: &mut Window, cx: &mut Context<Self>) {
@@ -242,7 +262,7 @@ impl PreviewSession {
         let Some((buffer, row)) = buffer_and_row else {
             self.item_editor = None;
             let message = cx.new(|_| PreviewMessage { text: title });
-            self.show(holding_pane, header, message.into(), cx);
+            self.show(holding_pane, header, message.into(), None, window, cx);
             return;
         };
         let editor = match &self.item_editor {
@@ -254,7 +274,7 @@ impl PreviewSession {
             }
         };
         show_row(&editor, Some(row), &[], true, window, cx);
-        self.show(holding_pane, header, editor.into(), cx);
+        self.show(holding_pane, header, editor.clone().into(), Some(&editor), window, cx);
     }
 
     /// The header of a preview of `path` in the dialog: its path in the project.
@@ -283,7 +303,7 @@ impl PreviewSession {
         {
             let editor = path_editor.editor.clone();
             show_row(&editor, row, &ranges, in_dialog, window, cx);
-            self.show(&pane, header, editor.into(), cx);
+            self.show(&pane, header, editor.clone().into(), Some(&editor), window, cx);
             return;
         }
 
@@ -299,7 +319,7 @@ impl PreviewSession {
         if let Some(size) = known_size
             && !size::preview_allowed(size, limit)
         {
-            self.show_message(&pane, header, size::skipped_label(size), cx);
+            self.show_message(&pane, header, size::skipped_label(size), window, cx);
             return;
         }
 
@@ -317,9 +337,10 @@ impl PreviewSession {
             if let Some(size) = size
                 && !size::preview_allowed(size, limit)
             {
-                this.update(cx, |this, cx| {
+                this.update_in(cx, |this, window, cx| {
                     if this.generation == generation {
-                        this.show_message(&pane, header.clone(), size::skipped_label(size), cx);
+                        let label = size::skipped_label(size);
+                        this.show_message(&pane, header.clone(), label, window, cx);
                     }
                 })
                 .log_err();
@@ -348,11 +369,11 @@ impl PreviewSession {
                             path,
                             editor: editor.clone(),
                         });
-                        this.show(&pane, header, editor.into(), cx);
+                        this.show(&pane, header, editor.clone().into(), Some(&editor), window, cx);
                     }
                     Err(error) => {
                         log::debug!("no preview of {path:?}: {error:#}");
-                        this.show_message(&pane, header, NO_PREVIEW.to_string(), cx);
+                        this.show_message(&pane, header, NO_PREVIEW.to_string(), window, cx);
                     }
                 }
             })
@@ -365,26 +386,51 @@ impl PreviewSession {
         pane: &Entity<Pane>,
         header: SharedString,
         text: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let message = cx.new(|_| PreviewMessage { text: text.into() });
-        self.show(pane, header, message.into(), cx);
+        self.show(pane, header, message.into(), None, window, cx);
     }
 
     /// Offers `view` under `header` to the dialog's preview column and, when the host refuses
-    /// it (not a large dialog), shows `view` in `pane`'s slot instead.
+    /// it (not a large dialog), shows `view` in `pane`'s slot instead. When `view` is the
+    /// transient `editor`, the slot shows it in a [`PreviewFrame`].
     fn show(
         &mut self,
         pane: &Entity<Pane>,
         header: SharedString,
         view: AnyView,
+        editor: Option<&Entity<Editor>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.offer_to_dialog(header, view.clone(), cx) {
             self.clear_pane_slot(cx);
         } else {
+            let view = match editor {
+                Some(editor) => self.frame(editor, window, cx).into(),
+                None => view,
+            };
             self.show_in_pane(pane, view, cx);
         }
+    }
+
+    /// The frame around `editor`, reused across highlights so the header follows the selection.
+    fn frame(
+        &mut self,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PreviewFrame> {
+        if let Some(frame) = &self.frame {
+            frame.update(cx, |frame, cx| frame.set_editor(editor, window, cx));
+            return frame.clone();
+        }
+        let badge = self.badge;
+        let frame = cx.new(|cx| PreviewFrame::new(editor, badge, window, cx));
+        self.frame = Some(frame.clone());
+        frame
     }
 
     /// Offers `view` to the active modal's preview column; true when the dialog keeps it.
@@ -435,6 +481,7 @@ impl PreviewSession {
     }
 
     fn clear_pane_slot(&mut self, cx: &mut App) {
+        self.frame = None;
         if let Some(slot) = self.slot.take()
             && let Some(pane) = slot.pane.upgrade()
         {
@@ -567,6 +614,100 @@ fn show_row(
             |selections| selections.select_ranges([cursor..cursor]),
         );
     });
+}
+
+/// A transient editor in a pane slot under a header in the toolbar's place: the editor's
+/// breadcrumbs and, when the session asked for it, the `preview` badge.
+pub struct PreviewFrame {
+    editor: Entity<Editor>,
+    breadcrumbs: Entity<Breadcrumbs>,
+    badge: bool,
+}
+
+impl PreviewFrame {
+    fn new(
+        editor: &Entity<Editor>,
+        badge: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let breadcrumbs = cx.new(|_| Breadcrumbs::new());
+        point_breadcrumbs(&breadcrumbs, editor, window, cx);
+        Self {
+            editor: editor.clone(),
+            breadcrumbs,
+            badge,
+        }
+    }
+
+    fn set_editor(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        if &self.editor != editor {
+            self.editor = editor.clone();
+            point_breadcrumbs(&self.breadcrumbs, editor, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The transient editor below the header.
+    pub fn editor(&self) -> &Entity<Editor> {
+        &self.editor
+    }
+
+    /// The breadcrumbs of the header.
+    pub fn breadcrumbs(&self) -> &Entity<Breadcrumbs> {
+        &self.breadcrumbs
+    }
+
+    /// Whether the header carries the `preview` badge.
+    pub fn has_badge(&self) -> bool {
+        self.badge
+    }
+}
+
+fn point_breadcrumbs(
+    breadcrumbs: &Entity<Breadcrumbs>,
+    editor: &Entity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    breadcrumbs.update(cx, |breadcrumbs, cx| {
+        breadcrumbs.set_active_pane_item(Some(editor as &dyn ItemHandle), window, cx);
+    });
+}
+
+impl Render for PreviewFrame {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let header = h_flex()
+            .debug_selector(|| "preview-header".into())
+            .w_full()
+            .flex_none()
+            .min_h_8()
+            .py(DynamicSpacing::Base06.rems(cx))
+            .px(DynamicSpacing::Base08.rems(cx))
+            .gap(DynamicSpacing::Base08.rems(cx))
+            .border_b_1()
+            .border_color(colors.border_variant)
+            .bg(colors.toolbar_background)
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(self.breadcrumbs.clone()),
+            )
+            .when(self.badge, |this| this.child(Badge::new(BadgeKind::Preview)));
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(self.editor.clone()),
+            )
+    }
 }
 
 /// A one-line slot: `No preview` or `Preview skipped: <size>`.
