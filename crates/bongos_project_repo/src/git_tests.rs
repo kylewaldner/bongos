@@ -243,6 +243,7 @@ fn git_refuses_to_run_in_a_repository_inside_a_job_root() {
 mod remote_swap {
     use super::*;
     use crate::{PushFailure, RefSwap, classify_push_failure};
+    use futures::future::pending;
     use std::path::Path;
 
     const STATE: &str = "refs/bongos/state";
@@ -278,7 +279,7 @@ mod remote_swap {
 
     async fn remote_ref(git: &Git, remote: &Path, reference: &str) -> Option<String> {
         let found = git
-            .list_remote_refs(remote, &url(remote), &[reference])
+            .list_remote_refs(remote, &url(remote), &[reference], pending())
             .await
             .unwrap();
         found.into_iter().next().map(|(_, oid)| oid)
@@ -291,23 +292,23 @@ mod remote_swap {
             let remote = bare(&git).await;
             let (repo, commit) = local(&git, "one\n").await;
             let url = url(remote.path());
-            assert_eq!(git.fetch_bongos_refs(repo.path(), &url).await, Ok(vec![]));
+            assert_eq!(git.fetch_bongos_refs(repo.path(), &url, pending()).await, Ok(vec![]));
             assert_eq!(
-                git.list_remote_refs(repo.path(), &url, &["refs/bongos/*"])
+                git.list_remote_refs(repo.path(), &url, &["refs/bongos/*"], pending())
                     .await,
                 Ok(vec![])
             );
             let create = [swap(STATE, Some(&commit), None)];
-            assert_eq!(git.push_cas(repo.path(), &url, &create).await, Ok(()));
+            assert_eq!(git.push_cas(repo.path(), &url, &create, pending()).await, Ok(()));
             assert_eq!(
                 remote_ref(&git, remote.path(), STATE).await,
                 Some(commit.clone())
             );
             // The same value again is no change; a different one finds the ref present.
-            assert_eq!(git.push_cas(repo.path(), &url, &create).await, Ok(()));
+            assert_eq!(git.push_cas(repo.path(), &url, &create, pending()).await, Ok(()));
             let next = commit_files(&git, repo.path(), &[("a.txt", "two\n")]).await;
             assert_eq!(
-                git.push_cas(repo.path(), &url, &[swap(STATE, Some(&next), None)])
+                git.push_cas(repo.path(), &url, &[swap(STATE, Some(&next), None)], pending())
                     .await,
                 Err(PushFailure::Stale)
             );
@@ -322,20 +323,20 @@ mod remote_swap {
             let remote = bare(&git).await;
             let (repo, commit) = local(&git, "one\n").await;
             let url = url(remote.path());
-            git.push_cas(repo.path(), &url, &[swap(STATE, Some(&commit), None)])
+            git.push_cas(repo.path(), &url, &[swap(STATE, Some(&commit), None)], pending())
                 .await
                 .unwrap();
-            let fetched = git.fetch_bongos_refs(repo.path(), &url).await.unwrap();
+            let fetched = git.fetch_bongos_refs(repo.path(), &url, pending()).await.unwrap();
             assert_eq!(fetched, vec![("state".to_string(), commit.clone())]);
             let copy = git
                 .rev_parse(repo.path(), "refs/bongos-remote/state")
                 .await
                 .unwrap();
             assert_eq!(copy, commit);
-            git.push_cas(repo.path(), &url, &[swap(STATE, None, Some(&commit))])
+            git.push_cas(repo.path(), &url, &[swap(STATE, None, Some(&commit))], pending())
                 .await
                 .unwrap();
-            assert_eq!(git.fetch_bongos_refs(repo.path(), &url).await, Ok(vec![]));
+            assert_eq!(git.fetch_bongos_refs(repo.path(), &url, pending()).await, Ok(vec![]));
             assert!(
                 git.rev_parse(repo.path(), "refs/bongos-remote/state")
                     .await
@@ -353,18 +354,18 @@ mod remote_swap {
             let second = commit_files(&git, repo.path(), &[("a.txt", "two\n")]).await;
             let third = commit_files(&git, repo.path(), &[("a.txt", "three\n")]).await;
             let url = url(remote.path());
-            git.push_cas(repo.path(), &url, &[swap(STATE, Some(&first), None)])
+            git.push_cas(repo.path(), &url, &[swap(STATE, Some(&first), None)], pending())
                 .await
                 .unwrap();
             let moved = [swap(STATE, Some(&second), Some(&first))];
-            assert_eq!(git.push_cas(repo.path(), &url, &moved).await, Ok(()));
+            assert_eq!(git.push_cas(repo.path(), &url, &moved, pending()).await, Ok(()));
             assert_eq!(
                 remote_ref(&git, remote.path(), STATE).await,
                 Some(second.clone())
             );
             let wrong = [swap(STATE, Some(&third), Some(&first))];
             assert_eq!(
-                git.push_cas(repo.path(), &url, &wrong).await,
+                git.push_cas(repo.path(), &url, &wrong, pending()).await,
                 Err(PushFailure::Stale)
             );
             assert_eq!(remote_ref(&git, remote.path(), STATE).await, Some(second));
@@ -385,8 +386,7 @@ mod remote_swap {
                 &[
                     swap(STATE, Some(&first), None),
                     swap(OTHER, Some(&first), None),
-                ],
-            )
+                ], pending())
             .await
             .unwrap();
             let result = git
@@ -396,8 +396,7 @@ mod remote_swap {
                     &[
                         swap(STATE, Some(&second), Some(&first)),
                         swap(OTHER, Some(&second), Some(&second)),
-                    ],
-                )
+                    ], pending())
                 .await;
             assert_eq!(result, Err(PushFailure::Stale));
             assert_eq!(
@@ -416,21 +415,21 @@ mod remote_swap {
             let gone = TempDir::new().unwrap();
             let missing = url(&gone.path().join("not-here"));
             assert_eq!(
-                git.push_cas(repo.path(), &missing, &[swap(STATE, Some(&commit), None)])
+                git.push_cas(repo.path(), &missing, &[swap(STATE, Some(&commit), None)], pending())
                     .await,
                 Err(PushFailure::Unreachable)
             );
             assert_eq!(
-                git.fetch_bongos_refs(repo.path(), &missing).await,
+                git.fetch_bongos_refs(repo.path(), &missing, pending()).await,
                 Err(PushFailure::Unreachable)
             );
             assert_eq!(
-                git.list_remote_refs(repo.path(), &missing, &["refs/bongos/*"])
+                git.list_remote_refs(repo.path(), &missing, &["refs/bongos/*"], pending())
                     .await,
                 Err(PushFailure::Unreachable)
             );
             assert_eq!(
-                git.probe_write(repo.path(), &missing, STATE).await,
+                git.probe_write(repo.path(), &missing, STATE, pending()).await,
                 Err(PushFailure::Unreachable)
             );
         });
@@ -445,7 +444,7 @@ mod remote_swap {
             let (b, b_commit) = local(&git, "b\n").await;
             let url = url(remote.path());
             let (base_repo, base) = local(&git, "base\n").await;
-            git.push_cas(base_repo.path(), &url, &[swap(STATE, Some(&base), None)])
+            git.push_cas(base_repo.path(), &url, &[swap(STATE, Some(&base), None)], pending())
                 .await
                 .unwrap();
             let sequential = [
@@ -453,10 +452,10 @@ mod remote_swap {
                 (b.path(), swap(STATE, Some(&b_commit), Some(&base))),
             ];
             let first = git
-                .push_cas(sequential[0].0, &url, &[sequential[0].1.clone()])
+                .push_cas(sequential[0].0, &url, &[sequential[0].1.clone()], pending())
                 .await;
             let second = git
-                .push_cas(sequential[1].0, &url, &[sequential[1].1.clone()])
+                .push_cas(sequential[1].0, &url, &[sequential[1].1.clone()], pending())
                 .await;
             assert_eq!(first, Ok(()));
             assert_eq!(second, Err(PushFailure::Stale));
@@ -468,18 +467,25 @@ mod remote_swap {
     fn two_concurrent_callers_with_the_same_lease_get_one_success_and_one_stale() {
         let git = git();
         let remote = block_on(bare(&git));
+        // The loser waits for the winner's ref lock instead of failing on it, so it always
+        // sees the moved ref (a lease failure), whatever the interleaving.
+        block_on(git.run(
+            remote.path(),
+            &["config", "core.filesRefLockTimeout", "-1"],
+        ))
+        .unwrap();
         let (a, a_commit) = block_on(local(&git, "a\n"));
         let (b, b_commit) = block_on(local(&git, "b\n"));
         let (base_repo, base) = block_on(local(&git, "base\n"));
         let url = url(remote.path());
-        block_on(git.push_cas(base_repo.path(), &url, &[swap(STATE, Some(&base), None)])).unwrap();
+        block_on(git.push_cas(base_repo.path(), &url, &[swap(STATE, Some(&base), None)], pending())).unwrap();
         let results: Vec<Result<(), PushFailure>> = std::thread::scope(|scope| {
             let handles: Vec<_> = [(a.path(), &a_commit), (b.path(), &b_commit)]
                 .into_iter()
                 .map(|(path, commit)| {
                     let (git, url, base) = (&git, &url, &base);
                     scope.spawn(move || {
-                        block_on(git.push_cas(path, url, &[swap(STATE, Some(commit), Some(base))]))
+                        block_on(git.push_cas(path, url, &[swap(STATE, Some(commit), Some(base))], pending()))
                     })
                 })
                 .collect();
@@ -509,13 +515,13 @@ mod remote_swap {
             let remote = bare(&git).await;
             let (repo, commit) = local(&git, "one\n").await;
             let url = url(remote.path());
-            assert_eq!(git.probe_write(repo.path(), &url, STATE).await, Ok(()));
+            assert_eq!(git.probe_write(repo.path(), &url, STATE, pending()).await, Ok(()));
             assert_eq!(remote_ref(&git, remote.path(), STATE).await, None);
-            git.push_cas(repo.path(), &url, &[swap(STATE, Some(&commit), None)])
+            git.push_cas(repo.path(), &url, &[swap(STATE, Some(&commit), None)], pending())
                 .await
                 .unwrap();
             let second = commit_files(&git, repo.path(), &[("a.txt", "two\n")]).await;
-            assert_eq!(git.probe_write(repo.path(), &url, STATE).await, Ok(()));
+            assert_eq!(git.probe_write(repo.path(), &url, STATE, pending()).await, Ok(()));
             assert_eq!(remote_ref(&git, remote.path(), STATE).await, Some(commit));
             assert_ne!(second, "");
         });
