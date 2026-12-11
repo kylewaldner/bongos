@@ -333,6 +333,16 @@ say "smoke: group level marks: $(tr '\n' ';' <"$MARKS_FILE")"
 select_row "Round line amounts"
 dump_view selected
 focus_panel
+capture rows-group-dark
+
+# The design captures show the project level: the header and the group rows with their progress bars.
+go_top
+select_row "invoice refactor"
+act keys Return
+dump_view project-again
+[ "$(breadcrumb)" = "Work > invoice refactor" ] || fail "drilling into the project again shows '$(breadcrumb)'"
+select_row "Totals rounding"
+focus_panel
 capture design-rows-dark
 
 write_settings light
