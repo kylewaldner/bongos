@@ -111,6 +111,7 @@ pub fn accept_ghost(view: &mut DiagramView, window: &mut Window, cx: &mut Contex
     let Some(proposal) = view.ghosts().current().cloned() else {
         return;
     };
+    crate::suggest::schedule::accepted(view, cx);
     let freeform = view.mode() == CanvasMode::Freeform;
     if freeform {
         // As Tab's create does: the title being typed is its own step first.

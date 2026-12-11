@@ -174,6 +174,7 @@ const UNBOUND: &[&str] = &[
     "diagram::AcceptSuggestion",
     "diagram::NextSuggestion",
     "diagram::PreviousSuggestion",
+    "diagram::ToggleSuggestions",
 ];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> Vec<KeyBinding> {

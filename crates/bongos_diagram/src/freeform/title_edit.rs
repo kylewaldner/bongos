@@ -239,6 +239,7 @@ pub fn begin(
                 let query = this.ghosts.take_title_query();
                 this.clear_ghosts(cx);
                 this.ghosts.set_title_query(query);
+                crate::suggest::schedule::cancel(this, cx);
             }
             if matches!(event, EditorEvent::Edited { .. }) {
                 // The ghosts go first, then the lookup for the new text starts.
