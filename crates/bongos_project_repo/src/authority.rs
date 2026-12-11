@@ -1,0 +1,567 @@
+//! The authority system of a project: who owns its shared state and how a change reaches its
+//! main branch. The `local` system keeps everything in the project's own store and landing
+//! queue; other systems (registered in [`AuthoritySystems`]) keep shared state on a remote and
+//! write it with compare-and-swap through [`SharedState`] and [`swap_with_retry`].
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use bongos_project_repo_model::authority::{
+    AuthorityRecord, EngineId, LOCAL, LockRecord, Provenance, RecordKey, RetryPolicy, UnixSeconds,
+};
+use gpui::Task;
+use parking_lot::Mutex;
+
+use crate::authority_settings::AuthoritySettings;
+use crate::create::ProjectRepo;
+
+/// The `kv` namespace that holds the authority's own state; only the engine writes it, through
+/// [`crate::StateTx::authority_kv`].
+pub const AUTHORITY_NAMESPACE: &str = "authority";
+
+/// A system that owns a project's shared state.
+pub trait AuthoritySystem: Send + Sync + 'static {
+    /// The engine (this machine's bongos) the system was opened for.
+    fn engine_id(&self) -> &EngineId;
+
+    /// The `[authority]` table the system was opened from.
+    fn record(&self) -> &AuthorityRecord;
+
+    /// One sentence saying where the project's shared state lives, for people.
+    fn sentence(&self) -> String;
+
+    /// How shared state is written.
+    fn shared(&self) -> SharedWrites;
+
+    /// How a finished change reaches main.
+    fn landing(&self) -> LandingRoute;
+
+    /// The locks shared between engines, `None` when the system needs none.
+    fn locks(&self) -> Option<Arc<dyn SharedLocks>>;
+
+    /// Where a value of `namespace` shown now comes from.
+    fn provenance(&self, namespace: &str) -> Provenance;
+
+    /// Whether approvals are given on this engine (rather than on the remote).
+    fn approvals_here(&self) -> bool;
+
+    /// What this engine lacks to use the system; empty when it lacks nothing.
+    fn readiness(&self, env: &EngineEnvironment) -> Vec<Missing>;
+
+    /// Brings the local view of the shared state up to date.
+    fn refresh(&self) -> Task<Result<RefreshReport>>;
+
+    /// The side of the system that exports and imports state when the authority is handed over.
+    fn handoff(&self) -> Arc<dyn HandoffSide>;
+}
+
+/// What an engine has to offer a system: the programs it can run and the environment variables
+/// that are set (names only, never values).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngineEnvironment {
+    pub programs: Vec<String>,
+    pub variables: Vec<String>,
+}
+
+/// Something an engine lacks to use a system, and how to get it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missing {
+    /// What is missing, in words.
+    pub what: String,
+    /// How to provide it, in words.
+    pub fix: String,
+}
+
+/// What a refresh did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefreshReport {
+    /// The records whose value changed.
+    pub changed: Vec<RecordKey>,
+    /// When the remote was read, `None` when nothing was read.
+    pub at: Option<UnixSeconds>,
+}
+
+/// The state moved from one authority to the next in a handoff.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandoffBundle {
+    /// The handoff number the bundle was exported for.
+    pub handoff: u64,
+    /// Each record and its body.
+    pub records: Vec<(RecordKey, String)>,
+}
+
+/// Exports the state of the outgoing authority and imports it into the incoming one.
+pub trait HandoffSide: Send + Sync + 'static {
+    fn export(&self) -> Task<Result<HandoffBundle>>;
+    fn import(&self, bundle: HandoffBundle) -> Task<Result<()>>;
+}
+
+/// How shared state is written.
+#[derive(Clone)]
+pub enum SharedWrites {
+    /// In the project's own state transaction (the local system).
+    InTransaction,
+    /// With compare-and-swap on a remote.
+    Remote(Arc<dyn SharedState>),
+}
+
+impl fmt::Debug for SharedWrites {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SharedWrites::InTransaction => f.write_str("InTransaction"),
+            SharedWrites::Remote(_) => f.write_str("Remote"),
+        }
+    }
+}
+
+/// One record as read, with the version a write must name to replace it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Versioned {
+    pub version: String,
+    pub body: String,
+}
+
+/// The records of one fresh read; a key that is absent has no record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fresh {
+    pub records: HashMap<RecordKey, Versioned>,
+}
+
+impl Fresh {
+    pub fn get(&self, key: &RecordKey) -> Option<&Versioned> {
+        self.records.get(key)
+    }
+
+    /// The version of `key`, `None` when it is absent: what a write expects.
+    pub fn version(&self, key: &RecordKey) -> Option<String> {
+        self.get(key).map(|record| record.version.clone())
+    }
+}
+
+/// One write of a swap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordWrite {
+    pub key: RecordKey,
+    /// The version the record must have, `None` meaning it must be absent.
+    pub expected: Option<String>,
+    /// The new body, `None` to delete the record.
+    pub body: Option<String>,
+}
+
+/// A swap that won: the new version of each written record (`None` for a deleted one).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Swapped {
+    pub versions: Vec<(RecordKey, Option<String>)>,
+}
+
+/// One entry added to an engine's ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerAppend {
+    pub engine: EngineId,
+    pub entry: String,
+}
+
+/// What to write after a fresh read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Writes(Vec<RecordWrite>),
+    /// Nothing to write; stop without writing.
+    GiveUp,
+}
+
+/// Why a write of the shared state failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StateError {
+    /// Another engine kept winning the swap. A single lost swap answers `attempts: 1`.
+    #[error(
+        "state contention: another bongos kept changing the shared state, gave up after {attempts} tries"
+    )]
+    Contention { attempts: u32 },
+    /// The authority was handed over since this engine opened it.
+    #[error(
+        "the authority of this project was handed over (handoff {theirs}, this bongos has {ours}); reopen the project"
+    )]
+    HandedOver { ours: u64, theirs: u64 },
+    #[error("the remote state was written by a newer bongos (schema {found}); update this bongos")]
+    SchemaTooNew { found: u32 },
+    #[error("the remote cannot be reached: {0}")]
+    RemoteUnreachable(String),
+    #[error("the remote refused the write: {0}")]
+    Denied(String),
+    /// The shared state was stopped (for a handoff) at `commit`; nothing more is written.
+    #[error("the shared state was stopped at commit {commit} and takes no more writes")]
+    Stopped { commit: String },
+}
+
+/// The shared state of a remote authority.
+pub trait SharedState: Send + Sync + 'static {
+    /// Reads `keys` from the remote itself, never from a cache.
+    fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>>;
+
+    /// Applies all `writes` as one atomic change, or none of them when any record's version is
+    /// not the expected one (`StateError::Contention { attempts: 1 }`).
+    fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>>;
+
+    /// Adds an entry to an engine's ledger.
+    fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>>;
+}
+
+/// How a finished change reaches main.
+#[derive(Clone)]
+pub enum LandingRoute {
+    /// Through this engine's landing queue.
+    LocalQueue,
+    /// Through the remote.
+    Remote(Arc<dyn RemoteLanding>),
+}
+
+impl fmt::Debug for LandingRoute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LandingRoute::LocalQueue => f.write_str("LocalQueue"),
+            LandingRoute::Remote(_) => f.write_str("Remote"),
+        }
+    }
+}
+
+impl LandingRoute {
+    /// The token that lets a landing write the remote main, only when the route is remote.
+    pub fn remote_main(&self) -> Option<RemoteMain> {
+        match self {
+            LandingRoute::LocalQueue => None,
+            LandingRoute::Remote(_) => Some(RemoteMain { _sealed: () }),
+        }
+    }
+}
+
+/// Proof that the authority answered that main lives on the remote. It has no public
+/// constructor: the only way to get one is [`LandingRoute::remote_main`].
+#[derive(Debug)]
+pub struct RemoteMain {
+    _sealed: (),
+}
+
+/// Lands changes on a remote main.
+pub trait RemoteLanding: Send + Sync + 'static {
+    /// Lands `commit`, the change `change_id`, on the remote main; answers the commit main
+    /// points at afterwards.
+    fn land(&self, main: &RemoteMain, change_id: &str, commit: &str) -> Task<Result<String>>;
+}
+
+/// Locks shared between engines.
+pub trait SharedLocks: Send + Sync + 'static {
+    fn take(&self, name: &str, purpose: &str) -> Task<Result<LockRecord, StateError>>;
+    fn renew(&self, name: &str) -> Task<Result<(), StateError>>;
+    fn release(&self, name: &str) -> Task<Result<(), StateError>>;
+    /// Breaks the lock `name`, only if it is still the one `seen`.
+    fn break_lock(&self, name: &str, seen: &LockRecord) -> Task<Result<(), StateError>>;
+    fn list(&self) -> Task<Result<Vec<(String, LockRecord)>, StateError>>;
+}
+
+/// What a factory gets to open a system for a project.
+#[derive(Clone)]
+pub struct AuthorityOpen {
+    pub repo: ProjectRepo,
+    pub engine: EngineId,
+    pub record: AuthorityRecord,
+    pub settings: AuthoritySettings,
+    /// The project's retry policy ([`ProjectRepo::retry_policy`] over the settings' default).
+    pub retry: RetryPolicy,
+}
+
+pub type AuthorityFactory =
+    Arc<dyn Fn(AuthorityOpen) -> Result<Arc<dyn AuthoritySystem>> + Send + Sync>;
+
+/// The authority systems this bongos knows, by name. `local` is always known and never
+/// registered.
+pub struct AuthoritySystems {
+    systems: Mutex<Vec<(String, AuthorityFactory)>>,
+}
+
+static GLOBAL_SYSTEMS: AuthoritySystems = AuthoritySystems::new();
+
+impl Default for AuthoritySystems {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AuthoritySystems {
+    pub const fn new() -> Self {
+        Self {
+            systems: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn global() -> &'static Self {
+        &GLOBAL_SYSTEMS
+    }
+
+    /// Adds the system `name`, unless one with its name is registered already.
+    pub fn register(&self, name: &str, factory: AuthorityFactory) {
+        let mut systems = self.systems.lock();
+        if name == LOCAL || systems.iter().any(|(known, _)| known == name) {
+            return;
+        }
+        systems.push((name.to_string(), factory));
+    }
+
+    pub fn factory(&self, name: &str) -> Option<AuthorityFactory> {
+        self.systems
+            .lock()
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, factory)| factory.clone())
+    }
+
+    /// The registered names; `local` is not among them.
+    pub fn names(&self) -> Vec<String> {
+        self.systems
+            .lock()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+}
+
+/// Runs after each successful refresh of a system.
+pub trait AfterRefresh: Send + Sync + 'static {
+    fn name(&self) -> &str;
+    fn after_refresh(&self, project_id: &str, report: &RefreshReport);
+}
+
+pub struct AfterRefreshHooks {
+    hooks: Mutex<Vec<Arc<dyn AfterRefresh>>>,
+}
+
+static GLOBAL_AFTER_REFRESH: AfterRefreshHooks = AfterRefreshHooks::new();
+
+impl Default for AfterRefreshHooks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AfterRefreshHooks {
+    pub const fn new() -> Self {
+        Self {
+            hooks: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn global() -> &'static Self {
+        &GLOBAL_AFTER_REFRESH
+    }
+
+    pub fn register(&self, hook: Arc<dyn AfterRefresh>) {
+        self.hooks.lock().push(hook);
+    }
+
+    pub fn all(&self) -> Vec<Arc<dyn AfterRefresh>> {
+        self.hooks.lock().clone()
+    }
+}
+
+/// Waits between tries of [`swap_with_retry`]. Injected so tests never sleep.
+pub trait RetryWaiter: Send + Sync {
+    /// A number from 0.0 to 1.0 that scales the next delay (full jitter).
+    fn jitter(&self) -> f64;
+    /// Resolves once `delay` has passed.
+    fn wait(&self, delay: Duration) -> Task<()>;
+}
+
+/// The result of a [`swap_with_retry`] that did not fail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwapOutcome {
+    Written(Swapped),
+    /// `decide` gave up; nothing was written.
+    GaveUp,
+}
+
+/// Reads `keys` fresh, asks `decide` what to write, and swaps. When the swap is lost to another
+/// engine it waits (`policy`'s delay through `waiter`), reads again and decides again from the
+/// new read, up to `policy.max` retries; then it answers `StateError::Contention` with the
+/// number of tries. Any other error ends it at once.
+pub async fn swap_with_retry(
+    state: &dyn SharedState,
+    keys: &[RecordKey],
+    mut decide: impl FnMut(&Fresh) -> Decision,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<SwapOutcome, StateError> {
+    let mut retries = 0u32;
+    loop {
+        let fresh = state.read_fresh(keys).await.map_err(state_error)?;
+        let writes = match decide(&fresh) {
+            Decision::GiveUp => return Ok(SwapOutcome::GaveUp),
+            Decision::Writes(writes) => writes,
+        };
+        match state.swap(writes).await {
+            Ok(swapped) => return Ok(SwapOutcome::Written(swapped)),
+            Err(StateError::Contention { .. }) => {
+                if policy.exhausted(retries) {
+                    return Err(StateError::Contention {
+                        attempts: retries.saturating_add(1),
+                    });
+                }
+                waiter.wait(policy.delay(retries, waiter.jitter())).await;
+                retries += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn state_error(error: anyhow::Error) -> StateError {
+    match error.downcast::<StateError>() {
+        Ok(error) => error,
+        Err(error) => StateError::RemoteUnreachable(format!("{error:#}")),
+    }
+}
+
+/// The system of a project with no remote authority: shared state is written in the project's
+/// own transaction and changes land through this engine's queue.
+pub struct LocalAuthority {
+    engine: EngineId,
+    record: AuthorityRecord,
+}
+
+impl LocalAuthority {
+    pub fn new(engine: EngineId, record: AuthorityRecord) -> Self {
+        Self { engine, record }
+    }
+}
+
+impl AuthoritySystem for LocalAuthority {
+    fn engine_id(&self) -> &EngineId {
+        &self.engine
+    }
+
+    fn record(&self) -> &AuthorityRecord {
+        &self.record
+    }
+
+    fn sentence(&self) -> String {
+        "This project's shared state lives on this machine, and changes land through its own queue."
+            .to_string()
+    }
+
+    fn shared(&self) -> SharedWrites {
+        SharedWrites::InTransaction
+    }
+
+    fn landing(&self) -> LandingRoute {
+        LandingRoute::LocalQueue
+    }
+
+    fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, _namespace: &str) -> Provenance {
+        Provenance::Live
+    }
+
+    fn approvals_here(&self) -> bool {
+        true
+    }
+
+    fn readiness(&self, _env: &EngineEnvironment) -> Vec<Missing> {
+        Vec::new()
+    }
+
+    fn refresh(&self) -> Task<Result<RefreshReport>> {
+        Task::ready(Ok(RefreshReport::default()))
+    }
+
+    fn handoff(&self) -> Arc<dyn HandoffSide> {
+        Arc::new(LocalHandoff {
+            handoff: self.record.handoff,
+        })
+    }
+}
+
+/// The local system keeps its state in the project's own store, so it exports nothing and
+/// refuses records it would have nowhere to put.
+struct LocalHandoff {
+    handoff: u64,
+}
+
+impl HandoffSide for LocalHandoff {
+    fn export(&self) -> Task<Result<HandoffBundle>> {
+        Task::ready(Ok(HandoffBundle {
+            handoff: self.handoff,
+            records: Vec::new(),
+        }))
+    }
+
+    fn import(&self, bundle: HandoffBundle) -> Task<Result<()>> {
+        if bundle.records.is_empty() {
+            Task::ready(Ok(()))
+        } else {
+            Task::ready(Err(anyhow!(
+                "the local authority keeps its state in the project's own store and cannot import {} remote records",
+                bundle.records.len()
+            )))
+        }
+    }
+}
+
+impl ProjectRepo {
+    /// The `[authority]` table of the verified definitions; the default (local) when the
+    /// project file has none.
+    pub fn authority_record(&self) -> Result<AuthorityRecord> {
+        let writer = self.writer_or_error()?;
+        let definitions = writer.definitions();
+        let Some(project) = definitions.project.as_ref() else {
+            return Ok(AuthorityRecord::default());
+        };
+        match project.extra.get(AUTHORITY_NAMESPACE) {
+            None => Ok(AuthorityRecord::default()),
+            Some(toml::Value::Table(table)) => {
+                AuthorityRecord::from_table(table).map_err(|error| anyhow!("{error}"))
+            }
+            Some(_) => bail!("the authority key `authority` must be a table"),
+        }
+    }
+
+    /// The authority system of this project, for the engine `engine`, from the systems this
+    /// bongos registered.
+    pub fn authority(
+        &self,
+        engine: EngineId,
+        settings: &AuthoritySettings,
+    ) -> Result<Arc<dyn AuthoritySystem>> {
+        self.authority_with(engine, settings, AuthoritySystems::global())
+    }
+
+    /// [`Self::authority`] with `systems`. An unknown system is refused.
+    pub fn authority_with(
+        &self,
+        engine: EngineId,
+        settings: &AuthoritySettings,
+        systems: &AuthoritySystems,
+    ) -> Result<Arc<dyn AuthoritySystem>> {
+        let record = self.authority_record()?;
+        if record.system == LOCAL {
+            return Ok(Arc::new(LocalAuthority::new(engine, record)));
+        }
+        let Some(factory) = systems.factory(&record.system) else {
+            bail!(
+                "this project's authority system `{}` is not known to this bongos",
+                record.system
+            );
+        };
+        let retry = self.retry_policy(&settings.retry_default);
+        factory(AuthorityOpen {
+            repo: self.clone(),
+            engine,
+            record,
+            settings: settings.clone(),
+            retry,
+        })
+    }
+}

@@ -1,0 +1,333 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use bongos_project_repo_model::DefinitionTree;
+use bongos_project_repo_model::authority::{EngineId, LOCAL, Provenance, RecordKey, RetryPolicy};
+use bongos_work_model::ProjectFile;
+use gpui::{Task, TestAppContext};
+use parking_lot::Mutex;
+use tempfile::TempDir;
+
+use crate::snapshot_tests::{project, writer};
+use crate::{
+    AUTHORITY_NAMESPACE, AuthorityOpen, AuthoritySettings, AuthoritySystem, AuthoritySystems,
+    Decision, EngineEnvironment, Fresh, LandingRoute, LedgerAppend, LocalAuthority, ProjectRepo,
+    RecordWrite, RetryWaiter, SharedState, SharedWrites, StateError, SwapOutcome, Swapped,
+    Versioned, swap_with_retry,
+};
+
+fn engine() -> EngineId {
+    EngineId::new("laptop").unwrap()
+}
+
+fn settings() -> AuthoritySettings {
+    AuthoritySettings {
+        enabled: true,
+        retry_default: RetryPolicy::default(),
+    }
+}
+
+/// Gives the project's `project.toml` the `[authority]` table `table`.
+fn authority_table(repo: &ProjectRepo, table: toml::Table) {
+    let mut project = ProjectFile::new("Invoicing");
+    project
+        .extra
+        .insert(AUTHORITY_NAMESPACE.to_string(), toml::Value::Table(table));
+    writer(repo).set_definitions(Arc::new(DefinitionTree {
+        project: Some(project),
+        ..DefinitionTree::default()
+    }));
+}
+
+#[gpui::test]
+async fn the_local_system_writes_in_the_transaction_and_lands_through_the_queue(
+    _cx: &mut TestAppContext,
+) {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    let system = repo
+        .authority_with(engine(), &settings(), &AuthoritySystems::new())
+        .unwrap();
+
+    assert_eq!(system.engine_id(), &engine());
+    assert_eq!(system.record().system, LOCAL);
+    assert!(!system.sentence().is_empty());
+    assert!(matches!(system.shared(), SharedWrites::InTransaction));
+    let landing = system.landing();
+    assert!(matches!(landing, LandingRoute::LocalQueue));
+    assert!(landing.remote_main().is_none());
+    assert!(system.locks().is_none());
+    assert_eq!(system.provenance("tasks"), Provenance::Live);
+    assert!(system.approvals_here());
+    assert!(system.readiness(&EngineEnvironment::default()).is_empty());
+    let report = system.refresh().await.unwrap();
+    assert!(report.changed.is_empty());
+    assert_eq!(report.at, None);
+    let bundle = system.handoff().export().await.unwrap();
+    assert!(bundle.records.is_empty());
+}
+
+#[test]
+fn an_unknown_authority_system_is_refused() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    authority_table(&repo, toml::toml! { system = "gitlab" });
+    let error = repo
+        .authority_with(engine(), &settings(), &AuthoritySystems::new())
+        .err()
+        .expect("an unknown system is refused");
+    assert_eq!(
+        error.to_string(),
+        "this project's authority system `gitlab` is not known to this bongos"
+    );
+}
+
+#[test]
+fn a_registered_system_opens_with_the_settings_and_the_project_retry_policy() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    authority_table(
+        &repo,
+        toml::toml! {
+            system = "remote"
+            handoff = 2
+        },
+    );
+    let systems = AuthoritySystems::new();
+    let opened: Arc<Mutex<Option<(AuthoritySettings, RetryPolicy, u64)>>> = Arc::default();
+    let seen = opened.clone();
+    systems.register(
+        "remote",
+        Arc::new(
+            move |open: AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
+                *seen.lock() = Some((open.settings.clone(), open.retry, open.record.handoff));
+                Ok(Arc::new(LocalAuthority::new(open.engine, open.record)))
+            },
+        ),
+    );
+    let system = repo
+        .authority_with(engine(), &settings(), &systems)
+        .unwrap();
+    assert_eq!(system.record().system, "remote");
+    let (seen_settings, retry, handoff) = opened.lock().clone().unwrap();
+    assert_eq!(seen_settings, settings());
+    assert_eq!(retry, RetryPolicy::default());
+    assert_eq!(handoff, 2);
+}
+
+#[test]
+fn authority_kv_round_trips_and_opens_only_the_authority_namespace() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    let writer = writer(&repo);
+    writer
+        .transact(|tx| tx.authority_kv().put("handoff", toml::Value::Integer(3)))
+        .unwrap();
+    writer
+        .read(|read| {
+            assert_eq!(
+                read.kv(AUTHORITY_NAMESPACE).get("handoff")?,
+                Some(toml::Value::Integer(3))
+            );
+            assert_eq!(read.kv("checks").get("handoff")?, None);
+            Ok(())
+        })
+        .unwrap();
+
+    let refused = writer
+        .transact(|tx| {
+            tx.kv(AUTHORITY_NAMESPACE)
+                .put("handoff", toml::Value::Integer(4))
+        })
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("written only by the engine"),
+        "{refused}"
+    );
+    writer
+        .transact(|tx| {
+            let kv = tx.authority_kv();
+            assert_eq!(kv.get("handoff")?, Some(toml::Value::Integer(3)));
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// A shared state that loses the first `losses` swaps and gives each read a new version.
+struct FakeState {
+    losses: Mutex<u32>,
+    reads: Mutex<u32>,
+    swaps: Mutex<Vec<Vec<RecordWrite>>>,
+}
+
+impl FakeState {
+    fn losing(losses: u32) -> Self {
+        Self {
+            losses: Mutex::new(losses),
+            reads: Mutex::new(0),
+            swaps: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl SharedState for FakeState {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        let mut reads = self.reads.lock();
+        *reads += 1;
+        let version = format!("v{reads}");
+        let records = keys
+            .iter()
+            .map(|key| {
+                (
+                    key.clone(),
+                    Versioned {
+                        version: version.clone(),
+                        body: format!("body {version}"),
+                    },
+                )
+            })
+            .collect();
+        Task::ready(Ok(Fresh { records }))
+    }
+
+    fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        self.swaps.lock().push(writes.clone());
+        let mut losses = self.losses.lock();
+        if *losses > 0 {
+            *losses -= 1;
+            return Task::ready(Err(StateError::Contention { attempts: 1 }));
+        }
+        Task::ready(Ok(Swapped {
+            versions: writes
+                .into_iter()
+                .map(|write| (write.key, Some("won".to_string())))
+                .collect(),
+        }))
+    }
+
+    fn append(&self, _append: LedgerAppend) -> Task<Result<(), StateError>> {
+        Task::ready(Ok(()))
+    }
+}
+
+/// Records each delay and never sleeps.
+#[derive(Default)]
+struct RecordingWaiter {
+    delays: Mutex<Vec<Duration>>,
+}
+
+impl RetryWaiter for RecordingWaiter {
+    fn jitter(&self) -> f64 {
+        1.0
+    }
+
+    fn wait(&self, delay: Duration) -> Task<()> {
+        self.delays.lock().push(delay);
+        Task::ready(())
+    }
+}
+
+fn policy(max: u32) -> RetryPolicy {
+    RetryPolicy {
+        max,
+        base_delay: Duration::from_millis(10),
+        max_delay: Duration::from_millis(25),
+    }
+}
+
+fn task_key() -> RecordKey {
+    RecordKey::Task("t1".to_string())
+}
+
+/// Writes the task over the version it read, and remembers each version it saw.
+fn overwrite(seen: &Mutex<Vec<String>>) -> impl FnMut(&Fresh) -> Decision + '_ {
+    move |fresh: &Fresh| {
+        let version = fresh.version(&task_key());
+        seen.lock().extend(version.clone());
+        Decision::Writes(vec![RecordWrite {
+            key: task_key(),
+            expected: version,
+            body: Some("done".to_string()),
+        }])
+    }
+}
+
+#[gpui::test]
+async fn a_swap_lost_twice_then_won_re_decides_from_each_fresh_read(_cx: &mut TestAppContext) {
+    let state = FakeState::losing(2);
+    let waiter = RecordingWaiter::default();
+    let seen = Mutex::new(Vec::new());
+    let outcome = swap_with_retry(&state, &[task_key()], overwrite(&seen), policy(5), &waiter)
+        .await
+        .unwrap();
+
+    assert!(matches!(outcome, SwapOutcome::Written(_)));
+    assert_eq!(*seen.lock(), ["v1", "v2", "v3"]);
+    let expected: Vec<Option<String>> = state
+        .swaps
+        .lock()
+        .iter()
+        .map(|writes| writes[0].expected.clone())
+        .collect();
+    assert_eq!(
+        expected,
+        [Some("v1".into()), Some("v2".into()), Some("v3".into())]
+    );
+    assert_eq!(
+        *waiter.delays.lock(),
+        [Duration::from_millis(10), Duration::from_millis(20)]
+    );
+}
+
+#[gpui::test]
+async fn a_swap_that_keeps_losing_gives_contention_at_the_bound(_cx: &mut TestAppContext) {
+    let state = FakeState::losing(u32::MAX);
+    let waiter = RecordingWaiter::default();
+    let seen = Mutex::new(Vec::new());
+    let error = swap_with_retry(&state, &[task_key()], overwrite(&seen), policy(3), &waiter)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, StateError::Contention { attempts: 4 });
+    assert_eq!(*seen.lock(), ["v1", "v2", "v3", "v4"]);
+    // Doubling from the base delay, capped at the max delay.
+    assert_eq!(
+        *waiter.delays.lock(),
+        [
+            Duration::from_millis(10),
+            Duration::from_millis(20),
+            Duration::from_millis(25)
+        ]
+    );
+}
+
+#[gpui::test]
+async fn giving_up_writes_nothing(_cx: &mut TestAppContext) {
+    let state = FakeState::losing(0);
+    let waiter = RecordingWaiter::default();
+    let outcome = swap_with_retry(
+        &state,
+        &[task_key()],
+        |_fresh: &Fresh| Decision::GiveUp,
+        policy(3),
+        &waiter,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, SwapOutcome::GaveUp);
+    assert!(state.swaps.lock().is_empty());
+}
+
+#[test]
+fn state_errors_say_what_happened() {
+    assert_eq!(
+        StateError::SchemaTooNew { found: 2 }.to_string(),
+        "the remote state was written by a newer bongos (schema 2); update this bongos"
+    );
+    assert!(
+        StateError::Contention { attempts: 4 }
+            .to_string()
+            .contains("after 4 tries")
+    );
+}

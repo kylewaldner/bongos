@@ -6,6 +6,7 @@ mod adoption;
 mod amending;
 mod approval;
 mod approval_audit;
+mod authority;
 mod authority_settings;
 mod backup;
 mod builtin_checks;
@@ -61,6 +62,13 @@ pub use approval_audit::{
     ADOPTED_MERGE_DIFFERS, AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding,
     COULD_NOT_READ_COMMIT, COULD_NOT_READ_MAIN, NO_LANDING_RECORD,
     ROOT_CHANGED_SINCE_FIRST_LANDING,
+};
+pub use authority::{
+    AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityFactory, AuthorityOpen,
+    AuthoritySystem, AuthoritySystems, Decision, EngineEnvironment, Fresh, HandoffBundle,
+    HandoffSide, LandingRoute, LedgerAppend, LocalAuthority, Missing, RecordWrite, RefreshReport,
+    RemoteLanding, RemoteMain, RetryWaiter, SharedLocks, SharedState, SharedWrites, StateError,
+    SwapOutcome, Swapped, Versioned, swap_with_retry,
 };
 pub use authority_settings::AuthoritySettings;
 pub use backup::{
@@ -175,6 +183,8 @@ mod approval_audit_tests;
 mod approval_tests;
 #[cfg(test)]
 mod approver_states_tests;
+#[cfg(test)]
+mod authority_tests;
 #[cfg(test)]
 mod backup_tests;
 #[cfg(test)]
