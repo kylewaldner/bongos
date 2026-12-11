@@ -142,7 +142,7 @@ quit_any() {
   keys ctrl+q
   APP_PID=
   if ! poll 4 "the app to quit" pid_gone "$pid"; then
-    keys Return
+    keys d
   fi
   if ! poll 30 "the app to quit after the prompt" pid_gone "$pid"; then
     kill -TERM "$pid"
