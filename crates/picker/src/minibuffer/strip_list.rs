@@ -6,9 +6,7 @@ use std::{cell::Cell, rc::Rc};
 use gpui::{AnyElement, Bounds, Pixels, canvas, deferred, prelude::*, uniform_list};
 use ui::{ListItem, ListItemSpacing, prelude::*};
 
-use crate::{
-    ElementContainer, Picker, PickerDelegate, STRIP_LIST_PADDING, strip_list_shadow,
-};
+use crate::{ElementContainer, Picker, PickerDelegate, STRIP_LIST_PADDING, strip_list_shadow};
 
 /// The box above the input line holding the list and the detail, or `None` without a list.
 /// Records where it is drawn in `list_bounds`, so that a click in it does not count as outside
