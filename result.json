@@ -1,0 +1,146 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: view_marks_tests::lines_carry_dots_badges_and_roll_up_marks (in-diff: failed 3 of 3 alone)"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1796969576,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_work",
+    "failure_excerpt": "FAIL [   0.012s] (1785/2137) bongos_work view_marks_tests::lines_carry_dots_badges_and_roll_up_marks\nFAIL [   0.012s] (1785/2137) bongos_work view_marks_tests::lines_carry_dots_badges_and_roll_up_marks",
+    "fb": "topic/60-canonical-rows-and-badges",
+    "gate": "test-all",
+    "head": "7e215c91a35d6fb561b60f6d94a43dc904723f6d",
+    "inside": "crates/bongos_work/src/view_marks_tests.rs (changed by the feature branch) defines lines_carry_dots_badges_and_roll_up_marks",
+    "key": "7e215c91a35d6fb561b60f6d94a43dc904723f6d+77d4c00773b3fc04",
+    "lane": "shard7",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 14.73,
+     "load1": 3.25,
+     "load15": 1.8,
+     "load5": 3.21,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1796969377.538,
+     "t": 1796969568.568
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 9.88,
+      "load1": 3.25,
+      "load15": 1.8,
+      "load5": 3.21,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1796969571.682
+     },
+     {
+      "cpu_psi_some_avg10": 8.63,
+      "load1": 3.07,
+      "load15": 1.79,
+      "load5": 3.17,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1796969573.868
+     },
+     {
+      "cpu_psi_some_avg10": 7.79,
+      "load1": 3.07,
+      "load15": 1.79,
+      "load5": 3.17,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1796969576.055
+     }
+    ],
+    "t": 1796969576.0580854,
+    "test": "view_marks_tests::lines_carry_dots_badges_and_roll_up_marks",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "agent_skills",
+  "agent_ui",
+  "bongos_approvals",
+  "bongos_builder_model",
+  "bongos_graph",
+  "bongos_inbox",
+  "bongos_isearch",
+  "bongos_isearch_model",
+  "bongos_java",
+  "bongos_markdown_model",
+  "bongos_net",
+  "bongos_project_repo",
+  "bongos_wait_graph",
+  "bongos_wait_graph_model",
+  "bongos_work",
+  "codestral",
+  "csv_preview",
+  "debugger_ui",
+  "deepseek",
+  "feature_flags",
+  "file_icons",
+  "gpui_wgpu",
+  "html_to_markdown",
+  "input_latency_ui",
+  "language_model",
+  "language_model_core",
+  "markdown",
+  "miniprofiler_ui",
+  "outline_panel",
+  "picker",
+  "platform_title_bar",
+  "remote_server",
+  "settings_json",
+  "system_specs",
+  "theme",
+  "ui_prompt",
+  "zed_extension_api"
+ ],
+ "excerpts": {
+  "view_marks_tests::lines_carry_dots_badges_and_roll_up_marks": "        FAIL [   0.012s] (1785/2137) bongos_work view_marks_tests::lines_carry_dots_badges_and_roll_up_marks\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test view_marks_tests::lines_carry_dots_badges_and_roll_up_marks ... FAILED\n\n    failures:\n\n    failures:\n        view_marks_tests::lines_carry_dots_badges_and_roll_up_marks\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 302 filtered out; finished in 0.00s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'view_marks_tests::lines_carry_dots_badges_and_roll_up_marks' (62963) panicked at crates/bongos_work/src/view_marks_tests.rs:209:5:\n    assertion `left == right` failed\n      left: None\n     right: Some(RollupMarks { done: 1, total: 2, blocked: 0, needs_you: 0 })\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 187.723s] 2137 tests run: 2136 passed, 1 failed, 7 skipped\n        FAIL [   0.012s] (1785/2137) bongos_work view_marks_tests::lines_carry_dots_badges_and_roll_up_marks\nerror: test run failed\ntest-all: FAIL 191s exit=100 passed=2136 failed=1 skipped=7 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261211-060937.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_work",
+   "view_marks_tests::lines_carry_dots_badges_and_roll_up_marks"
+  ]
+ ],
+ "flaky_blob": "d0d1b152fcf1ae2df77c2aa89c68b828fae56c3b",
+ "flaky_tests": [],
+ "head": "7e215c91a35d6fb561b60f6d94a43dc904723f6d",
+ "line": "test-all: FAIL failed=1 passed=2136 467s",
+ "passed": 2136,
+ "per_crate_secs": {},
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "48725125640",
+ "secs": {
+  "classify": 7,
+  "compile": 276,
+  "setup": 0,
+  "test": 191
+ },
+ "shard": "7/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "77d4c00773b3fc0446f7aad5cb1d5e765702f910",
+ "v": 1,
+ "whole_run": false
+}
