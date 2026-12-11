@@ -2399,18 +2399,7 @@ fn general_page(cx: &App) -> SettingsPage {
                 ),
                 button_text: "Open General Settings".into(),
                 on_click: Arc::new(|settings_window, window, cx| {
-                    let Some(original_window) = settings_window.original_window else {
-                        return;
-                    };
-                    original_window
-                        .update(cx, |_workspace, original_window, cx| {
-                            if let Ok(action) = cx.build_action(OPEN_GENERAL_SETTINGS, None) {
-                                original_window.dispatch_action(action, cx);
-                            }
-                            original_window.activate_window();
-                        })
-                        .ok();
-                    window.remove_window();
+                    run_in_original_window(settings_window, window, cx, OPEN_GENERAL_SETTINGS);
                 }),
                 files: USER,
             }),

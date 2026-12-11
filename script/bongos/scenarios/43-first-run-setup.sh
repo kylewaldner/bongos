@@ -8,10 +8,12 @@
 #      records the repository and opens the Work panel. Screenshots are taken only while no text
 #      field has focus (a blinking cursor would make them differ): setup-keymap.png,
 #      setup-prompt.png, setup-repos.png, setup-summary.png and work-panel.png.
-#   2. The whole flow makes no request (the proxy log is unchanged, and the app log has no
-#      `bongos_net: blocked` line), and no manifest is fetched without a .kt file.
+#   2. The start-up requests go only to the agent registry CDN (cdn.agentclientprotocol.com) and
+#      127.0.0.1/localhost; the flow itself, from a settled start to Finish, adds no proxy line, and
+#      the app log has no `bongos_net: blocked` line. No manifest is fetched without a .kt file.
 #   3. settings.json names the fixture repository by its canonical path.
-#   4. A second start with the seeded settings shows no flow; `settings: open general` opens the
+#   4. A second start with the seeded settings logs that no flow opened (and the first start's one
+#      "flow opened" line is the only one); `settings: open general` opens the
 #      General settings page; with the minibuffer style chosen there, ctrl-shift-p (the seed's VS Code
 #      pin) opens the strip at the bottom of the window.
 #   5. With the fixture moved away, the General settings page says "Folder not found".
@@ -69,16 +71,15 @@ quit_check_app_gone || fail "the app is still running before the scenario"
 
 fresh_home
 proxy_before=$(proxy_lines)
-base_hosts=$(awk '{print $2}' "$RUN/proxy.log" | sort -u)
 
 launch
 wait_for_window
 poll 60 "a rendered frame" ui_rendered
 settle
 
-# A fresh start with no path also opens a scratch buffer, and it takes the focus from the flow's
-# tab, so the Setup tab is clicked to give the flow the keys.
-act click_window 95 47
+# The Setup tab is the only tab and has the focus: the keys below go straight to the flow.
+grep -qF 'first-run setup: flow opened' "$LOG_FILE" || fail "the first start did not open the flow: $(tail -n 20 "$LOG_FILE")"
+proxy_settled=$(proxy_lines)
 
 shot setup-keymap
 frame_has_ui setup-keymap || fail "setup-keymap.png is blank"
@@ -114,12 +115,16 @@ settle
 shot work-panel
 frame_has_ui work-panel || fail "work-panel.png is blank"
 
-# The flow itself makes no request. The app's own start-up requests (the agent registry on a
-# CDN, a local fixture host) are the base flow's too, so every host seen since fresh_home must be one
-# the base flow reached, and no manifest is fetched, since no .kt file was opened.
-new_hosts=$(tail -n +$((proxy_before + 1)) "$RUN/proxy.log" | awk '{print $2}' | sort -u)
-for host in $new_hosts; do
-  grep -qxF -- "$host" <<<"$base_hosts" || fail "the first-run flow reached a new host $host"
+# The flow itself makes no request: no proxy line appeared between the settled start and Finish. The
+# start-up requests before that go only to the agent registry CDN and the local host, and no
+# manifest is fetched, since no .kt file was opened.
+[ "$(proxy_lines)" = "$proxy_settled" ] || fail "the first-run flow made a request: $(tail -n +$((proxy_settled + 1)) "$RUN/proxy.log")"
+startup_hosts=$(head -n "$proxy_settled" "$RUN/proxy.log" | tail -n +$((proxy_before + 1)) | awk '{print $2}' | sort -u)
+for host in $startup_hosts; do
+  case "$host" in
+    cdn.agentclientprotocol.com | 127.0.0.1 | localhost | 127.0.0.1:* | localhost:*) ;;
+    *) fail "the first start reached the host $host" ;;
+  esac
 done
 assert_no_zed_hosts
 assert_no_marketplace_host
@@ -137,11 +142,8 @@ wait_for_window
 poll 60 "a rendered frame" ui_rendered
 settle
 shot second-start
-if ! cmp -s <(identify -format '%#' "$RUN/setup-keymap.png") <(identify -format '%#' "$RUN/second-start.png"); then
-  :
-else
-  fail "the second start shows the keymap page again"
-fi
+assert_file "$LOG_FILE" 'first-run setup: no flow on this start'
+[ "$(grep -c 'first-run setup: flow opened' "$LOG_FILE")" = 1 ] || fail "the second start opened the flow again"
 
 open_general() {
   act keys ctrl+shift+p
@@ -152,7 +154,9 @@ open_general() {
 
 # The repository rows of the General settings page: where "Folder not found" shows.
 repos_hash() {
-  DISPLAY="$BONGOS_DISPLAY" import -window root -crop 940x110+336+640 rgb:- | md5sum
+  local WINDOW X Y WIDTH HEIGHT SCREEN
+  eval "$(xdo getwindowgeometry --shell "$WIN")"
+  DISPLAY="$BONGOS_DISPLAY" import -window root -crop "940x110+$((X + 336))+$((Y + 640))" rgb:- | md5sum
 }
 
 open_general
@@ -162,7 +166,7 @@ frame_has_ui general-settings || fail "general-settings.png is blank"
 # Choose the minibuffer prompt style (the second row of Prompt style) with a click.
 act click_window 800 560
 settle
-grep -qF '"style": "minibuffer"' "$SETTINGS_FILE" || fail "choosing the minibuffer style wrote no setting: $(cat "$SETTINGS_FILE")"
+assert_file "$SETTINGS_FILE" '"style": "minibuffer"'
 
 # The seed pins VS Code, so ctrl-shift-p now opens the strip at the bottom, not the palette.
 strip_before=$(bottom_hash)

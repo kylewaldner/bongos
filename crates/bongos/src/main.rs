@@ -1528,6 +1528,9 @@ pub(crate) async fn restore_or_create_workspace(
                             WorkspaceSettings::get_global(cx).restore_on_startup;
                         match restore_on_startup {
                             workspace::RestoreOnStartupBehavior::Launchpad => {}
+                            // The first-run flow is this window's one tab; a scratch buffer would
+                            // take its focus.
+                            _ if bongos_setup::startup::first_run_flow_open(cx) => {}
                             _ => {
                                 Editor::new_file(workspace, &Default::default(), window, cx);
                             }
@@ -1547,6 +1550,9 @@ pub(crate) async fn restore_or_create_workspace(
                     let restore_on_startup = WorkspaceSettings::get_global(cx).restore_on_startup;
                     match restore_on_startup {
                         workspace::RestoreOnStartupBehavior::Launchpad => {}
+                        // The first-run flow is this window's one tab; a scratch buffer would
+                        // take its focus.
+                        _ if bongos_setup::startup::first_run_flow_open(cx) => {}
                         _ => {
                             Editor::new_file(workspace, &Default::default(), window, cx);
                         }
