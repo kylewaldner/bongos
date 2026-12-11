@@ -2273,7 +2273,7 @@ async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut Test
         );
         assert_eq!(settings.export_scale, 2);
         let suggestions = &settings.suggestions;
-        assert!(!suggestions.enabled, "suggestions start off");
+        assert!(suggestions.enabled, "suggestions start on");
         assert_eq!(suggestions.call_cap, 300);
         assert_eq!(suggestions.model, "claude-haiku-5-5");
         assert_eq!(suggestions.local_endpoint, None);
