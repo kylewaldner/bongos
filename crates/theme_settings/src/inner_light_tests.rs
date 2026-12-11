@@ -8,13 +8,13 @@ use gpui::{AssetSource, SharedString};
 use serde_json::Value;
 use theme::{Appearance, ThemeRegistry};
 
-use crate::true_dark_tests::contrast_ratio;
+use crate::true_dark_tests::{NULL_KEYS, contrast_ratio};
 use crate::{deserialize_user_theme, load_bundled_themes, refine_theme_family};
 
 const INNER_LIGHT_NAME: &str = "The Inner Light";
 const INNER_LIGHT_PATH: &str = "themes/inner-light/inner-light.json";
 const INNER_LIGHT_JSON: &str = include_str!("../../../assets/themes/inner-light/inner-light.json");
-const ONE_JSON: &str = include_str!("../../../assets/themes/one/one.json");
+const TRUE_DARK_JSON: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
 
 fn inner_light_style() -> Value {
     let family: Value =
@@ -55,15 +55,9 @@ fn inner_light_parses_refines_and_is_named_the_inner_light() {
 }
 
 #[test]
-fn inner_light_keeps_one_light_key_set() {
-    let one: Value = serde_json::from_str(ONE_JSON).expect("One is valid JSON");
-    let one_light = one["themes"]
-        .as_array()
-        .expect("themes array")
-        .iter()
-        .find(|theme| theme["name"] == "One Light")
-        .expect("One Light exists")["style"]
-        .clone();
+fn inner_light_keeps_the_true_dark_key_set() {
+    let true_dark: Value = serde_json::from_str(TRUE_DARK_JSON).expect("True Dark is valid JSON");
+    let reference = true_dark["themes"][0]["style"].clone();
     let style = inner_light_style();
 
     let keys = |value: &Value| {
@@ -77,25 +71,19 @@ fn inner_light_keeps_one_light_key_set() {
         keys
     };
     let style_keys = keys(&style);
-    let one_keys = keys(&one_light);
-    for key in &one_keys {
-        assert!(style_keys.contains(key), "The Inner Light is missing {key}");
+    assert_eq!(style_keys, keys(&reference));
+    for key in [
+        "editor.indent_guide",
+        "editor.indent_guide_active",
+        "pane_group.border",
+        "version_control.conflict_marker.ours",
+        "version_control.conflict_marker.theirs",
+    ] {
+        assert!(
+            style_keys.contains(&key.to_string()),
+            "The Inner Light is missing {key}"
+        );
     }
-    let extra = style_keys
-        .iter()
-        .filter(|key| !one_keys.contains(key))
-        .cloned()
-        .collect::<Vec<_>>();
-    assert_eq!(
-        extra,
-        [
-            "editor.indent_guide",
-            "editor.indent_guide_active",
-            "pane_group.border",
-            "version_control.conflict_marker.ours",
-            "version_control.conflict_marker.theirs",
-        ]
-    );
     assert_eq!(color(&style, "pane_group.border"), "#dfe1e5ff");
     assert_eq!(color(&style, "editor.indent_guide"), "#ebecf0ff");
     assert_eq!(color(&style, "editor.indent_guide_active"), "#dfe1e5ff");
@@ -107,23 +95,23 @@ fn inner_light_keeps_one_light_key_set() {
         color(&style, "version_control.conflict_marker.theirs"),
         "#3574f01a"
     );
-    assert_eq!(keys(&style["syntax"]), keys(&one_light["syntax"]));
+    assert_eq!(keys(&style["syntax"]), keys(&reference["syntax"]));
     assert_eq!(
         style["players"].as_array().map(Vec::len),
-        one_light["players"].as_array().map(Vec::len)
+        reference["players"].as_array().map(Vec::len)
     );
-    for (key, value) in one_light.as_object().expect("object") {
+    for (key, value) in style.as_object().expect("object") {
         assert_eq!(
             value.is_null(),
-            style[key].is_null(),
-            "{key} must be null exactly where One Light is"
+            NULL_KEYS.contains(&key.as_str()),
+            "{key} must be null exactly where the pinned null keys say"
         );
     }
-    for (key, highlight) in one_light["syntax"].as_object().expect("syntax object") {
+    for (key, highlight) in reference["syntax"].as_object().expect("syntax object") {
         for field in ["font_style", "font_weight"] {
             assert_eq!(
                 style["syntax"][key][field], highlight[field],
-                "syntax.{key}.{field} must stay One Light's"
+                "syntax.{key}.{field} must stay True Dark's"
             );
         }
     }
