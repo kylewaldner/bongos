@@ -238,6 +238,12 @@ pub fn begin(
                 // new text.
                 this.clear_ghosts(cx);
             }
+            if matches!(event, EditorEvent::Edited { .. }) {
+                // Deferred, so the clear above has run whichever of the two events came first.
+                cx.defer_in(window, |this, _, cx| {
+                    crate::suggest::title_complete::on_edit(this, cx)
+                });
+            }
             if matches!(event, EditorEvent::Blurred) {
                 // Deferred, so a click on the editor itself does not end the edit.
                 let editor = editor.clone();
@@ -277,6 +283,7 @@ pub fn commit_edit(view: &mut DiagramView, cx: &mut Context<DiagramView>) -> boo
         return false;
     };
     view.set_title_ghost(None, cx);
+    crate::suggest::title_complete::cancel(view);
     let text = session.editor.read(cx).text(cx);
     if text != session.original
         && view
