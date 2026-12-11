@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use bongos_checks::{DoneRecord, OwedMarker, put_done, put_marker};
 use bongos_lanes_model::{
     LaneId, LaneState, LanesState, OwnerState, PickGraph, TaskId, WaitReason,
 };
@@ -24,6 +25,8 @@ use crate::remote_claims::{
     ClaimOutcome, ClaimRequest, Decided, LaneClaim, LanesAuthority, Skip, TaskClaim, adopted_owner,
     claim, decide, lane_key, recover, release, task_ended, task_key,
 };
+use crate::store::put_owner;
+use crate::task_trees_tests::owner;
 
 type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
 
@@ -943,4 +946,150 @@ async fn a_failed_recovery_read_leaves_the_lane_waiting_and_is_retried(cx: &mut 
     cx.run_until_parked();
 
     assert_eq!(harness.engine.job_tasks(), ["a"]);
+}
+
+#[gpui::test]
+async fn a_claim_won_again_is_not_released_over_a_done_owner_of_its_lane(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness(&remote);
+    // `a` ended on build-1 and reopened: the first pass releases its claim and clears its owner.
+    harness
+        .writer
+        .transact(|tx| put_owner(tx, &task("a"), &owner(&build(1), OwnerState::Done)))
+        .unwrap();
+    // The lane claims `a` again once that release landed; the claim's answer waits.
+    let open = gate_next_swap(&remote, cx);
+    let _started = start(&harness, start_request(), cx).await;
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1), "a is won");
+    assert!(harness.engine.job_tasks().is_empty());
+
+    // Meanwhile a done owner of `a` naming build-1 shows up, kept while checks are owed; the
+    // next pass sees it as it starts, then clears it once the checks are done.
+    harness
+        .writer
+        .transact(|tx| {
+            put_owner(tx, &task("a"), &owner(&build(1), OwnerState::Done))?;
+            put_marker(tx, "a", &OwedMarker::default())
+        })
+        .unwrap();
+    cx.run_until_parked();
+    *harness.host.on_graph.borrow_mut() = Some(Box::new(|writer| {
+        writer
+            .transact(|tx| put_done(tx, "a", &done_record()))
+            .unwrap();
+    }));
+    open.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    assert_eq!(
+        task_claim(&remote, "a").map(|claim| claim.lane),
+        Some(build(1)),
+        "the claim the job runs on is not released"
+    );
+    assert_eq!(
+        lane_claim(&remote, &engine(), &build(1)).map(|claim| claim.task),
+        Some(task("a"))
+    );
+}
+
+#[gpui::test]
+async fn a_won_claim_is_kept_while_the_store_cannot_be_read(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness_with(&remote, PickGraph::new(Vec::new(), Vec::new()));
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    claim_on(&remote, &request(1, &["a"])).await;
+    let swaps = remote.swap_count();
+
+    cx.update(|cx| {
+        dispatcher.settle_won_claim(
+            &build(1),
+            &task("a"),
+            Err(anyhow::anyhow!("the store cannot be read")),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(remote.swap_count(), swaps, "nothing is released");
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+
+    // Read again, the store shows the claim unused: it is released.
+    let state = harness.state();
+    cx.update(|cx| dispatcher.settle_won_claim(&build(1), &task("a"), Ok(state), cx));
+    cx.run_until_parked();
+    assert!(remote.records.lock().is_empty(), "both refs are released");
+}
+
+#[gpui::test]
+async fn a_recovery_without_the_graph_waits_for_the_next_pass(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &request(1, &["a"])).await;
+    let swaps = remote.swap_count();
+    let harness = remote_harness(&remote);
+    harness.host.no_graph.set(true);
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert!(harness.state().owners.is_empty(), "nothing adopted");
+    assert_eq!(remote.swap_count(), swaps, "nothing released");
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+
+    // The graph loaded: the next pass recovers the claim and adopts it.
+    harness.host.no_graph.set(false);
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    assert_eq!(
+        remote.swap_count(),
+        swaps,
+        "the claim is adopted, not made again"
+    );
+    assert_eq!(harness.state().owners[&task("a")].lane, Some(build(1)));
+}
+
+#[gpui::test]
+async fn a_lane_waits_to_claim_a_task_whose_release_is_in_flight(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    // The claim outlived its task: the recovery releases it, and the release's answer waits.
+    claim_on(&remote, &request(1, &["a"])).await;
+    let harness = remote_harness_with(&remote, finished_leaf());
+    let open = gate_next_swap(&remote, cx);
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    let swaps = remote.swap_count();
+
+    // The task reopens while its release is in flight: the lane does not claim it yet.
+    harness.update_graph(|tasks| {
+        for task in tasks.iter_mut() {
+            if task.id.0 == "a" {
+                *task = leaf("a");
+            }
+        }
+    });
+    cx.update(|cx| dispatcher.pick_now(cx));
+    cx.run_until_parked();
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(
+        remote.swap_count(),
+        swaps,
+        "no claim while the release is in flight"
+    );
+
+    // The release lands: the lane claims the task again and starts it.
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+}
+
+fn done_record() -> DoneRecord {
+    DoneRecord {
+        tree_key: "tree".to_string(),
+        generation: 1,
+        at: crate::test_support::SINCE.to_string(),
+        evidence: Vec::new(),
+    }
 }
