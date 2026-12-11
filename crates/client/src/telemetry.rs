@@ -1,6 +1,5 @@
 mod event_coalescer;
 
-use crate::TelemetrySettings;
 use anyhow::{Context as _, Result};
 use clock::SystemClock;
 use fs::Fs;
@@ -10,7 +9,6 @@ use gpui::{App, AppContext as _, BackgroundExecutor, Task};
 use http_client::HttpClientWithUrl;
 use parking_lot::Mutex;
 use regex::Regex;
-use settings::{Settings, SettingsStore};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::File;
@@ -42,7 +40,6 @@ pub struct Telemetry {
 }
 
 struct TelemetryState {
-    settings: TelemetrySettings,
     system_id: Option<Arc<str>>,       // Per system
     installation_id: Option<Arc<str>>, // Per app installation (different for dev, nightly, preview, and stable)
     session_id: Option<String>,        // Per app launch
@@ -172,7 +169,6 @@ impl Telemetry {
         cx: &mut App,
     ) -> Arc<Self> {
         let state = Arc::new(Mutex::new(TelemetryState {
-            settings: *TelemetrySettings::get_global(cx),
             system_id: None,
             installation_id: None,
             session_id: None,
@@ -204,16 +200,6 @@ impl Telemetry {
         })
         .detach();
 
-        cx.observe_global::<SettingsStore>({
-            let state = state.clone();
-
-            move |cx| {
-                let mut state = state.lock();
-                state.settings = *TelemetrySettings::get_global(cx);
-            }
-        })
-        .detach();
-
         let this = Arc::new(Self {
             clock,
             executor: cx.background_executor().clone(),
@@ -239,7 +225,6 @@ impl Telemetry {
     }
 
     // Skip calling this function in tests.
-    // TestAppContext ends up calling this function on shutdown and it panics when trying to find the TelemetrySettings
     #[cfg(not(any(test, feature = "test-support")))]
     fn shutdown_telemetry(self: &Arc<Self>) -> impl Future<Output = ()> + use<> {
         telemetry::event!("App Closed");
@@ -334,25 +319,12 @@ impl Telemetry {
         state.os_name = os_name();
     }
 
-    pub fn metrics_enabled(self: &Arc<Self>) -> bool {
-        self.state.lock().settings.metrics
-    }
-
-    pub fn diagnostics_enabled(self: &Arc<Self>) -> bool {
-        self.state.lock().settings.diagnostics
-    }
-
     pub fn set_authenticated_user_info(
         self: &Arc<Self>,
         metrics_id: Option<String>,
         is_staff: bool,
     ) {
         let mut state = self.state.lock();
-
-        if !state.settings.metrics {
-            return;
-        }
-
         let metrics_id: Option<Arc<str>> = metrics_id.map(|id| id.into());
         state.metrics_id.clone_from(&metrics_id);
         state.is_staff = Some(is_staff);
@@ -534,10 +506,6 @@ impl Telemetry {
         // RUST_LOG=telemetry=trace to debug telemetry events
         log::trace!(target: "telemetry", "{:?}", event);
 
-        if !state.settings.metrics {
-            return;
-        }
-
         match &mut event {
             Event::Flexible(event) => event
                 .event_properties
@@ -656,6 +624,7 @@ mod tests {
 
     use gpui::TestAppContext;
     use http_client::FakeHttpClient;
+    use settings::SettingsStore;
     use std::collections::HashMap;
     use telemetry_events::FlexibleEvent;
     use util::rel_path::RelPath;
