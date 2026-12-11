@@ -227,7 +227,7 @@ async fn shuffled_registrations_draw_in_slot_order(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn dividers_only_between_shown_groups(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx).await;
-    place_probe(cx, &workspace, StatusSlot::LeftDock, 20.);
+    // The workspace places its own dock buttons in the dock slots.
     let needs_you = place_probe(cx, &workspace, StatusSlot::NeedsYou, 60.);
     let inbox = place_probe(cx, &workspace, StatusSlot::Inbox, 60.);
     place_probe(cx, &workspace, StatusSlot::Task, 120.);
@@ -329,11 +329,9 @@ async fn the_old_calls_place_items_as_before(cx: &mut TestAppContext) {
     // Placed items around them: old left items after the task group and before the gap, old
     // right items after the right dock.
     for (slot, width) in [
-        (StatusSlot::LeftDock, 20.),
         (StatusSlot::Task, 300.),
         (StatusSlot::Mcp, 40.),
         (StatusSlot::Position, 40.),
-        (StatusSlot::RightDock, 20.),
     ] {
         place_probe(cx, &workspace, slot, width);
     }
@@ -351,7 +349,7 @@ async fn the_old_calls_place_items_as_before(cx: &mut TestAppContext) {
 
     // The index calls work on the old lists only; the type lookup finds placed items too.
     let bar = workspace.read_with(cx, |workspace, _| workspace.status_bar().clone());
-    // The workspace registers its own dock buttons with the old calls, so positions are relative.
+    // Positions are relative.
     let unplaced = bar.read_with(cx, |bar, _| {
         let left = bar.position_of_item::<Probe<OldLeft>>().unwrap();
         let a = bar.position_of_item::<Probe<OldRightA>>().unwrap();
@@ -362,10 +360,7 @@ async fn the_old_calls_place_items_as_before(cx: &mut TestAppContext) {
         assert!(bar.item_of_type::<Probe<Placed>>().is_some());
         assert!(bar.item_of_type::<Probe<OldRightA>>().is_some());
         assert!(bar.unplaced_item_count() >= 3);
-        assert_eq!(
-            bar.slot_of_item::<Probe<Placed>>(),
-            Some(StatusSlot::LeftDock)
-        );
+        assert_eq!(bar.slot_of_item::<Probe<Placed>>(), Some(StatusSlot::Task));
         bar.unplaced_item_count()
     });
     let right_c = probe::<OldRightC>(cx, 50., Some("old-right-c"));
@@ -391,7 +386,7 @@ async fn the_old_calls_place_items_as_before(cx: &mut TestAppContext) {
         bar.read_with(cx, |bar, _| bar.unplaced_item_count()),
         unplaced
     );
-    assert_eq!(bar.read_with(cx, |bar, _| bar.placed_slots().len()), 5);
+    assert_eq!(bar.read_with(cx, |bar, _| bar.placed_slots().len()), 6);
 }
 
 #[gpui::test]
