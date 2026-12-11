@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use bongos_project_repo::{
     AfterRefresh, AfterRefreshHooks, AuthoritySettings, RefreshReport, StateExporter,
     StateExporters, StateWriter, Versioned,
@@ -411,6 +411,10 @@ impl Inner {
                 .iter()
                 .map(|(name, (_, _, record))| (name.clone(), record.version.clone()))
                 .collect();
+            // A namespace with no mark (never fetched, or its mark was from another handoff) is
+            // imported whole even when the remote has no records for it, which clears whatever
+            // local state an earlier handoff left behind.
+            let unmarked = !previous.contains_key(namespace);
             let before = previous
                 .get(namespace)
                 .map(|mark| mark.records.clone())
@@ -421,11 +425,18 @@ impl Inner {
                 .map(|(name, _)| name)
                 .chain(before.keys().filter(|name| !now.contains_key(*name)))
                 .collect();
-            if !moved.is_empty() {
+            if unmarked || !moved.is_empty() {
                 for name in moved {
-                    let key = RecordKey::parse_ref(name)
-                        .ok_or_else(|| anyhow!("{name} is not a record of the shared state"))?;
-                    changed.insert(name.clone(), key);
+                    // A name read back from a stored mark may not parse; it still counts as
+                    // moved (so the namespace is imported), but cannot be reported as a key.
+                    match RecordKey::parse_ref(name) {
+                        Some(key) => {
+                            changed.insert(name.clone(), key);
+                        }
+                        None => log::warn!(
+                            "{name} in the {namespace} mark is not a record of the shared state"
+                        ),
+                    }
                 }
                 // An import replaces the namespace's state, so it gets every record, not only
                 // the changed ones.

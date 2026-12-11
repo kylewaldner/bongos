@@ -550,6 +550,74 @@ async fn a_fetched_mark_of_an_earlier_handoff_is_discarded_on_open(cx: &mut Test
 }
 
 #[gpui::test]
+async fn a_namespace_with_no_mark_and_no_remote_records_is_cleared(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    // An earlier handoff left a queues mark and a queue the remote no longer has.
+    let stale = FetchedMark {
+        handoff: 0,
+        at: START - 50,
+        records: [(queue("old").ref_name(), "0".repeat(40))]
+            .into_iter()
+            .collect(),
+    };
+    fixture
+        .writer
+        .transact(|tx| {
+            tx.authority_kv()
+                .put(&fetched_key("queues"), toml::Value::try_from(&stale)?)?;
+            tx.kv("queues")
+                .put("queues/old.toml", toml::Value::String("left over".into()))?;
+            Ok(())
+        })
+        .unwrap();
+
+    let cache = fixture.cache(cx);
+    assert_eq!(cache.fetched("queues"), None);
+    let refreshed = cache.refresh().await.unwrap();
+    assert_eq!(refreshed.namespaces, ["queues", "triggers"]);
+    assert!(refreshed.changed.is_empty());
+    assert_eq!(fixture.kv("queues", "queues/old.toml"), None);
+    assert_eq!(fixture.queues.imports.lock().as_slice(), [Vec::<String>::new()]);
+    assert!(cache.fetched("queues").unwrap().records.is_empty());
+}
+
+#[gpui::test]
+async fn an_unparseable_name_in_a_mark_counts_as_moved_and_does_not_fail(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.put(&queue("q1"), "first");
+    let mark = FetchedMark {
+        handoff: 1,
+        at: START - 20,
+        records: [("not a record".to_string(), "0".repeat(40))]
+            .into_iter()
+            .collect(),
+    };
+    fixture
+        .writer
+        .transact(|tx| {
+            tx.authority_kv()
+                .put(&fetched_key("queues"), toml::Value::try_from(&mark)?)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let cache = fixture.cache(cx);
+    let refreshed = cache.refresh().await.unwrap();
+    assert_eq!(refreshed.namespaces, ["queues", "triggers"]);
+    assert_eq!(refreshed.changed, [queue("q1")]);
+    assert_eq!(fixture.kv("queues", "queues/q1.toml"), text("first"));
+    // The next refresh reads back a clean mark and imports nothing.
+    let refreshed = cache.refresh().await.unwrap();
+    assert!(refreshed.namespaces.is_empty());
+}
+
+#[gpui::test]
 async fn two_refreshes_at_once_are_serialized_and_the_second_sees_the_first(
     cx: &mut TestAppContext,
 ) {
