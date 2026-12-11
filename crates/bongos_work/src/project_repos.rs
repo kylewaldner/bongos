@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use bongos_project_repo::router::{self, Routed};
 use bongos_project_repo::{
-    ApprovalRow, BACKUP_TICK, LandingEvent, LoadedProject, PersonClaim, ProjectRepo,
-    ProjectRepositorySettings, QuickEdit, Recovery, StateEvent, check_fresh, written_tasks,
+    ApprovalRow, AuthoritySettings, BACKUP_TICK, LandOptions, LandingEvent, LoadedProject,
+    PersonClaim, ProjectRepo, ProjectRepositorySettings, QuickEdit, Recovery, StateEvent,
+    check_fresh, written_tasks,
 };
 use bongos_project_repo_model::ChangeMeta;
 use bongos_work_model::PersonAtKeyboard;
@@ -109,6 +110,39 @@ pub(crate) fn master_warning_of(task: &WorkTask, cx: &App) -> Option<String> {
     }
     let repo = project_repo_of(task, cx)?;
     warnings.0.get(&repo.location().id).cloned()
+}
+
+/// Whether project authority is on (`project_authority.enabled`); off while its settings are not
+/// registered.
+fn authority_enabled(cx: &App) -> bool {
+    AuthoritySettings::try_get(cx).is_some_and(|settings| settings.enabled)
+}
+
+/// Sets whether project authority is on in the land options of `repo`, so every landing of it
+/// (a job's as well as a person's) reads the setting, whatever else its options hold.
+pub(crate) fn apply_authority(repo: &ProjectRepo, enabled: bool) {
+    let options = repo.land_options();
+    if options.authority_enabled != enabled {
+        repo.set_land_options(LandOptions {
+            authority_enabled: enabled,
+            ..options
+        });
+    }
+}
+
+/// Pushes `project_authority.enabled` into every open project repository.
+fn sync_authority(cx: &mut App) {
+    let enabled = authority_enabled(cx);
+    for loaded in open_repos(cx) {
+        apply_authority(loaded.repo(), enabled);
+    }
+}
+
+/// Keeps `project_authority.enabled` in the land options of every open project repository on
+/// every change of the settings ([`register_project_repo`] sets it when a repository opens).
+pub(crate) fn follow_authority(cx: &mut App) {
+    cx.observe_global::<settings::SettingsStore>(sync_authority)
+        .detach();
 }
 
 /// Makes `loaded` known to the commands on working copies and to the handling of master files.
@@ -465,6 +499,7 @@ pub fn register_project_repo_following(
 ) -> Task<()> {
     let name = seam_name(&loaded);
     note_open_repo(&loaded, cx);
+    apply_authority(loaded.repo(), authority_enabled(cx));
     let holds_writer = loaded
         .repo()
         .state()
