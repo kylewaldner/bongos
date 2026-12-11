@@ -218,16 +218,13 @@ impl Render for SessionView {
         let status = self.core.status.borrow().clone();
         let status =
             (!status.is_empty()).then(|| Label::new(status).color(Color::Muted).single_line());
-        let body: AnyElement = if self.host == Some(MinibufferHost::Dialog) {
-            // The dialog's footer draws the status (`PickerDelegate::minibuffer_status`).
+        let body: AnyElement = if matches!(
+            self.host,
+            Some(MinibufferHost::Dialog | MinibufferHost::Strip)
+        ) {
+            // The dialog's footer and the strip's input line draw the status
+            // (`PickerDelegate::minibuffer_status`); the picker spans the whole host.
             div().w_full().child(self.picker.clone()).into_any_element()
-        } else if self.host == Some(MinibufferHost::Strip) {
-            h_flex()
-                .w_full()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(self.picker.clone()))
-                .children(status.map(|status| div().flex_none().px_2().child(status)))
-                .into_any_element()
         } else {
             v_flex()
                 .child(self.picker.clone())
