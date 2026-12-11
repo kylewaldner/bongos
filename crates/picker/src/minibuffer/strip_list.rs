@@ -6,18 +6,27 @@ use std::{cell::Cell, rc::Rc};
 use gpui::{AnyElement, Bounds, Pixels, canvas, deferred, prelude::*, uniform_list};
 use ui::{ListItem, ListItemSpacing, prelude::*};
 
-use crate::{ElementContainer, Picker, PickerDelegate};
+use crate::{
+    ElementContainer, Picker, PickerDelegate, STRIP_LIST_PADDING, STRIP_ROW_GAP, strip_list_shadow,
+};
 
 /// The box above the input line holding the list and the detail, or `None` without a list.
 /// Records where it is drawn in `list_bounds`, so that a click in it does not count as outside
-/// the session; clears it without a list.
+/// the session; clears it without a list. The box ends at the top of the status bar, which sits
+/// between it and the input line of `input_height`.
 pub(super) fn strip_list(
     list: Option<AnyElement>,
     detail: Option<AnyElement>,
     list_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    input_height: Pixels,
+    window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
     let colors = cx.theme().colors();
+    // The strip's `border_t_1` is a 1 px border above its `line_height` input row, so the strip
+    // is `input_height + 1 px` tall (`input_height` is the line height) and the status bar's
+    // bottom edge is the border's top edge.
+    let bottom = input_height + px(1.) + workspace::strip_list_lift(window, cx);
     match list {
         Some(list) => Some(
             deferred(
@@ -25,13 +34,15 @@ pub(super) fn strip_list(
                     .id("minibuffer-list")
                     .debug_selector(|| "minibuffer-list".into())
                     .absolute()
-                    .bottom_full()
+                    .bottom(bottom)
                     .left_0()
                     .w_full()
                     .occlude()
                     .bg(colors.elevated_surface_background)
                     .border_t_1()
                     .border_color(colors.border)
+                    .shadow(vec![strip_list_shadow()])
+                    .p(STRIP_LIST_PADDING)
                     .child(
                         canvas(
                             move |bounds, _window, _cx| list_bounds.set(Some(bounds)),
@@ -113,7 +124,8 @@ impl<D: PickerDelegate> Picker<D> {
             .fold(None, |tallest: Option<Pixels>, height| {
                 Some(tallest.map_or(height, |tallest| tallest.max(height)))
             })
-            .unwrap_or(line_height + px(8.));
+            .unwrap_or(line_height + px(8.))
+            + STRIP_ROW_GAP;
         Some(
             v_flex()
                 .id("element-container")
@@ -134,7 +146,11 @@ impl<D: PickerDelegate> Picker<D> {
                 cx.processor(
                     move |picker, visible_range: std::ops::Range<usize>, window, cx| {
                         visible_range
-                            .map(|ix| picker.render_element(window, cx, ix))
+                            .map(|ix| {
+                                div()
+                                    .pb(STRIP_ROW_GAP)
+                                    .child(picker.render_element(window, cx, ix))
+                            })
                             .collect()
                     },
                 ),
@@ -146,7 +162,10 @@ impl<D: PickerDelegate> Picker<D> {
             ElementContainer::List(state) => gpui::list(
                 state.clone(),
                 cx.processor(|this, ix, window, cx| {
-                    this.render_element(window, cx, ix).into_any_element()
+                    div()
+                        .pb(STRIP_ROW_GAP)
+                        .child(this.render_element(window, cx, ix))
+                        .into_any_element()
                 }),
             )
             .with_sizing_behavior(gpui::ListSizingBehavior::Infer)
