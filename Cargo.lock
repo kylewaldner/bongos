@@ -15524,7 +15524,6 @@ dependencies = [
  "project",
  "regex",
  "release_channel",
- "rodio",
  "schemars 1.0.4",
  "search",
  "serde",
