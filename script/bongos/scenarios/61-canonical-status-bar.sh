@@ -9,10 +9,10 @@
 # PATH), and a project with a group and a focused task (the pattern of scenario 03).
 # Whole 1280x800 frames, no crop. The status bar is the bottom 30 rows.
 #   1. Launch 1 (kotlin.server kotlin-lsp): the design's calm view (design-status-calm-dark).
-#   2. The design's busy view: an extension install held at the fetch gate (design-status-busy-dark),
+#   2. The design's hint view: C-x pending, shown after the hint delay (design-status-hint-dark), C-g.
+#   3. Mode light: the design's calm view (design-status-calm-light).
+#   4. The design's busy view: an extension install held at the fetch gate (design-status-busy-dark),
 #      then the gate is released and the install finishes.
-#   3. The design's hint view: C-x pending, shown after the hint delay (design-status-hint-dark), C-g.
-#   4. Mode light: the design's calm view (design-status-calm-light).
 #   5. Launch 2 (kotlin.server intellij, the EULA not accepted): the design's trouble view in dark
 #      (design-status-trouble-dark) and then in light (design-status-trouble-light).
 #   Before the calm view, 14 inbox items are delivered as files while the app runs (the inbox pill)
@@ -179,6 +179,22 @@ bar_hash() {
 
 bar_changed() { [ "$(bar_hash)" != "$LAST_BAR" ]; }
 
+# bar_changed_and_stable: the bar differs from LAST_BAR and is the same twice in a row.
+bar_changed_and_stable() {
+  local first
+  first=$(bar_hash)
+  [ "$first" != "$LAST_BAR" ] && [ "$first" = "$(bar_hash)" ]
+}
+
+# bar_colors: how many distinct colors the live bottom rows hold.
+bar_colors() {
+  DISPLAY="$BONGOS_DISPLAY" import -window root -gravity South -crop "x${BAR_ROWS}+0+0" +repage -format %k info:
+}
+
+# bar_has_calm_colors: the live bar holds at least as many colors as the calm dark frame did (the
+# pills of the inbox and the proposal are drawn).
+bar_has_calm_colors() { [ "$(bar_colors)" -ge "$CALM_COLORS" ]; }
+
 # The close buttons of the toasts at the bottom right: a two-line toast and a one-line one.
 dismiss_toasts() {
   xdo mousemove 1251 719 click 1
@@ -285,13 +301,15 @@ poll 30 "the status bar to change with the pending proposal" bar_changed
 wait_for_settled
 dismiss_toasts
 capture design-status-calm-dark
+CALM_COLORS=$(convert "$RUN/design-status-calm-dark.png" -gravity South -crop "x${BAR_ROWS}+0+0" +repage -format %k info:)
 
 # ---------------------------------------------------------------------------------------------
 step "Status bar hint: C-x pending"
-# The hint shows after the key hint delay: wait for the bottom rows to change.
+# The hint shows after the key hint delay: wait for the bottom rows to change and stay changed
+# (two equal hashes in a row), so a late repaint of another item does not satisfy the wait.
 LAST_BAR=$(bar_hash)
 act keys ctrl+x
-poll 30 "the key hint in the status bar" bar_changed
+poll 30 "the key hint in the status bar" bar_changed_and_stable
 wait_for_settled
 capture design-status-hint-dark
 act keys ctrl+g
@@ -327,6 +345,7 @@ wait_for_kotlin_log 'fallback .* intellij -> kotlin-lsp: IntelliJ EULA not accep
 wait_for_kotlin_log 'state .* kotlin-lsp ready'
 focus_editor
 dismiss_toasts
+poll 30 "the needs-you pill in the status bar" bar_has_calm_colors
 capture design-status-trouble-dark
 act write_settings light intellij
 capture design-status-trouble-light

@@ -84,6 +84,12 @@ fn seed(root: &Path, worktree: &Path) {
             });
         }),
     );
+    // A leaf with an empty goal (`l4`), so its label falls back to the slug.
+    let blank = layout::child_dir(&project, "blank");
+    write(
+        &layout::task_file(&blank),
+        &task_toml("l4", "", true, |_| {}),
+    );
 }
 
 struct Window {
@@ -501,27 +507,15 @@ async fn the_label_shows_the_goal_and_the_current_todo(cx: &mut TestAppContext) 
 #[gpui::test]
 async fn the_label_uses_the_slug_for_an_empty_goal(cx: &mut TestAppContext) {
     let (window, cx) = window(cx, true, true).await;
-    let alpha = layout::child_dir(&task_dir(&window.root, &["phase"]), "alpha");
-    write(
-        &layout::task_file(&alpha),
-        &task_toml("l2", "", true, |_| {}),
-    );
-    wait_until(cx, "the empty goal to load", |cx| {
-        cx.update(|_, cx| {
-            let tree = WorkStore::global(cx).unwrap().read(cx).snapshot().unwrap();
-            bongos_work_model::rules::Place::locate(&tree, "l2")
-                .is_ok_and(|place| place.task.file.as_ref().is_some_and(|f| f.goal.is_empty()))
-        })
-    })
-    .await;
+    // The seeded tree holds `blank` (`l4`) with an empty goal, loaded with the rest.
     cx.update(|_, cx| {
         Focus::global(cx)
             .unwrap()
-            .update(cx, |focus, cx| focus.set(Some("l2".to_string()), cx))
+            .update(cx, |focus, cx| focus.set(Some("l4".to_string()), cx))
     });
     let label = window.label(cx).unwrap();
     assert_eq!(label[0], ("task: ".to_string(), StatusTone::Muted));
-    assert_eq!(label[1], ("alpha".to_string(), StatusTone::Text));
+    assert_eq!(label[1], ("blank".to_string(), StatusTone::Text));
 }
 
 #[gpui::test]

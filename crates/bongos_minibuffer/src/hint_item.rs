@@ -6,7 +6,10 @@
 
 use gpui::{App, Entity, Subscription, Window};
 use ui::prelude::*;
-use workspace::{HideStatusItem, ItemHandle, MinibufferRouting, MinibufferStyle, StatusItemView};
+use workspace::{
+    HideStatusItem, ItemHandle, MinibufferRouting, MinibufferStyle, StatusItemView, StatusText,
+    StatusTone,
+};
 
 use crate::strip::{Minibuffer, minibuffer_for_window};
 
@@ -84,13 +87,8 @@ impl Render for KeyHintItem {
             .relative()
             .debug_selector(|| "key-hint".to_string())
             .child(
-                h_flex()
-                    .child(Label::new(keys).color(Color::Muted).single_line())
-                    .child(
-                        Label::new(continuation)
-                            .color(Color::Placeholder)
-                            .single_line(),
-                    ),
+                StatusText::new(keys, StatusTone::Muted)
+                    .segment(continuation, StatusTone::Placeholder),
             )
             .children(strip.read(cx).hint_list(cx))
             .into_any_element()
