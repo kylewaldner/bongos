@@ -1159,11 +1159,12 @@ pub(crate) struct Inner {
     /// Lanes whose remote claim was looked for since this dispatcher started.
     recovered: RefCell<BTreeSet<LaneId>>,
     /// Remote claims whose release is in flight.
-    releasing: RefCell<BTreeSet<TaskId>>,
-    /// Ended tasks whose remote claim this dispatcher released.
+    releasing: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// Ended tasks whose remote claim this dispatcher released; a task leaves once a pass sees
+    /// its owner held again (not `Done`).
     released: RefCell<BTreeSet<TaskId>>,
-    /// Remote claims whose release failed, with their lane; tried again at each pass.
-    unreleased: RefCell<BTreeMap<TaskId, LaneId>>,
+    /// Remote claims whose release failed, by task and lane; tried again at each pass.
+    unreleased: RefCell<BTreeSet<(TaskId, LaneId)>>,
 }
 
 /// What one lane's transaction decided.
@@ -1248,7 +1249,7 @@ impl Dispatcher {
             recovered: RefCell::new(BTreeSet::new()),
             releasing: RefCell::new(BTreeSet::new()),
             released: RefCell::new(BTreeSet::new()),
-            unreleased: RefCell::new(BTreeMap::new()),
+            unreleased: RefCell::new(BTreeSet::new()),
         }))
     }
 
@@ -1684,17 +1685,17 @@ impl Dispatcher {
             match step {
                 LaneStep::Restart => self.0.restarts.set(self.0.restarts.get() + 1),
                 LaneStep::Nothing => {
-                    self.drop_unused_claim(lane, remote.as_ref(), cx);
+                    self.drop_unused_claim(lane, cx);
                     return Ok(());
                 }
                 LaneStep::Start(job) => {
-                    self.drop_unused_claim(lane, remote.as_ref(), cx);
+                    self.drop_unused_claim(lane, cx);
                     self.0.declined.borrow_mut().remove(lane);
                     self.start_job(job, cx);
                     return Ok(());
                 }
                 LaneStep::Claim(task) => {
-                    self.drop_unused_claim(lane, remote.as_ref(), cx);
+                    self.drop_unused_claim(lane, cx);
                     if let Some(remote) = remote {
                         self.claim_on_remote(lane.clone(), task, remote, cx);
                     }
@@ -1821,7 +1822,12 @@ impl Dispatcher {
                         // release is in flight waits for it to land (the lane is evaluated again
                         // then).
                         if (!full && self.0.declined.borrow().get(lane) == Some(&task))
-                            || self.0.releasing.borrow().contains(&task)
+                            || self
+                                .0
+                                .releasing
+                                .borrow()
+                                .iter()
+                                .any(|(releasing, _)| releasing == &task)
                         {
                             return Ok(LaneStep::Nothing);
                         }
@@ -2105,9 +2111,14 @@ impl Dispatcher {
         }
         if let ClaimOutcome::Claimed { task, .. } = &outcome {
             self.0.declined.borrow_mut().remove(lane);
-            // A task claimed again (reopened since it ended) is released again when it ends.
-            self.0.released.borrow_mut().remove(task);
-            self.0.unreleased.borrow_mut().remove(task);
+            // A failed release of this claim is not tried again over the new one. The task stays
+            // in `released` until a pass sees its owner held again: its old `Done` owner may name
+            // this lane until the lane's transaction rewrites it, and releasing it meanwhile
+            // would delete the claim just won.
+            self.0
+                .unreleased
+                .borrow_mut()
+                .remove(&(task.clone(), lane.clone()));
             self.0
                 .claimed
                 .borrow_mut()
@@ -2129,25 +2140,51 @@ impl Dispatcher {
     /// Forgets the task `lane` won on the remote once its evaluation is over. A won task the
     /// lane did not take (the pick changed between the win and the evaluation, or the lane
     /// stopped meanwhile) is released, so no claim outlives its use.
-    fn drop_unused_claim(&self, lane: &LaneId, remote: Option<&RemoteClaims>, cx: &mut App) {
-        let Some(won) = self.0.claimed.borrow_mut().remove(lane) else {
+    fn drop_unused_claim(&self, lane: &LaneId, cx: &mut App) {
+        let Some(won) = self.0.claimed.borrow().get(lane).cloned() else {
             return;
         };
-        let used = self.parts().writer.read(read_state).is_ok_and(|state| {
-            state
-                .owners
-                .get(&won)
-                .is_some_and(|owner| owner.lane.as_ref() == Some(lane))
-        });
-        if !used && let Some(remote) = remote {
-            self.release_on_remote(lane.clone(), won, remote.clone(), cx);
+        let read = self.parts().writer.read(read_state);
+        self.settle_won_claim(lane, &won, read, cx);
+    }
+
+    /// Settles the claim `lane` won on `won` from `read`, the store as it is after the lane's
+    /// evaluation: a claim the store shows the lane took is forgotten, one it did not take is
+    /// released. A store that cannot be read keeps the claim, neither forgotten nor released,
+    /// so the lane's next evaluation settles it.
+    pub(crate) fn settle_won_claim(
+        &self,
+        lane: &LaneId,
+        won: &TaskId,
+        read: Result<LanesState>,
+        cx: &mut App,
+    ) {
+        let state = match read {
+            Ok(state) => state,
+            Err(error) => {
+                log::warn!(
+                    "lanes: reading whether {lane} took its claim on {won}, kept for its next evaluation: {error:#}"
+                );
+                return;
+            }
+        };
+        if self.0.claimed.borrow().get(lane) == Some(won) {
+            self.0.claimed.borrow_mut().remove(lane);
+        }
+        let used = state
+            .owners
+            .get(won)
+            .is_some_and(|owner| owner.lane.as_ref() == Some(lane));
+        if !used && let Some(remote) = self.remote_claims() {
+            self.release_on_remote(lane.clone(), won.clone(), remote, cx);
         }
     }
 
     /// Releases the remote claim of each ended task of `state` (a `Done` owner, as a pass
     /// starts) and tries again each release that failed before. Best effort: a release that
     /// fails is kept and tried at the next pass, and never changes a lane. A failed release
-    /// whose task a lane holds again in the store, or whose lane is claiming, is not retried.
+    /// whose task a lane holds again in the store is not retried, and no release is made while
+    /// its lane is claiming, or has won the task on the remote and not yet written it here.
     pub(crate) fn release_ended(&self, state: &LanesState, cx: &mut App) {
         let Some(remote) = self.remote_claims() else {
             return;
@@ -2161,27 +2198,36 @@ impl Dispatcher {
         self.0
             .unreleased
             .borrow_mut()
-            .retain(|task, _| !held_again(task));
-        let mut due: BTreeMap<TaskId, LaneId> = self.0.unreleased.borrow().clone();
+            .retain(|(task, _)| !held_again(task));
+        // A task held again is released again once it ends.
+        self.0
+            .released
+            .borrow_mut()
+            .retain(|task| !held_again(task));
+        let mut due: BTreeSet<(TaskId, LaneId)> = self.0.unreleased.borrow().clone();
         for (task, owner) in &state.owners {
             if owner.state == OwnerState::Done
                 && let Some(lane) = &owner.lane
                 && !self.0.released.borrow().contains(task)
             {
-                due.entry(task.clone()).or_insert_with(|| lane.clone());
+                due.insert((task.clone(), lane.clone()));
             }
         }
         for (task, lane) in due {
-            if self.0.claims.borrow().contains(&lane) {
+            if self.0.claims.borrow().contains(&lane)
+                || self.0.claimed.borrow().get(&lane) == Some(&task)
+            {
                 continue;
             }
             self.release_on_remote(lane, task, remote.clone(), cx);
         }
     }
 
-    /// Releases `lane`'s claim on `task` on the remote, unless a release of it is in flight.
+    /// Releases `lane`'s claim on `task` on the remote, unless a release of that claim is in
+    /// flight.
     fn release_on_remote(&self, lane: LaneId, task: TaskId, remote: RemoteClaims, cx: &mut App) {
-        if !self.0.releasing.borrow_mut().insert(task.clone()) {
+        let key = (task.clone(), lane.clone());
+        if !self.0.releasing.borrow_mut().insert(key.clone()) {
             return;
         }
         let waiter = self.parts().host.claim_waiter(cx);
@@ -2200,10 +2246,10 @@ impl Dispatcher {
                 return;
             };
             cx.update(|cx| {
-                inner.releasing.borrow_mut().remove(&task);
+                inner.releasing.borrow_mut().remove(&key);
                 match released {
                     Ok(_) => {
-                        inner.unreleased.borrow_mut().remove(&task);
+                        inner.unreleased.borrow_mut().remove(&key);
                         inner.released.borrow_mut().insert(task);
                         // A lane may have waited for this release to claim the task again.
                         Dispatcher(inner).reevaluate(&lane, cx);
@@ -2212,7 +2258,7 @@ impl Dispatcher {
                         log::warn!(
                             "lanes: releasing the remote claim of {lane} on {task}, kept for the next pass: {error}"
                         );
-                        inner.unreleased.borrow_mut().insert(task, lane);
+                        inner.unreleased.borrow_mut().insert(key);
                     }
                 }
             });

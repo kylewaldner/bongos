@@ -63,6 +63,10 @@ pub(crate) struct TestHost {
     landing_gates: RefCell<Vec<(String, oneshot::Sender<AheadLanding>)>>,
     /// The project's authority, when a test gives it one.
     pub(crate) authority: RefCell<Option<crate::remote_claims::LanesAuthority>>,
+    /// The graph is not loaded: every snapshot answers none.
+    pub(crate) no_graph: Cell<bool>,
+    /// Runs once at the next graph snapshot, as another writer of the store would.
+    pub(crate) on_graph: RefCell<Option<Box<dyn FnOnce(&StateWriter)>>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -149,6 +153,13 @@ impl LanesHost for TestHost {
     }
 
     fn graph(&self, _cx: &App) -> Option<PickGraph> {
+        if self.no_graph.get() {
+            return None;
+        }
+        let hook = self.on_graph.borrow_mut().take();
+        if let Some(hook) = hook {
+            hook(&self.writer);
+        }
         let left = self.writes_on_graph.get();
         if left > 0 {
             self.writes_on_graph.set(left - 1);
@@ -463,6 +474,8 @@ fn harness_of(
         landing_gated: Cell::new(false),
         landing_gates: RefCell::new(Vec::new()),
         authority: RefCell::new(None),
+        no_graph: Cell::new(false),
+        on_graph: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {
