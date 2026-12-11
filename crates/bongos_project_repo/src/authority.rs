@@ -22,6 +22,10 @@ use crate::create::ProjectRepo;
 /// [`crate::StateTx::authority_kv`].
 pub const AUTHORITY_NAMESPACE: &str = "authority";
 
+/// What `project: backup status` says for a project whose authority keeps the state as refs on
+/// its remote, so the snapshot timer and push do not run.
+pub const REMOTE_REFS_BACKUP_OFF: &str = "the state is the remote refs; nothing to back up";
+
 /// A system that owns a project's shared state.
 pub trait AuthoritySystem: Send + Sync + 'static {
     /// The engine (this machine's bongos) the system was opened for.
@@ -69,6 +73,10 @@ pub trait AuthoritySystem: Send + Sync + 'static {
     fn restore_from_remote(&self) -> Option<Task<Result<RemoteRestore>>> {
         None
     }
+
+    /// Takes the settings as they are now, for a system opened under earlier ones. What cannot
+    /// change on an opened system keeps its value from the open.
+    fn settings_changed(&self, _settings: &AuthoritySettings) {}
 }
 
 /// Whether a project's state is backed up by snapshots.
@@ -577,9 +585,12 @@ impl ProjectRepo {
         self.authority_with(engine, settings, AuthoritySystems::global())
     }
 
-    /// [`Self::authority`] with `systems`. An unknown system is refused. The system opened is
-    /// kept for the project (see [`Self::opened_authority`]); while the definitions and the
-    /// engine stay the same, a later call answers that one instead of opening another.
+    /// [`Self::authority`] with `systems`. An unknown system is refused, and so is any system
+    /// but `local` while `settings` turn project authority off. The system opened is kept for
+    /// the project (see [`Self::opened_authority`]); while the definitions and the engine stay
+    /// the same and the system is still allowed, a later call answers that one (given the
+    /// current `settings`) instead of opening another. A kept system that is no longer allowed
+    /// is let go.
     pub fn authority_with(
         &self,
         engine: EngineId,
@@ -587,29 +598,57 @@ impl ProjectRepo {
         systems: &AuthoritySystems,
     ) -> Result<Arc<dyn AuthoritySystem>> {
         let record = self.authority_record()?;
-        if let Some(opened) = self.opened_authority()
-            && *opened.record() == record
-            && *opened.engine_id() == engine
-        {
-            return Ok(opened);
-        }
-        let system: Arc<dyn AuthoritySystem> = if record.system == LOCAL {
-            Arc::new(LocalAuthority::new(engine, record))
+        let factory = if record.system == LOCAL {
+            None
         } else {
-            let Some(factory) = systems.factory(&record.system) else {
+            let known = systems.factory(&record.system);
+            let factory = known.clone().filter(|_| settings.enabled);
+            if factory.is_none() {
+                let mut opened = self.engine.authority.lock();
+                let let_go = if opened
+                    .as_ref()
+                    .is_some_and(|opened| opened.record().system == record.system)
+                {
+                    opened.take()
+                } else {
+                    None
+                };
+                drop(opened);
+                // Dropped outside the lock: a system may tell its activity sources to release.
+                drop(let_go);
+                if known.is_some() {
+                    bail!(
+                        "project authority is off (`project_authority.enabled`), so this \
+                         project's authority system `{}` is not used",
+                        record.system
+                    );
+                }
                 bail!(
                     "this project's authority system `{}` is not known to this bongos",
                     record.system
                 );
-            };
-            let retry = self.retry_policy(&settings.retry_default);
-            factory(AuthorityOpen {
-                repo: self.clone(),
-                engine,
-                record,
-                settings: settings.clone(),
-                retry,
-            })?
+            }
+            factory
+        };
+        if let Some(opened) = self.opened_authority()
+            && *opened.record() == record
+            && *opened.engine_id() == engine
+        {
+            opened.settings_changed(settings);
+            return Ok(opened);
+        }
+        let system: Arc<dyn AuthoritySystem> = match factory {
+            None => Arc::new(LocalAuthority::new(engine, record)),
+            Some(factory) => {
+                let retry = self.retry_policy(&settings.retry_default);
+                factory(AuthorityOpen {
+                    repo: self.clone(),
+                    engine,
+                    record,
+                    settings: settings.clone(),
+                    retry,
+                })?
+            }
         };
         self.use_authority(system.clone());
         Ok(system)
@@ -617,7 +656,9 @@ impl ProjectRepo {
 
     /// Makes `system` the project's opened authority system.
     pub fn use_authority(&self, system: Arc<dyn AuthoritySystem>) {
-        *self.engine.authority.lock() = Some(system);
+        let replaced = self.engine.authority.lock().replace(system);
+        // Dropped outside the lock: a system may tell its activity sources to release.
+        drop(replaced);
     }
 
     /// The authority system last opened for this project, `None` before one was.
@@ -627,17 +668,15 @@ impl ProjectRepo {
 
     /// Whether the project's state is backed up by snapshots, as its authority system says.
     /// Before a system is opened, a project under the local system (or whose definitions cannot
-    /// be read here) is backed up, and any other is not, since only its system can say.
+    /// be read here) is backed up, and any other keeps its state in its remote's refs, so it
+    /// says what an opened remote system says ([`REMOTE_REFS_BACKUP_OFF`]).
     pub fn backup_mode(&self) -> BackupMode {
         if let Some(system) = self.opened_authority() {
             return system.backup();
         }
         match self.authority_record() {
             Ok(record) if record.system != LOCAL => BackupMode::Off {
-                sentence: format!(
-                    "the authority system `{}` is not open yet; nothing is backed up until it is",
-                    record.system
-                ),
+                sentence: REMOTE_REFS_BACKUP_OFF.to_string(),
             },
             _ => BackupMode::Snapshots,
         }

@@ -463,6 +463,87 @@ async fn a_disabled_setting_leaves_the_system_unregistered(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn turning_authority_off_lets_go_of_the_opened_system(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.github();
+    let off = BackupMode::Off {
+        sentence: BACKUP_OFF_SENTENCE.to_string(),
+    };
+    // Before the system is opened the backup status says what the opened system says.
+    assert_eq!(fixture.repo.backup_mode(), off);
+
+    let systems = AuthoritySystems::new();
+    assert!(sync_registration(&systems, &settings(true), &cx.executor()));
+    let opened = fixture
+        .repo
+        .authority_with(engine(), &settings(true), &systems)
+        .unwrap();
+    assert_eq!(fixture.repo.backup_mode(), off);
+    assert!(fixture.source.held());
+    let again = fixture
+        .repo
+        .authority_with(engine(), &settings(true), &systems)
+        .unwrap();
+    assert!(Arc::ptr_eq(&opened, &again));
+    drop(again);
+
+    // Turned off (before the registry follows): refused, and the kept system is let go; once
+    // nobody holds it any more (its automatic refresh ends a tick later) its hold ends.
+    let refused = fixture
+        .repo
+        .authority_with(engine(), &settings(false), &systems)
+        .err()
+        .expect("authority is off");
+    assert_eq!(
+        refused.to_string(),
+        "project authority is off (`project_authority.enabled`), so this project's authority \
+         system `github` is not used"
+    );
+    assert!(fixture.repo.opened_authority().is_none());
+    assert!(fixture.source.held());
+    drop(opened);
+    cx.run_until_parked();
+    assert!(!fixture.source.held());
+    assert_eq!(fixture.source.counts(), (1, 1));
+
+    // Unregistered as well: still refused, and nothing is opened again.
+    assert!(!sync_registration(
+        &systems,
+        &settings(false),
+        &cx.executor()
+    ));
+    assert!(
+        fixture
+            .repo
+            .authority_with(engine(), &settings(false), &systems)
+            .is_err()
+    );
+    assert!(fixture.repo.opened_authority().is_none());
+    assert_eq!(fixture.source.counts(), (1, 1));
+}
+
+#[gpui::test]
+async fn a_replaced_system_never_ends_the_hold_of_its_successor(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.github();
+    fixture.repo.use_authority(Arc::new(fixture.open(cx)));
+    assert_eq!(fixture.source.counts(), (1, 0));
+
+    // The successor (as after a handoff) replaces it; the old one is dropped while holding.
+    let successor: Arc<dyn AuthoritySystem> = Arc::new(fixture.open(cx));
+    fixture.repo.use_authority(successor.clone());
+    assert_eq!(fixture.source.counts(), (1, 0));
+
+    // Only the successor's own good fetch ends the hold.
+    successor.refresh().await.unwrap();
+    assert_eq!(fixture.source.counts(), (1, 1));
+}
+
+#[gpui::test]
 async fn no_snapshot_push_is_scheduled_and_the_backup_status_says_why(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new();

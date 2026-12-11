@@ -340,6 +340,62 @@ async fn first_use_starts_unreachable_holds_once_and_fails_writes_fast(cx: &mut 
 }
 
 #[gpui::test]
+async fn a_dropped_controller_never_ends_the_hold_of_another(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new(cx);
+    let cache = fixture.cache(cx);
+
+    // Two controllers of the project at once, as when a replaced one lingers: one hold.
+    let old = fixture.control(cx);
+    let new = fixture.control(cx);
+    assert_eq!(fixture.source.counts(), (1, 0));
+
+    // The old one reaches the remote and lets go; the new one still holds.
+    old.refresh(&cache, || Some(1)).await.unwrap();
+    assert!(!old.holding_new_work());
+    assert!(new.holding_new_work());
+    assert_eq!(fixture.source.counts(), (1, 0));
+
+    // The old one goes unreachable again and is dropped while holding: the new one's hold stays.
+    fixture.set_reachable(false);
+    old.refresh(&cache, || Some(1)).await.unwrap_err();
+    assert!(old.holding_new_work());
+    drop(old);
+    assert_eq!(fixture.source.counts(), (1, 0));
+
+    // The new one's own good fetch ends the hold, once.
+    fixture.set_reachable(true);
+    new.refresh(&cache, || Some(1)).await.unwrap();
+    assert_eq!(fixture.source.counts(), (1, 1));
+
+    // A held controller dropped last releases.
+    fixture.set_reachable(false);
+    new.refresh(&cache, || Some(1)).await.unwrap_err();
+    assert_eq!(fixture.source.counts(), (2, 1));
+    drop(new);
+    assert_eq!(fixture.source.counts(), (2, 2));
+}
+
+#[gpui::test]
+async fn a_changed_budget_reaches_an_open_controller(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut fixture = Fixture::new(cx);
+    let cache = fixture.cache(cx);
+    let mut config = fixture.config(cx, vec![fixture.source.clone()]);
+    config.max_writes_per_minute = 1;
+    let control = ConnectionControl::open(config).unwrap();
+    control.refresh(&cache, || Some(1)).await.unwrap();
+
+    // A budget of 1 raised to 2: the second write of the minute starts without a wait.
+    control.set_max_writes_per_minute(2);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    assert_eq!(control.write(recorded(&calls, 0)).await, Ok(0));
+    assert_eq!(control.write(recorded(&calls, 1)).await, Ok(1));
+    assert_eq!(*calls.lock(), [0, 1]);
+    assert!(fixture.requested.try_recv().is_err());
+}
+
+#[gpui::test]
 async fn a_failed_fetch_holds_once_and_the_next_good_fetch_releases_once(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new(cx);
@@ -413,17 +469,19 @@ async fn a_higher_handoff_stops_until_the_definitions_agree_again(cx: &mut TestA
     assert_eq!(fixture.source.counts(), (1, 0));
 
     // The stop survives a restart, and the new controller holds too.
+    drop(control);
+    assert_eq!(fixture.source.counts(), (1, 1));
     let reopened = fixture.control(cx);
     assert_eq!(reopened.state(), stopped);
-    assert_eq!(fixture.source.counts(), (2, 0));
+    assert_eq!(fixture.source.counts(), (2, 1));
     reopened.refresh(&cache, || Some(2)).await.unwrap();
     assert_eq!(reopened.state(), stopped);
-    assert_eq!(fixture.source.counts(), (2, 0));
+    assert_eq!(fixture.source.counts(), (2, 1));
 
     // Definitions naming this engine's handoff again clear it.
     reopened.refresh(&cache, || Some(1)).await.unwrap();
     assert_eq!(reopened.state(), Connection::Reachable);
-    assert_eq!(fixture.source.counts(), (2, 1));
+    assert_eq!(fixture.source.counts(), (2, 2));
     assert_eq!(fixture.stored_marker(), None);
     let again = fixture.control(cx);
     assert!(matches!(again.state(), Connection::Unreachable { .. }));

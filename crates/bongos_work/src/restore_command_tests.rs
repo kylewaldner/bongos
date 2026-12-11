@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
-use bongos_project_repo::{AddExistingSource, RestoreOutcome};
+use bongos_project_repo::{AddExistingSource, RefreshReport, RemoteRestore, RestoreOutcome};
+use bongos_project_repo_model::authority::RecordKey;
 use tempfile::TempDir;
 
-use crate::restore_commands::{add_source, restore_message};
+use crate::restore_commands::{add_source, remote_restore_message, restore_message};
 
 fn folder(slug: &str) -> PathBuf {
     PathBuf::from("/projects").join(slug)
@@ -40,6 +41,36 @@ fn add_existing_tells_a_folder_from_a_remote_address() {
             "{address}"
         );
     }
+}
+
+#[test]
+fn a_restore_from_the_authoritys_remote_says_what_it_did() {
+    assert_eq!(
+        remote_restore_message(None),
+        "Not restored: this project's authority system is not open yet; restore again once it is"
+    );
+    assert_eq!(
+        remote_restore_message(Some(&RemoteRestore::Refused {
+            activity: vec!["lanes: lane 1 runs build".to_string()],
+        })),
+        "Not restored: work is running (lanes: lane 1 runs build); stop it at a job boundary first"
+    );
+    let imported = |count: usize| {
+        RemoteRestore::Imported(RefreshReport {
+            changed: (0..count)
+                .map(|index| RecordKey::Queue(format!("q{index}")))
+                .collect(),
+            at: Some(1_000),
+        })
+    };
+    assert_eq!(
+        remote_restore_message(Some(&imported(1))),
+        "Restored the state from the authority's remote: imported every record (1 record)"
+    );
+    assert_eq!(
+        remote_restore_message(Some(&imported(3))),
+        "Restored the state from the authority's remote: imported every record (3 records)"
+    );
 }
 
 #[test]

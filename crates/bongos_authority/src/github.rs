@@ -8,7 +8,7 @@
 //! budget. Refreshes, the automatic ones included, go through the controller too, so a failed
 //! fetch holds new work and a good one releases it. Provenance comes from the [`Cache`].
 //!
-//! Under this system the remote refs are the state: 46's snapshot timer and push do not run
+//! Under this system the remote refs are the state: the backup snapshot timer and push do not run
 //! ([`BackupMode::Off`] with [`BACKUP_OFF_SENTENCE`]), and a restore is a full import of every
 //! record from the refs ([`AuthoritySystem::restore_from_remote`]).
 
@@ -19,9 +19,9 @@ use anyhow::{Result, anyhow};
 use bongos_project_repo::{
     AUTHORITY_NAMESPACE, ActivitySource, AuthorityFactory, AuthorityOpen, AuthoritySettings,
     AuthoritySystem, AuthoritySystems, BackupMode, EngineEnvironment, Fresh, HandoffBundle,
-    HandoffSide, LandingRoute, LedgerAppend, Missing, RecordWrite, RefreshReport, RemoteRestore,
-    RetryWaiter, SharedLocks, SharedState, SharedWrites, StateError, StateExporter, StateWriter,
-    Swapped,
+    HandoffSide, LandingRoute, LedgerAppend, Missing, REMOTE_REFS_BACKUP_OFF, RecordWrite,
+    RefreshReport, RemoteRestore, RetryWaiter, SharedLocks, SharedState, SharedWrites, StateError,
+    StateExporter, StateWriter, Swapped,
 };
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey,
@@ -37,8 +37,9 @@ use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteStore};
 /// The name of the system in `[authority] system`.
 pub const GITHUB: &str = "github";
 
-/// What `project: backup status` says under this system (D9).
-pub const BACKUP_OFF_SENTENCE: &str = "the state is the remote refs; nothing to back up";
+/// What `project: backup status` says under this system: the remote refs are the state, so
+/// nothing is snapshotted or pushed as a backup.
+pub const BACKUP_OFF_SENTENCE: &str = REMOTE_REFS_BACKUP_OFF;
 
 /// How long a lock this engine takes lasts without a renewal, until a setting provides it.
 pub const DEFAULT_LOCK_EXPIRY_SECONDS: u64 = 300;
@@ -50,7 +51,7 @@ const WORKFLOW_TOKEN: &str = "GITHUB_TOKEN";
 /// Environment variables that hold a credential able to start workflow runs.
 const RUN_STARTING_TOKENS: &[&str] = &["GH_TOKEN", "BONGOS_GITHUB_TOKEN"];
 
-/// The settings-page sentence of the system (PRD "Seeing where the truth lives").
+/// The settings-page sentence of the system, saying where the project's shared state lives.
 pub fn sentence(remote: Option<&str>) -> String {
     let remote = match remote {
         Some(remote) if !remote.trim().is_empty() => format!("`{remote}`"),
@@ -422,7 +423,7 @@ impl AuthoritySystem for GithubAuthority {
         false
     }
 
-    /// D12: the remote is named and reachable, its state is readable by this schema at this
+    /// What the system needs: the remote is named and reachable, its state is readable by this schema at this
     /// handoff, and a credential can write `refs/bongos/` (a dry-run push of a probe ref); a
     /// pull-request landing also needs a credential other than a job's `GITHUB_TOKEN`. Each
     /// missing thing is one entry; what cannot be checked without the one before it (nothing
@@ -482,6 +483,12 @@ impl AuthoritySystem for GithubAuthority {
                 .await?;
             Ok(RemoteRestore::Imported(refreshed.report()))
         }))
+    }
+
+    /// The write budget follows the settings; the rest keeps its value from the open.
+    fn settings_changed(&self, settings: &AuthoritySettings) {
+        self.connection
+            .set_max_writes_per_minute(settings.max_writes_per_minute);
     }
 }
 
