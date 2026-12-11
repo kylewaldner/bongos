@@ -49,6 +49,7 @@ CONFIG_DIR="$HOME/$BONGOS_CONFIG_PATH"
 SETTINGS_FILE="$CONFIG_DIR/settings.json"
 LOGS_DIR="$HOME/${BONGOS_LOG_PATH%/*}"
 DIAGRAM_STATE="$LOGS_DIR/diagram-state.json"
+APP_LOG="$HOME/$BONGOS_LOG_PATH"
 FIXTURE_AGENT="$BONGOS_ROOT/script/bongos/fixtures/fake-claude-publish"
 FIXTURE_CODEX="$BONGOS_ROOT/crates/bongos_chat/test-fixtures/fake-codex"
 GOAL="Ship orders"
@@ -109,7 +110,8 @@ quit_any() {
   keys ctrl+q
   APP_PID=
   if ! poll 4 "the app to quit" pid_gone "$pid"; then
-    keys Return
+    # The quit prompt lists the publish chats still running; d quits discarding.
+    keys d
   fi
   if ! poll 30 "the app to quit after the prompt" pid_gone "$pid"; then
     kill -TERM "$pid"
@@ -329,19 +331,32 @@ open_diagram() {
   wait_d "open-$2" "v['slug'] == '$2'" 60
 }
 
-# wait_screen_change: waits until the screen differs from the one when it was last taken (the
-# summary tab and its question are drawn), then until it settles.
-wait_screen_change() {
-  poll 30 "the screen to change" screen_changed
+log_lines() { wc -l <"$APP_LOG" 2>/dev/null || echo 0; }
+
+# logged_since <line count> <text>: the app logged <text> after its log had <line count> lines,
+# across a rotation of the log in between.
+logged_since() {
+  if [ "$(log_lines)" -ge "$1" ]; then
+    grep -qF -- "$2" <(tail -n "+$(($1 + 1))" "$APP_LOG")
+  else
+    grep -qF -- "$2" <(tail -n "+$(($1 + 1))" "$APP_LOG.old" 2>/dev/null; cat "$APP_LOG")
+  fi
+}
+
+# ask_summary <keys...>: sends the keys of a command that shows a publish summary, then waits until
+# the app logs that the summary's question is open and has focus, and for the screen to settle.
+ask_summary() {
+  local from
+  from=$(log_lines)
+  keys "$@"
+  poll 60 "the publish summary question to open" logged_since "$from" "publish summary question open: "
   wait_for_settled
 }
 
 # send_publish: C-c d p on the diagram in view, then the Publish row of the summary's question. The
 # diagram's tab is in front again afterwards.
 send_publish() {
-  LAST_SCREEN=$(screen_hash)
-  act keys ctrl+c d p
-  wait_screen_change
+  ask_summary ctrl+c d p
   act type_text Publish
   act keys Return
   wait_for_settled
@@ -373,9 +388,7 @@ export_html() {
   open_diagram "$TITLE  " "$SLUG"
   act keys ctrl+c d e
   act type_text HTML
-  LAST_SCREEN=$(screen_hash)
-  act keys Return
-  wait_screen_change
+  ask_summary Return
   act type_text Export
   act keys Return
   wait_for_settled
@@ -658,9 +671,8 @@ focus_task Ship
 open_diagram "$TITLE  " "$SLUG"
 SUM_BEFORE=$(canvas_sum "$SLUG")
 LOGGED=$(wc -l <"$PUBLISH_DIR/publish.log")
-LAST_SCREEN=$(screen_hash)
+# The refusal toast is shown with the key's own effect, which act waits for.
 act keys ctrl+c d p
-wait_screen_change
 shot publish-codex-only
 frame_has_ui publish-codex-only
 [ "$(wc -l <"$PUBLISH_DIR/publish.log")" = "$LOGGED" ] || fail "the fake was asked something with no Claude agent"
