@@ -3240,6 +3240,9 @@ const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
 const ROUTING_ADD_TABLE: &str = "routing::AddTable";
 const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
+/// The name of the `settings: open general` action, run by name from the General page.
+pub(crate) const OPEN_GENERAL_SETTINGS: &str = "settings::OpenGeneral";
+
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
 pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
 
@@ -3394,6 +3397,18 @@ fn general_page(cx: &App) -> SettingsPage {
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Open general settings".into(),
+                description: Some(
+                    "The general settings view: keymap, prompt style and the other first-run choices."
+                        .into(),
+                ),
+                button_text: "Open General Settings".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    run_in_original_window(settings_window, window, cx, OPEN_GENERAL_SETTINGS);
+                }),
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "When Closing With No Tabs",
                 description: "What to do when using the 'close active item' action with no tabs.",
@@ -14646,5 +14661,34 @@ mod pools_page_tests {
 
     fn texts_of(page: &SettingsPage, wanted: &String) -> usize {
         texts(page).iter().filter(|text| *text == wanted).count()
+    }
+}
+
+#[cfg(test)]
+mod general_link_tests {
+    use super::*;
+
+    // The General page links to the general settings view, and the link runs the action by name.
+    #[gpui::test]
+    fn general_page_links_to_the_general_settings_view(cx: &mut gpui::TestAppContext) {
+        let page = cx.update(|cx| general_page(cx));
+        let link = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                SettingsPageItem::ActionLink(link) if link.title == "Open general settings" => {
+                    Some(link)
+                }
+                _ => None,
+            })
+            .expect("the General page has the Open general settings link");
+        assert_eq!(link.button_text.as_ref(), "Open General Settings");
+        assert_eq!(OPEN_GENERAL_SETTINGS, "settings::OpenGeneral");
+        cx.update(|cx| {
+            let action = cx
+                .build_action(OPEN_GENERAL_SETTINGS, None)
+                .expect("the action the link runs is registered");
+            assert_eq!(action.name(), "settings::OpenGeneral");
+        });
     }
 }

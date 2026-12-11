@@ -367,7 +367,13 @@ fn main() {
         return;
     }
 
-    bongos_app::ensure_config_files();
+    // Decide what this start does about first-run setup before the initial config files are
+    // written, so writing them never makes a fresh machine look set up.
+    let first_run = bongos_setup::startup::detect_then_ensure(
+        &bongos_setup::startup::StartupDirs::from_paths(),
+        bongos_setup::startup::gate_from_defaults(),
+        bongos_app::ensure_config_files,
+    );
 
     zlog::init();
 
@@ -539,6 +545,7 @@ fn main() {
             AppCommitSha::set_global(app_commit_sha, cx);
         }
         settings::init(cx);
+        bongos_setup::startup::set_first_run(first_run, cx);
         settings_profile_selector::restore_active_profile(paths::state_dir(), cx);
         zlog_settings::init(cx);
         zed::watch_settings_files(fs.clone(), cx);
@@ -940,6 +947,8 @@ fn main() {
         miniprofiler_ui::init(*STARTUP_TIME.get().unwrap(), cx);
         which_key::init(cx);
         bongos_minibuffer::init(cx);
+        bongos_setup::init(cx);
+        bongos_setup::startup::init(cx);
         bongos_emacs::init(cx);
         bongos_window::init(cx);
         bongos_navigation::init(cx);
@@ -1115,6 +1124,10 @@ fn main() {
                         if let Some(recovery_done) = recovery_done {
                             recovery_done.await.ok();
                         }
+                        // The first-run setup flow takes the keys while it is open.
+                        cx.update(|cx| bongos_setup::startup::first_run_flow_closed(cx))
+                            .await
+                            .ok();
                         cx.update(|cx| bongos_server::offer_login_at_first_window(kvp, cx))
                             .await
                             .ok();
@@ -1633,6 +1646,9 @@ pub(crate) async fn restore_or_create_workspace(
                             WorkspaceSettings::get_global(cx).restore_on_startup;
                         match restore_on_startup {
                             workspace::RestoreOnStartupBehavior::Launchpad => {}
+                            // The first-run flow is this window's one tab; a scratch buffer would
+                            // take its focus.
+                            _ if bongos_setup::startup::first_run_flow_open(cx) => {}
                             _ => {
                                 Editor::new_file(workspace, &Default::default(), window, cx);
                             }
@@ -1652,6 +1668,9 @@ pub(crate) async fn restore_or_create_workspace(
                     let restore_on_startup = WorkspaceSettings::get_global(cx).restore_on_startup;
                     match restore_on_startup {
                         workspace::RestoreOnStartupBehavior::Launchpad => {}
+                        // The first-run flow is this window's one tab; a scratch buffer would
+                        // take its focus.
+                        _ if bongos_setup::startup::first_run_flow_open(cx) => {}
                         _ => {
                             Editor::new_file(workspace, &Default::default(), window, cx);
                         }

@@ -2085,6 +2085,7 @@ dependencies = [
  "bongos_scratch",
  "bongos_server",
  "bongos_server_model",
+ "bongos_setup",
  "bongos_suggest",
  "bongos_supervision",
  "bongos_terraform",
@@ -3699,6 +3700,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_setup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_minibuffer",
+ "bongos_project_repo",
+ "bongos_setup_model",
+ "bongos_work",
+ "bongos_work_model",
+ "command_palette_hooks",
+ "db",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "menu",
+ "paths",
+ "project",
+ "release_channel",
+ "semver",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "ui",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
+name = "bongos_setup_model"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bongos_suggest"
 version = "0.1.0"
 dependencies = [
@@ -3976,6 +4016,7 @@ dependencies = [
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_setup_model",
  "bongos_wait_graph",
  "bongos_wait_graph_model",
  "bongos_work_model",
