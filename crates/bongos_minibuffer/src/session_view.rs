@@ -760,7 +760,10 @@ impl PickerDelegate for SessionDelegate {
                 .size(IconSize::XSmall)
                 .color(Color::Custom(cx.theme().colors().icon_muted))
         });
-        let right_aligned = in_dialog && candidate.secondary_right_aligned;
+        if !in_dialog {
+            return Some(strip_row(ix, selected, candidate));
+        }
+        let right_aligned = candidate.secondary_right_aligned;
         let secondary = candidate.secondary.clone().map(|secondary| {
             let label = Label::new(secondary)
                 .color(Color::Muted)
@@ -822,6 +825,55 @@ impl SessionDelegate {
         };
         Some(Finish::Confirm { outcome, history })
     }
+}
+
+/// The gap between the primary text and the secondary text of a strip row.
+pub(crate) const STRIP_ROW_GAP: gpui::Pixels = gpui::px(10.);
+/// The color and size of the secondary text of a strip row.
+pub(crate) const STRIP_SECONDARY_STYLE: (Color, LabelSize) = (Color::Muted, LabelSize::Default);
+
+/// The primary text of a strip row: its matches are semibold, in the accent color (the color a
+/// `HighlightedLabel` draws its matches in, from the theme's `text_accent`).
+pub(crate) fn strip_primary(candidate: &Candidate) -> HighlightedLabel {
+    let (highlights, color) = primary_style(candidate);
+    HighlightedLabel::new(candidate.primary.clone(), highlights)
+        .color(color)
+        .highlight_weight(gpui::FontWeight::SEMIBOLD)
+}
+
+/// A row as the strip draws it: the primary text, the secondary text left aligned after it, and
+/// the kind at the right edge.
+fn strip_row(ix: usize, selected: bool, candidate: &Candidate) -> ListItem {
+    let (secondary_color, secondary_size) = STRIP_SECONDARY_STYLE;
+    ListItem::new(ix)
+        .inset(true)
+        .spacing(ListItemSpacing::Sparse)
+        .toggle_state(selected)
+        .child(
+            h_flex()
+                .w_full()
+                .gap(STRIP_ROW_GAP)
+                .child(div().flex_none().child(strip_primary(candidate)))
+                .children(candidate.secondary.clone().map(|secondary| {
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .debug_selector(|| format!("minibuffer-strip-secondary-{ix}"))
+                        .child(
+                            Label::new(secondary)
+                                .color(secondary_color)
+                                .size(secondary_size)
+                                .truncate_start(),
+                        )
+                }))
+                .children(candidate.kind.clone().map(|kind| {
+                    div()
+                        .ml_auto()
+                        .flex_none()
+                        .debug_selector(|| format!("minibuffer-strip-kind-{ix}"))
+                        .child(Label::new(kind).color(Color::Muted).size(LabelSize::Small))
+                })),
+        )
 }
 
 /// The byte indices of `candidate`'s primary text drawn in the highlight color, and the color of
