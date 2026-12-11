@@ -3,10 +3,14 @@
 //! `TempDir`; times are fixed and the runs are synthetic.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bongos_lanes_model::{LaneId, LaneRecord, LaneState, LanesState};
-use bongos_project_repo::{Location, StateApplyHooks, StateExporter as _, StateStore, StateWriter};
+use bongos_project_repo::{
+    LedgerAppend, Location, SharedState, SharedWrites, StateApplyHooks, StateError,
+    StateExporter as _, StateStore, StateWriter,
+};
+use bongos_project_repo_model::authority::EngineId;
 use bongos_unattended_model::ledger::{DispatcherEvent, JobOutcome, StepKind, WaitKind, job_key};
 use bongos_unattended_model::secrets::SecretPatterns;
 use bongos_workflow_model::failure::{Failure, FailureReason};
@@ -14,6 +18,7 @@ use bongos_workflow_model::record::{
     EnvWait, Event, NodeKey, Route, RunSubject, RunToml, StartedBy, Tokens, WaitAction, replay,
 };
 use chrono::{DateTime, Utc};
+use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::ledger::{Ledger, LedgerExporter, Rebuild, jobs_in, steps_in, waits_in};
@@ -548,4 +553,127 @@ fn the_ledger_refusal_rows_read_as_the_hook_lines_of_their_step() {
     assert_eq!(lines["work#1"][0].decision, "refuse");
     assert_eq!(lines["review#1"][0].rule, None);
     assert_eq!(lines.len(), 2);
+}
+
+/// A remote that records each append and refuses the first `refusals` of them as unreachable.
+#[derive(Default)]
+struct FakeRemote {
+    appended: Mutex<Vec<(String, String)>>,
+    refusals: Mutex<u32>,
+}
+
+impl SharedState for FakeRemote {
+    fn read_fresh(
+        &self,
+        _keys: &[bongos_project_repo_model::authority::RecordKey],
+    ) -> Task<anyhow::Result<bongos_project_repo::Fresh>> {
+        Task::ready(Ok(Default::default()))
+    }
+
+    fn swap(
+        &self,
+        _writes: Vec<bongos_project_repo::RecordWrite>,
+    ) -> Task<Result<bongos_project_repo::Swapped, StateError>> {
+        Task::ready(Ok(Default::default()))
+    }
+
+    fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>> {
+        let mut refusals = self.refusals.lock().unwrap();
+        if *refusals > 0 {
+            *refusals -= 1;
+            return Task::ready(Err(StateError::RemoteUnreachable("down".to_string())));
+        }
+        self.appended
+            .lock()
+            .unwrap()
+            .push((append.engine.as_str().to_string(), append.entry));
+        Task::ready(Ok(()))
+    }
+}
+
+fn remote_ledger(temp: &TempDir, remote: &Arc<FakeRemote>, cx: &TestAppContext) -> Ledger {
+    Ledger::with_shared(
+        writer(&location(temp)),
+        SharedWrites::Remote(remote.clone()),
+        EngineId::new("laptop").unwrap(),
+        cx.executor(),
+    )
+}
+
+fn started_at(ledger: &Ledger, time: &str) {
+    ledger
+        .dispatcher_event(DispatcherEvent::Started, "", at(time))
+        .unwrap();
+}
+
+#[gpui::test]
+async fn rows_append_to_the_engines_remote_ledger_in_order_exactly_once(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let ledger = remote_ledger(&temp, &remote, cx);
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    started_at(&ledger, "2026-12-01T09:01:00Z");
+    started_at(&ledger, "2026-12-01T09:02:00Z");
+    cx.run_until_parked();
+    let appended = remote.appended.lock().unwrap().clone();
+    assert_eq!(appended.len(), 3, "{appended:?}");
+    assert!(appended.iter().all(|(engine, _)| engine == "laptop"));
+    for (line, time) in appended.iter().zip(["09:00:00", "09:01:00", "09:02:00"]) {
+        assert!(line.1.contains(time), "{line:?}");
+    }
+    // The local rows are written as before.
+    let rows = ledger
+        .writer()
+        .read(crate::ledger::dispatcher_rows_in)
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    cx.run_until_parked();
+    assert_eq!(remote.appended.lock().unwrap().len(), 3);
+}
+
+#[gpui::test]
+async fn a_failed_append_is_retried_at_the_next_row_without_blocking(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    *remote.refusals.lock().unwrap() = 1;
+    let ledger = remote_ledger(&temp, &remote, cx);
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    cx.run_until_parked();
+    // The remote refused, the run went on and the local row is there.
+    assert!(remote.appended.lock().unwrap().is_empty());
+    assert_eq!(
+        ledger
+            .writer()
+            .read(crate::ledger::dispatcher_rows_in)
+            .unwrap()
+            .len(),
+        1
+    );
+    started_at(&ledger, "2026-12-01T09:01:00Z");
+    cx.run_until_parked();
+    let appended = remote.appended.lock().unwrap().clone();
+    assert_eq!(appended.len(), 2, "{appended:?}");
+    assert!(appended[0].1.contains("09:00:00"), "{appended:?}");
+    assert!(appended[1].1.contains("09:01:00"), "{appended:?}");
+}
+
+#[gpui::test]
+async fn under_the_transaction_nothing_is_appended(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::with_shared(
+        writer(&location(&temp)),
+        SharedWrites::InTransaction,
+        EngineId::new("laptop").unwrap(),
+        cx.executor(),
+    );
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    cx.run_until_parked();
+    assert_eq!(
+        ledger
+            .writer()
+            .read(crate::ledger::dispatcher_rows_in)
+            .unwrap()
+            .len(),
+        1
+    );
 }
