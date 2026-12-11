@@ -237,6 +237,7 @@ pub fn begin(
                 // Typing dismisses the suggestions shown; a title ghost is made again for the
                 // new text.
                 this.clear_ghosts(cx);
+                crate::suggest::schedule::cancel(this, cx);
             }
             if matches!(event, EditorEvent::Blurred) {
                 // Deferred, so a click on the editor itself does not end the edit.

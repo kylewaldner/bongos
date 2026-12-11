@@ -218,6 +218,10 @@ fn finish(
         failure = results.into_iter().find_map(Result::err);
     }
     if let Some((id, written)) = written {
+        if written.is_ok() {
+            // The next suggestion is asked for at once, so it is ready when it is wanted.
+            crate::suggest::schedule::prefetch(view, cx);
+        }
         if settled(&written) {
             view.freeform
                 .commit

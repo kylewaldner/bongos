@@ -99,6 +99,7 @@ define_actions!(
         AcceptSuggestion,
         NextSuggestion,
         PreviousSuggestion,
+        ToggleSuggestions,
         ClearSelection,
         Close,
         ToggleStrip,
