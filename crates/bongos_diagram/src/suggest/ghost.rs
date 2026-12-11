@@ -52,9 +52,49 @@ pub struct GhostState {
     proposals: Vec<Proposal>,
     index: usize,
     title: Option<TitleGhost>,
+    /// The title completion being looked up; dropped (and so cancelled) with the ghosts.
+    title_query: TitleQuery,
+}
+
+/// The running lookup of a title completion. Clones to none, compares equal and prints as a
+/// flag, so [`GhostState`] keeps its derives.
+#[derive(Default)]
+pub struct TitleQuery(Option<gpui::Task<()>>);
+
+impl Clone for TitleQuery {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+impl PartialEq for TitleQuery {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for TitleQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TitleQuery({})", self.0.is_some())
+    }
 }
 
 impl GhostState {
+    /// Replaces the title lookup; the one it replaces is dropped, which cancels it.
+    pub fn set_title_query(&mut self, query: Option<gpui::Task<()>>) {
+        self.title_query = TitleQuery(query);
+    }
+
+    /// Takes the running title lookup out, leaving none.
+    pub fn take_title_query(&mut self) -> Option<gpui::Task<()>> {
+        self.title_query.0.take()
+    }
+
+    /// Whether a title lookup is running.
+    pub fn has_title_query(&self) -> bool {
+        self.title_query.0.is_some()
+    }
+
     /// Shows `proposals`, the one at `index` (held inside the list). No proposals shows none.
     pub fn show(&mut self, proposals: Vec<Proposal>, index: usize) {
         self.index = index.min(proposals.len().saturating_sub(1));
