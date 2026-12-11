@@ -135,8 +135,17 @@ async fn setup_dispatch_by_name_toasts_while_off_and_opens_a_page_while_on(
 
     set_enabled_in(cx, true);
     dispatch("setup::RunFirstRunSetup", cx);
-    assert_eq!(page_titles(&workspace, cx), vec!["Setup"]);
+    assert!(page_titles(&workspace, cx).is_empty());
+    let flows = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<crate::SetupFlowView>(cx).count()
+        })
+    };
+    assert_eq!(flows(cx), 1);
+    dispatch("setup::RunFirstRunSetup", cx);
+    assert_eq!(flows(cx), 1, "the flow already open is not opened twice");
     dispatch("settings::OpenGeneral", cx);
+<<<<<<< HEAD
     assert_eq!(page_titles(&workspace, cx), vec!["Setup"]);
     let general_pages = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
@@ -150,6 +159,9 @@ async fn setup_dispatch_by_name_toasts_while_off_and_opens_a_page_while_on(
         1,
         "the open page is focused, not opened again"
     );
+=======
+    assert_eq!(page_titles(&workspace, cx), vec!["General settings"]);
+>>>>>>> origin/topic/43-first-run-setup
 }
 
 fn set_enabled_in(cx: &mut VisualTestContext, enabled: bool) {
