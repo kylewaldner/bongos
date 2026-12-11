@@ -769,7 +769,10 @@ async fn settings_and_open_show_command_keys_only_under_option(cx: &mut TestAppC
 async fn emacs_keys_for_quit_close_yank_and_find_file_resolve(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
-    assert_eq!(first(&keymap, "ctrl-x ctrl-c", &EDITOR), Some("zed::Quit"));
+    assert_eq!(
+        first(&keymap, "ctrl-x ctrl-c", &EDITOR),
+        Some("bongos::Quit")
+    );
     assert_eq!(
         first(&keymap, "ctrl-x 0", &EDITOR),
         Some("window::DeleteWindow")

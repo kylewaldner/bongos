@@ -138,7 +138,7 @@ pub use lanes_view::{
 pub use last_window::{
     CloseFirst, CloseOutcome, LAST_WINDOW_CHOICES, LAST_WINDOW_DETAIL, LAST_WINDOW_QUESTION,
     LastWindowAnswer, LastWindowChoice, LastWindowClose, answer_of, close_first, close_last_window,
-    close_window_after_lanes,
+    close_window_after_lanes, live_runs_at_quit, settle_live_runs_at_quit,
 };
 pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,

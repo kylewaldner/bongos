@@ -26,6 +26,14 @@ const PROMPTS_VIM_NORMAL: [&str; 3] = [
     "Editor mode=full prompts vim_mode=normal vim_operator=none VimControl",
 ];
 
+/// A waited editor, and in vim's normal mode.
+const WAIT_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full wait_buffer"];
+const WAIT_VIM_NORMAL: [&str; 3] = [
+    "Workspace",
+    "Pane",
+    "Editor mode=full wait_buffer vim_mode=normal vim_operator=none VimControl",
+];
+
 /// The review note editor in vim's normal mode.
 const REVIEW_INPUT_VIM_NORMAL: [&str; 5] = [
     "Workspace",
@@ -56,6 +64,7 @@ fn stacks_of(context: &str) -> Option<(&'static [&'static str], &'static [&'stat
         "Workspace" => Some((&WORKSPACE, &VIM_NORMAL)),
         "Editor" => Some((&EDITOR, &VIM_NORMAL)),
         "Editor && prompts" => Some((&PROMPTS_EDITOR, &PROMPTS_VIM_NORMAL)),
+        "Editor && wait_buffer" => Some((&WAIT_EDITOR, &WAIT_VIM_NORMAL)),
         "DiagramCanvas && freeform" => Some((&FREEFORM_CANVAS, &FREEFORM_CANVAS_VIM)),
         "ReviewInput" => Some((&REVIEW_INPUT, &REVIEW_INPUT_VIM_NORMAL)),
         "ReviewSubmitDialog > Editor" => {
