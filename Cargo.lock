@@ -3948,6 +3948,8 @@ dependencies = [
  "settings",
  "task",
  "tempfile",
+ "theme",
+ "theme_settings",
  "ui",
  "util",
  "which 6.0.3",
