@@ -79,7 +79,6 @@ crates/markdown/src/parser.rs zed.dev
 crates/migrator/src/migrator.rs zed.dev
 crates/multi_buffer/src/multi_buffer.rs zed.dev
 crates/project/src/project.rs zed.dev
-crates/recent_projects/src/remote_servers.rs zed.dev
 crates/release_channel/src/lib.rs zed.dev
 crates/remote/src/transport.rs zed.dev
 crates/remote/src/transport/ssh.rs zed.dev
