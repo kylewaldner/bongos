@@ -1,7 +1,7 @@
 //! The setup actions, hidden from the command palette while `setup.enabled` is false, and their
 //! handlers. While it is false each handler only says that setup is off. While it is true
-//! `setup: run first run setup` opens a placeholder tab in the active pane and
-//! `settings: open general` opens or focuses the General settings page.
+//! `setup: run first run setup` opens the setup flow and `settings: open general` opens or
+//! focuses the General settings page.
 
 use std::any::TypeId;
 
@@ -78,7 +78,10 @@ fn sync_palette(cx: &mut App) {
 
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &setup::RunFirstRunSetup, window, cx| {
-        open_or_say_off(workspace, "Setup", window, cx);
+        if say_off(workspace, cx) {
+            return;
+        }
+        crate::flow::show(workspace, window, cx);
     });
     workspace.register_action(
         |workspace, _: &zed_actions::settings::OpenGeneral, window, cx| {
@@ -109,16 +112,20 @@ fn open_or_say_off(
     title: &'static str,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> bool {
     if say_off(workspace, cx) {
-        return;
+        return true;
     }
-    let pane = workspace.active_pane().clone();
-    let page = cx.new(|cx| SetupPage::new(title, cx));
-    workspace.add_item(pane, Box::new(page), None, true, true, window, cx);
+    #[cfg(test)]
+    cx.set_global(LastToast(OFF_MESSAGE.to_string()));
+    workspace.show_toast(
+        Toast::new(NotificationId::unique::<SetupToast>(), OFF_MESSAGE),
+        cx,
+    );
+    true
 }
 
-/// The placeholder tab the setup actions open.
+/// The placeholder tab of the general settings action.
 pub struct SetupPage {
     title: &'static str,
     focus_handle: FocusHandle,
