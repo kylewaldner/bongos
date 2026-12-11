@@ -11,7 +11,6 @@
     "light": "The Inner Light",
     "dark": "True Dark",
   },
-  "icon_theme": "Zed (Default)",
   // The name of a base set of key bindings to use.
   // This setting can take these values:
   //
