@@ -354,7 +354,7 @@ async fn a_slack_read_returns_messages_oldest_first_with_has_older_and_a_marked_
     let result = world.result("read");
     assert_eq!(result["count"], 2);
     assert_eq!(result["has_older"], "yes");
-    let messages: Value = serde_json::from_str(result["messages"].as_str().unwrap()).unwrap();
+    let messages = result["messages"].clone();
     assert_eq!(
         messages,
         serde_json::json!([
@@ -1014,4 +1014,71 @@ async fn a_lane_run_post_not_marked_unattended_still_asks_a_person(cx: &mut Test
 
     assert_eq!(world.gates().len(), 1);
     assert!(posts(world.fake()).is_empty(), "nothing is sent unasked");
+}
+
+/// A read of `#incidents` of 200 messages.
+fn read_200() -> String {
+    read_then_post("C0REL", GREEN).replace("count = 2 }", "count = 200 }")
+}
+
+/// A history page of 15 messages, newest first, from message `top` down; older ones follow.
+fn page_of_15(top: u64) -> Page<Message> {
+    Page {
+        items: (0..15)
+            .map(|offset| message(top - offset, None, "line"))
+            .collect(),
+        next: Some(Cursor(format!("before-{top}"))),
+    }
+}
+
+fn history_calls(fake: &FakeSlack) -> usize {
+    fake.calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::History { .. }))
+        .count()
+}
+
+#[gpui::test]
+async fn a_slack_read_of_200_messages_over_pages_of_15_reads_them_all(cx: &mut TestAppContext) {
+    let mut world = world(Some(PROJECT), cx);
+    push_channels(world.fake());
+    for page in 0..14 {
+        world.fake().push_history(Ok(page_of_15(300 - page * 15)));
+    }
+    world.add(&read_200(), false);
+    world.drive(cx);
+
+    let result = world.result("read");
+    assert_eq!(result["count"], 200);
+    assert_eq!(result["has_older"], "yes");
+    assert_eq!(result["messages"].as_array().unwrap().len(), 200);
+    assert_eq!(history_calls(world.fake()), 14);
+}
+
+#[gpui::test]
+async fn a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world(Some(PROJECT), cx);
+    push_channels(world.fake());
+    // Every page is answered after a limit of 60 seconds, as for an app limited to one request
+    // a minute.
+    for page in 0..14 {
+        world.fake().push_history(Err(limited(60)));
+        world.fake().push_history(Ok(page_of_15(300 - page * 15)));
+    }
+    world.add(&read_200(), false);
+    world.drive(cx);
+    for _ in 0..12 {
+        cx.executor().advance_clock(Duration::from_secs(60));
+        world.drive(cx);
+    }
+
+    let state = world.state();
+    let finished = state.last_finish(&NodeKey::new("read", 1)).unwrap();
+    let failure = finished.failure.clone().expect("the read fails");
+    assert_eq!(failure.reason, FailureReason::ServiceUnavailable);
+    assert!(failure.detail.contains("rate limit"), "{}", failure.detail);
+    // Five minutes of waiting allow five limits; the sixth ends the step.
+    assert_eq!(history_calls(world.fake()), 11);
 }

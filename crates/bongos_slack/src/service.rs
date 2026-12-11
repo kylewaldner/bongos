@@ -314,6 +314,8 @@ pub struct SlackService {
     /// The generation of the connection whose token Slack rejected.
     rejected: Option<u64>,
     wait: Option<Wait>,
+    /// How many rate limits Slack has answered with since the service started.
+    rate_limits: u64,
     /// The generation the caches below belong to.
     cache_generation: u64,
     reads: HashMap<Read, (Instant, Answer)>,
@@ -374,6 +376,7 @@ impl SlackService {
             client: None,
             rejected: None,
             wait: None,
+            rate_limits: 0,
             cache_generation: connection::generation(cx),
             reads: HashMap::default(),
             in_flight: HashMap::default(),
@@ -426,6 +429,17 @@ impl SlackService {
         if let Some(service) = Self::global(cx) {
             service.update(cx, |_, cx| cx.notify());
         }
+    }
+
+    /// The injected clock's now, where a multi-request step measures its five minutes from.
+    pub fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    /// How many rate limits Slack has answered with so far; a step compares two readings to see
+    /// whether one came in between.
+    pub fn rate_limits_seen(&self) -> u64 {
+        self.rate_limits
     }
 
     /// How long the shared rate-limit wait has left, or `None` when there is none.
@@ -555,6 +569,7 @@ impl SlackService {
     /// Records Slack's request to wait `retry_after`, or returns the wait already running when it
     /// ends as late or later: one shared `until`, never stacked.
     fn start_wait(&mut self, retry_after: Duration, cx: &mut Context<Self>) -> Wait {
+        self.rate_limits += 1;
         let until = self.clock.now() + retry_after;
         if let Some(wait) = &self.wait
             && wait.until >= until
@@ -589,11 +604,23 @@ impl SlackService {
     /// Makes `read`, or returns its answer from the last [`READ_REUSE`], or shares the same read
     /// already running.
     pub fn call(&mut self, read: Read, cx: &mut Context<Self>) -> Task<Result<Answer, SlackError>> {
+        self.call_since(read, None, cx)
+    }
+
+    /// [`Self::call`] with the five-minute rule measured from `since` (the start of the step the
+    /// read belongs to) instead of from this read's own start.
+    pub fn call_since(
+        &mut self,
+        read: Read,
+        since: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Answer, SlackError>> {
         if let Err(error) = self.check(cx) {
             return Task::ready(Err(error));
         }
         self.sync_generation(cx);
         let now = self.clock.now();
+        let began = since.unwrap_or(now);
         if let Some((at, answer)) = self.reads.get(&read)
             && now.saturating_duration_since(*at) < READ_REUSE
         {
@@ -612,7 +639,7 @@ impl SlackService {
                     .spawn(async move |this, cx| {
                         // The running read is measured from its first caller's start; a caller
                         // that joined later checks the five-minute rule from its own start below.
-                        let result = run(this.clone(), now, &operation, None, cx).await;
+                        let result = run(this.clone(), began, &operation, None, cx).await;
                         let result = result.map(|done| match done {
                             Done::Answer(answer) => answer,
                             Done::Posted(_) => unreachable!("a read answers a read"),
@@ -639,7 +666,7 @@ impl SlackService {
             let result = running.await;
             if joined
                 && matches!(result, Err(SlackError::RateLimit { .. }))
-                && let Ok(again) = this.update(cx, |this, cx| this.call(retry, cx))
+                && let Ok(again) = this.update(cx, |this, cx| this.call_since(retry, since, cx))
             {
                 // The shared read gave up by its first caller's start; this caller began later,
                 // so its own five-minute budget decides.
@@ -671,12 +698,25 @@ impl SlackService {
         limit: usize,
         cx: &mut Context<Self>,
     ) -> Task<Result<Page<Message>, SlackError>> {
-        let task = self.call(
+        self.history_since(channel, latest, limit, None, cx)
+    }
+
+    /// [`Self::history`] with the five-minute rule measured from `since`.
+    pub fn history_since(
+        &mut self,
+        channel: ConversationId,
+        latest: Option<Ts>,
+        limit: usize,
+        since: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Page<Message>, SlackError>> {
+        let task = self.call_since(
             Read::History {
                 channel,
                 latest,
                 limit,
             },
+            since,
             cx,
         );
         cx.background_spawn(async move {

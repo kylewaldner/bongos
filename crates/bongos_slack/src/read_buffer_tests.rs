@@ -401,3 +401,57 @@ async fn reads_make_no_request_while_slack_is_off_or_not_connected(cx: &mut Test
     assert_eq!(error, SessionError::Slack(SlackError::NotConnected));
     assert!(fixture.fake.calls().is_empty());
 }
+
+#[gpui::test]
+async fn a_rate_limit_on_a_page_stops_fetching_further_thread_replies(cx: &mut TestAppContext) {
+    let fixture = setup(true, cx);
+    let thread = |n: u64| Message {
+        thread_ts: Some(ts(n)),
+        reply_count: 2,
+        ..message(n)
+    };
+    fixture.fake.push_history(Ok(Page {
+        items: vec![thread(3), thread(2), message(1)],
+        next: None,
+    }));
+    // The first thread's replies come after a limit of one minute; the second is not asked for.
+    fixture.fake.push_replies(Err(ApiError::RateLimited {
+        retry_after: Duration::from_secs(60),
+    }));
+    fixture.fake.push_replies(Ok(Page {
+        items: vec![thread(3), message(4)],
+        next: None,
+    }));
+    let (buffer, session) = open_session(&fixture, cx);
+
+    let load = session.update(cx, |session, cx| session.load_first(cx));
+    let landing = cx.update(|cx| {
+        let landing = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let target = landing.clone();
+        cx.spawn(async move |_| *target.borrow_mut() = Some(load.await))
+            .detach();
+        landing
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(
+        landing
+            .borrow()
+            .as_ref()
+            .is_some_and(|result| result.is_ok())
+    );
+
+    let replies = fixture
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::Replies { .. }))
+        .count();
+    assert_eq!(replies, 2, "the limited request and its repeat only");
+    let shown = text(&buffer, cx);
+    assert!(
+        shown.contains("2 replies (slack: read thread)"),
+        "{shown}"
+    );
+}

@@ -915,6 +915,9 @@ async fn read_messages(
     job: &ReadJob,
     cx: &mut AsyncApp,
 ) -> Result<(Vec<Message>, bool), SlackError> {
+    // One five-minute budget for the whole step, from its start on the injected clock: Slack
+    // may answer a page of 15 messages and one request a minute.
+    let since = service.read_with(cx, |service, _| service.now());
     if let Some(thread) = &job.thread {
         let mut all: Vec<Message> = Vec::new();
         let mut cursor: Option<Cursor> = None;
@@ -926,7 +929,7 @@ async fn read_messages(
                 cursor: cursor.take(),
             };
             let answer = service
-                .update(cx, |service, cx| service.call(read, cx))
+                .update(cx, |service, cx| service.call_since(read, Some(since), cx))
                 .await?;
             let Answer::Messages(page) = answer else {
                 unreachable!("conversations.replies answers messages");
@@ -948,7 +951,13 @@ async fn read_messages(
         let wanted = job.count - newest_first.len();
         let page = service
             .update(cx, |service, cx| {
-                service.history(channel.clone(), latest.clone(), wanted.min(READ_PAGE), cx)
+                service.history_since(
+                    channel.clone(),
+                    latest.clone(),
+                    wanted.min(READ_PAGE),
+                    Some(since),
+                    cx,
+                )
             })
             .await?;
         let got = page.items.len();
@@ -1030,7 +1039,7 @@ async fn run_read(
         .collect();
     let quoted = quote::render(&conversation, &messages, &workspace, &users, &*zone);
     Ok(json!({
-        "messages": Value::Array(rows).to_string(),
+        "messages": Value::Array(rows),
         "quoted": quoted,
         "count": messages.len(),
         "has_older": if older { "yes" } else { "no" },

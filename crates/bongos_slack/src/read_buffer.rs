@@ -389,6 +389,7 @@ async fn fetch(
     latest: Option<Ts>,
     cx: &mut AsyncApp,
 ) -> Result<Fetched, SlackError> {
+    let limits = service.read_with(cx, |service, _| service.rate_limits_seen());
     let page = {
         let channel = channel.clone();
         ask(service, cx, move |service, cx| {
@@ -398,12 +399,17 @@ async fn fetch(
     };
     let mut replies = Vec::new();
     for parent in thread_parents(&page) {
+        // Slack limited a request of this load: the threads left keep their hint.
+        if service.read_with(cx, |service, _| service.rate_limits_seen()) != limits {
+            break;
+        }
         match replies_of(service, &channel, &parent, cx).await {
             Ok(messages) => replies.push((parent, messages)),
             // A thread that cannot be read keeps its hint; a refused token stops the load.
             Err(error @ (SlackError::Reconnect | SlackError::NotConnected | SlackError::Off)) => {
                 return Err(error);
             }
+            Err(SlackError::RateLimit { .. }) => break,
             Err(_) => {}
         }
     }
