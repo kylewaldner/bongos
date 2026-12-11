@@ -20,7 +20,6 @@ test-support = [
     "gpui/test-support",
 
     "project/test-support",
-    "remote/test-support",
     "util/test-support",
     "workspace/test-support",
     "recent_projects/test-support",
@@ -41,14 +40,12 @@ gpui.workspace = true
 notifications.workspace = true
 project.workspace = true
 recent_projects.workspace = true
-remote.workspace = true
 semver.workspace = true
 schemars.workspace = true
 serde.workspace = true
 settings.workspace = true
 smallvec.workspace = true
 telemetry.workspace = true
-theme.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true
@@ -63,7 +60,6 @@ gpui = { workspace = true, features = ["test-support"] }
 notifications = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 release_channel.workspace = true
-remote = { workspace = true, features = ["test-support"] }
 rpc = { workspace = true, features = ["test-support"] }
 semver.workspace = true
 settings = { workspace = true, features = ["test-support"] }
