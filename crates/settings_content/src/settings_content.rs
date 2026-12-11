@@ -1685,6 +1685,15 @@ pub struct ProjectAuthoritySettingsContent {
     ///
     /// Default: 5000
     pub retry_max_delay_ms: Option<u32>,
+    /// How many seconds after a fetch of the remote state a value still counts as read from the
+    /// remote; older values are shown as read from the cache.
+    ///
+    /// Default: 10
+    pub fresh_seconds: Option<u64>,
+    /// How many seconds pass between two automatic refreshes of the cache from the remote.
+    ///
+    /// Default: 60
+    pub refresh_interval_seconds: Option<u64>,
 }
 
 #[with_fallible_options]
