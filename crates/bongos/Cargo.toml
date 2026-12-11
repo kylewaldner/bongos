@@ -199,7 +199,6 @@ bongos_version.workspace = true
 bongos_work.workspace = true
 bongos_workflow.workspace = true
 release_channel.workspace = true
-remote.workspace = true
 repl.workspace = true
 reqwest.workspace = true
 reqwest_client.workspace = true
