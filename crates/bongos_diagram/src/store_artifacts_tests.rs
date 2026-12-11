@@ -772,12 +772,10 @@ async fn a_copy_hides_the_notes_it_copied_even_when_no_open_view_shows_their_box
 
     let copied = crate::freeform::lifecycle::copied_notes(&task, "flow").unwrap();
     assert_eq!(copied, ["notes/flow/a.md", "notes/flow/c.md"]);
-    cx.update(|cx| {
-        inherit_human_only(&work, keyboard(), "l1", "flow", "flow-copy", &copied, cx)
-    })
-    .expect("the note only the disk knows is hidden in the copy")
-    .await
-    .unwrap();
+    cx.update(|cx| inherit_human_only(&work, keyboard(), "l1", "flow", "flow-copy", &copied, cx))
+        .expect("the note only the disk knows is hidden in the copy")
+        .await
+        .unwrap();
 
     let visibility_of =
         |key: &str| manifest_entry(&task, key).and_then(|(_, visibility)| visibility);
