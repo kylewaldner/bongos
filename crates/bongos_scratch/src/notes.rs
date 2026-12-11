@@ -252,7 +252,7 @@ impl Disk {
     /// before the load waits for the load.
     fn ensure_open(&mut self) -> io::Result<()> {
         if self.store.is_none() {
-            let (store, report) = NoteStore::open(self.dirs.clone(), self.clock.clone())?;
+            let (store, report) = NoteStore::open(self.dirs.clone(), self.clock.clone(), &[])?;
             if let Some(error) = &report.index_error {
                 log::warn!("scratch notes: saving the index failed: {error}");
             }
@@ -342,7 +342,7 @@ fn write_text(
     let now = disk.clock.now();
     let store = disk.store.as_mut().ok_or_else(not_open)?;
     let first = note.print.is_none();
-    match store.write_note(id, &text, edited_at, note.print.as_ref())? {
+    match store.write_note(id, &text, edited_at, note.print.as_ref(), None)? {
         WriteOutcome::Written(print) => {
             note.print = Some(print.clone());
             note.written = version;
@@ -378,7 +378,7 @@ fn write_copy(
     disk.ensure_open()?;
     let now = disk.clock.now();
     let store = disk.store.as_mut().ok_or_else(not_open)?;
-    match store.write_note(copy, &text, now, None)? {
+    match store.write_note(copy, &text, now, None, None)? {
         WriteOutcome::Conflict => Err(io::Error::other(format!(
             "a note with the copy's id {copy} already exists"
         ))),
@@ -959,7 +959,7 @@ impl ScratchNotes {
             let mut guard = disk.lock();
             guard.ensure_open()?;
             let store = guard.store.as_mut().ok_or_else(not_open)?;
-            store.reconcile().map(|_| ())
+            store.reconcile(&[]).map(|_| ())
         });
         cx.spawn(async move |this, cx| {
             let result = reading.await;

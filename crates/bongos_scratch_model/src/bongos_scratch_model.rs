@@ -27,4 +27,4 @@ pub use names::{
     validate_note_name,
 };
 pub use note::{NoteId, NoteMeta, ScratchClock, ScratchDirs, SystemClock, title_of};
-pub use store::{LoadReport, NoteStore, WriteOutcome};
+pub use store::{LoadReport, NoteNameError, NoteStore, WriteOutcome};

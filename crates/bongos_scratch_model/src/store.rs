@@ -8,6 +8,7 @@
 //! All calls are synchronous `std::fs`; callers run them on background tasks.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -17,6 +18,7 @@ use chrono::{DateTime, Duration, Utc};
 use rand::Rng;
 
 use crate::index::{Damaged, Fingerprint, Index, IndexEntry, SortChoice, SortKey};
+use crate::names::{NameError, next_numbered, same_name, validate_note_name};
 use crate::note::{NoteId, NoteMeta, ScratchClock, ScratchDirs, title_of};
 
 const NOTE_EXTENSION: &str = ".md";
@@ -24,6 +26,8 @@ const TMP_MARKER: &str = ".tmp-";
 const TMP_SUFFIX_LEN: usize = 8;
 const TMP_MAX_AGE: Duration = Duration::seconds(60);
 const DAMAGED_INDEX_NAME: &str = "index.json.damaged";
+/// Notes without a name are named `scratch-<n>`.
+const DEFAULT_NAME_PREFIX: &str = "scratch";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WriteOutcome {
@@ -57,8 +61,65 @@ pub struct LoadReport {
     pub swept_blank: Vec<NoteId>,
     /// Note files that could not be read; their entries are kept as they were.
     pub unreadable: Vec<NoteId>,
+    /// Notes that had no name and were given a `scratch-<n>` one, in naming order.
+    pub named: Vec<NoteId>,
     /// Saving the repaired index failed; the next write retries it.
     pub index_error: Option<String>,
+}
+
+/// Why naming or renaming a note was refused or failed.
+#[derive(Debug)]
+pub enum NoteNameError {
+    /// The name is not a valid note name.
+    Invalid(NameError),
+    /// Another note already has this name (ignoring case).
+    Taken(String),
+    /// There is no note with this id.
+    NotFound(NoteId),
+    /// A note with this id already exists, so it cannot be created.
+    Exists(NoteId),
+    Io(io::Error),
+}
+
+impl fmt::Display for NoteNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoteNameError::Invalid(error) => error.fmt(f),
+            NoteNameError::Taken(name) => write!(f, "A note named {name} already exists"),
+            NoteNameError::NotFound(id) => write!(f, "No scratch note {id}"),
+            NoteNameError::Exists(id) => write!(f, "Scratch note {id} already exists"),
+            NoteNameError::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for NoteNameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            NoteNameError::Invalid(error) => Some(error),
+            NoteNameError::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for NoteNameError {
+    fn from(error: io::Error) -> Self {
+        NoteNameError::Io(error)
+    }
+}
+
+impl NoteNameError {
+    fn into_io(self) -> io::Error {
+        match self {
+            NoteNameError::Io(error) => error,
+            NoteNameError::Taken(_) | NoteNameError::Exists(_) => {
+                io::Error::new(io::ErrorKind::AlreadyExists, self)
+            }
+            NoteNameError::NotFound(_) => io::Error::new(io::ErrorKind::NotFound, self),
+            NoteNameError::Invalid(_) => io::Error::new(io::ErrorKind::InvalidInput, self),
+        }
+    }
 }
 
 pub struct NoteStore {
@@ -74,11 +135,13 @@ pub struct NoteStore {
 
 impl NoteStore {
     /// Opens the notes folder, creating it on first use, and reconciles the index with the files.
-    /// Errors only when the folder cannot be created or listed, or the index cannot be read or set
-    /// aside.
+    /// Every note without a name is named `scratch-<n>` (see `reconcile`); `reserved` names are
+    /// treated as taken and never assigned. Errors only when the folder cannot be created or
+    /// listed, or the index cannot be read or set aside.
     pub fn open(
         dirs: ScratchDirs,
         clock: Arc<dyn ScratchClock>,
+        reserved: &[String],
     ) -> io::Result<(NoteStore, LoadReport)> {
         create_private_dir(&dirs.root)?;
         let mut report = LoadReport::default();
@@ -108,6 +171,7 @@ impl NoteStore {
             index_error: None,
         };
         store.scan(true, &mut report)?;
+        store.name_unnamed(reserved, &mut report);
         store.save_after_scan(&mut report);
         Ok((store, report))
     }
@@ -115,11 +179,102 @@ impl NoteStore {
     /// Brings the index in line with the files on disk: adds files with no entry, drops entries
     /// with no file and rehashes files whose length or mtime changed. Unlike `open`, it never
     /// sweeps temp or blank files, since an editor may be writing them right now.
-    pub fn reconcile(&mut self) -> io::Result<LoadReport> {
+    ///
+    /// Then every entry without a name is named `scratch-<n>`, in order of (created, id), each
+    /// `n` the lowest whose name no named note holds (ignoring case) and that is not in
+    /// `reserved`. The index is saved once, after naming. The names depend only on the index and
+    /// the files, so a crash or failed save before that save yields the same names next time.
+    pub fn reconcile(&mut self, reserved: &[String]) -> io::Result<LoadReport> {
         let mut report = LoadReport::default();
         self.scan(false, &mut report)?;
+        self.name_unnamed(reserved, &mut report);
         self.save_after_scan(&mut report);
         Ok(report)
+    }
+
+    /// Names every unnamed entry `scratch-<n>`; see `reconcile`.
+    fn name_unnamed(&mut self, reserved: &[String], report: &mut LoadReport) {
+        let mut unnamed: Vec<(DateTime<Utc>, NoteId)> = self
+            .index
+            .notes
+            .iter()
+            .filter(|(_, entry)| entry.name.is_none())
+            .map(|(id, entry)| (entry.created, id.clone()))
+            .collect();
+        if unnamed.is_empty() {
+            return;
+        }
+        unnamed.sort();
+        let mut taken: Vec<String> = reserved.to_vec();
+        taken.extend(
+            self.index
+                .notes
+                .values()
+                .filter_map(|entry| entry.name.clone()),
+        );
+        for (_, id) in unnamed {
+            let name = next_numbered(DEFAULT_NAME_PREFIX, &taken);
+            taken.push(name.clone());
+            if let Some(entry) = self.index.notes.get_mut(&id) {
+                entry.name = Some(name);
+            }
+            self.index_dirty = true;
+            report.named.push(id);
+        }
+    }
+
+    /// Whether `name` is free for note `id`: valid and not held (ignoring case) by another note.
+    fn check_name(&self, id: &NoteId, name: &str) -> Result<(), NoteNameError> {
+        validate_note_name(name).map_err(NoteNameError::Invalid)?;
+        let taken = self.index.notes.iter().any(|(other, entry)| {
+            other != id
+                && entry
+                    .name
+                    .as_deref()
+                    .is_some_and(|held| same_name(held, name))
+        });
+        if taken {
+            return Err(NoteNameError::Taken(name.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Creates note `id` named `name` holding `text`. The note file is written before its entry,
+    /// so a crash between the two leaves an orphan file that the next open or reconcile names
+    /// `scratch-<n>`. Refuses an invalid or taken name and an id that already has a note.
+    pub fn create_named(
+        &mut self,
+        id: &NoteId,
+        name: &str,
+        text: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Fingerprint, NoteNameError> {
+        if self.index.notes.contains_key(id) {
+            return Err(NoteNameError::Exists(id.clone()));
+        }
+        self.check_name(id, name)?;
+        match self.write_note(id, text, now, None, Some(name))? {
+            WriteOutcome::Written(print) => Ok(print),
+            WriteOutcome::Unchanged => self
+                .fingerprint(id)
+                .ok_or_else(|| NoteNameError::NotFound(id.clone())),
+            WriteOutcome::Conflict => Err(NoteNameError::Exists(id.clone())),
+        }
+    }
+
+    /// Renames note `id` to `name` and saves the index. Refuses an invalid name or one another
+    /// note holds (ignoring case); changing only the case of the note's own name is allowed.
+    pub fn rename(&mut self, id: &NoteId, name: &str) -> Result<(), NoteNameError> {
+        if !self.index.notes.contains_key(id) {
+            return Err(NoteNameError::NotFound(id.clone()));
+        }
+        self.check_name(id, name)?;
+        if let Some(entry) = self.index.notes.get_mut(id) {
+            entry.name = Some(name.to_string());
+        }
+        self.index_dirty = true;
+        self.save_index()?;
+        Ok(())
     }
 
     pub fn dirs(&self) -> &ScratchDirs {
@@ -147,6 +302,7 @@ impl NoteStore {
             .iter()
             .map(|(id, entry)| NoteMeta {
                 id: id.clone(),
+                name: entry.name.clone().unwrap_or_default(),
                 title: (!entry.title.is_empty()).then(|| entry.title.clone()),
                 created: entry.created,
                 modified: entry.modified,
@@ -181,13 +337,22 @@ impl NoteStore {
     /// contents, new mtime) is not a conflict, and a file that already holds `text` is `Unchanged`.
     /// The check and the rename are not atomic together: an outside write landing between them is
     /// overwritten.
+    ///
+    /// `name` is used only when this call creates the note's entry, so the entry and its name
+    /// land in one index save; it is refused (`InvalidInput` or `AlreadyExists`) before anything
+    /// is written when invalid or held by another note.
     pub fn write_note(
         &mut self,
         id: &NoteId,
         text: &str,
         edited_at: DateTime<Utc>,
         expected: Option<&Fingerprint>,
+        name: Option<&str>,
     ) -> io::Result<WriteOutcome> {
+        let name = name.filter(|_| !self.index.notes.contains_key(id));
+        if let Some(name) = name {
+            self.check_name(id, name).map_err(NoteNameError::into_io)?;
+        }
         let path = self.dirs.note_path(id);
         let current = match read_with_metadata(&path) {
             Ok((bytes, metadata)) => Some(Fingerprint::of(&bytes, mtime_of(&metadata)?)),
@@ -202,7 +367,7 @@ impl NoteStore {
             .as_ref()
             .filter(|current| current.digest == new_digest)
         {
-            self.sync_unchanged_entry(id, text, edited_at, current);
+            self.sync_unchanged_entry(id, text, edited_at, current, name);
             if self.index_dirty {
                 // The file is right; an index failure is kept for the next write to retry.
                 self.save_index().ok();
@@ -247,6 +412,7 @@ impl NoteStore {
                 len: 0,
                 mtime: print.mtime,
                 digest: String::new(),
+                name: name.map(str::to_string),
             });
         entry.modified = edited_at;
         entry.title = title;
@@ -272,6 +438,7 @@ impl NoteStore {
         text: &str,
         edited_at: DateTime<Utc>,
         current: &Fingerprint,
+        name: Option<&str>,
     ) {
         match self.index.notes.get_mut(id) {
             None => {
@@ -285,6 +452,7 @@ impl NoteStore {
                         len: current.len,
                         mtime: current.mtime,
                         digest: current.digest.clone(),
+                        name: name.map(str::to_string),
                     },
                 );
                 self.index_dirty = true;
@@ -485,6 +653,7 @@ impl NoteStore {
                         len: print.len,
                         mtime: print.mtime,
                         digest: print.digest,
+                        name: None,
                     },
                 );
                 self.index_dirty = true;

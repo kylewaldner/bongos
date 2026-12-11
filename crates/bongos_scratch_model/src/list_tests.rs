@@ -19,6 +19,7 @@ fn ago(hours: i64) -> DateTime<Utc> {
 fn note(id: &str, created: i64, modified: i64, opened: Option<i64>) -> NoteMeta {
     NoteMeta {
         id: NoteId::parse(id).unwrap(),
+        name: format!("name {id}"),
         title: Some(format!("title {id}")),
         created: ago(created),
         modified: ago(modified),
