@@ -5,7 +5,8 @@
 //! before (a connected box on a freeform canvas, the next box on a review canvas). On a freeform
 //! canvas the decision runs as the [`TabHook`](crate::freeform::keyflow::TabHook) before Tab
 //! creates a box (set by [`crate::view::set_tab_hook`]); on a review canvas Tab is
-//! `diagram: accept suggestion` while a ghost shows.
+//! `diagram: accept suggestion` while a ghost shows. The key binding itself is added in a later
+//! step; until then the three actions are unbound.
 //!
 //! Accepting the title ghost inserts its text at the caret and writes nothing. Accepting a canvas
 //! ghost first checks the proposal again against the diagram as it is now (it may have changed

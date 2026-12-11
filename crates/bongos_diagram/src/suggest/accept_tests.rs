@@ -610,6 +610,88 @@ async fn a_ghost_made_before_an_outside_change_is_checked_again_and_dropped(
 }
 
 #[gpui::test]
+async fn a_freeform_accept_that_fails_to_write_stays_one_pending_box_and_retries_whole(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let (task, store, view, writes, cx) = open(cx, &temp, true);
+    select(&view, "a", cx);
+    store.update(cx, |store, _| {
+        store.set_before_compare(Some(Arc::new(|_| Err(std::io::Error::other("disk full")))))
+    });
+    show(&view, vec![add_box("a", None)], cx);
+    key(cx, NewConnectedBox);
+
+    assert!(!showing(&view, cx), "the ghost is dismissed");
+    assert_eq!(on_disk(&task).nodes.len(), 2, "nothing reached the disk");
+    view.read_with(cx, |view, _| {
+        let error = view.error().unwrap();
+        assert!(
+            error.starts_with("Could not save the diagram") && error.contains("disk full"),
+            "{error}"
+        );
+    });
+    // The whole box (node, edge and kind) is shown together, never part of it.
+    let diagram = shown(&view, cx);
+    assert_eq!((diagram.nodes.len(), diagram.edges.len()), (3, 1));
+    let new = new_id(&diagram);
+    assert_eq!(ends(&diagram), vec![pair("a", &new)]);
+    assert_eq!(kind_of(&diagram, &new), Some(Kind::Db));
+    store.read_with(cx, |store, _| {
+        let pending = store.pending(&task);
+        assert_eq!(pending.len(), 1, "one batch");
+        // The box carries its kind, so the batch is the box and its edge, together.
+        assert_eq!(pending[0].edits.len(), 2, "box and edge together");
+    });
+
+    // The disk works again: one retry writes all of it in one write.
+    store.update(cx, |store, _| {
+        let writes = writes.clone();
+        store.set_before_compare(Some(Arc::new(move |_| {
+            writes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })))
+    });
+    let base = writes_of(&writes);
+    assert!(view.update(cx, |view, cx| commit::retry(view, cx)));
+    cx.run_until_parked();
+    assert_eq!(writes_of(&writes), base + 1, "one write");
+    let written = on_disk(&task);
+    assert_eq!((written.nodes.len(), written.edges.len()), (3, 1));
+    assert_eq!(kind_of(&written, &new), Some(Kind::Db));
+    assert_eq!(ends(&written), vec![pair("a", &new)]);
+    view.read_with(cx, |view, _| assert_eq!(view.error(), None));
+    store.read_with(cx, |store, _| assert!(store.pending(&task).is_empty()));
+}
+
+#[gpui::test]
+async fn a_freeform_ghost_made_before_an_outside_change_is_dropped_on_tab(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = TempDir::new().unwrap();
+    let (task, store, view, writes, cx) = open(cx, &temp, true);
+    let mut edge = Edge::new("e1", "a", "b");
+    edge.label = Some("calls".to_string());
+    let write = store.update(cx, |store, cx| {
+        store.edit(&task, "flow", vec![DiagramEdit::AddEdge(edge)], cx)
+    });
+    write.await.unwrap();
+    cx.run_until_parked();
+    draw(cx);
+    select(&view, "a", cx);
+    let (base, steps) = (writes_of(&writes), history_len(&task, cx));
+
+    show(&view, vec![add_edge("a", "b")], cx);
+    key(cx, NewConnectedBox);
+    assert_eq!(on_disk(&task).edges.len(), 1, "no second edge");
+    assert_eq!(shown(&view, cx).edges.len(), 1);
+    assert_eq!(writes_of(&writes), base, "nothing written");
+    assert_eq!(history_len(&task, cx), steps, "no step");
+    assert!(!showing(&view, cx), "the stale ghost is dismissed");
+    view.read_with(cx, |view, _| assert_eq!(view.error(), None));
+}
+
+#[gpui::test]
 async fn cycling_wraps_around_and_does_nothing_with_one_proposal(cx: &mut TestAppContext) {
     init(cx);
     let temp = TempDir::new().unwrap();
