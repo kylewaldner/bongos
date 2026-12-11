@@ -3,6 +3,7 @@
 //! state), and the layout of the repository and of the project folder around it. Pure data and
 //! functions; no UI. Only the loader of definitions reads files.
 
+pub mod authority;
 mod change_record;
 pub mod checks;
 pub mod convert;
@@ -26,6 +27,8 @@ pub use split::{
 };
 pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, Finding, summarize};
 
+#[cfg(test)]
+mod authority_tests;
 #[cfg(test)]
 mod change_record_tests;
 #[cfg(test)]
