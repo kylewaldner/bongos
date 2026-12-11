@@ -66,7 +66,7 @@ use crate::actions::{
     PanDown, PanLargeDown, PanLargeLeft, PanLargeRight, PanLargeUp, PanLeft, PanRight, PanUp,
     PreviousSuggestion, SearchBoxes, SelectDown, SelectFirstChild, SelectLeft, SelectNextBox,
     SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes, ToggleDirection,
-    ToggleMinimap, ZoomIn, ZoomOut,
+    ToggleMinimap, ToggleSuggestions, ZoomIn, ZoomOut,
 };
 use crate::layout_run::{direction_of, flipped, layout_edits};
 use crate::notes::DiagramNotes;
@@ -137,6 +137,7 @@ pub const CANVAS_ACTIONS: &[&str] = &[
     "diagram::AcceptSuggestion",
     "diagram::NextSuggestion",
     "diagram::PreviousSuggestion",
+    "diagram::ToggleSuggestions",
 ];
 
 /// How many pixels a line of the scroll wheel is.
@@ -311,6 +312,8 @@ pub struct DiagramView {
     project: WeakEntity<Project>,
     /// The suggestions shown over the canvas, never in the diagram; see [`crate::suggest::ghost`].
     pub(crate) ghosts: GhostState,
+    /// When suggestions are asked for, see [`crate::suggest::schedule`].
+    pub(crate) suggest: crate::suggest::schedule::State,
     diagram: Option<Arc<Diagram>>,
     load_error: Option<String>,
     pub(crate) scene: Rc<CanvasScene>,
@@ -467,8 +470,18 @@ impl DiagramView {
             if *task_dir != this.task_dir {
                 return;
             }
-            // An edit, from this tab or another, dismisses the suggestions shown.
+            // An edit, from this tab or another, dismisses the suggestions shown and cancels the
+            // one being asked for. A change of the task that leaves the diagram as it is (a file
+            // listed, a note) cancels nothing: a reply that no longer fits is not shown anyway.
             this.clear_ghosts(cx);
+            let edited = store
+                .read(cx)
+                .diagram(&this.task_dir, &this.row.slug)
+                .as_deref()
+                != this.diagram.as_deref();
+            if edited {
+                crate::suggest::schedule::cancel(this, cx);
+            }
             if this.press.is_some() {
                 // Never move a box under the pointer: the change shows after the drop.
                 this.reload_waiting = true;
@@ -499,6 +512,7 @@ impl DiagramView {
             this.choose_mode(cx);
         });
         cx.on_release(move |this, cx| {
+            crate::suggest::schedule::cancel(this, cx);
             this.store.update(cx, |store, _| store.detach_view(view_id));
             if this.unsaved {
                 this.write_state(cx);
@@ -512,6 +526,7 @@ impl DiagramView {
             store,
             project,
             ghosts: GhostState::default(),
+            suggest: Default::default(),
             diagram: None,
             load_error: None,
             scene: Rc::new(CanvasScene::default()),
@@ -1143,6 +1158,7 @@ impl DiagramView {
             self.selected = id;
             // Suggestions are about the selection they were made for.
             self.ghosts.clear();
+            crate::suggest::schedule::selection_changed(self, cx);
         }
         if reveal {
             self.reveal_selected(cx);
@@ -1804,6 +1820,7 @@ impl Render for DiagramView {
             .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.fit_selection(cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
                 // Esc dismisses the suggestions shown, and does nothing else then.
+                crate::suggest::schedule::cancel(this, cx);
                 if this.clear_ghosts(cx) {
                     return;
                 }
@@ -1852,6 +1869,9 @@ impl Render for DiagramView {
             }))
             .on_action(cx.listener(|this, _: &PreviousSuggestion, _, cx| {
                 crate::suggest::accept::cycle(this, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSuggestions, _, cx| {
+                crate::suggest::commands::toggle(this, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &SearchBoxes, window, cx| {
