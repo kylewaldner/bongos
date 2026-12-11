@@ -1106,6 +1106,150 @@ impl Git {
         Ok(())
     }
 
+    /// Runs git with `args` and returns (succeeded, standard output, standard error), without
+    /// treating a failing exit as an error, with a stable (C) locale for parsable messages.
+    async fn run_capture(
+        &self,
+        directory: &Path,
+        args: Vec<OsString>,
+    ) -> Result<(bool, String, String), PushFailure> {
+        refuse_job_written_repository(directory, &self.job_roots)
+            .map_err(|error| PushFailure::Other(error.to_string()))?;
+        let mut command = self.command(directory, None, args);
+        command
+            .env("LC_ALL", "C")
+            .stdin(util::command::Stdio::null())
+            .kill_on_drop(true);
+        let output = command
+            .output()
+            .await
+            .map_err(|error| PushFailure::Other(format!("running git: {error}")))?;
+        Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        ))
+    }
+
+    /// Runs a network git command (`args` after the protocol guard) and classifies a failure.
+    async fn run_remote(
+        &self,
+        directory: &Path,
+        args: Vec<OsString>,
+    ) -> Result<String, PushFailure> {
+        let mut full = vec![
+            OsString::from("-c"),
+            OsString::from("protocol.ext.allow=never"),
+        ];
+        full.extend(args);
+        let (ok, stdout, stderr) = self.run_capture(directory, full).await?;
+        if ok {
+            Ok(stdout)
+        } else {
+            Err(classify_push_failure(ok, &stdout, &stderr))
+        }
+    }
+
+    /// Updates several refs of `remote` in one atomic push, each through its own lease: either
+    /// every swap applies or none does. A swap whose `expected` is stale (or, with `None`, whose
+    /// ref exists) fails the whole push as [`PushFailure::Stale`]. The new objects must exist
+    /// in the repository at `directory`.
+    pub async fn push_cas(
+        &self,
+        directory: &Path,
+        remote: &str,
+        swaps: &[RefSwap],
+    ) -> Result<(), PushFailure> {
+        let mut args = vec![
+            OsString::from("push"),
+            OsString::from("--atomic"),
+            OsString::from("--porcelain"),
+        ];
+        for swap in swaps {
+            args.push(OsString::from(format!(
+                "--force-with-lease={}:{}",
+                swap.reference,
+                swap.expected.as_deref().unwrap_or("")
+            )));
+        }
+        args.push(OsString::from("--"));
+        args.push(OsString::from(remote));
+        for swap in swaps {
+            args.push(OsString::from(format!(
+                "{}:{}",
+                swap.new.as_deref().unwrap_or(""),
+                swap.reference
+            )));
+        }
+        self.run_remote(directory, args).await.map(|_| ())
+    }
+
+    /// Fetches every `refs/bongos/*` of `remote` into `refs/bongos-remote/*` of the repository
+    /// at `directory`, pruning copies the remote no longer has, and returns (reference under
+    /// `refs/bongos/`, object id) for every copy now held.
+    pub async fn fetch_bongos_refs(
+        &self,
+        directory: &Path,
+        remote: &str,
+    ) -> Result<Vec<(String, String)>, PushFailure> {
+        let args = ["fetch", "-q", "--no-tags", "--prune", "--", remote]
+            .into_iter()
+            .map(OsString::from)
+            .chain([OsString::from("+refs/bongos/*:refs/bongos-remote/*")])
+            .collect();
+        self.run_remote(directory, args).await?;
+        let args = [
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/bongos-remote/",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let (ok, stdout, stderr) = self.run_capture(directory, args).await?;
+        if !ok {
+            return Err(PushFailure::Other(stderr.trim().to_string()));
+        }
+        Ok(parse_ref_lines(&stdout, "refs/bongos-remote/"))
+    }
+
+    /// Lists the refs of `remote` matching `patterns` (such as `refs/bongos/*`) as (reference,
+    /// object id); empty when none match.
+    pub async fn list_remote_refs(
+        &self,
+        directory: &Path,
+        remote: &str,
+        patterns: &[&str],
+    ) -> Result<Vec<(String, String)>, PushFailure> {
+        let mut args = vec![OsString::from("ls-remote"), OsString::from("--")];
+        args.push(OsString::from(remote));
+        args.extend(patterns.iter().map(OsString::from));
+        let stdout = self.run_remote(directory, args).await?;
+        Ok(parse_ref_lines(&stdout, ""))
+    }
+
+    /// A dry run of a forced push of `HEAD` to `reference` on `remote`: reachability and
+    /// permission problems surface classified, and the remote is not changed.
+    pub async fn probe_write(
+        &self,
+        directory: &Path,
+        remote: &str,
+        reference: &str,
+    ) -> Result<(), PushFailure> {
+        let args = [
+            "push",
+            "--dry-run",
+            "--porcelain",
+            "--",
+            remote,
+            &format!("+HEAD:{reference}"),
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        self.run_remote(directory, args).await.map(|_| ())
+    }
+
     /// Fetches `refspecs` from `remote` (a validated remote name or URL) into the repository at
     /// `directory`, and gives up when `timeout` resolves. Options end before the remote, tags
     /// are not fetched, and the `ext` transport is refused.
@@ -1242,4 +1386,110 @@ pub(crate) fn rebase_stable_digest(diff: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// One compare-and-swap of a remote ref, for [`Git::push_cas`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefSwap {
+    /// The full ref name on the remote, such as `refs/bongos/state`.
+    pub reference: String,
+    /// The object id the ref takes; `None` deletes the ref.
+    pub new: Option<String>,
+    /// The object id the ref must hold now; `None` means the ref must be absent.
+    pub expected: Option<String>,
+}
+
+/// Why a remote operation failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PushFailure {
+    /// A lease no longer holds: the remote ref is not what the caller expected.
+    #[error("the remote changed since it was last read")]
+    Stale,
+    /// The remote could not be reached.
+    #[error("the remote could not be reached")]
+    Unreachable,
+    /// The remote refused the credentials or the permission.
+    #[error("the remote denied access")]
+    Denied,
+    /// Anything else, with git's text.
+    #[error("{0}")]
+    Other(String),
+}
+
+/// Splits `<oid><white space><reference>` lines into (reference without `strip`, oid).
+fn parse_ref_lines(text: &str, strip: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (oid, reference) = line.split_once(['\t', ' '])?;
+            let reference = reference.trim();
+            Some((
+                reference
+                    .strip_prefix(strip)
+                    .unwrap_or(reference)
+                    .to_string(),
+                oid.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// Classifies a failed git network command from its exit state, standard output (the
+/// `--porcelain` lines of a push) and standard error. A lease failure is told by the
+/// rejected status text of a porcelain line, never by loose words elsewhere.
+pub fn classify_push_failure(exit_ok: bool, stdout: &str, stderr: &str) -> PushFailure {
+    let rejected_lines = || {
+        stdout
+            .lines()
+            .chain(stderr.lines())
+            .filter(|line| line.contains("[rejected]") || line.contains("[remote rejected]"))
+    };
+    let stale = rejected_lines().any(|line| {
+        line.contains("(stale info)")
+            || line.contains("(fetch first)")
+            || line.contains("(already exists)")
+    }) || stderr.contains("failed to lock")
+        // Another writer holds the remote ref's lock, or moved it under the lease.
+        || stderr.contains("cannot lock ref");
+    if stale {
+        return PushFailure::Stale;
+    }
+    let text = format!("{stderr}\n{stdout}").to_lowercase();
+    let any = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    if any(&[
+        "authentication failed",
+        "permission denied",
+        "access denied",
+        "not authorized",
+        "unauthorized",
+        "requested url returned error: 403",
+        "requested url returned error: 401",
+        "protected branch hook declined",
+        "insufficient permission",
+    ]) {
+        return PushFailure::Denied;
+    }
+    if any(&[
+        "does not appear to be a git repository",
+        "could not resolve host",
+        "connection refused",
+        "connection timed out",
+        "operation timed out",
+        "connection reset",
+        "network is unreachable",
+        "no route to host",
+        "could not read from remote repository",
+        "ssh: connect to host",
+        "unable to access",
+        "repository not found",
+    ]) {
+        return PushFailure::Unreachable;
+    }
+    let shown = stderr.trim();
+    let shown = if shown.is_empty() {
+        stdout.trim()
+    } else {
+        shown
+    };
+    let _ = exit_ok;
+    PushFailure::Other(shown.to_string())
 }
