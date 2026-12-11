@@ -5793,7 +5793,6 @@ mod tests {
                 "graph",
                 "highlights_tree_view",
                 "hook",
-                "icon_theme_selector",
                 "image_viewer",
                 "inbox",
                 "inline_assistant",

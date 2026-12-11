@@ -97,8 +97,7 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
     // Step 4: the icon theme choice.
-    // Add names this step removes; an entry ending in `::` is a namespace.
-    &[],
+    &["icon_theme_selector::"],
     // Step 5: the icon theme setting and its readers.
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
@@ -195,6 +194,32 @@ async fn available_actions(cx: &mut TestAppContext) {
             assert!(names.contains(kept), "kept action is missing: {kept}");
         }
     });
+}
+
+fn menu_item_names(items: &[gpui::MenuItem], names: &mut Vec<String>) {
+    for item in items {
+        match item {
+            gpui::MenuItem::Action { name, .. } => names.push(name.to_string()),
+            gpui::MenuItem::Submenu(menu) => menu_item_names(&menu.items, names),
+            _ => {}
+        }
+    }
+}
+
+#[gpui::test]
+async fn app_menus_have_no_icon_theme_item(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let mut names = Vec::new();
+    cx.update(|cx| {
+        for menu in super::app_menus(cx) {
+            menu_item_names(&menu.items, &mut names);
+        }
+    });
+    assert!(names.iter().any(|name| name == "Select Theme..."));
+    assert!(
+        !names.iter().any(|name| name.to_lowercase().contains("icon theme")),
+        "an icon theme menu item is back: {names:?}"
+    );
 }
 
 #[gpui::test]
