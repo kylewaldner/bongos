@@ -433,19 +433,32 @@ impl Inner {
         }
         let remote = self.fetch().await?;
         let meta = self.meta(&remote).await?;
-        let current: Vec<String> = writes
+        let present: Vec<(usize, String)> = writes
             .iter()
-            .filter_map(|write| remote.get(&write.key.ref_name()).cloned())
+            .enumerate()
+            .filter_map(|(index, write)| Some((index, remote.get(&write.key.ref_name())?.clone())))
             .collect();
+        let current: Vec<String> = present.iter().map(|(_, commit)| commit.clone()).collect();
         // A record written by a newer bongos is never replaced by this one.
-        self.load(&current).await?;
+        let records = self.load(&current).await?;
+        // A ref holding a record readers drop (another handoff's, or an unreadable one) reads as
+        // absent, so a write expecting the record absent leases the ref at what it holds and
+        // replaces it; the meta lease still refuses the write if the handoff moved.
+        let mut dropped: HashMap<usize, String> = HashMap::new();
+        for ((index, commit), record) in present.into_iter().zip(records) {
+            let readable = record.is_some_and(|record| record.handoff == self.config.handoff);
+            if !readable && writes[index].expected.is_none() {
+                dropped.insert(index, commit);
+            }
+        }
 
         let mut swaps = Vec::with_capacity(writes.len() + 1);
         let mut versions = Vec::with_capacity(writes.len());
-        for write in &writes {
+        for (index, write) in writes.iter().enumerate() {
+            let expected = dropped.remove(&index).or_else(|| write.expected.clone());
             let new = match &write.body {
                 Some(body) => Some(
-                    self.commit(&write.key, body, &[], write.expected.as_deref())
+                    self.commit(&write.key, body, &[], expected.as_deref())
                         .await?,
                 ),
                 None => None,
@@ -454,7 +467,7 @@ impl Inner {
             swaps.push(RefSwap {
                 reference: write.key.ref_name(),
                 new,
-                expected: write.expected.clone(),
+                expected,
             });
         }
         match self.push(swaps.clone(), &meta).await {

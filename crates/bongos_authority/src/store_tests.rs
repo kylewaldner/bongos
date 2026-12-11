@@ -300,6 +300,26 @@ async fn records_of_another_handoff_are_dropped_by_readers(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn a_record_of_an_older_handoff_is_replaced_by_a_create(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let old = fixture.put(&task("t1"), RecordFile::new(0, "older"));
+    let store = fixture.store(cx, "engine-a", 1);
+    assert_eq!(body(&store, &task("t1")).await, None);
+
+    let swapped = store
+        .swap(vec![create(task("t1"), "current")])
+        .await
+        .unwrap();
+    let written = swapped.versions[0].1.clone().unwrap();
+    assert_ne!(written, old);
+    assert_eq!(fixture.remote_value(&task("t1")), Some(written));
+    let reader = fixture.store(cx, "engine-b", 1);
+    assert_eq!(body(&reader, &task("t1")).await.as_deref(), Some("current"));
+}
+
+#[gpui::test]
 async fn two_swaps_on_one_task_one_wins_and_the_loser_re_reads(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new();
