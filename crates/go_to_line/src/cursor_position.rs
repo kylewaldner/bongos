@@ -1,14 +1,18 @@
 use editor::{Editor, EditorEvent, MBTextSummary, MultiBufferSnapshot};
+use gpui::InteractiveElement as _;
 use gpui::{App, Entity, FocusHandle, Focusable, Styled, Subscription, Task, WeakEntity};
 use settings::{RegisterSetting, Settings};
 use std::{fmt::Write, num::NonZeroU32, time::Duration};
 use text::{Point, Selection};
 use ui::{
-    Button, ButtonCommon, Clickable, Context, FluentBuilder, IntoElement, LabelSize, ParentElement,
-    Render, Tooltip, Window, div,
+    ButtonCommon, Clickable, Context, FluentBuilder, IntoElement, ParentElement, Render, Tooltip,
+    Window, div,
 };
 use util::paths::FILE_ROW_COLUMN_DELIMITER;
-use workspace::{HideStatusItem, StatusBarSettings, StatusItemView, Workspace, item::ItemHandle};
+use workspace::{
+    HideStatusItem, StatusBarSettings, StatusItemView, StatusText, StatusTone, Workspace,
+    item::ItemHandle, status_button,
+};
 
 #[derive(Copy, Clone, Debug, Default, PartialOrd, PartialEq)]
 pub(crate) struct SelectionStats {
@@ -213,18 +217,22 @@ impl Render for CursorPosition {
             return div().hidden();
         }
 
-        div().when_some(self.position, |el, position| {
-            let mut text = format!(
-                "{}{FILE_ROW_COLUMN_DELIMITER}{}",
-                position.line, position.character,
-            );
-            self.write_position(&mut text, cx);
+        div()
+            .debug_selector(|| "go-to-line-column".into())
+            .when_some(self.position, |el, position| {
+                let mut text = format!(
+                    "{}{FILE_ROW_COLUMN_DELIMITER}{}",
+                    position.line, position.character,
+                );
+                self.write_position(&mut text, cx);
 
-            let context = self.context.clone();
+                let context = self.context.clone();
 
-            el.child(
-                Button::new("go-to-line-column", text)
-                    .label_size(LabelSize::Small)
+                el.child(
+                    status_button(
+                        "go-to-line-column",
+                        StatusText::new(text, StatusTone::Muted),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(workspace) = this.workspace.upgrade() {
                             workspace.update(cx, |workspace, cx| {
@@ -253,8 +261,8 @@ impl Render for CursorPosition {
                             cx,
                         ),
                     }),
-            )
-        })
+                )
+            })
     }
 }
 
@@ -289,6 +297,10 @@ impl StatusItemView for CursorPosition {
         }
 
         cx.notify();
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        StatusBarSettings::get_global(cx).cursor_position_button && self.position.is_some()
     }
 
     fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
