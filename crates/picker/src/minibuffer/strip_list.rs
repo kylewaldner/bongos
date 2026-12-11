@@ -23,8 +23,9 @@ pub(super) fn strip_list(
     cx: &App,
 ) -> Option<AnyElement> {
     let colors = cx.theme().colors();
-    // The strip draws a 1 px border above its input line, and the status bar's bottom edge is
-    // the border's top edge.
+    // The strip's `border_t_1` is a 1 px border above its `line_height` input row, so the strip
+    // is `input_height + 1 px` tall (`input_height` is the line height) and the status bar's
+    // bottom edge is the border's top edge.
     let bottom = input_height + px(1.) + workspace::strip_list_lift(window, cx);
     match list {
         Some(list) => Some(

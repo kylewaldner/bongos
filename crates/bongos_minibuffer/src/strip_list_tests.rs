@@ -168,14 +168,25 @@ mod placement {
     async fn minibuffer_strip_list_shows_at_most_max_rows(cx: &mut TestAppContext) {
         let (workspace, mut cx) = window(cx, 3, true).await;
         prompt(&workspace, &mut cx);
-        let mut drawn = 0;
-        for ix in 0..20 {
-            let selector: &'static str = Box::leak(format!("picker-item-{ix}").into_boxed_str());
-            if cx.debug_bounds(selector).is_some() {
-                drawn += 1;
-            }
-        }
-        assert!((1..=3).contains(&drawn), "{drawn} rows are drawn");
+        let rows: Vec<Bounds<Pixels>> = (0..20)
+            .filter_map(|ix| {
+                let selector: &'static str =
+                    Box::leak(format!("picker-item-{ix}").into_boxed_str());
+                cx.debug_bounds(selector)
+            })
+            .collect();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let row_height = rows[0].size.height;
+        assert!(row_height > px(0.));
+        let list = bounds(&mut cx, "minibuffer-list");
+        // Three rows with their gaps, the list's padding on both sides, and the 1 px top border
+        // of the strip's `border_t_1`.
+        let expected =
+            (row_height + picker::STRIP_ROW_GAP) * 3. + picker::STRIP_LIST_PADDING * 2. + px(1.);
+        assert!(
+            (list.size.height - expected).abs() < px(0.5),
+            "{list:?} expected height {expected:?}"
+        );
     }
 
     #[gpui::test]
