@@ -26,7 +26,7 @@ fn later(hours: i64) -> DateTime<Utc> {
 /// The other process's store over the same folder, with its own clock at `now`.
 fn other_process(env: &Env, now: DateTime<Utc>) -> NoteStore {
     let clock: Arc<dyn ScratchClock> = Arc::new(TestClock(Mutex::new(now)));
-    let (store, _) = NoteStore::open(env.dirs.clone(), clock).expect("the other store opens");
+    let (store, _) = NoteStore::open(env.dirs.clone(), clock, &[]).expect("the other store opens");
     store
 }
 
@@ -35,7 +35,7 @@ fn write_from_other_process(env: &Env, id: &NoteId, text: &str, now: DateTime<Ut
     let mut store = other_process(env, now);
     let (_, print) = store.read_note(id).expect("the note has a file");
     let outcome = store
-        .write_note(id, text, now, Some(&print))
+        .write_note(id, text, now, Some(&print), None)
         .expect("the other process writes");
     assert!(matches!(outcome, WriteOutcome::Written(_)), "{outcome:?}");
 }

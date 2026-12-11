@@ -63,19 +63,19 @@ fn seed(dirs: &ScratchDirs, clock: Arc<TestClock>) -> Seed {
         bravo: id("20260304-100000-bbbb"),
         charlie: id("20260304-110000-cccc"),
     };
-    let (mut store, _) = NoteStore::open(dirs.clone(), clock).expect("the folder opens");
+    let (mut store, _) = NoteStore::open(dirs.clone(), clock, &[]).expect("the folder opens");
     store
-        .write_note(&seed.alpha, "alpha note", at(9), None)
+        .write_note(&seed.alpha, "alpha note", at(9), None, None)
         .unwrap();
     store
-        .write_note(&seed.bravo, "bravo note", at(10), None)
+        .write_note(&seed.bravo, "bravo note", at(10), None, None)
         .unwrap();
     store
-        .write_note(&seed.charlie, "charlie note", at(11), None)
+        .write_note(&seed.charlie, "charlie note", at(11), None, None)
         .unwrap();
     let print = store.fingerprint(&seed.alpha).unwrap();
     store
-        .write_note(&seed.alpha, "alpha note edited", at(13), Some(&print))
+        .write_note(&seed.alpha, "alpha note edited", at(13), Some(&print), None)
         .unwrap();
     store.set_opened(&seed.alpha, at(12)).unwrap();
     store.set_opened(&seed.bravo, at(14)).unwrap();
@@ -339,7 +339,7 @@ async fn the_choice_survives_reopening_the_store(cx: &mut TestAppContext) {
     };
     let bytes = std::fs::read(env.dirs.index_path()).expect("the index is saved");
     assert_eq!(Index::parse(&bytes).unwrap().sort, wanted);
-    let (store, _) = NoteStore::open(env.dirs.clone(), env.clock.clone()).expect("it reopens");
+    let (store, _) = NoteStore::open(env.dirs.clone(), env.clock.clone(), &[]).expect("it reopens");
     assert_eq!(store.sort(), wanted);
 }
 
