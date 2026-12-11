@@ -160,7 +160,7 @@ impl<D: PickerDelegate> Picker<D> {
             .into_any_element(),
             ElementContainer::List(state) => gpui::list(
                 state.clone(),
-                cx.processor(|this, ix, window, cx| {
+                cx.processor(move |this, ix, window, cx| {
                     div()
                         .pb(row_gap)
                         .child(this.render_element(window, cx, ix))
