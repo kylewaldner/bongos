@@ -221,6 +221,31 @@ impl ReadKeyView {
         keys.join(" ")
     }
 
+    /// The strip line of a yes or no question: the prompt, then ` (y or n)` muted, with no key
+    /// legend. `None` when the declared keys are not exactly `y` and `n`. A prompt that already
+    /// ends in `(y or n)` is not suffixed twice.
+    pub(crate) fn yes_or_no_line(&self) -> Option<Vec<(String, Color)>> {
+        let is_yes_or_no = !self.any_char
+            && self.keys.len() == 2
+            && self.keys.iter().any(|(key, _)| *key == 'y')
+            && self.keys.iter().any(|(key, _)| *key == 'n');
+        if !is_yes_or_no {
+            return None;
+        }
+        const SUFFIX: &str = "(y or n)";
+        let prompt = self.prompt.trim_end();
+        let mut line = Vec::new();
+        if prompt.ends_with(SUFFIX) {
+            line.push((prompt.to_string(), Color::Default));
+        } else if prompt.is_empty() {
+            line.push((SUFFIX.to_string(), Color::Muted));
+        } else {
+            line.push((prompt.to_string(), Color::Default));
+            line.push((format!(" {SUFFIX}"), Color::Muted));
+        }
+        Some(line)
+    }
+
     /// Ends the prompt, once: with the key that answered, or without one. The handlers run
     /// deferred, after the prompt has closed and focus is back where it was.
     fn finish(
@@ -396,6 +421,21 @@ impl Render for ReadKeyView {
             return self.render_dialog_body(cx).into_any_element();
         }
         let in_strip = self.drawn_in == Some(MinibufferHost::Strip);
+        if in_strip && let Some(line) = self.yes_or_no_line() {
+            return h_flex()
+                .id("minibuffer-read-key")
+                .key_context("ReadKey")
+                .track_focus(&self.focus_handle)
+                .on_key_down(
+                    cx.listener(|this, event, window, cx| this.key_down(event, window, cx)),
+                )
+                .px(px(16.))
+                .children(
+                    line.into_iter()
+                        .map(|(text, color)| Label::new(text).color(color)),
+                )
+                .into_any_element();
+        }
         h_flex()
             .id("minibuffer-read-key")
             .key_context("ReadKey")
