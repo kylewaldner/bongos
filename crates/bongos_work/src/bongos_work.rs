@@ -260,6 +260,8 @@ mod move_command_tests;
 #[cfg(test)]
 mod overview_tests;
 #[cfg(test)]
+mod panel_marks_tests;
+#[cfg(test)]
 mod panel_tests;
 #[cfg(test)]
 mod person_marker_tests;
@@ -283,6 +285,8 @@ mod store_tests;
 mod structure_tests;
 #[cfg(test)]
 mod top_level_tests;
+#[cfg(test)]
+mod view_marks_tests;
 #[cfg(test)]
 mod working_copy_tests;
 #[cfg(test)]

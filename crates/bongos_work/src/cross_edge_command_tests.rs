@@ -33,6 +33,7 @@ fn phase_level(tree: &bongos_work_model::store::WorkTree, graph: bool) -> Level 
     let filters = Filters::default();
     let live = |_: &str| LiveModes::default();
     let chips = |_: &str| Vec::new();
+    let badges = |_: &str| Vec::new();
     let summaries = |_: &str| Vec::new();
     let changed = |_: &str| None;
     view::build(
@@ -43,6 +44,7 @@ fn phase_level(tree: &bongos_work_model::store::WorkTree, graph: bool) -> Level 
             rebase: &rebase,
             live_modes: &live,
             row_chips: &chips,
+            row_badges: &badges,
             task_summaries: &summaries,
             changed_files: &changed,
             now: Utc::now(),

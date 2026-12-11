@@ -21,6 +21,7 @@ use bongos_work_model::store::{Activity, Task, WorkTree};
 use bongos_work_model::{ResultKind, ResultState, TaskResult, TodoState, Visibility};
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui::SharedString;
+use ui::{Badge, BadgeKind, DotState};
 
 use crate::filters::Filters;
 use crate::rebase::RebaseState;
@@ -89,6 +90,45 @@ pub struct Line {
     pub full: Option<String>,
     /// Whether the row has gone quiet (idle for the fade threshold) and is shown dimmed.
     pub faded: bool,
+    /// The status dot of a leaf row. `None` for every other line.
+    pub dot: Option<DotState>,
+    /// The pills of a title line, in drawing order.
+    pub badges: Vec<Badge>,
+    /// Set on a group, activity or section title: whether it is expanded (open).
+    pub disclosure: Option<bool>,
+    /// Done and total of a group's or activity's roll-up.
+    pub progress: Option<(usize, usize)>,
+    /// The roll-up counts, for drawing them in color.
+    pub rollup: Option<RollupMarks>,
+    /// Whether the trailing text is left out when the line is drawn.
+    pub hide_trailing: bool,
+}
+
+/// A copy of the counts of a roll-up that a row shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RollupMarks {
+    pub done: usize,
+    pub total: usize,
+    pub blocked: usize,
+    pub needs_you: usize,
+}
+
+impl RollupMarks {
+    fn of(rollup: &Rollup) -> Self {
+        Self {
+            done: rollup.done,
+            total: rollup.total,
+            blocked: rollup.blocked,
+            needs_you: rollup.needs_you,
+        }
+    }
+}
+
+/// The number of a pull request or issue URL ending in `/pull/N` or `/issues/N`.
+pub(crate) fn pr_number(url: &str) -> Option<u64> {
+    let mut parts = url.trim_end_matches('/').rsplit('/');
+    let number = parts.next()?.parse().ok()?;
+    matches!(parts.next()?, "pull" | "issues").then_some(number)
 }
 
 impl Line {
@@ -100,6 +140,12 @@ impl Line {
             trailing: String::new(),
             full: None,
             faded: false,
+            dot: None,
+            badges: Vec::new(),
+            disclosure: None,
+            progress: None,
+            rollup: None,
+            hide_trailing: false,
         }
     }
 
@@ -163,6 +209,8 @@ pub struct Inputs<'a> {
     pub live_modes: &'a dyn Fn(&str) -> LiveModes,
     /// The chips sources add after the Linear identifier.
     pub row_chips: &'a dyn Fn(&str) -> Vec<SharedString>,
+    /// The badges sources add to a leaf row, after the ones the view derives.
+    pub row_badges: &'a dyn Fn(&str) -> Vec<Badge>,
     /// One line each for the expanded row of a task, from the task section sources.
     pub task_summaries: &'a dyn Fn(&str) -> Vec<String>,
     pub changed_files: &'a dyn Fn(&str) -> Option<usize>,
@@ -360,10 +408,19 @@ fn add_top<'a>(level: &mut Level, inputs: &Inputs<'a>, needs_set: &HashSet<Strin
         if !open {
             heading.trailing = "folded".to_string();
         }
+        heading.disclosure = Some(open);
         level.lines.push(heading);
         if open {
             for entry in &entries {
+                let start = level.lines.len();
                 add_entry(level, entry, inputs, needs_set);
+                if section == Section::Stale {
+                    for line in &mut level.lines[start..] {
+                        if line.kind == LineKind::Title {
+                            line.badges.push(Badge::new(BadgeKind::Stale));
+                        }
+                    }
+                }
             }
         }
     }
@@ -525,9 +582,16 @@ fn add_task(
     let shape = derive::shape(task, tree);
     let mut title = Line::new(key.clone(), LineKind::Title, group_name(task));
     let mut details: Vec<String> = Vec::new();
+    let mut marks = None;
     match shape {
         Shape::Group => {
             let roll = rollup(task, tree, needs_set);
+            marks = Some(RollupMarks::of(&roll));
+            title.progress = Some((roll.done, roll.total));
+            title.disclosure = Some(
+                key.as_ref()
+                    .is_some_and(|key| inputs.expanded.contains(key)),
+            );
             details.push(rollup_text(&roll));
             if let Some(linear) = task.file.as_ref().and_then(|file| file.linear.clone()) {
                 details.push(linear);
@@ -547,7 +611,9 @@ fn add_task(
             }
         }
         Shape::Leaf => {
-            title.trailing = state_label(derive::state(task, tree)).to_string();
+            let state = derive::state(task, tree);
+            title.trailing = state_label(state).to_string();
+            mark_leaf(&mut title, task, state, inputs);
             details = leaf_details(task, inputs);
         }
     }
@@ -571,15 +637,48 @@ fn add_task(
         level.groups.insert(key.clone(), shape == Shape::Group);
     }
     level.lines.push(title);
-    level.lines.push(Line::new(
-        key.clone(),
-        LineKind::Detail,
-        details.join(" · "),
-    ));
+    let mut detail = Line::new(key.clone(), LineKind::Detail, details.join(" · "));
+    detail.rollup = marks;
+    level.lines.push(detail);
     if let Some(key) = &key
         && inputs.expanded.contains(key)
     {
         add_expansion(level, key, task, inputs);
+    }
+}
+
+/// The dot, the badges and whether the trailing state is hidden, for the title of a leaf.
+fn mark_leaf(title: &mut Line, task: &Task, state: State, inputs: &Inputs) {
+    let id = task.id();
+    let needs_you = id.is_some_and(|id| inputs.needs_you.contains_key(id));
+    title.dot = Some(if needs_you {
+        DotState::NeedsYou
+    } else {
+        match state {
+            State::Done | State::Merged => DotState::Done,
+            State::InProgress | State::Review | State::Implemented => DotState::InProgress,
+            State::Blocked | State::Ready | State::Cancelled => DotState::Ring,
+        }
+    });
+    let number = task
+        .file
+        .as_ref()
+        .and_then(|file| file.result.as_ref())
+        .filter(|result| result.kind == ResultKind::Pr)
+        .and_then(|result| result.url.as_deref())
+        .and_then(pr_number);
+    if let Some(number) = number {
+        title.badges.push(Badge::number(number));
+    }
+    if needs_you {
+        title.badges.push(Badge::new(BadgeKind::NeedsYou));
+    }
+    if state == State::Blocked {
+        title.badges.push(Badge::new(BadgeKind::Blocked));
+        title.hide_trailing = true;
+    }
+    if let Some(id) = id {
+        title.badges.extend((inputs.row_badges)(id));
     }
 }
 
@@ -762,11 +861,15 @@ fn add_activity(
     {
         title.trailing = age_text(inputs.now, time);
     }
+    title.progress = Some((total.done, total.total));
+    title.disclosure = Some(inputs.expanded.contains(&key));
     level.groups.insert(key.clone(), true);
     level.lines.push(title);
-    level.lines.push(Line::new(
+    let mut detail = Line::new(
         Some(key),
         LineKind::Detail,
         format!("one-offs, {}", rollup_text(&total)),
-    ));
+    );
+    detail.rollup = Some(RollupMarks::of(&total));
+    level.lines.push(detail);
 }
