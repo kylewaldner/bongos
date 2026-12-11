@@ -3023,9 +3023,9 @@
     },
   },
   "setup": {
-    // Whether the first-run setup screen can show on a first start. Off until first-run setup
-    // ships.
-    "enabled": false,
+    // Whether the first-run setup screen can show on a first start, and whether the setup
+    // actions and General Settings are available. Set to false to turn them all off.
+    "enabled": true,
   },
   "scratch": {
     // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
