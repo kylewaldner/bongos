@@ -1,0 +1,548 @@
+//! The shared state of a remote authority, kept as refs on a git remote.
+//!
+//! Each record is a ref (named only by the model's `authority::refs` layout) whose value is a
+//! commit. The commit's tree is a state snapshot: its `FORMAT` file and a `record.toml` holding
+//! the schema, the handoff number and the record's body. Reads fetch `refs/bongos/*` into
+//! `refs/bongos-remote/*` of a local repository and read the records from there; a record whose
+//! handoff number is not this engine's (the definitions') is dropped.
+//!
+//! Every write is one `git push --atomic` of compare-and-swap refspecs, and every write also
+//! leases the meta record at the value the writer read, so a write made under an older handoff
+//! is refused instead of landing. A ledger is an append-only chain: each entry's commit has the
+//! previous entry as first parent, and the order of entries is the first-parent order.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use bongos_project_repo::{
+    FORMAT_FILE, FORMAT_LINE, Fresh, Git, Identity, LedgerAppend, PushFailure, RecordWrite,
+    RefSwap, RetryWaiter, SharedState, StateError, Swapped, Versioned,
+};
+use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy, STATE_SCHEMA, refs};
+use gpui::{BackgroundExecutor, Task};
+use serde::{Deserialize, Serialize};
+
+/// The file of a record's tree that holds the record.
+pub const RECORD_FILE: &str = "record.toml";
+/// How long one fetch or push may take before the remote counts as unreachable.
+pub const DEFAULT_NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The contents of a record's `record.toml`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordFile {
+    /// The schema the record was written with.
+    pub schema: u32,
+    /// The handoff number the record was written under.
+    pub handoff: u64,
+    /// The record itself.
+    pub body: String,
+}
+
+impl RecordFile {
+    /// A record of this bongos's schema.
+    pub fn new(handoff: u64, body: impl Into<String>) -> Self {
+        RecordFile {
+            schema: STATE_SCHEMA,
+            handoff,
+            body: body.into(),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<RecordFile, toml::de::Error> {
+        toml::from_str(text)
+    }
+
+    pub fn to_toml_string(&self) -> String {
+        // A table of plain values always serializes.
+        toml::to_string(self).unwrap_or_default()
+    }
+
+    /// The record brought up to this bongos's schema, in memory; `SchemaTooNew` for a record
+    /// written by a newer bongos. Schema 1 is the first, so nothing older needs changing yet.
+    fn upgraded(self) -> Result<RecordFile, StateError> {
+        if self.schema > STATE_SCHEMA {
+            return Err(StateError::SchemaTooNew { found: self.schema });
+        }
+        Ok(RecordFile {
+            schema: STATE_SCHEMA,
+            ..self
+        })
+    }
+}
+
+/// Writes `record` as a commit (its tree holding `FORMAT` and `record.toml`) in the repository
+/// at `directory`, with `parents`, without touching any ref; answers the commit id.
+pub async fn write_record_commit(
+    git: &Git,
+    directory: &Path,
+    identity: &Identity,
+    record: &RecordFile,
+    parents: &[&str],
+    message: &str,
+) -> Result<String> {
+    // `hash-object` and `mktree` never read the index; the path only satisfies the runner
+    // that feeds them standard input, and is never created.
+    let unused_index = directory.join("bongos-authority-unused.index");
+    let mut blobs = Vec::new();
+    for text in [format!("{FORMAT_LINE}\n"), record.to_toml_string()] {
+        let blob = git
+            .run_on_index(
+                directory,
+                &unused_index,
+                &["hash-object", "-w", "--stdin"],
+                Some(text.into_bytes()),
+            )
+            .await?;
+        blobs.push(String::from_utf8_lossy(&blob).trim().to_string());
+    }
+    let mut entries = Vec::new();
+    for (name, blob) in [FORMAT_FILE, RECORD_FILE].iter().zip(&blobs) {
+        entries.extend_from_slice(format!("100644 blob {blob}\t{name}").as_bytes());
+        entries.push(0);
+    }
+    let tree = git
+        .run_on_index(directory, &unused_index, &["mktree", "-z"], Some(entries))
+        .await?;
+    let tree = String::from_utf8_lossy(&tree).trim().to_string();
+    Ok(git
+        .commit_tree(directory, &tree, parents, message, identity)
+        .await?)
+}
+
+/// What a [`RemoteStore`] works on.
+#[derive(Clone, Debug)]
+pub struct RemoteConfig {
+    pub git: Git,
+    /// A local repository that holds the objects written and the fetched copies of the refs.
+    pub directory: PathBuf,
+    /// The remote (a validated remote name or URL).
+    pub remote: String,
+    /// This engine; every ledger and lane it writes names it.
+    pub engine: EngineId,
+    /// The handoff number of the definitions this engine opened.
+    pub handoff: u64,
+    /// How often a lost ledger append is tried again.
+    pub retry: RetryPolicy,
+}
+
+/// The shared state of a remote authority, on a git remote.
+#[derive(Clone)]
+pub struct RemoteStore {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    config: RemoteConfig,
+    identity: Identity,
+    waiter: Arc<dyn RetryWaiter>,
+    executor: BackgroundExecutor,
+    network_timeout: Duration,
+}
+
+/// The refs of the remote as last fetched: full ref name to commit.
+type RemoteRefs = HashMap<String, String>;
+
+impl RemoteStore {
+    /// A store for `config`, waiting between ledger retries through `waiter` and running its
+    /// work on `executor`.
+    pub fn new(
+        config: RemoteConfig,
+        waiter: Arc<dyn RetryWaiter>,
+        executor: BackgroundExecutor,
+    ) -> Self {
+        RemoteStore {
+            inner: Arc::new(Inner {
+                config,
+                identity: Identity::default(),
+                waiter,
+                executor,
+                network_timeout: DEFAULT_NETWORK_TIMEOUT,
+            }),
+        }
+    }
+
+    /// The entries of `engine`'s ledger, oldest first, in first-parent order. Entries written
+    /// under another handoff are left out.
+    pub fn read_ledger(&self, engine: EngineId) -> Task<Result<Vec<String>, StateError>> {
+        let inner = self.inner.clone();
+        self.inner
+            .executor
+            .spawn(async move { inner.read_ledger(&engine).await })
+    }
+}
+
+impl SharedState for RemoteStore {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        let inner = self.inner.clone();
+        let keys = keys.to_vec();
+        self.inner
+            .executor
+            .spawn(async move { inner.read_fresh(&keys).await.map_err(anyhow::Error::from) })
+    }
+
+    fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        let inner = self.inner.clone();
+        self.inner
+            .executor
+            .spawn(async move { inner.swap(writes).await })
+    }
+
+    fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>> {
+        let inner = self.inner.clone();
+        self.inner
+            .executor
+            .spawn(async move { inner.append(append).await })
+    }
+}
+
+impl Inner {
+    fn timeout(&self) -> Task<()> {
+        self.executor.timer(self.network_timeout)
+    }
+
+    fn directory(&self) -> &Path {
+        &self.config.directory
+    }
+
+    /// Fetches the remote's refs; nothing local changes when the remote cannot be reached.
+    async fn fetch(&self) -> Result<RemoteRefs, StateError> {
+        let listed = self
+            .config
+            .git
+            .fetch_bongos_refs(self.directory(), &self.config.remote, self.timeout())
+            .await
+            .map_err(|failure| match failure {
+                PushFailure::Other(text) => StateError::RemoteUnreachable(text),
+                failure => remote_error(failure),
+            })?;
+        Ok(listed
+            .into_iter()
+            .map(|(name, oid)| {
+                let name = if name.starts_with(refs::PREFIX) {
+                    name
+                } else {
+                    format!("{}{name}", refs::PREFIX)
+                };
+                (name, oid)
+            })
+            .collect())
+    }
+
+    /// The records of `commits`, upgraded to this schema; `None` for one without a readable
+    /// `record.toml`.
+    async fn load(&self, commits: &[String]) -> Result<Vec<Option<RecordFile>>, StateError> {
+        let objects: Vec<String> = commits
+            .iter()
+            .map(|commit| format!("{commit}:{RECORD_FILE}"))
+            .collect();
+        let contents = self
+            .config
+            .git
+            .cat_file_batch(self.directory(), &objects)
+            .await
+            .map_err(|error| StateError::RemoteUnreachable(error.to_string()))?;
+        contents
+            .into_iter()
+            .zip(commits)
+            .map(|(content, commit)| {
+                let Some(content) = content else {
+                    log::warn!("the shared state commit {commit} has no {RECORD_FILE}");
+                    return Ok(None);
+                };
+                match RecordFile::parse(&String::from_utf8_lossy(&content)) {
+                    Ok(record) => record.upgraded().map(Some),
+                    Err(error) => {
+                        log::warn!(
+                            "the shared state commit {commit} has a bad {RECORD_FILE}: {error}"
+                        );
+                        Ok(None)
+                    }
+                }
+            })
+            .collect()
+    }
+
+    async fn read_fresh(&self, keys: &[RecordKey]) -> Result<Fresh, StateError> {
+        let keys = validated(keys.to_vec())?;
+        let remote = self.fetch().await?;
+        let present: Vec<(RecordKey, String)> = keys
+            .into_iter()
+            .filter_map(|key| {
+                let commit = remote.get(&key.ref_name())?.clone();
+                Some((key, commit))
+            })
+            .collect();
+        let commits: Vec<String> = present.iter().map(|(_, commit)| commit.clone()).collect();
+        let records = self.load(&commits).await?;
+        let mut fresh = Fresh::default();
+        for ((key, commit), record) in present.into_iter().zip(records) {
+            // A record of another handoff (an older one, or a marker retained at a newer one)
+            // is not part of this state.
+            if let Some(record) = record
+                && record.handoff == self.config.handoff
+            {
+                fresh.records.insert(
+                    key,
+                    Versioned {
+                        version: commit,
+                        body: record.body,
+                    },
+                );
+            }
+        }
+        Ok(fresh)
+    }
+
+    /// The meta commit of `remote` after checking that it exists, is readable by this schema
+    /// and names this engine's handoff.
+    async fn meta(&self, remote: &RemoteRefs) -> Result<String, StateError> {
+        let Some(commit) = remote.get(&RecordKey::Meta.ref_name()) else {
+            return Err(StateError::NoRemoteState);
+        };
+        let Some(Some(record)) = self
+            .load(std::slice::from_ref(commit))
+            .await?
+            .into_iter()
+            .next()
+        else {
+            return Err(StateError::NoRemoteState);
+        };
+        if record.handoff != self.config.handoff {
+            return Err(StateError::HandedOver {
+                ours: self.config.handoff,
+                theirs: record.handoff,
+            });
+        }
+        Ok(commit.clone())
+    }
+
+    /// Refuses a write to a record that names another engine.
+    fn check_owner(&self, key: &RecordKey) -> Result<(), StateError> {
+        let engine = match key {
+            RecordKey::Ledger(engine) | RecordKey::Lane { engine, .. } => engine,
+            _ => return Ok(()),
+        };
+        if *engine == self.config.engine {
+            Ok(())
+        } else {
+            Err(StateError::Denied(format!(
+                "this bongos ({}) cannot write {}, which belongs to engine {engine}",
+                self.config.engine,
+                key.ref_name()
+            )))
+        }
+    }
+
+    fn message(&self, key: &RecordKey, expected: Option<&str>) -> String {
+        format!(
+            "bongos state {}\n\nengine: {}\nhandoff: {}\nreplaces: {}\n",
+            key.ref_name(),
+            self.config.engine,
+            self.config.handoff,
+            expected.unwrap_or("nothing"),
+        )
+    }
+
+    async fn commit(
+        &self,
+        key: &RecordKey,
+        body: &str,
+        parents: &[&str],
+        expected: Option<&str>,
+    ) -> Result<String, StateError> {
+        let record = RecordFile::new(self.config.handoff, body);
+        write_record_commit(
+            &self.config.git,
+            self.directory(),
+            &self.identity,
+            &record,
+            parents,
+            &self.message(key, expected),
+        )
+        .await
+        .map_err(|error| StateError::RemoteUnreachable(format!("{error:#}")))
+    }
+
+    /// Pushes `swaps` and the lease of the meta record at `meta` (unless a swap writes the meta
+    /// record itself) as one atomic push.
+    async fn push(&self, mut swaps: Vec<RefSwap>, meta: &str) -> Result<(), PushFailure> {
+        let meta_ref = RecordKey::Meta.ref_name();
+        if !swaps.iter().any(|swap| swap.reference == meta_ref) {
+            // A push of the value the meta record already has changes nothing, but its lease
+            // fails the whole push when the meta record moved since it was read.
+            swaps.push(RefSwap {
+                reference: meta_ref,
+                new: Some(meta.to_string()),
+                expected: Some(meta.to_string()),
+            });
+        }
+        self.config
+            .git
+            .push_cas(
+                self.directory(),
+                &self.config.remote,
+                &swaps,
+                self.timeout(),
+            )
+            .await
+    }
+
+    /// What a failed push means. A lost lease is a lost swap, unless the meta record moved to
+    /// another handoff. A failure git did not name as a lost lease still is one when a ref no
+    /// longer holds what the write expected (another writer created it under the lease).
+    async fn after_failed_push(&self, failure: PushFailure, swaps: &[RefSwap]) -> StateError {
+        match failure {
+            PushFailure::Unreachable | PushFailure::Denied => return remote_error(failure),
+            PushFailure::Stale | PushFailure::Other(_) => {}
+        }
+        let Ok(remote) = self.fetch().await else {
+            return remote_error(failure);
+        };
+        if let Err(error @ StateError::HandedOver { .. }) = self.meta(&remote).await {
+            return error;
+        }
+        let moved = swaps
+            .iter()
+            .any(|swap| remote.get(&swap.reference) != swap.expected.as_ref());
+        if matches!(failure, PushFailure::Stale) || moved {
+            StateError::Contention { attempts: 1 }
+        } else {
+            remote_error(failure)
+        }
+    }
+
+    async fn swap(&self, writes: Vec<RecordWrite>) -> Result<Swapped, StateError> {
+        if writes.is_empty() {
+            return Ok(Swapped::default());
+        }
+        let mut seen = HashSet::new();
+        for write in &writes {
+            let key = write.key.clone().validated().map_err(|error| {
+                StateError::Denied(format!("not a record of the shared state: {error}"))
+            })?;
+            self.check_owner(&key)?;
+            if !seen.insert(key.ref_name()) {
+                return Err(StateError::Denied(format!(
+                    "one change writes {} twice",
+                    key.ref_name()
+                )));
+            }
+        }
+        let remote = self.fetch().await?;
+        let meta = self.meta(&remote).await?;
+        let current: Vec<String> = writes
+            .iter()
+            .filter_map(|write| remote.get(&write.key.ref_name()).cloned())
+            .collect();
+        // A record written by a newer bongos is never replaced by this one.
+        self.load(&current).await?;
+
+        let mut swaps = Vec::with_capacity(writes.len() + 1);
+        let mut versions = Vec::with_capacity(writes.len());
+        for write in &writes {
+            let new = match &write.body {
+                Some(body) => Some(
+                    self.commit(&write.key, body, &[], write.expected.as_deref())
+                        .await?,
+                ),
+                None => None,
+            };
+            versions.push((write.key.clone(), new.clone()));
+            swaps.push(RefSwap {
+                reference: write.key.ref_name(),
+                new,
+                expected: write.expected.clone(),
+            });
+        }
+        match self.push(swaps.clone(), &meta).await {
+            Ok(()) => Ok(Swapped { versions }),
+            Err(failure) => Err(self.after_failed_push(failure, &swaps).await),
+        }
+    }
+
+    async fn append(&self, append: LedgerAppend) -> Result<(), StateError> {
+        let key = RecordKey::Ledger(append.engine);
+        self.check_owner(&key)?;
+        let reference = key.ref_name();
+        let policy = self.config.retry;
+        let mut retries = 0u32;
+        loop {
+            let remote = self.fetch().await?;
+            let meta = self.meta(&remote).await?;
+            let tip = remote.get(&reference).cloned();
+            if let Some(tip) = &tip {
+                self.load(std::slice::from_ref(tip)).await?;
+            }
+            let parents: Vec<&str> = tip.as_deref().into_iter().collect();
+            let commit = self
+                .commit(&key, &append.entry, &parents, tip.as_deref())
+                .await?;
+            let swaps = vec![RefSwap {
+                reference: reference.clone(),
+                new: Some(commit),
+                expected: tip,
+            }];
+            let error = match self.push(swaps.clone(), &meta).await {
+                Ok(()) => return Ok(()),
+                Err(failure) => self.after_failed_push(failure, &swaps).await,
+            };
+            if !matches!(error, StateError::Contention { .. }) {
+                return Err(error);
+            }
+            if policy.exhausted(retries) {
+                return Err(StateError::Contention {
+                    attempts: retries.saturating_add(1),
+                });
+            }
+            self.waiter
+                .wait(policy.delay(retries, self.waiter.jitter()))
+                .await;
+            retries += 1;
+        }
+    }
+
+    async fn read_ledger(&self, engine: &EngineId) -> Result<Vec<String>, StateError> {
+        let remote = self.fetch().await?;
+        let Some(tip) = remote.get(&RecordKey::Ledger(engine.clone()).ref_name()) else {
+            return Ok(Vec::new());
+        };
+        let mut chain = self
+            .config
+            .git
+            .rev_list_first_parent(self.directory(), tip)
+            .await
+            .map_err(|error| StateError::RemoteUnreachable(error.to_string()))?;
+        chain.reverse();
+        let commits: Vec<String> = chain.into_iter().map(|commit| commit.id).collect();
+        Ok(self
+            .load(&commits)
+            .await?
+            .into_iter()
+            .flatten()
+            .filter(|record| record.handoff == self.config.handoff)
+            .map(|record| record.body)
+            .collect())
+    }
+}
+
+fn validated(keys: Vec<RecordKey>) -> Result<Vec<RecordKey>, StateError> {
+    keys.into_iter()
+        .map(|key| {
+            key.validated().map_err(|error| {
+                StateError::Denied(format!("not a record of the shared state: {error}"))
+            })
+        })
+        .collect()
+}
+
+fn remote_error(failure: PushFailure) -> StateError {
+    match failure {
+        PushFailure::Stale => StateError::Contention { attempts: 1 },
+        PushFailure::Unreachable => StateError::RemoteUnreachable(failure.to_string()),
+        PushFailure::Denied => StateError::Denied(failure.to_string()),
+        PushFailure::Other(text) => StateError::Denied(text),
+    }
+}
