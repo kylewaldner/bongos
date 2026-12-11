@@ -177,6 +177,7 @@ pub struct Session {
     select_initial: bool,
     initial_selection: Option<usize>,
     default: Option<String>,
+    default_as_placeholder: bool,
     free_input: bool,
     input_on_confirm_input_only: bool,
     accept: Option<InputCheck>,
@@ -208,6 +209,7 @@ impl Session {
             select_initial: false,
             initial_selection: None,
             default: None,
+            default_as_placeholder: false,
             free_input: false,
             input_on_confirm_input_only: false,
             accept: None,
@@ -261,6 +263,13 @@ impl Session {
     /// input answers it when it is confirmed with an empty input and nothing to select.
     pub fn default(mut self, default: impl Into<String>) -> Self {
         self.default = Some(default.into());
+        self
+    }
+
+    /// Shows the default as the placeholder of an empty input (instead of the prompt, which stays
+    /// the label). The input itself never holds the default; typing replaces the hint.
+    pub fn default_as_placeholder(mut self) -> Self {
+        self.default_as_placeholder = true;
         self
     }
 
@@ -429,6 +438,7 @@ pub(crate) struct Core {
     pub(crate) prompt: RefCell<SharedString>,
     pub(crate) status: RefCell<SharedString>,
     pub(crate) default: Option<String>,
+    pub(crate) default_as_placeholder: bool,
     pub(crate) free_input: bool,
     pub(crate) input_on_confirm_input_only: bool,
     pub(crate) accept: Option<InputCheck>,
@@ -668,6 +678,7 @@ pub fn open(
         select_initial,
         initial_selection,
         default,
+        default_as_placeholder,
         free_input,
         input_on_confirm_input_only,
         accept,
@@ -693,6 +704,7 @@ pub fn open(
         prompt: RefCell::new(prompt),
         status: RefCell::new(SharedString::default()),
         default,
+        default_as_placeholder,
         free_input,
         input_on_confirm_input_only,
         accept,

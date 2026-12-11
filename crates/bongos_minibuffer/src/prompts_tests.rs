@@ -734,3 +734,79 @@ async fn minibuffer_yes_or_no_in_minibuffer_style_keeps_the_read_key_line(cx: &m
         assert_eq!(view.prompt_text(), "Discard changes? ");
     });
 }
+
+/// The placeholder the input shows while empty (the delegate hands the same text to the modal
+/// and the strip, so one read covers both styles; the strip's own look is not exercised here).
+fn placeholder(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    let view = session_view(workspace, cx).expect("a session is open");
+    view.update_in(cx, |view, window, cx| {
+        let picker = view.picker.clone();
+        picker.update(cx, |picker, cx| {
+            picker::PickerDelegate::placeholder_text(&picker.delegate, window, cx).to_string()
+        })
+    })
+}
+
+#[gpui::test]
+async fn default_as_placeholder_shows_the_default_over_an_empty_input(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        string_session(&log)
+            .default("scratch-1")
+            .default_as_placeholder(),
+    );
+    assert_eq!(placeholder(&workspace, cx), "scratch-1");
+    assert_eq!(input(&workspace, cx), "", "the default is never input text");
+    let view = session_view(&workspace, cx).expect("a session is open");
+    assert_eq!(view.read_with(cx, |view, _| view.prompt_text()), "Name: ");
+}
+
+#[gpui::test]
+async fn default_as_placeholder_is_replaced_by_typing(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        string_session(&log)
+            .default("scratch-1")
+            .default_as_placeholder(),
+    );
+    cx.simulate_input("mine");
+    assert_eq!(input(&workspace, cx), "mine");
+    cx.dispatch_action(minibuffer::Confirm);
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["input:mine"]);
+}
+
+#[gpui::test]
+async fn default_as_placeholder_answers_the_default_on_an_empty_confirm(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        string_session(&log)
+            .default("scratch-1")
+            .default_as_placeholder(),
+    );
+    cx.dispatch_action(minibuffer::Confirm);
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["input:scratch-1"]);
+}
+
+#[gpui::test]
+async fn without_default_as_placeholder_the_prompt_stays_the_placeholder(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    open_session(&workspace, cx, string_session(&log).default("scratch-1"));
+    assert_eq!(placeholder(&workspace, cx), "Name: ");
+    assert_eq!(input(&workspace, cx), "");
+}
