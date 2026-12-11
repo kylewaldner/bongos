@@ -46,7 +46,7 @@ pub struct WorkspaceSettingsContent {
     /// Default: off
     pub autosave: Option<AutosaveSetting>,
     /// Controls previous session restoration in freshly launched bongos instance.
-    /// Values: empty_tab, last_workspace, last_session, launchpad
+    /// Values: empty_tab, last_workspace, last_session
     /// Default: last_session
     pub restore_on_startup: Option<RestoreOnStartupBehavior>,
     /// The default behavior when opening paths from the CLI without
@@ -461,10 +461,11 @@ pub enum RestoreOnStartupBehavior {
     /// Restore the workspace that was closed last.
     LastWorkspace,
     /// Restore all workspaces that were open when quitting bongos.
+    ///
+    /// The retired `launchpad` value still loads and means this.
     #[default]
+    #[serde(alias = "launchpad")]
     LastSession,
-    /// Show the launchpad with recent projects (no tabs).
-    Launchpad,
 }
 
 #[with_fallible_options]
@@ -1055,4 +1056,36 @@ impl DocumentSymbols {
 pub struct FocusFollowsMouse {
     pub enabled: Option<bool>,
     pub debounce_ms: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RestoreOnStartupBehavior;
+    use crate::SettingsContent;
+    use serde_json::json;
+
+    #[test]
+    fn retired_launchpad_value_loads_as_the_default_behavior() {
+        let content: SettingsContent =
+            serde_json::from_value(json!({ "restore_on_startup": "launchpad" }))
+                .expect("a settings file with the retired launchpad value loads");
+        assert_eq!(
+            content.workspace.restore_on_startup,
+            Some(RestoreOnStartupBehavior::default())
+        );
+        assert_eq!(
+            RestoreOnStartupBehavior::default(),
+            RestoreOnStartupBehavior::LastSession
+        );
+    }
+
+    #[test]
+    fn launchpad_is_not_offered_as_a_choice() {
+        let names = <RestoreOnStartupBehavior as strum::VariantNames>::VARIANTS;
+        assert!(!names.is_empty());
+        assert!(!names.contains(&"launchpad"));
+        for variant in <RestoreOnStartupBehavior as strum::VariantArray>::VARIANTS {
+            assert_ne!(serde_json::to_value(variant).unwrap(), json!("launchpad"));
+        }
+    }
 }

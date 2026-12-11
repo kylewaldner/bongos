@@ -59,10 +59,7 @@ use crate::components::{
     SettingsSectionHeader, font_picker, icon_theme_picker, render_ollama_model_picker,
     text_field_a11y_state, theme_picker,
 };
-use crate::pages::{
-    CustomAgentForm, McpServerForm, render_input_audio_device_dropdown,
-    render_output_audio_device_dropdown,
-};
+use crate::pages::{CustomAgentForm, McpServerForm, render_output_audio_device_dropdown};
 
 const NAVBAR_CONTAINER_TAB_INDEX: isize = 0;
 const NAVBAR_GROUP_TAB_INDEX: isize = 1;
@@ -697,7 +694,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::SemanticTokens>(render_dropdown)
         .add_basic_renderer::<settings::DocumentFoldingRanges>(render_dropdown)
         .add_basic_renderer::<settings::DocumentSymbols>(render_dropdown)
-        .add_basic_renderer::<settings::AudioInputDeviceName>(render_input_audio_device_dropdown)
         .add_basic_renderer::<settings::AudioOutputDeviceName>(render_output_audio_device_dropdown)
         .add_basic_renderer::<settings::TerminalBell>(render_dropdown)
         // please semicolon stay on next line
@@ -6532,6 +6528,83 @@ pub mod test {
                 "navigation.preview_max_file_size"
             ]
         );
+    }
+
+    fn setting_rows_of(
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+        cx.update(|cx| register_settings(cx));
+        cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state, cx);
+        });
+        cx.update(|cx| {
+            crate::page_data::settings_data(cx)
+                .into_iter()
+                .flat_map(|page| {
+                    let page_title = page.title;
+                    page.items
+                        .into_vec()
+                        .into_iter()
+                        .filter_map(move |item| match item {
+                            SettingsPageItem::SettingItem(item) => {
+                                Some((page_title, item.title, item.field.json_path()))
+                            }
+                            _ => None,
+                        })
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_removed_rows_are_absent(cx: &mut gpui::TestAppContext) {
+        let rows = setting_rows_of(cx);
+        for removed in [
+            "Preview Channel",
+            "Anthropic Data Retention",
+            "Auto Replace Emoji Shortcode",
+            "Input Audio Device",
+        ] {
+            assert!(
+                !rows.iter().any(|(_, title, _)| *title == removed),
+                "{removed} is still listed"
+            );
+        }
+        assert!(
+            !rows
+                .iter()
+                .any(|(_, _, path)| path.is_some_and(|path| path.contains("input_audio_device")))
+        );
+    }
+
+    #[gpui::test]
+    async fn test_audio_page_lists_only_the_output_device(cx: &mut gpui::TestAppContext) {
+        let rows = setting_rows_of(cx);
+        let audio: Vec<_> = rows
+            .iter()
+            .filter(|(page, _, _)| *page == "Audio")
+            .map(|(_, title, path)| (*title, *path))
+            .collect();
+        assert_eq!(
+            audio,
+            [(
+                "Output Audio Device",
+                Some("audio.experimental.output_audio_device")
+            )]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_macos_only_rows_follow_the_platform(cx: &mut gpui::TestAppContext) {
+        let rows = setting_rows_of(cx);
+        for row in ["Use System Window Tabs", "Option As Meta"] {
+            assert_eq!(
+                rows.iter().any(|(_, title, _)| *title == row),
+                cfg!(target_os = "macos"),
+                "{row} must be listed on macOS only"
+            );
+        }
     }
 
     struct BaseKeymapDropdownView {
