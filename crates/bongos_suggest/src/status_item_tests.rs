@@ -21,7 +21,7 @@ fn label_shows_each_state() {
         fetching: true,
         ..Default::default()
     };
-    assert_eq!(label(&fetching).as_deref(), Some("\u{25CF}"));
+    assert_eq!(label(&fetching).as_deref(), Some("suggesting"));
 
     let origin = |origin| SuggestStatus {
         origin: Some(origin),
@@ -144,7 +144,7 @@ fn item_follows_the_status(cx: &mut TestAppContext) {
     assert_eq!(text(cx), None);
 
     cx.update(|cx| update_suggest_status(cx, |status| status.fetching = true));
-    assert_eq!(text(cx).as_deref(), Some("\u{25CF}"));
+    assert_eq!(text(cx).as_deref(), Some("suggesting"));
 
     cx.update(|cx| {
         update_suggest_status(cx, |status| {
@@ -160,6 +160,16 @@ fn item_follows_the_status(cx: &mut TestAppContext) {
         text(cx).as_deref(),
         Some("sugg: refs  paused  cap reached  $0.42")
     );
+}
+
+#[gpui::test]
+fn item_is_shown_only_while_it_has_text(cx: &mut TestAppContext) {
+    install_session(found(), cx);
+    let item = cx.update(|cx| cx.new(SuggestStatusItem::new));
+    let shown = |cx: &mut TestAppContext| item.read_with(cx, |item, cx| item.is_shown(cx));
+    assert!(!shown(cx));
+    cx.update(|cx| update_suggest_status(cx, |status| status.fetching = true));
+    assert!(shown(cx));
 }
 
 #[gpui::test]

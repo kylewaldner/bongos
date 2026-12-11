@@ -11,15 +11,12 @@ use anyhow::Result;
 use bongos_extensions_model::LanguageList;
 use editor::Editor;
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, TaskExt as _, WeakEntity, Window,
+    App, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task,
+    TaskExt as _, WeakEntity, Window, div,
 };
 use settings::Settings as _;
-use ui::{
-    Button, ButtonCommon as _, ButtonSize, Clickable as _, Color, Label, LabelCommon as _,
-    LabelSize, h_flex,
-};
-use workspace::{ItemHandle, OpenOptions, StatusItemView, Workspace};
+use ui::{Button, ButtonCommon as _, ButtonSize, Clickable as _, h_flex};
+use workspace::{ItemHandle, OpenOptions, StatusItemView, StatusText, StatusTone, Workspace};
 
 use crate::LanguageExtensionsSettings;
 use crate::installer::{Failure, Installed, Installer, Operation, RequestKey};
@@ -229,31 +226,44 @@ impl ExtensionBuildStatus {
     }
 }
 
+/// The tone of a line: a failed build is an error, everything else is normal system text.
+pub(crate) fn status_tone(line: &StatusLine) -> StatusTone {
+    match line {
+        StatusLine::Failed(_) => StatusTone::Error,
+        StatusLine::Working(_) | StatusLine::Installed(_) => StatusTone::Muted,
+    }
+}
+
+/// How strongly the text shrinks against the buttons beside it: the text ellipsizes first while
+/// the buttons keep their size.
+const TEXT_SHRINK: f32 = 1e6;
+
 impl Render for ExtensionBuildStatus {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(line) = self.line(cx) else {
             return h_flex().hidden().into_any_element();
         };
-        let color = match line {
-            StatusLine::Failed(_) => Color::Error,
-            _ => Color::Muted,
-        };
-        let text: SharedString = line.text().to_string().into();
+        let text = StatusText::new(line.text().to_string(), status_tone(&line));
         let mut row = h_flex()
             .gap_1()
-            .child(Label::new(text).size(LabelSize::Small).color(color));
+            .min_w_0()
+            .child(div().min_w_0().flex_shrink(TEXT_SHRINK).child(text));
         if matches!(line, StatusLine::Failed(_)) {
             if self.failure_log(cx).is_some() {
                 row = row.child(
-                    Button::new("extension-build-show-log", "Show log")
-                        .size(ButtonSize::Compact)
-                        .on_click(cx.listener(|this, _, window, cx| this.show_log(window, cx))),
+                    div().flex_shrink_0().child(
+                        Button::new("extension-build-show-log", "Show log")
+                            .size(ButtonSize::Compact)
+                            .on_click(cx.listener(|this, _, window, cx| this.show_log(window, cx))),
+                    ),
                 );
             }
             row = row.child(
-                Button::new("extension-build-dismiss", "Dismiss")
-                    .size(ButtonSize::Compact)
-                    .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+                div().flex_shrink_0().child(
+                    Button::new("extension-build-dismiss", "Dismiss")
+                        .size(ButtonSize::Compact)
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+                ),
             );
         }
         row.into_any_element()
@@ -267,6 +277,10 @@ impl StatusItemView for ExtensionBuildStatus {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        self.line(cx).is_some()
     }
 
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {

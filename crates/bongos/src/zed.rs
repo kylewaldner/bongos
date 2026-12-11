@@ -200,7 +200,7 @@ use workspace::{
     notifications::simple_message_notification::MessageNotification, open_new,
 };
 use workspace::{CloseIntent, CloseProject, CloseWindow, with_active_or_new_workspace};
-use workspace::{Pane, notifications::DetachAndPromptErr};
+use workspace::{Pane, StatusSlot, notifications::DetachAndPromptErr};
 use zed_actions::{
     About, OpenBrowser, OpenDocs, OpenServerSettings, OpenSettingsFile, OpenZedUrl, Quit,
 };
@@ -855,6 +855,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
+        let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
         let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
         #[cfg(unix)]
@@ -872,33 +873,43 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
         let key_hint = cx.new(|_| bongos_minibuffer::KeyHintItem::new());
         workspace.status_bar().update(cx, |status_bar, cx| {
-            status_bar.add_left_item(search_button, window, cx);
-            status_bar.add_left_item(lsp_button, window, cx);
-            status_bar.add_left_item(kotlin_status, window, cx);
-            status_bar.add_left_item(language_status, window, cx);
-            status_bar.add_left_item(language_offer, window, cx);
-            status_bar.add_left_item(extension_build_status, window, cx);
-            status_bar.add_left_item(work_focus, window, cx);
-            status_bar.add_left_item(workflow_status, window, cx);
-            status_bar.add_left_item(suggest_status, window, cx);
+            status_bar.add_item(StatusSlot::Search, search_button, window, cx);
+            status_bar.add_item(StatusSlot::LspServers, lsp_button, window, cx);
+            status_bar.add_item(StatusSlot::KotlinServer, kotlin_status, window, cx);
+            status_bar.add_item(StatusSlot::LanguageServer, language_status, window, cx);
+            status_bar.add_item(StatusSlot::ExtensionOffer, language_offer, window, cx);
+            status_bar.add_item(
+                StatusSlot::ExtensionBuild,
+                extension_build_status,
+                window,
+                cx,
+            );
+            status_bar.add_item(StatusSlot::NeedsYou, needs_you_pill, window, cx);
+            status_bar.add_item(StatusSlot::Task, work_focus, window, cx);
+            status_bar.add_item(StatusSlot::Workflow, workflow_status, window, cx);
+            status_bar.add_item(StatusSlot::Suggest, suggest_status, window, cx);
             #[cfg(unix)]
-            status_bar.add_left_item(mcp_status, window, cx);
-            status_bar.add_left_item(prompts_mode_line, window, cx);
-            status_bar.add_left_item(diagnostic_summary, window, cx);
-            status_bar.add_left_item(active_file_name, window, cx);
-            status_bar.add_left_item(merge_conflict_indicator, window, cx);
-            status_bar.add_left_item(activity_indicator, window, cx);
-            // First, so that it is the rightmost item: right items are laid out in reverse.
-            status_bar.add_right_item(inbox_badge, window, cx);
-            status_bar.add_right_item(key_hint, window, cx);
-            status_bar.add_right_item(edit_prediction_ui, window, cx);
-            status_bar.add_right_item(active_buffer_encoding, window, cx);
-            status_bar.add_right_item(active_buffer_language, window, cx);
-            status_bar.add_right_item(active_toolchain_language, window, cx);
-            status_bar.add_right_item(line_ending_indicator, window, cx);
-            status_bar.add_right_item(vim_mode_indicator, window, cx);
-            status_bar.add_right_item(cursor_position, window, cx);
-            status_bar.add_right_item(image_info, window, cx);
+            status_bar.add_item(StatusSlot::Mcp, mcp_status, window, cx);
+            status_bar.add_item(StatusSlot::PromptsMode, prompts_mode_line, window, cx);
+            status_bar.add_item(StatusSlot::Diagnostics, diagnostic_summary, window, cx);
+            status_bar.add_item(StatusSlot::FileName, active_file_name, window, cx);
+            status_bar.add_item(
+                StatusSlot::MergeConflict,
+                merge_conflict_indicator,
+                window,
+                cx,
+            );
+            status_bar.add_item(StatusSlot::Activity, activity_indicator, window, cx);
+            status_bar.add_item(StatusSlot::Inbox, inbox_badge, window, cx);
+            status_bar.add_item(StatusSlot::KeyHint, key_hint, window, cx);
+            status_bar.add_item(StatusSlot::EditPrediction, edit_prediction_ui, window, cx);
+            status_bar.add_item(StatusSlot::Encoding, active_buffer_encoding, window, cx);
+            status_bar.add_item(StatusSlot::Language, active_buffer_language, window, cx);
+            status_bar.add_item(StatusSlot::Toolchain, active_toolchain_language, window, cx);
+            status_bar.add_item(StatusSlot::LineEnding, line_ending_indicator, window, cx);
+            status_bar.add_item(StatusSlot::VimMode, vim_mode_indicator, window, cx);
+            status_bar.add_item(StatusSlot::Position, cursor_position, window, cx);
+            status_bar.add_item(StatusSlot::ImageInfo, image_info, window, cx);
         });
 
         let panels_task = initialize_panels(window, cx);
@@ -3958,6 +3969,146 @@ mod tests {
                         assert!(editor.is_dirty(cx));
                     });
                 });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_status_bar_items_sit_in_their_slots(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let multi_workspace = cx
+            .update(|cx| cx.windows().first().unwrap().downcast::<MultiWorkspace>())
+            .unwrap();
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let status_bar = workspace.read(cx).status_bar().read(cx);
+                assert_eq!(status_bar.unplaced_item_count(), 0);
+                let expected = [
+                    (
+                        status_bar.slot_of_item::<search::search_status_button::SearchButton>(),
+                        StatusSlot::Search,
+                    ),
+                    (
+                        status_bar.slot_of_item::<LspButton>(),
+                        StatusSlot::LspServers,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_kotlin::KotlinStatusItem>(),
+                        StatusSlot::KotlinServer,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_language_status::LanguageStatusItem>(),
+                        StatusSlot::LanguageServer,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_extensions::offer::LanguageOffer>(),
+                        StatusSlot::ExtensionOffer,
+                    ),
+                    (
+                        status_bar
+                            .slot_of_item::<bongos_extensions::status_item::ExtensionBuildStatus>(),
+                        StatusSlot::ExtensionBuild,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::NeedsYouPill>(),
+                        StatusSlot::NeedsYou,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::FocusStatus>(),
+                        StatusSlot::Task,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_workflow::WorkflowStatus>(),
+                        StatusSlot::Workflow,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_suggest::status_item::SuggestStatusItem>(),
+                        StatusSlot::Suggest,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_prompts::PromptsModeLine>(),
+                        StatusSlot::PromptsMode,
+                    ),
+                    (
+                        status_bar.slot_of_item::<diagnostics::items::DiagnosticIndicator>(),
+                        StatusSlot::Diagnostics,
+                    ),
+                    (
+                        status_bar.slot_of_item::<workspace::active_file_name::ActiveFileName>(),
+                        StatusSlot::FileName,
+                    ),
+                    (
+                        status_bar.slot_of_item::<git_ui::MergeConflictIndicator>(),
+                        StatusSlot::MergeConflict,
+                    ),
+                    (
+                        status_bar.slot_of_item::<activity_indicator::ActivityIndicator>(),
+                        StatusSlot::Activity,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_inbox::InboxBadge>(),
+                        StatusSlot::Inbox,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_minibuffer::KeyHintItem>(),
+                        StatusSlot::KeyHint,
+                    ),
+                    (
+                        status_bar.slot_of_item::<edit_prediction_ui::EditPredictionButton>(),
+                        StatusSlot::EditPrediction,
+                    ),
+                    (
+                        status_bar.slot_of_item::<encoding_selector::ActiveBufferEncoding>(),
+                        StatusSlot::Encoding,
+                    ),
+                    (
+                        status_bar.slot_of_item::<language_selector::ActiveBufferLanguage>(),
+                        StatusSlot::Language,
+                    ),
+                    (
+                        status_bar.slot_of_item::<toolchain_selector::ActiveToolchain>(),
+                        StatusSlot::Toolchain,
+                    ),
+                    (
+                        status_bar.slot_of_item::<line_ending_selector::LineEndingIndicator>(),
+                        StatusSlot::LineEnding,
+                    ),
+                    (
+                        status_bar.slot_of_item::<vim::ModeIndicator>(),
+                        StatusSlot::VimMode,
+                    ),
+                    (
+                        status_bar.slot_of_item::<go_to_line::cursor_position::CursorPosition>(),
+                        StatusSlot::Position,
+                    ),
+                    (
+                        status_bar.slot_of_item::<ImageInfo>(),
+                        StatusSlot::ImageInfo,
+                    ),
+                ];
+                for (actual, slot) in expected {
+                    assert_eq!(actual, Some(slot));
+                }
+                #[cfg(unix)]
+                assert_eq!(
+                    status_bar.slot_of_item::<bongos_mcp::status::McpStatus>(),
+                    Some(StatusSlot::Mcp)
+                );
+                // The three dock button rows share one type, so check them by slot.
+                let placed = status_bar.placed_slots();
+                for slot in [
+                    StatusSlot::LeftDock,
+                    StatusSlot::BottomDock,
+                    StatusSlot::RightDock,
+                ] {
+                    assert!(placed.contains(&slot), "{slot:?} is empty");
+                }
+                assert!(placed.windows(2).all(|pair| pair[0] <= pair[1]));
             })
             .unwrap();
     }

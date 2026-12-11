@@ -24,6 +24,9 @@ pub mod security_modal;
 pub mod session_buffers;
 pub mod session_projects;
 mod status_bar;
+#[cfg(test)]
+mod status_bar_tests;
+mod status_item_style;
 pub mod tasks;
 mod theme_preview;
 mod toast_layer;
@@ -127,7 +130,15 @@ use sqlez::{
     statement::Statement,
 };
 use status_bar::StatusBar;
-pub use status_bar::{HideStatusItem, StatusItemView, add_hide_button_entry};
+pub use status_bar::{
+    EXTENSION_BUILD_SHRINK, HideStatusItem, KEY_HINT_SHRINK, SERVER_SHRINK, STATUS_DIVIDER_HEIGHT,
+    SlotShrink, StatusGroup, StatusItemView, StatusSlot, TASK_MIN_WIDTH, TASK_SHRINK,
+    add_hide_button_entry,
+};
+pub use status_item_style::{
+    STATUS_ITEM_HEIGHT, STATUS_ITEM_PADDING, StatusText, StatusTone, status_button,
+    status_text_size,
+};
 use std::{
     any::TypeId,
     borrow::Cow,
@@ -1746,9 +1757,9 @@ impl Workspace {
         let status_bar = cx.new(|cx| {
             let mut status_bar =
                 StatusBar::new(&center_pane.clone(), multi_workspace.clone(), window, cx);
-            status_bar.add_left_item(left_dock_buttons, window, cx);
-            status_bar.add_right_item(right_dock_buttons, window, cx);
-            status_bar.add_right_item(bottom_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::LeftDock, left_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::RightDock, right_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::BottomDock, bottom_dock_buttons, window, cx);
             status_bar
         });
 

@@ -1,5 +1,5 @@
-//! The status bar item of diagram suggestions: a dot while a request is in flight, the fallback
-//! origin of the candidates, a pause, the call cap, a missing Claude login (or the note saying why
+//! The status bar item of diagram suggestions: the word "suggesting" while a request is in flight,
+//! the fallback origin of the candidates, a pause, the call cap, a missing Claude login (or the note saying why
 //! suggestions failed or stopped) and the session spend.
 //! It never draws on the canvas, and shows nothing while suggestions are off or idle.
 
@@ -8,15 +8,14 @@ use bongos_suggest_model::types::{CandidateOrigin, SuggestStatus};
 use gpui::{
     App, Context, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
-use ui::{Label, LabelCommon as _, LabelSize};
-use workspace::{ItemHandle, StatusItemView};
+use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone};
 
 /// The text of the item for `status`, or `None` when there is nothing to show. Parts are joined
 /// by two spaces.
 pub fn label(status: &SuggestStatus) -> Option<String> {
     let mut parts = Vec::new();
     if status.fetching {
-        parts.push("\u{25CF}".to_string());
+        parts.push("suggesting".to_string());
     }
     match status.origin {
         Some(CandidateOrigin::References) => parts.push("sugg: refs".to_string()),
@@ -73,7 +72,7 @@ impl Render for SuggestStatusItem {
             return div().hidden().into_any_element();
         };
         div()
-            .child(Label::new(text).size(LabelSize::Small))
+            .child(StatusText::new(text, StatusTone::Muted))
             .into_any_element()
     }
 }
@@ -85,6 +84,10 @@ impl StatusItemView for SuggestStatusItem {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        self.text(cx).is_some()
     }
 
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {

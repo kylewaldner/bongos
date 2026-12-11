@@ -7,6 +7,7 @@ pub mod actions;
 mod approval_key_commands;
 mod approval_rows;
 mod artifacts;
+mod attention;
 mod backup_commands;
 mod blockers;
 mod changes;
@@ -60,6 +61,7 @@ use gpui::{App, AppContext as _, Entity, Global};
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
+pub use attention::NeedsYouPill;
 pub use blockers::{
     BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
 };
@@ -224,6 +226,8 @@ mod approval_rows_tests;
 mod approval_wiring_tests;
 #[cfg(test)]
 mod artifact_tests;
+#[cfg(test)]
+mod attention_tests;
 #[cfg(test)]
 mod blockers_tests;
 #[cfg(test)]
