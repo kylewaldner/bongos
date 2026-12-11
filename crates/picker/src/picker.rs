@@ -35,7 +35,8 @@ pub use footer::PickerAction;
 pub use language::{HighlightedText, HighlightedTextBuilder};
 pub use minibuffer::{
     MinibufferParts, STRIP_HEIGHT, STRIP_HINT_TEXT_SIZE, STRIP_LIST_PADDING, STRIP_ROW_GAP,
-    binding_text, emacs_binding_text, emacs_keys_text, model_keystroke, strip_list_shadow,
+    binding_text, emacs_binding_text, emacs_keys_text, model_keystroke, strip_count,
+    strip_hints_text, strip_list_shadow,
 };
 pub use preview::MatchLocation;
 pub use preview::Preview;

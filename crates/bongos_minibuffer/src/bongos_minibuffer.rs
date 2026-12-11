@@ -38,7 +38,7 @@
 //!
 //! A modal view of the host's own is routed by returning its name from
 //! `workspace::ModalView::minibuffer_name`; `workspace::routes_to_minibuffer` says whether a
-//! name is routed right now. Strip colors come from the theme (`status_bar_background` and
+//! name is routed right now. Strip colors come from the theme (`editor_background` and
 //! `border` for the line, `elevated_surface_background` for the candidate list) and the input
 //! is a single-line editor, so it uses the buffer font.
 
