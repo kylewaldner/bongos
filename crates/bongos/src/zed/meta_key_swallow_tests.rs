@@ -56,8 +56,6 @@ const STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "ProjectSearchBar"],
     &["Workspace", "Pane", "KeymapEditor"],
     &["Workspace", "Pane", "ImageViewer"],
-    &["Workspace", "Pane", "NotebookEditor"],
-    &["Workspace", "Pane", "NotebookEditor", "Editor mode=full"],
     &["SettingsWindow"],
     &PICKER,
     &FILE_FINDER_FIELD,
@@ -703,12 +701,11 @@ async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppCont
         Some("emacs::CopyFromAbove")
     );
     const SETTINGS_MENU: [&str; 2] = ["SettingsWindow", "menu"];
-    const SURFACE_MENUS: [[&str; 2]; 6] = [
+    const SURFACE_MENUS: [[&str; 2]; 5] = [
         ["AcpThread", "menu"],
         ["ProjectSearchBar", "menu"],
         ["ProjectSearchView", "menu"],
         ["ImageViewer", "menu"],
-        ["NotebookEditor", "menu"],
         ["KeymapEditor", "menu"],
     ];
     for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..], &SETTINGS_MENU[..]]

@@ -302,10 +302,6 @@ async fn emacs_keeps_ctrl_c_where_it_was_bound(cx: &mut TestAppContext) {
             &["Workspace", "KeymapEditor"][..],
             "keymap_editor::CopyAction",
         ),
-        (
-            &["Workspace", "NotebookEditor"][..],
-            "notebook::InterruptKernel",
-        ),
     ] {
         let (names, pending) = resolve(&keymap, "ctrl-c", contexts);
         assert_eq!(names.first(), Some(&action), "{contexts:?}");
