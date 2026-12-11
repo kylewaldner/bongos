@@ -20,6 +20,7 @@ use editor::Editor;
 use fs::Fs as _;
 use gpui::{App, Entity, VisualTestContext};
 use language::Point;
+use settings::ChatTextProposals;
 use workspace::Workspace;
 
 use crate::actions::{LastToast, OFF_MESSAGE};
@@ -27,9 +28,10 @@ use crate::apply::{
     already_applied_message, apply_command, confirm_prompt, conflict_message, errors_message,
     nothing_message, reject_applied_message, reject_command, rejected_message,
 };
+use crate::view::refused_text_message;
 use crate::view_tests::{
-    BROKEN, LAYERS, dispatch, harness, has_modal, open_editor, proposal, set_settings_in, snapshot,
-    text, the_view, wait_for_in, write,
+    BROKEN, LAYERS, dispatch, harness, has_modal, open_editor, proposal, set_chat_text_in,
+    set_settings_in, snapshot, text, the_view, wait_for_in, write,
 };
 
 /// Chats open on the tasks in the set, as the chats' live-modes source would report them.
@@ -642,4 +644,54 @@ async fn the_preview_dump_writes_the_last_preview(cx: &mut gpui::TestAppContext)
     });
     let written = std::fs::read_to_string(dir.path().join(crate::dump::PREVIEW_DUMP_FILE)).unwrap();
     assert_eq!(Some(written), preview_text(cx));
+}
+
+#[gpui::test]
+async fn refuse_makes_a_text_proposal_of_a_chat_an_error_that_apply_refuses(
+    cx: &mut gpui::TestAppContext,
+) {
+    let body = LAYERS.replace("by kyle", "by chat c9");
+    let (h, workspace, cx) = harness(cx, true, Some("b"), &[proposal(1, &body, false)]).await;
+    set_chat_text_in(cx, ChatTextProposals::Refuse);
+    let refused = refused_text_message("c9");
+    let tree = snapshot(cx);
+    let problems = |chat_text| {
+        crate::view::analyze(
+            &body,
+            1,
+            "b",
+            &tree,
+            &LiveSet::default(),
+            0,
+            chat_text,
+            Default::default(),
+        )
+        .problems
+    };
+    assert!(
+        problems(ChatTextProposals::Refuse)
+            .iter()
+            .any(|problem| problem.line == 3 && problem.message == refused),
+        "{:?}",
+        problems(ChatTextProposals::Refuse)
+    );
+    assert!(
+        problems(ChatTextProposals::Accept)
+            .iter()
+            .all(|problem| problem.message != refused)
+    );
+
+    let before = files(&root_of(&h.billing));
+    clear_toast(cx);
+    dispatch(cx, "task::ApplyProposal");
+    wait_for_toast(cx, &errors_message(1)).await;
+    let ws = workspace.clone();
+    wait_for_in(cx, "the refusal in the view", |cx| {
+        the_view(&ws, cx).is_some_and(|view| {
+            text(&view, cx).contains("this text proposal from chat c9 is refused")
+        })
+    })
+    .await;
+    assert!(preview_text(cx).is_none());
+    assert_eq!(files(&root_of(&h.billing)), before);
 }

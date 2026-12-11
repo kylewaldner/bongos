@@ -20,7 +20,7 @@ use crate::{
 
 /// A project whose first change has landed, so there is a verified commit, pushing to a bare
 /// remote.
-fn landed_project(root: &TempDir, hooks: &StateApplyHooks) -> (ProjectRepo, PathBuf) {
+pub(crate) fn landed_project(root: &TempDir, hooks: &StateApplyHooks) -> (ProjectRepo, PathBuf) {
     let mut repo = fixture_project_with_hooks(root, hooks);
     let remote = root.path().join("remote.git");
     std::fs::create_dir_all(&remote).unwrap();
@@ -86,7 +86,7 @@ fn an_outside_commit_is_checked_kept_out_until_approved_and_its_adoption_runs_th
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
 
     // Approved by a person, it becomes the verified commit, and the hooks see it.
-    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test())).unwrap();
+    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap();
     assert_eq!(adopted, outside);
     assert_eq!(verified(&repo).as_deref(), Some(outside.as_str()));
     assert_eq!(hook.call_count(), calls + 1);
@@ -116,7 +116,7 @@ fn an_outside_commit_that_fails_the_checks_cannot_be_approved() {
     };
     assert!(!seen.passed);
     assert!(seen.problems[0].contains("junk.txt"));
-    assert!(block_on(repo.approve_outside(PersonAtKeyboard::for_test())).is_err());
+    assert!(block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).is_err());
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
 }
 
@@ -215,7 +215,10 @@ fn a_forged_change_trailer_is_outside_and_crash_recovery_ignores_it() {
 
 /// Lands a change while an outside commit (with forged trailers) moves master after the
 /// re-check and before the ref move. Returns the landed commit and the outside commit.
-fn split_by_outside_commit(repo: &ProjectRepo, remote: &PathBuf) -> (String, String, String) {
+pub(crate) fn split_by_outside_commit(
+    repo: &ProjectRepo,
+    remote: &PathBuf,
+) -> (String, String, String) {
     let author = person();
     let copy = new_copy(repo, "amber-otter-0001", &author);
     add_task(&copy, "alpha", "a1");
@@ -473,7 +476,7 @@ fn an_outside_commit_before_the_first_landing_is_outside_not_adopted() {
     assert_eq!(main_commit(&repo), outside);
 
     // Approved, it is adopted like any other outside commit, and landings go on from it.
-    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test())).unwrap();
+    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap();
     assert_eq!(adopted, outside);
     assert_eq!(verified(&repo).as_deref(), Some(outside.as_str()));
     let commit = landed(land(&repo, &copy, &author));

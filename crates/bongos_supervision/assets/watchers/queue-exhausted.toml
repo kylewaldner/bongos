@@ -1,0 +1,4 @@
+use = "queue-exhausted"
+watches = "project"
+severity = "alert"
+to = "person"

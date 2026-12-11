@@ -623,13 +623,27 @@ pub(crate) fn render_buffer_header(
     jump_data: JumpData,
     window: &mut Window,
     cx: &mut App,
-) -> impl IntoElement {
+) -> AnyElement {
     let editor_read = editor.read(cx);
     let multi_buffer = editor_read.buffer.read(cx);
     let is_read_only = editor_read.read_only(cx);
     let editor_handle: &dyn ItemHandle = editor;
     let multibuffer_snapshot = multi_buffer.snapshot(cx);
     let buffer = for_excerpt.buffer(&multibuffer_snapshot);
+
+    // An addon may draw the whole header in place of the file header.
+    if let Some(custom) = editor_read
+        .addons
+        .values()
+        .find_map(|addon| addon.render_buffer_header(for_excerpt, buffer, window, cx))
+    {
+        return div()
+            .id(("buffer-header", for_excerpt.buffer_id().to_proto()))
+            .w_full()
+            .h(FILE_HEADER_HEIGHT as f32 * window.line_height())
+            .child(custom)
+            .into_any_element();
+    }
 
     let breadcrumbs = if is_selected {
         editor_read.breadcrumbs_inner(cx)
@@ -1053,6 +1067,7 @@ pub(crate) fn render_buffer_header(
                 menu.context(menu_context)
             })
         })
+        .into_any_element()
 }
 
 fn file_status_label_color(file_status: Option<FileStatus>) -> Color {

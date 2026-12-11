@@ -14,7 +14,8 @@ use tempfile::TempDir;
 use crate::lifecycle::StartChecks as _;
 use crate::mcp::{
     CACHE_TTL, Discovery, Lister, Location, McpCache, ProcessLister, Source, available,
-    check_start, codex_disable_args, discover, parse_list, validation_servers,
+    check_start, check_start_with_seam, codex_disable_args, discover, parse_list,
+    validation_servers,
 };
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fixtures");
@@ -523,4 +524,25 @@ fn a_codex_node_is_refused_naming_codex_support() {
         Err("Codex nodes need Codex support, which is not in this build".to_string())
     );
     assert_eq!(checks.agent(AgentKind::Claude), Ok(()));
+}
+
+#[test]
+fn the_seam_answer_decides_the_bongos_server() {
+    let allowed = list(&["mcp__bongos__*"]);
+    let none = BTreeSet::new();
+    let ask = |exclude: &[String], answer: Option<&Result<(), String>>| {
+        check_start_with_seam(AgentKind::Claude, None, &allowed, &none, exclude, answer)
+    };
+    assert!(ask(&[], Some(&Ok(()))).is_ok());
+    let refusal = ask(&[], Some(&Err("no run directory".to_string()))).unwrap_err();
+    assert_eq!(refusal.reason, FailureReason::McpServerUnavailable);
+    assert!(
+        refusal.detail.contains("no run directory"),
+        "{}",
+        refusal.detail
+    );
+    // No answer leaves it to the installed servers, which do not have it; an exclusion wins.
+    assert!(ask(&[], None).is_err());
+    let excluded = ask(&list(&["bongos"]), Some(&Ok(()))).unwrap_err();
+    assert!(excluded.detail.contains("excluded"), "{}", excluded.detail);
 }

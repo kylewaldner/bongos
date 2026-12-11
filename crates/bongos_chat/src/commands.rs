@@ -639,6 +639,32 @@ fn context_of(
         .map_err(|error| format!("Could not read what the task shares with chats: {error}"))
 }
 
+/// Starts a `chat_type` chat of `agent` on the task `task_id`, as `chat: new` would with its
+/// defaults, for a caller that sends the first message itself. Resolves to the chat id, or the
+/// reason the chat could not start.
+pub fn start_chat_for_handoff(
+    task_id: &str,
+    agent: Agent,
+    chat_type: &str,
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> Task<Result<String, String>> {
+    let scope = match scope_for(task_id, chat_type, None, cx) {
+        Ok(scope) => scope,
+        Err(message) => return Task::ready(Err(message)),
+    };
+    let projects = local_projects(workspace, cx);
+    let plan = ChatPlan {
+        scope,
+        agent,
+        chat_type: chat_type.to_string(),
+        name: None,
+        model: None,
+        layout: None,
+    };
+    start_chat(plan, projects, cx)
+}
+
 /// Creates the record of `plan` and launches it in the first local project of `projects`.
 /// Resolves to the chat id. When the launch is refused the record, which never ran, is removed
 /// again.

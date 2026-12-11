@@ -272,3 +272,96 @@ fn the_start_command_replies_after_the_preflight_with_its_refusal(cx: &mut TestA
     let message = cx.foreground_executor().block_test(started).unwrap();
     assert!(message.starts_with("Started the run "), "{message}");
 }
+
+// `bongos run --unattended on|off` (the payload's `unattended`) writes the starter's choice into
+// the start with source `Start`; with no flag the run records the project's. Either way the
+// answer prints the pre-run summary's line before the run id.
+#[gpui::test]
+fn a_headless_start_takes_the_unattended_flag_and_prints_the_summary_line_first(
+    cx: &mut TestAppContext,
+) {
+    use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
+
+    let world = World::new();
+    let linked = linked(&world, auto_runner(), cx);
+    enable_workflows(cx);
+    cx.update(|cx| linked.engine.attach(cx));
+    register(&FakePreflight::default(), cx);
+    cx.update(|cx| {
+        crate::ProjectUnattended::set(|_, _| true, cx);
+        crate::SummaryChoices::register(
+            crate::remote::UNATTENDED_CHOICE,
+            |preview, _| {
+                Some(crate::summary::StartChoice {
+                    label: "unattended".to_string(),
+                    value: preview.toggled.unwrap_or(true),
+                    source_text: match preview.toggled {
+                        Some(_) => "your choice",
+                        None => "project setting",
+                    }
+                    .to_string(),
+                })
+            },
+            |_, _| {},
+            cx,
+        );
+    });
+    let start = |flag: Option<crate::remote::OnOff>, cx: &mut TestAppContext| {
+        let payload = crate::WorkflowPayload {
+            task_id: Some(LEAF.to_string()),
+            unattended: flag,
+            ..Default::default()
+        };
+        let started =
+            cx.update(|cx| crate::execute_awaited(crate::WorkflowVerb::Start, payload, false, cx));
+        cx.run_until_parked();
+        cx.foreground_executor().block_test(started).unwrap()
+    };
+    let recorded = |message: &str, line: &str| {
+        let (first, rest) = message.split_once('\n').expect("two lines");
+        assert_eq!(first, line);
+        let run = rest
+            .strip_prefix("Started the run ")
+            .unwrap_or_else(|| panic!("{message}"));
+        linked
+            .engine
+            .lifecycle()
+            .shown_record(run)
+            .unwrap()
+            .unattended
+    };
+
+    let message = start(Some(crate::remote::OnOff::Off), cx);
+    assert_eq!(
+        recorded(&message, "unattended: off (your choice)"),
+        Some(UnattendedChoice {
+            value: false,
+            source: UnattendedSource::Start,
+        })
+    );
+    let run = message.rsplit(' ').next().unwrap().to_string();
+    cx.update(|cx| linked.engine.cancel(&run, cx)).ok();
+    cx.run_until_parked();
+
+    let message = start(None, cx);
+    assert_eq!(
+        recorded(&message, "unattended: on (project setting)"),
+        Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Project,
+        })
+    );
+}
+
+// The flag reads as the command line writes it.
+#[test]
+fn the_unattended_flag_reads_on_and_off() {
+    let payload: crate::WorkflowPayload = serde_json::from_value(serde_json::json!({
+        "task_id": "t", "workflow": null, "queue": false, "unattended": "off"
+    }))
+    .unwrap();
+    assert_eq!(payload.unattended, Some(crate::remote::OnOff::Off));
+    let payload: crate::WorkflowPayload =
+        serde_json::from_value(serde_json::json!({ "task_id": "t", "unattended": null })).unwrap();
+    assert_eq!(payload.unattended, None);
+}

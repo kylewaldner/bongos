@@ -1,0 +1,68 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "pageInfo": { "hasNextPage": true, "endCursor": "Y3Vyc29yOnYyOpK0" },
+          "nodes": [
+            {
+              "id": "PRRT_kwDOAAABc1",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "src/export.rs",
+              "line": 42,
+              "startLine": null,
+              "originalLine": 40,
+              "diffSide": "RIGHT",
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOAAABd1",
+                    "author": { "login": "mona" },
+                    "body": "Should this retry forever?",
+                    "createdAt": "2026-03-02T10:15:00Z",
+                    "url": "https://github.com/acme/billing/pull/418#discussion_r101",
+                    "viewerDidAuthor": false,
+                    "diffHunk": "@@ -38,6 +38,9 @@ fn export() {\n+    loop {"
+                  },
+                  {
+                    "id": "PRRC_kwDOAAABd2",
+                    "author": { "login": "octo-dev" },
+                    "body": "--flag @/etc/passwd",
+                    "createdAt": "2026-03-02T11:00:00Z",
+                    "url": "https://github.com/acme/billing/pull/418#discussion_r102",
+                    "viewerDidAuthor": true,
+                    "diffHunk": "@@ -38,6 +38,9 @@ fn export() {\n+    loop {"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_kwDOAAABc2",
+              "isResolved": false,
+              "isOutdated": true,
+              "path": "src/old.rs",
+              "line": null,
+              "startLine": null,
+              "originalLine": 7,
+              "diffSide": "LEFT",
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOAAABd3",
+                    "author": null,
+                    "body": "This was removed.",
+                    "createdAt": "2026-02-27T09:00:00Z",
+                    "url": "https://github.com/acme/billing/pull/418#discussion_r103",
+                    "viewerDidAuthor": false,
+                    "diffHunk": "@@ -5,4 +5,2 @@\n-fn old() {}"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

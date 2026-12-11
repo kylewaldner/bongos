@@ -43,7 +43,7 @@ use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 use crate::actions::task;
-use crate::commands::{is_open_leaf, queue, ready, show_toast, with_task};
+use crate::commands::{is_open_leaf, ready, show_toast, with_task};
 use crate::repositories::resolve_repository;
 use crate::settings::Repository;
 use crate::start_hooks::{TaskStartHooks, TaskStarted};
@@ -55,6 +55,9 @@ pub const WORKTREES_DIR: &str = ".bongos-worktrees";
 /// The line in `info/exclude` that keeps [`WORKTREES_DIR`] out of `git status`. It is still added
 /// for every repository a task starts in, and never removed.
 pub const EXCLUDE_LINE: &str = "/.bongos-worktrees/";
+/// The file, in the git directory of a review worktree, that holds the commit of the PR head the
+/// worktree was checked out at.
+pub const REVIEW_HEAD_FILE: &str = "bongos-review-head";
 /// The base of a new branch when the repository names no default branch.
 const FALLBACK_BASE: &str = "main";
 
@@ -69,7 +72,7 @@ pub fn register(workspace: &mut Workspace) {
 fn gets_worktree(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::PrShip | Kind::PrMerge | Kind::Spike | Kind::Babysit
+        Kind::PrShip | Kind::PrMerge | Kind::Spike | Kind::Babysit | Kind::Review
     )
 }
 
@@ -79,7 +82,7 @@ fn start(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
         window,
         cx,
         "Start which task?",
-        "There is no open pr-ship, pr-merge, spike or babysit leaf to start",
+        "There is no open pr-ship, pr-merge, spike, babysit or review leaf to start",
         |task, tree| {
             is_open_leaf(task, tree) && task.file.as_ref().is_some_and(|f| gets_worktree(f.kind))
         },
@@ -218,7 +221,8 @@ pub(crate) enum Plan {
     ChoosePullRequest { request: Request, urls: Vec<String> },
 }
 
-fn start_task(
+/// Starts the task `id` without asking which task: the worktree and the branch of `task: start`.
+pub fn start_task(
     id: &str,
     workspace: &mut Workspace,
     window: &mut Window,
@@ -337,7 +341,7 @@ pub(crate) fn plan_with(
     }
     if !gets_worktree(file.kind) {
         return Err(format!(
-            "{slug} is of kind {}; only pr-ship, pr-merge, spike and babysit tasks get a worktree",
+            "{slug} is of kind {}; only pr-ship, pr-merge, spike, babysit and review tasks get a worktree",
             model::kind_name(file.kind)
         ));
     }
@@ -452,6 +456,21 @@ pub(crate) fn plan_with(
         repositories: repositories.to_vec(),
         layout: layout.clone(),
     };
+    if file.kind == Kind::Review {
+        let url = pull_request_urls(file).into_iter().next().ok_or_else(|| {
+            format!(
+                "{} reviews no PR yet; set its result to the PR first",
+                place.slug()
+            )
+        })?;
+        let (github, number) =
+            pull_request(&url).ok_or_else(|| format!("{url} is not a GitHub pull request URL"))?;
+        return Ok(Plan::Ready(request(Branch::PullRequest {
+            name: format!("review-{number}"),
+            github,
+            number,
+        })));
+    }
     if file.kind == Kind::Babysit {
         let urls = pull_request_urls(file);
         if urls.is_empty() {
@@ -524,7 +543,7 @@ pub(crate) fn pull_request_urls(file: &TaskFile) -> Vec<String> {
 
 /// The repository (`owner/name`) and number of a GitHub pull request URL such as
 /// `https://github.com/o/r/pull/12/files`.
-pub(crate) fn pull_request(url: &str) -> Option<(String, u64)> {
+pub fn pull_request(url: &str) -> Option<(String, u64)> {
     let segments: Vec<&str> = url.split('/').collect();
     let pull = segments.iter().position(|segment| *segment == "pull")?;
     let number = segments.get(pull + 1)?.parse().ok()?;
@@ -856,74 +875,74 @@ pub fn probe_writable(directory: &Path) -> Result<()> {
     std::fs::remove_file(&probe).with_context(|| format!("removing {}", probe.display()))
 }
 
+/// What a worktree start made: the worktree and branch, what else ran, and what was left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartRecord {
+    pub started: StartedWorktree,
+    /// What a start hook that failed after the start was recorded says; the start stands.
+    pub after_start: Option<String>,
+    /// The repository's setup command, which this start did not run.
+    pub setup_command: Option<String>,
+    /// What this kind of start left out ("setup command not run").
+    pub skipped: Vec<String>,
+}
+
+/// A start that was recorded: the record (its `after_start` still empty) and the start hooks,
+/// already running, which resolve with what a failed hook says.
+pub(crate) struct Recorded {
+    pub record: StartRecord,
+    pub hooks: gpui::Task<Option<String>>,
+}
+
 /// Makes (or finds, after a start that was not recorded) the worktree on the background
-/// executor, records it on the task, runs the start hooks on the background executor (a new
-/// branch only; a PR's head is one repository's), then runs the repository's setup command in it.
-fn create(
+/// executor, records it on the task through the store with `ctx`, then starts the start hooks on
+/// the background executor (a new branch only; a PR's head is one repository's). Resolves as soon
+/// as the start is recorded, with the hooks as a second awaitable. The setup command is the
+/// caller's. Needs no window: `cx` is the context of any entity. Resolves with the
+/// record, or the message of why the start did not happen or was not recorded.
+pub(crate) fn start_planned<T: 'static>(
     request: Request,
     project: Option<ProjectRepo>,
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let Some(fs) = WorkStore::global(cx).map(|store| store.read(cx).fs()) else {
-        return;
+    ctx: model::Context,
+    cx: &mut Context<T>,
+) -> gpui::Task<Result<Recorded, String>> {
+    let Some(store) = WorkStore::global(cx) else {
+        return gpui::Task::ready(Err(crate::WriteError::Off.to_string()));
     };
+    let fs = store.read(cx).fs();
     let start_hooks = TaskStartHooks::registered(cx);
     // Work starting in an old-format project holds it until the start is recorded, so a
     // conversion cannot run in the middle of it.
     let claim = match request.old_dir.as_deref().map(claim_old_project_start) {
-        Some(Err(error)) => {
-            show_toast(workspace, error.to_string(), cx);
-            return;
-        }
+        Some(Err(error)) => return gpui::Task::ready(Err(error.to_string())),
         Some(Ok(claim)) => Some(claim),
         None => None,
     };
-    cx.spawn_in(window, async move |workspace, cx| {
+    cx.spawn(async move |_, cx| {
         let _claim = claim;
-        let made = cx
+        let started = cx
             .background_spawn({
                 let request = request.clone();
                 async move { make_worktree(fs, &request).await }
             })
-            .await;
-        let started = match made {
-            Ok(started) => started,
-            Err(error) => return toast(&workspace, format!("{error:#}"), cx),
-        };
+            .await
+            .map_err(|error| format!("{error:#}"))?;
         let id = request.id.clone();
-        let write = workspace
-            .update_in(cx, |workspace, window, cx| {
-                queue(workspace, window, cx, {
-                    let started = started.clone();
-                    move |tree, ctx| model::record_worktree(tree, ctx, &id, started.clone())
-                })
-            })
-            .ok()
-            .flatten();
-        let Some(write) = write else {
-            return;
-        };
-        if let Err(error) = write.await {
-            return toast(
-                &workspace,
-                format!(
-                    "The worktree {} was created, but could not be recorded: {error}",
-                    started.worktree
-                ),
+        let write = store.update(cx, |store, cx| {
+            let started = started.clone();
+            store.write(
+                ctx,
+                move |tree, ctx| model::record_worktree(tree, ctx, &id, started.clone()),
                 cx,
-            );
-        }
-        let message = started_message(&started);
-        workspace
-            .update(cx, |workspace, cx| {
-                workspace.show_toast(
-                    Toast::new(NotificationId::unique::<StartedToast>(), message),
-                    cx,
-                )
-            })
-            .ok();
+            )
+        });
+        write.await.map_err(|error| {
+            format!(
+                "The worktree {} was created, but could not be recorded: {error}",
+                started.worktree
+            )
+        })?;
+        let mut hooks_task = gpui::Task::ready(None);
         if matches!(request.branch, Branch::New { .. }) {
             let hooks = request.started(
                 &started.branch,
@@ -932,12 +951,116 @@ fn create(
                 Some(PathBuf::from(&started.worktree)),
                 project,
             );
-            if let Some(message) = cx.background_spawn(start_hooks.run(hooks)).await {
-                toast(&workspace, message, cx);
-            }
+            hooks_task = cx.background_spawn(start_hooks.run(hooks));
         }
-        if let Some(command) = request.repository.setup_command.clone() {
-            run_setup(&workspace, command, Path::new(&started.worktree), cx).await;
+        Ok(Recorded {
+            record: StartRecord {
+                started,
+                after_start: None,
+                setup_command: request.repository.setup_command.clone(),
+                skipped: Vec::new(),
+            },
+            hooks: hooks_task,
+        })
+    })
+}
+
+/// Starts the task `id` with no window, as `task: start` does but with no pick of a PR and no
+/// setup command: the worktree, its record and the start hooks. A babysit task is refused, since
+/// it needs a PR's head chosen. The record says the setup command was not run when the
+/// repository has one.
+pub fn start_task_headless<T: 'static>(
+    id: &str,
+    ctx: model::Context,
+    cx: &mut Context<T>,
+) -> gpui::Task<Result<StartRecord, String>> {
+    let state = WorkStore::global(cx).map(|store| {
+        let store = store.read(cx);
+        (store.is_enabled(), store.snapshot())
+    });
+    let tree = match state {
+        Some((true, Some(tree))) => tree,
+        Some((true, None)) => {
+            return gpui::Task::ready(Err(
+                "The Work tree is still loading; try again in a moment".to_string()
+            ));
+        }
+        _ => return gpui::Task::ready(Err(crate::WriteError::Off.to_string())),
+    };
+    let Some(central) = crate::central_worktrees_dir(cx) else {
+        return gpui::Task::ready(Err(
+            "the central worktree directory is not known".to_string()
+        ));
+    };
+    let settings = WorkSettings::get_global(cx);
+    let layout = Layout {
+        default_root: settings.default_worktree_root.clone(),
+        home: util::paths::home_dir().clone(),
+        central,
+    };
+    let planned = {
+        let app: &gpui::App = cx;
+        plan_with(
+            &tree,
+            id,
+            &settings.repositories,
+            &layout,
+            &|project, repo| WorktreeRootResolvers::root(project, repo, app),
+        )
+    };
+    let request = match planned {
+        Ok(Plan::Ready(request)) => request,
+        Ok(Plan::ChoosePullRequest { request, .. }) => {
+            return gpui::Task::ready(Err(format!(
+                "{} is a babysit task, which starts on a PR's head; pass a branch or a base to \
+                 start it without a window",
+                request.id
+            )));
+        }
+        Err(message) => return gpui::Task::ready(Err(message)),
+    };
+    let project = project_of(&tree, id, cx);
+    let started = start_planned(request, project, ctx, cx);
+    cx.spawn(async move |_, _| {
+        let Recorded { mut record, hooks } = started.await?;
+        record.after_start = hooks.await;
+        if record.setup_command.is_some() {
+            record.skipped.push("setup command not run".to_string());
+        }
+        Ok(record)
+    })
+}
+
+/// Makes the worktree for `request`, records it, runs the start hooks, then the repository's setup
+/// command in a terminal tab.
+fn create(
+    request: Request,
+    project: Option<ProjectRepo>,
+    _workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let ctx = crate::commands::keyboard_context(window, cx);
+    let started = start_planned(request, project, ctx, cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        let Recorded { record, hooks } = match started.await {
+            Ok(recorded) => recorded,
+            Err(message) => return toast(&workspace, message, cx),
+        };
+        let message = started_message(&record.started);
+        workspace
+            .update(cx, |workspace, cx| {
+                workspace.show_toast(
+                    Toast::new(NotificationId::unique::<StartedToast>(), message),
+                    cx,
+                )
+            })
+            .ok();
+        if let Some(message) = hooks.await {
+            toast(&workspace, message, cx);
+        }
+        if let Some(command) = record.setup_command {
+            run_setup(&workspace, command, Path::new(&record.started.worktree), cx).await;
         }
     })
     .detach();
@@ -1163,6 +1286,9 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
                     worktree.clone(),
                 )
                 .await?;
+            if request.file.kind == Kind::Review {
+                record_review_head(&git_binary, repository_path, &worktree, &branch_ref).await?;
+            }
             Ok(StartedWorktree {
                 branch,
                 base: None,
@@ -1172,6 +1298,51 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             })
         }
     }
+}
+
+/// Writes the commit `branch_ref` points at, the head of the fetched pull ref, to
+/// [`REVIEW_HEAD_FILE`] in the git directory of `worktree`, outside its working tree.
+async fn record_review_head(
+    git_binary: &Path,
+    repository_path: &Path,
+    worktree: &Path,
+    branch_ref: &str,
+) -> Result<()> {
+    let commit = format!("{branch_ref}^{{commit}}");
+    let sha = run_git(
+        git_binary,
+        repository_path,
+        &["rev-parse", "--verify", &commit],
+    )
+    .await?;
+    let git_dir = run_git(git_binary, worktree, &["rev-parse", "--git-dir"]).await?;
+    let file = worktree.join(git_dir).join(REVIEW_HEAD_FILE);
+    std::fs::write(&file, format!("{sha}\n")).with_context(|| format!("Writing {}", file.display()))
+}
+
+/// The entry of `repositories` that has a remote naming the GitHub repository `github`
+/// (`owner/name`), the way `task: start` finds the remote to fetch a PR from.
+pub async fn github_repository(
+    fs: Arc<dyn Fs>,
+    repositories: &[Repository],
+    github: &str,
+) -> Option<Repository> {
+    let git_binary = which::which("git").ok();
+    for repository in repositories {
+        let path = expand_home(&repository.path);
+        let Ok(opened) = fs.open_repo(&path.join(".git"), git_binary.as_deref()) else {
+            continue;
+        };
+        if opened
+            .remote_urls()
+            .await
+            .values()
+            .any(|url| remote_names(url, github))
+        {
+            return Some(repository.clone());
+        }
+    }
+    None
 }
 
 /// A leaf to start on its branch alone, with no worktree: a lane that runs the leaf in its own
@@ -1252,6 +1423,9 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
 /// The branch-only form of a `task: start` plan: no worktree.
 pub(crate) fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart, String> {
     match planned? {
+        Plan::Ready(request) if matches!(request.branch, Branch::PullRequest { .. }) => Err(
+            format!("{} starts on a PR's head; start it by hand", request.id),
+        ),
         Plan::Ready(request) => Ok(BranchStart {
             request: Request {
                 worktree: None,

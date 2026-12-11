@@ -129,6 +129,31 @@ impl Git {
         Ok(!status.is_empty())
     }
 
+    /// The files of the worktree at `at` with uncommitted changes, untracked files included (each
+    /// one, not its directory), relative to the worktree's root.
+    pub async fn changed_paths(&self, at: At<'_>) -> Result<Vec<PathBuf>, GitError> {
+        let args = [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ];
+        let output = self.output_at(at, &args).await?;
+        if !output.status.success() {
+            return Err(GitError {
+                args: args.join(" "),
+                message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            });
+        }
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| entry.get(3..).filter(|path| !path.is_empty()))
+            .map(|path| PathBuf::from(String::from_utf8_lossy(path).into_owned()))
+            .collect())
+    }
+
     /// Merges `args` (a `git merge` command line after `merge`) in the worktree `at`. On a conflict
     /// it lists the unmerged files, runs `git merge --abort` and returns them; every branch stays
     /// as it was before the merge.

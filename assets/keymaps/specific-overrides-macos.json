@@ -332,6 +332,31 @@
       "n": "menu::SelectNext",
     },
   },
+  // The Ledger view, on the row at point.
+  {
+    "context": "LedgerView",
+    "bindings": {
+      "tab": "ledger_view::NextTab",
+      "shift-tab": "ledger_view::PreviousTab",
+      "enter": "ledger_view::Open",
+      "e": "ledger_view::ProbeNow",
+      "a": "ledger_view::Answer",
+      "y": "ledger_view::Accept",
+      "Y": "ledger_view::Overturn",
+      "g": "ledger_view::Refresh",
+    },
+  },
+  // The Supervision view, on the row at point. `y` on an ask runs "Stop and restart".
+  {
+    "context": "SupervisionView",
+    "bindings": {
+      "enter": "supervision_view::Open",
+      "g": "supervision_view::Refresh",
+      "tab": "supervision_view::NextSection",
+      "shift-tab": "supervision_view::PreviousSection",
+      "y": "supervision_view::StopAndRestart",
+    },
+  },
   // The scratch notes list, on the row at point. `s` and `d` act through the same prompts as
   // `scratch: sort` and `scratch: delete`.
   {
@@ -385,6 +410,13 @@
       "g": "queue::Refresh",
       "n": "menu::SelectNext",
       "p": "menu::SelectPrevious",
+    },
+  },
+  // The file list of the Review tab.
+  {
+    "context": "ReviewFiles",
+    "bindings": {
+      "t": "review::ToggleFileTree", // files as a list or a tree
     },
   },
 ]

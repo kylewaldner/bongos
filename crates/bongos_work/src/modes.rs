@@ -1,5 +1,5 @@
-//! `task: mode` (PRD, four modes): modes are things done to a task, not states of it. The picker
-//! offers chat, run, manual and thinking on the focused task, or on a task picked by name when
+//! `task: mode` (five modes): modes are things done to a task, not states of it. The picker
+//! offers chat, run, manual, thinking and review on the focused task, or on a task picked by name when
 //! none is focused.
 //!
 //! - Chat runs `chat: new` (feature 04) and run runs `workflow: run` (feature 20), both found by
@@ -9,6 +9,8 @@
 //! - Run is refused on a group, and on a leaf that already has an active run (one run per leaf).
 //! - Manual focuses the task's worktree or directory, like `task: focus`.
 //! - Thinking is `task: think`: a new `untitled-<n>.md` in the task's directory and nothing else.
+//! - Review runs `review::Start`, found by name like chat and run; while nothing handles it, a
+//!   toast says so.
 
 use bongos_work_model::derive::{self, Shape};
 use gpui::{Context, Window};
@@ -29,19 +31,26 @@ pub(crate) const RUN_ACTION: &str = "workflow::Run";
 /// The toast shown while feature 20 is not there.
 pub(crate) const RUN_MISSING: &str = "Workflows arrive with feature 20";
 
+/// The action that starts a review of the task's PR.
+pub(crate) const REVIEW_ACTION: &str = "review::Start";
+/// The toast shown while nothing handles [`REVIEW_ACTION`].
+pub(crate) const REVIEW_MISSING: &str = "Reviews are not available yet";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Chat,
     Run,
     Manual,
     Thinking,
+    Review,
 }
 
-const MODES: [(Mode, &str); 4] = [
+const MODES: [(Mode, &str); 5] = [
     (Mode::Chat, "Chat: an agent in a terminal"),
     (Mode::Run, "Run: a workflow with gates"),
     (Mode::Manual, "Manual: focus its worktree or directory"),
     (Mode::Thinking, "Thinking: a new document, no agent"),
+    (Mode::Review, "Review: read a pull request's changes"),
 ];
 
 pub fn register(workspace: &mut Workspace) {
@@ -101,6 +110,7 @@ fn run_mode(
         Mode::Thinking => artifacts::open_untitled(workspace, &tree, id, window, cx),
         Mode::Manual => focus::focus_task(id, workspace, window, cx),
         Mode::Chat => start_by_name(CHAT_ACTION, CHAT_MISSING, id, workspace, window, cx),
+        Mode::Review => start_by_name(REVIEW_ACTION, REVIEW_MISSING, id, workspace, window, cx),
         Mode::Run => {
             let is_group = tree
                 .task_by_id(id)

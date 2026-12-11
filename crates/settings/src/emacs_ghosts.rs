@@ -42,6 +42,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full editor_agent_diff"],
     &["Workspace", "Pane", "Editor mode=full multibuffer"],
     &["Workspace", "Pane", "Editor mode=full scratch_buffer"],
+    &["Workspace", "Pane", "Editor mode=full wait_buffer"],
     &["Workspace", "Pane", "AgentDiff"],
     &["Workspace", "Pane", "Markdown"],
     &["Workspace", "Pane", "MarkdownPreview"],
@@ -124,6 +125,8 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "LanesView"],
     &["Workspace", "Pane", "LanesView", "LanesPoolsSection"],
     &["Workspace", "Pane", "QueueView"],
+    &["Workspace", "Pane", "LedgerView"],
+    &["Workspace", "Pane", "SupervisionView"],
     &["Workspace", "ProjectProfileInstall"],
     &["Workspace", "ProjectProfileInstall", "Editor mode=full"],
     &["Workspace", "ProjectProfileStatus"],
@@ -131,6 +134,14 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "ProjectProfileProblems"],
     &["Workspace", "ProjectProfileProblems", "Editor mode=full"],
     &["Workspace", "Pane", "ScratchList"],
+    &["Workspace", "Pane", "ReviewDiff", "Editor mode=full"],
+    &[
+        "Workspace",
+        "Pane",
+        "ReviewDiff",
+        "Editor mode=full",
+        "Editor mode=auto_height ReviewInput",
+    ],
     &[
         "Workspace",
         "Modal",
@@ -290,6 +301,38 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
     (
         "GitCommit",
         "commit message modal is covered through the CommitEditor stack",
+    ),
+    (
+        "ReviewSubmitDialog",
+        "submit dialog of the review tab; its rows are the dialog's own keys and its summary editor is the Editor stack",
+    ),
+    (
+        "ReviewDiff",
+        "review surface diff view; its single Enter row is read-only navigation, not a focus path users type Emacs keys in",
+    ),
+    (
+        "ReviewFiles",
+        "file list of the review tab; its only key is a bare `t` list/tree toggle, not a focus path users type Emacs keys in",
+    ),
+    (
+        "DiagramCanvas",
+        "tab of a diagram; the canvas owns its single letters and arrows, not a focus path users type Emacs keys in",
+    ),
+    (
+        "DiagramFocus",
+        "focus mode of the diagram canvas, only named together with `DiagramCanvas`",
+    ),
+    (
+        "DiagramTitleEdit",
+        "title being typed on a freeform diagram canvas, named with its `Editor`; its rows are Esc, Tab, C-Tab, S-Tab, Up, Down and C-k",
+    ),
+    (
+        "freeform",
+        "freeform mode of the diagram canvas, only named together with `DiagramCanvas`",
+    ),
+    (
+        "DiagramSearch",
+        "prompt of a diagram box search, a minibuffer whose rows are C-s, C-r and M-r for the next, previous and regexp switch",
     ),
     (
         "agent_diff",

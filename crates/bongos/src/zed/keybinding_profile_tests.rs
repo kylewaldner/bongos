@@ -18,6 +18,22 @@ pub(super) const PANE_TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
 pub(super) const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
 const CHAT_TERMINAL: [&str; 4] = ["Workspace", "Dock", "ChatPanel", "Terminal"];
 pub(super) const PROMPTS_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full prompts"];
+pub(super) const WAIT_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full wait_buffer"];
+/// The editor a review note is typed in, inside the editor of the review diff.
+pub(super) const REVIEW_INPUT: [&str; 5] = [
+    "Workspace",
+    "Pane",
+    "ReviewDiff",
+    "Editor mode=full",
+    "Editor mode=auto_height ReviewInput",
+];
+/// The summary editor of the submit dialog of the Review tab.
+pub(super) const REVIEW_SUBMIT_DIALOG: [&str; 4] = [
+    "Workspace",
+    "Modal",
+    "ReviewSubmitDialog",
+    "Editor mode=full",
+];
 
 /// The bindings a profile loads, in load order, with the sources the app loads them with.
 pub(super) fn load_profile(
@@ -448,12 +464,19 @@ fn vscode_leader_rows(macos: bool, cx: &TestAppContext) -> Vec<KeyBinding> {
     cx.update(|cx| leaders[0].load(cx).unwrap())
 }
 
+/// A freeform diagram canvas, where the align and distribute rows live.
+const FREEFORM_CANVAS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform"];
+
 /// The context stacks a derived row is checked in.
 fn stacks_for(context: &str) -> Vec<&'static [&'static str]> {
     match context {
         "Workspace" => vec![&WORKSPACE[..], &EDITOR[..]],
         "Editor" => vec![&EDITOR[..]],
         "Editor && prompts" => vec![&PROMPTS_EDITOR[..]],
+        "Editor && wait_buffer" => vec![&WAIT_EDITOR[..]],
+        "DiagramCanvas && freeform" => vec![&FREEFORM_CANVAS[..]],
+        "ReviewInput" => vec![&REVIEW_INPUT[..]],
+        "ReviewSubmitDialog > Editor" => vec![&REVIEW_SUBMIT_DIALOG[..]],
         other => panic!("no context stack for derived rows in `{other}`"),
     }
 }
@@ -651,6 +674,10 @@ const NOT_PANEL_CONTEXTS: &[&str] = &["Editor", "Workspace", "Pane", "Terminal",
 /// later features' panels go to the specific overrides file, not here.
 const EMACS_ONLY_PANEL_KEYS: &[(&str, &str)] = &[];
 
+/// Contexts whose single keys stay in `emacs.json` whole: the diagram canvas owns its single
+/// letters, arrows and Tab in every base keymap (the tab has no Zed or VS Code rows to override).
+const EMACS_ONLY_PANEL_CONTEXTS: &[&str] = &["DiagramCanvas"];
+
 /// A panel key: a binding whose context is one bare name (no operators, not an editor, workspace,
 /// pane, terminal or markdown context) and whose keys are a single keystroke with no modifier.
 /// Emacs-only keys (`ctrl-` re-declarations) always carry a modifier, so they are never panel keys.
@@ -672,9 +699,10 @@ async fn emacs_json_keeps_no_single_key_panel_blocks(cx: &mut TestAppContext) {
         for binding in bindings.iter().filter(|binding| is_panel_key(binding)) {
             let entry = (context_of(binding), keys_of(binding).join(" "));
             assert!(
-                EMACS_ONLY_PANEL_KEYS
-                    .iter()
-                    .any(|(context, key)| entry.0 == *context && entry.1 == *key),
+                EMACS_ONLY_PANEL_CONTEXTS.contains(&entry.0.as_str())
+                    || EMACS_ONLY_PANEL_KEYS
+                        .iter()
+                        .any(|(context, key)| entry.0 == *context && entry.1 == *key),
                 "{path}: panel key `{}` in `{}` belongs in the specific overrides file",
                 entry.1,
                 entry.0

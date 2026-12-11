@@ -28,11 +28,11 @@ use crate::{
     PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, StateApplyHooks,
 };
 
-type Landing = futures::future::Fuse<BoxFuture<'static, Result<LandingResult>>>;
+pub(crate) type Landing = futures::future::Fuse<BoxFuture<'static, Result<LandingResult>>>;
 
 /// The landing engine asked to land `change_id` with no person's grant (a quick edit, a lane, an
 /// agent, or a person's change landed by code).
-fn landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> Landing {
+pub(crate) fn landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> Landing {
     let repo = repo.clone();
     let change_id = change_id.to_string();
     async move { repo.land_now(&change_id, request, start()).await }
@@ -54,7 +54,7 @@ fn person_landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> 
 
 /// Drives `landing` until `change_id` shows an event `wanted` accepts; a landing that ends first
 /// fails the test.
-async fn until_event(
+pub(crate) async fn until_event(
     mut landing: &mut Landing,
     events: &mut UnboundedReceiver<(String, LandingEvent)>,
     change_id: &str,
@@ -73,13 +73,17 @@ async fn until_event(
     }
 }
 
-fn waits_for_approval(event: &LandingEvent) -> bool {
+pub(crate) fn waits_for_approval(event: &LandingEvent) -> bool {
     matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
 }
 
 /// Lands `change_id` with no person's grant until it waits for approval and returns the reason
 /// shown, then abandons it.
-fn waits_for_a_person(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> String {
+pub(crate) fn waits_for_a_person(
+    repo: &ProjectRepo,
+    change_id: &str,
+    request: LandRequest,
+) -> String {
     waits_in(repo, change_id, landing(repo, change_id, request))
 }
 
@@ -106,7 +110,7 @@ fn waits_in(repo: &ProjectRepo, change_id: &str, mut landing: Landing) -> String
 }
 
 /// Commits what the working copy holds.
-fn commit(repo: &ProjectRepo, copy: &crate::WorkingCopy, subject: &str) -> String {
+pub(crate) fn commit(repo: &ProjectRepo, copy: &crate::WorkingCopy, subject: &str) -> String {
     block_on(
         repo.git()
             .commit_if_dirty(&copy.path, subject, &crate::Identity::default()),
@@ -140,7 +144,7 @@ fn approval_line(repo: &ProjectRepo, change_id: &str) -> Option<String> {
     toml::from_str::<LandingRecord>(&text).unwrap().approval
 }
 
-fn engine_request(subject: &str, author: &Author) -> LandRequest {
+pub(crate) fn engine_request(subject: &str, author: &Author) -> LandRequest {
     // As the landing engine is asked by a quick edit, a lane or an agent: no person's grant.
     LandRequest {
         meta: ChangeMeta::new(subject, author.clone()),
@@ -148,12 +152,12 @@ fn engine_request(subject: &str, author: &Author) -> LandRequest {
     }
 }
 
-fn land_now(repo: &ProjectRepo, change_id: &str, author: &Author) -> LandingResult {
+pub(crate) fn land_now(repo: &ProjectRepo, change_id: &str, author: &Author) -> LandingResult {
     block_on(repo.land_now(change_id, engine_request("land it", author), start())).unwrap()
 }
 
 /// An amending check that adds an edge to the task `alpha` and writes the stamp file.
-fn edge_and_stamp(times: usize) -> FakeAmender {
+pub(crate) fn edge_and_stamp(times: usize) -> FakeAmender {
     let mut amender = FakeAmender::new(
         "rebalance",
         times,
@@ -871,6 +875,8 @@ fn project_approve_without_a_window_is_refused() {
                 person: PersonClaim {
                     name: person().name
                 },
+                basis: ApprovalBasis::PersonApprove,
+                signed: None,
             },
             &cli,
             start(),
@@ -881,7 +887,7 @@ fn project_approve_without_a_window_is_refused() {
 }
 
 #[test]
-fn the_host_writes_a_person_approval_only_for_a_verified_window() {
+fn the_host_keeps_a_person_claim_only_from_a_verified_window() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
     let agent = Author::agent("chat 1");
@@ -894,6 +900,8 @@ fn the_host_writes_a_person_approval_only_for_a_verified_window() {
         person: PersonClaim {
             name: person().name,
         },
+        basis: ApprovalBasis::PersonApprove,
+        signed: None,
     };
     for peer in [
         PeerIdentity::for_test(4242, ClientKind::Cli, true),
@@ -906,14 +914,16 @@ fn the_host_writes_a_person_approval_only_for_a_verified_window() {
     }
     let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
     assert!(window.may_attest_person());
-    block_on(boundary.accept_now(approve(), &window, start())).unwrap();
+    // A window's claim with no signed line is refused; only the unverified claim is kept.
+    assert!(block_on(boundary.accept_now(approve(), &window, start())).is_err());
     let rows = repo.approvals(&copy.change_id).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].basis, ApprovalBasis::PersonApprove);
+    assert_eq!(rows[0].signed, None);
 }
 
 #[test]
-fn a_land_command_from_an_unverified_peer_waits_and_from_a_verified_window_lands() {
+fn a_land_command_waits_from_an_unverified_peer_and_from_a_window_that_signed_nothing() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
     let author = person();
@@ -957,19 +967,18 @@ fn a_land_command_from_an_unverified_peer_waits_and_from_a_verified_window_lands
     assert_eq!(main_commit(&repo), before);
     assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
 
-    // A verified window: its claim is the person's `project: land`.
+    // A verified window: its claim alone is no approval, so the landing waits for the line the
+    // window signs.
     let copy = new_copy(&repo, "calm-heron-0002", &author);
     add_task(&copy, "beta", "b1");
     let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
-    block_on(boundary.accept_now(land(&copy.change_id), &window, start())).unwrap();
-    assert!(matches!(
-        repo.landing_result(&copy.change_id).unwrap(),
-        Some(LandingResult::Landed { .. })
-    ));
-    assert_eq!(
-        repo.approvals(&copy.change_id).unwrap()[0].basis,
-        ApprovalBasis::PersonLand
+    let reply = block_on(boundary.accept_now(land(&copy.change_id), &window, start())).unwrap();
+    assert!(
+        matches!(reply, crate::RepoReply::Waiting { .. }),
+        "{reply:?}"
     );
+    assert_eq!(main_commit(&repo), before);
+    block_on(repo.abandon_now(&copy.change_id, start())).unwrap();
 }
 
 #[test]
@@ -1036,6 +1045,8 @@ fn the_local_sink_takes_no_repository_command(cx: &mut gpui::TestAppContext) {
             person: PersonClaim {
                 name: person().name,
             },
+            basis: ApprovalBasis::PersonApprove,
+            signed: None,
         },
         RepoCommand::Land {
             change_id: copy.change_id.clone(),

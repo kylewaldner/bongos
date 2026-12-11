@@ -72,6 +72,7 @@ anyhow.workspace = true
 askpass.workspace = true
 assets.workspace = true
 audio.workspace = true
+bongos_approvals.workspace = true
 bongos_confine.workspace = true
 breadcrumbs.workspace = true
 chrono.workspace = true
@@ -168,7 +169,10 @@ bongos_buffers.workspace = true
 bongos_builder.workspace = true
 bongos_chat.workspace = true
 bongos_chat_model.workspace = true
+bongos_mcp_model.workspace = true
 bongos_checks.workspace = true
+bongos_diagram.workspace = true
+bongos_review.workspace = true
 bongos_emacs.workspace = true
 bongos_engine_host.workspace = true
 bongos_extensions.workspace = true
@@ -181,10 +185,13 @@ bongos_language_status.workspace = true
 bongos_languages.workspace = true
 bongos_lanes.workspace = true
 bongos_linear.workspace = true
+bongos_notion.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
 bongos_scratch.workspace = true
 bongos_setup.workspace = true
+bongos_server_model.workspace = true
+bongos_mcp.workspace = true
 bongos_notes.workspace = true
 bongos_navigation.workspace = true
 bongos_window.workspace = true
@@ -194,8 +201,12 @@ bongos_project_profile.workspace = true
 bongos_project_repo.workspace = true
 bongos_prompts.workspace = true
 bongos_query_replace.workspace = true
+bongos_server.workspace = true
 bongos_terraform.workspace = true
 bongos_undo_tree.workspace = true
+bongos_supervision.workspace = true
+bongos_unattended.workspace = true
+bongos_unattended_model.workspace = true
 bongos_version.workspace = true
 bongos_work.workspace = true
 bongos_workflow.workspace = true
@@ -277,6 +288,7 @@ image.workspace = true
 
 [dev-dependencies]
 bongos_buffers = { workspace = true, features = ["test-support"] }
+bongos_server = { workspace = true, features = ["test-support"] }
 command_palette_hooks.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["input-latency-histogram", "test-support"] }

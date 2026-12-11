@@ -393,7 +393,9 @@ pub(crate) fn project_repo(folder: &Path) -> ProjectRepo {
     });
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+    let repo = ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer));
+    crate::approval_wiring_tests::configure(&repo);
+    repo
 }
 
 #[gpui::test]

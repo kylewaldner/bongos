@@ -130,6 +130,10 @@ impl NodeKind for ProgramNodes {
             };
             permissions.network = expand_remote(&permissions.network, &hosts);
         }
+        let test_mode = binding.setup.facts.test_mode;
+        if test_mode {
+            confine_for_test_mode(&mut permissions);
+        }
         let worktree = node_worktree(key, binding)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
         let scratch = scratch_dir(binding, key, node.try_number);
@@ -177,10 +181,24 @@ impl NodeKind for ProgramNodes {
             // Only the OS sandbox keeps a snapshot read-only, and a project's files folder, which
             // holds every run's records, read-only around a run's work directory. `branchless()`
             // is `snapshot || work_dir`, so it covers every tree that needs the sandbox.
-            needs_sandbox: binding.setup.branchless(),
+            // A test-mode run's programs run in the sandbox or not at all.
+            needs_sandbox: binding.setup.branchless() || test_mode,
             script,
             output: definition_node.output.clone(),
-            schema: definition_node.schema.clone(),
+            // The program node's schema also offers the engine-owned `bongos_failure`, and
+            // `bongos_prerequisite` while unattended runs are on.
+            schema: Arc::new(
+                definition_node
+                    .schema
+                    .with_engine_fields_for(true, inputs.prerequisite)
+                    .map_err(|detail| fail(FailureReason::NodeOutputInvalid, detail))?,
+            ),
+            failure_reasons: node
+                .definition
+                .failure_reasons
+                .iter()
+                .map(|decl| (decl.name.clone(), decl.class))
+                .collect(),
             permissions,
             caps: ProgramCaps::resolve(definition_node, &inputs.programs),
             polls: definition_node
@@ -221,15 +239,23 @@ impl NodeKind for ProgramNodes {
     }
 }
 
+/// What a program node of a test-mode run may do: no network, whatever it declares, so the
+/// sandbox blocks every connection and the shim denies it.
+pub(crate) fn confine_for_test_mode(
+    permissions: &mut bongos_workflow_model::definition::Permissions,
+) {
+    permissions.network.clear();
+}
+
 /// The run's word on a program starting without the OS sandbox, from its facts, the effective
-/// mode and the run's grant in the consent store. An unattended run, a heal run and a run whose
-/// record was not read never run unsandboxed (`Refuse`), whatever the store holds: nobody is
+/// mode and the run's grant in the consent store. An unattended run, a heal run, a test-mode run
+/// and a run whose record was not read never run unsandboxed (`Refuse`), whatever the store holds: nobody is
 /// there to answer, and a healer must not reach past the sandbox. Any other run is allowed by a
 /// person's grant, else under `allow` by the setting, else asks.
 pub(crate) fn program_permit(facts: &RunFacts, mode: Mode, grant: Option<&Grant>) -> Permit {
     match (facts.started_by, grant) {
         (None | Some(StartedBy::Healer), _) => Permit::Refuse,
-        _ if facts.unattended => Permit::Refuse,
+        _ if facts.unattended || facts.test_mode => Permit::Refuse,
         (Some(_), Some(grant)) => Permit::Allowed(grant.allowed_by()),
         (Some(_), None) if mode == Mode::Allow => Permit::Allowed(AllowedBy::Setting),
         (Some(_), None) => Permit::Ask,

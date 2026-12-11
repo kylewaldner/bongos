@@ -1,0 +1,45 @@
+schema = 1
+name = "explain PR"
+description = "Explain a pull request in a document, when the explain toggle is not no"
+start = "gate_explain"
+
+[inputs]
+pr = { type = "text", from = "task.pr" }
+explain = { type = "text", from = "literal:yes", required = false }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "acceptEdits"
+allowed_tools = ["Read", "Write", "Glob", "Grep", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git rev-parse:*)", "Bash(git show:*)"]
+max_turns = 30
+max_cost_usd = 2.0
+max_minutes = 20
+retries = 1
+
+
+[nodes.gate_explain]
+kind = "program"
+purpose = "Skip the explanation when its toggle says no"
+script = "gate-explain.py"
+language = "python"
+permissions = { commands = [], network = [], mcp = [] }
+output = { run = { type = "choice", values = ["yes", "no"] } }
+routes = [
+  { when = { run = "yes" }, to = "explain" },
+  { when = { run = "no" }, to = "skipped" },
+]
+
+[nodes.explain]
+kind = "agent"
+purpose = "Explain the pull request"
+prompt = "explain.md"
+output = { explanation = { type = "path", outcome = "document" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+outcomes = ["document"]
+
+[ends.skipped]
+kind = "success"

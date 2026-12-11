@@ -1,7 +1,7 @@
 schema = 1
 name = "heal me"
 start = "work"
-heal = true
+healing = true
 
 [extras]
 anything = 1

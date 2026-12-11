@@ -74,6 +74,7 @@ pub fn default_todos(kind: Kind) -> Vec<Todo> {
         ],
         Kind::Spike => vec![todo("explore", None), todo("write up", None)],
         Kind::Babysit => vec![todo("watch", None), todo("merge", None)],
+        Kind::Review => vec![todo("prepare", None), todo("review", None)],
         Kind::Other => vec![todo("do it", None)],
     }
 }

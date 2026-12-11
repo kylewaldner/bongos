@@ -5,6 +5,8 @@
 //! background task and the result comes back to the workspace. The run commands act on the active
 //! run of the task at point and are thin: the decisions are the engine's.
 
+use bongos_work_model::PersonAtKeyboard;
+use bongos_work_model::commands::Context as WorkContext;
 use bongos_workflow_model::definition::{FieldType, ItemType};
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::record::{EndState, Lifecycle as RunLifecycle};
@@ -21,7 +23,10 @@ use crate::actions::{OFF_MESSAGE, show_toast, workflow};
 use crate::definitions::DefinitionError;
 use crate::engine::{EditTarget, WorkflowEngine};
 use crate::lifecycle::{ClearedRun, GateField, Refusal, RunId, RunStatus};
-use crate::remote::{InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb};
+use crate::remote::{
+    InstalledJudgePass, InstalledWorkflowRemote, JudgePass, WorkflowPayload, WorkflowRemote,
+    WorkflowVerb,
+};
 use crate::shipped::TEMPLATES;
 use crate::worktrees::{
     ClearPlan, ClearReport, FinishedRun, Git, GitError, apply_clear, plan_clear,
@@ -193,8 +198,10 @@ fn register_run_commands(workspace: &mut Workspace) {
         show_toast(workspace, message, cx);
         open_worktree(worktrees.run, window, cx);
     });
-    on_run::<workflow::Resume>(workspace, |engine, run, workspace, _, cx| {
-        let resumed = engine.resume(&run, cx);
+    on_run::<workflow::Resume>(workspace, |engine, run, workspace, window, cx| {
+        // The person at this window's keyboard resumes: only they may pass a judge's halt.
+        let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+        let resumed = engine.resume_as(&run, &ctx.author, cx);
         report(workspace, resumed.map(|()| "Workflow run resumed"), cx);
     });
     on_run::<workflow::RetryStep>(workspace, |engine, run, workspace, _, cx| {
@@ -447,8 +454,25 @@ fn route_remote<A: Action>(
         show_toast(workspace, NO_TASK.to_string(), cx);
         return true;
     }
+    let in_view = crate::run_view::active_run(workspace, cx);
+    if verb == WorkflowVerb::Resume
+        && let Some(send) = InstalledJudgePass::get(cx)
+        && let Some(run) = judge_halted_run(in_view.as_deref(), task_id.as_deref(), cx)
+    {
+        // 48's resume carries no person: the window sends its person with the pass instead,
+        // and the writer believes them only from a peer that may attest one.
+        let ctx = WorkContext::at_keyboard(PersonAtKeyboard::from_action(window, cx));
+        let pass = JudgePass {
+            run,
+            task_id,
+            person: ctx.author.name,
+        };
+        let sending = send(pass, cx);
+        show_answer(sending, window, cx);
+        return true;
+    }
     let payload = WorkflowPayload {
-        run: crate::run_view::active_run(workspace, cx),
+        run: in_view,
         task_id,
         fresh,
         ..WorkflowPayload::default()
@@ -519,6 +543,21 @@ pub(crate) fn answer_consent(
     report(workspace, answered.map(|()| done), cx);
 }
 
+/// The run a client window's `workflow: resume` is about when its judge halted it, as this
+/// process observes the writer's runs: the run in view, else the active run of the task at point.
+fn judge_halted_run(in_view: Option<&str>, task_id: Option<&str>, cx: &mut App) -> Option<RunId> {
+    let engine = WorkflowEngine::ensure(cx)?;
+    let run = match in_view {
+        Some(run) => run.to_string(),
+        None => engine.active_run_id(task_id?)?,
+    };
+    let halted = engine
+        .lifecycle()
+        .shown_state(&run)
+        .is_some_and(|state| state.judge_halt().is_some());
+    halted.then_some(run)
+}
+
 fn send_remote(
     remote: std::rc::Rc<dyn WorkflowRemote>,
     verb: WorkflowVerb,
@@ -528,6 +567,15 @@ fn send_remote(
     cx: &mut Context<Workspace>,
 ) {
     let sending = remote.send(verb, payload, cx);
+    show_answer(sending, window, cx);
+}
+
+/// Shows what the writer answered as a toast once it comes.
+fn show_answer(
+    sending: gpui::Task<anyhow::Result<String>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     cx.spawn_in(window, async move |workspace, cx| {
         let message = match sending.await {
             Ok(message) => message,

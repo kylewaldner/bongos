@@ -1115,3 +1115,88 @@ fn a_kept_hold_given_up_by_a_drain_is_asked_again_for_the_run(cx: &mut TestAppCo
     assert!(bench.holders("h").is_empty(), "released at the run's end");
     assert!(bench.nodes.run_pools(&run_id(1)).is_empty());
 }
+
+/// `first` takes `h` (releasable) and `k`, both held while waiting; `second` waits at a gate.
+const RELEASING: &str = r#"
+schema = 1
+name = "releasing"
+start = "first"
+
+[nodes.first]
+kind = "agent"
+prompt = "p"
+needs = ["h", "k"]
+output = { summary = { type = "text" } }
+routes = [{ to = "second" }]
+
+[nodes.second]
+kind = "agent"
+prompt = "p"
+gate = { when = "before", question = "Go on?" }
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+// A waiting run lets its releasable holds go first and the others later; asked for again, they
+// queue behind the request that took them meanwhile and come back as the run's own holds.
+#[gpui::test]
+fn a_run_releases_its_holds_and_asks_for_them_again_through_their_queue(cx: &mut TestAppContext) {
+    let releasable = PoolConfig {
+        releasable: true,
+        ..keeping("h")
+    };
+    let mut bench = Bench::new(cx, vec![releasable, keeping("k")]);
+    bench.add(1, RELEASING);
+    bench.settle(cx);
+    bench.runner().release_all();
+    bench.settle(cx);
+    assert_eq!(bench.nodes.run_pools(&run_id(1)), ["h", "k"]);
+    let broker = bench.project.broker.clone();
+    assert!(broker.is_releasable("h") && !broker.is_releasable("k"));
+
+    let released = bench
+        .nodes
+        .release_run(&run_id(1), &|pool| broker.is_releasable(pool));
+    assert_eq!(released, [need("h")]);
+    cx.run_until_parked();
+    assert!(bench.holders("h").is_empty());
+    assert_eq!(bench.holders("k"), [(run_id(1), Level::Run)]);
+    assert_eq!(bench.nodes.run_pools(&run_id(1)), ["k"]);
+
+    // Someone takes `h` meanwhile; past the hold limit the run lets `k` go too.
+    let stranger = watch(cx, broker.acquire(ask("z", &[need("h")])));
+    cx.run_until_parked();
+    let stranger = lease(&stranger);
+    let rest = bench.nodes.release_run(&run_id(1), &|_| true);
+    assert_eq!(rest, [need("k")]);
+    cx.run_until_parked();
+    assert!(bench.holders("k").is_empty());
+    assert!(bench.nodes.release_run(&run_id(1), &|_| true).is_empty());
+
+    // Asked for again: in line behind the stranger, granted once it lets go.
+    let asking = bench
+        .nodes
+        .reacquire_run(&broker, &run_id(1), vec![need("h"), need("k")]);
+    let answer: Rc<RefCell<Option<Result<(), crate::Refused>>>> = Rc::default();
+    let into = answer.clone();
+    cx.foreground_executor()
+        .spawn(async move { *into.borrow_mut() = Some(asking.await) })
+        .detach();
+    cx.run_until_parked();
+    assert_eq!(bench.waiters("h"), [run_id(1)]);
+    assert!(answer.borrow().is_none());
+    drop(stranger);
+    cx.run_until_parked();
+    assert_eq!(*answer.borrow(), Some(Ok(())));
+    assert_eq!(bench.holders("h"), [(run_id(1), Level::Run)]);
+    assert_eq!(bench.holders("k"), [(run_id(1), Level::Run)]);
+    assert_eq!(bench.nodes.run_pools(&run_id(1)), ["h", "k"]);
+
+    // The run's end lets them go as before.
+    bench.runtime.cancel(&run_id(1)).unwrap();
+    bench.settle(cx);
+    assert!(bench.holders("h").is_empty() && bench.holders("k").is_empty());
+}

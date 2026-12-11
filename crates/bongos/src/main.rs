@@ -4,6 +4,7 @@
 mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
+mod watcher_host;
 mod zed;
 
 #[cfg(test)]
@@ -203,6 +204,10 @@ static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
 
+    // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
+    // exits, before any settings, store or UI, because the agent CLI starts it for every call.
+    bongos_unattended_model::hook::run_if_invoked();
+
     // If this process was re-executed as a Linux sandbox helper, run that mode
     // without returning. Must run before argument parsing: the wrapped command's
     // args are appended verbatim and would otherwise be misinterpreted as Zed's
@@ -229,6 +234,22 @@ fn main() {
             bongos_chat_model::channel::client::main(mode, rest);
         }
         process::exit(0);
+    }
+
+    // `bongos --mcp-bridge` relays an agent's MCP stdio to the IDE's MCP socket, before any
+    // settings, logging, database or UI work.
+    #[cfg(not(target_os = "windows"))]
+    if args.mcp_bridge {
+        let data_dir_override =
+            bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
+        let custom = data_dir_override.is_some();
+        if let Some(dir) = &data_dir_override {
+            paths::set_custom_data_dir(dir);
+        }
+        process::exit(bongos_mcp_model::bridge::main(
+            paths::data_dir().clone(),
+            custom,
+        ));
     }
 
     #[cfg(target_os = "windows")]
@@ -275,14 +296,21 @@ fn main() {
         return;
     }
 
-    // Set custom data directory.
-    if let Some(dir) = &args.user_data_dir {
+    // Set custom data directory: `--user-data-dir`, else `$BONGOS_DATA_DIR`, the same choice the
+    // single instance location makes, so its lock always guards the data directory in use.
+    let data_dir_override = bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
+    if let Some(dir) = &data_dir_override {
         paths::set_custom_data_dir(dir);
     }
+    let custom_data_dir = data_dir_override.is_some();
 
     // The job roots registry lives in the data directory, so it is opened once that is known.
     // A sandbox helper process has already been dispatched above and never opens it.
     bongos_confine::init();
+    // Before any project opens: the locations no job may write, the approval keys' directory, and
+    // the trusted approvers approvals are verified against. This runs before the engine host
+    // starts below, so a headless host, which never signs, still verifies windows' approvals.
+    bongos_approvals::init();
 
     #[cfg(target_os = "windows")]
     match util::get_zed_cli_path() {
@@ -313,7 +341,12 @@ fn main() {
             None if args.probe => engine_host::Mode::Probe,
             None => engine_host::Mode::Host,
         };
-        engine_host::run(project_id, mode);
+        engine_host::run(project_id, mode, custom_data_dir);
+    }
+
+    // The watcher host never opens a window either, and runs beside the app.
+    if let Some(project_id) = args.watcher_host.clone() {
+        watcher_host::run(project_id);
     }
 
     if args.system_specs {
@@ -375,6 +408,28 @@ fn main() {
     #[cfg(windows)]
     check_for_conpty_dll();
 
+    // Held for the life of the process: while it lives this process is the channel's one instance.
+    #[cfg(unix)]
+    let instance_guard = match claim_single_instance(&args) {
+        SingleInstance::Skipped => None,
+        SingleInstance::Primary(guard) => Some(guard),
+        // The running instance has this launch; it says nothing more on success, and a failed
+        // hand-over already said why.
+        SingleInstance::AlreadyRunning { handed_over } => {
+            if !handed_over {
+                process::exit(1);
+            }
+            return;
+        }
+    };
+
+    // Only the process that took the instance lock free may offer (and delete) the recovery files
+    // an earlier run left behind.
+    #[cfg(unix)]
+    let took_instance_lock = instance_guard.is_some();
+    #[cfg(not(unix))]
+    let took_instance_lock = false;
+
     let app = build_application().with_assets(Assets);
 
     let app_db = db::AppDatabase::new();
@@ -390,28 +445,18 @@ fn main() {
 
     let (open_listener, mut open_rx) = OpenListener::new();
 
-    let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
-        || *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev
+    #[cfg(unix)]
+    if let Some(guard) = &instance_guard {
+        crate::zed::listen_for_cli_connections(guard, open_listener.clone())
+            .context("listening on the single instance socket")
+            .log_err();
+    }
+
+    #[cfg(target_os = "windows")]
+    if !*zed_env_vars::ZED_STATELESS
+        && *release_channel::RELEASE_CHANNEL != ReleaseChannel::Dev
+        && !crate::zed::windows_only_instance::handle_single_instance(open_listener.clone(), &args)
     {
-        false
-    } else {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            crate::zed::listen_for_cli_connections(open_listener.clone()).is_err()
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            !crate::zed::windows_only_instance::handle_single_instance(open_listener.clone(), &args)
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            use zed::mac_only_instance::*;
-            ensure_only_instance() != IsOnlyInstance::Yes
-        }
-    };
-    if failed_single_instance_check {
         println!("bongos is already running");
         return;
     }
@@ -464,6 +509,12 @@ fn main() {
     });
     app.on_reopen(move |cx| {
         if let Some(app_state) = AppState::try_global(cx) {
+            // While the server is on, a dock click brings up a window and a failure leaves the
+            // process running.
+            if bongos_server::survival::keeps_running(cx) {
+                ensure_window(app_state, cx).detach();
+                return;
+            }
             cx.spawn({
                 async move |cx| {
                     if let Err(e) = restore_or_create_workspace(app_state, cx).await {
@@ -511,6 +562,10 @@ fn main() {
         cx.set_http_client(Arc::new(bongos_net::GuardedHttpClient::new(Arc::new(http))));
 
         <dyn Fs>::set_global(fs.clone(), cx);
+        bongos_approvals::watch(cx);
+        // Person approvals are signed here, in a window process; the headless engine host
+        // registers no signer.
+        bongos_approvals::window::init_window(cx);
 
         GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
         git_hosting_providers::init(cx);
@@ -652,10 +707,21 @@ fn main() {
         bongos_extensions::init(cx);
         bongos_linear::init(cx);
         bongos_linear::init_client(cx);
+        bongos_notion::init(cx);
+        bongos_notion::init_client(cx);
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
+        bongos_review::init(cx);
+        bongos_diagram::init(cx);
         bongos_lanes::init(cx);
         bongos_scratch::init(cx);
+        bongos_mcp::init(
+            bongos_mcp::McpDirs {
+                data_dir: paths::data_dir().clone(),
+                custom_data_dir,
+            },
+            cx,
+        );
         bongos_notes::init(cx);
         bongos_scratch::init_notes(
             bongos_scratch::ScratchDirs::new(paths::data_dir().join("scratch")),
@@ -667,6 +733,9 @@ fn main() {
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
         bongos_project_profile::init(cx);
+        bongos_unattended::init(cx);
+        bongos_supervision::init(cx);
+        bongos_supervision::init_writer(true, cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let workspace_store = cx.new(|cx| WorkspaceStore::new(client.clone(), cx));
@@ -767,6 +836,7 @@ fn main() {
         bongos_extensions::init_palette(cx);
         bongos_extensions::init_reconcile(cx);
         bongos_linear::init_palette(cx);
+        bongos_notion::init_palette(cx);
         bongos_workflow::init_palette(cx);
         bongos_checks::init_palette(cx);
         bongos_lanes::init_palette(cx);
@@ -775,7 +845,11 @@ fn main() {
         bongos_graph::init_palette(cx);
         bongos_pools::init_palette(cx);
         bongos_project_profile::init_palette(cx);
+        bongos_unattended::init_palette(cx);
+        bongos_supervision::init_heal_palette(cx);
         bongos_emacs::init_palette(cx);
+        bongos_review::init_palette(cx);
+        bongos_diagram::init_palette(cx);
         let copilot_chat_configuration = copilot_chat::CopilotChatConfiguration {
             enterprise_uri: language::language_settings::all_language_settings(None, cx)
                 .edit_predictions
@@ -882,6 +956,9 @@ fn main() {
         bongos_undo_tree::init(cx);
         bongos_isearch::init(cx);
         bongos_query_replace::init(cx);
+        bongos_server::init(cx);
+        // Before any window opens, so no buffer of this run can overwrite one of the files.
+        let recovery_leftovers = bongos_server::set_aside_leftovers(took_instance_lock, cx);
         zed::install_isearch_kill_source(cx);
         #[cfg(target_os = "windows")]
         etw_tracing::init(cx);
@@ -951,6 +1028,12 @@ fn main() {
         cx.set_menus(menus);
 
         initialize_workspace(app_state.clone(), cx);
+        cx.on_action({
+            let app_state = app_state.clone();
+            move |_: &bongos_server::survival::EnsureWindow, cx| {
+                ensure_window(app_state.clone(), cx).detach();
+            }
+        });
 
         cx.activate(true);
 
@@ -1026,8 +1109,26 @@ fn main() {
         cx.spawn({
             let db = workspace::WorkspaceDb::global(cx);
             let fs = app_state.fs.clone();
-            async move |_cx| {
+            let kvp = KeyValueStore::global(cx);
+            async move |cx| {
                 restore_task.await;
+                // The first window's offers start here, the recovery offer first, and the login
+                // offer once that one is over, so the two questions never overlap.
+                let recovery_done = recovery_leftovers.map(|leftovers| {
+                    let fs = fs.clone();
+                    cx.update(|cx| bongos_server::offer_recovery_at_first_window(leftovers, fs, cx))
+                });
+                if took_instance_lock {
+                    cx.spawn(async move |cx| {
+                        if let Some(recovery_done) = recovery_done {
+                            recovery_done.await.ok();
+                        }
+                        cx.update(|cx| bongos_server::offer_login_at_first_window(kvp, cx))
+                            .await
+                            .ok();
+                    })
+                    .detach();
+                }
                 db.garbage_collect_workspaces(
                     fs.as_ref(),
                     &current_session_id,
@@ -1402,6 +1503,18 @@ async fn installation_id(db: KeyValueStore) -> Result<IdType> {
     db.write_kvp(key_name, installation_id.clone()).await?;
 
     Ok(IdType::New(installation_id))
+}
+
+/// Brings up a window through [`bongos_server::ensure_window`]: focuses the window used most
+/// recently, or opens one, with [`restore_or_create_workspace`] when the session kept no window.
+/// A failure is logged and returned; the process keeps running.
+pub(crate) fn ensure_window(app_state: Arc<AppState>, cx: &mut App) -> Task<Result<()>> {
+    let fallback_state = app_state.clone();
+    bongos_server::ensure_window(
+        app_state,
+        move |cx| cx.spawn(async move |cx| restore_or_create_workspace(fallback_state, cx).await),
+        cx,
+    )
 }
 
 pub(crate) async fn restore_or_create_workspace(
@@ -1783,12 +1896,27 @@ struct Args {
     )]
     chat_report: Option<Vec<String>>,
 
+    /// Relays an agent's MCP stdio to the IDE's MCP server socket. The socket and token come from
+    /// `BONGOS_MCP_SOCKET` and `BONGOS_MCP_TOKEN`.
+    #[cfg(not(target_os = "windows"))]
+    #[arg(long, hide = true)]
+    mcp_bridge: bool,
+
     #[arg(long, hide = true)]
     dump_all_actions: bool,
 
     /// Runs a headless host of the workflow engine for one project, with no window.
     #[arg(long, hide = true, value_name = "PROJECT_ID")]
     engine_host: Option<String>,
+
+    /// Runs the watchers of one project over its writer's snapshot, with no window.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PROJECT_ID",
+        conflicts_with = "engine_host"
+    )]
+    watcher_host: Option<String>,
 
     /// With `--engine-host`, exits 0 once the engine is initialized and its settings are on.
     #[arg(long, hide = true, requires = "engine_host")]
@@ -1845,6 +1973,161 @@ impl ToString for IdType {
             IdType::New(id) | IdType::Existing(id) => id.clone(),
         }
     }
+}
+
+#[cfg(unix)]
+enum SingleInstance {
+    /// No single instance check: a stateless run, or a dev build started without a data directory
+    /// override (so `cargo run` beside an installed bongos works).
+    Skipped,
+    /// This process is the instance.
+    Primary(bongos_server_model::InstanceGuard),
+    /// Another process is the instance and was handed this launch's paths and URLs, or failed to
+    /// take them.
+    AlreadyRunning { handed_over: bool },
+}
+
+/// Takes the channel's instance lock before the app starts, or hands the paths and URLs of this
+/// launch to the process holding it. An instance that holds the lock but never answers on its
+/// socket is an error: this process exits rather than run as a second instance.
+#[cfg(unix)]
+fn claim_single_instance(args: &Args) -> SingleInstance {
+    use bongos_server_model::{Claim, InstanceLocation, LocationInputs, RealClock};
+
+    let inputs = LocationInputs::from_env(args.user_data_dir.as_ref().map(PathBuf::from));
+    let overridden = inputs.user_data_dir_flag.is_some() || inputs.env_data_dir.is_some();
+    if *zed_env_vars::ZED_STATELESS
+        || (*release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev && !overridden)
+    {
+        return SingleInstance::Skipped;
+    }
+    let claimed = InstanceLocation::resolve(&inputs)
+        .map_err(|error| anyhow::anyhow!(error))
+        .and_then(|location| Ok(bongos_server_model::claim(&location, &RealClock::new())?));
+    match claimed {
+        Ok(Claim::Primary(guard)) => SingleInstance::Primary(guard),
+        Ok(Claim::Secondary(socket)) => SingleInstance::AlreadyRunning {
+            handed_over: hand_launch_to_instance(&socket, args),
+        },
+        Err(error) => {
+            log::error!("single instance check failed: {error:#}");
+            eprintln!("bongos could not start: {error:#}");
+            process::exit(1);
+        }
+    }
+}
+
+/// How long a secondary launch waits for the running instance to answer its request.
+#[cfg(unix)]
+const HAND_OVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Hands this launch to the running instance on the wire the command line client uses: an `Open`
+/// request carrying the paths, URLs and diffs, so a bare launch raises a window and a diff is
+/// opened as one. A launch that already holds a command line client's handshake address (the client
+/// started this process and lost the race for the instance lock) passes that address on as is, and
+/// the client finishes the exchange itself. Returns whether the hand-over went through; a failure
+/// is logged and printed.
+#[cfg(unix)]
+fn hand_launch_to_instance(socket: &std::os::unix::net::UnixDatagram, args: &Args) -> bool {
+    if args
+        .paths_or_urls
+        .iter()
+        .any(|arg| arg.starts_with("bongos-cli://"))
+    {
+        let mut handed_over = true;
+        for arg in &args.paths_or_urls {
+            if let Err(error) = socket.send(parse_url_arg(arg).as_bytes()) {
+                log::error!("could not hand {arg} to the running bongos: {error}");
+                eprintln!("bongos could not reach the running instance: {error}");
+                handed_over = false;
+            }
+        }
+        return handed_over;
+    }
+    if let Err(error) = send_open_request(socket, args) {
+        log::error!("could not hand this launch to the running bongos: {error:#}");
+        eprintln!("bongos could not reach the running instance: {error:#}");
+        return false;
+    }
+    true
+}
+
+#[cfg(unix)]
+fn send_open_request(socket: &std::os::unix::net::UnixDatagram, args: &Args) -> anyhow::Result<()> {
+    use cli::{CliBehaviorSetting, CliRequest, CliResponse, IpcHandshake, ipc::IpcOneShotServer};
+
+    let absolute = |path: &str| {
+        std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_string())
+    };
+    let diff_all = args
+        .diff
+        .chunks(2)
+        .any(|pair| Path::new(&pair[0]).is_dir() || Path::new(&pair[1]).is_dir());
+    let request = CliRequest::Open {
+        paths: Vec::new(),
+        urls: args
+            .paths_or_urls
+            .iter()
+            .map(|arg| parse_url_arg(arg))
+            .collect(),
+        diff_paths: args
+            .diff
+            .chunks(2)
+            .map(|pair| [absolute(&pair[0]), absolute(&pair[1])])
+            .collect(),
+        diff_all,
+        wsl: None,
+        wait: false,
+        // The classic behavior never asks which one to use, which a launch with no one to ask
+        // would have to answer for the person.
+        open_behavior: cli::OpenBehavior::Classic,
+        env: None,
+        user_data_dir: args.user_data_dir.clone(),
+        dev_container: args.dev_container,
+        cwd: std::env::current_dir().ok(),
+        new_window: false,
+    };
+
+    let (server, server_name) =
+        IpcOneShotServer::<IpcHandshake>::new().context("handshake before the hand over")?;
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("HandOver".to_string())
+        .spawn(move || {
+            let exchange = || -> anyhow::Result<()> {
+                let (_, handshake) = server.accept().context("handshake after the hand over")?;
+                let (tx, rx) = (handshake.requests, handshake.responses);
+                tx.send(request)?;
+                while let Ok(response) = rx.recv() {
+                    match response {
+                        CliResponse::Stdout { message } => println!("{message}"),
+                        CliResponse::Stderr { message } => eprintln!("{message}"),
+                        CliResponse::Exit { .. } => break,
+                        CliResponse::PromptOpenBehavior => {
+                            tx.send(CliRequest::SetOpenBehavior {
+                                behavior: CliBehaviorSetting::ExistingWindow,
+                            })?;
+                        }
+                        CliResponse::Ping
+                        | CliResponse::Status { .. }
+                        | CliResponse::QuitBlockers(_) => {}
+                    }
+                }
+                Ok(())
+            };
+            done_tx.send(exchange()).ok();
+        })
+        .context("starting the hand over")?;
+
+    socket
+        .send(format!("bongos-cli://{server_name}").as_bytes())
+        .context("sending the hand over address")?;
+    done_rx
+        .recv_timeout(HAND_OVER_TIMEOUT)
+        .map_err(|_| anyhow::anyhow!("no answer within {} s", HAND_OVER_TIMEOUT.as_secs()))?
 }
 
 fn parse_url_arg(arg: &str) -> String {

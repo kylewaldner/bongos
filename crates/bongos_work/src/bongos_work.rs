@@ -4,10 +4,13 @@
 //! file formats live in `bongos_work_model`, which has no UI dependency.
 
 pub mod actions;
+mod approval_key_commands;
+mod approval_rows;
 mod artifacts;
 mod backup_commands;
 mod blockers;
 mod changes;
+mod code_root;
 mod commands;
 mod convert_commands;
 mod detail;
@@ -40,7 +43,10 @@ mod status;
 mod store;
 mod structure;
 mod text_views;
+mod verify_commands;
 mod view;
+mod wait_arrival;
+mod wait_explain;
 mod working_copy_commands;
 mod worktrees;
 
@@ -54,9 +60,12 @@ use gpui::{App, AppContext as _, Entity, Global};
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
-pub use blockers::{BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text};
+pub use blockers::{
+    BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
+};
 pub use bongos_setup_model::RepositoryHealth;
 pub use changes::CHANGES_INTERVAL;
+pub use code_root::code_root;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};
 pub use detail::{
@@ -68,6 +77,7 @@ pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_
 pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
+pub use oneoffs::{ensure_oneoffs_project_headless, oneoffs_project_top};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
 pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
@@ -106,11 +116,14 @@ pub use store::{
     WorkStoreEvent, WriteError,
 };
 pub use text_views::{open_file_at_line, open_following_text};
+pub use wait_arrival::{ItemArrival, item_arrival, task_arrival};
 pub use working_copy_commands::{
-    edit_in_working_copy, working_copy_open_path, working_copy_to_edit,
+    change_at_point, edit_in_working_copy, land_with_mark, working_copy_open_path,
+    working_copy_to_edit,
 };
 pub use worktrees::{
-    BranchStart, exclude_for, expand_home, make_branch, plan_branch_start, probe_writable,
+    BranchStart, REVIEW_HEAD_FILE, StartRecord, exclude_for, expand_home, github_repository,
+    make_branch, plan_branch_start, probe_writable, pull_request, start_task, start_task_headless,
 };
 
 /// Where the work tree lives. The app passes `~/.bongos`; tests pass a temporary directory, so no
@@ -211,11 +224,17 @@ impl WorkStore {
 }
 
 #[cfg(test)]
+mod approval_rows_tests;
+#[cfg(test)]
+mod approval_wiring_tests;
+#[cfg(test)]
 mod artifact_tests;
 #[cfg(test)]
 mod blockers_tests;
 #[cfg(test)]
 mod branch_start_tests;
+#[cfg(test)]
+mod code_root_tests;
 #[cfg(test)]
 mod command_tests;
 #[cfg(test)]

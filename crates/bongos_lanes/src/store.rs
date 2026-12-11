@@ -111,6 +111,28 @@ pub fn put_lane(tx: &mut StateTx, lane: &LaneRecord) -> Result<()> {
         .put(&format!("{LANE_PREFIX}{}", lane.id()), value)
 }
 
+/// Records `commit` as the definition commit of the job of `lane` (its
+/// `LaneRecord.job.definition_commit`), in the transaction `tx`. Refused, writing nothing, when
+/// the lane has no record or no job, or when its job is another run than `run`.
+pub fn set_job_commit(tx: &mut StateTx, lane: &LaneId, run: &str, commit: &str) -> Result<()> {
+    let key = format!("{LANE_PREFIX}{lane}");
+    let Some(value) = tx.kv(LANES_NAMESPACE).get(&key)? else {
+        bail!("lane {lane} has no record");
+    };
+    let mut record = lane_from(&lane.to_string(), value)?;
+    let Some(job) = record.job.as_mut() else {
+        bail!("lane {lane} runs no job, so run {run} is not its job");
+    };
+    if job.run_id != run {
+        bail!(
+            "lane {lane} runs the job of run {}, not of run {run}",
+            job.run_id
+        );
+    }
+    job.definition_commit = Some(commit.to_string());
+    put_lane(tx, &record)
+}
+
 /// Removes the record of lane `id`.
 pub fn delete_lane(tx: &mut StateTx, id: &LaneId) -> Result<()> {
     tx.kv(LANES_NAMESPACE).delete(&format!("{LANE_PREFIX}{id}"))

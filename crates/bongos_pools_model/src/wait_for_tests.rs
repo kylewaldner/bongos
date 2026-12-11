@@ -5,7 +5,7 @@ use crate::grant::{
 };
 use crate::holder::{Holder, HolderLabel, HolderPath, HostRef, Level, OwnerKey};
 use crate::needs::{Need, NeedMode};
-use crate::wait_for::{CycleLink, Refused, judge, would_cycle};
+use crate::wait_for::{CycleLink, OwnerEdge, Refused, judge, would_cycle, would_cycle_through};
 
 const HOST: HostRef = HostRef { pid: 100, start: 7 };
 
@@ -91,7 +91,7 @@ fn hold(table: &mut PoolTable, id: u64, holder: &Holder, need: Need) {
 
 /// Queues a request after checking it is neither refused nor a deadlock, as the broker would.
 fn queue(table: &mut PoolTable, request: &Request) {
-    let satisfied = judge(&[table], request).expect("queued");
+    let satisfied = judge(&[table], request, &[]).expect("queued");
     table
         .enqueue(&satisfied.remaining(request), Timestamp(0))
         .unwrap();
@@ -132,7 +132,7 @@ fn a_node_under_a_job_holding_jobs_shared_is_satisfied_and_refused_exclusive() {
 
     let shared = request(3, &node, vec![need("jobs")]);
     assert_eq!(check_own_hold(&t, &shared), Ok(satisfied(&["jobs"])));
-    assert_eq!(judge(&[&t], &shared), Ok(satisfied(&["jobs"])));
+    assert_eq!(judge(&[&t], &shared, &[]), Ok(satisfied(&["jobs"])));
     let before = t.next_ticket;
     assert_eq!(
         t.enqueue(&satisfied(&["jobs"]).remaining(&shared), Timestamp(0)),
@@ -146,7 +146,7 @@ fn a_node_under_a_job_holding_jobs_shared_is_satisfied_and_refused_exclusive() {
         pool: "jobs".to_string(),
     };
     assert_eq!(check_own_hold(&t, &exclusive), Err(refused.clone()));
-    assert_eq!(judge(&[&t], &exclusive), Err(refused));
+    assert_eq!(judge(&[&t], &exclusive, &[]), Err(refused));
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn a_two_path_cycle_refuses_the_newest_request_naming_both() {
         cycle_paths(refused.clone()),
         vec![waits(&part2, Some("compile")), waits(&node, Some("merge"))]
     );
-    assert_eq!(judge(&[&t], &newest), Err(refused.clone()));
+    assert_eq!(judge(&[&t], &newest, &[]), Err(refused.clone()));
     assert_eq!(would_cycle(&[&t], &newest), Err(refused), "deterministic");
 }
 
@@ -488,7 +488,7 @@ fn a_multi_pool_request_queues_only_its_unsatisfied_pools_all_or_none() {
     hold(&mut t, 2, &sibling, need("merge"));
     let node = holder("r1", step("b"));
     let r = request(3, &node, vec![need("jobs"), need("merge")]);
-    let found = judge(&[&t], &r).unwrap();
+    let found = judge(&[&t], &r, &[]).unwrap();
     assert_eq!(found, satisfied(&["jobs"]));
     let tickets = t.enqueue(&found.remaining(&r), Timestamp(0)).unwrap();
     assert_eq!(tickets, vec![("merge".to_string(), 2)]);
@@ -614,6 +614,115 @@ fn try_now_reports_a_pool_named_twice_before_an_own_hold() {
 fn an_empty_table_queues_as_before() {
     let t = table(&[("merge", PoolKind::Mutex, 1)]);
     let r = request(1, &holder("r1", Level::Job), vec![need("merge")]);
-    assert_eq!(judge(&[&t], &r), Ok(satisfied(&[])));
+    assert_eq!(judge(&[&t], &r, &[]), Ok(satisfied(&[])));
     assert_eq!(would_cycle(&[], &r), Ok(()));
+}
+
+fn prerequisite(from: &str, to: &str) -> OwnerEdge {
+    OwnerEdge {
+        project: "p".to_string(),
+        from: OwnerKey(from.to_string()),
+        to: OwnerKey(to.to_string()),
+        through: format!("prerequisite {from} -> {to}"),
+    }
+}
+
+/// A holds `x`, C holds `z`, and B waits for `z`; A waits for B outside the pools.
+fn owner_edge_table() -> (PoolTable, Holder, Holder, Holder) {
+    let mut t = table(&[("x", PoolKind::Mutex, 1), ("z", PoolKind::Mutex, 1)]);
+    let (a, b, c) = (
+        holder("A", Level::Job),
+        holder("B", Level::Job),
+        holder("C", Level::Job),
+    );
+    hold(&mut t, 1, &a, need("x"));
+    hold(&mut t, 2, &c, need("z"));
+    queue(&mut t, &request(3, &b, vec![need("z")]));
+    (t, a, b, c)
+}
+
+#[test]
+fn a_pure_pool_cycle_is_refused_the_same_with_no_extra_edges() {
+    let mut t = table(&[("x", PoolKind::Mutex, 1), ("y", PoolKind::Mutex, 1)]);
+    let (a, b) = (holder("A", Level::Job), holder("B", Level::Job));
+    hold(&mut t, 1, &a, need("x"));
+    hold(&mut t, 2, &b, need("y"));
+    queue(&mut t, &request(3, &a, vec![need("y")]));
+    let newest = request(4, &b, vec![need("x")]);
+    let refused = would_cycle(&[&t], &newest).unwrap_err();
+    assert_eq!(
+        would_cycle_through(&[&t], &newest, &[]),
+        Err(refused.clone())
+    );
+    match refused {
+        Refused::Deadlock { cycle } => assert!(cycle.iter().all(|link| link.through.is_none())),
+        other => panic!("not a deadlock: {other:?}"),
+    }
+}
+
+#[test]
+fn a_cycle_closed_only_through_an_owner_edge_is_refused_naming_the_link() {
+    let (t, a, b, c) = owner_edge_table();
+    let newest = request(4, &c, vec![need("x")]);
+    assert_eq!(
+        would_cycle(&[&t], &newest),
+        Ok(()),
+        "no cycle in the pools alone"
+    );
+    let refused = would_cycle_through(&[&t], &newest, &[prerequisite("A", "B")]).unwrap_err();
+    let Refused::Deadlock { cycle } = refused else {
+        panic!("not a deadlock");
+    };
+    let through: Vec<(HolderPath, Option<String>)> = cycle
+        .iter()
+        .map(|link| (link.path.clone(), link.through.clone()))
+        .collect();
+    assert_eq!(
+        through,
+        vec![
+            (c.path, None),
+            (a.path, Some("prerequisite A -> B".to_string())),
+            (b.path, None),
+        ]
+    );
+    assert_eq!(cycle[0].waits_for.as_deref(), Some("x"));
+    assert_eq!(cycle[2].waits_for.as_deref(), Some("z"));
+}
+
+#[test]
+fn an_owner_edge_of_another_project_adds_nothing() {
+    let (t, _, _, c) = owner_edge_table();
+    let mut other = prerequisite("A", "B");
+    other.project = "q".to_string();
+    assert_eq!(
+        would_cycle_through(&[&t], &request(4, &c, vec![need("x")]), &[other]),
+        Ok(())
+    );
+}
+
+#[test]
+fn an_edge_that_ended_refuses_nothing() {
+    let (mut t, _, _, c) = owner_edge_table();
+    let edges = [prerequisite("A", "B")];
+    let ask = request(4, &c, vec![need("x")]);
+    assert!(would_cycle_through(&[&t], &ask, &edges).is_err());
+    assert_eq!(would_cycle_through(&[&t], &ask, &[]), Ok(()));
+    assert_eq!(judge(&[&t], &ask, &[]), Ok(satisfied(&[])));
+    queue(&mut t, &ask);
+}
+
+#[test]
+fn two_requests_judged_with_the_same_edges_refuse_only_the_newer() {
+    let (mut t, a, _, c) = owner_edge_table();
+    let edges = [prerequisite("A", "B")];
+    let older = request(4, &holder("D", Level::Job), vec![need("x")]);
+    let newer = request(5, &c, vec![need("x")]);
+    assert!(judge(&[&t], &older, &edges).is_ok(), "D holds nothing");
+    queue(&mut t, &older);
+    assert!(matches!(
+        judge(&[&t], &newer, &edges),
+        Err(Refused::Deadlock { .. })
+    ));
+    assert_eq!(t.pools["x"].waiters.len(), 1, "only the older waits");
+    let _ = a;
 }

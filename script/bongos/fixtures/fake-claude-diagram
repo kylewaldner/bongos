@@ -1,0 +1,41 @@
+#!/bin/sh
+# A stand-in for the headless `claude -p` of the diagram smoke scenario. It reads the prompt on
+# stdin, writes the file the prompt asks for in the working directory and replays the recorded
+# success stream with the document it delivered:
+#   a prompt naming diagram-draft-pr-structure.json  the draft of a pull request (the file the
+#                                                    scenario put in $DIAGRAM_WORLD/pr-draft.json)
+#   a prompt naming diagram-draft-<slug>.json        the canned draft of the settlement flow:
+#                                                    draft-<variant>.json next to this script, the
+#                                                    variant being the text in $DIAGRAM_WORLD/flow-variant
+#   any other prompt                                 pr-explanation.md
+# Environment: DIAGRAM_WORLD, and CLAUDE_SUCCESS, the recorded stream to replay.
+here=$(cd "$(dirname "$0")" && pwd)
+input=$(cat)
+case "$input" in
+  *diagram-draft-pr-structure.json*)
+    name=diagram-draft-pr-structure.json
+    cp "$DIAGRAM_WORLD/pr-draft.json" "$name"
+    key=diagram
+    ;;
+  *diagram-draft-*)
+    name=$(printf '%s' "$input" | grep -o 'diagram-draft-[a-z0-9-]*\.json' | head -n1)
+    variant=$(cat "$DIAGRAM_WORLD/flow-variant")
+    cp "$here/diagram-flow/draft-$variant.json" "$name"
+    key=diagram
+    ;;
+  *)
+    name=pr-explanation.md
+    printf '# What this change does\n\nRounds invoice totals half-even, as the spec asks.\n' >"$name"
+    key=explanation
+    ;;
+esac
+exec python3 -I - "$CLAUDE_SUCCESS" "$key" "$name" <<'PY'
+import json
+import sys
+
+path, key, name = sys.argv[1:4]
+text = open(path).read()
+plain = '{"mode":"one-shot","why":"trivial"}'
+new = json.dumps({key: name}, separators=(",", ":"))
+sys.stdout.write(text.replace(plain, new).replace(plain.replace('"', '\\"'), new.replace('"', '\\"')))
+PY

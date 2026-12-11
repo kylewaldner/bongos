@@ -134,6 +134,7 @@ impl Runs {
                 facts: RunFacts {
                     unattended: true,
                     started_by: Some(by),
+                    test_mode: false,
                 },
                 ..RunSetup::default()
             },

@@ -1,0 +1,59 @@
+//! What becomes of a run whose start preflight refused it.
+//!
+//! By default the run ends failed and is cancelled ([`OnRefusal::End`]). Another crate may set a
+//! [`StartRefusalPolicy`] that makes it wait on the environment instead ([`OnRefusal::Wait`]):
+//! the run then holds a wait of the whole run with the refusal's problems, and no tree, worktree,
+//! pool, session or run slot, until the wait clears and its trees are made. The preflight is not
+//! asked again on that clear, so it runs once per pass.
+//!
+//! Only starts the preflight holds reach the policy: a lane's, a trigger's, a landing check's and
+//! the dispatcher's runs are checked by their own source and never ask it.
+
+use bongos_workflow_model::Failure;
+use bongos_workflow_model::record::RunToml;
+use gpui::{App, Global};
+
+/// What a refused start becomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnRefusal {
+    /// The run ends failed and is cancelled.
+    End,
+    /// The run waits on the environment, with its trees unmade.
+    Wait,
+}
+
+/// Chooses what becomes of the run `run` whose start preflight refused it with `failure`. Called
+/// on the main thread before the engine is locked, so it may read settings; it should not lock
+/// the engine itself.
+pub type RefusalChoice = fn(&RunToml, &Failure, &App) -> OnRefusal;
+
+/// The policy of the app; with none set a refused start ends.
+#[derive(Default)]
+pub struct StartRefusalPolicy(Option<RefusalChoice>);
+
+impl Global for StartRefusalPolicy {}
+
+impl StartRefusalPolicy {
+    /// Chooses with `choice` from now on; a later one replaces it.
+    pub fn set(choice: RefusalChoice, cx: &mut App) {
+        cx.set_global(Self(Some(choice)));
+    }
+
+    /// What becomes of `run`, refused with `failure`: [`OnRefusal::End`] with no policy set.
+    pub fn choose(run: &RunToml, failure: &Failure, cx: &App) -> OnRefusal {
+        cx.try_global::<Self>()
+            .and_then(|policy| policy.0)
+            .map_or(OnRefusal::End, |choice| choice(run, failure, cx))
+    }
+}
+
+/// How a start that waits on the environment reads: "run <id> is waiting on the environment:
+/// <first problem>".
+pub fn waiting_text(run: &str, problems: &str) -> String {
+    let first = problems
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    format!("run {run} is waiting on the environment: {first}")
+}

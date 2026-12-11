@@ -1,0 +1,30 @@
+[
+  {
+    "number": 412,
+    "title": "Add the export queue",
+    "state": "closed",
+    "merged_at": "2026-02-20T16:00:00Z",
+    "head": {
+      "ref": "feature/export-queue",
+      "repo": { "name": "billing", "full_name": "acme/billing", "owner": { "login": "acme" } }
+    },
+    "base": {
+      "ref": "main",
+      "repo": { "name": "billing", "full_name": "acme/billing", "owner": { "login": "acme" } }
+    }
+  },
+  {
+    "number": 415,
+    "title": "Abandoned queue rewrite",
+    "state": "closed",
+    "merged_at": null,
+    "head": {
+      "ref": "feature/export-queue",
+      "repo": null
+    },
+    "base": {
+      "ref": "main",
+      "repo": { "name": "billing", "full_name": "acme/billing", "owner": { "login": "acme" } }
+    }
+  }
+]

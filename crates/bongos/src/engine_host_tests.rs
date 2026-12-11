@@ -10,7 +10,7 @@ use bongos_project_repo::StateReader;
 use gpui::{App, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 
-use crate::engine_host::{Exit, Mode, Started, apply_user_settings, start};
+use crate::engine_host::{Exit, Mode, Started, apply_user_settings, init_agent_health, start};
 
 const SETTINGS: [&str; 4] = ["work", "project_repository", "workflows", "lanes"];
 
@@ -145,4 +145,21 @@ fn a_read_refuses_while_work_or_project_repositories_are_off(cx: &mut TestAppCon
             "{off}: {exit:?}"
         );
     }
+}
+
+// A host runs agent nodes with no window: it keeps the agent CLI health a window would, which the
+// workflow engine reads its Claude check from. Chats are off here, so nothing is probed.
+#[gpui::test]
+fn the_engine_host_keeps_the_agent_cli_health(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        with_settings(None, cx);
+        assert!(bongos_chat::ChatHealth::global(cx).is_none());
+        init_agent_health(cx);
+        let health = bongos_chat::ChatHealth::global(cx).expect("the health is kept");
+        init_agent_health(cx);
+        assert_eq!(
+            bongos_chat::ChatHealth::global(cx).map(|again| again.entity_id()),
+            Some(health.entity_id())
+        );
+    });
 }

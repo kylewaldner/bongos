@@ -248,10 +248,23 @@ fn opening_line(task_id: &str, cx: &App) -> Option<String> {
     let tree = WorkStore::global(cx)?.read(cx).snapshot()?;
     let task = tree.task_by_id(task_id)?;
     let number = next_number(task);
-    Some(format!(
-        "Plan this task and write proposal {number} at {}.",
-        proposal_file(&task.dir, number).display()
+    Some(opening_text(
+        crate::context::tool_listed(),
+        number,
+        &proposal_file(&task.dir, number),
     ))
+}
+
+/// The opening line: with the tool listed it names the tool, else which proposal file to write.
+pub(crate) fn opening_text(listed: bool, number: u32, path: &std::path::Path) -> String {
+    if listed {
+        "Plan this task and propose it with the propose_tasks tool.".to_string()
+    } else {
+        format!(
+            "Plan this task and write proposal {number} at {}.",
+            path.display()
+        )
+    }
 }
 
 /// Pastes the opening line into the chat, submitted when its auto-submit says so.

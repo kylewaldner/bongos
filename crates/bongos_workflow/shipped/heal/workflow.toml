@@ -1,0 +1,110 @@
+schema = 1
+name = "heal"
+description = "Find why a run failed, fix its cause in a working copy, check the fix and review it"
+start = "triage"
+result = "fenced"
+
+# A project run in an existing working copy (no branch, nothing merged). The supervision
+# coordinator starts it on a failed run and reads the end it reaches: `landable` is a change a
+# person or the approval policy may land, `proposal` and `escalated` go to a person, and
+# `refused` means triage found no cause to act on. The tiers are named, never `auto`: the
+# coordinator replaces a node's tier for one run when the failure calls for it.
+
+[inputs]
+failure = { type = "text", from = "literal:(no failure was given)" }
+brief = { type = "text", from = "literal:(no brief was given)" }
+
+[defaults]
+agent = "claude"
+permission_mode = "dontAsk"
+allowed_tools = ["Read", "Glob", "Grep"]
+max_turns = 40
+max_cost_usd = 5.0
+max_minutes = 30
+retries = 1
+
+[nodes.triage]
+kind = "agent"
+purpose = "Name the cause of the failure and what kind of change would remove it"
+prompt = "triage.md"
+tier = "light"
+step_kind = "triage"
+allowed_tools = ["Read", "Grep", "Glob"]
+output = { cause = { type = "text" }, evidence = { type = "list", of = "text" }, layer = { type = "choice", values = ["prompt", "script", "route", "routing", "watcher", "notes", "task", "environment", "protected", "unknown"] }, action = { type = "choice", values = ["edit", "retry", "revise", "person"] }, revise_comment = { type = "text", optional = true }, suspicions = { type = "list", of = "text" } }
+routes = [
+  { when = { layer = "unknown" }, to = "refused" },
+  { default = true, to = "fix" },
+]
+
+[nodes.fix]
+kind = "agent"
+purpose = "Make the smallest change in the working copy that removes the cause"
+prompt = "fix.md"
+tier = "standard"
+step_kind = "heal"
+permission_mode = "acceptEdits"
+allowed_tools = ["Read", "Edit", "MultiEdit", "Write", "Grep", "Glob"]
+output = { summary = { type = "text" }, files = { type = "list", of = "path" }, compatibility_safe = { type = "choice", values = ["yes", "no"] }, compatibility_reason = { type = "text" }, proposal = { type = "choice", values = ["yes", "no"] }, proposal_why = { type = "text", optional = true }, notes_so_far = { type = "text" }, suspicions = { type = "list", of = "text" } }
+routes = [
+  { when = { proposal = "yes" }, to = "proposal" },
+  { default = true, to = "check" },
+]
+
+# Runs the checks of the working copy and the protected-section test: the coordinator's program.
+# `review = "raised"` (the change is untested, or touches the routing table, a policy file, the
+# compatibility declaration or a shared-state path) sends it to the review one tier up.
+[nodes.check]
+kind = "program"
+purpose = "Run the checks on the change and say whether it touches the protected section"
+use = "heal-check"
+output = { verdict = { type = "choice", values = ["pass", "fail", "protected"] }, untested = { type = "choice", values = ["yes", "no"] }, review = { type = "choice", values = ["standard", "raised"] }, problems = { type = "list", of = "text" }, refusals = { type = "list", of = "text" } }
+routes = [
+  { when = { verdict = "pass", review = "raised" }, to = "review_raised" },
+  { when = { verdict = "pass" }, to = "review" },
+  { when = { verdict = "protected" }, to = "proposal" },
+  { when = { verdict = "fail" }, to = "fix", max_passes = 3, on_bound = "escalated" },
+]
+
+[nodes.review]
+kind = "agent"
+purpose = "Read the change and say whether it can land"
+prompt = "review.md"
+tier = "standard"
+step_kind = "review"
+allowed_tools = ["Read", "Grep", "Glob"]
+output = { verdict = { type = "choice", values = ["ship", "fix_first", "block"] }, findings = { type = "list", of = "text" } }
+routes = [
+  { when = { verdict = "ship" }, to = "landable" },
+  { when = { verdict = "fix_first" }, to = "fix", max_passes = 3, on_bound = "escalated" },
+  { when = { verdict = "block" }, to = "escalated" },
+]
+
+# The same review, run one tier up: the coordinator sets its tier per run.
+[nodes.review_raised]
+kind = "agent"
+purpose = "Read the change and say whether it can land"
+prompt = "review.md"
+tier = "standard"
+step_kind = "review"
+allowed_tools = ["Read", "Grep", "Glob"]
+output = { verdict = { type = "choice", values = ["ship", "fix_first", "block"] }, findings = { type = "list", of = "text" } }
+routes = [
+  { when = { verdict = "ship" }, to = "landable" },
+  { when = { verdict = "fix_first" }, to = "fix", max_passes = 3, on_bound = "escalated" },
+  { when = { verdict = "block" }, to = "escalated" },
+]
+
+[ends.landable]
+kind = "success"
+
+[ends.escalated]
+kind = "failure"
+reason = "the review blocked the change, or the fix kept failing its checks"
+
+[ends.proposal]
+kind = "failure"
+reason = "the change touches the protected section or is only a proposal, so a person decides"
+
+[ends.refused]
+kind = "failure"
+reason = "triage found no cause to act on"

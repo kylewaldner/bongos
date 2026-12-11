@@ -291,8 +291,8 @@ fn use_naming_no_shipped_program() {
         &text,
         Some("merge"),
         "use = ",
-        "'mrege' is not a shipped program node (shipped: checks, merge, rebalance-analyze, \
-         rebalance-verify, wait)",
+        "'mrege' is not a shipped program node (shipped: checks, heal-check, merge, \
+         rebalance-analyze, rebalance-verify, wait)",
     );
 }
 
@@ -1358,4 +1358,101 @@ fn a_codex_node_cannot_return_graph_edits() {
     );
     let claude = codex.replace("agent = \"codex\"", "agent = \"claude\"");
     assert_no_errors(&claude);
+}
+
+fn with_failure_reasons(table: &str) -> String {
+    format!("{VALID}\n[failure_reasons]\n{table}\n")
+}
+
+#[test]
+fn declared_failure_reasons_parse_and_validate() {
+    let text = with_failure_reasons(
+        "flaky_vpn = { class = \"environment\", wait = \"wait\" }\nbad_data = { class = \"task\" }",
+    );
+    let definition = parse(&text).unwrap();
+    assert_eq!(definition.failure_reasons.len(), 2);
+    assert_eq!(
+        definition.failure_reasons[0].class,
+        crate::failure::FailureClass::Environment
+    );
+    assert_eq!(
+        definition.failure_reasons[0].wait,
+        Some(crate::failure::FailureWait::Wait)
+    );
+    assert!(
+        !has_errors(&diagnostics(&text)),
+        "{}",
+        render(&diagnostics(&text))
+    );
+}
+
+#[test]
+fn reclassifying_a_built_in_failure_reason_is_an_error() {
+    for name in ["disk below floor", "disk_below_floor"] {
+        let text = with_failure_reasons(&format!("\"{name}\" = {{ class = \"task\" }}"));
+        assert_error(
+            &text,
+            None,
+            name,
+            "reclassifying a built-in reason is not allowed",
+        );
+    }
+}
+
+#[test]
+fn a_wait_needs_the_environment_class() {
+    let text = with_failure_reasons("bad_data = { class = \"task\", wait = \"ask\" }");
+    assert_error(
+        &text,
+        None,
+        "bad_data",
+        "only valid for the environment class",
+    );
+}
+
+#[test]
+fn a_declared_engine_field_in_a_result_is_an_error() {
+    let text = mutate(
+        "output = { notes = { type = \"text\" } }",
+        "output = { notes = { type = \"text\" }, bongos_x = { type = \"text\", optional = true } }",
+    );
+    assert_error(
+        &text,
+        Some("fix"),
+        "bongos_x",
+        "names starting with `bongos_` belong to the engine",
+    );
+}
+
+#[test]
+fn zero_heal_bounds_are_errors_with_lines() {
+    let text = format!(
+        "{VALID}\n[heal]\nmax_per_job = 0\nsame_key_limit = 1\nfix_rounds = 0\ntimeout_minutes = 0\n\n[heal.review]\nrounds = 0\ntier = \"nothing\"\n"
+    );
+    let found = diagnostics(&text)
+        .into_iter()
+        .filter(|d| d.is_error())
+        .map(|d| (d.line, d.message))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (
+                line_of(&text, "max_per_job"),
+                "heal max_per_job must be at least 1".to_string()
+            ),
+            (
+                line_of(&text, "fix_rounds"),
+                "heal fix_rounds must be at least 1".to_string()
+            ),
+            (
+                line_of(&text, "timeout_minutes"),
+                "heal timeout_minutes must be at least 1".to_string()
+            ),
+            (
+                text.lines().position(|line| line == "rounds = 0").unwrap() + 1,
+                "heal review.rounds must be at least 1".to_string()
+            ),
+        ]
+    );
 }

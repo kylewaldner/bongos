@@ -46,6 +46,9 @@ pub struct PoolConfig {
     /// A workflow node's hold of the pool passes to its run when the node finishes, and is kept
     /// until the run ends (`hold_while_waiting`).
     pub hold_while_waiting: bool,
+    /// A run waiting on its environment lets its holds of this pool go at once, and asks for
+    /// them again when the wait clears (`releasable`).
+    pub releasable: bool,
     /// How long a hold of this pool may last; it wins over the `pools.max_hold` setting.
     pub max_hold: Option<Duration>,
 }
@@ -69,6 +72,7 @@ impl PoolConfig {
             guard: decl.guard.as_ref().map(|guard| guard.check.clone()),
             settle_seconds: decl.settle_seconds.unwrap_or(defaults.settle_seconds),
             hold_while_waiting: decl.hold_while_waiting,
+            releasable: decl.releasable,
             // The validator refuses a value that does not parse.
             max_hold: decl
                 .max_hold

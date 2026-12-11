@@ -263,6 +263,10 @@ impl LanesViewSection for PokeSection {
         vec!["gpu: 1 of 2 in use".to_string()]
     }
 
+    fn explain_item(&self, row: usize) -> Option<String> {
+        (row == 0).then(|| "request:1.2/3".to_string())
+    }
+
     fn decorate(&self, element: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
         use gpui::InteractiveElement as _;
         let pokes = self.pokes.clone();
@@ -445,6 +449,112 @@ async fn the_view_reads_again_when_the_lanes_change(cx: &mut TestAppContext) {
     assert_eq!(goal(cx).as_deref(), Some("goal of second"));
 }
 
+/// A wait-graph source that answers with the facts the test sets.
+struct GraphFacts(std::cell::RefCell<bongos_wait_graph_model::Facts>);
+
+impl bongos_wait_graph::EdgeSource for GraphFacts {
+    fn name(&self) -> String {
+        "test".to_string()
+    }
+
+    fn collect(
+        &self,
+        _project: &str,
+        _cx: &mut App,
+    ) -> Task<Result<bongos_wait_graph_model::Facts>> {
+        Task::ready(Ok(self.0.borrow().clone()))
+    }
+}
+
+/// `task` waits on `to`.
+fn graph_facts(task: &str, to: bongos_wait_graph_model::Target) -> bongos_wait_graph_model::Facts {
+    use bongos_wait_graph_model::{Edge, EdgeKind, Facts, ItemRef, Mode};
+    Facts {
+        items: vec![(ItemRef::Task(task.to_string()), task.to_string())],
+        edges: vec![Edge {
+            from: ItemRef::Task(task.to_string()),
+            to,
+            kind: EdgeKind::Capacity,
+            mode: Mode::All,
+            why: String::new(),
+        }],
+    }
+}
+
+/// A lane waiting in a pool, whose arrival is read from the wait graph of `demo`.
+struct GraphSource;
+
+impl LanesSource for GraphSource {
+    fn status(&self, _cx: &App) -> Result<LanesStatus> {
+        let mut lane = lane_status(1, LaneState::Waiting);
+        lane.reason = Some(WaitReason::Pool {
+            name: "gpu".to_string(),
+            detail: String::new(),
+        });
+        lane.task = Some(TaskId::new("usage"));
+        Ok(LanesStatus {
+            phase: Some(DispatcherPhase::Running),
+            table_commit: None,
+            table_wait: None,
+            lanes: vec![lane],
+        })
+    }
+
+    fn arrival(&self, task: &TaskId, cx: &App) -> Option<bongos_work::ItemArrival> {
+        let snapshot = bongos_wait_graph::WaitGraph::snapshot("demo", cx)?;
+        bongos_work::item_arrival(
+            &snapshot,
+            &bongos_wait_graph::ItemRef::Task(task.0.clone()),
+            snapshot.at,
+        )
+    }
+}
+
+// A new snapshot (a pool released, with no lanes event) changes the lane's arrival within one
+// update: the view rebuilds when the graph publishes.
+#[gpui::test]
+async fn the_view_rebuilds_when_the_wait_graph_publishes(cx: &mut TestAppContext) {
+    use bongos_wait_graph_model::Target;
+    let (workspace, cx) = workspace_window(cx).await;
+    let source = Rc::new(GraphFacts(std::cell::RefCell::new(graph_facts(
+        "usage",
+        Target::Never {
+            reason: "the pool is gone".to_string(),
+        },
+    ))));
+    cx.update(|_, cx| {
+        bongos_wait_graph::WaitGraph::init_with_clock(Arc::new(|| 5_000), cx);
+        bongos_wait_graph::WaitGraph::register_source(source.clone(), cx);
+        bongos_wait_graph::WaitGraph::poke("demo", cx);
+    });
+    cx.run_until_parked();
+    let view = open_view_with_clock(
+        Rc::new(GraphSource),
+        clock_at("2026-03-01T10:00:00Z"),
+        &workspace,
+        cx,
+    );
+    cx.run_until_parked();
+    let reason = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            view.rows().unwrap().rows[0].reason.clone().unwrap()
+        })
+    };
+    assert!(reason(cx).contains("cannot arrive"), "{}", reason(cx));
+
+    *source.0.borrow_mut() = graph_facts(
+        "usage",
+        Target::Running {
+            what: "a free slot".to_string(),
+        },
+    );
+    cx.update(|_, cx| bongos_wait_graph::WaitGraph::poke("demo", cx));
+    cx.run_until_parked();
+    let after = reason(cx);
+    assert!(after.contains("will arrive"), "{after}");
+    assert!(!after.contains("cannot arrive"), "{after}");
+}
+
 #[gpui::test]
 async fn the_keys_act_on_the_row_at_point(cx: &mut TestAppContext) {
     use crate::lanes_view::LanesViewCommand;
@@ -623,4 +733,48 @@ async fn a_section_action_runs_the_handler_registered_for_its_name(cx: &mut Test
         assert!(!SectionActions::run("queue: show", "fixes", window, cx));
     });
     assert_eq!(*ran.lock().unwrap(), ["nightly"]);
+}
+
+#[gpui::test]
+async fn explain_on_a_lane_row_asks_for_its_task(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let source = Rc::new(LiveSource {
+        status: std::cell::RefCell::new(working_status("leaf")),
+        changes: Default::default(),
+    });
+    let view = open_view(source, &workspace, cx);
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| view.set_point(0, window, cx));
+    cx.dispatch_action(bongos_wait_graph::Explain);
+    cx.run_until_parked();
+    let key = cx.update(|_, cx| bongos_wait_graph::take_explain_request(cx));
+    assert_eq!(key.as_deref(), Some("task:leaf"));
+}
+
+#[gpui::test]
+async fn explain_on_a_section_row_asks_for_the_item_it_names(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    cx.update(|_, cx| {
+        LanesViewSections::register(
+            Arc::new(PokeSection {
+                pokes: Arc::new(AtomicUsize::new(0)),
+            }),
+            cx,
+        );
+    });
+    let source = Rc::new(LiveSource {
+        status: std::cell::RefCell::new(working_status("leaf")),
+        changes: Default::default(),
+    });
+    let view = open_view(source, &workspace, cx);
+    cx.run_until_parked();
+    // Two lane rows, then the section's row.
+    view.update_in(cx, |view, window, cx| view.set_point(2, window, cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.point(), Some(PointRow::Section(0, 0)));
+    });
+    cx.dispatch_action(bongos_wait_graph::Explain);
+    cx.run_until_parked();
+    let key = cx.update(|_, cx| bongos_wait_graph::take_explain_request(cx));
+    assert_eq!(key.as_deref(), Some("request:1.2/3"));
 }

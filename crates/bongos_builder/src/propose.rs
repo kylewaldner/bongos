@@ -155,6 +155,35 @@ pub(crate) fn propose_on(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    propose_with(
+        crate::context::tool_listed(),
+        task_id,
+        chat_id,
+        workspace,
+        window,
+        cx,
+    );
+}
+
+/// What a chat is asked while the tool is listed: it proposes with the tool, no file is written.
+pub(crate) fn tool_hint(task_id: &str) -> String {
+    format!("Propose the tasks you found with the propose_tasks tool for task {task_id}.")
+}
+
+/// [`propose_on`] with `listed`, whether the catalog lists `propose_tasks`: a chat then only gets
+/// the line naming the tool and no file is written.
+pub(crate) fn propose_with(
+    listed: bool,
+    task_id: String,
+    chat_id: Option<String>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if listed && let Some(chat_id) = chat_id.clone() {
+        paste_text(chat_id, tool_hint(&task_id), None, cx);
+        return;
+    }
     let Some(tree) = bongos_work::ready(workspace, cx) else {
         return;
     };
@@ -214,7 +243,11 @@ impl gpui::Global for LastPaste {}
 /// Pastes the hint of proposal `number` into the chat, never submitted: Kyle adds why and
 /// presses Enter.
 fn paste_hint(chat_id: String, number: u32, path: &Path, cx: &mut Context<Workspace>) {
-    let text = hint(number, path);
+    paste_text(chat_id, hint(number, path), Some(number), cx);
+}
+
+/// Pastes `text` into the chat without submitting it; `number` is the proposal written, if any.
+fn paste_text(chat_id: String, text: String, number: Option<u32>, cx: &mut Context<Workspace>) {
     let options = SendOptions { submit: false };
     #[cfg(test)]
     cx.set_global(LastPaste(chat_id.clone(), text.clone(), options.submit));
@@ -223,13 +256,13 @@ fn paste_hint(chat_id: String, number: u32, path: &Path, cx: &mut Context<Worksp
         if let Err(error) = send.await {
             workspace
                 .update(cx, |workspace, cx| {
-                    show_toast(
-                        workspace,
-                        format!(
+                    let message = match number {
+                        Some(number) => format!(
                             "Wrote proposal {number}, but could not paste into the chat: {error}"
                         ),
-                        cx,
-                    )
+                        None => format!("Could not paste into the chat: {error}"),
+                    };
+                    show_toast(workspace, message, cx)
                 })
                 .ok();
         }

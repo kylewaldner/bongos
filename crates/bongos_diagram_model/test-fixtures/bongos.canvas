@@ -1,0 +1,162 @@
+{
+  "nodes": [
+    {
+      "id": "a1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 320,
+      "height": 120,
+      "color": "4",
+      "text": "# Parse the request\nreads the header",
+      "bongos": {
+        "kind": "function",
+        "code": {
+          "path": "src/server.rs",
+          "startLine": 10,
+          "endLine": 24,
+          "symbol": "parse_request",
+          "snippet": [
+            "fn parse_request(input: &str) -> Request {",
+            "    Request::default()",
+            "}"
+          ],
+          "state": "ok",
+          "proposal": [
+            10,
+            30
+          ],
+          "lang": "rust"
+        },
+        "note": "check the error path",
+        "pinned": true,
+        "author": "claude",
+        "futureField": {
+          "alpha": 1,
+          "beta": [
+            true,
+            null
+          ]
+        }
+      },
+      "customTag": "keep me"
+    },
+    {
+      "id": "a2",
+      "type": "text",
+      "x": 400,
+      "y": -40,
+      "width": 320,
+      "height": 120,
+      "text": "## Handler",
+      "bongos": {
+        "kind": "class",
+        "hunks": {
+          "pr": {
+            "host": "github.com",
+            "number": 12,
+            "owner": "acme",
+            "repo": "widgets"
+          },
+          "head": "0123456789abcdef0123456789abcdef01234567",
+          "hunks": [
+            {
+              "path": "src/handler.rs",
+              "side": "RIGHT",
+              "newStart": 5,
+              "newLen": 9,
+              "context": 3
+            },
+            {
+              "path": "src/handler.rs",
+              "side": "LEFT",
+              "newStart": 40,
+              "newLen": 2
+            }
+          ],
+          "remote": "origin"
+        },
+        "parent": "g1",
+        "collapsed": true,
+        "proposed": true
+      }
+    },
+    {
+      "id": "g1",
+      "type": "group",
+      "x": -20,
+      "y": -80,
+      "width": 800,
+      "height": 300,
+      "label": "Server",
+      "bongos": {}
+    },
+    {
+      "id": "q1",
+      "type": "text",
+      "x": 0,
+      "y": 300,
+      "width": 200,
+      "height": 80,
+      "text": "Jobs",
+      "bongos": {
+        "kind": "widget",
+        "code": {
+          "path": "src/jobs.rs",
+          "startLine": 1,
+          "endLine": 1,
+          "state": "stale"
+        }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "a1",
+      "fromSide": "right",
+      "fromEnd": "none",
+      "toNode": "a2",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "1",
+      "label": "calls",
+      "bongos": {
+        "style": "async",
+        "weight": 3
+      },
+      "routing": "straight"
+    },
+    {
+      "id": "e2",
+      "fromNode": "a2",
+      "toNode": "q1",
+      "bongos": {
+        "style": "pigeon"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Handle a request",
+    "kind": "review",
+    "direction": "down",
+    "generatedFrom": {
+      "workflow": "explain-pr",
+      "run": "run-7",
+      "prompt": "explain the handler",
+      "model": "tiny"
+    },
+    "note": "first draft",
+    "channel": "main",
+    "owner": {
+      "email": "x@example.com",
+      "name": "x"
+    }
+  },
+  "viewport": {
+    "x": 0,
+    "y": 0,
+    "zoom": 1.5
+  }
+}

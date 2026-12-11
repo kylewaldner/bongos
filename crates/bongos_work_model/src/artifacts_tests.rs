@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use crate::artifacts::{
-    artifact_key, merge, note_description, read_task_artifacts, session_context,
-    session_context_in_tree, shared_artifacts,
+    artifact_key, manifest_visibility, merge, note_description, read_task_artifacts,
+    session_context, session_context_in_tree, shared_artifacts,
 };
 use crate::commands::{
     self, Context, NewProject, NewTask, Outcome, artifact_hide, artifact_hide_all, artifact_link,
@@ -164,6 +164,33 @@ fn a_hidden_artifact_never_appears_in_the_shared_list_or_the_session_context() {
         artifact_share(tree, &ctx(), "l1", SECRET_PATH)
     });
     assert!(serialized(&backfill).contains(SECRET_DESCRIPTION));
+}
+
+#[test]
+fn a_task_read_by_the_caller_gets_the_context_a_task_toml_on_disk_would() {
+    let temp = TempDir::new().unwrap();
+    let (_, backfill) = seed(&temp);
+    let read = session_context(&backfill).unwrap();
+    let file = crate::io::read_task(&layout::task_file(&backfill)).unwrap();
+    let given = artifacts::session_context_of(
+        &backfill,
+        layout::task_file(&backfill),
+        &file,
+        Some("Invoicing".to_string()),
+    );
+    assert_eq!(given, read);
+
+    // A task of a new-format project: its files folder holds no `task.toml`, and its file
+    // names another path.
+    let files = temp.path().join("files/l1");
+    fs::create_dir_all(&files).unwrap();
+    assert!(session_context(&files).is_err());
+    let definition = temp.path().join("definitions/tasks/backfill/task.toml");
+    let context = artifacts::session_context_of(&files, definition.clone(), &file, None);
+    assert_eq!(context.goal, "Backfill usage events");
+    assert_eq!(context.task_toml, definition);
+    assert_eq!(context.task_dir, files);
+    assert_eq!(context.worktree, Some(PathBuf::from(WORKTREE)));
 }
 
 #[test]
@@ -507,6 +534,36 @@ fn merge_keeps_the_strictest_duplicate_and_normalizes_paths() {
     assert_eq!(merged.artifacts[0].description, "first");
     assert_eq!(merged.artifacts[0].visibility, Some(Visibility::HumanOnly));
     assert_eq!(merged.artifacts[1].visibility, Some(Visibility::Shared));
+}
+
+#[test]
+fn manifest_visibility_resolves_a_path_as_merge_does() {
+    let manifest = parse_artifacts(
+        "schema = 1\n\
+         [[artifact]]\npath = \"notes/a.md\"\nvisibility = \"shared\"\n\
+         [[artifact]]\npath = \"./notes//a.md\"\nvisibility = \"human-only\"\n\
+         [[artifact]]\npath = \"./notes/b.md\"\nvisibility = \"shared\"\n\
+         [[artifact]]\npath = \"notes/c.md\"\n",
+    )
+    .unwrap();
+    let of = |path: &str, default| manifest_visibility(Some(&manifest), path, default);
+    for path in ["notes/a.md", "./notes/a.md", "notes//a.md"] {
+        assert_eq!(
+            of(path, Visibility::Shared),
+            Visibility::HumanOnly,
+            "{path}"
+        );
+    }
+    assert_eq!(of("notes/b.md", Visibility::HumanOnly), Visibility::Shared);
+    assert_eq!(
+        of("notes/c.md", Visibility::HumanOnly),
+        Visibility::HumanOnly
+    );
+    assert_eq!(of("notes/d.md", Visibility::Shared), Visibility::Shared);
+    assert_eq!(
+        manifest_visibility(None, "prompts.txt", Visibility::HumanOnly),
+        Visibility::Shared
+    );
 }
 
 #[test]

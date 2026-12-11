@@ -1,0 +1,77 @@
+schema = 1
+name = "full PR review"
+description = "Explain a pull request and list its risks as review notes; each part has a toggle"
+start = "gate_explain"
+
+[inputs]
+pr = { type = "text", from = "task.pr" }
+explain = { type = "text", from = "literal:yes", required = false }
+findings = { type = "text", from = "literal:yes", required = false }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "acceptEdits"
+allowed_tools = ["Read", "Write", "Glob", "Grep", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git rev-parse:*)", "Bash(git show:*)"]
+max_turns = 30
+max_cost_usd = 2.0
+max_minutes = 20
+retries = 1
+
+[nodes.gate_explain]
+kind = "program"
+purpose = "Skip the explanation when its toggle says no"
+script = "gate-explain.py"
+language = "python"
+permissions = { commands = [], network = [], mcp = [] }
+output = { run = { type = "choice", values = ["yes", "no"] } }
+routes = [
+  { when = { run = "yes" }, to = "explain" },
+  { when = { run = "no" }, to = "gate_findings" },
+]
+
+[nodes.explain]
+kind = "agent"
+purpose = "Explain the pull request"
+prompt = "explain.md"
+output = { explanation = { type = "path", outcome = "document" } }
+routes = [{ to = "gate_findings_after" }]
+
+[nodes.gate_findings]
+kind = "program"
+purpose = "Skip the findings when its toggle says no"
+script = "gate-findings.py"
+language = "python"
+permissions = { commands = [], network = [], mcp = [] }
+output = { run = { type = "choice", values = ["yes", "no"] } }
+routes = [
+  { when = { run = "yes" }, to = "findings" },
+  { when = { run = "no" }, to = "skipped" },
+]
+
+# The same gate again for the way in through the explanation, where "no" still ends with a document.
+[nodes.gate_findings_after]
+kind = "program"
+purpose = "Skip the findings when their toggle says no"
+script = "gate-findings.py"
+language = "python"
+permissions = { commands = [], network = [], mcp = [] }
+output = { run = { type = "choice", values = ["yes", "no"] } }
+routes = [
+  { when = { run = "yes" }, to = "findings" },
+  { when = { run = "no" }, to = "done" },
+]
+
+[nodes.findings]
+kind = "agent"
+purpose = "List the risks in the pull request as review notes"
+prompt = "findings.md"
+output = { findings = { type = "path", outcome = "document" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+outcomes = ["document"]
+
+[ends.skipped]
+kind = "success"

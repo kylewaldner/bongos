@@ -12,6 +12,7 @@ use bongos_work_model::{
     Kind, LinearState, ResultKind, StackedOn, TaskFile, TaskResult, TodoState, UnblockPoint,
     layout, serialize_task,
 };
+use fs::RealFs;
 use gpui::{App, Task, TestAppContext, UpdateGlobal as _, VisualTestContext, Window};
 use parking_lot::Mutex;
 use settings::{SettingsStore, WorkRepositoryContent};
@@ -22,9 +23,9 @@ use crate::Repository;
 use crate::command_tests::{Harness, Input, dispatch, harness, wait_until};
 use crate::store_tests::{project_toml, write};
 use crate::worktrees::{
-    EXCLUDE_LINE, Layout, Plan, Spot, WORKTREES_DIR, branch_name, common_git_dir,
-    default_or_fallback, ensure_excluded, expand_home, plan, pull_request, remote_names,
-    worktree_spot,
+    EXCLUDE_LINE, Layout, Plan, REVIEW_HEAD_FILE, Spot, WORKTREES_DIR, branch_name, common_git_dir,
+    default_or_fallback, ensure_excluded, expand_home, github_repository, plan, pull_request,
+    remote_names, worktree_spot,
 };
 
 /// Runs git in `dir` with no user or system configuration, and returns its trimmed output.
@@ -581,11 +582,11 @@ fn documents_others_groups_and_gone_worktrees_are_refused() {
 
     assert_eq!(
         refused("doc"),
-        "doc is of kind document; only pr-ship, pr-merge, spike and babysit tasks get a worktree"
+        "doc is of kind document; only pr-ship, pr-merge, spike, babysit and review tasks get a worktree"
     );
     assert_eq!(
         refused("misc"),
-        "misc is of kind other; only pr-ship, pr-merge, spike and babysit tasks get a worktree"
+        "misc is of kind other; only pr-ship, pr-merge, spike, babysit and review tasks get a worktree"
     );
     assert_eq!(
         refused("group"),
@@ -891,4 +892,109 @@ async fn babysit_fetches_the_pr_head_from_the_remote_that_names_its_repository(
     assert_eq!(git(&worktree, &["branch", "--show-current"]), "pr-1");
     assert_eq!(exclude_lines(&real.join(".git")), 1);
     assert!(!harness.has_toast(cx));
+}
+
+#[gpui::test]
+async fn review_fetches_the_pull_ref_into_review_n_and_records_its_head(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, None).await;
+    let harness = &setup.harness;
+    let real = &setup.real;
+    let remotes = real.parent().unwrap().join("remotes");
+    let mirror = remotes.join("acme").join("invoicing.git");
+    std::fs::create_dir_all(&mirror).unwrap();
+    git(&mirror, &["init", "-q", "--bare"]);
+    git(real, &["remote", "add", "mirror", mirror.to_str().unwrap()]);
+    git(real, &["checkout", "-q", "-b", "feature"]);
+    git(real, &["commit", "-q", "--allow-empty", "-m", "pr work"]);
+    let head = git(real, &["rev-parse", "HEAD"]);
+    git(real, &["push", "-q", "mirror", "feature:refs/pull/1/head"]);
+    git(real, &["checkout", "-q", "main"]);
+    git(real, &["branch", "-q", "-D", "feature"]);
+
+    let audit_dir = harness.task_dir(&["audit"]);
+    leaf(&audit_dir, "r1", Kind::Review, |file| {
+        file.goal = "Audit the PR".to_string();
+        file.result = Some(TaskResult {
+            kind: ResultKind::Pr,
+            url: Some("https://github.com/acme/invoicing/pull/1".to_string()),
+            state: Some(bongos_work_model::ResultState::Open),
+            urls: Vec::new(),
+            extra: Default::default(),
+        });
+    });
+    wait_until(cx, "the review task to load", |cx| {
+        harness.tree(cx).task_by_id("r1").is_some()
+    })
+    .await;
+    assert_eq!(
+        harness
+            .file(cx, &["audit"])
+            .todos
+            .iter()
+            .map(|todo| todo.name.as_str())
+            .collect::<Vec<_>>(),
+        ["prepare", "review"]
+    );
+
+    harness.clear_toasts(cx);
+    harness
+        .run_and_wait(cx, "task::Start", &[Input::Pick("audit")])
+        .await;
+    let file = harness.file(cx, &["audit"]);
+    let worktree = central(harness, "audit");
+    assert_eq!(file.branch.as_deref(), Some("review-1"));
+    assert_eq!(file.base, None);
+    assert_eq!(file.worktree, Some(worktree.to_string_lossy().into_owned()));
+    assert_eq!(git(real, &["rev-parse", "review-1"]), head);
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "review-1");
+    assert_eq!(git(real, &["branch", "--list", "pr-1"]), "");
+
+    // The head is recorded in the worktree's own git directory, so `git status` does not see it.
+    let git_dir = worktree.join(git(&worktree, &["rev-parse", "--git-dir"]));
+    let recorded = std::fs::read_to_string(git_dir.join(REVIEW_HEAD_FILE)).unwrap();
+    assert_eq!(recorded.trim(), head);
+    assert!(!worktree.join(REVIEW_HEAD_FILE).exists());
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
+    assert!(!harness.has_toast(cx));
+}
+
+#[gpui::test]
+async fn github_repository_finds_the_repository_by_its_remote(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let temp = TempDir::new().unwrap();
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let (first, second) = (base.join("first"), base.join("second"));
+    for (path, remote) in [
+        (&first, "https://github.com/someone/else.git"),
+        (&second, "git@github.com:acme/invoicing.git"),
+    ] {
+        init_repository(path);
+        git(path, &["remote", "add", "origin", remote]);
+    }
+    let repository = |name: &str, path: &Path| Repository {
+        name: name.to_string(),
+        path: path.to_string_lossy().into_owned(),
+        setup_command: None,
+        merge_is_ship: true,
+        deployments: true,
+        branch_template: "{slug}".to_string(),
+        worktree_root: None,
+    };
+    let repositories = [
+        repository("first", &first),
+        repository("second", &second),
+        repository("missing", &base.join("missing")),
+    ];
+    let fs = Arc::new(RealFs::new(None, cx.executor()));
+
+    let found = github_repository(fs.clone(), &repositories, "ACME/invoicing").await;
+    assert_eq!(found.map(|found| found.name), Some("second".to_string()));
+    let found = github_repository(fs.clone(), &repositories, "someone/else").await;
+    assert_eq!(found.map(|found| found.name), Some("first".to_string()));
+    assert!(
+        github_repository(fs, &repositories, "acme/elsewhere")
+            .await
+            .is_none()
+    );
 }

@@ -30,6 +30,9 @@ mod targets_tests;
 #[cfg(test)]
 mod zoom_tests;
 
+pub use layout::{set_split_flexes, split_flexes};
+pub use split::split_pane;
+
 use bongos_emacs::prefix_arg::{Meaning, declare};
 use gpui::{App, Context, Window};
 use workspace::Workspace;

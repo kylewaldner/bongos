@@ -804,6 +804,18 @@ pub trait Addon: 'static {
         None
     }
 
+    /// Draws the whole header of a buffer in place of the file header (path, breadcrumbs and
+    /// buttons); `None` keeps the file header. The header keeps its height.
+    fn render_buffer_header(
+        &self,
+        _: &ExcerptBoundaryInfo,
+        _: &language::BufferSnapshot,
+        _: &Window,
+        _: &App,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     fn extend_buffer_header_context_menu(
         &self,
         menu: ui::ContextMenu,

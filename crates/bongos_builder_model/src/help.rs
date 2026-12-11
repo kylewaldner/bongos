@@ -16,7 +16,7 @@ format 1
 # Then:
 #   task LABEL: GOAL | id ID | kind KIND | keeps work | drop | state WORD
 #       LABEL is lowercase letters, digits and '-' and unique among its siblings.
-#       KIND is pr-ship, pr-merge, document, spike, babysit or other.
+#       KIND is pr-ship, pr-merge, document, spike, babysit, review or other.
 #       A line with an id is that existing task; a line without one is new.
 #       'state' is printed for reading and changes nothing when edited.
 #   result TEXT              the one result a leaf produces, in words

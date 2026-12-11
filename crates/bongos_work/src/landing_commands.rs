@@ -3,8 +3,13 @@
 //! [`LandingView::command`].
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use bongos_project_repo::{AuthorFilter, EndedState, LandMode};
+use bongos_approvals::pairing::{PAIRING_OFFER, PairingRequest, host_name};
+use bongos_approvals_model::{ApprovalStatement, Tone};
+use bongos_project_repo::{
+    ApprovalVerifiers, AuthorFilter, ChangeRow, EndedState, LandMode, PresignedRefused,
+};
 use bongos_project_repo::{
     ChangeState, HistoryEntry, HistoryFilter, ProjectRepo, ProjectRepositorySettings,
     SplitResolution,
@@ -12,8 +17,8 @@ use bongos_project_repo::{
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use chrono::Utc;
 use gpui::{
-    App, AppContext as _, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, Render, WeakEntity, Window,
+    App, AppContext as _, ClipboardItem, Context, DismissEvent, EventEmitter, FocusHandle,
+    Focusable, KeyDownEvent, Render, WeakEntity, Window,
 };
 use settings::Settings as _;
 use ui::{Label, LabelCommon as _, prelude::*};
@@ -21,6 +26,10 @@ use util::ResultExt as _;
 use workspace::{ModalView, OpenOptions, Workspace};
 
 use crate::actions::project;
+use crate::approval_rows::{
+    ApprovalsByChange, agent_steps_confined, approval_caveat, history_label_with_caveat,
+    read_approvals,
+};
 use crate::commands::{keyboard_author, keyboard_context, show_toast};
 use crate::landing_view::{LandingCommand, LandingView};
 use crate::modals;
@@ -187,6 +196,199 @@ pub(crate) fn execute(
     }
 }
 
+/// Approving `row` needs a signature this machine cannot make: offers to approve by pairing with
+/// a machine that holds the person's key. On yes, the request for `statement` is made, its line
+/// copied, and the response asked for. Declining writes nothing.
+pub(crate) fn offer_pairing(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    statement: ApprovalStatement,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    modals::pick(
+        workspace,
+        PAIRING_OFFER,
+        vec!["Yes, approve by pairing".to_string(), "No".to_string()],
+        1,
+        Box::new(move |choice, workspace, window, cx| {
+            if choice != 0 {
+                return;
+            }
+            let request = match PairingRequest::new(statement, &host_name()) {
+                Ok(request) => request,
+                Err(error) => {
+                    return show_toast(workspace, format!("Cannot pair: {error}"), cx);
+                }
+            };
+            start_pairing(repo, row, request, workspace, window, cx);
+        }),
+        window,
+        cx,
+    );
+}
+
+/// How many times one response is sent before the person is asked to approve again: a send
+/// that keeps failing is not a transient failure.
+const MAX_PAIRING_SENDS: u32 = 3;
+
+/// Copies `request`'s line and asks for its response.
+fn start_pairing(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    request: PairingRequest,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(request.line().to_string()));
+    ask_pairing_response(
+        repo,
+        row,
+        Rc::new(request),
+        String::new(),
+        0,
+        workspace,
+        window,
+        cx,
+    );
+}
+
+/// Shows the pairing `request`'s code and line and asks for the response, starting with
+/// `initial`, after `sends` failed sends of it. A response is taken only when it answers the
+/// request and verifies against the trusted approvers; it is then sent as the person's signed
+/// approval. A send that fails for a transient reason asks again with the same response, so
+/// nothing has to be signed twice, up to [`MAX_PAIRING_SENDS`] sends. A response refused because
+/// the request is too old makes a new request (a new date and code) to sign; any other refusal
+/// ends the pairing.
+fn ask_pairing_response(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    request: Rc<PairingRequest>,
+    initial: String,
+    sends: u32,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(trusted) = ApprovalVerifiers::get() else {
+        return show_toast(
+            workspace,
+            "Cannot pair: this process has no trusted approvers to verify against".to_string(),
+            cx,
+        );
+    };
+    let title = format!(
+        "Code {}. On the machine with your key run project: confirm pairing with this request \
+         (copied): {} Then paste its response here",
+        request.code(),
+        request.line()
+    );
+    let check: modals::Check = {
+        let request = request.clone();
+        let trusted = trusted.clone();
+        Rc::new(move |text: &str| {
+            if text.is_empty() {
+                return Err("Paste the response line (bar1...)".to_string());
+            }
+            request
+                .accept(text, &*trusted)
+                .map(|_| "Approve by pairing (weaker verification)".to_string())
+                .map_err(|error| error.to_string())
+        })
+    };
+    modals::ask_checked(
+        workspace,
+        title,
+        &initial,
+        check,
+        Box::new(move |line, workspace, window, cx| {
+            let signed = match request.accept(&line, &*trusted) {
+                Ok(signed) => signed,
+                Err(error) => return show_toast(workspace, format!("{error}"), cx),
+            };
+            let ctx = keyboard_context(window, cx);
+            cx.spawn_in(window, async move |workspace, cx| {
+                match repo
+                    .approve_presigned(&row.change_id, ctx, signed, now())
+                    .await
+                {
+                    Ok(approval) => {
+                        let message = format!(
+                            "Approved change {} on {} at {} ({}) by pairing, with weaker verification",
+                            row.change_id,
+                            row.branch,
+                            short_commit(&approval.commit),
+                            approval.name
+                        );
+                        toast_error(&workspace, message, cx);
+                    }
+                    Err(error) => {
+                        let refused = error.downcast_ref::<PresignedRefused>().cloned();
+                        workspace
+                            .update_in(cx, |workspace, window, cx| match refused {
+                                Some(PresignedRefused::Expired { .. }) => {
+                                    match request.renewed(now()) {
+                                        Ok(renewed) => {
+                                            show_toast(
+                                                workspace,
+                                                "The pairing request is too old to be taken; a \
+                                                 new one was made and copied, confirm it again"
+                                                    .to_string(),
+                                                cx,
+                                            );
+                                            start_pairing(repo, row, renewed, workspace, window, cx);
+                                        }
+                                        Err(error) => show_toast(
+                                            workspace,
+                                            format!("Cannot pair: {error}"),
+                                            cx,
+                                        ),
+                                    }
+                                }
+                                Some(refused) => show_toast(
+                                    workspace,
+                                    format!("The paired approval was refused: {refused}"),
+                                    cx,
+                                ),
+                                None if sends + 1 >= MAX_PAIRING_SENDS => show_toast(
+                                    workspace,
+                                    format!(
+                                        "Sending the paired approval failed {MAX_PAIRING_SENDS} \
+                                         times: {error:#}. Approve the change again to pair anew"
+                                    ),
+                                    cx,
+                                ),
+                                None => {
+                                    show_toast(
+                                        workspace,
+                                        format!("Sending the paired approval failed: {error:#}"),
+                                        cx,
+                                    );
+                                    ask_pairing_response(
+                                        repo,
+                                        row,
+                                        request,
+                                        line,
+                                        sends + 1,
+                                        workspace,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })
+                            .log_err();
+                    }
+                }
+            })
+            .detach();
+        }),
+        window,
+        cx,
+    );
+}
+
 /// `project: resolve split`: asks how, then resolves with the person at the keyboard.
 fn resolve_split(
     repo: ProjectRepo,
@@ -259,6 +461,10 @@ fn revert_change(
             if choice != 0 {
                 return;
             }
+            if repo.works_through_host() {
+                revert_through_host(repo, change_id, window, cx);
+                return;
+            }
             let author = keyboard_author(window, cx);
             let making = {
                 let repo = repo.clone();
@@ -289,14 +495,53 @@ fn revert_change(
     );
 }
 
+/// The revert of `change_id` when another process holds the project's writer: that process makes
+/// the revert and lands it, and this window approves the landing for the person at the keyboard.
+fn revert_through_host(
+    repo: ProjectRepo,
+    change_id: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let ctx = keyboard_context(window, cx);
+    let reverting =
+        cx.background_spawn(async move { repo.revert_through_host(&change_id, ctx, now()).await });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let message = match reverting.await {
+            Ok(revert_id) => format!("Reverting: the change {revert_id} undoes it and is landing"),
+            Err(error) => format!("{error:#}"),
+        };
+        toast_error(&workspace, message, cx);
+    })
+    .detach();
+}
+
 fn show_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     with_repo(workspace, window, cx, |repo, _, window, cx| {
         let stale_days = ProjectRepositorySettings::get_global(cx).stale_after_days;
         let reading = repo.clone();
-        let listing = cx.background_spawn(async move { reading.change_listing().await });
+        let read_at = now();
+        let agent_steps = agent_steps_confined(cx);
+        let listing = cx.background_spawn(async move {
+            let listing = reading.change_listing().await?;
+            let ids = listing
+                .changes
+                .iter()
+                .map(|listed| listed.row.change_id.clone())
+                .collect::<Vec<_>>();
+            let approvals = read_approvals(&reading, ids, read_at).await;
+            let warning = bongos_approvals::verify_view::landing_warning(
+                paths::data_dir(),
+                &reading.location().id,
+            );
+            let caveat = approval_caveat(agent_steps);
+            anyhow::Ok((listing, approvals, warning, caveat))
+        });
         cx.spawn_in(window, async move |workspace, cx| match listing.await {
-            Ok(listing) => {
-                let view = LandingView::build(&listing, now(), stale_days);
+            Ok((listing, approvals, warning, caveat)) => {
+                let view = LandingView::build(&listing, now(), stale_days)
+                    .with_approvals_and_caveat(&approvals, caveat)
+                    .with_verify_warning(warning);
                 let opened = workspace.update_in(cx, |workspace, window, cx| {
                     let weak = cx.entity().downgrade();
                     modals::show(workspace, window, cx, |window, cx| {
@@ -336,6 +581,11 @@ impl LandingModal {
             repo,
             workspace,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view(&self) -> &LandingView {
+        &self.view
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,11 +653,17 @@ impl Render for LandingModal {
                         .when(selected, |this| {
                             this.bg(cx.theme().colors().element_selected)
                         })
+                        .gap_1()
                         .child(Label::new(row.text.clone()).color(if selected {
                             Color::Default
                         } else {
                             Color::Muted
-                        })),
+                        }))
+                        .children(
+                            row.approvers
+                                .iter()
+                                .map(|line| Label::new(line.shown()).color(tone_color(line.tone))),
+                        ),
                 );
             }
         }
@@ -428,6 +684,17 @@ impl Render for LandingModal {
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
+    }
+}
+
+/// The theme color an approver line of `tone` is drawn in, so an unverified approval never looks
+/// like a verified one.
+pub(crate) fn tone_color(tone: Tone) -> Color {
+    match tone {
+        Tone::Normal => Color::Default,
+        Tone::Warning => Color::Warning,
+        Tone::Error => Color::Error,
+        Tone::Muted => Color::Muted,
     }
 }
 
@@ -470,6 +737,25 @@ pub(crate) fn history_label(entry: &HistoryEntry) -> String {
         entry.subject,
         entry.author.name
     )
+}
+
+/// The labels of `entries`, each with its approvers as the landing view shows them, with the
+/// caveat of `approval_rows::approval_caveat`.
+pub(crate) fn history_labels_with_caveat(
+    entries: &[HistoryEntry],
+    approvals: &ApprovalsByChange,
+    caveat: Option<&str>,
+) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| {
+            history_label_with_caveat(
+                &history_label(entry),
+                approvals.get(&entry.change_id),
+                caveat,
+            )
+        })
+        .collect()
 }
 
 fn show_history(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -567,14 +853,24 @@ fn pick_entry(
     + 'static,
 ) {
     let reading = repo.clone();
-    let history =
-        cx.background_spawn(async move { reading.change_history(&filter, Utc::now()).await });
+    let agent_steps = agent_steps_confined(cx);
+    let history = cx.background_spawn(async move {
+        let at = Utc::now();
+        let entries = reading.change_history(&filter, at).await?;
+        let ids = entries
+            .iter()
+            .map(|entry| entry.change_id.clone())
+            .collect::<Vec<_>>();
+        let approvals = read_approvals(&reading, ids, at).await;
+        let caveat = approval_caveat(agent_steps);
+        anyhow::Ok((entries, approvals, caveat))
+    });
     cx.spawn_in(window, async move |workspace, cx| match history.await {
-        Ok(entries) if entries.is_empty() => {
+        Ok((entries, _, _)) if entries.is_empty() => {
             toast_error(&workspace, "No change matches".to_string(), cx)
         }
-        Ok(entries) => {
-            let labels = entries.iter().map(history_label).collect();
+        Ok((entries, approvals, caveat)) => {
+            let labels = history_labels_with_caveat(&entries, &approvals, caveat);
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     modals::pick(

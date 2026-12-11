@@ -1,0 +1,21 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "title": "Retry failed invoice exports",
+        "state": "OPEN",
+        "isDraft": false,
+        "author": { "login": "octo-dev" },
+        "body": "Retries exports.",
+        "baseRefName": "main",
+        "headRef": "feature/retry-exports",
+        "headRefOid": "3f2c1a9b8e7d6c5b4a39281706f5e4d3c2b1a090",
+        "isCrossRepository": false,
+        "labels": { "nodes": [] },
+        "reviewRequests": { "nodes": [] },
+        "closingIssuesReferences": { "nodes": [] },
+        "commits": { "nodes": [ { "commit": { "statusCheckRollup": null } } ] }
+      }
+    }
+  }
+}

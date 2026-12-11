@@ -44,6 +44,7 @@ which.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_project_repo = { workspace = true, features = ["test-support"] }
 async-task.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

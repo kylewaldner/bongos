@@ -266,6 +266,17 @@ impl WaitTracking {
         self.due.insert(lane);
     }
 
+    /// Queues `lane` for the next pass, as [`Self::mark_due`] does; returns whether it was not
+    /// queued already, so a request for a queued lane merges with the one queued.
+    pub(crate) fn request(&mut self, lane: LaneId) -> bool {
+        self.due.insert(lane)
+    }
+
+    /// Whether a lane is queued for the next pass.
+    pub(crate) fn has_due(&self) -> bool {
+        !self.due.is_empty()
+    }
+
     fn next_seq(&mut self) -> u64 {
         self.seq += 1;
         self.seq

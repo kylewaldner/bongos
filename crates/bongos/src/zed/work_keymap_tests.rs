@@ -42,6 +42,7 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w g l", "project::Land"),
     ("ctrl-c w g c", "project::Check"),
     ("ctrl-c w g A", "project::Approve"),
+    ("ctrl-c w g V", "project::VerifyApprovals"),
     ("ctrl-c w g h", "project::ShowHistory"),
     ("ctrl-c w g r", "project::Revert"),
     ("ctrl-c w g v", "project::ShowChanges"),
@@ -100,6 +101,12 @@ const UNBOUND: &[&str] = &[
     "project::ResolveSplit",
     "project::RestoreFrom",
     "project::ConvertAll",
+    "project::ShowApprovalKey",
+    "project::TrustApprovalKey",
+    "project::EnrollApprovalKey",
+    "project::ReEnrollApprovalRoot",
+    "project::RetireApprovalKey",
+    "project::ConfirmPairing",
 ];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> (Keymap, Vec<KeyBinding>) {
@@ -446,6 +453,7 @@ const REPOSITORY_KEYS: &[(&str, &str)] = &[
     ("c", "project::Check"),
     ("v", "project::ShowChanges"),
     ("A", "project::Approve"),
+    ("V", "project::VerifyApprovals"),
     ("k", "project::Abandon"),
     ("h", "project::ShowHistory"),
     ("r", "project::Revert"),

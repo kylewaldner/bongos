@@ -91,6 +91,10 @@ fn needs_you_with<R: Runner>(
 ) -> Vec<NeedsYou> {
     let mut found = Vec::new();
     for run in lifecycle.shown_active_runs() {
+        // A test-mode run asks nothing of anyone.
+        if lifecycle.is_test_run(&run) {
+            continue;
+        }
         let (Some(state), Some(task)) =
             (lifecycle.shown_state(&run), lifecycle.shown_task_of(&run))
         else {
@@ -232,17 +236,34 @@ pub struct GateToast;
 /// Hands one engine event on: the toasts it earns, and the status item's refresh.
 fn on_event(engine: &WorkflowEngine, event: &WorkflowEvent, cx: &mut App) {
     let WorkflowEvent::Changed { run, .. } = event;
-    let state = engine.lifecycle().state(run);
-    if let Some(state) = state {
-        let notices = cx
-            .default_global::<AnnouncedGlobal>()
-            .0
-            .notices(run, &state);
-        for notice in notices {
-            deliver(notice, cx);
-        }
+    let notices = {
+        let lifecycle = engine.lifecycle();
+        run_notices(
+            &lifecycle,
+            &mut cx.default_global::<AnnouncedGlobal>().0,
+            run,
+        )
+    };
+    for notice in notices {
+        deliver(notice, cx);
     }
     status_item::changed(cx);
+}
+
+/// The toasts run `run` of `lifecycle` earns now ([`Announced::notices`]); none for a test-mode
+/// run, which sends no notification of any kind.
+pub fn run_notices<R: Runner>(
+    lifecycle: &Lifecycle<R>,
+    announced: &mut Announced,
+    run: &str,
+) -> Vec<Notice> {
+    if lifecycle.is_test_run(run) {
+        return Vec::new();
+    }
+    match lifecycle.state(run) {
+        Some(state) => announced.notices(run, &state),
+        None => Vec::new(),
+    }
 }
 
 /// Registers the `workflows` needs-you source over `engine` and the toasts.

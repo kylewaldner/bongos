@@ -1038,6 +1038,20 @@ async fn a_job_records_the_unattended_choice_and_its_source(cx: &mut TestAppCont
     );
 }
 
+// The project default comes from the seam the app fills, for the lane's job and the dispatcher.
+#[gpui::test]
+async fn a_job_takes_the_unattended_project_default_from_the_seam(cx: &mut TestAppContext) {
+    let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| bongos_workflow::ProjectUnattended::set(|_, _| false, cx));
+    let _started = start(&harness, start_request(), cx).await;
+    let off = Some(UnattendedChoice {
+        value: false,
+        source: UnattendedSource::Project,
+    });
+    assert_eq!(harness.engine.jobs.borrow()[0].0.unattended, off);
+    assert_eq!(harness.engine.dispatcher_starts.borrow()[0].unattended, off);
+}
+
 // A task depending on an unfinished task is never picked; finishing it makes it the next pick.
 #[gpui::test]
 async fn a_task_waiting_on_an_unfinished_task_is_picked_once_it_finishes(cx: &mut TestAppContext) {

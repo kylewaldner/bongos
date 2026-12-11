@@ -1198,3 +1198,120 @@ fn an_abandon_just_before_the_state_transaction_is_refused_and_one_already_commi
         None
     );
 }
+
+fn meta_with_body(body: &str) -> ChangeMeta {
+    let mut meta = ChangeMeta::new("Fix the build", Author::workflow("run 7"));
+    meta.body = body.to_string();
+    meta
+}
+
+#[test]
+fn a_compatibility_line_becomes_the_mark_and_leaves_the_body() {
+    let mut meta = meta_with_body(
+        "Rewrites the prompt.\nCompatibility: safe to run beside the old version, only the prompt changes\n",
+    );
+    crate::take_compatibility_line(&mut meta);
+    assert_eq!(meta.body, "Rewrites the prompt.");
+    assert_eq!(
+        meta.compatibility,
+        Some(CompatibilityMark {
+            safe: true,
+            reason: "only the prompt changes".to_string(),
+        })
+    );
+
+    let mut meta = meta_with_body(
+        "Compatibility: safe to run beside the old version, first\nMore text.\nCompatibility: needs every lane stopped, the lane table changes.",
+    );
+    crate::take_compatibility_line(&mut meta);
+    // Only the last line that states a mark is taken.
+    assert_eq!(
+        meta.body,
+        "Compatibility: safe to run beside the old version, first\nMore text."
+    );
+    assert_eq!(
+        meta.compatibility,
+        Some(CompatibilityMark {
+            safe: false,
+            reason: "the lane table changes.".to_string(),
+        })
+    );
+}
+
+#[test]
+fn a_malformed_compatibility_line_stays_in_the_body_and_the_change_is_unmarked() {
+    for line in [
+        "Compatibility: safe to run beside the old version,",
+        "Compatibility: safe to run beside the old version,   ",
+        "compatibility: safe to run beside the old version, lower case",
+        "Compatibility: Safe to run beside the old version, other case",
+        "Compatibility: safe, no phrase",
+        "Compatibility: needs every lane stopped, two sentences. Here is the second",
+    ] {
+        let body = format!("Text.\n{line}");
+        let mut meta = meta_with_body(&body);
+        crate::take_compatibility_line(&mut meta);
+        assert_eq!(meta.body, body, "{line}");
+        assert_eq!(meta.compatibility, None, "{line}");
+    }
+}
+
+#[test]
+fn a_mark_already_given_is_kept_and_the_line_stays() {
+    let body = "Compatibility: needs every lane stopped, the queue format changes";
+    let mut meta = meta_with_body(body);
+    meta.compatibility = Some(CompatibilityMark {
+        safe: true,
+        reason: "given".to_string(),
+    });
+    crate::take_compatibility_line(&mut meta);
+    assert_eq!(meta.body, body);
+    assert_eq!(meta.compatibility.unwrap().reason, "given");
+}
+
+fn land_with_body(body: &str) -> String {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let mut author = Author::workflow("run 41 step rebalance");
+    author.run = Some("41".to_string());
+    let copy = new_copy(&repo, "amber-otter-0002", &author);
+    add_task(&copy, "alpha", "a1");
+    let mut meta = ChangeMeta::new("Add alpha", author);
+    meta.body = body.to_string();
+    let request = LandRequest {
+        meta,
+        mode: LandMode::Land,
+    };
+    landed(block_on(land_as(&repo, &copy.change_id, request, start())).unwrap());
+    run_git(&repo, &["log", "-1", "--format=%B", "main"])
+}
+
+#[test]
+fn a_landed_compatibility_line_is_the_trailer_and_not_the_body() {
+    let message = land_with_body(
+        "One new leaf.\nCompatibility: safe to run beside the old version, adds a task only",
+    );
+    assert!(
+        message.starts_with("Add alpha\n\nOne new leaf.\n\n"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("Compatibility: safe to run beside"),
+        "{message}"
+    );
+    assert_eq!(
+        trailer(&message, "Bongos-Compatibility").as_deref(),
+        Some("safe; adds a task only")
+    );
+}
+
+#[test]
+fn a_landed_malformed_compatibility_line_stays_and_the_change_is_unmarked() {
+    let message =
+        land_with_body("One new leaf.\nCompatibility: safe to run beside the old version,");
+    assert!(
+        message.contains("Compatibility: safe to run beside the old version,"),
+        "{message}"
+    );
+    assert_eq!(trailer(&message, "Bongos-Compatibility"), None);
+}

@@ -1,0 +1,4 @@
+use = "starved"
+watches = "project"
+severity = "alert"
+to = "person"

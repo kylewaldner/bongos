@@ -1,0 +1,312 @@
+//! Unattended runs for bongos: runs that wait out usage limits and environment problems and carry
+//! on without a person.
+
+#[cfg(test)]
+mod decision_command_tests;
+#[cfg(test)]
+mod decisions_tests;
+#[cfg(test)]
+mod env_tests;
+#[cfg(test)]
+mod inbox_bridge_tests;
+#[cfg(test)]
+mod judge_tests;
+#[cfg(test)]
+mod lane_waits_tests;
+#[cfg(test)]
+mod ledger_tests;
+#[cfg(test)]
+mod ledger_view_tests;
+#[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
+mod prereq_waits_tests;
+#[cfg(test)]
+mod routing_tests;
+#[cfg(test)]
+mod run_checks_project_tests;
+#[cfg(test)]
+mod run_checks_tests;
+#[cfg(test)]
+mod samples_tests;
+#[cfg(test)]
+mod settings_tests;
+#[cfg(test)]
+mod start_refusal_tests;
+#[cfg(test)]
+mod summary_choice_tests;
+#[cfg(test)]
+mod texts_tests;
+#[cfg(test)]
+mod trigger_waits_tests;
+#[cfg(test)]
+mod usage_waits_tests;
+#[cfg(test)]
+mod wait_command_tests;
+#[cfg(test)]
+mod wait_graph_runs_tests;
+#[cfg(test)]
+mod wait_keeping_tests;
+#[cfg(test)]
+mod wait_participant_tests;
+#[cfg(test)]
+mod waiting_tests;
+
+use std::rc::Rc;
+
+use bongos_workflow::{EngineRoots, OnRefusal, StartRefusalPolicy};
+use bongos_workflow_model::Failure;
+use bongos_workflow_model::record::RunToml;
+
+use bongos_engine_host::{WriterParticipant as _, WriterParticipants};
+use bongos_work::OpenProjectRepos;
+use gpui::{App, Global};
+use settings::{Settings as _, SettingsStore};
+
+pub mod decision_command;
+pub mod decisions;
+pub mod engine_waits;
+pub mod env;
+pub mod inbox_bridge;
+pub mod judge;
+pub mod lane_waits;
+pub mod ledger;
+pub mod ledger_modes;
+pub mod ledger_view;
+pub mod mounts;
+pub mod participant;
+pub mod policy;
+pub mod prereq_waits;
+pub mod progress_report;
+pub mod project_default;
+pub mod routing;
+pub mod routing_command;
+pub mod run_checks;
+pub mod samples;
+pub mod summary_choice;
+pub mod texts;
+pub mod throughput_command;
+pub mod trigger_waits;
+pub mod unattended_settings;
+pub mod usage_waits;
+pub mod wait_command;
+pub mod wait_graph_runs;
+pub mod wait_keeping;
+pub mod waiting;
+
+pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
+pub use decisions::{
+    DecisionStore, DecisionsExporter, OverturnChange, OverturnedDecisionHook, Overturner,
+    land_overturn, overturn,
+};
+pub use engine_waits::EngineWaits;
+pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
+pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
+pub use ledger::{Ledger, LedgerExporter, LedgerParticipant, Rebuild, open_jobs, open_waits};
+pub use ledger_view::{LedgerSource, LedgerView, LedgerViewCommand, StoreLedger, show_ledger_view};
+pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
+pub use prereq_waits::{
+    ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
+    WaitInfo,
+};
+pub use progress_report::{ProgressInput, ProgressInputs, ProgressReport};
+pub use routing::{RoutingSource, RoutingSources, RoutingTables};
+pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
+pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
+pub use unattended_settings::{RoutingSettings, SamplerSetting, UnattendedRunsSettings};
+pub use usage_waits::{
+    CliProber, LimitFiles, ProbeResult, UsageCoordinator, UsageGate, UsageProber, UsageWaits,
+};
+pub use wait_command::{
+    ProbeNow, WAIT_NAMESPACE, WaitCommand, action_types, init_palette, register,
+};
+pub use wait_keeping::{LongRow, NoticeRow, ReleasedRow, WaitKeeper};
+pub use waiting::{DecisionFilter, open_waiting, sync_environment_waits};
+
+/// What this process set up.
+#[derive(Default)]
+struct Registration {
+    /// The writer participant, once `unattended_runs.enabled` turned on.
+    participant: Option<UnattendedParticipant>,
+    /// Whether the waits of runs are followed as they start.
+    observing: bool,
+    /// Whether the decisions store, its exporter and its approval hook are registered.
+    decisions: bool,
+    /// Whether the `policy` definition folder and the `[policy]` check are registered.
+    policy: bool,
+    /// Whether the checks of a success end and its judge are registered.
+    checks: bool,
+    /// Whether the ledger's feed, exporter and writer participant are registered.
+    ledger: bool,
+    /// Whether the wait graph's source of run facts is registered.
+    wait_graph: bool,
+}
+
+impl Global for Registration {}
+
+/// Whether `unattended_runs.enabled` is on.
+pub fn is_enabled(cx: &App) -> bool {
+    UnattendedRunsSettings::try_get(cx).is_some_and(|settings| settings.enabled)
+}
+
+/// The writer participant of this process, once `unattended_runs.enabled` turned on.
+pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
+    cx.try_global::<Registration>()
+        .and_then(|registration| registration.participant.clone())
+}
+
+/// Registers the unattended runs settings, the choice of what a refused start becomes, the
+/// handler of lane waits, the `cleanup` hook point and the `wait` host command (which refuses
+/// while the setting is off), and the environment handler and the writer participant once
+/// `unattended_runs.enabled` is on.
+pub fn init(cx: &mut App) {
+    UnattendedRunsSettings::register(cx);
+    StartRefusalPolicy::set(start_refusal, cx);
+    project_default::register(cx);
+    routing::register(cx);
+    summary_choice::register(cx);
+    ledger_modes::register(cx);
+    lane_waits::register(cx);
+    prereq_waits::register(cx);
+    bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
+    wait_command::register_host_command(cx);
+    decision_command::register_host_command(cx);
+    inbox_bridge::register_actions(cx);
+    throughput_command::declare_prefix(cx);
+    progress_report::declare_prefix(cx);
+    sync_registration(cx);
+    cx.observe_global::<SettingsStore>(sync_registration)
+        .detach();
+    sync_wait_graph(cx);
+    cx.observe_global::<SettingsStore>(sync_wait_graph).detach();
+}
+
+fn sync_wait_graph(cx: &mut App) {
+    let mut registered = cx.default_global::<Registration>().wait_graph;
+    wait_graph_runs::sync(&mut registered, cx);
+    cx.default_global::<Registration>().wait_graph = registered;
+}
+
+fn sync_registration(cx: &mut App) {
+    if !is_enabled(cx) {
+        return;
+    }
+    let settings = UnattendedRunsSettings::get_global(cx).clone();
+    if !cx.default_global::<Registration>().decisions {
+        cx.default_global::<Registration>().decisions = true;
+        decisions::register(cx);
+    }
+    if !cx.default_global::<Registration>().policy {
+        cx.default_global::<Registration>().policy = true;
+        policy::register(cx);
+    }
+    if !cx.default_global::<Registration>().checks {
+        cx.default_global::<Registration>().checks = true;
+        run_checks::register(CheckSources::system(), cx);
+        judge::register(cx);
+    }
+    if !cx.default_global::<Registration>().ledger {
+        cx.default_global::<Registration>().ledger = true;
+        ledger::register(cx);
+    }
+    let schedule = settings.usage;
+    match usage_waits::coordinator(cx) {
+        Some(coordinator) => coordinator.set_schedule(schedule),
+        None => {
+            let files = LimitFiles::new(unattended_dir(cx));
+            let prober = Rc::new(CliProber {
+                dir: files.dir().to_path_buf(),
+            });
+            let coordinator = UsageCoordinator::new(files, prober, usage_waits::system_clock());
+            coordinator.set_schedule(schedule);
+            usage_waits::install(coordinator, cx);
+        }
+    }
+    match env::handler(cx) {
+        Some(handler) => handler.refresh(cx),
+        None => env::install(EnvironmentHandler::system(), cx),
+    }
+    if wait_keeping::keeper(cx).is_none() {
+        wait_keeping::install(WaitKeeper::system(), cx);
+    }
+    if trigger_waits::trigger_waits(cx).is_none() {
+        trigger_waits::install(TriggerWaits::system(), cx);
+    }
+    if prereq_waits::prereq_waits(cx).is_none() {
+        prereq_waits::install(PrereqWaits::system(), cx);
+    }
+    observe_run_waits(cx);
+    if let Some(participant) = participant(cx) {
+        participant.set_interval(settings.recheck);
+        return;
+    }
+    register_participant(
+        UnattendedParticipant::new(Rc::new(EngineWaits), settings.recheck),
+        cx,
+    );
+}
+
+/// Keeps each run's environment and prerequisite waits as they start (their releasable pools go
+/// at once and the first notice is sent) and resolves its prerequisite waits again, once per
+/// process.
+fn observe_run_waits(cx: &mut App) {
+    let registration = cx.default_global::<Registration>();
+    if registration.observing {
+        return;
+    }
+    registration.observing = true;
+    bongos_workflow::WorkflowEngine::observe(cx, |event, cx| {
+        let bongos_workflow::WorkflowEvent::Changed { run, .. } = event;
+        let run = run.clone();
+        // After the engine's publish: the pools see the finished node's holds first.
+        cx.defer(move |cx| {
+            if wait_graph_runs::enabled(cx)
+                && let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>().cloned()
+                && let Some(project) = engine.run_project_id(&run)
+            {
+                wait_graph_runs::poke(&project, cx);
+            }
+            if is_enabled(cx) {
+                ledger::run_changed(&run, cx);
+                engine_waits::keep_run(&run, cx);
+                prereq_waits::run_changed(&run, cx);
+            }
+        });
+    });
+}
+
+/// Registers `participant` as this process's writer participant of unattended runs, and starts
+/// it for every project this process already holds the writer of.
+pub fn register_participant(participant: UnattendedParticipant, cx: &mut App) {
+    cx.default_global::<Registration>().participant = Some(participant.clone());
+    WriterParticipants::register(Rc::new(participant.clone()), cx);
+    let writers: Vec<String> = OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .filter(|repo| repo.state().and_then(|state| state.writer()).is_some())
+        .map(|repo| repo.location().id.clone())
+        .collect();
+    for project in writers {
+        participant.started(&project, cx);
+    }
+}
+
+/// `<data dir>/unattended`: the directory of the machine-wide usage-limit records. The data
+/// directory is the engine's ([`EngineRoots`] when set, as tests do).
+pub fn unattended_dir(cx: &App) -> std::path::PathBuf {
+    let data_dir = cx
+        .try_global::<EngineRoots>()
+        .map(|roots| roots.data_dir.clone())
+        .unwrap_or_else(|| paths::data_dir().clone());
+    data_dir.join("unattended")
+}
+
+/// A run the start preflight refused waits on the environment while unattended runs are on, so
+/// it goes on by itself once the environment is fixed; off, it ends as before.
+fn start_refusal(_run: &RunToml, _failure: &Failure, cx: &App) -> OnRefusal {
+    if UnattendedRunsSettings::get_global(cx).enabled {
+        OnRefusal::Wait
+    } else {
+        OnRefusal::End
+    }
+}

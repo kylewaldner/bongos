@@ -682,6 +682,10 @@ pub struct AppTriggerHost {
 }
 
 impl TriggerHost for AppTriggerHost {
+    fn project_unattended(&self, cx: &App) -> bool {
+        bongos_workflow::ProjectUnattended::choice(&self.project, cx).value
+    }
+
     fn project_repository(&self, name: Option<&str>, cx: &App) -> Option<PathBuf> {
         let inputs = LocationInputs::from_app(&self.project, cx).ok()?;
         match name {

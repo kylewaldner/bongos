@@ -7,7 +7,7 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use bongos_emacs::meanings::{COUNT_FIELDS, IGNORED, REDIRECTS};
+use bongos_emacs::meanings::{COUNT_FIELDS, COUNT_ONLY, IGNORED, REDIRECTS};
 use bongos_emacs::prefix_arg;
 use editor::{Addon, Editor};
 use gpui::{
@@ -33,6 +33,7 @@ fn all_names() -> Vec<&'static str> {
     for (name, _) in COUNT_FIELDS {
         names.push(name);
     }
+    names.extend(COUNT_ONLY);
     names.extend(IGNORED);
     names.sort_unstable();
     names.dedup();

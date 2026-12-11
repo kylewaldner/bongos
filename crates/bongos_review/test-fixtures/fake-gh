@@ -1,0 +1,55 @@
+#!/bin/sh
+# A stand-in for the GitHub CLI in tests. A test copies it into a directory of its own and
+# controls it with files next to the copy:
+#   mode     what to do: ok, logged-out, sleep or barrier
+#   answer   what to print in mode ok and barrier
+# Every run appends its arguments (one per line, then a line "--end--") to args.log, its standard
+# input to stdin.log, its process id to pids.log, and GH_HOST (or "unset") to env.log.
+dir=$(dirname "$0")
+mode=$(cat "$dir/mode")
+
+{
+  for arg in "$@"; do
+    printf '%s\n' "$arg"
+  done
+  printf '%s\n' '--end--'
+} >> "$dir/args.log"
+cat >> "$dir/stdin.log"
+printf '%s\n' "$$" >> "$dir/pids.log"
+printf '%s\n' "${GH_HOST-unset}" >> "$dir/env.log"
+
+case "$mode" in
+  ok)
+    cat "$dir/answer"
+    exit 0
+    ;;
+  logged-out)
+    echo "You are not logged into any GitHub hosts. To log in, run: gh auth login" >&2
+    exit 1
+    ;;
+  sleep)
+    # Record the process id once it is complete, then become the sleeping process.
+    printf '%s\n' "$$" > "$dir/sleeping.tmp"
+    mv "$dir/sleeping.tmp" "$dir/sleeping.pid"
+    exec sleep 600
+    ;;
+  barrier)
+    # Wait until two runs are alive at once, giving up after about a minute.
+    : > "$dir/arrived.$$"
+    tries=0
+    while [ "$(ls "$dir" | grep -c '^arrived\.')" -lt 2 ]; do
+      tries=$((tries + 1))
+      if [ "$tries" -gt 600 ]; then
+        echo "the other run never arrived" >&2
+        exit 3
+      fi
+      sleep 0.1
+    done
+    cat "$dir/answer"
+    exit 0
+    ;;
+  *)
+    echo "unknown mode: $mode" >&2
+    exit 2
+    ;;
+esac

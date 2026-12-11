@@ -1,0 +1,19 @@
+{
+  "object": "page",
+  "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+  "created_time": "2026-01-01T00:00:00.000Z",
+  "last_edited_time": "2026-01-02T03:04:00.000Z",
+  "parent": {"type": "page_id", "page_id": "ffffffff-ffff-4fff-8fff-ffffffffffff"},
+  "archived": false,
+  "properties": {
+    "Name": {
+      "id": "title",
+      "type": "title",
+      "title": [
+        {"type": "text", "text": {"content": "Design ", "link": null}, "plain_text": "Design ", "href": null},
+        {"type": "text", "text": {"content": "notes", "link": null}, "plain_text": "notes", "href": null}
+      ]
+    }
+  },
+  "url": "https://www.notion.so/Design-notes-1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d"
+}

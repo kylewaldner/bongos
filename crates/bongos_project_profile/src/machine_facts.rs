@@ -64,6 +64,9 @@ impl MachineFacts for RealFacts {
     }
 
     fn mount_points(&self) -> io::Result<Vec<PathBuf>> {
+        if let Some(fake) = fake_mounts() {
+            return Ok(fake?.into_iter().map(|entry| entry.mount).collect());
+        }
         let disks = sysinfo::Disks::new_with_refreshed_list();
         Ok(disks
             .list()
@@ -73,10 +76,17 @@ impl MachineFacts for RealFacts {
     }
 
     fn device(&self, path: &Path) -> io::Result<u64> {
-        device_of(&std::fs::metadata(path)?)
+        let metadata = std::fs::metadata(path)?;
+        if let Some(device) = fake_device(path) {
+            return Ok(device);
+        }
+        device_of(&metadata)
     }
 
     fn free_bytes(&self, path: &Path) -> io::Result<Option<u64>> {
+        if let Some(free) = fake_free_bytes() {
+            return Ok(Some(free));
+        }
         let existing = path
             .ancestors()
             .find(|ancestor| ancestor.exists())
@@ -92,6 +102,12 @@ impl MachineFacts for RealFacts {
     }
 
     fn label_of(&self, mount: &Path) -> io::Result<Option<String>> {
+        if let Some(fake) = fake_mounts() {
+            return Ok(fake?
+                .into_iter()
+                .find(|entry| entry.mount == mount)
+                .and_then(|entry| entry.label));
+        }
         if cfg!(target_os = "macos") {
             return Ok(mount
                 .strip_prefix("/Volumes")
@@ -151,6 +167,116 @@ impl MachineFacts for RealFacts {
 }
 
 const BY_LABEL: &str = "/dev/disk/by-label";
+
+/// One line of a mount table (`/proc/self/mountinfo`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountEntry {
+    /// Where it is mounted.
+    pub mount: PathBuf,
+    /// The device of the mount (`st_dev` of its root), from the line's `major:minor`.
+    pub device: u64,
+    /// What is mounted (`/dev/sdb1`).
+    pub source: String,
+    /// The `label=` of its super options, which a test machine's table gives.
+    pub label: Option<String>,
+}
+
+/// The device number Linux gives `major:minor` (`makedev`).
+pub fn device_number(major: u64, minor: u64) -> u64 {
+    ((major & 0xffff_f000) << 32)
+        | ((major & 0x0fff) << 8)
+        | ((minor & 0xffff_ff00) << 12)
+        | (minor & 0x00ff)
+}
+
+/// A mountinfo field with its octal escapes (`\040` for a space) decoded.
+fn unescape_mount_field(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'\\'
+            && let Some(code) = field
+                .get(at + 1..at + 4)
+                .and_then(|octal| u8::from_str_radix(octal, 8).ok())
+        {
+            out.push(code);
+            at += 4;
+            continue;
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The entries of a mountinfo text, one per line that reads as one; other lines are skipped.
+pub fn parse_mountinfo(text: &str) -> Vec<MountEntry> {
+    text.lines()
+        .filter_map(|line| {
+            let (before, after) = line.split_once(" - ")?;
+            let fields: Vec<&str> = before.split_whitespace().collect();
+            let (major, minor) = fields.get(2)?.split_once(':')?;
+            let device = device_number(major.parse().ok()?, minor.parse().ok()?);
+            let mount = PathBuf::from(unescape_mount_field(fields.get(4)?));
+            let rest: Vec<&str> = after.split_whitespace().collect();
+            let source = rest.get(1).map(|source| unescape_mount_field(source))?;
+            let label = rest.iter().skip(2).find_map(|options| {
+                options
+                    .split(',')
+                    .find_map(|option| option.strip_prefix("label="))
+                    .map(str::to_string)
+            });
+            Some(MountEntry {
+                mount,
+                device,
+                source,
+                label,
+            })
+        })
+        .collect()
+}
+
+/// The variable naming a test machine's mount table file, read in debug builds only.
+pub const TEST_MOUNTINFO_VAR: &str = "BONGOS_TEST_MOUNTINFO";
+/// The variable naming a file holding a test machine's free bytes, for every path; debug builds
+/// only.
+pub const TEST_FREE_BYTES_VAR: &str = "BONGOS_TEST_FREE_BYTES";
+
+fn test_file(var: &str) -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var_os(var)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The mount table of a test machine (`BONGOS_TEST_MOUNTINFO`, debug builds only), when one is
+/// named: what the machine's checks read instead of the system's.
+pub fn fake_mounts() -> Option<io::Result<Vec<MountEntry>>> {
+    let path = test_file(TEST_MOUNTINFO_VAR)?;
+    Some(std::fs::read_to_string(path).map(|text| parse_mountinfo(&text)))
+}
+
+/// On a test machine, the device of `path`: that of the test table's longest mount holding it;
+/// `None` for a path under none of them, or with no test machine.
+pub fn fake_device(path: &Path) -> Option<u64> {
+    let entries = fake_mounts()?.ok()?;
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    entries
+        .into_iter()
+        .filter(|entry| real.starts_with(&entry.mount))
+        .max_by_key(|entry| entry.mount.as_os_str().len())
+        .map(|entry| entry.device)
+}
+
+/// The free bytes of a test machine (`BONGOS_TEST_FREE_BYTES`, debug builds only), the same for
+/// every path, when one is named and reads as a number.
+pub fn fake_free_bytes() -> Option<u64> {
+    let path = test_file(TEST_FREE_BYTES_VAR)?;
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
 
 /// A label as udev names its link: `\x20` for a space and so on.
 fn decode_label(name: &str) -> String {

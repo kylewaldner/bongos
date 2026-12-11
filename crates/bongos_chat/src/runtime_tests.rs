@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bongos_chat_model::{
@@ -25,8 +26,9 @@ use tempfile::TempDir;
 use workspace::{AppState, MultiWorkspace};
 
 use crate::{
-    CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ChatDirs, ChatHealth, ChatRuntime,
-    ChatState, ChatStore, ChatsSettings, LaunchError, LaunchRequest, PLUGIN_DIR, SYSTEM_FILE,
+    CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ChatDirs, ChatHealth,
+    ChatLaunchExtras, ChatLaunchInfo, ChatRuntime, ChatState, ChatStore, ChatsSettings,
+    LaunchError, LaunchExtras, LaunchRequest, PLUGIN_DIR, SYSTEM_FILE, set_launch_extras,
 };
 
 /// What a test allows for a state change to reach the runtime.
@@ -1364,4 +1366,228 @@ fn test_fake_claude_runs_the_settings_hooks_for_event_markers() {
     );
     assert_eq!(text.lines().count(), 2, "{text}");
     assert!(files_under(&events).is_empty(), "markers are consumed");
+}
+
+/// A launch seam that counts its calls and answers as told.
+struct FakeSeam {
+    calls: Arc<AtomicUsize>,
+    answer: Result<(), String>,
+    dropped: Arc<AtomicBool>,
+    info: Arc<std::sync::Mutex<Option<ChatLaunchInfo>>>,
+}
+
+struct DropFlag(Arc<AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl ChatLaunchExtras for FakeSeam {
+    fn prepare(&self, chat: &ChatLaunchInfo, _cx: &mut gpui::App) -> Result<LaunchExtras, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        *self.info.lock().unwrap() = Some(chat.clone());
+        self.answer.clone().map(|()| LaunchExtras {
+            args: vec!["--mcp-config".into(), "mcp-test.json".into()],
+            env: vec![("BONGOS_TEST_MCP".into(), "on".into())],
+            files: vec![("mcp-test.json".into(), "{\"mcpServers\":{}}\n".into())],
+            guard: Some(Box::new(DropFlag(self.dropped.clone()))),
+        })
+    }
+}
+
+struct SeamProbe {
+    calls: Arc<AtomicUsize>,
+    dropped: Arc<AtomicBool>,
+    info: Arc<std::sync::Mutex<Option<ChatLaunchInfo>>>,
+}
+
+fn install_seam(answer: Result<(), String>, cx: &mut TestAppContext) -> SeamProbe {
+    let probe = SeamProbe {
+        calls: Arc::new(AtomicUsize::new(0)),
+        dropped: Arc::new(AtomicBool::new(false)),
+        info: Arc::new(std::sync::Mutex::new(None)),
+    };
+    let seam = FakeSeam {
+        calls: probe.calls.clone(),
+        answer,
+        dropped: probe.dropped.clone(),
+        info: probe.info.clone(),
+    };
+    cx.update(|cx| set_launch_extras(seam, cx));
+    probe
+}
+
+fn claude_mcp_caps() -> Capabilities {
+    let flags = "--session-id\n--resume\n--fork-session\n--name\n--append-system-prompt\n\
+                 --plugin-dir\n--settings\n--model\n--mcp-config\n";
+    ClaudeAdapter::new("claude").capabilities_from_help("2.1.319 (Claude Code)", flags)
+}
+
+/// Launches a `implement` chat of `agent` with `caps` and waits for the fake to start.
+async fn launch_with_caps(
+    h: &Harness,
+    agent: Agent,
+    caps: Capabilities,
+    cx: &mut TestAppContext,
+) -> String {
+    let mut request = h.request(agent, "implement");
+    request.caps = Some(caps);
+    let id = request.record.id.clone();
+    h.launch(request, &h.project, cx).await.unwrap();
+    let name = agent.as_str();
+    wait_for(cx, "the fake to start", STARTUP, |_| {
+        h.log_lines(name).iter().any(|line| line == "start")
+    })
+    .await;
+    h.wait_content(&id, "ready", cx).await;
+    id
+}
+
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    let at = args.iter().position(|arg| arg == name)?;
+    args.get(at + 1).cloned()
+}
+
+#[gpui::test]
+async fn test_launch_seam_adds_file_args_env_and_allow_list(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let probe = install_seam(Ok(()), cx);
+    let id = launch_with_caps(&h, Agent::Claude, claude_mcp_caps(), cx).await;
+    let dir = h.runtime_root.join(&id);
+
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+    let info = probe.info.lock().unwrap().clone().unwrap();
+    assert_eq!(info.chat_id, id);
+    assert_eq!(info.agent, Agent::Claude);
+    assert_eq!(info.launch_dir, dir);
+    assert_eq!(info.cwd, h.cwd);
+    assert_eq!(info.task_id.as_deref(), Some("t1"));
+
+    let file = dir.join("mcp-test.json");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "{\"mcpServers\":{}}\n"
+    );
+    assert_eq!(mode(&file), 0o600);
+    assert!(dir.join(CLAUDE_SETTINGS_FILE).exists());
+    let settings = std::fs::read_to_string(dir.join(CLAUDE_SETTINGS_FILE)).unwrap();
+    assert!(
+        settings.contains("\"permissions\"") && settings.contains("\"mcp__bongos__*\""),
+        "{settings}"
+    );
+
+    let args = h.logged("claude", "arg");
+    assert_eq!(
+        flag_value(&args, "--mcp-config").as_deref(),
+        Some("mcp-test.json")
+    );
+    assert!(
+        h.logged("claude", "env")
+            .contains(&"BONGOS_TEST_MCP=on".to_string())
+    );
+    assert!(
+        !probe.dropped.load(Ordering::SeqCst),
+        "alive with the process"
+    );
+}
+
+#[gpui::test]
+async fn test_launch_without_a_seam_adds_nothing(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let id = launch_with_caps(&h, Agent::Claude, claude_mcp_caps(), cx).await;
+    let dir = h.runtime_root.join(&id);
+
+    assert!(!dir.join("mcp-test.json").exists());
+    assert!(
+        !h.logged("claude", "arg")
+            .contains(&"--mcp-config".to_string())
+    );
+    let settings = std::fs::read_to_string(dir.join(CLAUDE_SETTINGS_FILE)).unwrap();
+    assert!(!settings.contains("permissions"), "{settings}");
+}
+
+#[gpui::test]
+async fn test_launch_seam_is_not_called_for_codex(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let probe = install_seam(Ok(()), cx);
+    let help = "-m, --model <model>\n-c, --config <key=value>\n--mcp-config <file>\nresume\nfork\n\
+                login\n";
+    let caps = CodexAdapter::new("codex").capabilities_from_help("codex-cli 0.46.0", help);
+    let id = launch_with_caps(&h, Agent::Codex, caps, cx).await;
+
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+    assert!(!h.runtime_root.join(&id).join("mcp-test.json").exists());
+    assert!(
+        !h.logged("codex", "arg")
+            .contains(&"--mcp-config".to_string())
+    );
+    assert!(
+        !h.logged("codex", "env")
+            .contains(&"BONGOS_TEST_MCP=on".to_string())
+    );
+}
+
+#[gpui::test]
+async fn test_launch_seam_guard_drops_when_the_process_exits(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let probe = install_seam(Ok(()), cx);
+    let id = launch_with_caps(&h, Agent::Claude, claude_mcp_caps(), cx).await;
+    assert!(!probe.dropped.load(Ordering::SeqCst));
+
+    h.type_line(&id, "exit 0", cx);
+    h.wait_state(&id, ChatState::Exited { code: Some(0) }, cx)
+        .await;
+    assert!(
+        probe.dropped.load(Ordering::SeqCst),
+        "dropped with the exit"
+    );
+}
+
+#[gpui::test]
+async fn test_launch_seam_error_launches_without_the_extras(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let probe = install_seam(Err("no server".to_string()), cx);
+    let id = launch_with_caps(&h, Agent::Claude, claude_mcp_caps(), cx).await;
+    let dir = h.runtime_root.join(&id);
+
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.state(&id, cx), ChatState::Running);
+    assert!(!dir.join("mcp-test.json").exists());
+    assert!(
+        !h.logged("claude", "arg")
+            .contains(&"--mcp-config".to_string())
+    );
+    assert!(
+        !h.logged("claude", "env")
+            .contains(&"BONGOS_TEST_MCP=on".to_string())
+    );
+    let settings = std::fs::read_to_string(dir.join(CLAUDE_SETTINGS_FILE)).unwrap();
+    assert!(!settings.contains("permissions"), "{settings}");
+}
+
+#[gpui::test]
+async fn test_a_cli_without_mcp_config_gets_nothing_from_the_seam(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let probe = install_seam(Ok(()), cx);
+    let id = launch_with_caps(&h, Agent::Claude, claude_caps(), cx).await;
+    let dir = h.runtime_root.join(&id);
+
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "the seam is not called"
+    );
+    assert!(!dir.join("mcp-test.json").exists());
+    assert!(
+        !h.logged("claude", "arg")
+            .contains(&"--mcp-config".to_string())
+    );
+    assert!(
+        !h.logged("claude", "env")
+            .contains(&"BONGOS_TEST_MCP=on".to_string())
+    );
+    let settings = std::fs::read_to_string(dir.join(CLAUDE_SETTINGS_FILE)).unwrap();
+    assert!(!settings.contains("permissions"), "{settings}");
 }

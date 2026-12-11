@@ -1,0 +1,29 @@
+//! The data model of the IDE MCP server: session identity, tool catalog, handshake, call log and
+//! the client configuration. It has no UI dependency.
+
+#[cfg(unix)]
+pub mod bridge;
+mod config;
+mod dispatch;
+mod handshake;
+mod identity;
+mod log;
+pub mod propose;
+pub mod scope;
+#[cfg(unix)]
+mod socket;
+mod tools;
+
+pub use config::*;
+pub use dispatch::*;
+pub use handshake::*;
+pub use identity::*;
+pub use log::*;
+pub use propose::*;
+pub use scope::ScopeTarget;
+#[cfg(unix)]
+pub use socket::*;
+pub use tools::*;
+
+#[cfg(test)]
+mod tests;

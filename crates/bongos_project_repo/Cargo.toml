@@ -12,8 +12,13 @@ workspace = true
 path = "src/bongos_project_repo.rs"
 doctest = false
 
+[features]
+# `test_signer`: a fake approval signer for other crates' tests.
+test-support = ["bongos_work_model/test-support"]
+
 [dependencies]
 anyhow.workspace = true
+bongos_approvals_model.workspace = true
 bongos_confine.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }

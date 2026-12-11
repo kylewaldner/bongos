@@ -1,0 +1,23 @@
+[package]
+name = "bongos_diagram_model"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_diagram_model.rs"
+doctest = false
+
+[dependencies]
+bongos_isearch_model.workspace = true
+bongos_review_model.workspace = true
+dugong = { git = "https://github.com/zed-industries/merman", tag = "v0.6.2-with-patches" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

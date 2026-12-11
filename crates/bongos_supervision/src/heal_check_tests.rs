@@ -1,0 +1,177 @@
+//! The `heal-check` built-in: its verdict through the program-node interface, and the checks it
+//! runs on the working copy.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use bongos_supervision_model::FileSet;
+use bongos_supervision_model::heal_run::{
+    CaseReport, CaseVerdict, CheckOutput, CheckVerdict, TestsReport,
+};
+use bongos_supervision_model::protected::ProtectedSection;
+use bongos_workflow::builtin_nodes::{BuiltinNode, BuiltinStart};
+use bongos_workflow_model::unsandboxed::{Mode, Permit};
+use bongos_workflow_model::{FailureReason, NodeKey, RunState};
+
+use crate::heal_check::*;
+
+const WORKFLOW: &str = "workflows/build/workflow.toml";
+const DEFINITION: &str =
+    "schema = 1\nname = \"build\"\n[nodes.work]\nkind = \"agent\"\nmax_turns = 10\n";
+
+struct Work {
+    change: FileSet,
+    tests: TestsReport,
+    validated: Mutex<Vec<String>>,
+    tested: Mutex<Vec<String>>,
+}
+
+impl Work {
+    fn new(workflow: &str, tests: TestsReport) -> Arc<Self> {
+        Arc::new(Self {
+            change: FileSet::new([
+                (WORKFLOW, workflow),
+                ("workflows/build/work.md", "Name the output `summary`."),
+                ("workflows/other/notes.md", "unchanged"),
+            ]),
+            tests,
+            validated: Mutex::new(Vec::new()),
+            tested: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl HealCheckWork for Work {
+    fn working_copy(&self, run: &str) -> Option<PathBuf> {
+        (run == "heal-run").then(|| PathBuf::from("/copy"))
+    }
+
+    fn context(&self, _: &str, _: &Path) -> Result<CheckContext, String> {
+        Ok(CheckContext {
+            section: ProtectedSection::new(None).unwrap(),
+            healed: Some("build".into()),
+            routing_table: None,
+            shared: Vec::new(),
+        })
+    }
+
+    fn commit(&self, _: &str, _: &Path) -> Result<CheckTrees, String> {
+        Ok(CheckTrees {
+            commit: "c1".into(),
+            master: FileSet::new([
+                (WORKFLOW, DEFINITION),
+                ("workflows/build/work.md", "Write it."),
+                ("workflows/other/notes.md", "unchanged"),
+            ]),
+            change: self.change.clone(),
+        })
+    }
+
+    fn validate(&self, _: &Path, dir: &str) -> Vec<String> {
+        self.validated.lock().unwrap().push(dir.into());
+        Vec::new()
+    }
+
+    fn tests(&self, _: &str, _: &Path, commit: &str, dir: &str) -> TestsReport {
+        self.tested.lock().unwrap().push(format!("{dir}@{commit}"));
+        self.tests.clone()
+    }
+}
+
+fn passed() -> TestsReport {
+    TestsReport::Cases(vec![CaseReport {
+        name: "greets".into(),
+        verdict: CaseVerdict::Passed,
+        why: String::new(),
+        refusals: vec!["merge".into()],
+    }])
+}
+
+/// A node whose tries run when the test says.
+fn node(work: Arc<Work>) -> (HealCheckNode, Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>) {
+    let jobs: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
+    let queued = jobs.clone();
+    let node =
+        HealCheckNode::with_spawn(work, Arc::new(move |job| queued.lock().unwrap().push(job)));
+    (node, jobs)
+}
+
+fn start(node: &HealCheckNode, run: &str) -> Result<(), bongos_workflow_model::Failure> {
+    let definition = bongos_workflow_model::parse(
+        "schema = 1\nname = \"heal\"\nstart = \"check\"\n[nodes.check]\nkind = \"program\"\nuse = \"heal-check\"\nroutes = [{ to = \"done\" }]\n[ends.done]\nkind = \"success\"\n",
+    )
+    .unwrap();
+    node.start(BuiltinStart {
+        run,
+        definition: &definition,
+        state: &RunState::default(),
+        key: &NodeKey::new("check", 1),
+        try_number: 1,
+        binding: None,
+        permit: Permit::Refuse,
+        mode: Mode::default(),
+    })
+}
+
+fn run_jobs(jobs: &Mutex<Vec<Box<dyn FnOnce() + Send>>>) {
+    for job in std::mem::take(&mut *jobs.lock().unwrap()) {
+        job();
+    }
+}
+
+#[test]
+fn heal_check_node_validates_the_changed_workflow_and_runs_its_tests_on_the_commit() {
+    let work = Work::new(DEFINITION, passed());
+    let (node, jobs) = node(work.clone());
+    start(&node, "heal-run").unwrap();
+    assert!(node.poll().is_empty(), "nothing ends before the try ran");
+    run_jobs(&jobs);
+    let finishes = node.poll();
+    assert_eq!(finishes.len(), 1);
+    let output = CheckOutput::from_result(finishes[0].outcome.as_ref().unwrap()).unwrap();
+    assert_eq!(output.verdict, CheckVerdict::Pass);
+    assert!(!output.untested);
+    assert_eq!(output.refusals, vec!["merge".to_string()]);
+    assert_eq!(*work.validated.lock().unwrap(), vec!["build".to_string()]);
+    assert_eq!(*work.tested.lock().unwrap(), vec!["build@c1".to_string()]);
+}
+
+#[test]
+fn heal_check_node_reports_protected_without_running_tests() {
+    let raised = DEFINITION.replace("max_turns = 10", "max_turns = 40");
+    let work = Work::new(&raised, passed());
+    let output = run_check(work.as_ref(), "heal-run", Path::new("/copy")).unwrap();
+    assert_eq!(output.verdict, CheckVerdict::Protected);
+    assert!(work.tested.lock().unwrap().is_empty());
+}
+
+#[test]
+fn heal_check_node_never_reports_a_stopped_try() {
+    let (node, jobs) = node(Work::new(DEFINITION, passed()));
+    start(&node, "heal-run").unwrap();
+    node.stop(&[("heal-run".into(), NodeKey::new("check", 1))]);
+    run_jobs(&jobs);
+    assert!(node.poll().is_empty());
+}
+
+#[test]
+fn heal_check_node_fails_a_try_with_no_working_copy() {
+    let (node, _jobs) = node(Work::new(DEFINITION, passed()));
+    let failure = start(&node, "other-run").unwrap_err();
+    assert_eq!(failure.reason, FailureReason::WorktreeUnavailable);
+}
+
+#[test]
+fn heal_check_validate_in_copy_reports_a_broken_definition() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("definitions/workflows/build");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("workflow.toml"),
+        "schema = 1\nname = \"build\"\nstart = \"missing\"\n[ends.done]\nkind = \"success\"\n",
+    )
+    .unwrap();
+    let problems = validate_in_copy(temp.path(), "build");
+    assert!(!problems.is_empty());
+    assert!(problems[0].starts_with("workflows/build"), "{problems:?}");
+}

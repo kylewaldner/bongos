@@ -1801,6 +1801,8 @@ struct ProjectClaims {
     tasks: BTreeMap<String, String>,
     /// The claimed items by their reserved run, as text.
     runs: BTreeMap<String, String>,
+    /// The claimed items by their reserved run: the queue and the item's id.
+    claimed: BTreeMap<String, (String, String)>,
     /// Each queue's open (takeable), refused and exhausted items.
     counts: BTreeMap<String, (usize, usize, usize)>,
     /// Each queue's takeable items in push order, by sequence number, with their fields as text.
@@ -1816,6 +1818,15 @@ fn fields_text(item: &Item) -> String {
         .map(|(name, text)| format!("{name} {text}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// One claimed queue item, as [`QueueClaims::claimed_items`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedItem {
+    pub queue: String,
+    pub item: String,
+    pub run: String,
+    pub text: String,
 }
 
 /// The tasks of each project's claimed items, as last read from its store.
@@ -1848,6 +1859,9 @@ impl QueueClaims {
             }
             if let (true, Some(claim)) = (item.is_claimed(), &item.claim) {
                 claims.runs.insert(claim.run.clone(), claim_text(item));
+                claims
+                    .claimed
+                    .insert(claim.run.clone(), (item.queue.clone(), item.id.clone()));
             }
             let counts = claims.counts.entry(item.queue.clone()).or_default();
             if item.is_takeable() {
@@ -1873,7 +1887,28 @@ impl QueueClaims {
         }
         if let Some(claim) = &item.claim {
             claims.runs.insert(claim.run.clone(), claim_text(item));
+            claims
+                .claimed
+                .insert(claim.run.clone(), (item.queue.clone(), item.id.clone()));
         }
+    }
+
+    /// The claimed items of `project`: each one's queue, id, reserved run and claim text.
+    pub fn claimed_items(&self, project: &str) -> Vec<ClaimedItem> {
+        let projects = self.0.lock().unwrap();
+        let Some(claims) = projects.get(project) else {
+            return Vec::new();
+        };
+        claims
+            .claimed
+            .iter()
+            .map(|(run, (queue, item))| ClaimedItem {
+                queue: queue.clone(),
+                item: item.clone(),
+                run: run.clone(),
+                text: claims.runs.get(run).cloned().unwrap_or_default(),
+            })
+            .collect()
     }
 
     /// The dry run's lines of `project`, whose lanes `state` holds and run with `table`: each

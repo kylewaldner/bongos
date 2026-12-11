@@ -83,6 +83,49 @@ pub(crate) async fn ensure_oneoffs_project(
     Ok((repo.location().clone(), true))
 }
 
+/// The top group id of the one-offs project titled `title` in `tree`, for a write that files a
+/// one-off there.
+pub fn oneoffs_project_top<'a>(tree: &'a WorkTree, title: &str) -> Option<&'a str> {
+    oneoffs_project(tree, title).and_then(|project| project.task.id())
+}
+
+/// Where a one-off asked for without a window (the MCP server's `create_task`) goes: `None` while
+/// project repositories are off (the old `oneoffs/` folder), else the title of the one-offs
+/// project, which is made and opened first when `tree` does not have it yet. Refused while old
+/// one-offs wait for conversion, as `task: new one-off` is.
+pub fn ensure_oneoffs_project_headless(
+    tree: &WorkTree,
+    cx: &mut App,
+) -> Task<anyhow::Result<Option<String>>> {
+    let Some(settings) = ProjectRepositorySettings::try_get(cx)
+        .filter(|settings| settings.enabled)
+        .cloned()
+    else {
+        return Task::ready(Ok(None));
+    };
+    let locations_path = locations_path(cx);
+    let locations = RepositoryLocations::load(&locations_path).log_err();
+    if let Some(block) = old_oneoffs_block(tree, locations.as_ref()) {
+        return Task::ready(Err(anyhow::anyhow!("new one-off: {block}")));
+    }
+    let title = settings.oneoffs_project.clone();
+    if oneoffs_project(tree, &title).is_some() {
+        return Task::ready(Ok(Some(title)));
+    }
+    let request = create_request(&settings, &title);
+    cx.spawn(async move |cx| {
+        let (location, _) = cx
+            .background_spawn(async move {
+                ensure_oneoffs_project(request, &locations_path, Git::locate).await
+            })
+            .await?;
+        open_location(location, cx)
+            .await
+            .with_context(|| format!("opening the project {title} for one-offs"))?;
+        Ok(Some(title))
+    })
+}
+
 /// The one-offs projects this process opened, served until it ends.
 #[derive(Default)]
 struct OpenedOneoffs(Vec<Task<()>>);

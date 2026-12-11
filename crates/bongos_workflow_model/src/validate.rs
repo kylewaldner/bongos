@@ -14,6 +14,7 @@ use crate::definition::{
     AgentKind, CHECKS_PROGRAM, Definition, EndKind, FieldType, NO_VERDICT, Node, NodeKind, Outcome,
     OutputField, Route, Scope, Target, checks_output,
 };
+use crate::failure::{FailureClass, FailureReason};
 
 /// The program nodes bongos ships, named by `use`.
 pub const SHIPPED_PROGRAMS: &[&str] = &[
@@ -22,11 +23,14 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     CHECKS_PROGRAM,
     REBALANCE_ANALYZE,
     REBALANCE_VERIFY,
+    HEAL_CHECK,
 ];
 
 /// The built-in that analyzes a project's task graph for its rebalancer and writes the agent's
 /// brief.
 pub const REBALANCE_ANALYZE: &str = "rebalance-analyze";
+/// The program of the shipped `heal` workflow that checks a change in its working copy.
+pub const HEAL_CHECK: &str = "heal-check";
 /// The built-in that checks a rebalancer's proposal against its bounds.
 pub const REBALANCE_VERIFY: &str = "rebalance-verify";
 
@@ -218,6 +222,7 @@ pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
         Outcome::Pr => "pr",
         Outcome::Document => "document",
         Outcome::Tasks => "tasks",
+        Outcome::MergedPr => "merged_pr",
     }
 }
 
@@ -322,12 +327,73 @@ impl<'a> Validator<'a> {
             self.error(None, 1, "the definition directory is missing");
         }
 
+        for decl in &definition.failure_reasons {
+            let built_in = FailureReason::ALL.iter().any(|reason| {
+                decl.name == reason.label()
+                    || serde_json::to_value(reason)
+                        .ok()
+                        .and_then(|value| value.as_str().map(|name| name == decl.name))
+                        .unwrap_or(false)
+            });
+            if built_in {
+                self.error(
+                    None,
+                    decl.line,
+                    format!(
+                        "failure reason '{}': reclassifying a built-in reason is not allowed",
+                        decl.name
+                    ),
+                );
+            }
+            if decl.wait.is_some() && decl.class != FailureClass::Environment {
+                self.error(
+                    None,
+                    decl.line,
+                    format!(
+                        "failure reason '{}': `wait` is only valid for the environment class",
+                        decl.name
+                    ),
+                );
+            }
+        }
+
+        for node in &definition.nodes {
+            for field in &node.output {
+                if field.name.starts_with(crate::schema::ENGINE_FIELD_PREFIX) {
+                    self.error(
+                        Some(&node.name),
+                        field.line,
+                        format!(
+                            "output field '{}': names starting with `{}` belong to the engine",
+                            field.name,
+                            crate::schema::ENGINE_FIELD_PREFIX
+                        ),
+                    );
+                }
+            }
+        }
+
         if definition.instances == Some(0) {
             self.error(
                 None,
                 definition.instances_line.unwrap_or(1),
                 "instances must be at least 1",
             );
+        }
+
+        if let Some(heal) = &definition.heal {
+            let review = heal.review.as_ref().map(|review| &review.value);
+            for (name, bound) in [
+                ("max_per_job", heal.max_per_job.as_ref()),
+                ("same_key_limit", heal.same_key_limit.as_ref()),
+                ("fix_rounds", heal.fix_rounds.as_ref()),
+                ("timeout_minutes", heal.timeout_minutes.as_ref()),
+                ("review.rounds", review.and_then(|r| r.rounds.as_ref())),
+            ] {
+                if let Some(bound) = bound.filter(|bound| bound.value == 0) {
+                    self.error(None, bound.line, format!("heal {name} must be at least 1"));
+                }
+            }
         }
 
         if definition.dispatcher {

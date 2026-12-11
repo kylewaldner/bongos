@@ -479,6 +479,35 @@ fn an_approval_passes_over_only_approval_waits_of_its_change_announced_before_it
 }
 
 #[test]
+fn the_verify_warning_shows_after_a_failing_run_and_clears_after_a_clean_one() {
+    use bongos_approvals::verify_view::{landing_warning, write_last_verify};
+    use bongos_project_repo::ApprovalAudit;
+
+    let data = tempfile::tempdir().unwrap();
+    let run = |failing: usize, checked: usize| {
+        let audit = ApprovalAudit {
+            checked,
+            failing,
+            ..ApprovalAudit::default()
+        };
+        write_last_verify(data.path(), "p1", &audit, start()).unwrap();
+        LandingView::build(&listing(Vec::new()), start(), 14)
+            .with_verify_warning(landing_warning(data.path(), "p1"))
+            .lines()
+    };
+    assert!(
+        LandingView::build(&listing(Vec::new()), start(), 14)
+            .with_verify_warning(landing_warning(data.path(), "p1"))
+            .sections
+            .is_empty()
+    );
+    let failed = run(2, 5);
+    assert_eq!(failed[0], "Master (1)");
+    assert!(failed[1].starts_with("  2 approvals failed the last verify"));
+    assert!(run(0, 5).is_empty());
+}
+
+#[test]
 fn each_finding_shows_as_a_warning_line_under_the_change_row() {
     let mut change = listed(
         row("c1", "alpha", ChangeState::Open, 1),
