@@ -61,11 +61,12 @@ use workspace::{ItemId, Workspace, WorkspaceId};
 
 use crate::DiagramSettings;
 use crate::actions::{
-    AcceptProposals, AddNote, AutoLayout, ClearSelection, Close, Collapse, CollapseAll, Expand,
-    ExpandAll, Fit, FitSelection, FollowEdgeIn, FollowEdgeOut, PanDown, PanLargeDown, PanLargeLeft,
-    PanLargeRight, PanLargeUp, PanLeft, PanRight, PanUp, SearchBoxes, SelectDown, SelectFirstChild,
-    SelectLeft, SelectNextBox, SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes,
-    ToggleDirection, ToggleMinimap, ZoomIn, ZoomOut,
+    AcceptProposals, AcceptSuggestion, AddNote, AutoLayout, ClearSelection, Close, Collapse,
+    CollapseAll, Expand, ExpandAll, Fit, FitSelection, FollowEdgeIn, FollowEdgeOut, NextSuggestion,
+    PanDown, PanLargeDown, PanLargeLeft, PanLargeRight, PanLargeUp, PanLeft, PanRight, PanUp,
+    PreviousSuggestion, SearchBoxes, SelectDown, SelectFirstChild, SelectLeft, SelectNextBox,
+    SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes, ToggleDirection,
+    ToggleMinimap, ZoomIn, ZoomOut,
 };
 use crate::layout_run::{direction_of, flipped, layout_edits};
 use crate::notes::DiagramNotes;
@@ -133,6 +134,9 @@ pub const CANVAS_ACTIONS: &[&str] = &[
     "diagram::OpenCode",
     "diagram::OpenDiff",
     "diagram::AcceptProposals",
+    "diagram::AcceptSuggestion",
+    "diagram::NextSuggestion",
+    "diagram::PreviousSuggestion",
 ];
 
 /// How many pixels a line of the scroll wheel is.
@@ -1833,6 +1837,22 @@ impl Render for DiagramView {
             )
             .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| this.toggle_minimap(cx)))
             .on_action(cx.listener(|this, _: &AcceptProposals, _, cx| this.accept_proposals(cx)))
+            .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
+                // Tab while a ghost shows. With nothing to accept (the ghost went away before
+                // the key context caught up) a review canvas's Tab selects the next box, as it
+                // did before.
+                if !crate::suggest::accept::on_tab(this, window, cx)
+                    && this.mode == CanvasMode::Review
+                {
+                    this.move_selection(Move::Next, None, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextSuggestion, _, cx| {
+                crate::suggest::accept::cycle(this, true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousSuggestion, _, cx| {
+                crate::suggest::accept::cycle(this, false, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &SearchBoxes, window, cx| {
                     this.start_search_prompt(window, cx)
@@ -2229,6 +2249,12 @@ mod persistence {
 /// Registers this part of diagrams: makes a diagram tab restorable.
 pub fn register(cx: &mut App) {
     workspace::register_serializable_item::<DiagramView>(cx);
+}
+
+/// Makes Tab on a freeform canvas accept a title or canvas ghost before it creates a box; with
+/// nothing to accept it creates the box as before. See [`crate::suggest::accept`].
+pub fn set_tab_hook(cx: &mut App) {
+    crate::freeform::keyflow::TabHook::set(cx, crate::suggest::accept::on_tab);
 }
 
 #[path = "view_notes.rs"]

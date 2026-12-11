@@ -170,6 +170,10 @@ const UNBOUND: &[&str] = &[
     "diagram::RebindAllMoved",
     "diagram::DuplicateDiagram",
     "diagram::BoxTool",
+    // Bound with the rest of diagram suggestions, once they ship.
+    "diagram::AcceptSuggestion",
+    "diagram::NextSuggestion",
+    "diagram::PreviousSuggestion",
 ];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> Vec<KeyBinding> {
