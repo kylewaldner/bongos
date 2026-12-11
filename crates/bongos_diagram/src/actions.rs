@@ -95,6 +95,10 @@ define_actions!(
         ListStale,
         RebindAllMoved,
         AcceptProposals,
+        // Suggestions: Tab accepts while a ghost shows (`crate::suggest::accept`).
+        AcceptSuggestion,
+        NextSuggestion,
+        PreviousSuggestion,
         ClearSelection,
         Close,
         ToggleStrip,
