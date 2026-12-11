@@ -180,6 +180,7 @@ pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
     bongos_project_repo::init(cx);
     clean_stale_conversions(dirs.projects.clone(), cx);
     master_files::init(cx);
+    project_repos::follow_authority(cx);
     let locations = dirs.locations.clone();
     let store = cx.new(|cx| WorkStore::new(fs, dirs, cx));
     cx.set_global(GlobalWorkStore(store));

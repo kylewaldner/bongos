@@ -240,6 +240,36 @@ fn the_release_rule_is_absent_while_project_authority_is_off() {
 }
 
 #[test]
+fn a_person_landing_a_jobs_change_to_release_is_refused() {
+    let edited = format!("{GITHUB_AT_1}[release]\nchannel = \"beta\"\n");
+    for job in [Author::agent("chat 1"), Author::workflow("release")] {
+        let root = TempDir::new().unwrap();
+        let repo = project_with(&root, &format!("{GITHUB_AT_1}{RELEASE}"), true);
+        let copy = new_copy(&repo, "amber-otter-0001", &job);
+        write_definition(&copy, "project.toml", &format!("{PROJECT_TOML}\n{edited}"));
+        commit_in(&repo, &copy, "edit");
+        let message = refusal(checked(&repo, &copy, &person()));
+        assert!(message.contains("[release]"), "{job:?}: {message}");
+    }
+}
+
+#[test]
+fn a_handoff_trailer_in_an_older_commit_counts_when_the_newest_has_none() {
+    let root = TempDir::new().unwrap();
+    let repo = project_with(&root, LOCAL_AT_1, true);
+    let copy = new_copy(&repo, "amber-otter-0001", &person());
+    write_definition(
+        &copy,
+        "project.toml",
+        &format!("{PROJECT_TOML}\n{}", github_at(2)),
+    );
+    commit_in(&repo, &copy, &handoff(2));
+    std::fs::write(copy.path.join("notes.txt"), "after the handoff\n").unwrap();
+    commit_in(&repo, &copy, "tidy up");
+    assert_eq!(checked(&repo, &copy, &person()), CheckOutcome::Pass);
+}
+
+#[test]
 fn a_first_authority_table_needs_a_person_at_handoff_1_with_the_trailer() {
     let root = TempDir::new().unwrap();
     let repo = project_with(&root, "", true);
