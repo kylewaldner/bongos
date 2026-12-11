@@ -65,6 +65,15 @@ fn label_shows_each_state() {
         ..Default::default()
     };
     assert_eq!(label(&login).as_deref(), Some("no Claude login"));
+
+    let failed = SuggestStatus {
+        note: Some("Diagram suggestion failed: the process exited".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        label(&failed).as_deref(),
+        Some("Diagram suggestion failed: the process exited")
+    );
 }
 
 fn install_session(gate: Gate, cx: &mut TestAppContext) -> FakeHost {

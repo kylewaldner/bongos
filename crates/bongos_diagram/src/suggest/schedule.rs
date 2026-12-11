@@ -16,9 +16,15 @@
 //! replies, so coming back to a selection shows its suggestions again with no call. A reply shows
 //! as ghosts only while the outline and the selection are still the ones it was asked for.
 //!
-//! Each diagram (by its canvas path) has a call budget (`call_cap`) and an [`AcceptanceTracker`]:
-//! `silence_after` suggestions shown with fewer than `silence_min_accepted` accepted pause that
-//! diagram alone. `diagram: toggle suggestions` turns a diagram's suggestions off, or on again,
+//! On a review diagram the code candidates already on the canvas (bound to a box, or the title of
+//! one) are dropped before anything is asked; when exactly one is left, its box is proposed at
+//! once with no model call.
+//!
+//! The call cap and the spend belong to the suggester (one count for the app, which it writes to
+//! the status); a diagram counts nothing. Each diagram (by its canvas path) has an
+//! [`AcceptanceTracker`]: `silence_after` suggestions shown with fewer than `silence_min_accepted`
+//! accepted pause that diagram alone. A tab tells the suggester when it opens and when it closes,
+//! so the suggester can start early and stop once no diagram is open. `diagram: toggle suggestions` turns a diagram's suggestions off, or on again,
 //! which also ends a pause. Off and paused are kept in the key-value store, one key per canvas
 //! path; a missing key (or a write that was lost) means on.
 //!
@@ -33,13 +39,13 @@ use std::time::Duration;
 
 use bongos_diagram_model::outline::{OutlineNote, render};
 use bongos_diagram_model::{CodeBinding, Diagram};
-use bongos_suggest_model::accept::{AcceptanceTracker, CallBudget};
+use bongos_suggest_model::accept::AcceptanceTracker;
 use bongos_suggest_model::cache::{CacheKey, SuggestCache, hash_outline};
 use bongos_suggest_model::prompt::{PromptInput, build_request, is_review};
 use bongos_suggest_model::types::{
     CandidateOrigin, Candidates, ProjectContext, Proposal, SuggestReply,
 };
-use bongos_suggest_model::validate::validate;
+use bongos_suggest_model::validate::{remove_on_canvas, single_candidate, validate};
 use bongos_work_model::Visibility;
 use db::kvp::KeyValueStore;
 use gpui::{App, AppContext as _, AsyncApp, Context, Global, Task, WeakEntity};
@@ -72,6 +78,34 @@ pub struct State {
     in_flight: bool,
     /// The last replies, by outline hash and selection.
     cache: SuggestCache,
+    /// Tells the suggester the tab closed when it is dropped.
+    _open: Option<OpenTab>,
+}
+
+impl State {
+    /// The state of a tab that opens now; the suggester is told, when suggestions are on.
+    pub fn opened(cx: &mut App) -> Self {
+        let suggester = enabled(cx)
+            .then(|| cx.try_global::<GlobalSuggester>().map(|s| s.0.clone()))
+            .flatten();
+        let open = suggester.map(|suggester| {
+            suggester.diagram_opened(cx);
+            OpenTab(suggester)
+        });
+        Self {
+            _open: open,
+            ..Self::default()
+        }
+    }
+}
+
+/// A tab the suggester was told opened; dropping it tells the suggester it closed.
+struct OpenTab(Arc<dyn super::Suggester>);
+
+impl Drop for OpenTab {
+    fn drop(&mut self) {
+        self.0.diagram_closed();
+    }
 }
 
 /// What one diagram keeps, by canvas path, while the app runs.
@@ -80,7 +114,6 @@ struct DiagramState {
     off: bool,
     paused: bool,
     tracker: AcceptanceTracker,
-    budget: CallBudget,
 }
 
 #[derive(Default)]
@@ -127,7 +160,6 @@ fn diagram_state<'a>(key: &str, cx: &'a mut App) -> &'a mut DiagramState {
             off: saved.as_deref() == Some(OFF),
             paused: saved.as_deref() == Some(PAUSED),
             tracker: AcceptanceTracker::new(settings.silence_after, settings.silence_min_accepted),
-            budget: CallBudget::new(settings.call_cap),
         }
     });
     cx.default_global::<Diagrams>()
@@ -136,14 +168,11 @@ fn diagram_state<'a>(key: &str, cx: &'a mut App) -> &'a mut DiagramState {
         .or_insert_with(|| fresh.unwrap_or_default())
 }
 
-/// Copies the budget and pause of the diagram `key` into the status.
+/// Copies the pause of the diagram `key` into the status. The calls, cap and spend are the
+/// suggester's and are left as it wrote them.
 fn fill_status(key: &str, cx: &mut App) {
-    let state = diagram_state(key, cx);
-    let (budget, paused) = (state.budget.clone(), state.paused);
-    update_suggest_status(cx, |status| {
-        budget.fill_status(status);
-        status.paused = paused;
-    });
+    let paused = diagram_state(key, cx).paused;
+    update_suggest_status(cx, |status| status.paused = paused);
 }
 
 /// Whether suggestions are on for the diagram of `view` (not off; a pause does not count).
@@ -154,11 +183,6 @@ pub fn is_on(view: &DiagramView, cx: &mut App) -> bool {
 /// Whether the suggestions of the diagram of `view` paused for not being accepted.
 pub fn is_paused(view: &DiagramView, cx: &mut App) -> bool {
     diagram_state(&diagram_key(view), cx).paused
-}
-
-/// Model calls made for the diagram of `view`.
-pub fn calls(view: &DiagramView, cx: &mut App) -> u32 {
-    diagram_state(&diagram_key(view), cx).budget.calls()
 }
 
 /// Turns the suggestions of the diagram of `view` on (which also ends a pause) or off.
@@ -318,10 +342,6 @@ async fn run(this: WeakEntity<DiagramView>, cx: &mut AsyncApp) -> Option<()> {
                 show(view, &turn, &key, &notes, reply.proposals, cx);
                 return None;
             }
-            if !diagram_state(&turn.key, cx).budget.can_call() {
-                fill_status(&turn.key, cx);
-                return None;
-            }
             let project = view.project().clone();
             let context = cx
                 .try_global::<GlobalContextSource>()
@@ -343,9 +363,27 @@ async fn run(this: WeakEntity<DiagramView>, cx: &mut AsyncApp) -> Option<()> {
         None => None,
     };
     let candidates = match candidates {
-        Some(candidates) => Some(candidates.await),
+        Some(candidates) => Some(remove_on_canvas(candidates.await, &turn.diagram)),
         None => None,
     };
+    if let (Some(candidates), Some(anchor)) = (&candidates, turn.selection.as_deref())
+        && let Some(proposal) = single_candidate(candidates, anchor)
+    {
+        // One candidate left: its box is the suggestion, and no model is asked.
+        return this
+            .update(cx, |view, cx| {
+                update_suggest_status(cx, |status| status.origin = Some(candidates.origin));
+                let proposals = validate(vec![proposal], &turn.diagram, Some(candidates));
+                view.suggest.cache.insert(
+                    key.clone(),
+                    SuggestReply {
+                        proposals: proposals.clone(),
+                    },
+                );
+                show(view, &turn, &key, &notes, proposals, cx);
+            })
+            .ok();
+    }
     let mut request = build_request(
         &PromptInput {
             diagram: &turn.diagram,
@@ -362,8 +400,6 @@ async fn run(this: WeakEntity<DiagramView>, cx: &mut AsyncApp) -> Option<()> {
         .update(cx, |view, cx| {
             let suggester = cx.try_global::<GlobalSuggester>()?.0.clone();
             request.view = Some(cx.entity_id().as_u64());
-            diagram_state(&turn.key, cx).budget.record_call(0.0);
-            fill_status(&turn.key, cx);
             let origin = match &candidates {
                 Some(candidates) => Some(candidates.origin),
                 None if is_review(&turn.diagram) => Some(CandidateOrigin::ModelOnly),
@@ -437,6 +473,14 @@ fn show(
     };
     let now = hash_outline(&render(current, &turn.canvas_key, notes));
     if now != key.outline_hash || view.selected() != key.selection.as_deref() {
+        return;
+    }
+    // Suggestions may have been turned off, or the diagram paused, while the turn ran.
+    if !enabled(cx) {
+        return;
+    }
+    let state = diagram_state(&turn.key, cx);
+    if state.off || state.paused {
         return;
     }
     view.show_ghosts(proposals, 0, cx);

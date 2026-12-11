@@ -26,6 +26,13 @@ pub fn init(cx: &mut App) {
 pub trait Suggester: 'static {
     /// Starts a request and resolves to the model's reply.
     fn suggest(&self, req: SuggestRequest, cx: &mut App) -> Task<Result<SuggestReply>>;
+
+    /// A diagram tab opened with suggestions on: a backend may start warming up, so the first
+    /// turn does not pay for the start.
+    fn diagram_opened(&self, _cx: &mut App) {}
+
+    /// A tab that [`diagram_opened`](Self::diagram_opened) told of closed.
+    fn diagram_closed(&self) {}
 }
 
 /// Finds code symbols related to a binding.

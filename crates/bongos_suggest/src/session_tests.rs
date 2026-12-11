@@ -518,3 +518,90 @@ async fn a_failed_start_fails_the_request_and_backs_off(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(task.await.is_ok());
 }
+
+impl Rig {
+    fn open(&self, cx: &mut TestAppContext) {
+        cx.update(|cx| self.session.diagram_opened(cx));
+        cx.run_until_parked();
+    }
+
+    fn close(&self, cx: &mut TestAppContext) {
+        self.session.diagram_closed();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn a_diagram_opening_starts_the_process_before_any_request(cx: &mut TestAppContext) {
+    let rig = Rig::new(config(), found(), cx);
+    rig.open(cx);
+    assert_eq!(rig.host.spawned(), 1, "warm before the first request");
+    let process = rig.host.last();
+    assert!(
+        process
+            .spec
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--model", "claude-haiku-5-5"])
+    );
+    assert!(process.turn_ids().is_empty());
+    assert!(rig.timer.pending().is_empty(), "no shutdown while open");
+
+    let task = rig.ask(1, "a", cx);
+    assert_eq!(rig.host.spawned(), 1, "the first turn uses the warm process");
+    process.reply_last(0.01);
+    cx.run_until_parked();
+    assert!(task.await.is_ok());
+    assert!(
+        rig.timer.pending().is_empty(),
+        "an open diagram keeps the process"
+    );
+    assert!(process.alive());
+}
+
+#[gpui::test]
+async fn the_idle_shutdown_counts_from_the_last_diagram_closing(cx: &mut TestAppContext) {
+    let rig = Rig::new(config(), found(), cx);
+    rig.open(cx);
+    rig.open(cx);
+    assert_eq!(rig.host.spawned(), 1);
+    assert_eq!(rig.session.open_diagrams(), 2);
+    let process = rig.host.last();
+
+    rig.close(cx);
+    assert!(rig.timer.pending().is_empty(), "one diagram is still open");
+    rig.close(cx);
+    assert_eq!(rig.timer.pending(), vec![IDLE_SHUTDOWN]);
+
+    // Opening again before the shutdown keeps the same process.
+    rig.open(cx);
+    assert!(rig.timer.pending().is_empty());
+    assert_eq!(rig.host.spawned(), 1);
+    assert!(process.alive());
+
+    rig.close(cx);
+    assert_eq!(rig.timer.fire(IDLE_SHUTDOWN), 1);
+    cx.run_until_parked();
+    assert!(!process.alive());
+    assert_eq!(rig.host.spawned(), 1);
+}
+
+#[gpui::test]
+async fn opening_without_a_login_or_over_the_cap_starts_nothing(cx: &mut TestAppContext) {
+    let gate: Gate = Rc::new(|_| Err(gate_from(None, None, "claude").unwrap_err()));
+    let rig = Rig::new(config(), gate, cx);
+    rig.open(cx);
+    assert_eq!(rig.host.spawned(), 0);
+    assert!(cx.update(|cx| suggest_status(cx)).login_missing);
+
+    let rig = Rig::new(
+        SessionConfig {
+            call_cap: 0,
+            ..config()
+        },
+        found(),
+        cx,
+    );
+    rig.open(cx);
+    assert_eq!(rig.host.spawned(), 0);
+}

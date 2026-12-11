@@ -1,5 +1,6 @@
 //! The status bar item of diagram suggestions: a dot while a request is in flight, the fallback
-//! origin of the candidates, a pause, the call cap, a missing Claude login and the session spend.
+//! origin of the candidates, a pause, the call cap, a missing Claude login (or the note saying why
+//! suggestions failed or stopped) and the session spend.
 //! It never draws on the canvas, and shows nothing while suggestions are off or idle.
 
 use bongos_diagram::suggest::{GlobalSuggestStatus, GlobalSuggester, suggest_status};
@@ -30,6 +31,9 @@ pub fn label(status: &SuggestStatus) -> Option<String> {
     }
     if status.login_missing {
         parts.push("no Claude login".to_string());
+    } else if let Some(note) = status.note.as_deref().filter(|note| !note.is_empty()) {
+        // Why suggestions failed or stopped; a missing login says it more briefly above.
+        parts.push(note.to_string());
     }
     if status.calls > 0 || status.spend_usd > 0.0 {
         parts.push(format!("${:.2}", status.spend_usd));
