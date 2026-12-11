@@ -22,7 +22,6 @@ use gpui::{
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
-use workspace::item::ItemHandle as _;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
 
 use super::AppPorts;
@@ -143,7 +142,7 @@ async fn open<'a>(cx: &'a mut TestAppContext, temp: &TempDir, visibility: &str) 
         store
     });
     let project = Project::test(app_state.fs.clone(), [], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace = window
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
         .unwrap();
@@ -157,6 +156,7 @@ async fn open<'a>(cx: &'a mut TestAppContext, temp: &TempDir, visibility: &str) 
             &ViewRow::new("l1", "flow"),
             Some(task.clone()),
             store.clone(),
+            project.downgrade(),
             cx,
         )
         .unwrap()
@@ -465,7 +465,13 @@ async fn escape_at_the_confirmation_makes_the_diagram_tab_active_again(cx: &mut 
     };
     assert_eq!(active_id(&mut open), Some(view_id));
 
-    let asked = open.ask(move |cx| ports.confirm("summary".to_string(), mode(), cx));
+    let asked = open.ask(move |cx| {
+        ports.confirm(
+            "summary".to_string(),
+            SummaryMode::Publish { update: None },
+            cx,
+        )
+    });
     assert!(open.modal_open());
     assert_ne!(
         active_id(&mut open),

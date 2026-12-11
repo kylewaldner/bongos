@@ -385,7 +385,7 @@ async fn open_as<'a>(cx: &'a mut TestAppContext, temp: &TempDir, canvas: &str) -
         store
     });
     let project = Project::test(app_state.fs.clone(), [], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace = window
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
         .unwrap();
@@ -399,6 +399,7 @@ async fn open_as<'a>(cx: &'a mut TestAppContext, temp: &TempDir, canvas: &str) -
             &ViewRow::new("l1", "flow"),
             Some(task.clone()),
             store.clone(),
+            project.downgrade(),
             cx,
         )
         .unwrap()
