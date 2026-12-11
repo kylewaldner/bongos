@@ -20,6 +20,8 @@ const MACOS: [&str; 3] = [
 
 const WORKSPACE: [&str; 2] = ["Workspace", "Pane"];
 const CANVAS: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas"];
+/// A review canvas with a suggestion shown.
+const SUGGESTION: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas suggestion"];
 const FREEFORM: [&str; 3] = ["Workspace", "Pane", "DiagramCanvas freeform"];
 /// A title being typed on a freeform canvas: the canvas is not `DiagramCanvas` meanwhile.
 const TITLE_EDIT: [&str; 5] = [
@@ -106,6 +108,12 @@ const KEYS: &[(&str, &[&str], &str)] = &[
     ("ctrl-c d p", &WORKSPACE, "diagram::Publish"),
     ("ctrl-c d w", &WORKSPACE, "diagram::OpenPublished"),
     ("ctrl-c d u", &WORKSPACE, "diagram::Unpublish"),
+    ("ctrl-c d s", &WORKSPACE, "diagram::ToggleSuggestions"),
+    ("tab", &SUGGESTION, "diagram::AcceptSuggestion"),
+    ("alt-]", &CANVAS, "diagram::NextSuggestion"),
+    ("alt-[", &CANVAS, "diagram::PreviousSuggestion"),
+    ("alt-]", &TITLE_EDIT, "diagram::NextSuggestion"),
+    ("alt-[", &TITLE_EDIT, "diagram::PreviousSuggestion"),
     ("v", &FREEFORM, "diagram::SelectTool"),
     ("t", &FREEFORM, "diagram::TextTool"),
     ("a", &FREEFORM, "diagram::ArrowTool"),
@@ -366,6 +374,39 @@ async fn b_is_new_box_on_a_freeform_canvas_and_rebind_on_a_review_canvas(cx: &mu
         assert_eq!(
             resolve(&keymap, "ctrl-c d b", &WORKSPACE).first().copied(),
             Some("diagram::Rebind")
+        );
+    }
+}
+
+#[gpui::test]
+async fn tab_accepts_a_suggestion_only_where_one_is_shown(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for paths in [&LINUX[..], &MACOS[..]] {
+        let keymap = Keymap::new(load(paths, cx));
+        let first = |contexts: &[&str]| resolve(&keymap, "tab", contexts).first().copied();
+        assert_eq!(first(&SUGGESTION), Some("diagram::AcceptSuggestion"));
+        assert_eq!(first(&CANVAS), Some("diagram::SelectNextBox"));
+        assert_eq!(first(&FREEFORM), Some("diagram::NewConnectedBox"));
+    }
+}
+
+#[gpui::test]
+async fn next_suggestion_beats_edit_prediction_in_a_title_being_typed(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for paths in [&LINUX[..], &MACOS[..]] {
+        let keymap = Keymap::new(load(paths, cx));
+        assert_eq!(
+            resolve(&keymap, "alt-]", &TITLE_EDIT).first().copied(),
+            Some("diagram::NextSuggestion")
+        );
+        assert_eq!(
+            resolve(&keymap, "alt-[", &TITLE_EDIT).first().copied(),
+            Some("diagram::PreviousSuggestion")
+        );
+        // In a plain editor the keys stay the edit prediction's.
+        assert_ne!(
+            resolve(&keymap, "alt-]", &EDITOR).first().copied(),
+            Some("diagram::NextSuggestion")
         );
     }
 }

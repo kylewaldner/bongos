@@ -7,7 +7,7 @@ use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Subscription,
     Window, div,
 };
-use ui::{Button, ButtonCommon as _, Clickable as _, LabelSize, Tooltip, prelude::*};
+use ui::{Badge, Tooltip, prelude::*};
 use workspace::{ItemHandle, StatusItemView};
 
 /// The most the badge counts to; more shows as `99+`.
@@ -58,18 +58,17 @@ impl InboxBadge {
 
 impl Render for InboxBadge {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(text) = self.text(cx) else {
+        let Some(count) = self.unread(cx) else {
             return div().hidden().into_any_element();
         };
         div()
+            .id("inbox-badge")
             .flex_shrink_0()
+            .cursor_pointer()
             .debug_selector(|| "inbox-badge".to_string())
-            .child(
-                Button::new("inbox-badge", text)
-                    .label_size(LabelSize::Small)
-                    .tooltip(Tooltip::for_action_title("Open the inbox", &Open))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Open), cx)),
-            )
+            .tooltip(Tooltip::for_action_title("Open the inbox", &Open))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(Open), cx))
+            .child(Badge::inbox(count as u64))
             .into_any_element()
     }
 }
@@ -86,5 +85,9 @@ impl StatusItemView for InboxBadge {
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
         // The item appears only while `inbox.enabled` is true and something is unread.
         None
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        self.unread(cx).is_some()
     }
 }

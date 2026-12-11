@@ -20,7 +20,7 @@ use project::{DisableAiSettings, Project};
 use serde_json::json;
 use settings::Settings as _;
 use tempfile::TempDir;
-use workspace::{AppState, MultiWorkspace, OpenOptions, SessionProjects, Workspace};
+use workspace::{AppState, MultiWorkspace, OpenOptions, SessionProjects, StatusTone, Workspace};
 
 use crate::command_tests::{dispatch, wait_until};
 use crate::commands::{WorkToast, init_palette, register};
@@ -83,6 +83,12 @@ fn seed(root: &Path, worktree: &Path) {
                 extra: Extra::new(),
             });
         }),
+    );
+    // A leaf with an empty goal (`l4`), so its label falls back to the slug.
+    let blank = layout::child_dir(&project, "blank");
+    write(
+        &layout::task_file(&blank),
+        &task_toml("l4", "", true, |_| {}),
     );
 }
 
@@ -210,6 +216,19 @@ impl Window {
     fn status(&self, cx: &mut VisualTestContext) -> Option<String> {
         let status = cx.update(|_, cx| cx.new(FocusStatus::new));
         status.read_with(cx, |status, cx| status.text(cx))
+    }
+
+    fn label(&self, cx: &mut VisualTestContext) -> Option<Vec<(String, StatusTone)>> {
+        let status = cx.update(|_, cx| cx.new(FocusStatus::new));
+        status.read_with(cx, |status, cx| {
+            status.label(cx).map(|label| {
+                label
+                    .segments()
+                    .iter()
+                    .map(|(text, tone)| (text.to_string(), *tone))
+                    .collect()
+            })
+        })
     }
 
     fn picker(&self, cx: &mut VisualTestContext) -> Option<Entity<ChoicePicker>> {
@@ -457,6 +476,82 @@ async fn the_status_names_the_path_current_todo_and_kind(cx: &mut TestAppContext
     set_enabled(cx, false);
     cx.run_until_parked();
     assert_eq!(window.status(cx), None, "nothing while work.enabled is off");
+}
+
+#[gpui::test]
+async fn the_label_shows_the_goal_and_the_current_todo(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    assert_eq!(window.label(cx), None, "nothing is focused");
+    window
+        .focus(cx, "task::Focus", "backfill", &window.worktree.clone())
+        .await;
+    let todo = cx.update(|_, cx| {
+        let tree = WorkStore::global(cx).unwrap().read(cx).snapshot().unwrap();
+        let place = bongos_work_model::rules::Place::locate(&tree, "l1").unwrap();
+        bongos_work_model::derive::current_todo(place.task)
+            .unwrap()
+            .name
+            .clone()
+    });
+    assert_eq!(
+        window.label(cx),
+        Some(vec![
+            ("task: ".to_string(), StatusTone::Muted),
+            ("Backfill".to_string(), StatusTone::Text),
+            (" · ".to_string(), StatusTone::Muted),
+            (todo, StatusTone::Info),
+        ])
+    );
+}
+
+#[gpui::test]
+async fn the_label_uses_the_slug_for_an_empty_goal(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    // The seeded tree holds `blank` (`l4`) with an empty goal, loaded with the rest.
+    cx.update(|_, cx| {
+        Focus::global(cx)
+            .unwrap()
+            .update(cx, |focus, cx| focus.set(Some("l4".to_string()), cx))
+    });
+    let label = window.label(cx).unwrap();
+    assert_eq!(label[0], ("task: ".to_string(), StatusTone::Muted));
+    assert_eq!(label[1], ("blank".to_string(), StatusTone::Text));
+}
+
+#[gpui::test]
+async fn the_label_of_a_group_has_no_stage(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    let project = task_dir(&window.root, &[]);
+    window
+        .focus(cx, "project::Focus", "invoicing", &project)
+        .await;
+    assert_eq!(
+        window.label(cx),
+        Some(vec![
+            ("task: ".to_string(), StatusTone::Muted),
+            ("Invoicing".to_string(), StatusTone::Text),
+        ])
+    );
+}
+
+#[gpui::test]
+async fn clicking_the_status_item_dispatches_task_focus(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    window
+        .focus(cx, "task::Focus", "backfill", &window.worktree.clone())
+        .await;
+    let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = dispatched.clone();
+    cx.update(|_, cx| {
+        cx.on_action(move |_: &crate::actions::task::Focus, _| {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    });
+    let (_status, cx) = cx.add_window_view(|_, cx| FocusStatus::new(cx));
+    cx.run_until_parked();
+    cx.simulate_click(gpui::point(gpui::px(12.), gpui::px(8.)), Default::default());
+    cx.run_until_parked();
+    assert!(dispatched.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[gpui::test]

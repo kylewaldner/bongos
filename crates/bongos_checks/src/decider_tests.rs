@@ -533,8 +533,16 @@ async fn the_chip_counts_the_missing_checks_and_is_not_needs_you(cx: &mut TestAp
         crate::holds::init(cx);
         let holds = ChecksHolds::global(cx).unwrap();
         holds.refresh_from(&[(PROJECT.to_string(), handle.clone())]);
-        let chips = bongos_work::RowChipsSource::chips(&ChecksChips(holds), TASK, cx);
+        let chips = bongos_work::RowChipsSource::chips(&ChecksChips(holds.clone()), TASK, cx);
         assert_eq!(chips, ["checks 1"]);
+        // The badge holds under the same condition as the chip.
+        let source = ChecksChips(holds);
+        assert_eq!(
+            bongos_work::RowChipsSource::badges(&source, TASK, cx),
+            [ui::Badge::checks(1)]
+        );
+        assert!(bongos_work::RowChipsSource::badges(&source, "no-such-task", cx).is_empty());
+        assert!(bongos_work::RowChipsSource::chips(&source, "no-such-task", cx).is_empty());
         // Registered with the row chips while the setting is on, and never as "needs you".
         assert_eq!(RowChipsRegistry::chips(TASK, cx), ["checks 1"]);
         assert!(NeedsYouRegistry::collect(cx).is_empty());

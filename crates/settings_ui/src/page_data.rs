@@ -2720,7 +2720,39 @@ fn diagram_page() -> SettingsPage {
         };
     }
 
-    fn settings_section() -> [SettingsPageItem; 18] {
+    macro_rules! suggestions_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("diagram.suggestions.", stringify!($key))),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .suggestions
+                            .as_ref()?
+                            .$key
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .suggestions
+                            .get_or_insert_default()
+                            .$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn settings_section() -> [SettingsPageItem; 26] {
         [
             SettingsPageItem::SectionHeader("Diagrams"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -2914,6 +2946,46 @@ fn diagram_page() -> SettingsPage {
                 "Publish Timeout",
                 "Seconds a publish may take before it gives up. Default: 600.",
                 publish_timeout_secs
+            ),
+            suggestions_item!(
+                "Enable Diagram Suggestions",
+                "Whether ghost boxes, edges and titles are proposed while a diagram is idle. Default: true.",
+                enabled
+            ),
+            suggestions_item!(
+                "Suggestions Call Cap",
+                "The most model calls suggestions make. Default: 300.",
+                call_cap
+            ),
+            suggestions_item!(
+                "Suggestions Model",
+                "The model that makes suggestions. Default: \"claude-haiku-5-5\".",
+                model
+            ),
+            suggestions_item!(
+                "Suggestions Local Endpoint",
+                "The address of a local model endpoint to use instead of the hosted model; null uses the hosted model. Default: null.",
+                local_endpoint
+            ),
+            suggestions_item!(
+                "Suggestions Idle Milliseconds",
+                "Milliseconds to wait after the last edit before asking for a suggestion. Default: 600.",
+                idle_ms
+            ),
+            suggestions_item!(
+                "Suggestions Turns Per Process",
+                "How many suggestions one model process answers before a new one starts. Default: 30.",
+                turns_per_process
+            ),
+            suggestions_item!(
+                "Suggestions Silence After",
+                "How many suggestions are shown before suggestions go quiet when too few were accepted. Default: 20.",
+                silence_after
+            ),
+            suggestions_item!(
+                "Suggestions Silence Minimum Accepted",
+                "The fewest accepted suggestions among the last `silence_after` that keeps suggestions on. Default: 1.",
+                silence_min_accepted
             ),
         ]
     }
@@ -13804,9 +13876,19 @@ mod tests {
             .collect();
         let (default, _) = settings::parse_json::<serde_json::Value>(&settings::default_settings());
         let default = default.expect("default.json parses");
-        let keys = default["diagram"].as_object().unwrap();
+        let mut keys: Vec<(String, serde_json::Value)> = Vec::new();
+        for (key, value) in default["diagram"].as_object().unwrap() {
+            match (key.as_str(), value) {
+                ("suggestions", serde_json::Value::Object(nested)) => {
+                    for (nested_key, nested_value) in nested {
+                        keys.push((format!("suggestions.{nested_key}"), nested_value.clone()));
+                    }
+                }
+                _ => keys.push((key.clone(), value.clone())),
+            }
+        }
         assert_eq!(items.len(), keys.len(), "{items:?}");
-        for (key, value) in keys {
+        for (key, value) in &keys {
             let path = format!("diagram.{key}");
             let (_, description) = items
                 .iter()
@@ -13822,7 +13904,9 @@ mod tests {
                 "{path}: {description:?} lacks {default_text:?}"
             );
         }
-        assert_eq!(keys["enabled"], serde_json::json!(true));
+        let value_of = |key: &str| keys.iter().find(|(name, _)| name == key).unwrap().1.clone();
+        assert_eq!(value_of("enabled"), serde_json::json!(true));
+        assert_eq!(value_of("suggestions.enabled"), serde_json::json!(true));
     }
 
     #[test]

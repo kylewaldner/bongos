@@ -8,11 +8,11 @@ use gpui::{
 use project::{Event as ProjectEvent, Project};
 use settings::WorktreeId;
 use ui::{
-    Button, ContextMenu, ContextMenuEntry, LabelSize, ParentElement as _, PopoverMenu,
-    PopoverMenuHandle, Styled as _, Tooltip,
+    ContextMenu, ContextMenuEntry, ParentElement as _, PopoverMenu, PopoverMenuHandle, Styled as _,
+    Tooltip,
 };
 use util::truncate_and_trailoff;
-use workspace::{OpenOptions, StatusItemView, Workspace};
+use workspace::{OpenOptions, StatusItemView, StatusText, Workspace, status_button};
 
 use crate::{
     CancelInstall, CheckForServerUpdates, KotlinLog, KotlinProjectManager, KotlinRegistry,
@@ -154,6 +154,10 @@ impl StatusItemView for KotlinStatusItem {
         cx.notify();
     }
 
+    fn is_shown(&self, cx: &App) -> bool {
+        self.snapshot(cx).is_some()
+    }
+
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
         // The item appears only for a project that runs a Kotlin server.
         None
@@ -180,13 +184,13 @@ impl Render for KotlinStatusItem {
                     .anchor(Anchor::BottomLeft)
                     .with_handle(self.menu_handle.clone())
                     .trigger_with_tooltip(
-                        Button::new(
+                        status_button(
                             "kotlin-status",
-                            truncate_and_trailoff(&line.text, MAX_TEXT_CHARS),
-                        )
-                        .label_size(LabelSize::Small)
-                        .color(line.color)
-                        .loading(line.busy),
+                            StatusText::new(
+                                truncate_and_trailoff(&line.text, MAX_TEXT_CHARS),
+                                line.tone,
+                            ),
+                        ),
                         Tooltip::text(line.text.clone()),
                     ),
             )

@@ -580,6 +580,7 @@
       "ctrl-c d p": "diagram::Publish", // publish the diagram as a web page, or republish it
       "ctrl-c d w": "diagram::OpenPublished", // open the published page in the browser
       "ctrl-c d u": "diagram::Unpublish", // take the published page down
+      "ctrl-c d s": "diagram::ToggleSuggestions", // turn the suggestions of diagrams on or off
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
     },
   },
@@ -655,6 +656,16 @@
       "ctrl--": "diagram::ZoomOut",
       "escape": "diagram::ClearSelection",
       "q": "diagram::Close",
+      "alt-]": "diagram::NextSuggestion",
+      "alt-[": "diagram::PreviousSuggestion",
+    },
+  },
+  {
+    // A suggestion is shown on the canvas: Tab accepts it. Keep this block after the `DiagramCanvas`
+    // block, which it outranks (Tab is the next box without a suggestion).
+    "context": "DiagramCanvas && suggestion",
+    "bindings": {
+      "tab": "diagram::AcceptSuggestion",
     },
   },
   {
@@ -726,6 +737,8 @@
       "up": "diagram::NewSiblingUp",
       "down": "diagram::NewSiblingDown",
       "ctrl-k": "diagram::SetKind",
+      "alt-]": "diagram::NextSuggestion", // outranks the next edit prediction
+      "alt-[": "diagram::PreviousSuggestion",
     },
   },
   {

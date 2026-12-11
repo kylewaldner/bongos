@@ -28,6 +28,21 @@ pub struct DiagramSettings {
     pub publish_permalinks: bool,
     pub publish_hosts: Vec<String>,
     pub publish_timeout_secs: u32,
+    pub suggestions: DiagramSuggestionSettings,
+}
+
+/// The `diagram.suggestions` settings (user level only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiagramSuggestionSettings {
+    pub enabled: bool,
+    pub call_cap: u32,
+    pub model: String,
+    /// The local model endpoint; `None` uses the hosted model.
+    pub local_endpoint: Option<String>,
+    pub idle_ms: u32,
+    pub turns_per_process: u32,
+    pub silence_after: u32,
+    pub silence_min_accepted: u32,
 }
 
 impl Settings for DiagramSettings {
@@ -86,6 +101,35 @@ impl Settings for DiagramSettings {
             publish_timeout_secs: diagram
                 .publish_timeout_secs
                 .expect("default.json defines `diagram.publish_timeout_secs`"),
+            suggestions: {
+                let suggestions = diagram
+                    .suggestions
+                    .expect("default.json defines `diagram.suggestions`");
+                DiagramSuggestionSettings {
+                    enabled: suggestions
+                        .enabled
+                        .expect("default.json defines `diagram.suggestions.enabled`"),
+                    call_cap: suggestions
+                        .call_cap
+                        .expect("default.json defines `diagram.suggestions.call_cap`"),
+                    model: suggestions
+                        .model
+                        .expect("default.json defines `diagram.suggestions.model`"),
+                    local_endpoint: suggestions.local_endpoint,
+                    idle_ms: suggestions
+                        .idle_ms
+                        .expect("default.json defines `diagram.suggestions.idle_ms`"),
+                    turns_per_process: suggestions
+                        .turns_per_process
+                        .expect("default.json defines `diagram.suggestions.turns_per_process`"),
+                    silence_after: suggestions
+                        .silence_after
+                        .expect("default.json defines `diagram.suggestions.silence_after`"),
+                    silence_min_accepted: suggestions
+                        .silence_min_accepted
+                        .expect("default.json defines `diagram.suggestions.silence_min_accepted`"),
+                }
+            },
         }
     }
 }

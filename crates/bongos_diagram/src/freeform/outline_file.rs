@@ -344,7 +344,7 @@ fn finish(
 
 /// The paths of the notes of `notes` that are human-only, or whose visibility cannot be told: the
 /// outline is shared with agents, so these notes stay out of it.
-fn hidden_notes(
+pub(crate) fn hidden_notes(
     work: Option<&Entity<WorkStore>>,
     task_id: &str,
     notes: &DiagramNotes,
@@ -368,7 +368,7 @@ fn hidden_notes(
 
 /// The notes of the boxes as the outline lists them: the text of each note file, except the notes
 /// of `hidden`.
-fn outline_notes(
+pub(crate) fn outline_notes(
     task_dir: &Path,
     notes: &DiagramNotes,
     hidden: &HashSet<String>,

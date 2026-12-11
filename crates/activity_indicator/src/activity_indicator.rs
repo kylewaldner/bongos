@@ -16,14 +16,15 @@ use project::{
 use smallvec::SmallVec;
 use std::{
     cmp::Reverse,
-    collections::HashSet,
     fmt::Write,
     sync::Arc,
     time::{Duration, Instant},
 };
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::truncate_and_trailoff;
-use workspace::{StatusItemView, Workspace, item::ItemHandle};
+use workspace::{
+    StatusItemView, StatusText, StatusTone, Workspace, item::ItemHandle, status_button,
+};
 
 const GIT_OPERATION_DELAY: Duration = Duration::from_millis(0);
 
@@ -63,13 +64,53 @@ struct PendingWork<'a> {
     progress: &'a LanguageServerProgress,
 }
 
-enum ActivityIcon {
-    LoadingSpinner,
-    Icon(IconName),
+/// What kind of thing a line of activity reports. It decides the tone of the words; the status
+/// bar draws no spinner or icon for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActivityKind {
+    /// Work in progress: indexing, a git or file job, a debug session, an extension install.
+    Busy,
+    /// A download, an update check or an extension upgrade.
+    Download,
+    /// A plain note from a language server.
+    Notice,
+    /// A fallback or degraded state.
+    Warning,
+    /// A failure.
+    Error,
+}
+
+/// The tone the words of an activity line are drawn in.
+fn tone_of(kind: ActivityKind) -> StatusTone {
+    match kind {
+        ActivityKind::Busy | ActivityKind::Download | ActivityKind::Notice => StatusTone::Muted,
+        ActivityKind::Warning => StatusTone::Warning,
+        ActivityKind::Error => StatusTone::Error,
+    }
+}
+
+/// The kind of line a language server health report makes.
+fn kind_of_health(health: ServerHealth) -> ActivityKind {
+    match health {
+        ServerHealth::Ok => ActivityKind::Notice,
+        ServerHealth::Warning => ActivityKind::Warning,
+        ServerHealth::Error => ActivityKind::Error,
+    }
+}
+
+/// The line the status bar shows for `message`: the words, cut with an ellipsis past
+/// `MAX_MESSAGE_LEN`, in the tone of `kind`.
+fn activity_line(kind: ActivityKind, message: &str) -> StatusText {
+    let text = if message.len() > MAX_MESSAGE_LEN {
+        truncate_and_trailoff(message, MAX_MESSAGE_LEN)
+    } else {
+        message.to_string()
+    };
+    StatusText::new(text, tone_of(kind))
 }
 
 struct Content {
-    icon: ActivityIcon,
+    kind: ActivityKind,
     message: String,
     on_click:
         Option<Arc<dyn Fn(&mut ActivityIndicator, &mut Window, &mut Context<ActivityIndicator>)>>,
@@ -335,11 +376,24 @@ impl ActivityIndicator {
         self.project.read(cx).peek_environment_error(cx)
     }
 
-    fn content_to_render(&mut self, cx: &mut Context<Self>) -> Option<Content> {
+    /// Forgets the statuses that report nothing: a stopped server, a health report with no
+    /// message.
+    fn clear_settled_statuses(&mut self) {
+        self.statuses.retain(|status| {
+            !matches!(
+                status.status,
+                LanguageServerStatusUpdate::Binary(BinaryStatus::Stopped)
+                    | LanguageServerStatusUpdate::Health(_, None)
+            )
+        });
+    }
+
+    /// What the indicator shows, or `None` when it shows nothing.
+    fn content(&self, cx: &App) -> Option<Content> {
         // Show if any direnv calls failed
         if let Some(message) = self.pending_environment_error(cx) {
             return Some(Content {
-                icon: ActivityIcon::Icon(IconName::Warning),
+                kind: ActivityKind::Warning,
                 message: message.clone(),
                 on_click: Some(Arc::new(move |this, window, cx| {
                     this.project.update(cx, |project, cx| {
@@ -376,7 +430,7 @@ impl ActivityIndicator {
                 }
 
                 return Some(Content {
-                    icon: ActivityIcon::LoadingSpinner,
+                    kind: ActivityKind::Busy,
                     message,
                     on_click: None,
                     tooltip_message: None,
@@ -393,7 +447,7 @@ impl ActivityIndicator {
             .find(|s| !s.read(cx).is_started())
         {
             return Some(Content {
-                icon: ActivityIcon::LoadingSpinner,
+                kind: ActivityKind::Busy,
                 message: format!("Debug: {}", session.read(cx).adapter()),
                 tooltip_message: session.read(cx).label().map(|label| label.to_string()),
                 on_click: None,
@@ -411,7 +465,7 @@ impl ActivityIndicator {
             && Instant::now() - job_info.start >= GIT_OPERATION_DELAY
         {
             return Some(Content {
-                icon: ActivityIcon::LoadingSpinner,
+                kind: ActivityKind::Busy,
                 message: job_info.message.into(),
                 on_click: None,
                 tooltip_message: None,
@@ -422,7 +476,7 @@ impl ActivityIndicator {
         for fs_job in &self.fs_jobs {
             if Instant::now().duration_since(fs_job.start) >= GIT_OPERATION_DELAY {
                 return Some(Content {
-                    icon: ActivityIcon::LoadingSpinner,
+                    kind: ActivityKind::Busy,
                     message: fs_job.message.clone().into(),
                     on_click: None,
                     tooltip_message: None,
@@ -434,15 +488,12 @@ impl ActivityIndicator {
         let mut downloading = SmallVec::<[_; 3]>::new();
         let mut checking_for_update = SmallVec::<[_; 3]>::new();
         let mut health_messages = SmallVec::<[_; 3]>::new();
-        let mut servers_to_clear_statuses = HashSet::<LanguageServerName>::default();
         for status in &self.statuses {
             match &status.status {
                 LanguageServerStatusUpdate::Binary(
                     BinaryStatus::Starting | BinaryStatus::Stopping,
                 ) => {}
-                LanguageServerStatusUpdate::Binary(BinaryStatus::Stopped) => {
-                    servers_to_clear_statuses.insert(status.name.clone());
-                }
+                LanguageServerStatusUpdate::Binary(BinaryStatus::Stopped) => {}
                 LanguageServerStatusUpdate::Binary(BinaryStatus::CheckingForUpdate) => {
                     checking_for_update.push(status.name.clone());
                 }
@@ -456,15 +507,10 @@ impl ActivityIndicator {
                     Some(server_status) => {
                         health_messages.push((status.name.clone(), *health, server_status.clone()));
                     }
-                    None => {
-                        servers_to_clear_statuses.insert(status.name.clone());
-                    }
+                    None => {}
                 },
             }
         }
-        self.statuses
-            .retain(|status| !servers_to_clear_statuses.contains(&status.name));
-
         health_messages.sort_by_key(|(_, health, _)| match health {
             ServerHealth::Error => 2,
             ServerHealth::Warning => 1,
@@ -473,7 +519,7 @@ impl ActivityIndicator {
 
         if !downloading.is_empty() {
             return Some(Content {
-                icon: ActivityIcon::Icon(IconName::Download),
+                kind: ActivityKind::Download,
                 message: format!(
                     "Downloading {}...",
                     downloading.iter().map(|name| name.as_ref()).fold(
@@ -498,7 +544,7 @@ impl ActivityIndicator {
 
         if !checking_for_update.is_empty() {
             return Some(Content {
-                icon: ActivityIcon::Icon(IconName::Download),
+                kind: ActivityKind::Download,
                 message: format!(
                     "Checking for updates to {}...",
                     checking_for_update.iter().map(|name| name.as_ref()).fold(
@@ -524,7 +570,7 @@ impl ActivityIndicator {
         // Show any formatting failure
         if let Some(failure) = self.project.read(cx).last_formatting_failure(cx) {
             return Some(Content {
-                icon: ActivityIcon::Icon(IconName::Warning),
+                kind: ActivityKind::Error,
                 message: format!("Formatting failed: {failure}. Click to see logs."),
                 on_click: Some(Arc::new(|indicator, window, cx| {
                     indicator.project.update(cx, |project, cx| {
@@ -566,7 +612,7 @@ impl ActivityIndicator {
             };
 
             return Some(Content {
-                icon: ActivityIcon::Icon(IconName::Warning),
+                kind: kind_of_health(health),
                 message: final_message,
                 tooltip_message,
                 on_click: Some(Arc::new(move |activity_indicator, window, cx| {
@@ -588,23 +634,23 @@ impl ActivityIndicator {
             && let Some((extension_id, operation)) =
                 extension_store.outstanding_operations().iter().next()
         {
-            let (message, icon) = match operation {
+            let (message, kind) = match operation {
                 ExtensionOperation::Install => (
                     format!("Installing {extension_id} extension…"),
-                    ActivityIcon::LoadingSpinner,
+                    ActivityKind::Busy,
                 ),
                 ExtensionOperation::Upgrade => (
                     format!("Updating {extension_id} extension…"),
-                    ActivityIcon::Icon(IconName::Download),
+                    ActivityKind::Download,
                 ),
                 ExtensionOperation::Remove => (
                     format!("Removing {extension_id} extension…"),
-                    ActivityIcon::LoadingSpinner,
+                    ActivityKind::Busy,
                 ),
             };
 
             return Some(Content {
-                icon,
+                kind,
                 message,
                 on_click: Some(Arc::new(|this, window, cx| {
                     this.dismiss_message(&Default::default(), window, cx)
@@ -628,7 +674,8 @@ impl Render for ActivityIndicator {
             .on_action(cx.listener(Self::show_error_message))
             .on_action(cx.listener(Self::dismiss_message));
 
-        let Some(content) = self.content_to_render(cx) else {
+        self.clear_settled_statuses();
+        let Some(content) = self.content(cx) else {
             return result;
         };
 
@@ -637,76 +684,76 @@ impl Render for ActivityIndicator {
         let has_click_handler = content.on_click.is_some();
 
         result.child(
-            PopoverMenu::new("activity-indicator-popover")
-                .trigger(
-                    Button::new("activity-indicator-trigger", {
-                        if truncate_content {
-                            truncate_and_trailoff(&content.message, MAX_MESSAGE_LEN)
-                        } else {
-                            content.message.clone()
-                        }
-                    })
-                    .label_size(LabelSize::Small)
-                    .map(|this| match content.icon {
-                        ActivityIcon::LoadingSpinner => this.loading(true),
-                        ActivityIcon::Icon(icon_name) => this.start_icon(
-                            Icon::new(icon_name)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    })
-                    .map(|button| {
-                        if truncate_content {
-                            button.tooltip(Tooltip::text(content.message))
-                        } else {
-                            button.when_some(content.tooltip_message, |this, tooltip_message| {
-                                this.tooltip(Tooltip::text(tooltip_message))
-                            })
-                        }
-                    })
-                    .when_some(content.on_click, |this, handler| {
-                        this.on_click(cx.listener(move |this, _, window, cx| {
-                            handler(this, window, cx);
-                        }))
-                    }),
-                )
-                .anchor(gpui::Anchor::BottomLeft)
-                .when(!has_click_handler, |this| {
-                    this.menu(move |window, cx| {
-                        let strong_this = activity_indicator.upgrade()?;
-                        let mut has_cancellable_work = false;
-                        let menu = ContextMenu::build(window, cx, |mut menu, _, cx| {
-                            for work in strong_this.read(cx).pending_language_server_work(cx) {
-                                let activity_indicator = activity_indicator.clone();
-                                let mut title = work
-                                    .progress
-                                    .title
-                                    .clone()
-                                    .unwrap_or(work.progress_token.to_string());
-
-                                if work.progress.is_cancellable {
-                                    has_cancellable_work = true;
-                                    let language_server_id = work.language_server_id;
-                                    let token = work.progress_token.clone();
-                                    let title = SharedString::from(format!("Cancel {title}"));
-                                    menu = menu.custom_entry(
-                                        move |_, _| {
-                                            h_flex()
-                                                .w_full()
-                                                .gap_1()
-                                                .child(
-                                                    Icon::new(IconName::Close)
-                                                        .color(Color::Muted)
-                                                        .size(IconSize::Small),
-                                                )
-                                                .child(Label::new(title.clone()))
-                                                .into_any_element()
+            div()
+                .debug_selector(|| "activity-indicator-line".to_string())
+                .child(
+                    PopoverMenu::new("activity-indicator-popover")
+                        .trigger(
+                            status_button(
+                                "activity-indicator-trigger",
+                                activity_line(content.kind, &content.message),
+                            )
+                            .map(|button| {
+                                if truncate_content {
+                                    button.tooltip(Tooltip::text(content.message))
+                                } else {
+                                    button.when_some(
+                                        content.tooltip_message,
+                                        |this, tooltip_message| {
+                                            this.tooltip(Tooltip::text(tooltip_message))
                                         },
-                                        move |_, cx| {
-                                            let token = token.clone();
-                                            activity_indicator
-                                                .update(cx, |activity_indicator, cx| {
-                                                    activity_indicator.project.update(
+                                    )
+                                }
+                            })
+                            .when_some(
+                                content.on_click,
+                                |this, handler| {
+                                    this.on_click(cx.listener(move |this, _, window, cx| {
+                                        handler(this, window, cx);
+                                    }))
+                                },
+                            ),
+                        )
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .when(!has_click_handler, |this| {
+                            this.menu(move |window, cx| {
+                                let strong_this = activity_indicator.upgrade()?;
+                                let mut has_cancellable_work = false;
+                                let menu = ContextMenu::build(window, cx, |mut menu, _, cx| {
+                                    for work in
+                                        strong_this.read(cx).pending_language_server_work(cx)
+                                    {
+                                        let activity_indicator = activity_indicator.clone();
+                                        let mut title = work
+                                            .progress
+                                            .title
+                                            .clone()
+                                            .unwrap_or(work.progress_token.to_string());
+
+                                        if work.progress.is_cancellable {
+                                            has_cancellable_work = true;
+                                            let language_server_id = work.language_server_id;
+                                            let token = work.progress_token.clone();
+                                            let title =
+                                                SharedString::from(format!("Cancel {title}"));
+                                            menu = menu.custom_entry(
+                                                move |_, _| {
+                                                    h_flex()
+                                                        .w_full()
+                                                        .gap_1()
+                                                        .child(
+                                                            Icon::new(IconName::Close)
+                                                                .color(Color::Muted)
+                                                                .size(IconSize::Small),
+                                                        )
+                                                        .child(Label::new(title.clone()))
+                                                        .into_any_element()
+                                                },
+                                                move |_, cx| {
+                                                    let token = token.clone();
+                                                    activity_indicator
+                                                        .update(cx, |activity_indicator, cx| {
+                                                            activity_indicator.project.update(
                                                         cx,
                                                         |project, cx| {
                                                             project.cancel_language_server_work(
@@ -716,26 +763,31 @@ impl Render for ActivityIndicator {
                                                             );
                                                         },
                                                     );
-                                                    activity_indicator.context_menu_handle.hide(cx);
-                                                    cx.notify();
-                                                })
-                                                .ok();
-                                        },
-                                    );
-                                } else {
-                                    if let Some(progress_message) = work.progress.message.as_ref() {
-                                        title.push_str(": ");
-                                        title.push_str(progress_message);
-                                    }
+                                                            activity_indicator
+                                                                .context_menu_handle
+                                                                .hide(cx);
+                                                            cx.notify();
+                                                        })
+                                                        .ok();
+                                                },
+                                            );
+                                        } else {
+                                            if let Some(progress_message) =
+                                                work.progress.message.as_ref()
+                                            {
+                                                title.push_str(": ");
+                                                title.push_str(progress_message);
+                                            }
 
-                                    menu = menu.label(title);
-                                }
-                            }
-                            menu
-                        });
-                        has_cancellable_work.then_some(menu)
-                    })
-                }),
+                                            menu = menu.label(title);
+                                        }
+                                    }
+                                    menu
+                                });
+                                has_cancellable_work.then_some(menu)
+                            })
+                        }),
+                ),
         )
     }
 }
@@ -753,6 +805,10 @@ impl StatusItemView for ActivityIndicator {
         // Activity indicator auto-hides when there's no work to display.
         None
     }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        self.content(cx).is_some()
+    }
 }
 
 #[cfg(test)]
@@ -761,6 +817,113 @@ mod tests {
     use fs::FakeFs;
     use gpui::TestAppContext;
     use workspace::{AppState, MultiWorkspace};
+
+    #[test]
+    fn each_kind_has_its_tone() {
+        assert_eq!(tone_of(ActivityKind::Busy), StatusTone::Muted);
+        assert_eq!(tone_of(ActivityKind::Download), StatusTone::Muted);
+        assert_eq!(tone_of(ActivityKind::Notice), StatusTone::Muted);
+        assert_eq!(tone_of(ActivityKind::Warning), StatusTone::Warning);
+        assert_eq!(tone_of(ActivityKind::Error), StatusTone::Error);
+    }
+
+    #[test]
+    fn a_health_report_is_toned_by_its_health() {
+        assert_eq!(kind_of_health(ServerHealth::Ok), ActivityKind::Notice);
+        assert_eq!(kind_of_health(ServerHealth::Warning), ActivityKind::Warning);
+        assert_eq!(kind_of_health(ServerHealth::Error), ActivityKind::Error);
+    }
+
+    #[test]
+    fn the_line_is_the_words_in_one_tone() {
+        let line = activity_line(ActivityKind::Download, "Downloading kotlin-lsp...");
+        assert_eq!(line.text(), "Downloading kotlin-lsp...");
+        assert_eq!(
+            line.segments(),
+            [("Downloading kotlin-lsp...".into(), StatusTone::Muted)]
+        );
+
+        let line = activity_line(ActivityKind::Error, "Formatting failed: no formatter");
+        assert_eq!(line.text(), "Formatting failed: no formatter");
+        assert_eq!(line.segments()[0].1, StatusTone::Error);
+
+        let line = activity_line(ActivityKind::Warning, "(kotlin-lsp) Warning: fallback");
+        assert_eq!(line.segments()[0].1, StatusTone::Warning);
+    }
+
+    #[test]
+    fn a_long_line_ends_with_an_ellipsis_and_keeps_its_tone() {
+        let message = "x".repeat(MAX_MESSAGE_LEN + 20);
+        let line = activity_line(ActivityKind::Warning, &message);
+        assert!(line.text().len() < message.len(), "{}", line.text());
+        assert!(line.text().ends_with('…'), "{}", line.text());
+        assert_eq!(line.segments().len(), 1);
+        assert_eq!(line.segments()[0].1, StatusTone::Warning);
+
+        let short = "y".repeat(MAX_MESSAGE_LEN);
+        assert_eq!(activity_line(ActivityKind::Busy, &short).text(), short);
+    }
+
+    #[gpui::test]
+    async fn is_shown_matches_what_is_drawn(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            AppState::test(cx);
+            editor::init(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let registry = project.read_with(cx, |project, _| project.languages().clone());
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let indicator = workspace.update_in(cx, |workspace, window, cx| {
+            let indicator = ActivityIndicator::new(workspace, registry.clone(), window, cx);
+            workspace.status_bar().update(cx, |bar, cx| {
+                bar.add_left_item(indicator.clone(), window, cx);
+            });
+            indicator
+        });
+        let check = |cx: &mut gpui::VisualTestContext, shown: bool| {
+            cx.run_until_parked();
+            assert_eq!(indicator.read_with(cx, |it, cx| it.is_shown(cx)), shown);
+            assert_eq!(
+                cx.debug_bounds("activity-indicator-line").is_some(),
+                shown,
+                "is_shown is true exactly when the indicator draws"
+            );
+        };
+
+        check(cx, false);
+
+        registry.update_lsp_binary_status(
+            LanguageServerName::new_static("some-server"),
+            BinaryStatus::Downloading,
+        );
+        check(cx, true);
+        indicator.read_with(cx, |indicator, cx| {
+            let content = indicator.content(cx).expect("a download shows");
+            assert_eq!(content.kind, ActivityKind::Download);
+            assert_eq!(
+                activity_line(content.kind, &content.message).text(),
+                "Downloading some-server..."
+            );
+        });
+
+        registry.update_lsp_binary_status(
+            LanguageServerName::new_static("some-server"),
+            BinaryStatus::Stopped,
+        );
+        check(cx, false);
+
+        // A failed server is not this indicator's to report.
+        registry.update_lsp_binary_status(
+            LanguageServerName::new_static("broken-server"),
+            BinaryStatus::Failed {
+                error: "could not install".into(),
+            },
+        );
+        check(cx, false);
+    }
 
     #[gpui::test]
     async fn test_a_failed_server_is_not_reported(cx: &mut TestAppContext) {
@@ -788,7 +951,7 @@ mod tests {
         indicator.update(cx, |indicator, cx| {
             assert_eq!(indicator.statuses.len(), 1);
             assert!(
-                indicator.content_to_render(cx).is_none(),
+                indicator.content(cx).is_none(),
                 "a failure has one line, the language status line"
             );
         });
@@ -800,7 +963,7 @@ mod tests {
         );
         cx.run_until_parked();
         indicator.update(cx, |indicator, cx| {
-            let content = indicator.content_to_render(cx).expect("a download shows");
+            let content = indicator.content(cx).expect("a download shows");
             assert!(
                 content.message.starts_with("Downloading"),
                 "{}",
