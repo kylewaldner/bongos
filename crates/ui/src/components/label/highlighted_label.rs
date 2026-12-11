@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui::{FontWeight, HighlightStyle, StyleRefinement, StyledText};
+use gpui::{FontWeight, HighlightStyle, Hsla, StyleRefinement, StyledText};
 use gpui_util::debug_panic;
 
 use crate::{LabelCommon, LabelLike, LabelSize, LineHeightStyle, prelude::*};
@@ -10,6 +10,7 @@ pub struct HighlightedLabel {
     base: LabelLike,
     label: SharedString,
     highlight_indices: Vec<usize>,
+    highlight_weight: Option<FontWeight>,
 }
 
 impl HighlightedLabel {
@@ -34,6 +35,7 @@ impl HighlightedLabel {
             base: LabelLike::new(),
             label,
             highlight_indices,
+            highlight_weight: None,
         }
     }
 
@@ -61,6 +63,7 @@ impl HighlightedLabel {
             base: LabelLike::new(),
             label,
             highlight_indices,
+            highlight_weight: None,
         }
     }
 
@@ -70,6 +73,21 @@ impl HighlightedLabel {
 
     pub fn highlight_indices(&self) -> &[usize] {
         &self.highlight_indices
+    }
+
+    /// Sets the font weight of the highlighted characters; by default they keep the label's.
+    pub fn highlight_weight(mut self, weight: FontWeight) -> Self {
+        self.highlight_weight = Some(weight);
+        self
+    }
+
+    /// The style of the highlighted runs, in the given color.
+    fn highlight_style(&self, color: Hsla) -> HighlightStyle {
+        HighlightStyle {
+            color: Some(color),
+            font_weight: self.highlight_weight,
+            ..Default::default()
+        }
     }
 
     /// Truncates the label from the start, keeping the end visible.
@@ -212,10 +230,7 @@ impl RenderOnce for HighlightedLabel {
         let highlights = highlight_ranges(
             &self.label,
             &self.highlight_indices,
-            HighlightStyle {
-                color: Some(highlight_color),
-                ..Default::default()
-            },
+            self.highlight_style(highlight_color),
         );
 
         let mut text_style = window.text_style();
@@ -324,5 +339,25 @@ impl Component for HighlightedLabel {
                 ),
             ])
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{FontWeight, hsla};
+
+    use super::HighlightedLabel;
+
+    #[test]
+    fn highlight_weight_sets_the_weight_of_the_highlighted_runs() {
+        let color = hsla(0.5, 0.5, 0.5, 1.);
+        let plain = HighlightedLabel::new("abc", vec![0]);
+        assert_eq!(plain.highlight_style(color).font_weight, None);
+        assert_eq!(plain.highlight_style(color).color, Some(color));
+
+        let bold = HighlightedLabel::new("abc", vec![0]).highlight_weight(FontWeight::BOLD);
+        let style = bold.highlight_style(color);
+        assert_eq!(style.font_weight, Some(FontWeight::BOLD));
+        assert_eq!(style.color, Some(color));
     }
 }
