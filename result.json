@@ -1,0 +1,151 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget (in-diff: failed 3 of 3 alone)"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1796959015,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_slack",
+    "failure_excerpt": "FAIL [   0.095s] (2548/3639) bongos_slack workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget\nFAIL [   0.095s] (2548/3639) bongos_slack workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget",
+    "fb": "topic/63-slack-integration",
+    "gate": "test-all",
+    "head": "f0f53bb9d6e62b43513c6bd27c446b90dc800d24",
+    "inside": "crate bongos_slack was added by the feature branch",
+    "key": "f0f53bb9d6e62b43513c6bd27c446b90dc800d24+d16d36e1dcf86c19",
+    "lane": "shard5",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 4.97,
+     "load1": 4.1,
+     "load15": 2.72,
+     "load5": 4.1,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1796958593.199,
+     "t": 1796959005.578
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.33,
+      "load1": 3.85,
+      "load15": 2.71,
+      "load5": 4.04,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1796959010.01
+     },
+     {
+      "cpu_psi_some_avg10": 3.27,
+      "load1": 3.85,
+      "load15": 2.71,
+      "load5": 4.04,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1796959013.066
+     },
+     {
+      "cpu_psi_some_avg10": 3.94,
+      "load1": 3.7,
+      "load15": 2.71,
+      "load5": 4.01,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1796959015.972
+     }
+    ],
+    "t": 1796959015.9768212,
+    "test": "workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "action_log",
+  "agent_settings",
+  "assets",
+  "auto_update",
+  "bedrock",
+  "bongos",
+  "bongos_approvals_model",
+  "bongos_builder",
+  "bongos_diagram",
+  "bongos_diagram_model",
+  "bongos_lanes",
+  "bongos_linear",
+  "bongos_notion",
+  "bongos_query_replace_model",
+  "bongos_review",
+  "bongos_server",
+  "bongos_slack",
+  "bongos_supervision",
+  "bongos_terraform",
+  "bongos_window",
+  "clock",
+  "debug_adapter_extension",
+  "dev_container",
+  "edit_prediction_context",
+  "edit_prediction_ui",
+  "eval_utils",
+  "gpui",
+  "icons",
+  "markdown_preview",
+  "media",
+  "open_ai",
+  "panel",
+  "project_symbols",
+  "sqlez_macros",
+  "tab_switcher",
+  "text",
+  "time_format",
+  "ui_input",
+  "util",
+  "watch",
+  "zed_credentials_provider",
+  "zlog"
+ ],
+ "excerpts": {
+  "workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget": "        FAIL [   0.095s] (2548/3639) bongos_slack workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget ... FAILED\n\n    failures:\n\n    failures:\n        workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 111 filtered out; finished in 0.07s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget' (33305) panicked at crates/bongos_slack/src/workflow_node_tests.rs:1081:5:\n    Could not read from Slack: Slack answered with error unscripted\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 406.775s] 3639 tests run: 3638 passed (3 slow), 1 failed, 4 skipped\n        SLOW [  72.630s] ( 232/3639) bongos::bin/bongos zed::emacs_ghost_tests::hints_run_their_action_on_linux\n        SLOW [  78.316s] ( 246/3639) bongos::bin/bongos zed::emacs_ghost_tests::hints_run_their_action_on_macos_with_option_as_meta\n        SLOW [ 146.519s] ( 382/3639) bongos::bin/bongos zed::emacs_ghost_tests::the_hint_check_reports_a_partial_ghost\n        FAIL [   0.095s] (2548/3639) bongos_slack workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget\nerror: test run failed\ntest-all: FAIL 412s exit=100 passed=3638 failed=1 skipped=4 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261211-030953.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_slack",
+   "workflow_node_tests::a_slack_read_of_pages_limited_for_a_minute_fails_after_one_five_minute_budget"
+  ]
+ ],
+ "flaky_blob": "d0d1b152fcf1ae2df77c2aa89c68b828fae56c3b",
+ "flaky_tests": [],
+ "head": "f0f53bb9d6e62b43513c6bd27c446b90dc800d24",
+ "line": "test-all: FAIL failed=1 passed=3638 829s",
+ "passed": 3638,
+ "per_crate_secs": {},
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "48701411997",
+ "secs": {
+  "classify": 10,
+  "compile": 416,
+  "setup": 0,
+  "test": 412
+ },
+ "shard": "5/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "d16d36e1dcf86c199cfae310f5cd5ef53ef71bea",
+ "v": 1,
+ "whole_run": false
+}
