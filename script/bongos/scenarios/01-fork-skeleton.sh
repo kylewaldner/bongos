@@ -155,11 +155,11 @@ say "smoke: Zed directory tree hash unchanged ($hash_after)"
 step "Req 6, 14: keymap and settings hot reload, and the errors"
 launch_ready
 # Settings: change the theme while running; the two shots differ.
-write_theme "One Dark"
+write_theme "True Dark"
 poll 30 "the dark theme" brightness_is dark
 wait_for_settled
 shot theme-dark
-write_theme "One Light"
+write_theme "The Inner Light"
 poll 30 "the light theme" brightness_is light
 wait_for_settled
 shot theme-light
@@ -184,7 +184,7 @@ frame_has_ui keymap-error
 act atomic_write "$SETTINGS_FILE" '{ "theme": }'
 shot settings-error
 frame_has_ui settings-error
-# The previous settings stay active: settings.json held One Light before the invalid write.
+# The previous settings stay active: settings.json held The Inner Light before the invalid write.
 brightness_is light || { echo "bongos: the theme changed after invalid settings; the previous settings did not stay active" >&2; exit 1; }
 assert_file "$HOME/$BONGOS_LOG_PATH" 'Failed to load user settings'
 say "smoke: errors on screen: $RUN/keymap-error.png $RUN/settings-error.png (the keymap error is a toast only, not in the log)"
