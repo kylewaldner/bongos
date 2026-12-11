@@ -95,7 +95,7 @@ pub use declared_checks::DeclaredCheck;
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
-    RebaseOutcome, TreeEntry, TreeId, TreeRef,
+    PushFailure, RebaseOutcome, RefSwap, TreeEntry, TreeId, TreeRef, classify_push_failure,
 };
 pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
