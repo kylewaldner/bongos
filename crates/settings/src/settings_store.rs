@@ -1652,14 +1652,14 @@ mod tests {
     use util::rel_path::rel_path;
 
     #[derive(Debug, PartialEq)]
-    struct AutoUpdateSetting {
-        auto_update: bool,
+    struct HelixModeSetting {
+        helix_mode: bool,
     }
 
-    impl Settings for AutoUpdateSetting {
+    impl Settings for HelixModeSetting {
         fn from_settings(content: &SettingsContent) -> Self {
-            AutoUpdateSetting {
-                auto_update: content.auto_update.unwrap(),
+            HelixModeSetting {
+                helix_mode: content.helix_mode.unwrap(),
             }
         }
     }
@@ -1808,16 +1808,16 @@ mod tests {
         let root = defaults
             .as_object_mut()
             .expect("default settings must be a JSON object");
-        root.insert("dev".into(), serde_json::json!({ "auto_update": false }));
-        root.insert("stable".into(), serde_json::json!({ "auto_update": true }));
+        root.insert("dev".into(), serde_json::json!({ "helix_mode": true }));
+        root.insert("stable".into(), serde_json::json!({ "helix_mode": false }));
         let defaults_with_overrides = serde_json::to_string(&defaults).unwrap();
 
         let mut store = SettingsStore::new(cx, &defaults_with_overrides);
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<HelixModeSetting>();
 
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false },
+            store.get::<HelixModeSetting>(None),
+            &HelixModeSetting { helix_mode: true },
             "dev override from default settings should apply",
         );
     }
@@ -1915,13 +1915,13 @@ mod tests {
     #[gpui::test]
     fn test_settings_store_basic(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &default_settings());
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<HelixModeSetting>();
         store.register_setting::<ItemSettings>();
         store.register_setting::<DefaultLanguageSettings>();
 
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: true }
+            store.get::<HelixModeSetting>(None),
+            &HelixModeSetting { helix_mode: false }
         );
         assert_eq!(
             store.get::<ItemSettings>(None).close_position,
@@ -1931,7 +1931,7 @@ mod tests {
         store
             .set_user_settings(
                 r#"{
-                    "auto_update": false,
+                    "helix_mode": true,
                     "tabs": {
                       "close_position": "left"
                     }
@@ -1941,8 +1941,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false }
+            store.get::<HelixModeSetting>(None),
+            &HelixModeSetting { helix_mode: true }
         );
         assert_eq!(
             store.get::<ItemSettings>(None).close_position,
@@ -1973,7 +1973,7 @@ mod tests {
                 WorktreeId::from_usize(1),
                 LocalSettingsPath::InWorktree(rel_path("root2").into()),
                 LocalSettingsKind::Settings,
-                Some(r#"{ "tab_size": 9, "auto_update": true}"#),
+                Some(r#"{ "tab_size": 9, "helix_mode": false}"#),
                 cx,
             )
             .unwrap();
@@ -2009,11 +2009,11 @@ mod tests {
             }
         );
         assert_eq!(
-            store.get::<AutoUpdateSetting>(Some(SettingsLocation {
+            store.get::<HelixModeSetting>(Some(SettingsLocation {
                 worktree_id: WorktreeId::from_usize(1),
                 path: rel_path("root2/something")
             })),
-            &AutoUpdateSetting { auto_update: false }
+            &HelixModeSetting { helix_mode: true }
         );
     }
 
@@ -2021,13 +2021,13 @@ mod tests {
     fn test_setting_store_assign_json_before_register(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
         store
-            .set_user_settings(r#"{ "auto_update": false }"#, cx)
+            .set_user_settings(r#"{ "helix_mode": true }"#, cx)
             .unwrap();
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<HelixModeSetting>();
 
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false }
+            store.get::<HelixModeSetting>(None),
+            &HelixModeSetting { helix_mode: true }
         );
     }
 
@@ -2168,8 +2168,8 @@ mod tests {
         check_settings_update(
             &mut store,
             r#"{ "one": 1, "two": 2 }"#.to_owned(),
-            |settings| settings.auto_update = Some(true),
-            r#"{ "auto_update": true, "one": 1, "two": 2 }"#.to_owned(),
+            |settings| settings.helix_mode = Some(true),
+            r#"{ "helix_mode": true, "one": 1, "two": 2 }"#.to_owned(),
             cx,
         );
 
@@ -2231,21 +2231,21 @@ mod tests {
     #[gpui::test]
     fn test_edits_for_update_preserves_unknown_keys(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<HelixModeSetting>();
 
         let old_json = r#"{
             "some_unknown_key": "should_be_preserved",
-            "auto_update": false
+            "helix_mode": false
         }"#
         .unindent();
 
         check_settings_update(
             &mut store,
             old_json,
-            |settings| settings.auto_update = Some(true),
+            |settings| settings.helix_mode = Some(true),
             r#"{
             "some_unknown_key": "should_be_preserved",
-            "auto_update": true
+            "helix_mode": true
         }"#
             .unindent(),
             cx,
@@ -2266,7 +2266,7 @@ mod tests {
         let mut store = SettingsStore::new(cx, &test_settings());
         store.register_setting::<DefaultLanguageSettings>();
         store.register_setting::<ItemSettings>();
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<HelixModeSetting>();
         store.register_setting::<ThemeSettings>();
 
         // create settings that werent present
@@ -2714,7 +2714,7 @@ mod tests {
     fn test_get_value_for_field_local_worktrees_dont_interfere(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
         store.register_setting::<DefaultLanguageSettings>();
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<HelixModeSetting>();
 
         let local_1 = (WorktreeId::from_usize(0), RelPath::empty_arc());
 
@@ -3075,10 +3075,10 @@ mod tests {
     #[gpui::test]
     fn test_old_remote_settings_keys_load_silently(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<HelixModeSetting>();
 
         let old_user_settings = r#"{
-            "auto_update": false,
+            "helix_mode": true,
             "ssh_connections": [
                 { "host": "example-box", "projects": [{ "paths": ["/home/user/code"] }] }
             ],
@@ -3104,8 +3104,8 @@ mod tests {
             "old remote settings keys must load without an error or a migration prompt"
         );
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false },
+            store.get::<HelixModeSetting>(None),
+            &HelixModeSetting { helix_mode: true },
             "the rest of the file still applies"
         );
     }
@@ -3127,7 +3127,7 @@ mod tests {
         });
         let schema_text = schema.to_string();
         assert!(
-            schema_text.contains("\"auto_update\""),
+            schema_text.contains("\"helix_mode\""),
             "the schema should describe the user settings"
         );
         for key in REMOVED_REMOTE_SETTING_KEYS {
@@ -3135,6 +3135,148 @@ mod tests {
                 !schema_text.contains(&format!("\"{key}\"")),
                 "the settings schema still mentions {key}"
             );
+        }
+    }
+
+    /// A user settings file from before the keys of removed features (calls, the title bar
+    /// sign-in items, telemetry, updates, the server URL, the collaboration panel and the input
+    /// audio device) went away.
+    const OLD_REMOVED_FEATURE_SETTINGS: &str = r#"{
+    "calls": { "mute_on_join": true, "share_on_join": true },
+    "title_bar": {
+        "show_onboarding_banner": false,
+        "show_user_picture": false,
+        "show_user_menu": false,
+        "show_sign_in": false
+    },
+    "telemetry": { "diagnostics": false, "metrics": false, "anthropic_retention": true },
+    "auto_update": false,
+    "server_url": "https://example.invalid",
+    "collaboration_panel": { "dock": "left", "button": false, "default_width": 300 },
+    "audio": { "experimental.input_audio_device": "mic" }
+}"#;
+
+    /// Each key of a removed feature, as its JSON property name.
+    const REMOVED_FEATURE_SETTING_KEYS: &[&str] = &[
+        "calls",
+        "mute_on_join",
+        "share_on_join",
+        "show_onboarding_banner",
+        "show_user_picture",
+        "show_user_menu",
+        "show_sign_in",
+        "telemetry",
+        "anthropic_retention",
+        "auto_update",
+        "server_url",
+        "collaboration_panel",
+        "experimental.input_audio_device",
+    ];
+
+    fn apply_edits(
+        old_json: &str,
+        update: impl FnOnce(&mut SettingsContent),
+        store: &SettingsStore,
+    ) -> String {
+        let edits = store.edits_for_update(old_json, update).unwrap();
+        let mut new_json = old_json.to_owned();
+        for (range, replacement) in edits {
+            new_json.replace_range(range, &replacement);
+        }
+        new_json
+    }
+
+    #[gpui::test]
+    fn test_removed_feature_settings_keys_load_and_survive_an_edit(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        store.register_setting::<HelixModeSetting>();
+
+        let result = store.set_user_settings(OLD_REMOVED_FEATURE_SETTINGS, cx);
+        assert_eq!(result.parse_error(), None);
+        assert!(
+            !result.requires_user_action(),
+            "keys of removed features must load without an error or a migration prompt"
+        );
+
+        // An edit keeps the old keys verbatim and adds the new values.
+        let new_json = apply_edits(
+            OLD_REMOVED_FEATURE_SETTINGS,
+            |settings| {
+                settings.helix_mode = Some(true);
+                settings.title_bar.get_or_insert_default().show_menus = Some(true);
+            },
+            &store,
+        );
+        for line in OLD_REMOVED_FEATURE_SETTINGS.lines() {
+            let line = line.trim().trim_end_matches(',');
+            assert!(
+                new_json.contains(line),
+                "the edit lost {line:?}:\n{new_json}"
+            );
+        }
+        assert!(new_json.contains("\"show_menus\": true"), "{new_json}");
+        let result = store.set_user_settings(&new_json, cx);
+        assert_eq!(result.parse_error(), None);
+        assert_eq!(
+            store.get::<HelixModeSetting>(None),
+            &HelixModeSetting { helix_mode: true }
+        );
+
+        // An edit of an empty file adds none of the removed keys.
+        let new_json = apply_edits(
+            "{}",
+            |settings| {
+                settings.helix_mode = Some(true);
+                settings.title_bar.get_or_insert_default().show_menus = Some(true);
+                settings.audio.get_or_insert_default().output_audio_device =
+                    Some(crate::AudioOutputDeviceName(Some("speaker".into())));
+            },
+            &store,
+        );
+        assert!(new_json.contains("\"helix_mode\""), "{new_json}");
+        assert!(new_json.contains("\"speaker\""), "{new_json}");
+        for key in REMOVED_FEATURE_SETTING_KEYS {
+            assert!(
+                !new_json.contains(&format!("\"{key}\"")),
+                "the edit added {key}:\n{new_json}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn test_settings_schema_and_defaults_have_no_removed_feature_keys(cx: &mut App) {
+        SettingsStore::test(cx);
+        let params = SettingsJsonSchemaParams {
+            language_names: &[],
+            font_names: &[],
+            theme_names: &[],
+            icon_theme_names: &[],
+            lsp_adapter_names: &[],
+            action_names: &[],
+            action_documentation: &HashMap::default(),
+            deprecations: &HashMap::default(),
+            deprecation_messages: &HashMap::default(),
+        };
+        let user_schema = SettingsStore::json_schema(&params).to_string();
+        let project_schema = SettingsStore::project_json_schema(&params).to_string();
+        assert!(user_schema.contains("\"title_bar\""));
+        assert!(user_schema.contains("\"experimental.output_audio_device\""));
+
+        // default.json parses, and the store loads it.
+        let defaults: serde_json::Value =
+            crate::parse_json_with_comments(&default_settings()).unwrap();
+        let defaults = defaults.to_string();
+        assert!(defaults.contains("\"title_bar\""));
+        SettingsStore::new(cx, &default_settings());
+
+        for key in REMOVED_FEATURE_SETTING_KEYS {
+            let quoted = format!("\"{key}\"");
+            assert!(!user_schema.contains(&quoted), "the schema has {key}");
+            assert!(
+                !project_schema.contains(&quoted),
+                "the project schema has {key}"
+            );
+            assert!(!defaults.contains(&quoted), "default.json has {key}");
         }
     }
 
@@ -3217,7 +3359,7 @@ mod tests {
         let user_schema_str = serde_json::to_string(&user_schema).unwrap();
         let project_schema_str = serde_json::to_string(&project_schema).unwrap();
 
-        assert!(user_schema_str.contains("\"auto_update\""));
-        assert!(!project_schema_str.contains("\"auto_update\""));
+        assert!(user_schema_str.contains("\"helix_mode\""));
+        assert!(!project_schema_str.contains("\"helix_mode\""));
     }
 }

@@ -86,16 +86,16 @@ pub struct ClientSettings {
     pub credentials_url: Option<String>,
 }
 
+/// The server URL used when the `ZED_SERVER_URL` environment variable is unset.
+/// There is no server: this address never resolves.
+pub const SERVER_URL: &str = "https://bongos.invalid";
+
 impl Settings for ClientSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        if let Some(server_url) = &*ZED_SERVER_URL {
-            return Self {
-                server_url: server_url.clone(),
-                credentials_url: content.credentials_url.clone(),
-            };
-        }
         Self {
-            server_url: content.server_url.clone().unwrap(),
+            server_url: ZED_SERVER_URL
+                .clone()
+                .unwrap_or_else(|| SERVER_URL.to_string()),
             credentials_url: content.credentials_url.clone(),
         }
     }
@@ -472,24 +472,6 @@ impl<T: 'static> Drop for PendingEntitySubscription<T> {
                     log::info!("unhandled message {}", message.payload_type_name());
                 }
             }
-        }
-    }
-}
-
-#[derive(Copy, Clone, Deserialize, Debug, RegisterSetting)]
-pub struct TelemetrySettings {
-    pub diagnostics: bool,
-    pub metrics: bool,
-    pub anthropic_retention: bool,
-}
-
-impl settings::Settings for TelemetrySettings {
-    fn from_settings(content: &SettingsContent) -> Self {
-        let telemetry = content.telemetry.as_ref().unwrap();
-        Self {
-            diagnostics: telemetry.diagnostics.unwrap(),
-            metrics: telemetry.metrics.unwrap(),
-            anthropic_retention: telemetry.anthropic_retention.unwrap(),
         }
     }
 }

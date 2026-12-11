@@ -34,7 +34,7 @@ use language_model::{
     FastModeConfirmation, LanguageModel, LanguageModelEffortLevel, LanguageModelId,
     LanguageModelProvider, LanguageModelProviderId, LanguageModelRegistry, Speed,
 };
-use settings::{update_settings_file, update_settings_file_with_completion};
+use settings::update_settings_file;
 use ui::{
     ButtonLike, CalloutBorderPosition, SpinnerLabel, SpinnerVariant, SplitButton, SplitButtonStyle,
     Tab,
@@ -10992,21 +10992,8 @@ impl ThreadView {
     }
 
     fn accept_data_retention_and_resend(&mut self, cx: &mut Context<Self>) {
-        let fs = self.thread.read(cx).project().read(cx).fs().clone();
-        // Resume the failed turn only once the in-memory settings reflect
-        // consent, otherwise the resent request would be rejected again.
-        let completion = update_settings_file_with_completion(fs, cx, |settings, _| {
-            settings
-                .telemetry
-                .get_or_insert_default()
-                .anthropic_retention = Some(true);
-        });
-        cx.spawn(async move |this, cx| {
-            completion.await??;
-            this.update(cx, |this, cx| this.retry_generation(cx))?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+        // No setting records the consent: nothing reads one.
+        self.retry_generation(cx);
     }
 
     fn switch_to_data_retention_fallback_and_resend(&mut self, cx: &mut Context<Self>) {
