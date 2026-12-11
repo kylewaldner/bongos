@@ -4,11 +4,11 @@
 #
 # The default style is modal, so global_settings.json pins `"minibuffer": {"style": "minibuffer"}` to get
 # the strip; settings.json holds only `"base_keymap": "Emacs"` (M-x is bound there) and the theme.
-#   1. One Light: the app launches; the strip is below the status bar, with a border above it. M-x
+#   1. The Inner Light: the app launches; the strip is below the status bar, with a border above it. M-x
 #      opens the command palette in the strip: the rows at the bottom of the window change (the prompt
 #      and the query typed in it, which a centered modal would leave alone); minibuffer-light.png shows
 #      it. C-g closes it and the bottom rows are as they were.
-#   2. One Dark: the same, saved as minibuffer-dark.png.
+#   2. True Dark: the same, saved as minibuffer-dark.png.
 #   3. settings.json never mentions `minibuffer`.
 # What no file shows (fonts and colors of the strip) is saved as screenshots for the orchestrator to read.
 # The scenario leaves the app quit and restores settings.json; it never writes final.png.
@@ -83,7 +83,7 @@ round() {
 }
 
 # ---------------------------------------------------------------------------------------------
-step "Minibuffer: defaults, M-x in the strip, One Light and One Dark"
+step "Minibuffer: defaults, M-x in the strip, The Inner Light and True Dark"
 mkdir -p "$RUN/config-backup"
 cp "$SETTINGS_FILE" "$RUN/config-backup/settings-05.json"
 cp "$GLOBAL_FILE" "$RUN/config-backup/global-05.json"
@@ -93,7 +93,7 @@ grep -q '"style": "minibuffer"' "$GLOBAL_FILE" || {
   echo "smoke: the strip style pin is missing from $GLOBAL_FILE (its first line is not a bare {)" >&2
   exit 1
 }
-write_settings "One Light"
+write_settings "The Inner Light"
 
 launch
 wait_for_window
@@ -104,8 +104,8 @@ wait_for_settled
 xdo mousemove 300 200 click 1
 wait_for_settled
 
-round "One Light" minibuffer-light
-round "One Dark" minibuffer-dark
+round "The Inner Light" minibuffer-light
+round "True Dark" minibuffer-dark
 
 quit_app
 if grep -q minibuffer "$SETTINGS_FILE"; then

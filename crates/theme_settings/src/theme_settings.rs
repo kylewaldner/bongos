@@ -2,9 +2,11 @@
 
 //! # Theme Settings
 //!
-//! This crate provides theme settings integration for Zed,
+//! This crate provides theme settings integration for bongos,
 //! bridging the theme system with the settings infrastructure.
 
+#[cfg(test)]
+mod bundled_themes_tests;
 #[cfg(test)]
 mod inner_light_tests;
 #[cfg(test)]
@@ -167,18 +169,52 @@ fn configured_theme(cx: &mut App) -> Arc<Theme> {
 
     let theme_name = theme_settings.theme.name(*system_appearance);
 
-    let theme = match themes.get(&theme_name.0) {
-        Ok(theme) => theme,
-        Err(err) => {
-            if themes.extensions_loaded() {
-                log::error!("{err}");
-            }
-            themes
-                .get(default_theme(*system_appearance))
-                .unwrap_or_else(|_| themes.get(DEFAULT_DARK_THEME).unwrap())
-        }
-    };
+    let (theme, error) = resolve_theme(&themes, &theme_name.0, *system_appearance);
+    if let Some(err) = error
+        && themes.extensions_loaded()
+    {
+        log::error!("{err}");
+    }
     theme_settings.apply_theme_overrides(theme)
+}
+
+/// Themes that earlier versions bundled and this one no longer ships. A settings file
+/// that still names one falls back to the default theme without an error.
+const REMOVED_THEME_NAMES: &[&str] = &[
+    "One Dark",
+    "One Light",
+    "Ayu Dark",
+    "Ayu Light",
+    "Ayu Mirage",
+    "Gruvbox Dark",
+    "Gruvbox Dark Hard",
+    "Gruvbox Dark Soft",
+    "Gruvbox Light",
+    "Gruvbox Light Hard",
+    "Gruvbox Light Soft",
+];
+
+fn is_removed_theme_name(name: &str) -> bool {
+    REMOVED_THEME_NAMES.contains(&name)
+}
+
+/// Looks up the theme with the given name, falling back to the default theme for the
+/// appearance. The error is returned when the name is unknown and should be logged; a
+/// removed bundled theme name falls back silently.
+fn resolve_theme(
+    themes: &ThemeRegistry,
+    name: &str,
+    appearance: Appearance,
+) -> (Arc<Theme>, Option<theme::ThemeNotFoundError>) {
+    match themes.get(name) {
+        Ok(theme) => (theme, None),
+        Err(err) => {
+            let theme = themes
+                .get(default_theme(appearance))
+                .unwrap_or_else(|_| themes.get(DEFAULT_DARK_THEME).unwrap());
+            (theme, (!is_removed_theme_name(name)).then_some(err))
+        }
+    }
 }
 
 fn configured_icon_theme(cx: &mut App) -> Arc<theme::IconTheme> {
@@ -213,7 +249,7 @@ pub fn reload_icon_theme(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Loads the themes bundled with the Zed binary into the registry.
+/// Loads the themes bundled with the bongos binary into the registry.
 pub fn load_bundled_themes(registry: &ThemeRegistry) {
     let theme_paths = registry
         .assets()

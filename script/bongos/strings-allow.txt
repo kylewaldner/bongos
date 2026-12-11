@@ -42,12 +42,11 @@ crates/askpass/src/askpass.rs 2 pending-step-24: log, error and message text tha
 crates/auto_update/src/auto_update.rs 7 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/bongos/src/main.rs 5 pending-step-13: troubleshooting docs link (step 13), the dev.zed.Oops notification id, the clap name and a startup log line
 crates/bongos/src/visual_test_runner.rs 17 permanent: visual test fixture paths
-crates/bongos/src/zed.rs 15 pending-step-13: the Zed documentation links (step 13) and the import-from-Zed confirmation and error text (step 6); the zed namespace in test_action_namespaces stays
-crates/bongos/src/zed/app_menus.rs 2 pending-step-13: the "Import Zed Settings" menu item (step 6 removes it) and the Help > Documentation link
+crates/bongos/src/zed.rs 11 pending-step-13: the Zed documentation links (step 13); the zed namespace in test_action_namespaces stays
+crates/bongos/src/zed/app_menus.rs 2 pending-step-13: the Help > Documentation link and the menu test
 crates/bongos/src/zed/edit_prediction_registry.rs 2 permanent: test that a settings file with the old "zed" provider still loads
 crates/bongos/src/zed/open_listener.rs 5 permanent: test fixtures: clone URLs of the real zed-industries repository
 crates/bongos/src/zed/quick_action_bar/repl_menu.rs 1 pending-step-11: REPL toolbar menu docs link; deleted with the repl crate
-crates/bongos_app/src/bongos_app.rs 16 pending-step-6: the import-from-Zed feature names the Zed files it reads (and its test fixtures); step 6 removes it whole
 crates/bongos_net/src/bongos_net.rs 5 permanent: the blocked host list names the Zed hosts it blocks, and its tests
 crates/bongos_version/src/bongos_version.rs 4 permanent: provenance, "forked from Zed" version text and its test
 crates/client/src/client.rs 5 permanent: x-zed-* protocol header names of the cloud wire format
@@ -181,7 +180,6 @@ crates/task/src/task_template.rs 2 permanent: test fixtures and preview examples
 crates/tasks_ui/src/tasks_ui.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/alacritty/hyperlinks.rs 6 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/terminal.rs 4 pending-step-21: TERM_PROGRAM=zed, ZED_TERM and test links
-crates/theme/src/fallback_themes.rs 2 pending-step-3: "Zed Default" is the fallback theme family name; step 3 renames the fallback to a bundled name
 crates/theme/src/icon_theme.rs 2 pending-step-5: "Zed (Default)" default icon theme id, matching default.json; step 5 names it bongos
 crates/theme_selector/src/theme_selector.rs 1 pending-step-14: "View Theme Docs" link
 crates/ui/src/components/ai/skills_illustration.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim

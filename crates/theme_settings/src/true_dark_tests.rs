@@ -290,7 +290,13 @@ impl AssetSource for TrueDarkAsset {
 #[test]
 fn true_dark_loads_through_the_bundled_loader() {
     let registry = ThemeRegistry::new(Box::new(TrueDarkAsset));
-    assert!(registry.get("True Dark").is_err());
+    // The compiled-in fallback is also named True Dark, so remember its accent and cursor to tell
+    // the loaded file apart from it.
+    let fallback = registry
+        .get("True Dark")
+        .expect("the fallback theme is named True Dark");
+    let fallback_accent = fallback.colors().text_accent;
+    let fallback_cursor = fallback.players().local().cursor;
 
     load_bundled_themes(&registry);
 
@@ -298,4 +304,7 @@ fn true_dark_loads_through_the_bundled_loader() {
     let theme = registry.get("True Dark").expect("True Dark is registered");
     assert_eq!(theme.appearance(), Appearance::Dark);
     assert_eq!(theme.players().local().cursor, theme.colors().text_accent);
+    // The file's accent (#5c9aff) differs from the fallback's, so this is the file's theme.
+    assert_ne!(theme.colors().text_accent, fallback_accent);
+    assert_ne!(theme.players().local().cursor, fallback_cursor);
 }
