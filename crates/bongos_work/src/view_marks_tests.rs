@@ -121,6 +121,7 @@ fn build(
             fade: TimeDelta::days(100_000),
             stale,
             graph,
+            repositories: &BTreeMap::new(),
         },
     )
 }

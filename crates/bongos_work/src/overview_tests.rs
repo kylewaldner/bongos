@@ -561,6 +561,7 @@ fn project_detail(listed: &[(&str, RepositoryHealth)]) -> String {
             rebase: &rebase,
             live_modes: &|_| LiveModes::default(),
             row_chips: &|_| Vec::new(),
+            row_badges: &|_| Vec::new(),
             task_summaries: &|_| Vec::new(),
             changed_files: &|_| None,
             now: chrono::Utc::now(),
