@@ -6,7 +6,6 @@
 assets/keymaps/default-linux.json 11 pending-step-20: bundled keymap rows and header comments of the zed namespace
 assets/keymaps/default-macos.json 15 pending-step-20: bundled keymap rows and header comments of the zed namespace
 assets/keymaps/default-windows.json 11 pending-step-20: bundled keymap rows and header comments of the zed namespace
-assets/keymaps/initial.json 1 pending-step-13: starter file header names the Zed documentation
 assets/keymaps/linux/emacs.json 3 pending-step-20: bundled keymap rows and header comments of the zed namespace
 assets/keymaps/linux/vscode.json 1 pending-step-20: bundled keymap rows and header comments of the zed namespace
 assets/keymaps/macos/emacs.json 3 pending-step-20: bundled keymap rows and header comments of the zed namespace
@@ -15,12 +14,6 @@ assets/keymaps/specific-overrides.json 3 permanent: gpui's built-in zed::Unbind 
 assets/keymaps/vim.json 8 pending-step-20: bundled keymap rows and header comments of the zed namespace
 assets/licenses.md 17 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
 assets/settings/default.json 10 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples and "zed:" action names in comments follow step 20
-assets/settings/initial_debug_tasks.json 1 pending-step-13: starter file header names the Zed documentation
-assets/settings/initial_local_debug_tasks.json 1 pending-step-13: starter file header names the Zed documentation
-assets/settings/initial_local_settings.json 1 pending-step-13: starter file header names the Zed documentation
-assets/settings/initial_server_settings.json 1 pending-step-13: starter file header names the Zed documentation
-assets/settings/initial_tasks.json 1 pending-step-13: starter file header names the Zed documentation
-assets/settings/initial_user_settings.json 1 pending-step-13: starter file header names the Zed documentation
 crates/acp_thread/src/mention.rs 28 permanent: the zed:/// mention URI scheme stored in saved threads
 crates/acp_thread/src/terminal.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id in saved threads, and test scopes named zed
@@ -40,10 +33,10 @@ crates/agent_ui/src/thread_metadata_store.rs 18 permanent: test fixtures and pre
 crates/agent_ui/src/ui/mention_crease.rs 1 pending-step-15: docs link
 crates/askpass/src/askpass.rs 2 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/auto_update/src/auto_update.rs 7 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/bongos/src/main.rs 5 pending-step-13: troubleshooting docs link (step 13), the dev.zed.Oops notification id, the clap name and a startup log line
+crates/bongos/src/main.rs 3 pending-step-24: the dev.zed.Oops notification id, the clap name and a startup log line
 crates/bongos/src/visual_test_runner.rs 17 permanent: visual test fixture paths
-crates/bongos/src/zed.rs 11 pending-step-13: the Zed documentation links (step 13); the zed namespace in test_action_namespaces stays
-crates/bongos/src/zed/app_menus.rs 2 pending-step-13: the Help > Documentation link and the menu test
+crates/bongos/src/zed.rs 2 permanent: the zed namespace in test_action_namespaces stays
+crates/bongos/src/zed/app_menus.rs 1 permanent: the no-Import-Zed-Settings menu test names Zed
 crates/bongos/src/zed/edit_prediction_registry.rs 2 permanent: test that a settings file with the old "zed" provider still loads
 crates/bongos/src/zed/open_listener.rs 5 permanent: test fixtures: clone URLs of the real zed-industries repository
 crates/bongos_net/src/bongos_net.rs 5 permanent: the blocked host list names the Zed hosts it blocks, and its tests

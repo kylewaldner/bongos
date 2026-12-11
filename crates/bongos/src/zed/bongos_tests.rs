@@ -120,8 +120,7 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
     // Step 13: Zed documentation links in the app crate and starter files.
-    // Add names this step removes; an entry ending in `::` is a namespace.
-    &[],
+    &["zed::OpenDocs"],
     // Step 14: Zed links and buttons in the theme selector, debugger panel and Python banner.
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
@@ -2047,5 +2046,56 @@ async fn task_checks_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut
     });
     for (name, _) in CHECKS_ACTIONS {
         assert!(!palette_hidden(name, cx), "{name} shows while on");
+    }
+}
+
+#[gpui::test]
+async fn app_menus_have_no_documentation_item(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let mut names = Vec::new();
+    cx.update(|cx| {
+        for menu in super::app_menus(cx) {
+            menu_item_names(&menu.items, &mut names);
+        }
+    });
+    assert!(
+        !names.iter().any(|name| name.contains("Documentation")),
+        "a documentation menu item is back: {names:?}"
+    );
+}
+
+/// Every starter file parses as JSONC and names no Zed link or Zed text. The `$ZED_` task variables
+/// are real variable names and are not counted.
+#[test]
+fn starter_files_parse_and_name_no_zed() {
+    let files = [
+        (
+            "initial_user_settings",
+            settings::initial_user_settings_content(),
+        ),
+        (
+            "initial_local_settings",
+            settings::initial_project_settings_content(),
+        ),
+        (
+            "initial_server_settings",
+            settings::initial_server_settings_content(),
+        ),
+        ("initial_tasks", settings::initial_tasks_content()),
+        (
+            "initial_debug_tasks",
+            settings::initial_debug_tasks_content(),
+        ),
+        (
+            "initial_local_debug_tasks",
+            settings::initial_local_debug_tasks_content(),
+        ),
+        ("initial keymap", settings::initial_keymap_content()),
+    ];
+    for (name, content) in files {
+        settings::parse_json_with_comments::<serde_json::Value>(&content)
+            .unwrap_or_else(|error| panic!("{name} does not parse: {error}"));
+        let visible = content.replace("$ZED_", "");
+        assert!(!visible.to_lowercase().contains("zed"), "{name} names zed");
     }
 }
