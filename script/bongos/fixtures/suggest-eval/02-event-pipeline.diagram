@@ -1,0 +1,117 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "EventIngest",
+      "bongos": {
+        "kind": "service"
+      }
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 320,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "RawQueue",
+      "bongos": {
+        "kind": "queue"
+      }
+    },
+    {
+      "id": "n3",
+      "type": "text",
+      "x": 640,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "Normalizer",
+      "bongos": {
+        "kind": "function"
+      }
+    },
+    {
+      "id": "n4",
+      "type": "text",
+      "x": 0,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "EventStore",
+      "bongos": {
+        "kind": "db"
+      }
+    },
+    {
+      "id": "n5",
+      "type": "text",
+      "x": 320,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "AlertRouter",
+      "bongos": {
+        "kind": "class"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "enqueue",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e2",
+      "fromNode": "n2",
+      "toNode": "n3",
+      "label": "consume",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e3",
+      "fromNode": "n3",
+      "toNode": "n4",
+      "label": "write",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e4",
+      "fromNode": "n4",
+      "toNode": "n5",
+      "label": "new rows",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e5",
+      "fromNode": "n3",
+      "toNode": "n5",
+      "label": "uses",
+      "bongos": {
+        "style": "call"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Event pipeline",
+    "kind": "review",
+    "direction": "right"
+  }
+}

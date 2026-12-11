@@ -243,7 +243,15 @@ fn open_tab<'a>(
     });
     let (view, vcx) = cx.add_window_view({
         let (store, task_dir) = (store.clone(), task_dir.to_path_buf());
-        move |_, cx| DiagramView::new(ViewRow::new("l1", "flow"), task_dir, store, cx)
+        move |_, cx| {
+            DiagramView::new(
+                ViewRow::new("l1", "flow"),
+                task_dir,
+                store,
+                gpui::WeakEntity::new_invalid(),
+                cx,
+            )
+        }
     });
     vcx.run_until_parked();
     (view, store, vcx)
