@@ -422,3 +422,203 @@ async fn a_row_that_changed_meanwhile_is_left_alone(cx: &mut TestAppContext) {
     assert_eq!(page.settings_text().await, initial);
     assert!(last_toast(cx).contains("changed in the settings file meanwhile"));
 }
+
+/// Old-format projects, which need no git process.
+fn no_project_repositories(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_default_settings(cx, |content| {
+                content.project_repository.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+}
+
+fn project_count(page: &Page) -> usize {
+    std::fs::read_dir(page.root().join("work").join("projects"))
+        .map(|entries| entries.count())
+        .unwrap_or(0)
+}
+
+async fn document_of(page: &Page) -> serde_json::Value {
+    settings::parse_json_with_comments(&page.settings_text().await).unwrap()
+}
+
+#[gpui::test]
+async fn a_failed_settings_write_shows_a_toast_and_the_list_follows_the_store(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx) = open_page(
+        |root| {
+            std::fs::create_dir_all(root.join("code").join("moved").join(".git")).unwrap();
+            three_entries_text(root, root.join("code").join("moved").to_str().unwrap())
+        },
+        |_| {},
+        cx,
+    )
+    .await;
+    let broken = "{ \"work\": ";
+    page.reset_settings_file(broken).await;
+
+    page.view
+        .update_in(cx, |view, window, cx| view.remove(1, window, cx));
+    redraw(cx);
+    cx.simulate_keystrokes("y");
+    cx.run_until_parked();
+
+    assert!(
+        last_toast(cx).contains("could not be parsed"),
+        "{}",
+        last_toast(cx)
+    );
+    assert_eq!(page.settings_text().await, broken);
+    assert_eq!(page.view.read_with(cx, |view, _| view.rows().len()), 3);
+
+    // The file is mended from outside; the page follows the store.
+    let mended =
+        "{ \"work\": { \"repositories\": [ { \"name\": \"only\", \"path\": \"/only\" } ] } }";
+    page.reset_settings_file(mended).await;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.set_user_settings(mended, cx).result().unwrap();
+        });
+    });
+    cx.run_until_parked();
+    let rows = page.view.read_with(cx, |view, _| view.rows().to_vec());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "only");
+}
+
+#[gpui::test]
+async fn a_path_that_cannot_be_read_shows_cannot_read(cx: &mut TestAppContext) {
+    let (page, cx) = open_page(
+        |_| {
+            format!(
+                "{{ \"work\": {{ \"repositories\": [ {{ \"name\": \"odd\", \"path\": {} }} ] }} }}",
+                json("/odd\u{0}path")
+            )
+        },
+        |_| {},
+        cx,
+    )
+    .await;
+    let rows = page.view.read_with(cx, |view, _| view.rows().to_vec());
+    assert_eq!(rows.len(), 1);
+    let problem = rows[0].problem().expect("a problem is shown");
+    assert!(problem.starts_with("Cannot read"), "{problem}");
+    assert!(rows[0].offers_locate());
+}
+
+#[gpui::test]
+async fn a_row_not_yet_checked_offers_remove_and_no_locate(cx: &mut TestAppContext) {
+    let (page, cx) = open_page(|_| "{}".to_string(), |_| {}, cx).await;
+    let fresh =
+        "{ \"work\": { \"repositories\": [ { \"name\": \"fresh\", \"path\": \"/fresh\" } ] } }";
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.set_user_settings(fresh, cx).result().unwrap();
+        });
+    });
+    let unchecked = page.view.read_with(cx, |view, _| view.rows().to_vec());
+    assert_eq!(unchecked.len(), 1);
+    assert_eq!(unchecked[0].health, None);
+    assert!(!unchecked[0].offers_locate());
+    assert_eq!(crate::general::CHECKING_TEXT, "Checking...");
+
+    cx.run_until_parked();
+    let checked = page.view.read_with(cx, |view, _| view.rows().to_vec());
+    assert!(checked[0].health.is_some());
+    assert!(checked[0].offers_locate(), "the folder is not there");
+}
+
+#[gpui::test]
+async fn the_empty_state_still_offers_add(cx: &mut TestAppContext) {
+    let (_page, cx) = open_page(|_| "{}".to_string(), |_| {}, cx).await;
+    redraw(cx);
+    assert!(cx.debug_bounds("empty-state").is_some());
+    assert!(cx.debug_bounds("add-repository").is_some());
+}
+
+#[gpui::test]
+async fn add_of_a_git_folder_adds_the_entry_and_its_project(cx: &mut TestAppContext) {
+    let (page, cx) = open_page(|_| "{}".to_string(), no_project_repositories, cx).await;
+    let alpha = page.repository("alpha");
+
+    page.view.update(cx, |view, cx| view.add(alpha.clone(), cx));
+    cx.run_until_parked();
+
+    let document = document_of(&page).await;
+    assert_eq!(
+        document["work"]["repositories"],
+        serde_json::json!([{ "name": "alpha", "path": alpha.to_str().unwrap() }])
+    );
+    assert_eq!(project_count(&page), 1);
+    let rows = page.view.read_with(cx, |view, _| view.rows().to_vec());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "alpha");
+}
+
+#[gpui::test]
+async fn add_neither_reverts_a_keymap_change_nor_writes_the_setup_marker(cx: &mut TestAppContext) {
+    let (page, cx) = open_page(|_| "{}".to_string(), no_project_repositories, cx).await;
+    let alpha = page.repository("alpha");
+
+    page.view.update(cx, |view, cx| view.add(alpha, cx));
+    page.view
+        .update(cx, |view, cx| view.click_keymap(KeymapChoice::Vim, cx));
+    cx.run_until_parked();
+
+    let document = document_of(&page).await;
+    assert_eq!(document["base_keymap"], "Vim");
+    assert_eq!(
+        document["work"]["repositories"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        page.view.read_with(cx, |view, _| view.selected().0),
+        KeymapChoice::Vim
+    );
+    assert!(
+        !page.root().join("state").exists(),
+        "no setup marker is written"
+    );
+}
+
+#[gpui::test]
+async fn a_refused_add_writes_nothing(cx: &mut TestAppContext) {
+    let (page, cx) = open_page(
+        |root| {
+            let listed = root.join("code").join("listed");
+            std::fs::create_dir_all(listed.join(".git")).unwrap();
+            let listed = std::fs::canonicalize(listed).unwrap();
+            format!(
+                "{{\n  \"work\": {{ \"repositories\": [ {{ \"name\": \"listed\", \"path\": {} }} ] }}\n}}\n",
+                json(listed.to_str().unwrap())
+            )
+        },
+        no_project_repositories,
+        cx,
+    )
+    .await;
+    let initial = page.settings_text().await;
+    let listed = page.root().join("code").join("listed");
+    let not_git = page.root().join("code").join("plain");
+    std::fs::create_dir_all(&not_git).unwrap();
+
+    for (picked, expected) in [
+        (not_git, "git"),
+        (listed, "Already listed as listed"),
+        (page.root().join("code").join("missing"), "not found"),
+    ] {
+        page.view.update(cx, |view, cx| view.add(picked, cx));
+        cx.run_until_parked();
+        assert!(
+            last_toast(cx).contains(expected),
+            "{expected}: {}",
+            last_toast(cx)
+        );
+        assert_eq!(page.settings_text().await, initial);
+        assert_eq!(project_count(&page), 0);
+    }
+    assert!(!page.root().join("state").exists());
+}

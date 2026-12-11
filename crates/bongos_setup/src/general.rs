@@ -4,15 +4,18 @@
 //! A click on a choice writes exactly the field the matching command writes (`base_keymap` for
 //! `settings: set keybindings`, `minibuffer.style` for `minibuffer: set style`), and the page
 //! re-renders from the settings store, so a change from anywhere shows at once. Locate and Remove
-//! edit only their own entry of `work.repositories`, as text, so the rest of the file stays byte
-//! for byte; neither touches a folder or a project.
+//! edit only their own entry of `work.repositories`, as text, so the rest of the file stays as it
+//! was, except what leaves with the entry: Remove deletes the entry, its comma, the line it stands
+//! alone on and a `//` comment on that line, and, for the last entry, the comma of the entry
+//! before it. Neither touches a folder or a project. Add goes through
+//! [`crate::apply::add_repository_with`], which writes no keymap, style or setup marker.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use bongos_minibuffer::yes_or_no;
 use bongos_setup_model::{
-    KeymapChoice, PromptStyleChoice, RepositoryHealth, SetupAnswers, git_check, health, normalize,
+    KeymapChoice, PromptStyleChoice, RepositoryHealth, git_check, health, normalize,
 };
 use bongos_work::WorkSettings;
 use gpui::{
@@ -29,7 +32,7 @@ use workspace::item::Item;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::apply::{ApplyEnv, ApplyReport, apply_with};
+use crate::apply::{ApplyEnv, ApplyReport, add_repository_with};
 use crate::controls::{
     ChoiceRow, ChoiceValue, keymap_choices, keymap_to_content, problem_text, prompt_style_choices,
     repository_row, style_preview, style_to_content,
@@ -40,6 +43,9 @@ const HOST: &str = "bongos_setup";
 
 /// What the repositories section says while the list is empty.
 pub(crate) const EMPTY_TEXT: &str = "No repositories yet";
+
+/// What a row says until its health is known.
+pub(crate) const CHECKING_TEXT: &str = "Checking...";
 
 /// A toast of the General settings page.
 struct GeneralSettingsToast;
@@ -70,7 +76,8 @@ pub(crate) struct RepositoryRow {
 }
 
 impl RepositoryRow {
-    /// Locate is offered on a row with a problem; Remove is offered on every row.
+    /// Locate is offered on a row with a problem once its health is known; Remove is offered on
+    /// every row.
     pub(crate) fn offers_locate(&self) -> bool {
         matches!(&self.health, Some(health) if problem_text(health).is_some())
     }
@@ -224,15 +231,11 @@ impl GeneralSettingsView {
     }
 
     /// Adds the repository in `picked` after checking it, with the project the setup makes for
-    /// it, through the same apply the first-run setup uses, naming only this repository.
+    /// it, through the setup's apply restricted to this repository: no keymap, no style and no
+    /// setup marker is written.
     pub(crate) fn add(&mut self, picked: PathBuf, cx: &mut Context<Self>) {
         let home = self.env.home.clone();
         let env = self.env.clone();
-        let answers = SetupAnswers {
-            keymap: self.keymap,
-            prompt_style: self.style,
-            repositories: Vec::new(),
-        };
         cx.spawn(async move |this, cx| {
             let checked = cx
                 .background_spawn(async move { check_folder(&picked, &home) })
@@ -244,9 +247,9 @@ impl GeneralSettingsView {
                     return;
                 }
             };
-            let mut answers = answers;
-            answers.repositories = vec![bongos_setup_model::PickedRepository { path: canonical }];
-            let report = cx.update(|cx| apply_with(env, answers, cx)).await;
+            let report = cx
+                .update(|cx| add_repository_with(env, canonical, cx))
+                .await;
             this.update(cx, |this, cx| {
                 if let Some(message) = report_message(&report) {
                     this.toast(message, cx);
@@ -289,39 +292,17 @@ impl GeneralSettingsView {
     /// Rewrites only the `path` of the entry `key` names, after the pick is checked.
     pub(crate) fn locate_row(&mut self, key: RowKey, picked: PathBuf, cx: &mut Context<Self>) {
         let home = self.env.home.clone();
-        let others: Vec<(String, String)> = self
-            .rows
-            .iter()
-            .filter(|row| !(row.name == key.name && row.path == key.path))
-            .map(|row| (row.name.clone(), row.path.clone()))
-            .collect();
         cx.spawn(async move |this, cx| {
             let checked = cx
-                .background_spawn(async move {
-                    let canonical = check_folder(&picked, &home)?;
-                    let listed = others
-                        .into_iter()
-                        .map(|(name, path)| {
-                            let canonical = normalize(&path, &home, &home)
-                                .unwrap_or_else(|_| PathBuf::from(&path));
-                            (name, path, canonical)
-                        })
-                        .collect::<Vec<_>>();
-                    Ok::<_, String>((canonical, listed))
-                })
+                .background_spawn(async move { check_folder(&picked, &home) })
                 .await;
-            let (canonical, listed) = match checked {
-                Ok(checked) => checked,
+            let canonical = match checked {
+                Ok(canonical) => canonical,
                 Err(message) => {
                     this.update(cx, |this, cx| this.toast(message, cx)).ok();
                     return;
                 }
             };
-            if let Some((name, _, _)) = listed.iter().find(|(_, _, other)| *other == canonical) {
-                let message = format!("Already listed as {name}");
-                this.update(cx, |this, cx| this.toast(message, cx)).ok();
-                return;
-            }
             let Some(new_path) = canonical.to_str().map(str::to_string) else {
                 let message = format!("{} is not a UTF-8 path", canonical.display());
                 this.update(cx, |this, cx| this.toast(message, cx)).ok();
@@ -337,11 +318,16 @@ impl GeneralSettingsView {
         .detach();
     }
 
-    /// Asks whether to drop the row at `index`, then drops only its entry.
+    #[cfg(test)]
+    /// Asks whether to drop the row at `index`.
     pub(crate) fn remove(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.key(index) else {
-            return;
-        };
+        if let Some(key) = self.key(index) {
+            self.remove_row(key, window, cx);
+        }
+    }
+
+    /// Asks whether to drop the entry `key` names, then drops only that entry.
+    pub(crate) fn remove_row(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = format!(
             "Remove {} from the list? Its projects and its folder are not touched.",
             key.name
@@ -369,6 +355,7 @@ impl GeneralSettingsView {
             .ok();
     }
 
+    #[cfg(test)]
     fn key(&self, index: usize) -> Option<RowKey> {
         self.rows.get(index).map(|row| RowKey {
             name: row.name.clone(),
@@ -380,9 +367,10 @@ impl GeneralSettingsView {
     /// inside the write, against the file as it is then; one that changed meanwhile is left alone
     /// and reported. The page re-reads the settings afterwards, whatever happened.
     fn write_change(&mut self, key: RowKey, change: Change, cx: &mut Context<Self>) -> Task<()> {
+        let home = self.env.home.clone();
         let written =
             update_settings_text_with_completion(self.env.fs.clone(), cx, move |text, _, _| {
-                edit_entry(&text, &key, &change).map_err(|message| anyhow::anyhow!(message))
+                edit_entry(&text, &key, &change, &home).map_err(|message| anyhow::anyhow!(message))
             });
         cx.spawn(async move |this, cx| {
             let message = match written.await {
@@ -444,6 +432,7 @@ impl GeneralSettingsView {
         };
         let mut actions = Vec::new();
         if row.offers_locate() {
+            let key = key.clone();
             actions.push(
                 Button::new(("locate", index), "Locate")
                     .style(ButtonStyle::Subtle)
@@ -456,15 +445,33 @@ impl GeneralSettingsView {
         actions.push(
             Button::new(("remove", index), "Remove")
                 .style(ButtonStyle::Subtle)
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(index, window, cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.remove_row(key.clone(), window, cx)
+                    }),
+                )
                 .into_any_element(),
         );
-        let health = row.health.clone().unwrap_or(RepositoryHealth::Ok);
+        let line = match &row.health {
+            Some(health) => repository_row(Path::new(&row.path), health, actions),
+            None => h_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    v_flex().flex_1().child(Label::new(row.path.clone())).child(
+                        Label::new(CHECKING_TEXT)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+                .children(actions)
+                .into_any_element(),
+        };
         v_flex()
             .w_full()
             .gap_0p5()
             .child(Label::new(row.name.clone()))
-            .child(repository_row(Path::new(&row.path), &health, actions))
+            .child(line)
             .into_any_element()
     }
 }
@@ -517,7 +524,7 @@ impl Render for GeneralSettingsView {
             repositories = repositories.child(self.render_repository(index, row, cx));
         }
         repositories = repositories.child(
-            h_flex().child(
+            h_flex().debug_selector(|| "add-repository".into()).child(
                 Button::new("add-repository", "Add")
                     .style(ButtonStyle::Filled)
                     .on_click(cx.listener(|this, _, _, cx| this.pick_to_add(cx))),
@@ -600,7 +607,7 @@ fn report_message(report: &ApplyReport) -> Option<String> {
 /// The settings text with the entry `key` names changed, or why it was left as it is. The entry
 /// is found in `text` as it is now, by name and path; the edit touches only that entry's text and
 /// must read back as the old settings with only that change, or nothing is written.
-fn edit_entry(text: &str, key: &RowKey, change: &Change) -> Result<String, String> {
+fn edit_entry(text: &str, key: &RowKey, change: &Change, home: &Path) -> Result<String, String> {
     let changed_meanwhile = || {
         format!(
             "{} changed in the settings file meanwhile; it was left as it was",
@@ -626,6 +633,20 @@ fn edit_entry(text: &str, key: &RowKey, change: &Change) -> Result<String, Strin
                 && entry.get("path").and_then(Value::as_str) == Some(key.path.as_str())
         })
         .ok_or_else(changed_meanwhile)?;
+    if let Change::Locate(new_path) = change {
+        let new_path = PathBuf::from(new_path);
+        for (other, entry) in entries.iter().enumerate() {
+            let (Some(name), Some(path)) = (
+                entry.get("name").and_then(Value::as_str),
+                entry.get("path").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if other != index && same_folder(path, &new_path, home) {
+                return Err(format!("Already listed as {name}"));
+            }
+        }
+    }
     let settings::ValueLocation::Found(list_range) =
         settings::locate_value_in_json_text(text, &["work", "repositories"])
     else {
@@ -681,6 +702,16 @@ fn edit_entry(text: &str, key: &RowKey, change: &Change) -> Result<String, Strin
         return Err(unsafe_edit());
     }
     Ok(new_text)
+}
+
+/// Whether the saved path `saved` stands for the canonical folder `canonical`.
+fn same_folder(saved: &str, canonical: &Path, home: &Path) -> bool {
+    let resolved = if saved.trim().is_empty() {
+        PathBuf::from(saved)
+    } else {
+        normalize(saved, home, home).unwrap_or_else(|_| PathBuf::from(saved))
+    };
+    resolved == canonical
 }
 
 /// One element of a JSON array in text.
@@ -791,6 +822,11 @@ fn removal_ranges(list: &str, elements: &[Element], index: usize) -> Option<Vec<
         && (line_rest.trim().is_empty() || line_rest.trim_start().starts_with("//"));
     let range = match line_start {
         Some(start) if ends_line => start..after + blank + line_rest.len() + 1,
+        _ if element.comma.is_none() && index > 0 => {
+            // The last entry on a line shared with the one before: take the blank before it too.
+            let before = &list[..element.range.start];
+            before.trim_end_matches([' ', '\t']).len()..after + blank
+        }
         _ => element.range.start..after + blank,
     };
     let mut ranges = vec![range];
@@ -800,6 +836,10 @@ fn removal_ranges(list: &str, elements: &[Element], index: usize) -> Option<Vec<
     }
     Some(ranges)
 }
+
+#[cfg(test)]
+#[path = "general_text_tests.rs"]
+mod text_tests;
 
 /// Opens the page in the active pane, or focuses it where it is open.
 pub(crate) fn open_or_focus(

@@ -170,8 +170,8 @@ fn apply_lock(cx: &mut App) -> Arc<futures::lock::Mutex<()>> {
     cx.default_global::<ApplyLock>().0.clone()
 }
 
-/// Applies `answers` with the app's directories. Used by Finish, by the settings page's Add and
-/// by Resume.
+/// Applies `answers` with the app's directories. Used by Finish; Resume applies the answers the
+/// marker holds, and the settings page's Add uses [`add_repository_with`].
 pub fn apply(answers: SetupAnswers, cx: &mut App) -> Task<ApplyReport> {
     let env = ApplyEnv::from_app(cx);
     apply_with(env, answers, cx)
@@ -182,8 +182,34 @@ pub fn apply_with(env: ApplyEnv, answers: SetupAnswers, cx: &mut App) -> Task<Ap
     let lock = apply_lock(cx);
     cx.spawn(async move |cx| {
         let _guard = lock.lock().await;
-        run(&env, answers, cx).await
+        run(&env, answers, Scope::Setup, cx).await
     })
+}
+
+/// Adds the one repository `path` with the project setup makes for it, through the same planning,
+/// settings write and project creation as [`apply_with`], but touching neither the keymap nor the
+/// prompt style and never writing the setup marker, so it neither marks first-run setup done nor
+/// leaves an `applying` marker to replay.
+pub fn add_repository_with(env: ApplyEnv, path: PathBuf, cx: &mut App) -> Task<ApplyReport> {
+    let lock = apply_lock(cx);
+    cx.spawn(async move |cx| {
+        let _guard = lock.lock().await;
+        let answers = SetupAnswers {
+            keymap: KeymapChoice::Emacs,
+            prompt_style: PromptStyleChoice::Modal,
+            repositories: vec![bongos_setup_model::PickedRepository { path }],
+        };
+        run(&env, answers, Scope::RepositoriesOnly, cx).await
+    })
+}
+
+/// What an apply covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// The whole setup: keymap, style, repositories and the marker.
+    Setup,
+    /// The repositories of the answers only: no keymap, no style, no marker.
+    RepositoriesOnly,
 }
 
 /// Resumes an apply a crash interrupted: when the marker says `applying`, applies its answers
@@ -206,7 +232,7 @@ pub fn resume_with(env: ApplyEnv, cx: &mut App) -> Task<Option<ApplyReport>> {
             return None;
         };
         let answers = marker.answers()?.clone();
-        Some(run(&env, answers, cx).await)
+        Some(run(&env, answers, Scope::Setup, cx).await)
     })
 }
 
@@ -231,11 +257,18 @@ enum PickCheck {
     Unreadable(String),
 }
 
-async fn run(env: &ApplyEnv, answers: SetupAnswers, cx: &mut AsyncApp) -> ApplyReport {
+async fn run(
+    env: &ApplyEnv,
+    answers: SetupAnswers,
+    scope: Scope,
+    cx: &mut AsyncApp,
+) -> ApplyReport {
     let mut report = ApplyReport::default();
 
     // 1. The marker says `applying`, with the answers, so a crash from here on resumes.
-    if let Err(error) = write_marker_in_background(env, Marker::applying(answers.clone()), cx).await
+    if scope == Scope::Setup
+        && let Err(error) =
+            write_marker_in_background(env, Marker::applying(answers.clone()), cx).await
     {
         report.fail(
             FailedStep::Marker,
@@ -266,20 +299,20 @@ async fn run(env: &ApplyEnv, answers: SetupAnswers, cx: &mut AsyncApp) -> ApplyR
     // 2. One settings write.
     let mut entries = Vec::new();
     let changes_settings = !picks.is_empty()
-        || cx.update(|cx| {
-            current_keymap(cx) != answers.keymap || current_style(cx) != answers.prompt_style
-        });
+        || (scope == Scope::Setup
+            && cx.update(|cx| {
+                current_keymap(cx) != answers.keymap || current_style(cx) != answers.prompt_style
+            }));
     if changes_settings {
         let outcome = Arc::new(Mutex::new(None));
         let written = cx.update(|cx| {
             let outcome = outcome.clone();
             let home = env.home.clone();
-            let keymap = answers.keymap;
-            let style = answers.prompt_style;
+            let choices = (scope == Scope::Setup).then_some((answers.keymap, answers.prompt_style));
             let picks = picks.clone();
             update_settings_text_with_completion(env.fs.clone(), cx, move |text, store, cx| {
                 let mut decided = SettingsOutcome::default();
-                let text = update_text(text, store, keymap, style, &picks, &home, cx, &mut decided);
+                let text = update_text(text, store, choices, &picks, &home, cx, &mut decided);
                 *outcome.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(decided);
                 text
             })
@@ -320,6 +353,10 @@ async fn run(env: &ApplyEnv, answers: SetupAnswers, cx: &mut AsyncApp) -> ApplyR
             }
         }
         entries = decided.entries;
+        if scope == Scope::RepositoriesOnly {
+            // Adding one folder never makes a project for a repository that was already listed.
+            entries.retain(|(_, _, added)| *added);
+        }
     }
 
     // 3. A project for each answered repository no project names yet.
@@ -329,7 +366,8 @@ async fn run(env: &ApplyEnv, answers: SetupAnswers, cx: &mut AsyncApp) -> ApplyR
 
     // 4. The marker says `done`, unless something failed: then the next start resumes.
     let failed_after_marker = report.failed.len() > usize::from(marker_failed_first);
-    if !failed_after_marker
+    if scope == Scope::Setup
+        && !failed_after_marker
         && let Err(error) = write_marker_in_background(env, Marker::done(), cx).await
     {
         report.fail(
@@ -400,23 +438,23 @@ pub(crate) fn current_style(cx: &App) -> PromptStyleChoice {
     }
 }
 
-/// The settings file's new text: the keymap and the style only when they differ from the current
-/// values, and an entry appended for each pick not listed yet, planned against the entries the
+/// The settings file's new text: the keymap and the style (when `choices` has them) only when they
+/// differ from the current values, and an entry appended for each pick not listed yet, planned against the entries the
 /// file holds now so an entry added meanwhile is never duplicated. What it decided goes in
 /// `outcome`.
 #[allow(clippy::too_many_arguments)]
 fn update_text(
     text: String,
     store: &SettingsStore,
-    keymap: KeymapChoice,
-    style: PromptStyleChoice,
+    choices: Option<(KeymapChoice, PromptStyleChoice)>,
     picks: &[PathBuf],
     home: &Path,
     cx: &App,
     outcome: &mut SettingsOutcome,
 ) -> anyhow::Result<String> {
-    let change_keymap = current_keymap(cx) != keymap;
-    let change_style = current_style(cx) != style;
+    let (keymap, style) = choices.unwrap_or((KeymapChoice::Emacs, PromptStyleChoice::Modal));
+    let change_keymap = choices.is_some() && current_keymap(cx) != keymap;
+    let change_style = choices.is_some() && current_style(cx) != style;
     let mut text = if change_keymap || change_style {
         store.new_text_for_update(text, |content| {
             if change_keymap {

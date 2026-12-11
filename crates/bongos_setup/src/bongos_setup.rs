@@ -9,8 +9,8 @@ mod settings;
 
 pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SetupPage, SetupToast, action_types, setup};
 pub use apply::{
-    ApplyEnv, ApplyReport, Failed, FailedStep, Skipped, Written, apply, apply_with, resume,
-    resume_with,
+    ApplyEnv, ApplyReport, Failed, FailedStep, Skipped, Written, add_repository_with, apply,
+    apply_with, resume, resume_with,
 };
 pub use controls::{
     ChoiceRow, ChoiceValue, EMACS_LINE, PROMPT_LINE, keymap_choices, keymap_from_content,
