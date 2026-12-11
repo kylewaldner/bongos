@@ -79,6 +79,9 @@ pub fn title_of(text: &str) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteMeta {
     pub id: NoteId,
+    /// The note's name; empty only for a note written without a name since the last open or
+    /// reconcile, which names it.
+    pub name: String,
     pub title: Option<String>,
     pub created: DateTime<Utc>,
     pub modified: DateTime<Utc>,

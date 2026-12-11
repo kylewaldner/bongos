@@ -61,10 +61,11 @@ fn written_note(env: &mut Env, text: &str) -> (Entity<NoteView>, NoteId) {
 /// Another process reads note `id` and writes `text` over it at `now`.
 fn write_from_other_process(env: &Env, id: &NoteId, text: &str, now: DateTime<Utc>) {
     let clock: Arc<dyn ScratchClock> = Arc::new(TestClock(Mutex::new(now)));
-    let (mut store, _) = NoteStore::open(env.dirs.clone(), clock).expect("the other store opens");
+    let (mut store, _) =
+        NoteStore::open(env.dirs.clone(), clock, &[]).expect("the other store opens");
     let (_, print) = store.read_note(id).expect("the note has a file");
     let outcome = store
-        .write_note(id, text, now, Some(&print))
+        .write_note(id, text, now, Some(&print), None)
         .expect("the other process writes");
     assert!(matches!(outcome, WriteOutcome::Written(_)), "{outcome:?}");
 }
@@ -606,14 +607,14 @@ fn an_entry_left_without_its_file_is_dropped_at_the_next_open() {
     let clock: Arc<dyn ScratchClock> = Arc::new(TestClock(Mutex::new(at(9))));
     let id = NoteId::parse("20260304-090000-dddd").expect("an id");
     {
-        let (mut store, _) = NoteStore::open(dirs.clone(), clock.clone()).expect("it opens");
+        let (mut store, _) = NoteStore::open(dirs.clone(), clock.clone(), &[]).expect("it opens");
         store
-            .write_note(&id, "gone", at(9), None)
+            .write_note(&id, "gone", at(9), None, None)
             .expect("it writes");
     }
     // A crash between the file's removal and the entry's.
     std::fs::remove_file(dirs.note_path(&id)).expect("the file is removed");
-    let (store, _) = NoteStore::open(dirs, clock).expect("it opens again");
+    let (store, _) = NoteStore::open(dirs, clock, &[]).expect("it opens again");
     assert!(store.fingerprint(&id).is_none());
     assert!(store.notes().is_empty());
 }

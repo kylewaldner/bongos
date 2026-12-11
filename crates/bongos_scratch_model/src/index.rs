@@ -34,6 +34,10 @@ pub struct IndexEntry {
     pub len: u64,
     pub mtime: DateTime<Utc>,
     pub digest: String,
+    /// The note's name; absent in indexes written before notes had names, and filled in the
+    /// next time the store opens or reconciles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,7 +135,10 @@ mod tests {
             },
             ..Index::default()
         };
-        for (id, opened) in [("20260304-010000-abcdef", Some(at(4))), ("loose", None)] {
+        for (id, opened, name) in [
+            ("20260304-010000-abcdef", Some(at(4)), Some("plan")),
+            ("loose", None, None),
+        ] {
             index.notes.insert(
                 NoteId::parse(id).unwrap(),
                 IndexEntry {
@@ -142,6 +149,7 @@ mod tests {
                     len: print.len,
                     mtime: print.mtime,
                     digest: print.digest.clone(),
+                    name: name.map(str::to_string),
                 },
             );
         }
@@ -155,7 +163,9 @@ mod tests {
         let entry = &value["notes"]["20260304-010000-abcdef"];
         assert_eq!(entry["created"], "2026-03-04T01:00:00Z");
         assert_eq!(entry["opened"], "2026-03-04T04:00:00Z");
+        assert_eq!(entry["name"], "plan");
         assert!(value["notes"]["loose"]["opened"].is_null());
+        assert!(value["notes"]["loose"].get("name").is_none());
     }
 
     #[test]
