@@ -586,3 +586,78 @@ async fn minibuffer_a_candidate_with_neither_option_is_unchanged_in_both_hosts(
         );
     }
 }
+
+// The strip look of a row: semibold accent matches, the secondary muted after the name, the kind
+// at the right edge.
+
+fn strip_rows() -> Session {
+    session(&Shared::default(), &[]).source(Source::Fixed(vec![
+        Candidate::text("Ledger.kt")
+            .secondary("billing")
+            .kind("file")
+            .highlights(vec![0..2]),
+        Candidate::text("Note.md")
+            .secondary(LONG_DIRECTORY)
+            .kind("file"),
+    ]))
+}
+
+#[test]
+fn minibuffer_strip_primary_draws_its_matches_semibold() {
+    let candidate = Candidate::text("Ledger.kt").highlights(vec![0..2, 4..5]);
+    let label = crate::session_view::strip_primary(&candidate);
+    assert_eq!(label.highlight_indices(), [0, 1, 4]);
+    assert_eq!(label.highlighted_weight(), Some(gpui::FontWeight::SEMIBOLD));
+}
+
+#[test]
+fn minibuffer_strip_secondary_is_muted_ui_size_with_a_ten_pixel_gap() {
+    assert_eq!(
+        crate::session_view::STRIP_SECONDARY_STYLE,
+        (ui::Color::Muted, ui::LabelSize::Default)
+    );
+    assert_eq!(crate::session_view::STRIP_ROW_GAP, px(10.));
+}
+
+#[gpui::test]
+async fn minibuffer_strip_row_puts_the_secondary_after_the_name_left_of_the_middle(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open_session(&workspace, cx, strip_rows());
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Strip));
+
+    let row = row_bounds(0, cx).expect("row 0 is drawn");
+    let secondary = bounds(selector("minibuffer-strip-secondary", 0), cx);
+    let middle = row.left() + row.size.width / 2.;
+    // Left aligned after the name, not pushed to the right.
+    assert!(secondary.left() > row.left());
+    assert!(secondary.right() < middle, "{secondary:?} {row:?}");
+    assert!(
+        cx.debug_bounds(selector("minibuffer-secondary", 0))
+            .is_none()
+    );
+    // A long one is cut to the room that is left.
+    let long = bounds(selector("minibuffer-strip-secondary", 1), cx);
+    let kind = bounds(selector("minibuffer-strip-kind", 1), cx);
+    assert!(long.right() <= kind.left(), "{long:?} {kind:?}");
+    assert!(long.right() <= row.right());
+}
+
+#[gpui::test]
+async fn minibuffer_strip_row_keeps_the_kind_at_the_right_edge(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open_session(&workspace, cx, strip_rows());
+
+    let row = row_bounds(0, cx).expect("row 0 is drawn");
+    let secondary = bounds(selector("minibuffer-strip-secondary", 0), cx);
+    let kind = bounds(selector("minibuffer-strip-kind", 0), cx);
+    assert!(kind.left() > row.left() + row.size.width / 2.);
+    assert!(kind.left() > secondary.right());
+    assert!(
+        row.right() - kind.right() < px(24.),
+        "{kind:?} is at the right edge of {row:?}"
+    );
+}
