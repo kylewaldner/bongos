@@ -4,8 +4,8 @@
 use gpui::{
     App, Context, Global, IntoElement, ParentElement as _, Render, Subscription, Window, div,
 };
-use ui::{Button, ButtonCommon as _, Clickable as _, LabelSize, Tooltip, prelude::*};
-use workspace::{ItemHandle, StatusItemView};
+use ui::{ButtonCommon as _, Clickable as _, Tooltip, prelude::*};
+use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone, status_button};
 
 use crate::actions::workflow;
 use crate::engine::WorkflowEngine;
@@ -39,6 +39,16 @@ impl Summary {
             }
         }
         summary
+    }
+
+    /// The tone of the text: a run that needs the user is a warning, anything else is normal
+    /// system text.
+    pub fn tone(&self) -> StatusTone {
+        if self.needing > 0 {
+            StatusTone::Warning
+        } else {
+            StatusTone::Muted
+        }
     }
 
     /// The chip text, or `None` when there is nothing to show.
@@ -100,20 +110,26 @@ impl WorkflowStatus {
 
     /// What the item shows, or `None` while workflows are off or nothing is active.
     pub fn text(&self, cx: &App) -> Option<String> {
+        self.summary(cx)?.text()
+    }
+
+    fn summary(&self, cx: &App) -> Option<Summary> {
         let engine = cx.try_global::<WorkflowEngine>()?;
-        Summary::of(&engine.lifecycle()).text()
+        Some(Summary::of(&engine.lifecycle()))
     }
 }
 
 impl Render for WorkflowStatus {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(text) = self.text(cx) else {
+        let Some(summary) = self.summary(cx) else {
+            return div().hidden().into_any_element();
+        };
+        let Some(text) = summary.text() else {
             return div().hidden().into_any_element();
         };
         div()
             .child(
-                Button::new("workflow-status", text)
-                    .label_size(LabelSize::Small)
+                status_button("workflow-status", StatusText::new(text, summary.tone()))
                     .tooltip(Tooltip::for_action_title(
                         "Show the workflow run",
                         &workflow::ShowRun,
@@ -135,7 +151,53 @@ impl StatusItemView for WorkflowStatus {
     ) {
     }
 
+    fn is_shown(&self, cx: &App) -> bool {
+        self.text(cx).is_some()
+    }
+
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    fn summary(needing: usize, running: &[&str]) -> Summary {
+        Summary {
+            needing,
+            running: running.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn tone_is_muted_until_a_run_needs_the_user() {
+        assert_eq!(summary(0, &[]).tone(), StatusTone::Muted);
+        assert_eq!(summary(0, &["build"]).tone(), StatusTone::Muted);
+        assert_eq!(summary(1, &[]).tone(), StatusTone::Warning);
+        assert_eq!(summary(2, &["build"]).tone(), StatusTone::Warning);
+    }
+
+    #[test]
+    fn the_words_are_unchanged() {
+        assert_eq!(summary(0, &[]).text(), None);
+        assert_eq!(
+            summary(2, &["build", "test"]).text().as_deref(),
+            Some("Workflows: 2 need you; running build, test")
+        );
+        assert_eq!(
+            summary(0, &["build"]).text().as_deref(),
+            Some("Workflows: running build")
+        );
+    }
+
+    #[gpui::test]
+    fn the_item_is_hidden_while_there_are_no_runs(cx: &mut TestAppContext) {
+        let (status, cx) = cx.add_window_view(|_, cx| WorkflowStatus::new(cx));
+        assert_eq!(status.read_with(cx, |status, cx| status.text(cx)), None);
+        assert!(!status.read_with(cx, |status, cx| status.is_shown(cx)));
     }
 }
