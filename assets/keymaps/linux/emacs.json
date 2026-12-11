@@ -588,12 +588,6 @@
     },
   },
   {
-    "context": "NotebookEditor",
-    "bindings": {
-      "ctrl-c": "notebook::InterruptKernel",
-    },
-  },
-  {
     "context": "BufferSearchBar > Editor",
     "bindings": {
       "ctrl-s": "search::SelectNextMatch",

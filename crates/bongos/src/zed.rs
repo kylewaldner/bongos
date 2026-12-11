@@ -5771,7 +5771,6 @@ mod tests {
                 "multi_workspace",
                 "navigation",
                 "new_process_modal",
-                "notebook",
                 "notes",
                 "outline",
                 "outline_panel",
@@ -5793,7 +5792,6 @@ mod tests {
                 "query_replace",
                 "queue",
                 "recent_projects",
-                "repl",
                 "repository",
                 "scratch",
                 "scratch_list",
@@ -6132,8 +6130,6 @@ mod tests {
                 cx,
             );
 
-            repl::init(app_state.fs.clone(), cx);
-            repl::notebook::init(cx);
             tasks_ui::init(cx);
             project::debugger::breakpoint_store::BreakpointStore::init(
                 &app_state.client.clone().into(),
