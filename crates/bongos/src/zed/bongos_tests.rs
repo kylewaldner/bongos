@@ -115,8 +115,7 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
     // Step 11: the Jupyter REPL crate and its commands.
-    // Add names this step removes; an entry ending in `::` is a namespace.
-    &[],
+    &["repl::", "notebook::"],
     // Step 12: the jupyter and repl settings.
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],

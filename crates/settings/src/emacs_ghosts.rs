@@ -47,8 +47,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "MarkdownPreview"],
     &["Workspace", "Pane", "ImageViewer"],
     &["Workspace", "Pane", "InvalidBuffer"],
-    &["Workspace", "Pane", "NotebookEditor notebook_mode=command"],
-    &["Workspace", "Pane", "NotebookEditor", "Editor mode=full"],
     &["Workspace", "Pane", "KeymapEditor"],
     &["Workspace", "Pane", "KeymapEditor", "KeystrokeInput"],
     &["Workspace", "Pane", "Diagnostics"],
