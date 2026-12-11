@@ -1,0 +1,147 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [
+   {
+    "base": "cd0814ee706e3cdccf3a36ebcf3ec6ed6ee2c770",
+    "binary": "bongos_checks",
+    "cause": "",
+    "head": "d22eb86dd5f62d28dc2e38098c7b17b57dcdc053",
+    "job": "61-canonical-status-bar-finish",
+    "test": "process_tests::reaching_the_time_budget_is_no_verdict"
+   }
+  ],
+  "lines": [
+   "flaky-cleared: process_tests::reaching_the_time_budget_is_no_verdict (passes alone 2/2 at tip d22eb86dd5 and 2/2 at base cd0814ee70, first-time flake: add its FLAKY-TESTS entry)",
+   "flaky-draft: /mnt/bongos-workspace/scratch/logs/flaky-draft-process_tests_reaching_the_time_budget_is_no_verdict-d22eb86dd5.md"
+  ],
+  "ok": true,
+  "rows": [
+   {
+    "at": 1797003218,
+    "base": "cd0814ee706e3cdccf3a36ebcf3ec6ed6ee2c770",
+    "base_runs": [
+     "pass",
+     "pass"
+    ],
+    "binary": "bongos_checks",
+    "failure_excerpt": "FAIL [   0.407s] ( 428/2323) bongos_checks process_tests::reaching_the_time_budget_is_no_verdict\nFAIL [   0.407s] ( 428/2323) bongos_checks process_tests::reaching_the_time_budget_is_no_verdict",
+    "fb": "topic/61-canonical-status-bar",
+    "gate": "test-all",
+    "head": "d22eb86dd5f62d28dc2e38098c7b17b57dcdc053",
+    "key": "d22eb86dd5f62d28dc2e38098c7b17b57dcdc053+2a4283afe855b54f",
+    "lane": "shard3",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 7.24,
+     "load1": 3.44,
+     "load15": 1.45,
+     "load5": 2.81,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1797002701.831,
+     "t": 1797002784.78
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 5.93,
+      "load1": 3.24,
+      "load15": 1.45,
+      "load5": 2.78,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1797002788.402
+     },
+     {
+      "cpu_psi_some_avg10": 5.14,
+      "load1": 3.24,
+      "load15": 1.45,
+      "load5": 2.78,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1797002791.027
+     }
+    ],
+    "t": 1797003218.9450493,
+    "test": "process_tests::reaching_the_time_budget_is_no_verdict",
+    "tip": [
+     "pass",
+     "pass"
+    ],
+    "v": 1,
+    "verdict": "flaky-first-time"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "acp_tools",
+  "aws_http_client",
+  "bongos_chat",
+  "bongos_checks",
+  "bongos_confine",
+  "bongos_inbox_model",
+  "bongos_lanes_model",
+  "bongos_minibuffer_model",
+  "bongos_notes",
+  "bongos_suggest",
+  "bongos_version",
+  "bongos_workflow",
+  "context_server",
+  "crashes",
+  "db",
+  "env_var",
+  "git_hosting_providers",
+  "gpui_linux",
+  "gpui_macos",
+  "grammars",
+  "http_proxy",
+  "keymap_editor",
+  "language_onboarding",
+  "language_selector",
+  "lsp",
+  "node_runtime",
+  "open_router",
+  "release_channel",
+  "settings_content",
+  "settings_macros",
+  "snippet",
+  "streaming_diff",
+  "sum_tree",
+  "terminal_view",
+  "title_bar",
+  "x_ai",
+  "ztracing_macro"
+ ],
+ "excerpts": {
+  "process_tests::reaching_the_time_budget_is_no_verdict": "        FAIL [   0.407s] ( 428/2323) bongos_checks process_tests::reaching_the_time_budget_is_no_verdict\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test process_tests::reaching_the_time_budget_is_no_verdict ... FAILED\n\n    failures:\n\n    failures:\n        process_tests::reaching_the_time_budget_is_no_verdict\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 251 filtered out; finished in 0.39s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'process_tests::reaching_the_time_budget_is_no_verdict' (33150) panicked at crates/bongos_checks/src/process_tests.rs:628:5:\n    first line\n    Terminated\n    late line\n\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [  79.418s] 2323 tests run: 2322 passed, 1 failed, 9 skipped\n        FAIL [   0.407s] ( 428/2323) bongos_checks process_tests::reaching_the_time_budget_is_no_verdict\nerror: test run failed\ntest-all: FAIL 83s exit=100 passed=2322 failed=1 skipped=9 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261211-152501.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_checks",
+   "process_tests::reaching_the_time_budget_is_no_verdict"
+  ]
+ ],
+ "flaky_blob": "d0d1b152fcf1ae2df77c2aa89c68b828fae56c3b",
+ "flaky_tests": [],
+ "head": "d22eb86dd5f62d28dc2e38098c7b17b57dcdc053",
+ "line": "test-all: FAIL failed=1 passed=2322 387s",
+ "passed": 2322,
+ "per_crate_secs": {},
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "48811837687",
+ "secs": {
+  "classify": 434,
+  "compile": 304,
+  "setup": 0,
+  "test": 82
+ },
+ "shard": "3/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "2a4283afe855b54f21e871b05f1693e86c59e346",
+ "v": 1,
+ "whole_run": false
+}
