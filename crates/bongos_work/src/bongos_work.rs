@@ -255,6 +255,8 @@ mod move_command_tests;
 #[cfg(test)]
 mod overview_tests;
 #[cfg(test)]
+mod panel_marks_tests;
+#[cfg(test)]
 mod panel_tests;
 #[cfg(test)]
 mod person_marker_tests;

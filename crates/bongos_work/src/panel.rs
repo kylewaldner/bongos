@@ -20,8 +20,9 @@ use gpui::{
 };
 use settings::{Settings as _, SettingsStore};
 use ui::{
-    Button, Clickable as _, Color, IconName, Label, LabelCommon as _, LabelSize, ListItem,
-    ListItemSpacing, Tooltip, h_flex, prelude::*, v_flex,
+    Button, Clickable as _, Color, DotState, IconName, Label, LabelCommon as _, LabelSize,
+    ListItem, ListItemSpacing, ProgressBar, StatusDot, StatusRow, Tooltip, h_flex, prelude::*,
+    v_flex,
 };
 use workspace::Workspace;
 use workspace::dock::{DockPosition, Panel, PanelEvent};
@@ -32,7 +33,7 @@ use crate::detail::TaskSectionsRegistry;
 use crate::filters::{Filters, Saved, ViewMode};
 use crate::focus::focus_task;
 use crate::registry::{LiveModesRegistry, RowChipsRegistry};
-use crate::view::{self, Inputs, Key, Level, Line, LineKind};
+use crate::view::{self, Inputs, Key, Level, Line, LineKind, RollupMarks};
 use crate::{WorkSettings, WorkStore, WriteError};
 use bongos_work_model::Kind;
 
@@ -311,6 +312,51 @@ impl WorkPanel {
         text
     }
 
+    /// The marks of the title lines of the level, one line of text per title that has a dot,
+    /// a badge or a progress bar (none at all in a graph):
+    ///
+    /// `<title> | dot <state> | <badge labels, comma separated> | progress <done>/<total>`
+    ///
+    /// The state is `in-progress`, `needs-you`, `done` or `ring`, and each part that is absent
+    /// reads `-` (`dot -`, `-`, `progress -`). Every line ends with a newline.
+    pub fn marks_text(&self) -> String {
+        let mut text = String::new();
+        if self.level.graph {
+            return text;
+        }
+        for line in &self.level.lines {
+            let marked = line.dot.is_some() || !line.badges.is_empty() || line.progress.is_some();
+            if line.kind != LineKind::Title || !marked {
+                continue;
+            }
+            let dot = match line.dot {
+                Some(DotState::InProgress) => "in-progress",
+                Some(DotState::NeedsYou) => "needs-you",
+                Some(DotState::Done) => "done",
+                Some(DotState::Ring) => "ring",
+                None => "-",
+            };
+            let badges = if line.badges.is_empty() {
+                "-".to_string()
+            } else {
+                line.badges
+                    .iter()
+                    .map(|badge| badge.label().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let progress = match line.progress {
+                Some((done, total)) => format!("{done}/{total}"),
+                None => "-".to_string(),
+            };
+            text.push_str(&format!(
+                "{} | dot {dot} | {badges} | progress {progress}\n",
+                line.text
+            ));
+        }
+        text
+    }
+
     /// The text of every line of the level, without the breadcrumb.
     pub fn lines(&self) -> Vec<String> {
         self.level.lines.iter().map(Line::plain).collect()
@@ -471,26 +517,12 @@ impl WorkPanel {
                         .color(title_color),
                 )
                 .into_any_element(),
-            LineKind::Title => h_flex()
-                .w_full()
-                .gap_2()
-                .justify_between()
-                .child(Label::new(line.text.clone()).color(title_color).truncate())
-                .child(
-                    Label::new(line.trailing.clone())
-                        .size(LabelSize::Small)
-                        .color(quiet_color),
-                )
-                .into_any_element(),
-            LineKind::Detail => div()
+            LineKind::Title => title_row(index, line, selected, quiet_color, cx),
+            LineKind::Detail => h_flex()
                 .pl_3()
                 .w_full()
-                .child(
-                    Label::new(line.text.clone())
-                        .size(LabelSize::Small)
-                        .color(quiet_color)
-                        .truncate(),
-                )
+                .min_h(LIST_ROW_HEIGHT)
+                .child(detail_text(line, quiet_color))
                 .into_any_element(),
             LineKind::Graph => div()
                 .w_full()
@@ -597,6 +629,159 @@ impl WorkPanel {
             .child(Label::new(text).color(Color::Muted))
             .into_any_element()
     }
+}
+
+/// Width of the progress bar of a group row.
+const PROGRESS_WIDTH: f32 = 48.;
+
+/// The dot, or the disclosure triangle of a group, before a title.
+fn leading_mark(line: &Line) -> Option<AnyElement> {
+    if let Some(state) = line.dot {
+        return Some(StatusDot::new(state).into_any_element());
+    }
+    line.disclosure.map(|open| {
+        let icon = if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        Icon::new(icon)
+            .size(IconSize::XSmall)
+            .color(Color::Muted)
+            .into_any_element()
+    })
+}
+
+/// What a title row shows at its end: the progress bar of a group, then the trailing text.
+fn title_end(index: usize, line: &Line, quiet_color: Color, cx: &App) -> Option<AnyElement> {
+    let show_text = !line.hide_trailing && !line.trailing.is_empty();
+    if line.progress.is_none() && !show_text {
+        return None;
+    }
+    let colors = cx.theme().colors();
+    Some(
+        h_flex()
+            .flex_none()
+            .gap_2()
+            .when_some(line.progress, |this, (done, total)| {
+                // The bar never draws less than a sliver, so an empty bar takes the track's color.
+                let fill = if done == 0 {
+                    colors.element_background
+                } else {
+                    cx.theme().status().success
+                };
+                this.child(
+                    div().w(px(PROGRESS_WIDTH)).flex_none().child(
+                        ProgressBar::new(
+                            ("work-progress", index),
+                            done as f32,
+                            total.max(1) as f32,
+                            cx,
+                        )
+                        .fg_color(fill)
+                        .bg_color(colors.element_background),
+                    ),
+                )
+            })
+            .when(show_text, |this| {
+                this.child(
+                    Label::new(line.trailing.clone())
+                        .size(LabelSize::Small)
+                        .color(quiet_color),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+/// A title row of a list: dot or disclosure, goal, badges, progress and trailing text.
+fn title_row(
+    index: usize,
+    line: &Line,
+    selected: bool,
+    quiet_color: Color,
+    cx: &App,
+) -> AnyElement {
+    let mut row = StatusRow::new(line.text.clone())
+        .badges(line.badges.clone())
+        .selected(selected)
+        .faded(line.faded);
+    if let Some(leading) = leading_mark(line) {
+        row = row.leading(leading);
+    }
+    if let Some(end) = title_end(index, line, quiet_color, cx) {
+        row = row.end(end);
+    }
+    row.into_any_element()
+}
+
+/// The text of a detail line. A roll-up line is drawn in segments: the counts muted, `N blocked`
+/// in the error color and `N needs you` in the warning color, then the rest. The segments always
+/// add up to the text of the line.
+fn detail_text(line: &Line, quiet_color: Color) -> AnyElement {
+    let label = |text: String, color: Color| Label::new(text).size(LabelSize::Small).color(color);
+    let plain = || {
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .child(label(line.text.clone(), quiet_color).truncate())
+            .into_any_element()
+    };
+    let Some(marks) = &line.rollup else {
+        return plain();
+    };
+    let Some(segments) = rollup_segments(&line.text, marks, quiet_color) else {
+        return plain();
+    };
+    let last = segments.len() - 1;
+    h_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .children(
+            segments
+                .into_iter()
+                .enumerate()
+                .map(|(index, (text, color))| {
+                    let label = label(text, if line.faded { Color::Disabled } else { color });
+                    if index == last {
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(label.truncate())
+                            .into_any_element()
+                    } else {
+                        label.into_any_element()
+                    }
+                }),
+        )
+        .into_any_element()
+}
+
+/// Splits `text`, which starts with the roll-up `done/total`, its `, N blocked` and its
+/// `, N needs you`, into colored pieces. `None` when the text does not have that shape.
+fn rollup_segments(
+    text: &str,
+    marks: &RollupMarks,
+    quiet_color: Color,
+) -> Option<Vec<(String, Color)>> {
+    let mut rest = text;
+    let mut segments = Vec::new();
+    let progress = format!("{}/{}", marks.done, marks.total);
+    let mut pieces = vec![(progress, quiet_color)];
+    if marks.blocked > 0 {
+        pieces.push((format!(", {} blocked", marks.blocked), Color::Error));
+    }
+    if marks.needs_you > 0 {
+        pieces.push((format!(", {} needs you", marks.needs_you), Color::Warning));
+    }
+    for (piece, color) in pieces {
+        rest = rest.strip_prefix(piece.as_str())?;
+        segments.push((piece, color));
+    }
+    if !rest.is_empty() {
+        segments.push((rest.to_string(), quiet_color));
+    }
+    Some(segments)
 }
 
 impl Render for WorkPanel {
@@ -784,6 +969,10 @@ pub(crate) fn with_panel(
 #[cfg(debug_assertions)]
 pub(crate) const DUMP_FILE: &str = "work-view.txt";
 
+/// The file beside [`DUMP_FILE`] with the marks of the rows.
+#[cfg(debug_assertions)]
+pub(crate) const MARKS_FILE: &str = "work-marks.txt";
+
 /// Writes `text` to [`DUMP_FILE`] in `logs_dir` and returns the path.
 #[cfg(debug_assertions)]
 pub(crate) fn write_view(
@@ -792,6 +981,18 @@ pub(crate) fn write_view(
 ) -> anyhow::Result<std::path::PathBuf> {
     std::fs::create_dir_all(logs_dir)?;
     let path = logs_dir.join(DUMP_FILE);
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
+/// Writes `text` to [`MARKS_FILE`] in `logs_dir` and returns the path.
+#[cfg(debug_assertions)]
+pub(crate) fn write_marks(
+    text: &str,
+    logs_dir: &std::path::Path,
+) -> anyhow::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(logs_dir)?;
+    let path = logs_dir.join(MARKS_FILE);
     std::fs::write(&path, text)?;
     Ok(path)
 }
@@ -805,8 +1006,13 @@ fn dump_view(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         show_toast(workspace, "The Work panel is not open".to_string(), cx);
         return;
     };
-    let text = panel.read(cx).view_text();
-    let message = match write_view(&text, paths::logs_dir()) {
+    let (text, marks) = {
+        let panel = panel.read(cx);
+        (panel.view_text(), panel.marks_text())
+    };
+    let written = write_view(&text, paths::logs_dir())
+        .and_then(|path| write_marks(&marks, paths::logs_dir()).map(|_| path));
+    let message = match written {
         Ok(path) => format!("Wrote {}", path.display()),
         Err(error) => format!("Could not write the Work view: {error}"),
     };
