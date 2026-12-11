@@ -4,6 +4,7 @@
 mod actions;
 pub mod apply;
 mod controls;
+mod general;
 mod settings;
 
 pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SetupPage, SetupToast, action_types, setup};
@@ -16,6 +17,7 @@ pub use controls::{
     keymap_to_content, problem_text, prompt_style_choices, repository_row, style_from_content,
     style_preview, style_to_content,
 };
+pub use general::{GeneralSettingsSections, GeneralSettingsView, SectionBuilder};
 pub use settings::SetupSettings;
 
 use gpui::App;
@@ -28,5 +30,7 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod apply_tests;
+#[cfg(test)]
+mod general_tests;
 #[cfg(test)]
 mod tests;

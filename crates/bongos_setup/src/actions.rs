@@ -1,6 +1,7 @@
 //! The setup actions, hidden from the command palette while `setup.enabled` is false, and their
-//! handlers. While it is false each handler only says that setup is off. While it is true each
-//! opens a placeholder tab in the active pane.
+//! handlers. While it is false each handler only says that setup is off. While it is true
+//! `setup: run first run setup` opens a placeholder tab in the active pane and
+//! `settings: open general` opens or focuses the General settings page.
 
 use std::any::TypeId;
 
@@ -81,9 +82,26 @@ pub(crate) fn register(workspace: &mut Workspace) {
     });
     workspace.register_action(
         |workspace, _: &zed_actions::settings::OpenGeneral, window, cx| {
-            open_or_say_off(workspace, "General settings", window, cx);
+            if say_off(workspace, cx) {
+                return;
+            }
+            crate::general::open_or_focus(workspace, window, cx);
         },
     );
+}
+
+/// Shows the off toast and returns true while `setup.enabled` is false.
+fn say_off(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
+    if SetupSettings::get_global(cx).enabled {
+        return false;
+    }
+    #[cfg(test)]
+    cx.set_global(LastToast(OFF_MESSAGE.to_string()));
+    workspace.show_toast(
+        Toast::new(NotificationId::unique::<SetupToast>(), OFF_MESSAGE),
+        cx,
+    );
+    true
 }
 
 fn open_or_say_off(
@@ -92,13 +110,7 @@ fn open_or_say_off(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if !SetupSettings::get_global(cx).enabled {
-        #[cfg(test)]
-        cx.set_global(LastToast(OFF_MESSAGE.to_string()));
-        workspace.show_toast(
-            Toast::new(NotificationId::unique::<SetupToast>(), OFF_MESSAGE),
-            cx,
-        );
+    if say_off(workspace, cx) {
         return;
     }
     let pane = workspace.active_pane().clone();

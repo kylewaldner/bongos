@@ -389,11 +389,11 @@ fn check_pick(path: &Path, home: &Path) -> PickCheck {
     PickCheck::Usable(canonical)
 }
 
-fn current_keymap(cx: &App) -> KeymapChoice {
+pub(crate) fn current_keymap(cx: &App) -> KeymapChoice {
     keymap_from_content((*BaseKeymap::get_global(cx)).into())
 }
 
-fn current_style(cx: &App) -> PromptStyleChoice {
+pub(crate) fn current_style(cx: &App) -> PromptStyleChoice {
     match MinibufferSettings::get_global(cx).style {
         workspace::MinibufferStyle::Modal => PromptStyleChoice::Modal,
         workspace::MinibufferStyle::Minibuffer => PromptStyleChoice::Minibuffer,

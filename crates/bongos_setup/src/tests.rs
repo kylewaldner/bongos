@@ -11,7 +11,9 @@ use crate::controls::{
     EMACS_LINE, PROMPT_LINE, keymap_choices, keymap_from_content, keymap_to_content,
     prompt_style_choices, style_from_content, style_to_content,
 };
-use crate::{ENABLED_ACTIONS, OFF_MESSAGE, SetupPage, SetupToast, action_types};
+use crate::{
+    ENABLED_ACTIONS, GeneralSettingsView, OFF_MESSAGE, SetupPage, SetupToast, action_types,
+};
 
 fn use_default_settings(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -135,9 +137,18 @@ async fn setup_dispatch_by_name_toasts_while_off_and_opens_a_page_while_on(
     dispatch("setup::RunFirstRunSetup", cx);
     assert_eq!(page_titles(&workspace, cx), vec!["Setup"]);
     dispatch("settings::OpenGeneral", cx);
+    assert_eq!(page_titles(&workspace, cx), vec!["Setup"]);
+    let general_pages = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<GeneralSettingsView>(cx).count()
+        })
+    };
+    assert_eq!(general_pages(cx), 1);
+    dispatch("settings::OpenGeneral", cx);
     assert_eq!(
-        page_titles(&workspace, cx),
-        vec!["Setup", "General settings"]
+        general_pages(cx),
+        1,
+        "the open page is focused, not opened again"
     );
 }
 
