@@ -131,19 +131,19 @@ pub struct RemoteConfig {
 /// The shared state of a remote authority, on a git remote.
 #[derive(Clone)]
 pub struct RemoteStore {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
-struct Inner {
-    config: RemoteConfig,
+pub(crate) struct Inner {
+    pub(crate) config: RemoteConfig,
     identity: Identity,
-    waiter: Arc<dyn RetryWaiter>,
-    executor: BackgroundExecutor,
+    pub(crate) waiter: Arc<dyn RetryWaiter>,
+    pub(crate) executor: BackgroundExecutor,
     network_timeout: Duration,
 }
 
 /// The refs of the remote as last fetched: full ref name to commit.
-type RemoteRefs = HashMap<String, String>;
+pub(crate) type RemoteRefs = HashMap<String, String>;
 
 impl RemoteStore {
     /// A store for `config`, waiting between ledger retries through `waiter` and running its
@@ -208,7 +208,7 @@ impl Inner {
     }
 
     /// Fetches the remote's refs; nothing local changes when the remote cannot be reached.
-    async fn fetch(&self) -> Result<RemoteRefs, StateError> {
+    pub(crate) async fn fetch(&self) -> Result<RemoteRefs, StateError> {
         let listed = self
             .config
             .git
@@ -233,7 +233,10 @@ impl Inner {
 
     /// The records of `commits`, upgraded to this schema; `None` for one without a readable
     /// `record.toml`.
-    async fn load(&self, commits: &[String]) -> Result<Vec<Option<RecordFile>>, StateError> {
+    pub(crate) async fn load(
+        &self,
+        commits: &[String],
+    ) -> Result<Vec<Option<RecordFile>>, StateError> {
         let objects: Vec<String> = commits
             .iter()
             .map(|commit| format!("{commit}:{RECORD_FILE}"))
@@ -298,7 +301,7 @@ impl Inner {
 
     /// The meta commit of `remote` after checking that it exists, is readable by this schema
     /// and names this engine's handoff.
-    async fn meta(&self, remote: &RemoteRefs) -> Result<String, StateError> {
+    pub(crate) async fn meta(&self, remote: &RemoteRefs) -> Result<String, StateError> {
         let Some(commit) = remote.get(&RecordKey::Meta.ref_name()) else {
             return Err(StateError::NoRemoteState);
         };
@@ -346,7 +349,7 @@ impl Inner {
         )
     }
 
-    async fn commit(
+    pub(crate) async fn commit(
         &self,
         key: &RecordKey,
         body: &str,
@@ -368,7 +371,11 @@ impl Inner {
 
     /// Pushes `swaps` and the lease of the meta record at `meta` (unless a swap writes the meta
     /// record itself) as one atomic push.
-    async fn push(&self, mut swaps: Vec<RefSwap>, meta: &str) -> Result<(), PushFailure> {
+    pub(crate) async fn push(
+        &self,
+        mut swaps: Vec<RefSwap>,
+        meta: &str,
+    ) -> Result<(), PushFailure> {
         let meta_ref = RecordKey::Meta.ref_name();
         if !swaps.iter().any(|swap| swap.reference == meta_ref) {
             // A push of the value the meta record already has changes nothing, but its lease
@@ -393,7 +400,11 @@ impl Inner {
     /// What a failed push means. A lost lease is a lost swap, unless the meta record moved to
     /// another handoff. A failure git did not name as a lost lease still is one when a ref no
     /// longer holds what the write expected (another writer created it under the lease).
-    async fn after_failed_push(&self, failure: PushFailure, swaps: &[RefSwap]) -> StateError {
+    pub(crate) async fn after_failed_push(
+        &self,
+        failure: PushFailure,
+        swaps: &[RefSwap],
+    ) -> StateError {
         match failure {
             PushFailure::Unreachable | PushFailure::Denied => return remote_error(failure),
             PushFailure::Stale | PushFailure::Other(_) => {}
