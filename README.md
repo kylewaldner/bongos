@@ -100,6 +100,36 @@ Any other file in a task directory is an artifact, described and made visible or
   the refs cannot be watched, so the check runs every 5 minutes instead. Starting bongos with
   `ZED_FILE_WATCHER_MODE=poll` does the same for every repository.
 
+## First run and general settings
+
+The first time bongos starts on a machine with no configuration, it opens a setup tab in the center
+pane. It asks three questions, one page at a time:
+
+1. **Keybinding mode.** Emacs (the default), Vim or VS Code.
+2. **Prompt style.** A modal dialog, or the minibuffer, the strip at the bottom of the window.
+3. **Repositories.** The git repositories your tasks can name. Add a folder with the folder picker, or
+   choose "Type a path" and type it.
+
+The last page is a summary of your answers, with the settings file they are saved to. **Finish**
+writes the answers, records the repositories and opens the Work panel. **Skip** keeps a page's
+preselected answer and goes on, and **Skip setup** applies every preselected answer and ends the
+flow. Nothing is written until you finish or skip, and the flow makes no network request.
+
+General settings is a page in the center pane with the same three choices, for changing them later:
+run `settings: open general` from the command palette, or choose Settings, then General Settings in
+the bongos menu. Each repository row shows whether its folder was found and offers Locate and Remove.
+The Settings page's General section has an "Open general settings" link to it too.
+
+To run the first-run setup again, choose Settings, then Run First-Run Setup in the bongos menu (the
+command is `setup: run first run setup`).
+
+Setup is on by default. Set `setup.enabled` to `false` in your settings to turn it off: the flow
+never shows, and the setup commands and General Settings say that setup is off.
+
+```json
+{ "setup": { "enabled": false } }
+```
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of

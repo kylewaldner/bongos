@@ -142,8 +142,9 @@ fn gate_false_writes_nothing() {
     assert!(ensured.get());
     assert!(!dirs.state_dir.exists(), "no marker and no state dir");
 
-    // The gate is the embedded default, which stays off until setup ships.
-    assert!(!gate_from_defaults());
+    // The gate is the embedded default, which is on.
+    assert!(gate_from_defaults());
+    assert!(!gate_from_text("{ \"setup\": { \"enabled\": false } }"));
     assert!(gate_from_text(
         "{\n  // on\n  \"setup\": { \"enabled\": true, },\n}"
     ));
