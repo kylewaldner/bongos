@@ -615,14 +615,14 @@ const DEBUG_TERMINAL_HEIGHT: Pixels = px(30.);
 const DEBUG_CELL_WIDTH: Pixels = px(5.);
 const DEBUG_LINE_HEIGHT: Pixels = px(5.);
 
-/// Inserts Zed-specific environment variables for terminal sessions.
+/// Inserts bongos-specific environment variables for terminal sessions.
 /// Used by both local terminals and remote terminals (via SSH).
 pub fn insert_zed_terminal_env(
     env: &mut HashMap<String, String>,
     version: &impl std::fmt::Display,
 ) {
-    env.insert("ZED_TERM".to_string(), "true".to_string());
-    env.insert("TERM_PROGRAM".to_string(), "zed".to_string());
+    env.insert("BONGOS_TERM".to_string(), "true".to_string());
+    env.insert("TERM_PROGRAM".to_string(), "bongos".to_string());
     env.insert("TERM".to_string(), "xterm-256color".to_string());
     env.insert("COLORTERM".to_string(), "truecolor".to_string());
     env.insert("TERM_PROGRAM_VERSION".to_string(), version.to_string());
@@ -3080,6 +3080,19 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn terminal_env_names_bongos_and_not_zed() {
+        let mut env = HashMap::default();
+        insert_zed_terminal_env(&mut env, &"1.2.3");
+        assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("bongos"));
+        assert_eq!(env.get("BONGOS_TERM").map(String::as_str), Some("true"));
+        assert_eq!(
+            env.get("TERM_PROGRAM_VERSION").map(String::as_str),
+            Some("1.2.3")
+        );
+        assert!(!env.contains_key("ZED_TERM"));
+    }
     use crate::{
         Cell, Content, IndexedCell, TerminalBounds, TerminalBuilder, content_index_for_mouse,
         rgb_for_index,

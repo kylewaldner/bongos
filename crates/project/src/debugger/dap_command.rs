@@ -1534,8 +1534,8 @@ pub(super) struct Initialize {
 
 fn dap_client_capabilities(adapter_id: String) -> InitializeRequestArguments {
     InitializeRequestArguments {
-        client_id: Some("zed".to_owned()),
-        client_name: Some("Zed".to_owned()),
+        client_id: Some("bongos".to_owned()),
+        client_name: Some("bongos".to_owned()),
         adapter_id,
         locale: Some("en-US".to_owned()),
         path_format: Some(InitializeRequestArgumentsPathFormat::Path),
@@ -1971,5 +1971,18 @@ impl LocalDapCommand for dap::WriteMemoryArguments {
         message: <Self::DapRequest as dap::requests::Request>::Response,
     ) -> Result<Self::Response> {
         Ok(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_arguments_name_bongos() {
+        let arguments = dap_client_capabilities("adapter".to_owned());
+        assert_eq!(arguments.client_id.as_deref(), Some("bongos"));
+        assert_eq!(arguments.client_name.as_deref(), Some("bongos"));
+        assert_eq!(arguments.adapter_id, "adapter");
     }
 }
