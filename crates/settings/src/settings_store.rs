@@ -2043,6 +2043,25 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn test_removed_jupyter_and_repl_settings_are_tolerated(cx: &mut App) {
+        let case = r#"{
+            "jupyter": { "enabled": true, "kernel_selections": { "python": "conda-base" } },
+            "repl": { "max_lines": 10, "inline_output": false },
+            "helix_mode": true
+        }"#;
+        let mut store = SettingsStore::new(cx, &test_settings());
+        store.register_setting::<HelixModeSetting>();
+        let result = store.set_user_settings(case, cx);
+        assert_eq!(result.parse_error(), None);
+        assert_eq!(result.result().unwrap(), false);
+        assert!(store.error_for_file(SettingsFile::User).is_none());
+        assert_eq!(
+            store.get::<HelixModeSetting>(None),
+            &HelixModeSetting { helix_mode: true }
+        );
+    }
+
     #[track_caller]
     fn check_settings_update(
         store: &mut SettingsStore,
