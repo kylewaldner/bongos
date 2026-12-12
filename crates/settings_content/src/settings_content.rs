@@ -176,8 +176,6 @@ pub struct SettingsContent {
     /// Settings for the markdown editor: the live view of markdown buffers.
     pub markdown: Option<MarkdownSettingsContent>,
 
-    pub repl: Option<ReplSettingsContent>,
-
     /// Whether or not to enable Helix mode.
     ///
     /// Default: false
@@ -1268,36 +1266,6 @@ pub struct SshPortForwardOption {
     pub local_port: u16,
     pub remote_host: Option<String>,
     pub remote_port: u16,
-}
-
-/// Settings for configuring REPL display and behavior.
-#[with_fallible_options]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
-pub struct ReplSettingsContent {
-    /// Maximum number of lines to keep in REPL's scrollback buffer.
-    /// Clamped with [4, 256] range.
-    ///
-    /// Default: 32
-    pub max_lines: Option<usize>,
-    /// Maximum number of columns to keep in REPL's scrollback buffer.
-    /// Clamped with [20, 512] range.
-    ///
-    /// Default: 128
-    pub max_columns: Option<usize>,
-    /// Whether to show small single-line outputs inline instead of in a block.
-    ///
-    /// Default: true
-    pub inline_output: Option<bool>,
-    /// Maximum number of characters for an output to be shown inline.
-    /// Only applies when `inline_output` is true.
-    ///
-    /// Default: 50
-    pub inline_output_max_length: Option<usize>,
-    /// Maximum number of lines of output to display before scrolling.
-    /// Set to 0 to disable output height limits.
-    ///
-    /// Default: 0
-    pub output_max_height_lines: Option<usize>,
 }
 
 /// Settings for configuring the which-key popup behaviour.
@@ -2463,5 +2431,31 @@ mod base_keymap_variant_tests {
                 BaseKeymapContent::None
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod removed_repl_settings_tests {
+    use super::SettingsContent;
+
+    #[test]
+    fn the_settings_schema_has_no_jupyter_or_repl_key() {
+        let schema = schemars::schema_for!(SettingsContent);
+        let json = serde_json::to_value(&schema).unwrap();
+        let properties = json["properties"].as_object().unwrap();
+        assert!(!properties.contains_key("jupyter"));
+        assert!(!properties.contains_key("repl"));
+        let text = json.to_string();
+        assert!(!text.contains("JupyterContent"));
+        assert!(!text.contains("ReplSettingsContent"));
+    }
+
+    #[test]
+    fn a_settings_file_with_jupyter_and_repl_keys_still_parses() {
+        let parsed = serde_json::from_str::<SettingsContent>(
+            r#"{ "jupyter": { "enabled": true }, "repl": { "max_lines": 10 }, "helix_mode": true }"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.helix_mode, Some(true));
     }
 }
