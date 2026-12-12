@@ -3,7 +3,6 @@
 
 # Upstream endpoints that bongos removes, stubs or blocks. Entries go when the step lands; the host guard (step 16) blocks them meanwhile.
 # RPC, api and cloud hosts: step 16 (guard), step 20 (sign-in), step 23 (cloud AI)
-crates/client/src/zed_urls.rs zed.dev
 crates/http_client/src/http_client.rs cloud.zed.dev
 crates/http_client/src/http_client.rs staging.zed.dev
 crates/http_client/src/http_client.rs zed.dev
@@ -57,7 +56,6 @@ crates/cloud_api_client/src/cloud_api_client.rs cloud.zed.dev
 # Stays: a link that opens the user's browser, a docs or comment string, an author email, or a test string. None is a bongos request.
 # browser, docs, comment or test string
 crates/agent_ui/src/ui/mention_crease.rs zed.dev
-crates/editor/src/hover_links.rs zed.dev
 crates/extension_api/src/extension_api.rs zed.dev
 crates/git/src/repository.rs zed.dev
 crates/gpui/Cargo.toml zed.dev
@@ -67,18 +65,12 @@ crates/language_tools/src/key_context_view.rs zed.dev
 crates/markdown/src/parser.rs zed.dev
 crates/migrator/src/migrator.rs zed.dev
 crates/multi_buffer/src/multi_buffer.rs zed.dev
-crates/project/src/project.rs zed.dev
-crates/release_channel/src/lib.rs zed.dev
-crates/remote/src/transport.rs zed.dev
-crates/remote/src/transport/ssh.rs zed.dev
 crates/sandbox/src/sandbox.rs zed.dev
 crates/settings/src/keymap_file.rs zed.dev
 crates/terminal/src/terminal.rs zed.dev
 crates/ui/src/components/button/button_link.rs zed.dev
 crates/ui/src/components/list/list_bullet_item.rs zed.dev
 crates/util/src/paths.rs zed.dev
-crates/workspace/src/notifications.rs zed.dev
-crates/workspace/src/workspace_error.rs zed.dev
 crates/bongos/Cargo.toml zed.dev
 crates/bongos/src/main.rs zed.dev
 
