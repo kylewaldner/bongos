@@ -2101,7 +2101,6 @@ dependencies = [
  "language_extension",
  "language_model",
  "language_models",
- "language_onboarding",
  "language_selector",
  "language_tools",
  "languages",
@@ -9638,18 +9637,6 @@ dependencies = [
  "url",
  "util",
  "x_ai",
-]
-
-[[package]]
-name = "language_onboarding"
-version = "0.1.0"
-dependencies = [
- "db",
- "editor",
- "gpui",
- "project",
- "ui",
- "workspace",
 ]
 
 [[package]]
