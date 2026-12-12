@@ -43,7 +43,6 @@ crates/bongos_net/src/bongos_net.rs 5 permanent: the blocked host list names the
 crates/bongos_version/src/bongos_version.rs 4 permanent: provenance, "forked from Zed" version text and its test
 crates/client/src/client.rs 5 permanent: x-zed-* protocol header names of the cloud wire format
 crates/client/src/telemetry.rs 1 pending-step-18: telemetry event_source "zed"; telemetry settings and readers are removed
-crates/client/src/zed_urls.rs 3 pending-step-15: Zed site URLs; the module is removed
 crates/cloud_api_client/src/cloud_api_client.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/cloud_api_types/src/cloud_api_types.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/cloud_api_types/src/websocket_protocol.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
@@ -60,7 +59,6 @@ crates/edit_prediction/src/zed_edit_prediction_delegate.rs 1 permanent: internal
 crates/edit_prediction_ui/src/edit_prediction_button.rs 2 pending-step-23: edit prediction menu line and element id
 crates/editor/src/edit_prediction.rs 1 pending-step-15: docs link
 crates/editor/src/editor.rs 2 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/editor/src/hover_links.rs 16 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/etw_tracing/etw_tracing.rs 5 permanent: Windows ETW session instance name, trace file and socket names, and the Zed Industries author credit (provenance); Windows only, not testable here
 crates/explorer_command_injector/src/explorer_command_injector.rs 1 permanent: the Windows installer (zed.iss) and AppxManifest still name the binary Zed.exe
 crates/extension/src/extension.rs 3 permanent: extension ABI: the zed:api-version wasm section
@@ -131,14 +129,12 @@ crates/platform_title_bar/src/system_window_tabs.rs 1 permanent: internal macOS 
 crates/prettier/src/prettier.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/project/src/debugger/dap_command.rs 2 pending-step-21: DAP clientName next to clientID "zed"
 crates/project/src/debugger/session.rs 1 service: the @zed-industries/js-debug-companion-cli npm package name
-crates/project/src/project.rs 1 pending-step-15: docs link
 crates/proto/build.rs 1 permanent: the zed.proto file and zed.messages package name
 crates/proto/src/proto.rs 1 permanent: the zed.proto file and zed.messages package name
-crates/release_channel/src/lib.rs 9 pending-step-15: docs_url links to the Zed documentation (step 15); the Zed-Editor-<channel> Windows app ids shared with the installer and AppxManifest stay
+crates/release_channel/src/lib.rs 4 permanent: the Zed-Editor-<channel> Windows app ids shared with the installer and AppxManifest stay
 crates/remote/src/remote_identity.rs 2 permanent: remote-server binary and test identifiers (the remote crate stays)
-crates/remote/src/transport.rs 2 pending-step-15: remote transport docs link
 crates/remote/src/transport/docker.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
-crates/remote/src/transport/ssh.rs 5 pending-step-15: remote transport docs link; remote-server temp names and env test stay
+crates/remote/src/transport/ssh.rs 4 permanent: remote-server temp names and env test stay
 crates/remote/src/transport/wsl.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
 crates/reqwest_client/src/reqwest_client.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/sandbox/src/linux_bubblewrap.rs 28 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
@@ -173,7 +169,5 @@ crates/util/src/util.rs 6 pending-step-24: log, error and message text that name
 crates/vim/src/command.rs 1 pending-step-20: zed::OpenDefaultSettings action name
 crates/vim/src/test/neovim_backed_test_context.rs 4 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/windows_resources/src/windows_resources.rs 2 permanent: CompanyName and LegalCopyright credit Zed Industries (provenance and license)
-crates/workspace/src/notifications.rs 2 pending-step-15: docs and releases links in notifications
 crates/workspace/src/pane.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/workspace/src/workspace.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/workspace/src/workspace_error.rs 1 pending-step-15: docs and releases links in notifications

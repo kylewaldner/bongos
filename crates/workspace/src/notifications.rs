@@ -1311,7 +1311,7 @@ pub mod simple_message_notification {
             }
 
             // Mirrors the shape of [`super::super::PortalError`]: a critical error with a
-            // documentation link as its primary action.
+            // dismiss button as its primary action.
             struct PortalSetupError;
             impl WorkspaceError for PortalSetupError {
                 fn primary_message(&self) -> SharedString {
@@ -1324,15 +1324,11 @@ pub mod simple_message_notification {
                     ErrorSeverity::Critical
                 }
                 fn primary_action(&self) -> ErrorAction {
-                    ErrorAction::link(
-                        "See Docs",
-                        "https://zed.dev/docs/linux#i-cant-open-any-files",
-                    )
+                    ErrorAction::dismiss()
                 }
             }
 
-            // Has both a primary action (link) and a secondary action (dismiss), so the
-            // preview exercises the full button row.
+            // A critical error with only a primary dismiss action.
             struct UpdateRequiredError;
             impl WorkspaceError for UpdateRequiredError {
                 fn primary_message(&self) -> SharedString {
@@ -1342,10 +1338,7 @@ pub mod simple_message_notification {
                     ErrorSeverity::Critical
                 }
                 fn primary_action(&self) -> ErrorAction {
-                    ErrorAction::link("Update bongos", "https://zed.dev/releases")
-                }
-                fn secondary_action(&self) -> Option<ErrorAction> {
-                    Some(ErrorAction::dismiss())
+                    ErrorAction::dismiss()
                 }
             }
 
