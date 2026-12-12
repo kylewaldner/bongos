@@ -2768,7 +2768,7 @@ fn image_fallback_element(dest_url: SharedString, alt_text: Option<SharedString>
         .min_w_0()
         .child(Label::new(label).color(Color::Warning).underline())
         .tooltip(Tooltip::text(
-            "Image failed to load. Open `bongos: log` for more details.",
+            "Image failed to load. Open `bongos: open log` for more details.",
         ))
         .on_click(move |_, _, cx| cx.open_url(&dest_url))
         .into_any_element()

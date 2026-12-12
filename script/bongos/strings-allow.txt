@@ -98,7 +98,7 @@ crates/inspector_ui/src/div_inspector.rs 1 permanent: internal file name zed-ins
 crates/inspector_ui/src/inspector.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/install_cli/src/install_cli_binary.rs 2 permanent: tests assert the detail text does not say zed
 crates/json_schema_store/src/json_schema_store.rs 1 permanent: internal schema file name zed-inspector-style.json
-crates/keymap_editor/src/keymap_editor.rs 4 permanent: "Zed Keybind Context" is the grammar's language name (crates/grammars/src/zed-keybind-context)
+crates/keymap_editor/src/keymap_editor.rs 5 permanent: "Zed Keybind Context" is the grammar's language name (crates/grammars/src/zed-keybind-context), and a test unbind written with the zed:: namespace alias
 crates/language_models/src/provider/anthropic/telemetry.rs 1 service: Anthropic's /v1/log/zed endpoint path
 crates/language_models/src/provider/bedrock.rs 1 permanent: internal temp prefix and provider name
 crates/language_models/src/provider/open_ai.rs 1 pending-step-15: docs link
@@ -137,7 +137,7 @@ crates/sandbox/src/macos_seatbelt.rs 5 permanent: internal sandbox identifiers: 
 crates/sandbox/src/sandbox.rs 1 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/windows_wsl.rs 9 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/wsl_sandbox_test_helper.rs 12 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
-crates/settings/src/keymap_file.rs 2 permanent: zed::Unbind test strings name gpui's built-in action, which keeps its name
+crates/settings/src/keymap_file.rs 8 permanent: zed::Unbind test strings name gpui's built-in action, which keeps its name, and tests of user rows written with the zed:: namespace alias
 crates/settings/src/settings_file.rs 5 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/settings_content/src/language.rs 2 permanent: "zed" is accepted for settings written for Zed (declared permanent)
 crates/settings_content/src/project.rs 3 pending-step-18: schema description text, in a crate step 18 edits
