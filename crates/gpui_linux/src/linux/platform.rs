@@ -40,7 +40,10 @@ pub(crate) const SCROLL_LINES: f32 = 3.0;
 pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
-pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
+pub(crate) const KEYRING_LABEL: &str = "bongos-credentials";
+/// The label older versions stored their keyring credentials under. It is a stored id, kept so
+/// credentials saved by those versions still unlock; writes move them to `KEYRING_LABEL`.
+pub(crate) const LEGACY_KEYRING_LABEL: &str = "zed-github-account";
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 const FILE_PICKER_PORTAL_MISSING: &str =
@@ -555,64 +558,24 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
         let username = username.to_string();
         let password = password.to_vec();
         self.background_executor().spawn(async move {
-            let keyring = oo7::Keyring::new().await?;
-            keyring.unlock().await?;
-            keyring
-                .create_item(
-                    KEYRING_LABEL,
-                    &vec![("url", &url), ("username", &username)],
-                    password,
-                    true,
-                )
-                .await?;
-            Ok(())
+            let keyring = Oo7CredentialStore::open().await?;
+            write_keyring_credentials(&keyring, &url, &username, password).await
         })
     }
 
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
         let url = url.to_string();
         self.background_executor().spawn(async move {
-            let keyring = oo7::Keyring::new().await?;
-            keyring.unlock().await?;
-
-            let items = keyring.search_items(&vec![("url", &url)]).await?;
-
-            for item in items.into_iter() {
-                if item.label().await.is_ok_and(|label| label == KEYRING_LABEL) {
-                    let attributes = item.attributes().await?;
-                    let username = attributes
-                        .get("username")
-                        .context("Cannot find username in stored credentials")?;
-                    item.unlock().await?;
-                    let secret = item.secret().await?;
-
-                    // we lose the zeroizing capabilities at this boundary,
-                    // a current limitation GPUI's credentials api
-                    return Ok(Some((username.to_string(), secret.to_vec())));
-                } else {
-                    continue;
-                }
-            }
-            Ok(None)
+            let keyring = Oo7CredentialStore::open().await?;
+            read_keyring_credentials(&keyring, &url).await
         })
     }
 
     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
         let url = url.to_string();
         self.background_executor().spawn(async move {
-            let keyring = oo7::Keyring::new().await?;
-            keyring.unlock().await?;
-
-            let items = keyring.search_items(&vec![("url", &url)]).await?;
-
-            for item in items.into_iter() {
-                if item.label().await.is_ok_and(|label| label == KEYRING_LABEL) {
-                    item.delete().await?;
-                    return Ok(());
-                }
-            }
-
-            Ok(())
+            let keyring = Oo7CredentialStore::open().await?;
+            delete_keyring_credentials(&keyring, &url).await
         })
     }
 
@@ -1144,10 +1107,359 @@ pub(super) fn compositor_gpu_hint_from_dev_t(dev: u64) -> Option<gpui_wgpu::Comp
     })
 }
 
+/// One stored credential item, as the keyring helpers below see it.
+trait CredentialItem {
+    async fn label(&self) -> Result<String>;
+    async fn username(&self) -> Result<String>;
+    async fn unlock(&self) -> Result<()>;
+    async fn secret(&self) -> Result<Vec<u8>>;
+    async fn delete(&self) -> Result<()>;
+}
+
+/// A credential store whose items carry `url` and `username` attributes and a label.
+trait CredentialStore {
+    type Item: CredentialItem;
+    async fn search(&self, url: &str) -> Result<Vec<Self::Item>>;
+    /// Stores the item under `KEYRING_LABEL`, replacing an item with the same attributes.
+    async fn create(&self, url: &str, username: &str, password: Vec<u8>) -> Result<()>;
+}
+
+struct Oo7CredentialStore(oo7::Keyring);
+
+impl Oo7CredentialStore {
+    async fn open() -> Result<Self> {
+        let keyring = oo7::Keyring::new().await?;
+        keyring.unlock().await?;
+        Ok(Self(keyring))
+    }
+}
+
+impl CredentialItem for oo7::Item {
+    async fn label(&self) -> Result<String> {
+        Ok(oo7::Item::label(self).await?)
+    }
+
+    async fn username(&self) -> Result<String> {
+        let attributes = self.attributes().await?;
+        attributes
+            .get("username")
+            .cloned()
+            .context("Cannot find username in stored credentials")
+    }
+
+    async fn unlock(&self) -> Result<()> {
+        Ok(oo7::Item::unlock(self).await?)
+    }
+
+    async fn secret(&self) -> Result<Vec<u8>> {
+        // we lose the zeroizing capabilities at this boundary,
+        // a current limitation GPUI's credentials api
+        Ok(oo7::Item::secret(self).await?.to_vec())
+    }
+
+    async fn delete(&self) -> Result<()> {
+        Ok(oo7::Item::delete(self).await?)
+    }
+}
+
+impl CredentialStore for Oo7CredentialStore {
+    type Item = oo7::Item;
+
+    async fn search(&self, url: &str) -> Result<Vec<oo7::Item>> {
+        Ok(self.0.search_items(&vec![("url", url)]).await?)
+    }
+
+    async fn create(&self, url: &str, username: &str, password: Vec<u8>) -> Result<()> {
+        self.0
+            .create_item(
+                KEYRING_LABEL,
+                &vec![("url", url), ("username", username)],
+                password,
+                true,
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// The items for `url` whose label is one of `labels`. An item whose label cannot be read is
+/// skipped, as it was before the label changed.
+async fn items_with_labels<S: CredentialStore>(
+    store: &S,
+    url: &str,
+    labels: &[&str],
+) -> Result<Vec<(String, S::Item)>> {
+    let mut matching = Vec::new();
+    for item in store.search(url).await? {
+        if let Ok(label) = item.label().await
+            && labels.contains(&label.as_str())
+        {
+            matching.push((label, item));
+        }
+    }
+    Ok(matching)
+}
+
+async fn read_keyring_credentials<S: CredentialStore>(
+    store: &S,
+    url: &str,
+) -> Result<Option<(String, Vec<u8>)>> {
+    let items = items_with_labels(store, url, &[KEYRING_LABEL, LEGACY_KEYRING_LABEL]).await?;
+    let Some((_, item)) = items
+        .iter()
+        .find(|(label, _)| label == KEYRING_LABEL)
+        .or_else(|| items.first())
+    else {
+        return Ok(None);
+    };
+    let username = item.username().await?;
+    item.unlock().await?;
+    let secret = item.secret().await?;
+    Ok(Some((username, secret)))
+}
+
+/// Writes under `KEYRING_LABEL`, then removes the items for `url` under `LEGACY_KEYRING_LABEL`.
+/// The old items go only after the new one is stored, and a failed cleanup is logged, not
+/// returned: a leftover old item is harmless, since reads prefer the new label.
+async fn write_keyring_credentials<S: CredentialStore>(
+    store: &S,
+    url: &str,
+    username: &str,
+    password: Vec<u8>,
+) -> Result<()> {
+    store.create(url, username, password).await?;
+    match items_with_labels(store, url, &[LEGACY_KEYRING_LABEL]).await {
+        Ok(items) => {
+            for (_, item) in items {
+                if let Err(error) = item.delete().await {
+                    log::warn!("failed to delete a keyring item under the old label: {error:#}");
+                }
+            }
+        }
+        Err(error) => {
+            log::warn!("failed to search the keyring for items under the old label: {error:#}");
+        }
+    }
+    Ok(())
+}
+
+async fn delete_keyring_credentials<S: CredentialStore>(store: &S, url: &str) -> Result<()> {
+    for (_, item) in items_with_labels(store, url, &[KEYRING_LABEL, LEGACY_KEYRING_LABEL]).await? {
+        item.delete().await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    mod keyring_credentials {
+        use super::super::{
+            CredentialItem, CredentialStore, KEYRING_LABEL, LEGACY_KEYRING_LABEL,
+            delete_keyring_credentials, read_keyring_credentials, write_keyring_credentials,
+        };
+        use anyhow::{Result, anyhow};
+        use std::{cell::RefCell, rc::Rc};
+
+        #[derive(Clone, Debug, PartialEq)]
+        struct Entry {
+            id: usize,
+            label: String,
+            url: String,
+            username: String,
+            secret: Vec<u8>,
+            fail_delete: bool,
+        }
+
+        #[derive(Default)]
+        struct FakeStore {
+            entries: Rc<RefCell<Vec<Entry>>>,
+            next_id: RefCell<usize>,
+        }
+
+        impl FakeStore {
+            fn add(&self, label: &str, url: &str, username: &str, secret: &[u8]) -> usize {
+                let id = {
+                    let mut next_id = self.next_id.borrow_mut();
+                    *next_id += 1;
+                    *next_id
+                };
+                self.entries.borrow_mut().push(Entry {
+                    id,
+                    label: label.to_string(),
+                    url: url.to_string(),
+                    username: username.to_string(),
+                    secret: secret.to_vec(),
+                    fail_delete: false,
+                });
+                id
+            }
+
+            fn labels_for(&self, url: &str) -> Vec<String> {
+                self.entries
+                    .borrow()
+                    .iter()
+                    .filter(|entry| entry.url == url)
+                    .map(|entry| entry.label.clone())
+                    .collect()
+            }
+        }
+
+        struct FakeItem {
+            entry: Entry,
+            entries: Rc<RefCell<Vec<Entry>>>,
+        }
+
+        impl CredentialItem for FakeItem {
+            async fn label(&self) -> Result<String> {
+                Ok(self.entry.label.clone())
+            }
+
+            async fn username(&self) -> Result<String> {
+                Ok(self.entry.username.clone())
+            }
+
+            async fn unlock(&self) -> Result<()> {
+                Ok(())
+            }
+
+            async fn secret(&self) -> Result<Vec<u8>> {
+                Ok(self.entry.secret.clone())
+            }
+
+            async fn delete(&self) -> Result<()> {
+                if self.entry.fail_delete {
+                    return Err(anyhow!("delete refused"));
+                }
+                self.entries
+                    .borrow_mut()
+                    .retain(|entry| entry.id != self.entry.id);
+                Ok(())
+            }
+        }
+
+        impl CredentialStore for FakeStore {
+            type Item = FakeItem;
+
+            async fn search(&self, url: &str) -> Result<Vec<FakeItem>> {
+                Ok(self
+                    .entries
+                    .borrow()
+                    .iter()
+                    .filter(|entry| entry.url == url)
+                    .map(|entry| FakeItem {
+                        entry: entry.clone(),
+                        entries: self.entries.clone(),
+                    })
+                    .collect())
+            }
+
+            async fn create(&self, url: &str, username: &str, password: Vec<u8>) -> Result<()> {
+                self.entries.borrow_mut().retain(|entry| {
+                    !(entry.label == KEYRING_LABEL
+                        && entry.url == url
+                        && entry.username == username)
+                });
+                self.add(KEYRING_LABEL, url, username, &password);
+                Ok(())
+            }
+        }
+
+        const URL: &str = "https://example.com";
+        const OTHER_URL: &str = "https://other.example.com";
+
+        #[test]
+        fn read_finds_legacy_only_item() {
+            let store = FakeStore::default();
+            store.add(LEGACY_KEYRING_LABEL, URL, "old-user", b"old-secret");
+            let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
+            assert_eq!(found, Some(("old-user".to_string(), b"old-secret".to_vec())));
+        }
+
+        #[test]
+        fn read_finds_new_only_item() {
+            let store = FakeStore::default();
+            store.add(KEYRING_LABEL, URL, "new-user", b"new-secret");
+            let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
+            assert_eq!(found, Some(("new-user".to_string(), b"new-secret".to_vec())));
+        }
+
+        #[test]
+        fn read_prefers_new_label_over_legacy() {
+            let store = FakeStore::default();
+            store.add(LEGACY_KEYRING_LABEL, URL, "old-user", b"old-secret");
+            store.add(KEYRING_LABEL, URL, "new-user", b"new-secret");
+            let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
+            assert_eq!(found, Some(("new-user".to_string(), b"new-secret".to_vec())));
+        }
+
+        #[test]
+        fn read_without_item_returns_none() {
+            let store = FakeStore::default();
+            store.add(KEYRING_LABEL, OTHER_URL, "new-user", b"new-secret");
+            store.add("unrelated-label", URL, "someone", b"other");
+            let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
+            assert_eq!(found, None);
+        }
+
+        #[test]
+        fn write_stores_new_label_and_removes_legacy_for_url() {
+            let store = FakeStore::default();
+            store.add(LEGACY_KEYRING_LABEL, URL, "old-user", b"old-secret");
+            store.add(LEGACY_KEYRING_LABEL, OTHER_URL, "old-user", b"other-secret");
+            smol::block_on(write_keyring_credentials(
+                &store,
+                URL,
+                "new-user",
+                b"new-secret".to_vec(),
+            ))
+            .unwrap();
+            assert_eq!(store.labels_for(URL), vec![KEYRING_LABEL.to_string()]);
+            assert_eq!(
+                store.labels_for(OTHER_URL),
+                vec![LEGACY_KEYRING_LABEL.to_string()]
+            );
+            let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
+            assert_eq!(found, Some(("new-user".to_string(), b"new-secret".to_vec())));
+        }
+
+        #[test]
+        fn write_succeeds_when_legacy_delete_fails() {
+            let store = FakeStore::default();
+            store.add(LEGACY_KEYRING_LABEL, URL, "old-user", b"old-secret");
+            store.entries.borrow_mut()[0].fail_delete = true;
+            smol::block_on(write_keyring_credentials(
+                &store,
+                URL,
+                "new-user",
+                b"new-secret".to_vec(),
+            ))
+            .unwrap();
+            let mut labels = store.labels_for(URL);
+            labels.sort();
+            let mut expected = vec![KEYRING_LABEL.to_string(), LEGACY_KEYRING_LABEL.to_string()];
+            expected.sort();
+            assert_eq!(labels, expected);
+            let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
+            assert_eq!(found, Some(("new-user".to_string(), b"new-secret".to_vec())));
+        }
+
+        #[test]
+        fn delete_removes_items_under_both_labels() {
+            let store = FakeStore::default();
+            store.add(LEGACY_KEYRING_LABEL, URL, "old-user", b"old-secret");
+            store.add(KEYRING_LABEL, URL, "new-user", b"new-secret");
+            store.add("unrelated-label", URL, "someone", b"other");
+            store.add(KEYRING_LABEL, OTHER_URL, "new-user", b"other-secret");
+            smol::block_on(delete_keyring_credentials(&store, URL)).unwrap();
+            assert_eq!(store.labels_for(URL), vec!["unrelated-label".to_string()]);
+            assert_eq!(store.labels_for(OTHER_URL), vec![KEYRING_LABEL.to_string()]);
+            let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
+            assert_eq!(found, None);
+        }
+    }
 
     #[test]
     fn test_is_within_click_distance() {
