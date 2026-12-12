@@ -19,8 +19,7 @@ crates/acp_thread/src/terminal.rs 1 pending-step-24: log, error and message text
 crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id in saved threads, and test scopes named zed
 crates/agent/src/db.rs 2 permanent: internal temp directory prefix
 crates/agent/src/thread.rs 1 permanent: internal temp directory prefix
-crates/agent_servers/src/acp.rs 4 pending-step-21: ACP client names "zed" and the SURFACE env value
-crates/agent_servers/src/custom.rs 1 pending-step-21: ACP client names "zed" and the SURFACE env value
+crates/agent_servers/src/acp.rs 2 permanent: test fixtures: the agent id zed-test
 crates/agent_skills/builtin/create-skill/SKILL.md 4 pending-step-23: create-skill SKILL.md text
 crates/agent_ui/src/agent_panel.rs 3 permanent: a doc comment naming the native "Zed Agent" by its stored id, and the stored zed:/// mention scheme in a test
 crates/agent_ui/src/buffer_codegen.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
@@ -47,12 +46,9 @@ crates/cloud_api_client/src/cloud_api_client.rs 1 permanent: cloud wire names: x
 crates/cloud_api_types/src/cloud_api_types.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/cloud_api_types/src/websocket_protocol.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/command_palette/src/command_palette.rs 4 pending-step-20: strips the "zed:" namespace display and its test
-crates/context_server/src/context_server.rs 1 pending-step-21: MCP clientInfo name sent to servers
 crates/context_server/src/listener.rs 1 permanent: internal temp prefix and provider name
-crates/context_server/src/oauth.rs 5 pending-step-21: OAuth client_name and CIMD document URL registered with the hosted client metadata (CIMD) identity, and its test
 crates/copilot/src/copilot.rs 2 service: Copilot editorInfo and editorPluginInfo names the sign-in is validated against
 crates/copilot_chat/src/copilot_chat.rs 1 service: the Editor-Version header GitHub Copilot validates
-crates/dap/src/client.rs 2 pending-step-21: DAP clientName next to clientID "zed" (test mirror of dap_command.rs)
 crates/dap_adapters/src/go.rs 1 service: the GitHub repository name of the delve shim that is downloaded
 crates/edit_prediction/src/mercury.rs 1 permanent: internal provider name "zed" and id "zed-predict"
 crates/edit_prediction/src/zed_edit_prediction_delegate.rs 1 permanent: internal provider name "zed" and id "zed-predict"
@@ -127,7 +123,6 @@ crates/node_runtime/src/node_runtime.rs 4 permanent: test fixtures and preview e
 crates/notifications/src/status_toast.rs 3 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/platform_title_bar/src/system_window_tabs.rs 1 permanent: internal macOS tabbing identifier
 crates/prettier/src/prettier.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/project/src/debugger/dap_command.rs 2 pending-step-21: DAP clientName next to clientID "zed"
 crates/project/src/debugger/session.rs 1 service: the @zed-industries/js-debug-companion-cli npm package name
 crates/proto/build.rs 1 permanent: the zed.proto file and zed.messages package name
 crates/proto/src/proto.rs 1 permanent: the zed.proto file and zed.messages package name
@@ -153,7 +148,7 @@ crates/settings_ui/src/settings_ui.rs 5 permanent: "Zed Keybind Context" languag
 crates/task/src/task_template.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/tasks_ui/src/tasks_ui.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/alacritty/hyperlinks.rs 6 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/terminal/src/terminal.rs 4 pending-step-21: TERM_PROGRAM=zed, ZED_TERM and test links
+crates/terminal/src/terminal.rs 3 permanent: test fixtures: hyperlink test links
 crates/ui/src/components/ai/skills_illustration.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/ui/src/components/ai/thread_item.rs 15 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/ui/src/components/button/button_link.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
