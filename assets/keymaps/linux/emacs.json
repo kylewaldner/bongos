@@ -1,6 +1,6 @@
-// documentation: https://zed.dev/docs/key-bindings
+// The Emacs base keymap.
 //
-// To see the default key bindings run `zed: open default keymap`
+// To see the default key bindings run `bongos: open default keymap`
 // from the command palette.
 //
 // Write Option-Shift chords as `alt-shift-<letter>`, matched by key code, never by the character Option produces.
@@ -310,7 +310,7 @@
       "alt-?": "navigation::FindInFiles", // project-find-regexp (references stay on alt-shift-f12)
       "ctrl-x ctrl-b": ["tab_switcher::Toggle", { "confirm_on_release": false }], // list-buffers
       // "ctrl-x ctrl-c": "workspace::CloseWindow" // in case you only want to exit the current bongos instance
-      "ctrl-x ctrl-c": "zed::Quit", // save-buffers-kill-terminal
+      "ctrl-x ctrl-c": "bongos::Quit", // save-buffers-kill-terminal
       "ctrl-x 5 0": "workspace::CloseWindow", // delete-frame
       "ctrl-x 5 2": "workspace::NewWindow", // make-frame-command
       "ctrl-x o": "window::SwitchWindow", // other-window

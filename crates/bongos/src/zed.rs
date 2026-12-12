@@ -186,7 +186,7 @@ use workspace::{Pane, notifications::DetachAndPromptErr};
 use zed_actions::{About, OpenBrowser, OpenServerSettings, OpenSettingsFile, OpenZedUrl, Quit};
 
 actions!(
-    zed,
+    bongos,
     [
         /// Opens the element inspector for debugging UI.
         DebugElements,

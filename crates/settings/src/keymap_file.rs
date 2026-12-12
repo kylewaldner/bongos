@@ -1268,7 +1268,7 @@ impl KeymapFile {
                 {
                     continue;
                 }
-                if action_value(action) != target_action_value {
+                if !action_values_match(action_value(action), target_action_value) {
                     continue;
                 }
                 return Some(BindingLocation {
@@ -1278,6 +1278,33 @@ impl KeymapFile {
                 });
             }
             None
+        }
+
+        /// Whether the action written in a keymap row (`"name"` or `["name", args]`) is the
+        /// target action. The names are compared through the namespace alias, so a row written
+        /// with an old action name is found; the arguments must be equal.
+        fn action_values_match(written: &Value, target: &Value) -> bool {
+            if written == target {
+                return true;
+            }
+            match (written, target) {
+                (Value::String(written), Value::String(target)) => {
+                    gpui::action_name_refers_to(written, target)
+                }
+                (Value::Array(written), Value::Array(target)) => {
+                    match (written.split_first(), target.split_first()) {
+                        (
+                            Some((Value::String(written_name), written_args)),
+                            Some((Value::String(target_name), target_args)),
+                        ) => {
+                            written_args == target_args
+                                && gpui::action_name_refers_to(written_name, target_name)
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            }
         }
 
         #[derive(Copy, Clone)]
@@ -1866,14 +1893,14 @@ mod tests {
             "[]",
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-a"),
-                action_name: "zed::SomeAction",
+                action_name: "bongos::SomeAction",
                 context: None,
                 action_arguments: None,
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -1884,14 +1911,14 @@ mod tests {
             "[]",
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("\\ a"),
-                action_name: "zed::SomeAction",
+                action_name: "bongos::SomeAction",
                 context: None,
                 action_arguments: None,
             }),
             r#"[
                 {
                     "bindings": {
-                        "\\ a": "zed::SomeAction"
+                        "\\ a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -1902,14 +1929,14 @@ mod tests {
             "[]",
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-a"),
-                action_name: "zed::SomeAction",
+                action_name: "bongos::SomeAction",
                 context: None,
                 action_arguments: Some(""),
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -1920,26 +1947,26 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
             .unindent(),
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-b"),
-                action_name: "zed::SomeOtherAction",
+                action_name: "bongos::SomeOtherAction",
                 context: None,
                 action_arguments: None,
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 },
                 {
                     "bindings": {
-                        "ctrl-b": "zed::SomeOtherAction"
+                        "ctrl-b": "bongos::SomeOtherAction"
                     }
                 }
             ]"#
@@ -1950,27 +1977,27 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
             .unindent(),
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-b"),
-                action_name: "zed::SomeOtherAction",
+                action_name: "bongos::SomeOtherAction",
                 context: None,
                 action_arguments: Some(r#"{"foo": "bar"}"#),
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 },
                 {
                     "bindings": {
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "bongos::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -1985,28 +2012,28 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
             .unindent(),
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-b"),
-                action_name: "zed::SomeOtherAction",
+                action_name: "bongos::SomeOtherAction",
                 context: Some("bongos > Editor && some_condition = true"),
                 action_arguments: Some(r#"{"foo": "bar"}"#),
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 },
                 {
                     "context": "bongos > Editor && some_condition = true",
                     "bindings": {
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "bongos::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2021,7 +2048,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2029,13 +2056,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "bongos::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "bongos::SomeOtherAction",
                     context: None,
                     action_arguments: Some(r#"{"foo": "bar"}"#),
                 },
@@ -2044,13 +2071,13 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 },
                 {
                     "bindings": {
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "bongos::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2059,7 +2086,7 @@ mod tests {
                 },
                 {
                     "unbind": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2072,7 +2099,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2080,13 +2107,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "bongos::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "bongos::SomeOtherAction",
                     context: None,
                     action_arguments: None,
                 },
@@ -2095,12 +2122,12 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 },
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeOtherAction"
+                        "ctrl-a": "bongos::SomeOtherAction"
                     }
                 }
             ]"#
@@ -2114,7 +2141,7 @@ mod tests {
                 {
                     "context": "SomeContext",
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2122,13 +2149,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "bongos::SomeAction",
                     context: Some("SomeContext"),
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "bongos::SomeOtherAction",
                     context: Some("SomeContext"),
                     action_arguments: None,
                 },
@@ -2138,19 +2165,19 @@ mod tests {
                 {
                     "context": "SomeContext",
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 },
                 {
                     "context": "SomeContext",
                     "bindings": {
-                        "ctrl-b": "zed::SomeOtherAction"
+                        "ctrl-b": "bongos::SomeOtherAction"
                     }
                 },
                 {
                     "context": "SomeContext",
                     "unbind": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2161,7 +2188,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "a": "zed::SomeAction"
+                        "a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2169,13 +2196,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "bongos::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "bongos::SomeOtherAction",
                     context: None,
                     action_arguments: Some(r#"{"foo": "bar"}"#),
                 },
@@ -2185,7 +2212,7 @@ mod tests {
                 {
                     "bindings": {
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "bongos::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2200,7 +2227,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "\\ a": "zed::SomeAction"
+                        "\\ a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2208,13 +2235,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("\\ a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "bongos::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("\\ b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "bongos::SomeOtherAction",
                     context: None,
                     action_arguments: Some(r#"{"foo": "bar"}"#),
                 },
@@ -2224,7 +2251,7 @@ mod tests {
                 {
                     "bindings": {
                         "\\ b": [
-                            "zed::SomeOtherAction",
+                            "bongos::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2239,7 +2266,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "\\ a": "zed::SomeAction"
+                        "\\ a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2247,13 +2274,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("\\ a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "bongos::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("\\ a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "bongos::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
@@ -2262,7 +2289,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "\\ a": "zed::SomeAction"
+                        "\\ a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2273,7 +2300,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 }
             ]"#
@@ -2281,13 +2308,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeNonexistentAction",
+                    action_name: "bongos::SomeNonexistentAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "bongos::SomeOtherAction",
                     context: None,
                     action_arguments: None,
                 },
@@ -2296,12 +2323,12 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                     }
                 },
                 {
                     "bindings": {
-                        "ctrl-b": "zed::SomeOtherAction"
+                        "ctrl-b": "bongos::SomeOtherAction"
                     }
                 }
             ]"#
@@ -2313,7 +2340,7 @@ mod tests {
                 {
                     "bindings": {
                         // some comment
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "bongos::SomeAction"
                         // some other comment
                     }
                 }
@@ -2322,13 +2349,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "bongos::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "bongos::SomeOtherAction",
                     context: None,
                     action_arguments: Some(r#"{"foo": "bar"}"#),
                 },
@@ -2339,7 +2366,7 @@ mod tests {
                     "bindings": {
                         // some comment
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "bongos::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2696,6 +2723,141 @@ mod tests {
               },
             ]
             "#,
+        );
+    }
+
+    #[test]
+    fn test_keymap_remove_row_written_with_aliased_namespace() {
+        zlog::init_test();
+
+        check_keymap_update(
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-alt-q": "zed::Quit",
+                        "ctrl-alt-o": ["zed::OpenBrowser", { "url": "x" }],
+                        "ctrl-alt-p": "pane::GoBack",
+                    }
+                },
+            ]"#
+            .unindent(),
+            KeybindUpdateOperation::Remove {
+                target: KeybindUpdateTarget {
+                    context: None,
+                    keystrokes: &parse_keystrokes("ctrl-alt-q"),
+                    action_name: "bongos::Quit",
+                    action_arguments: None,
+                },
+                target_keybind_source: KeybindSource::User,
+            },
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-alt-o": ["zed::OpenBrowser", { "url": "x" }],
+                        "ctrl-alt-p": "pane::GoBack",
+                    }
+                },
+            ]"#
+            .unindent(),
+        );
+
+        check_keymap_update(
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-alt-o": ["zed::OpenBrowser", { "url": "x" }],
+                        "ctrl-alt-p": "pane::GoBack",
+                    }
+                },
+            ]"#
+            .unindent(),
+            KeybindUpdateOperation::Remove {
+                target: KeybindUpdateTarget {
+                    context: None,
+                    keystrokes: &parse_keystrokes("ctrl-alt-o"),
+                    action_name: "bongos::OpenBrowser",
+                    action_arguments: Some(r#"{ "url": "x" }"#),
+                },
+                target_keybind_source: KeybindSource::User,
+            },
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-alt-p": "pane::GoBack",
+                    }
+                },
+            ]"#
+            .unindent(),
+        );
+    }
+
+    #[test]
+    fn test_keymap_remove_aliased_row_requires_equal_arguments() {
+        zlog::init_test();
+
+        let result = KeymapFile::update_keybinding(
+            KeybindUpdateOperation::Remove {
+                target: KeybindUpdateTarget {
+                    context: None,
+                    keystrokes: &parse_keystrokes("ctrl-alt-o"),
+                    action_name: "bongos::OpenBrowser",
+                    action_arguments: Some(r#"{ "url": "y" }"#),
+                },
+                target_keybind_source: KeybindSource::User,
+            },
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-alt-o": ["zed::OpenBrowser", { "url": "x" }],
+                    }
+                },
+            ]"#
+            .unindent(),
+            4,
+            &gpui::DummyKeyboardMapper,
+            crate::meta_keymap::MetaModifier::Alt,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_keymap_replace_row_written_with_aliased_namespace() {
+        zlog::init_test();
+
+        check_keymap_update(
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-alt-q": "zed::Quit",
+                        "ctrl-alt-p": "pane::GoBack",
+                    }
+                },
+            ]"#
+            .unindent(),
+            KeybindUpdateOperation::Replace {
+                target: KeybindUpdateTarget {
+                    context: None,
+                    keystrokes: &parse_keystrokes("ctrl-alt-q"),
+                    action_name: "bongos::Quit",
+                    action_arguments: None,
+                },
+                target_keybind_source: KeybindSource::User,
+                source: KeybindUpdateTarget {
+                    context: None,
+                    keystrokes: &parse_keystrokes("ctrl-alt-w"),
+                    action_name: "bongos::Quit",
+                    action_arguments: None,
+                },
+            },
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-alt-w": "bongos::Quit",
+                        "ctrl-alt-p": "pane::GoBack",
+                    }
+                },
+            ]"#
+            .unindent(),
         );
     }
 

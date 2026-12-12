@@ -22,7 +22,7 @@
 #      (trust-question.png); "no" leaves no git/wombat folder, no link and no log.
 #   5. extensions: install language, Numbat: refused before any build, the build log names extension
 #      API 0.99.0 and the newest this bongos supports (api-refused.png); nothing left under git/numbat.
-#   6. zed: extensions (ctrl-shift-x) shows quokka with its source URL and short commit (extensions-page.png).
+#   6. bongos: extensions (ctrl-shift-x) shows quokka with its source URL and short commit (extensions-page.png).
 #   7. extensions: remove, quokka, y: no git/quokka folder, no installed/quokka link, no record, and
 #      the language leaves the index.
 #   8. A repository that does not exist, at a full commit, typed yes: the failure line
@@ -297,7 +297,7 @@ say "smoke: refused: $(grep -oE "$api_line" "$GIT_EXT/logs/numbat.log" | head -n
 
 # ---------------------------------------------------------------------------------------------
 step "Extensions 6: the Extensions page shows the source and commit of quokka"
-# ctrl-shift-x is zed: extensions in the default keymap. The page leaves the window title as it
+# ctrl-shift-x is bongos: extensions in the default keymap. The page leaves the window title as it
 # was, so the wait is on the screen (act).
 act keys ctrl+shift+x
 wait_for_settled

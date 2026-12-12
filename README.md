@@ -1878,7 +1878,7 @@ nothing is cloned or built until you choose Install.
 
 The status line shows each install as it goes ("Swift extension: building (12s)"), a failure
 with Show log and Dismiss, and "Swift installed" for a few seconds after one finishes. Installed
-extensions are also on the Extensions page (`zed: extensions`), with their source URL and short
+extensions are also on the Extensions page (`bongos: extensions`), with their source URL and short
 commit and Update, Rebuild and Remove buttons.
 
 Settings:

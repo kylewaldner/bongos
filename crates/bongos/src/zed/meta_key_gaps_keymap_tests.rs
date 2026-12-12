@@ -179,7 +179,10 @@ async fn every_new_row_resolves_under_both_meta_keys(cx: &mut TestAppContext) {
         for (keys, action) in NEW_EDITOR_ROWS {
             // Command-h stays the macOS hide key; `ctrl-c h` is mark-paragraph there.
             if profile.command && *keys == "alt-h" {
-                assert_eq!(first(&profile.keymap, "cmd-h", &EDITOR), Some("zed::Hide"));
+                assert_eq!(
+                    first(&profile.keymap, "cmd-h", &EDITOR),
+                    Some("bongos::Hide")
+                );
                 continue;
             }
             let keys = profile.keys(keys);
@@ -362,8 +365,8 @@ async fn terminal_meta_keys_never_reach_an_emacs_command(cx: &mut TestAppContext
 async fn command_h_keeps_hide_and_the_file_finder_split(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
-    assert_eq!(first(&keymap, "cmd-h", &EDITOR), Some("zed::Hide"));
-    assert_eq!(first(&keymap, "cmd-h", &WORKSPACE), Some("zed::Hide"));
+    assert_eq!(first(&keymap, "cmd-h", &EDITOR), Some("bongos::Hide"));
+    assert_eq!(first(&keymap, "cmd-h", &WORKSPACE), Some("bongos::Hide"));
     assert_eq!(
         first(&keymap, "cmd-h", &FILE_FINDER_FIELD),
         Some("pane::SplitLeft")
