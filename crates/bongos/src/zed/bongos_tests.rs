@@ -73,8 +73,8 @@ const REMOVED_WORDS: &[&str] = &[
     "releasenotes",
 ];
 
-// `zed::Extensions` and `zed::ReloadExtensions` stay on purpose: local extensions (installed and
-// dev) remain usable, and nothing is fetched from the gallery, which is gone.
+// `bongos::Extensions` and `bongos::ReloadExtensions` stay on purpose: local extensions (installed
+// and dev) remain usable, and nothing is fetched from the gallery, which is gone.
 /// Actions that must survive: the core editor and workspace surface.
 const KEPT_ACTIONS: &[&str] = &[
     "editor::Copy",
@@ -85,9 +85,9 @@ const KEPT_ACTIONS: &[&str] = &[
     "workspace::ToggleLeftDock",
     "command_palette::Toggle",
     "file_finder::Toggle",
-    "zed::OpenSettings",
-    "zed::Extensions",
-    "zed::ReloadExtensions",
+    "bongos::OpenSettings",
+    "bongos::Extensions",
+    "bongos::ReloadExtensions",
 ];
 
 /// Names removed by the Zed leftovers removal, one slice per removal step. An entry ending in `::` is a
@@ -190,6 +190,164 @@ async fn available_actions(cx: &mut TestAppContext) {
         for kept in KEPT_ACTIONS {
             assert!(names.contains(kept), "kept action is missing: {kept}");
         }
+    });
+}
+
+/// No removed name resolves, directly or through the namespace alias that builds `bongos::X` for an
+/// unregistered `zed::X`.
+#[gpui::test]
+async fn removed_names_do_not_resolve_through_the_namespace_alias(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let exact_names = REMOVED_ACTIONS
+            .iter()
+            .chain(
+                REMOVED_BY_ZED_LEFTOVERS
+                    .iter()
+                    .flat_map(|slice| slice.iter()),
+            )
+            .filter(|name| !name.ends_with("::"));
+        for name in exact_names {
+            match cx.build_action(name, None) {
+                Err(gpui::ActionBuildError::NotFound { .. }) => {}
+                Err(error) => panic!("removed action {name} resolves: {error}"),
+                Ok(action) => panic!("removed action {name} resolves to {}", action.name()),
+            }
+        }
+    });
+}
+
+/// Every action of the `bongos` namespace is also reached by its old `zed::` name, with no
+/// deprecation entry, and the old name builds the same action.
+#[gpui::test]
+async fn old_namespace_names_build_bongos_actions(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let action = cx
+            .build_action("zed::OpenSettings", None)
+            .expect("zed::OpenSettings resolves through the alias");
+        assert!(action.partial_eq(&zed_actions::OpenSettings));
+        assert_eq!(action.name(), "bongos::OpenSettings");
+        assert!(
+            cx.build_action("zed::Quit", None)
+                .unwrap()
+                .partial_eq(&zed_actions::Quit)
+        );
+
+        let names: Vec<&str> = cx.all_action_names().to_vec();
+        for name in names.iter().filter(|name| name.starts_with("bongos::")) {
+            let old = name.replacen("bongos::", "zed::", 1);
+            assert!(!names.contains(&old.as_str()), "{old} is registered");
+            assert!(
+                !cx.deprecated_actions_to_preferred_actions()
+                    .contains_key(old.as_str()),
+                "{old} is a deprecated alias"
+            );
+            match (cx.build_action(name, None), cx.build_action(&old, None)) {
+                (Ok(current), Ok(aliased)) => {
+                    assert!(aliased.partial_eq(current.as_ref()), "{old}");
+                    assert_eq!(aliased.name(), *name);
+                }
+                (Err(gpui::ActionBuildError::BuildError { .. }), Err(error)) => assert!(
+                    matches!(error, gpui::ActionBuildError::BuildError { .. }),
+                    "{old}: {error}"
+                ),
+                (current, aliased) => panic!(
+                    "{name} and {old} differ: {:?} / {:?}",
+                    current.map(|action| action.name()),
+                    aliased.map(|action| action.name())
+                ),
+            }
+        }
+    });
+}
+
+/// M-x lists no `zed:` command: the only names left in the `zed` namespace are gpui's built-in
+/// `NoAction` and `Unbind`.
+#[gpui::test]
+async fn no_command_is_in_the_zed_namespace(cx: &mut TestAppContext) {
+    use gpui::Action as _;
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let builtin = [gpui::NoAction.name(), gpui::Unbind::name_for_type()];
+        let zed_names: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .copied()
+            .filter(|name| {
+                name.starts_with("zed::")
+                    || command_palette::humanize_action_name(name).starts_with("zed:")
+            })
+            .collect();
+        assert_eq!(zed_names.len(), 2, "{zed_names:?}");
+        for name in zed_names {
+            assert!(builtin.contains(&name), "{name} is in the zed namespace");
+        }
+        assert_eq!(
+            command_palette::humanize_action_name("bongos::OpenSettings"),
+            "bongos: open settings"
+        );
+    });
+}
+
+/// A user keymap written with the old `zed::` names, including gpui's `zed::NoAction` and
+/// `zed::Unbind`, loads with no error or warning and binds the `bongos` actions.
+#[gpui::test]
+async fn user_keymap_with_old_namespace_rows_loads_cleanly(cx: &mut TestAppContext) {
+    use gpui::Keystroke;
+    use settings::{KeymapFile, KeymapFileLoadResult};
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let content = r#"[
+            {
+                "bindings": {
+                    "ctrl-alt-q": "zed::Quit",
+                    "ctrl-alt-s": "zed::OpenSettings",
+                    "ctrl-alt-=": ["zed::IncreaseBufferFontSize", { "persist": false }],
+                    "ctrl-alt-n": "zed::NoAction",
+                    "ctrl-alt-h": ["zed::Unbind", "zed::Hide"]
+                }
+            },
+            { "unbind": { "ctrl-alt-m": "zed::Minimize" } }
+        ]"#;
+        let bindings = match KeymapFile::load(content, cx) {
+            KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+            KeymapFileLoadResult::SomeFailedToLoad { error_message, .. } => {
+                panic!("the keymap warned: {}", error_message.0)
+            }
+            KeymapFileLoadResult::JsonParseFailure { error } => panic!("{error}"),
+        };
+        let action_for = |keys: &str| {
+            let keystrokes = keys
+                .split(' ')
+                .map(|key| Keystroke::parse(key).unwrap())
+                .collect::<Vec<_>>();
+            bindings
+                .iter()
+                .find(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|keystroke| keystroke.inner().clone())
+                        .eq(keystrokes.iter().cloned())
+                })
+                .unwrap_or_else(|| panic!("no binding for {keys}"))
+                .action()
+                .boxed_clone()
+        };
+        assert!(action_for("ctrl-alt-q").partial_eq(&zed_actions::Quit));
+        assert!(action_for("ctrl-alt-s").partial_eq(&zed_actions::OpenSettings));
+        assert!(
+            action_for("ctrl-alt-=")
+                .partial_eq(&zed_actions::IncreaseBufferFontSize { persist: false })
+        );
+        assert!(gpui::is_no_action(action_for("ctrl-alt-n").as_ref()));
+        let unbind = action_for("ctrl-alt-h");
+        let unbind = unbind.as_any().downcast_ref::<gpui::Unbind>().unwrap();
+        assert!(gpui::action_name_refers_to(&unbind.0, "bongos::Hide"));
+        assert!(action_for("ctrl-alt-m").partial_eq(&gpui::Unbind("bongos::Minimize".into())));
     });
 }
 

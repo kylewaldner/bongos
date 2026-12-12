@@ -4,7 +4,9 @@ mod context;
 pub use binding::*;
 pub use context::*;
 
-use crate::{Action, AsKeystroke, Keystroke, Unbind, is_no_action, is_unbind};
+use crate::{
+    Action, AsKeystroke, Keystroke, Unbind, action_name_refers_to, is_no_action, is_unbind,
+};
 use collections::{HashSet, TypeIdHashMap};
 use smallvec::SmallVec;
 
@@ -43,7 +45,7 @@ fn binding_is_unbound(disabled_binding: &KeyBinding, binding: &KeyBinding) -> bo
             .action()
             .as_any()
             .downcast_ref::<Unbind>()
-            .is_some_and(|unbind| unbind.0.as_ref() == binding.action.name())
+            .is_some_and(|unbind| action_name_refers_to(&unbind.0, binding.action.name()))
 }
 
 impl Keymap {

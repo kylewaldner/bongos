@@ -32,7 +32,7 @@ use workspace::{
 use crate::components::ExtensionCard;
 
 actions!(
-    zed,
+    bongos,
     [
         /// Installs an extension from a local directory for development.
         InstallDevExtension,
@@ -41,7 +41,7 @@ actions!(
 
 /// Rebuilds an installed dev extension.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema, gpui::Action)]
-#[action(namespace = zed)]
+#[action(namespace = bongos)]
 #[serde(deny_unknown_fields)]
 pub struct RebuildDevExtension {
     /// The ID of the dev extension to rebuild.
@@ -1148,7 +1148,7 @@ mod tests {
     fn install_dev_extension_action_is_still_registered(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let action = cx
-                .build_action("zed::InstallDevExtension", None)
+                .build_action("bongos::InstallDevExtension", None)
                 .expect("the action is registered");
             assert!(action.as_any().is::<InstallDevExtension>());
             assert_eq!(

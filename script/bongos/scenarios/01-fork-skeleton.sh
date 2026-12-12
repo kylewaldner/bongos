@@ -174,7 +174,7 @@ if ! awk -v n="$ae" 'BEGIN { exit !(n + 0 > 0) }'; then
 fi
 say "smoke: theme change alters the screen ($ae pixels differ)"
 # Keymap: a new binding takes effect without a restart, and the key exits the app.
-atomic_write "$KEYMAP_FILE" '[ { "bindings": { "ctrl-alt-q": "zed::Quit" } } ]'
+atomic_write "$KEYMAP_FILE" '[ { "bindings": { "ctrl-alt-q": "bongos::Quit" } } ]'
 expect_quit_by_binding
 # Again, then invalid JSON in both files: the loaded binding stays, and the errors show.
 launch_ready
