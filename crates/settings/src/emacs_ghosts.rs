@@ -32,7 +32,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full showing_code_actions"],
     &["Workspace", "Pane", "Editor mode=full renaming"],
     &["Workspace", "Pane", "Editor mode=full edit_prediction"],
-    &["Workspace", "Pane", "Editor mode=full jupyter"],
     &[
         "Workspace",
         "Pane",
