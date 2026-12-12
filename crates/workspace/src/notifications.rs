@@ -1414,11 +1414,11 @@ pub mod simple_message_notification {
                                 container().child(detailed_error).into_any_element(),
                             ),
                             single_example(
-                                "With Documentation Link",
+                                "With Error Message",
                                 container().child(docs_error).into_any_element(),
                             ),
                             single_example(
-                                "With Primary + Secondary Action",
+                                "With Update Error",
                                 container().child(update_error).into_any_element(),
                             ),
                         ],

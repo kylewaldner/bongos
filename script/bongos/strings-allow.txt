@@ -142,7 +142,7 @@ crates/sandbox/src/macos_seatbelt.rs 5 permanent: internal sandbox identifiers: 
 crates/sandbox/src/sandbox.rs 1 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/windows_wsl.rs 9 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/wsl_sandbox_test_helper.rs 12 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
-crates/settings/src/keymap_file.rs 58 pending-step-15: docs link (step 15); zed::Unbind and zed::NoAction test strings stay (gpui's built-in names)
+crates/settings/src/keymap_file.rs 58 permanent: remaining entries are zed:: action names; zed::Unbind and zed::NoAction test strings stay (gpui's built-in names)
 crates/settings/src/settings_file.rs 5 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/settings_content/src/language.rs 2 permanent: "zed" is accepted for settings written for Zed (declared permanent)
 crates/settings_content/src/project.rs 3 pending-step-18: schema description text, in a crate step 18 edits
