@@ -55,7 +55,6 @@ crates/copilot/src/copilot.rs 2 service: Copilot editorInfo and editorPluginInfo
 crates/copilot_chat/src/copilot_chat.rs 1 service: the Editor-Version header GitHub Copilot validates
 crates/dap/src/client.rs 2 pending-step-21: DAP clientName next to clientID "zed" (test mirror of dap_command.rs)
 crates/dap_adapters/src/go.rs 1 service: the GitHub repository name of the delve shim that is downloaded
-crates/debugger_ui/src/debugger_panel.rs 2 pending-step-14: "Debugger Docs" links
 crates/edit_prediction/src/mercury.rs 1 permanent: internal provider name "zed" and id "zed-predict"
 crates/edit_prediction/src/zed_edit_prediction_delegate.rs 1 permanent: internal provider name "zed" and id "zed-predict"
 crates/edit_prediction_ui/src/edit_prediction_button.rs 2 pending-step-23: edit prediction menu line and element id
@@ -113,7 +112,6 @@ crates/language_models/src/provider/anthropic/telemetry.rs 1 service: Anthropic'
 crates/language_models/src/provider/bedrock.rs 1 permanent: internal temp prefix and provider name
 crates/language_models/src/provider/open_ai.rs 1 pending-step-15: docs link
 crates/language_models/src/provider/openai_subscribed.rs 2 service: ChatGPT originator value sent with the Codex CLI client id
-crates/language_onboarding/src/python.rs 1 pending-step-14: basedpyright banner docs link; crate deleted if empty
 crates/language_tools/src/key_context_view.rs 3 pending-step-20: compares with the literal "zed::NoAction" (step 20); docs link goes in step 15
 crates/language_tools/src/lsp_button.rs 1 permanent: internal element id
 crates/languages/src/json.rs 1 service: the package-version-server package name that is downloaded
@@ -160,7 +158,6 @@ crates/task/src/task_template.rs 2 permanent: test fixtures and preview examples
 crates/tasks_ui/src/tasks_ui.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/alacritty/hyperlinks.rs 6 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/terminal.rs 4 pending-step-21: TERM_PROGRAM=zed, ZED_TERM and test links
-crates/theme_selector/src/theme_selector.rs 1 pending-step-14: "View Theme Docs" link
 crates/ui/src/components/ai/skills_illustration.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/ui/src/components/ai/thread_item.rs 15 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/ui/src/components/button/button_link.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
