@@ -269,7 +269,8 @@ pub fn build_html(
             let slug = slug.clone();
             cx.background_spawn(async move {
                 match snapshot::snapshot_of(&task, &slug, &diagram) {
-                    Ok(snapshot) | Err(Refusal::HumanOnly(snapshot)) => snapshot,
+                    Ok(snapshot) => snapshot,
+                    Err(Refusal::HumanOnly(snapshot)) => *snapshot,
                 }
             })
         };

@@ -37,7 +37,7 @@ use crate::store::disk::canvas_key;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
     /// The diagram is human-only. Holds its snapshot without any note, for a local HTML export.
-    HumanOnly(SharedSnapshot),
+    HumanOnly(Box<SharedSnapshot>),
 }
 
 impl fmt::Display for Refusal {
@@ -379,7 +379,7 @@ pub fn build(
             .collect(),
     };
     match visibility {
-        Visibility::HumanOnly => Err(Refusal::HumanOnly(snapshot)),
+        Visibility::HumanOnly => Err(Refusal::HumanOnly(Box::new(snapshot))),
         Visibility::Shared => {
             snapshot.notes = notes
                 .into_iter()
