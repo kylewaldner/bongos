@@ -8,7 +8,8 @@
 # The scenario checks that:
 #   - the app starts and the log shows no settings error;
 #   - the theme selector opens (captured as theme-picker.png for the reader);
-#   - the command palette filtered by "zed: sign in", "remote: open", "repl: run" and "import zed settings" lists no row: a filter with
+#   - the command palette filtered by "zed: sign in to your zed account", "remote: open a remote ssh project",
+#     "repl: run all cells in the notebook session" and "import zed settings and keymap" lists no row: a filter with
 #     no match shows the counter "0/0" like a nonsense filter, while a filter with matches ("task f")
 #     shows another counter. Only a crop of the counter is compared, with ImageMagick.
 # The harness has no way to read text off the screen (no OCR, no accessibility dump), so the names of the
@@ -116,7 +117,7 @@ control=$(counter_diff remove-zed-control remove-zed-nonsense)
 [ "$control" -gt 0 ] || fail "palette control: the counter of \"task f\" looks like the counter of a nonsense filter; the comparison cannot tell rows from none"
 
 # Each filter names a removed command, long enough that no other row fuzzy-matches it.
-for word in "zed: sign in" "remote: open" "repl: run" "import zed settings"; do
+for word in "zed: sign in to your zed account" "remote: open a remote ssh project" "repl: run all cells in the notebook session" "import zed settings and keymap"; do
   name=remove-zed-palette-${word//[^a-z]/-}
   palette_frame "$name" "$word"
   diff=$(counter_diff "$name" remove-zed-nonsense)
