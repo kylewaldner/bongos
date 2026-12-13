@@ -8,7 +8,8 @@
 //! is false again they report nothing, and the lane table refuses its keys again.
 //!
 //! The pool stores ([`ProjectStore`], [`MachineStore`], [`transact_mixed`]) keep the tables the
-//! grant rule works on. The [`PoolBroker`] of each project this process is the writer of drives
+//! grant rule works on; under a remote authority the project pools' holds live on the remote
+//! instead ([`RemotePoolStore`]). The [`PoolBroker`] of each project this process is the writer of drives
 //! them; it is opened, drained and restarted by the [`PoolsParticipant`] and served to the task
 //! checks as [`PoolsForChecks`], both registered once `pools.enabled` is on. The same brokers
 //! serve the workflow nodes' `needs` ([`PoolsNodes`], set as the engine's node admission, with the
@@ -46,6 +47,7 @@ pub mod queues;
 mod queues_exporter;
 mod read_modes;
 mod references;
+pub mod remote_pools;
 pub mod run_release;
 mod settings;
 mod shows;
@@ -131,6 +133,10 @@ pub use references::{
     LANE_TABLE, LANE_TABLE_KEYS, POOLS_FILE, POOLS_FOLDER, QUEUES_FILE, QUEUES_FOLDER,
     ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER, WorkflowText, items_may_lack_task,
     read_inputs, reference_problems,
+};
+pub use remote_pools::{
+    DEFAULT_LOCK_EXPIRY_SECONDS, HoldView, PoolRecord, PoolView, RemoteHold, RemotePoolStore,
+    RemotePoolsView,
 };
 pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
@@ -593,6 +599,8 @@ mod queue_recovery_tests;
 mod queues_tests;
 #[cfg(test)]
 mod references_tests;
+#[cfg(test)]
+mod remote_pools_tests;
 #[cfg(test)]
 mod store_test_support;
 #[cfg(test)]
