@@ -12,7 +12,7 @@
 //! ([`BackupMode::Off`] with [`BACKUP_OFF_SENTENCE`]), and a restore is a full import of every
 //! record from the refs ([`AuthoritySystem::restore_from_remote`]).
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
@@ -620,14 +620,63 @@ impl HandoffSide for GithubHandoff {
     }
 }
 
+/// The systems opened in this process, told of each change of the settings while they live.
+pub struct OpenedSystems {
+    systems: Mutex<Vec<Weak<dyn AuthoritySystem>>>,
+}
+
+static GLOBAL_OPENED: OpenedSystems = OpenedSystems::new();
+
+impl Default for OpenedSystems {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OpenedSystems {
+    pub const fn new() -> Self {
+        OpenedSystems {
+            systems: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The systems the app's factory opened.
+    pub fn global() -> &'static Self {
+        &GLOBAL_OPENED
+    }
+
+    /// Tells `system` of the settings from now on, until it is dropped.
+    pub fn add(&self, system: &Arc<dyn AuthoritySystem>) {
+        let mut systems = self.systems.lock();
+        systems.retain(|opened| opened.strong_count() > 0);
+        systems.push(Arc::downgrade(system));
+    }
+
+    /// Gives every system still open `settings` ([`AuthoritySystem::settings_changed`]).
+    pub fn settings_changed(&self, settings: &AuthoritySettings) {
+        let open: Vec<Arc<dyn AuthoritySystem>> = {
+            let mut systems = self.systems.lock();
+            systems.retain(|opened| opened.strong_count() > 0);
+            systems.iter().filter_map(Weak::upgrade).collect()
+        };
+        // Told outside the lock: a system may take its own locks.
+        for system in open {
+            system.settings_changed(settings);
+        }
+    }
+}
+
 /// The factory of the system, opening each project on `executor` with the wall clocks and
-/// starting its automatic refresh.
+/// starting its automatic refresh. Each system it opens follows the settings through
+/// [`OpenedSystems::global`].
 pub fn factory(executor: BackgroundExecutor) -> AuthorityFactory {
     Arc::new(
         move |open: AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
             let system = GithubAuthority::open(open, GithubOptions::new(executor.clone()))?;
             system.start_auto_refresh(Arc::new(ExecutorTimer(executor.clone())));
-            Ok(Arc::new(system))
+            let system: Arc<dyn AuthoritySystem> = Arc::new(system);
+            OpenedSystems::global().add(&system);
+            Ok(system)
         },
     )
 }

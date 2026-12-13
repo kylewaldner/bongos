@@ -20,7 +20,8 @@ use settings::{Settings as _, SettingsStore};
 
 /// Registers the `github` system in the app's [`AuthoritySystems`] while
 /// `project_authority.enabled` is on, and follows the setting: turning it off removes the system
-/// (a project naming it then refuses to open), turning it on adds it. Needs the authority
+/// (a project naming it then refuses to open), turning it on adds it. Every system opened stays
+/// told of the settings (a changed write budget reaches its connection). Needs the authority
 /// settings registered (`bongos_project_repo::init`).
 pub fn init(cx: &mut gpui::App) {
     let executor = cx.background_executor().clone();
@@ -30,11 +31,9 @@ pub fn init(cx: &mut gpui::App) {
         &executor,
     );
     cx.observe_global::<SettingsStore>(move |cx| {
-        github::sync_registration(
-            AuthoritySystems::global(),
-            AuthoritySettings::get_global(cx),
-            &executor,
-        );
+        let settings = AuthoritySettings::get_global(cx);
+        github::sync_registration(AuthoritySystems::global(), settings, &executor);
+        github::OpenedSystems::global().settings_changed(settings);
     })
     .detach();
 }

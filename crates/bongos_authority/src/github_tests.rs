@@ -893,3 +893,27 @@ async fn shared_writes_go_through_the_connection(cx: &mut TestAppContext) {
     assert_eq!(taken.holder, engine());
     locks.release("landing").await.unwrap();
 }
+
+#[gpui::test]
+async fn a_changed_write_budget_reaches_an_opened_systems_connection(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.github();
+    let system = Arc::new(fixture.open(cx));
+    let opened = crate::github::OpenedSystems::new();
+    let as_system: Arc<dyn AuthoritySystem> = system.clone();
+    opened.add(&as_system);
+    drop(as_system);
+    assert_eq!(system.connection().max_writes_per_minute(), 6);
+
+    opened.settings_changed(&AuthoritySettings {
+        max_writes_per_minute: 9,
+        ..settings(true)
+    });
+    assert_eq!(system.connection().max_writes_per_minute(), 9);
+
+    // A system let go is no longer told.
+    drop(system);
+    opened.settings_changed(&settings(true));
+}
