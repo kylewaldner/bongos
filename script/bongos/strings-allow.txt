@@ -86,7 +86,7 @@ crates/gpui/src/app/entity_map.rs 1 permanent: test fixtures and preview example
 crates/gpui/src/platform/test/platform.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/gpui/src/text_system.rs 4 permanent: legacy ".ZedSans", ".ZedMono", "Zed Plex Sans", "Zed Plex Mono" font aliases that saved settings may name
 crates/gpui/src/text_system/line_wrapper.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/gpui_linux/src/linux/platform.rs 1 pending-step-22: keyring label zed-github-account
+crates/gpui_linux/src/linux/platform.rs 1 permanent: the old keyring label zed-github-account is a stored id read so saved credentials still unlock
 crates/gpui_wgpu/src/wgpu_renderer.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/gpui_windows/src/util.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/http_client/src/http_client.rs 4 permanent: the Zed site to cloud host mapping, and its tests
