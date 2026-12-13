@@ -22,7 +22,7 @@ use bongos_project_repo::{RefSwap, SharedLocks, StateError, StateWriter};
 use bongos_project_repo_model::authority::{LockRecord, RecordKey, UnixSeconds};
 use gpui::Task;
 
-use crate::store::{Inner, RemoteRefs, RemoteStore};
+use crate::store::{Inner, RemoteRefs, RemoteStore, remote_error};
 
 /// The prefix of the first-sighting keys in the authority's `kv` namespace.
 const FIRST_SEEN_PREFIX: &str = "lock/";
@@ -99,6 +99,35 @@ impl RemoteLocks {
     pub fn views(&self) -> Task<Result<Vec<LockView>, StateError>> {
         let inner = self.inner.clone();
         self.spawn(async move { inner.views().await })
+    }
+
+    /// [`SharedLocks::take`] without the lease of the meta record, for a lock that guards the
+    /// state before it exists or while its handoff number changes (the `handoff` lock): the
+    /// remote may hold no meta record, or one of another handoff. Another engine's lock is the
+    /// answer and is left as it is; this engine's own leftover lock is taken again.
+    pub(crate) async fn take_unleased(
+        &self,
+        name: &str,
+        purpose: &str,
+    ) -> Result<LockRecord, StateError> {
+        self.inner.take_unleased(name, purpose).await
+    }
+
+    /// [`SharedLocks::release`] without the lease of the meta record (see
+    /// [`Self::take_unleased`]). Another engine's lock is refused; a lock that is gone already
+    /// is released.
+    pub(crate) async fn release_unleased(&self, name: &str) -> Result<(), StateError> {
+        self.inner.release_unleased(name).await
+    }
+
+    /// The lock `name` as this engine sees it now, `None` when nobody holds it.
+    pub(crate) async fn view(&self, name: &str) -> Result<Option<LockView>, StateError> {
+        Ok(self
+            .inner
+            .views()
+            .await?
+            .into_iter()
+            .find(|view| view.name == name))
     }
 
     fn spawn<T: Send + 'static>(
@@ -314,6 +343,110 @@ impl LocksInner {
                 .await;
             retries += 1;
         }
+    }
+
+    /// Pushes one swap of a lock ref alone, with no lease of the meta record.
+    async fn push_unleased(&self, swap: RefSwap) -> Result<(), StateError> {
+        let config = &self.store.config;
+        config
+            .git
+            .push_cas(
+                &config.directory,
+                &config.remote,
+                std::slice::from_ref(&swap),
+                self.store.timeout(),
+            )
+            .await
+            .map_err(remote_error)
+    }
+
+    async fn take_unleased(&self, name: &str, purpose: &str) -> Result<LockRecord, StateError> {
+        let key = lock_key(name)?;
+        let reference = key.ref_name();
+        let policy = self.store.config.retry;
+        let mut retries = 0u32;
+        loop {
+            let remote = self.store.fetch().await?;
+            let current = self.current(&remote, &reference).await?;
+            let mut taken_at = self.clock.now();
+            if let Some((_, Some(record))) = &current {
+                if record.holder != *self.engine() {
+                    return Ok(record.clone());
+                }
+                taken_at = taken_at.max(record.taken_at.saturating_add(1));
+            }
+            let taken_at = self.claim_taken_at(name, taken_at)?;
+            let expected = current.map(|(commit, _)| commit);
+            let record = LockRecord {
+                holder: self.engine().clone(),
+                purpose: purpose.to_string(),
+                taken_at,
+                expiry_seconds: self.expiry_seconds,
+            };
+            let commit = self.write(&key, &record, expected.as_deref()).await?;
+            let swap = RefSwap {
+                reference: reference.clone(),
+                new: Some(commit),
+                expected: expected.clone(),
+            };
+            let error = match self.push_unleased(swap).await {
+                Ok(()) => return Ok(record),
+                Err(error) => error,
+            };
+            // A lost race is read again: the winner's lock is then the answer. A failure git did
+            // not name as a lost lease (two creations of the ref at once) still is one when the
+            // ref no longer holds what the take expected.
+            let lost = match &error {
+                StateError::Contention { .. } => true,
+                StateError::RemoteUnreachable(_) => false,
+                _ => self
+                    .store
+                    .fetch()
+                    .await
+                    .is_ok_and(|remote| remote.get(&reference) != expected.as_ref()),
+            };
+            if !lost {
+                return Err(error);
+            }
+            if policy.exhausted(retries) {
+                return Err(StateError::Contention {
+                    attempts: retries.saturating_add(1),
+                });
+            }
+            self.store
+                .waiter
+                .wait(policy.delay(retries, self.store.waiter.jitter()))
+                .await;
+            retries += 1;
+        }
+    }
+
+    async fn release_unleased(&self, name: &str) -> Result<(), StateError> {
+        let key = lock_key(name)?;
+        let reference = key.ref_name();
+        let remote = self.store.fetch().await?;
+        let commit = match self.current(&remote, &reference).await? {
+            None => return Ok(()),
+            Some((commit, Some(record))) if record.holder == *self.engine() => commit,
+            Some((_, Some(record))) => {
+                return Err(StateError::Denied(format!(
+                    "the lock {reference} is held by engine {}, not by this bongos ({})",
+                    record.holder,
+                    self.engine()
+                )));
+            }
+            Some((commit, None)) => {
+                return Err(StateError::Denied(format!(
+                    "the lock {reference} holds commit {commit}, which is not a lock of this bongos"
+                )));
+            }
+        };
+        self.push_unleased(RefSwap {
+            reference,
+            new: None,
+            expected: Some(commit),
+        })
+        .await
     }
 
     /// This engine's lock `name` on a fresh read: its commit, record and the meta commit.

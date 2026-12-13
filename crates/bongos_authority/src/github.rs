@@ -626,7 +626,8 @@ impl SharedLocks for ConnectedLocks {
 }
 
 /// The github side of a handoff: exports every record of this handoff. Importing a handoff
-/// into the remote is the handoff command's, which writes the records at the next number.
+/// into the remote is [`crate::handoff::hand_over_to_github`]'s, which writes the records at the
+/// next number in one atomic push under the `handoff` lock.
 struct GithubHandoff {
     store: RemoteStore,
     executor: BackgroundExecutor,
@@ -649,7 +650,8 @@ impl HandoffSide for GithubHandoff {
 
     fn import(&self, bundle: HandoffBundle) -> Task<Result<()>> {
         Task::ready(Err(anyhow!(
-            "the github authority takes {} records only through a handoff to it",
+            "the github authority takes {} records only through a handoff to it \
+             (`handoff::hand_over_to_github`)",
             bundle.records.len()
         )))
     }

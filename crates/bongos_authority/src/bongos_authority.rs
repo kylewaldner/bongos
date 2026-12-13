@@ -6,13 +6,15 @@
 //! ([`landing::LockLanding`]), the detection of forged flips of the authority on that main
 //! ([`flip::FlipDetector`]) and the id of this machine's engine ([`engine_id`]), composed into
 //! the `github` authority system ([`github::GithubAuthority`]), which [`init`] registers while
-//! project authority is on.
+//! project authority is on, and the handoff of a project from the local authority to it
+//! ([`handoff::hand_over_to_github`]).
 
 pub mod cache;
 pub mod connection;
 pub mod engine_id;
 pub mod flip;
 pub mod github;
+pub mod handoff;
 pub mod landing;
 pub mod locks;
 pub mod store;
@@ -50,6 +52,8 @@ mod engine_id_tests;
 mod flip_tests;
 #[cfg(test)]
 mod github_tests;
+#[cfg(test)]
+mod handoff_tests;
 #[cfg(test)]
 mod landing_tests;
 #[cfg(test)]
