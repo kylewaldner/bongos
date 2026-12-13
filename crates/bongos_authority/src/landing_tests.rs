@@ -68,14 +68,14 @@ impl LockClock for FixedClock {
 
 /// The waits for the shared lock: either the queue limit runs out at once (`expired`), or it
 /// never does and a held lock is looked at again at once. It records each limit it was given.
-struct TestTimer {
+pub(crate) struct TestTimer {
     executor: BackgroundExecutor,
     expired: bool,
     limits: Mutex<Vec<Duration>>,
 }
 
 impl TestTimer {
-    fn new(executor: BackgroundExecutor, expired: bool) -> Arc<Self> {
+    pub(crate) fn new(executor: BackgroundExecutor, expired: bool) -> Arc<Self> {
         Arc::new(TestTimer {
             executor,
             expired,
@@ -183,16 +183,16 @@ fn fixture_definitions() -> Vec<(&'static str, String)> {
 
 /// A bare remote holding the project's main and the shared state's meta record, and a seeding
 /// repository, all in one fresh temporary folder.
-struct Remote {
-    root: TempDir,
+pub(crate) struct Remote {
+    pub(crate) root: TempDir,
     git: Git,
-    bare: PathBuf,
+    pub(crate) bare: PathBuf,
     seed: PathBuf,
-    initial: String,
+    pub(crate) initial: String,
 }
 
 impl Remote {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = TempDir::new().unwrap();
         let git = Git::locate().expect("git is installed").isolated();
         let bare = root.path().join("remote.git");
@@ -224,7 +224,7 @@ impl Remote {
         remote
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         self.bare.to_string_lossy().to_string()
     }
 
@@ -236,7 +236,7 @@ impl Remote {
         futures::executor::block_on(self.git.run(&self.bare, args)).unwrap()
     }
 
-    fn value(&self, reference: &str) -> Option<String> {
+    pub(crate) fn value(&self, reference: &str) -> Option<String> {
         futures::executor::block_on(self.git.list_remote_refs(
             &self.seed,
             &self.url(),
@@ -249,11 +249,11 @@ impl Remote {
         .map(|(_, oid)| oid)
     }
 
-    fn main(&self) -> Option<String> {
+    pub(crate) fn main(&self) -> Option<String> {
         self.value("refs/heads/main")
     }
 
-    fn parent(&self, commit: &str) -> String {
+    pub(crate) fn parent(&self, commit: &str) -> String {
         self.run_in_remote(&["rev-parse", &format!("{commit}^")])
     }
 
@@ -262,7 +262,7 @@ impl Remote {
     }
 
     /// Sets `key` on the remote to `body` at this handoff, whatever it held.
-    fn put(&self, key: &RecordKey, body: &str) -> String {
+    pub(crate) fn put(&self, key: &RecordKey, body: &str) -> String {
         let commit = futures::executor::block_on(write_record_commit(
             &self.git,
             &self.seed,
@@ -302,14 +302,14 @@ impl Remote {
 }
 
 /// One engine's project on the remote: its own clone, state store and github system.
-struct Engine {
-    repo: ProjectRepo,
-    system: Arc<GithubAuthority>,
+pub(crate) struct Engine {
+    pub(crate) repo: ProjectRepo,
+    pub(crate) system: Arc<GithubAuthority>,
     writer: Arc<StateWriter>,
 }
 
 impl Engine {
-    async fn open(
+    pub(crate) async fn open(
         remote: &Remote,
         name: &str,
         timer: Arc<dyn LandingTimer>,
@@ -329,11 +329,14 @@ impl Engine {
             converted_from: None,
         };
         std::fs::create_dir_all(&location.files).unwrap();
-        remote
-            .git
-            .clone_repo(&remote.url(), &location.repository, "main", pending())
-            .await
-            .unwrap();
+        // An engine opened again on its folder keeps its clone.
+        if !location.repository.exists() {
+            remote
+                .git
+                .clone_repo(&remote.url(), &location.repository, "main", pending())
+                .await
+                .unwrap();
+        }
         let writer = Arc::new(
             StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap(),
         );
@@ -398,7 +401,7 @@ impl Engine {
         }
     }
 
-    async fn change(&self, name: &str, files: &[(String, String)]) -> WorkingCopy {
+    pub(crate) async fn change(&self, name: &str, files: &[(String, String)]) -> WorkingCopy {
         let copy = self
             .repo
             .create_working_copy(name, "work/", &author(), now())
@@ -412,7 +415,7 @@ impl Engine {
         copy
     }
 
-    async fn land(&self, copy: &WorkingCopy) -> LandingResult {
+    pub(crate) async fn land(&self, copy: &WorkingCopy) -> LandingResult {
         self.repo
             .land_now(
                 &copy.change_id,
@@ -426,7 +429,7 @@ impl Engine {
             .unwrap()
     }
 
-    async fn main(&self) -> String {
+    pub(crate) async fn main(&self) -> String {
         self.repo
             .git()
             .rev_parse(&self.repo.location().repository, "main")
@@ -434,7 +437,7 @@ impl Engine {
             .unwrap()
     }
 
-    fn verified(&self) -> Option<String> {
+    pub(crate) fn verified(&self) -> Option<String> {
         self.repo.verified_commit().unwrap().map(|commit| commit.0)
     }
 
@@ -443,14 +446,14 @@ impl Engine {
     }
 }
 
-fn new_task(slug: &str, id: &str) -> (String, String) {
+pub(crate) fn new_task(slug: &str, id: &str) -> (String, String) {
     (
         format!("tasks/{slug}/task.toml"),
         definition_toml(id, slug, ""),
     )
 }
 
-fn landed(result: LandingResult) -> String {
+pub(crate) fn landed(result: LandingResult) -> String {
     match result {
         LandingResult::Landed { commit } => commit,
         other => panic!("expected a landing, got {other:?}"),
@@ -913,7 +916,7 @@ fn token(engine: &Engine) -> RemoteMain {
 
 impl Engine {
     /// A refresh of the cache, and the adoption it started.
-    async fn refresh(&self) -> anyhow::Result<()> {
+    pub(crate) async fn refresh(&self) -> anyhow::Result<()> {
         let refreshed = self.system.refresh().await.map(|_| ());
         self.system.adoption_settled().await;
         refreshed
@@ -922,7 +925,7 @@ impl Engine {
 
 impl Remote {
     /// Commits `files` (under `definitions/`) on the seeding repository's main, not pushed.
-    fn commit(&self, files: &[(&str, &str)], message: &str) -> String {
+    pub(crate) fn commit(&self, files: &[(&str, &str)], message: &str) -> String {
         for (relative, text) in files {
             let path = self.seed.join("definitions").join(relative);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -938,7 +941,7 @@ impl Remote {
 
     /// Moves the remote main to `commit`, as a push of another engine (or one of this engine
     /// whose local half never ran) would.
-    fn push_main(&self, commit: &str) {
+    pub(crate) fn push_main(&self, commit: &str) {
         self.run_in_seed(&[
             "push",
             "-q",
@@ -1169,6 +1172,16 @@ async fn an_authority_change_without_a_handoff_ref_holds_the_adoption_at_its_par
     let copy = engine
         .change("amber-otter-0001", &[new_task("alpha", "a1")])
         .await;
+    // The refresh found the forged flip, which stops the connection: the lock cannot be taken.
+    match engine.land(&copy).await {
+        LandingResult::NoVerdict { reason } => assert!(
+            reason.contains(&format!("stopped at commit {flip}")),
+            "{reason}"
+        ),
+        other => panic!("expected no verdict, got {other:?}"),
+    }
+    // Without that stop, the landing's own adoption holds it before the flip.
+    engine.system.connection().set_forged_flip(None);
     match engine.land(&copy).await {
         LandingResult::NoVerdict { reason } => assert!(
             reason.starts_with(&format!("{UNCONFIRMED_AUTHORITY_CHANGE} {flip}")),

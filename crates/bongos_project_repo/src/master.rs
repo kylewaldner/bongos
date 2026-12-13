@@ -408,7 +408,9 @@ impl ProjectRepo {
     /// The new first-parent commits are walked oldest first, and the adoption stops at the
     /// parent of the first one that changes `[authority]` without the handoff ref of its new,
     /// higher handoff number (`state/v1/handoff/<n>`, fetched or local). Once that ref is
-    /// recorded, adopting again goes on past it. A remote main that is not a fast-forward of the
+    /// recorded, adopting again goes on past it. A change that a later commit of the line
+    /// reverts (the remote main names the authority it replaced) is not the remote main's
+    /// authority change, and holds nothing. A remote main that is not a fast-forward of the
     /// verified commit adopts nothing ([`Adoption::Rewritten`]). Runs under the landing lock; while
     /// another holds it, nothing is adopted now.
     pub async fn adopt_remote_main(
@@ -578,7 +580,8 @@ impl ProjectRepo {
 
     /// The last commit of the first-parent line from `verified` (exclusive) to `remote` that
     /// can be adopted, and the commit that stopped the walk: the first one that changes
-    /// `[authority]` without the handoff ref of its new, higher handoff number.
+    /// `[authority]` without the handoff ref of its new, higher handoff number, unless the
+    /// remote main names the authority again that the change replaced (a reverted change).
     async fn adoptable_tip(
         &self,
         verified: &str,
@@ -609,7 +612,14 @@ impl ProjectRepo {
             .map(|(commit, text)| (commit.as_str(), AuthorityTable::read(text)))
             .collect();
         let recorded = self.recorded_handoffs().await?;
+        // The table the line's head names: a change the line reverts before its head is not
+        // the head's authority change, so it holds nothing.
+        let head = line
+            .last()
+            .and_then(|listed| tables.get(listed.id.as_str()));
         let mut tip = verified.to_string();
+        // The table of the last confirmed authority, which each commit is compared with.
+        let mut trusted: Option<&AuthorityTable> = None;
         for listed in &line {
             let Some(parent) = listed.parents.first() else {
                 return Ok((tip, Some(listed.id.clone())));
@@ -619,12 +629,36 @@ impl ProjectRepo {
             else {
                 return Ok((tip, Some(listed.id.clone())));
             };
-            if old != new && !new.confirmed_after(old, &recorded) {
-                return Ok((parent.clone(), Some(listed.id.clone())));
+            let base = *trusted.get_or_insert(old);
+            if base != new {
+                if new.confirmed_after(base, &recorded) {
+                    trusted = Some(new);
+                } else if head != Some(base) {
+                    return Ok((parent.clone(), Some(listed.id.clone())));
+                }
             }
             tip = listed.id.clone();
         }
         Ok((tip, None))
+    }
+
+    /// The handoff numbers `commit` changes `[authority]` from and to (its first parent's, then
+    /// its own); `None` when either table cannot be read. A project without the table names 0.
+    pub async fn authority_handoff_change(&self, commit: &str) -> Result<Option<(u64, u64)>> {
+        let objects = [
+            format!("{commit}^:{DEFINITIONS_DIR}/{PROJECT_FILE}"),
+            format!("{commit}:{DEFINITIONS_DIR}/{PROJECT_FILE}"),
+        ];
+        let mut texts = self
+            .git
+            .cat_file_batch(&self.location.repository, &objects)
+            .await?
+            .into_iter()
+            .map(|text| AuthorityTable::read(text).record());
+        let (Some(Some(old)), Some(Some(new))) = (texts.next(), texts.next()) else {
+            return Ok(None);
+        };
+        Ok(Some((old.handoff, new.handoff)))
     }
 
     /// The handoff numbers whose `state/v1/handoff/<n>` ref this repository has, fetched from

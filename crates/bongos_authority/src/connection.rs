@@ -12,7 +12,10 @@
 //!   the authority was handed over and this machine now follows it. Work stays held and writes
 //!   fail with [`StateError::HandedOver`]. The stop is kept in the `authority` namespace (key
 //!   [`STOPPED_KEY`]), so it survives a restart, and is cleared only once the definitions name
-//!   this engine's handoff number again; reachability changes never end it.
+//!   this engine's handoff number again; reachability changes never end it. A forged flip
+//!   ([`crate::flip`]) stops the connection too, with the commit named in the reason
+//!   ([`forged_flip_reason`]) and writes failing with [`StateError::Stopped`]; that stop is not
+//!   stored, since each good fetch derives it again from the remote main.
 //!
 //! New work is held exactly while the state is not `Reachable` or a restore runs
 //! ([`ConnectionControl::hold_for_restore`]): the sources are told to hold when the first of
@@ -172,6 +175,9 @@ struct State {
     budget_waiting: bool,
     /// Wakes the write waiting for the budget when the connection leaves `Reachable`.
     left_reachable: Vec<oneshot::Sender<()>>,
+    /// The main commit that changed `[authority]` without a handoff ref, while one stops the
+    /// connection (see [`crate::flip`]). Kept in memory only.
+    forged: Option<String>,
     /// Whether storing the last change of `stopped` failed, so the next observation of the
     /// definitions stores it again.
     marker_unsaved: bool,
@@ -184,6 +190,10 @@ impl State {
         if let Some(theirs) = self.stopped {
             Connection::Stopped {
                 reason: handed_over_reason(theirs),
+            }
+        } else if let Some(commit) = &self.forged {
+            Connection::Stopped {
+                reason: forged_flip_reason(commit),
             }
         } else if let Some(since) = self.unreachable_since {
             Connection::Unreachable {
@@ -198,6 +208,14 @@ impl State {
 
 fn handed_over_reason(theirs: u64) -> String {
     format!("this project was handed over (handoff {theirs}); this machine now follows it")
+}
+
+/// Why the connection is stopped while main commit `commit` changed the project's authority
+/// without a handoff: "main commit abc1234 changed the project's authority without a handoff;
+/// writes stopped".
+pub fn forged_flip_reason(commit: &str) -> String {
+    let short = commit.get(..7).unwrap_or(commit);
+    format!("main commit {short} changed the project's authority without a handoff; writes stopped")
 }
 
 fn unreachable() -> StateError {
@@ -257,6 +275,7 @@ impl ConnectionControl {
                     writes: VecDeque::new(),
                     budget_waiting: false,
                     left_reachable: Vec::new(),
+                    forged: None,
                     marker_unsaved: false,
                     restoring: 0,
                 }),
@@ -392,10 +411,28 @@ impl ConnectionControl {
         self.inner.settle(&mut state);
     }
 
+    /// Stops the connection for the forged flip `commit` (replacing the one before, if any), or
+    /// ends that stop with `None`. Called by [`crate::flip::FlipDetector`] after each adoption
+    /// that decided; a handover stop is not touched.
+    pub fn set_forged_flip(&self, commit: Option<String>) {
+        let mut state = self.inner.state.lock();
+        if state.forged == commit {
+            return;
+        }
+        state.forged = commit;
+        self.inner.settle(&mut state);
+    }
+
+    /// The commit of the forged flip that stops the connection now, if one does.
+    pub fn forged_flip(&self) -> Option<String> {
+        self.inner.state.lock().forged.clone()
+    }
+
     /// Runs the remote write `op`, unless the remote cannot be used now.
     ///
     /// While `Unreachable` it answers [`StateError::RemoteUnreachable`] and while `Stopped`
-    /// [`StateError::HandedOver`] at once, without calling `op` or taking a budget slot.
+    /// [`StateError::HandedOver`] (for a forged flip [`StateError::Stopped`]) at once, without
+    /// calling `op` or taking a budget slot.
     /// Otherwise it takes a slot of the write budget, waiting for one when the minute's budget
     /// is spent. A wait ends early when the connection leaves `Reachable`, and the write then
     /// fails at once with the error above, as do the writes queued behind it. The check and the
@@ -507,6 +544,10 @@ impl Inner {
             Err(StateError::HandedOver {
                 ours: self.config.handoff,
                 theirs,
+            })
+        } else if let Some(commit) = &state.forged {
+            Err(StateError::Stopped {
+                commit: commit.clone(),
             })
         } else if state.unreachable_since.is_some() {
             Err(unreachable())
