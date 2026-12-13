@@ -25,7 +25,9 @@
 //! main; the checks judge it again with the remote's started tasks; the remote main is pushed
 //! under a lease on the commit fetched (a lost lease runs again from the fetch, within the
 //! authority's retry policy), and only then are the state and the local main moved. The lock is
-//! released on every way out.
+//! released on every way out. The fetched remote main is adopted (`master.rs`) before the change
+//! lands on it, and again after the push, so local main follows the remote main even when the
+//! landing could not be recorded here.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,7 +51,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::amending::Amended;
 use crate::approval::{ApprovalRow, NEEDS_A_WINDOW, PersonGrant, approved_line};
-use crate::authority::{LandingRoute, RemoteLanding, RemoteLock, RemoteMain, StateError};
+use crate::authority::{
+    FetchedMain, LandingRoute, RemoteLanding, RemoteLock, RemoteMain, StateError,
+};
 use crate::builtin_checks::{schema_check, tree_facts};
 use crate::changes::{ChangeRow, ChangeState};
 use crate::check_run::{CheckResult, verdict};
@@ -58,7 +62,7 @@ use crate::git::{CommitId, DEFAULT_IDENTITY_EMAIL, Identity, RebaseOutcome, Tree
 use crate::integrity::{APPROVAL_INTEGRITY_SINCE_KEY, APPROVAL_ROOT_KEY_ID_KEY};
 use crate::landing_queue::{Holder, LandingLock, LockRefused, QueueSlot};
 use crate::loader::load_definition_tree;
-use crate::master::MasterStatus;
+use crate::master::{Adoption, MasterStatus, UNCONFIRMED_AUTHORITY_CHANGE};
 use crate::router::{check_file_op, run_file_ops, staged_file_ops};
 use crate::state::StateWriter;
 use bongos_work_model::commands::Context as WorkContext;
@@ -1136,7 +1140,7 @@ impl ProjectRepo {
 
     /// The landing of the project's authority, with the proof that main lives on its remote;
     /// `None` when changes land through this engine's queue.
-    fn remote_landing(&self) -> Option<(Arc<dyn RemoteLanding>, RemoteMain)> {
+    pub(crate) fn remote_landing(&self) -> Option<(Arc<dyn RemoteLanding>, RemoteMain)> {
         let route = self.opened_authority()?.landing();
         let token = route.remote_main()?;
         match route {
@@ -1228,7 +1232,7 @@ impl ProjectRepo {
             crate::moves::Gate::Wait(_) => return Ok(RemoteStep::Again { base: None }),
         }
         // The local main, which the landing moves once the remote main holds the change.
-        let old = self.shown_commit().await?.0;
+        let mut old = self.shown_commit().await?.0;
         let repository = &self.location.repository;
         let policy = remote.retry();
         let mut tip = checked_tip;
@@ -1256,6 +1260,58 @@ impl ProjectRepo {
                          {fetched_main}); bring the two together, then land again"
                     )],
                 }));
+            }
+            // The remote main is the truth: what other engines landed (or a landing of this
+            // engine whose local half was cut short) is adopted before this change lands on it.
+            if let Some(fetched_main) = &fetched.main
+                && *fetched_main != old
+            {
+                match self.adopt_remote_main(&fetched, token).await {
+                    Ok(Adoption::Held { commit, .. }) => {
+                        return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
+                            reason: format!(
+                                "{UNCONFIRMED_AUTHORITY_CHANGE} {commit}; land again once the \
+                                 handoff is confirmed"
+                            ),
+                        }));
+                    }
+                    Ok(Adoption::Adopted { .. } | Adoption::Unchanged) => {}
+                    Ok(Adoption::Rewritten { main, verified }) => {
+                        return Ok(RemoteStep::Ended(LandingResult::Refused {
+                            reasons: vec![format!(
+                                "{MAIN_DIVERGED} (this machine's verified commit is {verified}, \
+                                 the main is {main}); bring the two together, then land again"
+                            )],
+                        }));
+                    }
+                    Ok(Adoption::Deferred { reason }) => {
+                        return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
+                            reason: format!(
+                                "the remote main {fetched_main} could not be adopted now \
+                                 ({reason}); land again"
+                            ),
+                        }));
+                    }
+                    Err(error) => {
+                        return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
+                            reason: format!(
+                                "the remote main could not be adopted: {error:#}; land again"
+                            ),
+                        }));
+                    }
+                }
+                old = self.shown_commit().await?.0;
+                // The landing moves local main from `old` to the pushed commit, so every commit
+                // between them must have been walked by the adoption: anything short of the
+                // fetched main lands nothing.
+                if old != *fetched_main {
+                    return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
+                        reason: format!(
+                            "this machine's main is {old}, short of the remote main \
+                             {fetched_main} after adopting it; land again"
+                        ),
+                    }));
+                }
             }
             // A remote with no main yet takes this engine's main as its first.
             let remote_main = fetched.main.clone().unwrap_or_else(|| old.clone());
@@ -1402,8 +1458,19 @@ impl ProjectRepo {
                     now,
                 )
                 .await;
+            // The remote main is `new` now. After a landing recorded here this adopts nothing
+            // (or completes a ref move that failed); after one that was not, local main follows
+            // the remote main all the same.
+            let pushed = FetchedMain {
+                main: Some(new.clone()),
+                live: fetched.live.clone(),
+            };
+            let adopted = self.adopt_remote_main(&pushed, token).await;
             let why = match finished {
                 Ok(Some(LandingResult::Landed { commit })) => {
+                    if let Err(error) = adopted {
+                        log::error!("adopting the remote main after {change_id}: {error:#}");
+                    }
                     return Ok(RemoteStep::Ended(LandingResult::Landed { commit }));
                 }
                 Ok(Some(other)) => format!("{other:?}"),
@@ -1411,11 +1478,23 @@ impl ProjectRepo {
                 Err(error) => format!("{error:#}"),
             };
             log::error!("{change_id} landed on the remote main as {new}, but here: {why}");
-            return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
-                reason: format!(
-                    "{LANDED_ON_REMOTE} {new}; this machine's main did not follow ({why})"
-                ),
-            }));
+            let followed = match adopted {
+                Ok(Adoption::Adopted { commit }) => commit == new,
+                Ok(_) => false,
+                Err(error) => {
+                    log::error!("adopting the remote main after {change_id}: {error:#}");
+                    false
+                }
+            };
+            let reason = if followed {
+                format!(
+                    "{LANDED_ON_REMOTE} {new}; this machine's main followed it, but the landing \
+                     is not recorded here ({why})"
+                )
+            } else {
+                format!("{LANDED_ON_REMOTE} {new}; this machine's main did not follow ({why})")
+            };
+            return Ok(RemoteStep::Ended(LandingResult::NoVerdict { reason }));
         }
     }
 

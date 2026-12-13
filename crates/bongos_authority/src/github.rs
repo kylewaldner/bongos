@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 
 use crate::cache::{Cache, CacheClock, CacheConfig, ExecutorTimer, RefreshTimer, SystemCacheClock};
 use crate::connection::{BudgetWaiter, ConnectionConfig, ConnectionControl};
-use crate::landing::{LandingConfig, LandingTimer, LockLanding};
+use crate::landing::{AdoptOnRefresh, LandingConfig, LandingTimer, LockLanding};
 use crate::locks::{LockClock, RemoteLocks, SystemClock};
 use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteStore};
 
@@ -125,6 +125,7 @@ pub struct GithubAuthority {
     connection: ConnectionControl,
     locks: RemoteLocks,
     landing: LockLanding,
+    adoption: Arc<AdoptOnRefresh>,
     clock: Arc<dyn CacheClock>,
     executor: BackgroundExecutor,
     network_timeout: Duration,
@@ -177,7 +178,6 @@ impl GithubAuthority {
             cache_config = cache_config.with_exporters(exporters);
         }
         let refresh_interval = cache_config.refresh_interval;
-        let cache = Cache::open(cache_config)?;
         let sources = repo.activity_sources();
         let connection = ConnectionControl::open(ConnectionConfig {
             project_id: project_id.clone(),
@@ -208,6 +208,13 @@ impl GithubAuthority {
             retry,
             network_timeout: options.network_timeout,
         });
+        // The remote main is adopted after each successful refresh of this project's cache.
+        let adoption = Arc::new(AdoptOnRefresh::new(
+            repo.downgrade(),
+            landing.clone(),
+            options.executor.clone(),
+        ));
+        let cache = Cache::open(cache_config.with_added_hook(adoption.clone()))?;
         Ok(GithubAuthority {
             record,
             engine,
@@ -219,6 +226,7 @@ impl GithubAuthority {
             connection,
             locks,
             landing,
+            adoption,
             clock: options.clock,
             executor: options.executor,
             network_timeout: options.network_timeout,
@@ -240,6 +248,11 @@ impl GithubAuthority {
     /// The landing on the remote main under the shared lock.
     pub fn lock_landing(&self) -> &LockLanding {
         &self.landing
+    }
+
+    /// Resolves once every adoption of the remote main the refreshes started has ended.
+    pub async fn adoption_settled(&self) {
+        self.adoption.settled().await;
     }
 
     /// Refreshes through the connection every `refresh_interval_seconds`, waiting through
