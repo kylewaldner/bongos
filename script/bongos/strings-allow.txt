@@ -12,7 +12,6 @@ crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id
 crates/agent/src/db.rs 2 permanent: internal temp directory prefix
 crates/agent/src/thread.rs 1 permanent: internal temp directory prefix
 crates/agent_servers/src/acp.rs 2 permanent: test fixtures: the agent id zed-test
-crates/agent_skills/builtin/create-skill/SKILL.md 4 pending-step-23: create-skill SKILL.md text
 crates/agent_ui/src/agent_panel.rs 3 permanent: a doc comment naming the native "Zed Agent" by its stored id, and the stored zed:/// mention scheme in a test
 crates/agent_ui/src/buffer_codegen.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/agent_ui/src/conversation_view.rs 1 service: the codex-acp release download URL
@@ -43,7 +42,6 @@ crates/copilot_chat/src/copilot_chat.rs 1 service: the Editor-Version header Git
 crates/dap_adapters/src/go.rs 1 service: the GitHub repository name of the delve shim that is downloaded
 crates/edit_prediction/src/mercury.rs 1 permanent: internal provider name "zed" and id "zed-predict"
 crates/edit_prediction/src/zed_edit_prediction_delegate.rs 1 permanent: internal provider name "zed" and id "zed-predict"
-crates/edit_prediction_ui/src/edit_prediction_button.rs 2 pending-step-23: edit prediction menu line and element id
 crates/editor/src/edit_prediction.rs 1 pending-step-15: docs link
 crates/editor/src/editor.rs 2 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/etw_tracing/etw_tracing.rs 5 permanent: Windows ETW session instance name, trace file and socket names, and the Zed Industries author credit (provenance); Windows only, not testable here
@@ -80,7 +78,7 @@ crates/gpui/examples/text_wrapper.rs 1 permanent: test fixtures and preview exam
 crates/gpui/src/action.rs 1 permanent: the zed:: namespace alias prefix, so keymaps written with the old action names keep working
 crates/gpui/src/app/entity_map.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/gpui/src/platform/test/platform.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/gpui/src/text_system.rs 4 permanent: legacy ".ZedSans", ".ZedMono", "Zed Plex Sans", "Zed Plex Mono" font aliases that saved settings may name
+crates/gpui/src/text_system.rs 6 permanent: legacy ".ZedSans", ".ZedMono", "Zed Plex Sans", "Zed Plex Mono" font aliases that saved settings may name
 crates/gpui/src/text_system/line_wrapper.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/gpui_linux/src/linux/platform.rs 1 pending-step-22: keyring label zed-github-account
 crates/gpui_wgpu/src/wgpu_renderer.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
