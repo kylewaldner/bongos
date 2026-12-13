@@ -4,7 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use bongos_pools_model::{PoolKind, PoolTable, Request, Timestamp};
+use bongos_pools_model::{
+    Blocked, GuardReadings, Level, PoolKind, PoolTable, Request, Satisfied, Timestamp,
+    check_own_hold, try_now,
+};
 use bongos_project_repo::{
     Fresh, LedgerAppend, RecordWrite, RetryWaiter, SharedState, StateError, Swapped, Versioned,
 };
@@ -32,6 +35,7 @@ struct FakeRemote {
     /// The next swap waits for the gate to open before it is checked and applied.
     gate: Mutex<Option<(BackgroundExecutor, oneshot::Receiver<()>)>>,
     swaps: Mutex<u32>,
+    reads: Mutex<u32>,
 }
 
 /// The records of the remote, with the versions they were written at.
@@ -123,6 +127,10 @@ impl FakeRemote {
         *self.swaps.lock().unwrap()
     }
 
+    fn reads(&self) -> u32 {
+        *self.reads.lock().unwrap()
+    }
+
     fn unreachable() -> StateError {
         StateError::RemoteUnreachable("the remote did not answer".to_string())
     }
@@ -130,6 +138,7 @@ impl FakeRemote {
 
 impl SharedState for FakeRemote {
     fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        *self.reads.lock().unwrap() += 1;
         if *self.unreachable.lock().unwrap() {
             return Task::ready(Err(FakeRemote::unreachable().into()));
         }
@@ -483,6 +492,7 @@ async fn two_dispatchers_race_for_the_last_slot_and_the_loser_sees_it_full(
     let clock = Clock::new();
     let desk = store(&remote, "desk", 2, 1, &clock).await;
     let laptop = Arc::new(store(&remote, "laptop", 1, 1, &clock).await);
+    let (reads, swaps) = (remote.reads(), remote.swaps());
 
     // The laptop reads the free slot and swaps, but its swap is slow to reach the remote.
     let (open, gate) = oneshot::channel();
@@ -506,8 +516,137 @@ async fn two_dispatchers_race_for_the_last_slot_and_the_loser_sees_it_full(
     let done = racing.await;
     assert!(done.grants.is_empty(), "{:?}", done.grants);
     assert_eq!(remote.lost_swaps(), 1);
+    // The laptop read twice and decided again from its second read, which had nothing to write;
+    // the desk read and swapped once.
+    assert_eq!(remote.reads() - reads, 3);
+    assert_eq!(remote.swaps() - swaps, 2);
     assert_eq!(remote.holds(POOL), vec![("desk".to_string(), 1)]);
     let table = laptop.read();
     assert!(holds(&table, POOL).is_empty());
     assert_eq!(waiters(&table, POOL), vec![2], "it waits for the slot");
+}
+
+#[gpui::test]
+async fn another_engines_hold_never_covers_a_local_request_with_the_same_holder_path(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", 2, 1, &clock).await;
+    let laptop = store(&remote, "laptop", 1, 1, &clock).await;
+    // Both engines run "run-1" of project-1; the desk's job holds the only slot.
+    let desk_job = request(1, holder("project-1", "run-1", host(2)), false, &[(POOL, 1)]);
+    assert_eq!(granted(&desk, enqueue(&desk_job)).await, vec![1]);
+
+    // A step of the laptop's own "run-1" is not inside the desk's job.
+    let mut step_holder = holder("project-1", "run-1", host(1));
+    step_holder.path.level = Level::Step {
+        key: "build".to_string(),
+    };
+    let step = request(2, step_holder, false, &[(POOL, 1)]);
+    let judged = laptop
+        .transact(|table| {
+            (
+                check_own_hold(table, &step),
+                try_now(table, &step, &GuardReadings::default()),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(judged.0, Ok(Satisfied::default()));
+    assert_eq!(
+        judged.1,
+        Err(Blocked::Busy {
+            pool: POOL.to_string()
+        })
+    );
+
+    // A request with the very same holder path waits for the desk's slot.
+    let same = request(3, holder("project-1", "run-1", host(1)), false, &[(POOL, 1)]);
+    assert!(granted(&laptop, enqueue(&same)).await.is_empty());
+    assert!(granted(&laptop, enqueue(&step)).await.is_empty());
+    assert_eq!(remote.holds(POOL), vec![("desk".to_string(), 1)]);
+    let table = laptop.read();
+    assert!(holds(&table, POOL).is_empty());
+    assert_eq!(waiters(&table, POOL), vec![3, 2]);
+}
+
+#[gpui::test]
+async fn transactions_on_one_store_run_one_at_a_time(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let laptop = Arc::new(store(&remote, "laptop", 1, 1, &clock).await);
+    let reads = remote.reads();
+
+    // The first transaction takes the slot, and its swap is slow to reach the remote.
+    let (open, gate) = oneshot::channel();
+    *remote.gate.lock().unwrap() = Some((cx.background_executor.clone(), gate));
+    let first = cx.foreground_executor().spawn({
+        let laptop = laptop.clone();
+        async move { granted(&laptop, enqueue(&one_slot(1, 1))).await }
+    });
+    cx.run_until_parked();
+    let second = cx.foreground_executor().spawn({
+        let laptop = laptop.clone();
+        async move { granted(&laptop, enqueue(&one_slot(2, 1))).await }
+    });
+    cx.run_until_parked();
+    assert_eq!(remote.reads() - reads, 1, "the second waits for the first");
+
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(first.await, vec![1]);
+    assert!(second.await.is_empty());
+    assert_eq!(remote.lost_swaps(), 0);
+    assert_eq!(remote.holds(POOL), vec![("laptop".to_string(), 1)]);
+    let table = laptop.read();
+    assert_eq!(holds(&table, POOL), vec![1]);
+    assert_eq!(waiters(&table, POOL), vec![2], "the second's waiter is kept");
+}
+
+#[gpui::test]
+async fn a_declare_that_fails_keeps_no_new_pool(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let laptop = store(&remote, "laptop", 1, 1, &clock).await;
+
+    *remote.unreachable.lock().unwrap() = true;
+    assert!(laptop.declare(&[slots("disk", 1)]).await.is_err());
+    let table = laptop.read();
+    assert_eq!(table.pools.keys().collect::<Vec<_>>(), vec![POOL]);
+
+    *remote.unreachable.lock().unwrap() = false;
+    laptop.declare(&[slots("disk", 1)]).await.unwrap();
+    assert_eq!(laptop.read().pools.keys().collect::<Vec<_>>(), vec!["disk", POOL]);
+}
+
+#[gpui::test]
+async fn an_engine_that_held_nothing_for_a_while_starts_fresh(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", 2, 1, &clock).await;
+    let laptop = store(&remote, "laptop", 1, 1, &clock).await;
+    remote.put(ledger_key(&engine("desk")), "row 1");
+    assert_eq!(granted(&desk, enqueue(&one_slot(1, 2))).await, vec![1]);
+    let ticket = desk.read().pools[POOL].holds[0].ticket;
+    laptop.view().await;
+    clock.advance(EXPIRY);
+    assert_eq!(
+        shown(&laptop.view().await),
+        vec![("desk".to_string(), 1, true)]
+    );
+
+    // The desk releases; the laptop sees it hold nothing and forgets when it first saw it.
+    desk.transact(|table| table.release(POOL, ticket))
+        .await
+        .unwrap();
+    assert!(shown(&laptop.view().await).is_empty());
+    clock.advance(EXPIRY);
+
+    // A new hold of the desk, at the same ledger version, counts from when it is seen again.
+    assert_eq!(granted(&desk, enqueue(&one_slot(3, 2))).await, vec![3]);
+    assert_eq!(
+        shown(&laptop.view().await),
+        vec![("desk".to_string(), 3, false)]
+    );
 }
