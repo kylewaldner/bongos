@@ -20,7 +20,8 @@ use crate::{Candidate, Session, SessionHandle, SessionView, Source, error, messa
 
 const HOST: &str = "test_host";
 
-const ONE_THEMES: &str = include_str!("../../../assets/themes/one/one.json");
+const LIGHT_THEME: &str = include_str!("../../../assets/themes/inner-light/inner-light.json");
+const DARK_THEME: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
 
 /// A pane item that draws a probe the tests can measure, to see where the pane's bounds are.
 struct PaneProbe {
@@ -59,7 +60,9 @@ fn init(cx: &mut TestAppContext) -> Arc<AppState> {
         editor::init(cx);
         crate::init(cx);
         let registry = ThemeRegistry::global(cx);
-        theme_settings::load_user_theme(&registry, ONE_THEMES.as_bytes()).expect("the themes load");
+        for themes in [LIGHT_THEME, DARK_THEME] {
+            theme_settings::load_user_theme(&registry, themes.as_bytes()).expect("the themes load");
+        }
         cx.bind_keys([
             KeyBinding::new("enter", minibuffer::Confirm, Some("Picker")),
             KeyBinding::new("alt-o", minibuffer::Actions, Some("Picker")),
@@ -311,7 +314,7 @@ async fn the_line_background_is_the_editor_background_in_two_themes(cx: &mut Tes
     let cx = &mut cx;
     open_session(&workspace, cx, session());
     let mut seen = Vec::new();
-    for name in ["One Light", "One Dark"] {
+    for name in ["The Inner Light", "True Dark"] {
         use_theme(name, cx);
         let (strip, editor_background, border) = cx.update(|_, cx| {
             let colors = cx.theme().colors();
