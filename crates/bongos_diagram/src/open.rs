@@ -2,11 +2,13 @@
 //! (the one of the diagram open now, else the focused task) and opens it in a tab, `diagram: list`
 //! picks among the diagrams of every task, `diagram: reveal files` shows the diagram's file in
 //! the system's file manager, and the debug command `diagram: dump state` writes down where the
-//! view is. A pick lists each diagram by its title, kind, box count and when it was modified.
+//! view is. A pick lists each diagram by its title, kind, box count and when it was modified, and
+//! when it was published for one with a publish record.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bongos_review::thread_blocks::parse_rfc3339;
 use bongos_work::WorkStore;
 use gpui::{App, Context, Window};
 use serde_json::{Value, json};
@@ -15,6 +17,7 @@ use workspace::Workspace;
 
 use crate::DiagramSettings;
 use crate::actions::{NO_DIAGRAM_MESSAGE, show_toast};
+use crate::publish::flow::applicable_url;
 use crate::store::disk::{self, DiagramSummary};
 use crate::store::{ActiveDiagram, DiagramStore};
 use crate::view::{DiagramView, ViewRow};
@@ -66,7 +69,19 @@ pub fn format_modified(time: Option<SystemTime>) -> String {
     )
 }
 
-/// The line of the diagram in a pick: title, kind, box count, modified.
+/// When the diagram of `listed` was published, for a record that applies to it there (the record
+/// publish would update); `None` for no record or another task's.
+fn published_at(listed: &Listed) -> Option<Option<SystemTime>> {
+    let published = listed.summary.published.as_ref()?;
+    applicable_url(published, &listed.task_id, &listed.summary.slug)?;
+    let at = published.at.as_deref().and_then(parse_rfc3339);
+    Some(
+        at.and_then(|seconds| Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).ok()?))),
+    )
+}
+
+/// The line of the diagram in a pick: title, kind, box count, modified, and when it was published
+/// for a diagram with a record.
 pub fn label(listed: &Listed) -> String {
     let summary = &listed.summary;
     let kind = summary
@@ -80,6 +95,9 @@ pub fn label(listed: &Listed) -> String {
         summary.boxes,
         format_modified(summary.modified)
     );
+    if let Some(at) = published_at(listed) {
+        label.push_str(&format!("  published {}", format_modified(at)));
+    }
     if let Some(error) = &summary.error {
         label.push_str(&format!("  (unreadable: {error})"));
     }

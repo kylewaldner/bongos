@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use bongos_diagram_model::format::Extra;
 use bongos_diagram_model::{
-    CodeBinding, Diagram, DiagramKind, Direction, Node, NodeMeta, NodeType, parse, render,
+    CodeBinding, Diagram, DiagramKind, Direction, Node, NodeMeta, NodeType, Published, parse,
+    render,
 };
 use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
 use project::Project;
@@ -216,6 +217,37 @@ fn a_duplicate_copies_the_canvas_and_the_notes_to_a_new_slug_and_leaves_the_sour
     let again = copy_diagram(&task, "flow").unwrap();
     assert_eq!(again, "flow-copy-2");
     assert!(task.join("notes/flow-copy-2/a.md").is_file());
+}
+
+#[test]
+fn a_duplicate_of_a_published_diagram_forgets_the_record_and_the_source_keeps_it() {
+    let temp = TempDir::new().unwrap();
+    let task = seed_with_notes(temp.path());
+    let path = canvas_path(&task, "flow");
+    let mut diagram = read(&task, "flow");
+    let published = Published {
+        url: Some("https://claude.ai/public/artifacts/flow".to_string()),
+        at: Some("2026-01-02T03:04:05Z".to_string()),
+        task: Some("t1".to_string()),
+        slug: Some("flow".to_string()),
+        extra: Extra::new(),
+    };
+    diagram.bongos.as_mut().unwrap().published = Some(published.clone());
+    std::fs::write(&path, render(&diagram)).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let slug = copy_diagram(&task, "flow").unwrap();
+
+    let copy_text = std::fs::read_to_string(canvas_path(&task, &slug)).unwrap();
+    assert!(!copy_text.contains("published"), "{copy_text}");
+    let copy = parse(&slug, &copy_text).unwrap();
+    assert_eq!(copy.bongos.as_ref().unwrap().published, None);
+    assert_eq!(copy.nodes.len(), 2, "the rest of the canvas is copied");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        read(&task, "flow").bongos.unwrap().published,
+        Some(published)
+    );
 }
 
 #[test]
@@ -543,4 +575,42 @@ async fn an_agent_binding_counts_as_bound_for_convert_to_review(cx: &mut TestApp
         read(&task, "flow").bongos.unwrap().kind,
         Some(DiagramKind::Review)
     );
+}
+
+#[test]
+fn a_duplicate_is_told_its_slug_before_any_file_of_the_copy_is_written() {
+    let temp = TempDir::new().unwrap();
+    let task = seed_with_notes(temp.path());
+    // The first slug is taken by a stray note, so the copy asks again for the next one.
+    std::fs::create_dir_all(task.join("notes/flow-copy")).unwrap();
+    std::fs::write(task.join("notes/flow-copy/a.md"), "stray").unwrap();
+    let mut asked = Vec::new();
+
+    let slug = super::copy_diagram_hiding(&task, "flow", &mut |new_slug| {
+        assert!(
+            !task.join(format!("notes/{new_slug}/a.md")).exists() || new_slug == "flow-copy",
+            "{new_slug} has a note before it is hidden"
+        );
+        assert!(!canvas_path(&task, new_slug).exists());
+        asked.push(new_slug.to_string());
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(asked, ["flow-copy", "flow-copy-2"]);
+    assert_eq!(slug, "flow-copy-2");
+}
+
+#[test]
+fn a_duplicate_whose_hiding_fails_writes_nothing() {
+    let temp = TempDir::new().unwrap();
+    let task = seed_with_notes(temp.path());
+
+    let error = super::copy_diagram_hiding(&task, "flow", &mut |_| {
+        Err(std::io::Error::other("not hidden"))
+    });
+
+    assert!(error.is_err());
+    assert!(!task.join("notes/flow-copy").exists());
+    assert!(!canvas_path(&task, "flow-copy").exists());
 }

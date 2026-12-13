@@ -2,8 +2,8 @@
 //! for byte, whatever unknown keys, fractions, nulls and empty `bongos` objects the file holds.
 
 use bongos_diagram_model::{
-    CodeBinding, Diagram, DiagramKind, Direction, Edge, EdgeStyle, Kind, Node, NodeRole, parse,
-    render,
+    CodeBinding, Diagram, DiagramKind, Direction, Edge, EdgeStyle, Kind, Node, NodeRole, Published,
+    parse, render,
 };
 
 use super::{DiagramEdit, EditError, apply, apply_all, guard_all, invert, invert_all};
@@ -233,6 +233,14 @@ fn edits() -> Vec<DiagramEdit> {
             kind: Some(DiagramKind::Freeform),
         },
         DiagramEdit::SetDiagramKind { kind: None },
+        DiagramEdit::SetPublished(Some(Published {
+            url: Some("https://claude.ai/public/artifacts/x".into()),
+            at: Some("2026-01-02T03:04:05Z".into()),
+            task: Some("t1".into()),
+            slug: Some("flow".into()),
+            ..Published::default()
+        })),
+        DiagramEdit::SetPublished(None),
         DiagramEdit::RenameNote {
             old: "notes/a.md".into(),
             new: "notes/b.md".into(),

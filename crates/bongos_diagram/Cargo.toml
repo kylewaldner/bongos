@@ -16,6 +16,7 @@ doctest = false
 anyhow.workspace = true
 bongos_chat.workspace = true
 bongos_diagram_model.workspace = true
+bongos_diagram_share.workspace = true
 bongos_emacs.workspace = true
 bongos_isearch.workspace = true
 bongos_isearch_model.workspace = true

@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use bongos_diagram_model::{Diagram, DiagramKind, parse, render};
+use bongos_diagram_model::{Diagram, DiagramKind, Published, parse, render};
 use bongos_work_model::files::write_atomic_checked;
 
 use super::edit::{DiagramEdit, EditError, apply_all};
@@ -78,6 +78,9 @@ pub struct DiagramSummary {
     pub kind: Option<DiagramKind>,
     pub boxes: usize,
     pub modified: Option<SystemTime>,
+    /// The publish record the file holds, as written; whether it applies to the task listing it
+    /// is for the list to tell.
+    pub published: Option<Published>,
     /// Why the file could not be read as a diagram; the other fields then hold what is known.
     pub error: Option<String>,
 }
@@ -96,6 +99,7 @@ pub fn summarize(
         kind: None,
         boxes: 0,
         modified,
+        published: None,
         error: None,
     };
     match parse_bytes(&summary.path, bytes) {
@@ -105,6 +109,7 @@ pub fn summarize(
                     summary.title = title.clone();
                 }
                 summary.kind = meta.kind.clone();
+                summary.published = meta.published.clone();
             }
             summary.boxes = diagram.nodes.len();
         }
