@@ -780,6 +780,19 @@ impl ProjectRepo {
             .await
     }
 
+    /// [`Self::restore_from_authority`] by the system this process already opened, as the host
+    /// of the project runs a window's restore; `None` when no system is open or the open one
+    /// restores from snapshots.
+    pub async fn restore_from_opened_authority(&self) -> Result<Option<RemoteRestore>> {
+        let Some(system) = self.opened_authority() else {
+            return Ok(None);
+        };
+        let Some(restore) = system.restore_from_remote() else {
+            return Ok(None);
+        };
+        restore.await.map(Some)
+    }
+
     /// [`Self::restore_from_authority`] with `systems`.
     pub async fn restore_from_authority_with(
         &self,

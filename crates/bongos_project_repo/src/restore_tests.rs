@@ -179,6 +179,7 @@ fn restore(repo: &ProjectRepo, source: &RestoreSource, now: DateTime<Utc>) -> Re
     match block_on(repo.restore(source, now))? {
         RestoreOutcome::Restored { replaced, .. } => Ok(replaced),
         RestoreOutcome::Refused { activity } => bail!("refused: {activity:?}"),
+        RestoreOutcome::Imported { changed } => bail!("imported from a remote: {changed:?}"),
     }
 }
 
@@ -1215,4 +1216,115 @@ fn the_source_scan_finds_a_call_outside_restore_and_conversion() {
         ("notes.rs".to_string(), format!("// {call}")),
     ];
     assert_eq!(unallowed_import_calls(&sources), ["landing.rs:2"]);
+}
+
+/// An authority system that keeps the state on its remote, as the local one would be but for
+/// its backups (off) and its restore (an import it counts).
+struct RemoteKept {
+    local: crate::LocalAuthority,
+    restores: AtomicUsize,
+}
+
+impl crate::AuthoritySystem for RemoteKept {
+    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
+        self.local.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.local.record()
+    }
+
+    fn sentence(&self) -> String {
+        "kept on a remote".to_string()
+    }
+
+    fn shared(&self) -> crate::SharedWrites {
+        self.local.shared()
+    }
+
+    fn landing(&self) -> crate::LandingRoute {
+        self.local.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        self.local.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(&self, env: &crate::EngineEnvironment) -> gpui::Task<Vec<crate::Missing>> {
+        self.local.readiness(env)
+    }
+
+    fn refresh(&self) -> gpui::Task<Result<crate::RefreshReport>> {
+        self.local.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
+        self.local.handoff()
+    }
+
+    fn backup(&self) -> crate::BackupMode {
+        crate::BackupMode::Off {
+            sentence: crate::REMOTE_REFS_BACKUP_OFF.to_string(),
+        }
+    }
+
+    fn restore_from_remote(&self) -> Option<gpui::Task<Result<crate::RemoteRestore>>> {
+        self.restores.fetch_add(1, Ordering::SeqCst);
+        Some(gpui::Task::ready(Ok(crate::RemoteRestore::Imported(
+            crate::RefreshReport {
+                changed: vec![bongos_project_repo_model::authority::RecordKey::Task(
+                    "l1".to_string(),
+                )],
+                at: Some(1_000),
+            },
+        ))))
+    }
+}
+
+#[test]
+fn a_windows_restore_under_a_remote_authority_imports_from_the_remote() {
+    let root = TempDir::new().unwrap();
+    let (repo, commit) = snapshotted(&root);
+    let system = Arc::new(RemoteKept {
+        local: crate::LocalAuthority::new(
+            bongos_project_repo_model::authority::EngineId::new("engine-a").unwrap(),
+            bongos_project_repo_model::authority::AuthorityRecord::default(),
+        ),
+        restores: AtomicUsize::new(0),
+    });
+    repo.use_authority(system.clone());
+    let before = everything(&repo);
+    let restore_command = serde_json::json!({
+        "command": "restore",
+        "source": {"source": "snapshot", "commit": commit},
+        "person": {"name": "Kyle"},
+    });
+
+    // Still only a verified window restores.
+    let error = send(&repo, restore_command.clone(), &cli()).unwrap_err();
+    assert_eq!(error.to_string(), RESTORE_NEEDS_A_WINDOW);
+    assert_eq!(system.restores.load(Ordering::SeqCst), 0);
+
+    let reply = send(&repo, restore_command, &window()).unwrap();
+    let wired: RepoReply = serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
+    assert_eq!(wired, reply);
+    assert_eq!(
+        reply,
+        RepoReply::Restore {
+            outcome: RestoreOutcome::Imported {
+                changed: vec!["refs/bongos/state/v1/task/l1".to_string()],
+            }
+        }
+    );
+    assert_eq!(system.restores.load(Ordering::SeqCst), 1);
+    // The snapshot was not restored over the state.
+    assert_untouched(&repo, &before, 0);
 }
