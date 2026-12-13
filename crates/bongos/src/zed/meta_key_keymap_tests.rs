@@ -234,7 +234,7 @@ async fn quit_close_frame_and_yank_still_resolve_under_command(cx: &mut TestAppC
     let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
     assert_eq!(
         first(&keymap, "ctrl-x ctrl-c", &WORKSPACE),
-        Some("zed::Quit")
+        Some("bongos::Quit")
     );
     assert_eq!(
         first(&keymap, "ctrl-x 5 0", &WORKSPACE),

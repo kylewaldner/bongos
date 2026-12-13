@@ -184,7 +184,7 @@ pub struct ExtensionIndexLanguageEntry {
 }
 
 actions!(
-    zed,
+    bongos,
     [
         /// Reloads all installed extensions.
         ReloadExtensions

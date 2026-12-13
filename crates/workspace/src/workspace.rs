@@ -9482,7 +9482,7 @@ pub async fn apply_restored_multiworkspace_state(
 }
 
 actions!(
-    zed,
+    bongos,
     [
         /// Opens the bongos log file.
         OpenLog,
