@@ -213,7 +213,7 @@ impl InstallerDir {
     async fn new() -> Result<Self> {
         Ok(Self(
             tempfile::Builder::new()
-                .prefix("zed-auto-update")
+                .prefix("bongos-auto-update")
                 .tempdir()?,
         ))
     }
