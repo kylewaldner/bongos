@@ -13,7 +13,7 @@ crates/agent/src/thread.rs 1 permanent: internal temp directory prefix
 crates/agent_servers/src/acp.rs 2 permanent: test fixtures: the agent id zed-test
 crates/agent_ui/src/agent_panel.rs 3 permanent: a doc comment naming the native "Zed Agent" by its stored id, and the stored zed:/// mention scheme in a test
 crates/agent_ui/src/buffer_codegen.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/agent_ui/src/conversation_view.rs 1 service: the codex-acp release download URL
+crates/agent_ui/src/conversation_view.rs 1 permanent: test fixture: an error message naming a codex-acp release download URL
 crates/agent_ui/src/conversation_view/thread_view.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/agent_ui/src/language_model_selector.rs 38 permanent: test fixtures with the stored provider id "zed"
 crates/agent_ui/src/message_editor.rs 14 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
@@ -89,7 +89,7 @@ crates/language_tools/src/lsp_button.rs 1 permanent: internal element id
 crates/languages/src/json.rs 1 service: the package-version-server package name that is downloaded
 crates/languages/src/lib.rs 1 permanent: the zed-keybind-context grammar name
 crates/languages/src/rust.rs 9 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/languages/src/typescript.rs 2 service: tsserver hostInfo and an upstream issue link in a comment-like string
+crates/languages/src/typescript.rs 1 permanent: provenance: an upstream issue link in a test
 crates/markdown/src/markdown.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/markdown/src/mermaid.rs 1 permanent: test of the legacy "Zed Plex Sans" font alias
 crates/markdown/src/parser.rs 3 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
