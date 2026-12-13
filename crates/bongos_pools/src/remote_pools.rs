@@ -13,7 +13,8 @@
 //! waiters against every engine's holds, then swaps each pool record whose holds changed at the
 //! version it read. A swap lost to another engine reads again and decides again from that read
 //! ([`swap_with_retry`]), so the caller's change may run more than once and must only touch the
-//! table it is handed. The cache changes only after the swap is known to have won.
+//! table it is handed. The cache changes only after the swap is known to have won. The
+//! transactions, fresh views and a person's releases of one store run one at a time.
 //!
 //! - A pool without a record has its declared size and no holds.
 //! - When the remote cannot be reached nothing is granted and nothing changes: the cache keeps
@@ -37,7 +38,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_pools_model::{Grant, GrantedPool, Hold, PoolKind, PoolTable, Pruned, RequestId};
+use bongos_pools_model::{
+    Grant, GrantedPool, Hold, HolderPath, Level, OwnerKey, PoolKind, PoolTable, Pruned, RequestId,
+};
 use bongos_project_repo::{
     Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SwapOutcome, swap_with_retry,
 };
@@ -53,6 +56,10 @@ use crate::store::{HELD_BACK, StoreContext, Transacted, is_mixed};
 /// How many seconds an engine's ledger ref may stay unchanged before its holds are shown as
 /// stale, when the project sets nothing else.
 pub const DEFAULT_LOCK_EXPIRY_SECONDS: u64 = 600;
+
+/// The start of the project and owner another engine's holds stand under while a transaction
+/// decides; a NUL never starts a project id or an owner key.
+const STAND_IN_PREFIX: &str = "\u{0}engine:";
 
 /// The body of a pool's record: every engine's holds of the pool.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -159,6 +166,9 @@ pub struct RemotePoolStore {
     lock_expiry_seconds: u64,
     cache: Mutex<Cache>,
     seen: Mutex<BTreeMap<EngineId, Seen>>,
+    /// Taken for each transaction, person's release and fresh view, so they run one at a time
+    /// on this store: each starts from the cache the one before left.
+    turn: futures::lock::Mutex<()>,
 }
 
 /// What one decision from a fresh read came to.
@@ -197,6 +207,7 @@ impl RemotePoolStore {
             lock_expiry_seconds,
             cache: Mutex::new(Cache::default()),
             seen: Mutex::new(BTreeMap::new()),
+            turn: futures::lock::Mutex::new(()),
         }
     }
 
@@ -232,22 +243,35 @@ impl RemotePoolStore {
 
     /// Registers the project's pools (scope `project`) as [`ProjectStore::declare`] does: a new
     /// pool starts at its declared size with the holds the remote has for it (none without a
-    /// record); a pool in use by any engine never changes kind.
+    /// record); a pool in use by any engine never changes kind. When the transaction fails the
+    /// new pools are not kept.
     ///
     /// [`ProjectStore::declare`]: crate::ProjectStore::declare
     pub async fn declare(&self, configs: &[PoolConfig]) -> Result<Transacted<DeclareOutcome>> {
+        let _turn = self.turn.lock().await;
+        let mut added = Vec::new();
         {
             let mut cache = locked(&self.cache);
             for config in configs {
-                cache
-                    .table
-                    .pools
-                    .entry(config.name.clone())
-                    .or_insert_with(|| config.state());
+                if !cache.table.pools.contains_key(&config.name) {
+                    cache
+                        .table
+                        .pools
+                        .insert(config.name.clone(), config.state());
+                    added.push(config.name.clone());
+                }
             }
         }
-        self.try_transact_full(|table| Ok(declare_in(table, configs)))
-            .await
+        let done = self
+            .transact_in_turn(|table| Ok(declare_in(table, configs)))
+            .await;
+        if done.is_err() {
+            let mut cache = locked(&self.cache);
+            for name in &added {
+                cache.table.pools.remove(name);
+            }
+        }
+        done
     }
 
     /// Runs one transaction whose change cannot fail.
@@ -264,6 +288,15 @@ impl RemotePoolStore {
     /// writes nothing; an unreachable remote grants nothing and changes nothing (the error is a
     /// [`StateError`](bongos_project_repo::StateError)).
     pub async fn try_transact_full<T>(
+        &self,
+        f: impl FnMut(&mut PoolTable) -> Result<T>,
+    ) -> Result<Transacted<T>> {
+        let _turn = self.turn.lock().await;
+        self.transact_in_turn(f).await
+    }
+
+    /// [`Self::try_transact_full`] for a caller that holds the turn.
+    async fn transact_in_turn<T>(
         &self,
         mut f: impl FnMut(&mut PoolTable) -> Result<T>,
     ) -> Result<Transacted<T>> {
@@ -368,7 +401,9 @@ impl RemotePoolStore {
         let pruned = self.context.prune(&mut local);
 
         // Every engine's holds count; another engine's stand under a host no process is, with
-        // tickets of their own that no change of `f` can name.
+        // tickets and requests of their own that no change of `f` can name, and under a project
+        // and owner of that engine that no local holder has, so they never enclose, cover or
+        // count as the own holds of a local request with the same holder path.
         let mut view = local;
         let mut stand_in = BTreeSet::new();
         let mut next_stand_in = u64::MAX;
@@ -378,7 +413,14 @@ impl RemotePoolStore {
             };
             for remote in holds {
                 let mut hold = remote.hold.clone();
+                let owner = format!("{STAND_IN_PREFIX}{}", remote.engine);
                 hold.ticket = next_stand_in;
+                hold.request = RequestId(next_stand_in);
+                hold.holder.project = owner.clone();
+                hold.holder.path = HolderPath {
+                    owner: OwnerKey(owner),
+                    level: Level::Job,
+                };
                 hold.holder.host = HELD_BACK;
                 hold.holder.process = None;
                 stand_in.insert(next_stand_in);
@@ -445,6 +487,7 @@ impl RemotePoolStore {
     }
 
     async fn read_view(&self) -> Result<RemotePoolsView> {
+        let _turn = self.turn.lock().await;
         let table = self.read();
         let keys = table
             .pools
@@ -534,9 +577,11 @@ impl RemotePoolStore {
         }
     }
 
-    /// Remembers when each engine's ledger ref was first seen at its current version.
+    /// Remembers when each engine's ledger ref was first seen at its current version, and forgets
+    /// the engines that no longer hold anything.
     fn note_ledgers(&self, engines: &BTreeSet<EngineId>, ledgers: &Fresh, now: UnixSeconds) {
         let mut seen = locked(&self.seen);
+        seen.retain(|engine, _| engines.contains(engine));
         for engine in engines {
             let version = ledgers.version(&ledger_key(engine));
             let changed = seen
@@ -587,6 +632,7 @@ impl RemotePoolStore {
     ) -> Result<bool> {
         let key = pool_key(pool)?;
         let keys = [key.clone()];
+        let _turn = self.turn.lock().await;
         let mut failed = None;
         let outcome = swap_with_retry(
             self.state.as_ref(),
