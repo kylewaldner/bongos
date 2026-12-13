@@ -1789,7 +1789,7 @@ struct Args {
     /// Use `path:line:row` syntax to open a file at a specific location.
     /// Non-existing paths and directories will ignore `:line:row` suffix.
     ///
-    /// URLs can either be `file://` or `bongos://` scheme, or relative to <https://zed.dev>.
+    /// URLs can either be `file://` or `bongos://` scheme.
     paths_or_urls: Vec<String>,
 
     /// Pairs of file paths to diff. Can be specified multiple times.
@@ -1808,13 +1808,11 @@ struct Args {
 
     /// Prints system specs.
     ///
-    /// Useful for submitting issues on GitHub when encountering a bug that
-    /// prevents bongos from starting, so you can't run `zed: copy system specs to
-    /// clipboard`
+    /// Useful for reporting a bug that prevents bongos from starting.
     #[arg(long)]
     system_specs: bool,
 
-    /// Run zed in the foreground, only used on Windows, to match the behavior on macOS.
+    /// Run bongos in the foreground, only used on Windows, to match the behavior on macOS.
     #[arg(long)]
     #[cfg(target_os = "windows")]
     #[arg(hide = true)]

@@ -67,7 +67,6 @@ crates/terminal/src/terminal.rs zed.dev
 crates/ui/src/components/button/button_link.rs zed.dev
 crates/ui/src/components/list/list_bullet_item.rs zed.dev
 crates/util/src/paths.rs zed.dev
-crates/bongos/src/main.rs zed.dev
 
 # bongos never contacts bongos.rocks; the guard in the harness detects it
 # lib.sh greps the proxy log for the host and fails the smoke run if it appears
