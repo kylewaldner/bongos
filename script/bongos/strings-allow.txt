@@ -7,7 +7,6 @@ assets/keymaps/specific-overrides.json 3 permanent: gpui's built-in zed::Unbind 
 assets/licenses.md 17 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
 assets/settings/default.json 8 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples name zed paths
 crates/acp_thread/src/mention.rs 28 permanent: the zed:/// mention URI scheme stored in saved threads
-crates/acp_thread/src/terminal.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id in saved threads, and test scopes named zed
 crates/agent/src/db.rs 2 permanent: internal temp directory prefix
 crates/agent/src/thread.rs 1 permanent: internal temp directory prefix
@@ -21,9 +20,7 @@ crates/agent_ui/src/message_editor.rs 14 permanent: test fixtures and preview ex
 crates/agent_ui/src/model_selector.rs 25 permanent: test fixtures with the stored provider id "zed"
 crates/agent_ui/src/thread_metadata_store.rs 18 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/agent_ui/src/ui/mention_crease.rs 1 pending-step-15: docs link
-crates/askpass/src/askpass.rs 2 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/auto_update/src/auto_update.rs 7 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/bongos/src/main.rs 3 pending-step-24: the dev.zed.Oops notification id, the clap name and a startup log line
+crates/auto_update/src/auto_update.rs 6 service: the zed-remote-server and zed release asset names and zed.tar.gz that the update server publishes
 crates/bongos/src/visual_test_runner.rs 17 permanent: visual test fixture paths
 crates/bongos/src/zed.rs 2 permanent: the zed namespace in test_action_namespaces stays
 crates/bongos/src/zed/app_menus.rs 1 permanent: the no-Import-Zed-Settings menu test names Zed
@@ -43,7 +40,7 @@ crates/dap_adapters/src/go.rs 1 service: the GitHub repository name of the delve
 crates/edit_prediction/src/mercury.rs 1 permanent: internal provider name "zed" and id "zed-predict"
 crates/edit_prediction/src/zed_edit_prediction_delegate.rs 1 permanent: internal provider name "zed" and id "zed-predict"
 crates/editor/src/edit_prediction.rs 1 pending-step-15: docs link
-crates/editor/src/editor.rs 2 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/editor/src/editor.rs 2 permanent: provenance: links to upstream issue pages
 crates/etw_tracing/etw_tracing.rs 5 permanent: Windows ETW session instance name, trace file and socket names, and the Zed Industries author credit (provenance); Windows only, not testable here
 crates/explorer_command_injector/src/explorer_command_injector.rs 1 permanent: the Windows installer (zed.iss) and AppxManifest still name the binary Zed.exe
 crates/extension/src/extension.rs 3 permanent: extension ABI: the zed:api-version wasm section
@@ -81,13 +78,11 @@ crates/gpui/src/platform/test/platform.rs 2 permanent: test fixtures and preview
 crates/gpui/src/text_system.rs 6 permanent: legacy ".ZedSans", ".ZedMono", "Zed Plex Sans", "Zed Plex Mono" font aliases that saved settings may name
 crates/gpui/src/text_system/line_wrapper.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/gpui_linux/src/linux/platform.rs 1 permanent: the old keyring label zed-github-account is a stored id read so saved credentials still unlock
-crates/gpui_wgpu/src/wgpu_renderer.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/gpui_windows/src/util.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/gpui_wgpu/src/wgpu_renderer.rs 1 permanent: provenance: link to the upstream issue tracker
+crates/gpui_windows/src/util.rs 1 permanent: the zed:url= argument protocol
 crates/http_client/src/http_client.rs 4 permanent: the Zed site to cloud host mapping, and its tests
 crates/http_proxy/src/proxy.rs 1 permanent: internal temp name prefix
-crates/http_proxy/src/proxy/connection.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/inspector_ui/src/div_inspector.rs 1 permanent: internal file name zed-inspector-style.json
-crates/inspector_ui/src/inspector.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
 crates/install_cli/src/install_cli_binary.rs 2 permanent: tests assert the detail text does not say zed
 crates/json_schema_store/src/json_schema_store.rs 1 permanent: internal schema file name zed-inspector-style.json
 crates/keymap_editor/src/keymap_editor.rs 5 permanent: "Zed Keybind Context" is the grammar's language name (crates/grammars/src/zed-keybind-context), and a test unbind written with the zed:: namespace alias
@@ -147,9 +142,7 @@ crates/ui/src/components/list/list_bullet_item.rs 1 permanent: test fixtures and
 crates/util/src/command/darwin.rs 8 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/util/src/disambiguate.rs 4 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/util/src/paths.rs 7 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/util/src/shell_env.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/util/src/util.rs 6 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/util/src/util.rs 1 permanent: the bin/zed.exe installed file name
 crates/vim/src/test/neovim_backed_test_context.rs 4 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/windows_resources/src/windows_resources.rs 2 permanent: CompanyName and LegalCopyright credit Zed Industries (provenance and license)
-crates/workspace/src/pane.rs 1 pending-step-24: log, error and message text that names Zed; no earlier step owns it
-crates/workspace/src/workspace.rs 3 pending-step-24: log, error and message text that names Zed; no earlier step owns it
+crates/workspace/src/pane.rs 1 permanent: provenance: link to an upstream issue
