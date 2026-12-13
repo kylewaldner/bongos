@@ -1170,7 +1170,8 @@ pub(crate) struct Inner {
     /// It lives in memory and is filled at start by reading the remote refs of the lanes the
     /// store has and of the lanes owner records name, not by listing every ref: a claim of a
     /// lane that left the store, whose owner record was cleared and whose release failed before
-    /// a restart, is not found again; it shows as a retained claim for a person to break.
+    /// a restart, is not found again. Both its refs stay, so others see the task as claimed by
+    /// that lane until a person breaks it.
     held: RefCell<BTreeSet<(TaskId, LaneId)>>,
 }
 
@@ -2180,8 +2181,8 @@ impl Dispatcher {
 
     /// What a remote claim came to: a won claim is written to the store at the lane's next
     /// evaluation; otherwise the lane rests, idle or waiting, with the reason, and nothing starts.
-    /// A lane removed while its claim is in flight is never evaluated again, so its claim stays
-    /// on the remote for a person to break.
+    /// A lane removed while its claim is in flight is never evaluated again, so both refs stay
+    /// and others see the task as claimed by that lane until a person breaks it.
     fn claim_done(&self, request: &ClaimRequest, outcome: ClaimOutcome, cx: &mut App) {
         let lane = &request.lane;
         self.0.claims.borrow_mut().remove(lane);
