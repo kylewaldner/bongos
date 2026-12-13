@@ -19,7 +19,6 @@ crates/agent_ui/src/language_model_selector.rs 38 permanent: test fixtures with 
 crates/agent_ui/src/message_editor.rs 14 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/agent_ui/src/model_selector.rs 25 permanent: test fixtures with the stored provider id "zed"
 crates/agent_ui/src/thread_metadata_store.rs 18 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/auto_update/src/auto_update.rs 6 service: the zed-remote-server and zed release asset names and zed.tar.gz that the update server publishes
 crates/bongos/src/visual_test_runner.rs 17 permanent: visual test fixture paths
 crates/bongos/src/zed.rs 2 permanent: the zed namespace in test_action_namespaces stays
 crates/bongos/src/zed/app_menus.rs 1 permanent: the no-Import-Zed-Settings menu test names Zed
