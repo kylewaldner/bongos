@@ -31,6 +31,7 @@ use parking_lot::Mutex;
 
 use crate::cache::{Cache, CacheClock, CacheConfig, ExecutorTimer, RefreshTimer, SystemCacheClock};
 use crate::connection::{BudgetWaiter, ConnectionConfig, ConnectionControl};
+use crate::flip::{FlipConfig, FlipDetector};
 use crate::landing::{AdoptOnRefresh, LandingConfig, LandingTimer, LockLanding};
 use crate::locks::{LockClock, RemoteLocks, SystemClock};
 use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteStore};
@@ -126,6 +127,7 @@ pub struct GithubAuthority {
     locks: RemoteLocks,
     landing: LockLanding,
     adoption: Arc<AdoptOnRefresh>,
+    flips: FlipDetector,
     clock: Arc<dyn CacheClock>,
     executor: BackgroundExecutor,
     network_timeout: Duration,
@@ -208,11 +210,21 @@ impl GithubAuthority {
             retry,
             network_timeout: options.network_timeout,
         });
-        // The remote main is adopted after each successful refresh of this project's cache.
+        let flips = FlipDetector::new(FlipConfig {
+            project_id: project_id.clone(),
+            repo: repo.downgrade(),
+            store: store.clone(),
+            connection: connection.clone(),
+            executor: options.executor.clone(),
+            network_timeout: options.network_timeout,
+        });
+        // The remote main is adopted after each successful refresh of this project's cache, and
+        // each adoption is checked for a forged flip.
         let adoption = Arc::new(AdoptOnRefresh::new(
             repo.downgrade(),
             landing.clone(),
             options.executor.clone(),
+            flips.clone(),
         ));
         let cache = Cache::open(cache_config.with_added_hook(adoption.clone()))?;
         Ok(GithubAuthority {
@@ -227,6 +239,7 @@ impl GithubAuthority {
             locks,
             landing,
             adoption,
+            flips,
             clock: options.clock,
             executor: options.executor,
             network_timeout: options.network_timeout,
@@ -248,6 +261,12 @@ impl GithubAuthority {
     /// The landing on the remote main under the shared lock.
     pub fn lock_landing(&self) -> &LockLanding {
         &self.landing
+    }
+
+    /// The detection of forged flips of the project's authority on the remote main, and their
+    /// confirmation.
+    pub fn flips(&self) -> &FlipDetector {
+        &self.flips
     }
 
     /// Resolves once every adoption of the remote main the refreshes started has ended.
@@ -504,9 +523,11 @@ impl AuthoritySystem for GithubAuthority {
     }
 
     /// Holds new work (on top of the connection's own hold), refuses while work runs, then
-    /// imports every record of the remote into the cache whole.
+    /// imports every record of the remote into the cache whole, and waits for the adoption of
+    /// the remote main that import started, so writes can go on once it answers.
     fn restore_from_remote(&self) -> Option<Task<Result<RemoteRestore>>> {
         let connection = self.connection.clone();
+        let adoption = self.adoption.clone();
         let cache = self.cache.clone();
         let writer = self.writer.clone();
         let sources = self.sources.clone();
@@ -520,6 +541,7 @@ impl AuthoritySystem for GithubAuthority {
             let refreshed = connection
                 .refresh_whole(&cache, || definitions_handoff(&writer))
                 .await?;
+            adoption.settled().await;
             Ok(RemoteRestore::Imported(refreshed.report()))
         }))
     }

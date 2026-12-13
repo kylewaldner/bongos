@@ -3,13 +3,15 @@
 //! ([`cache::Cache`]), whether the remote can be used now and how fast it may be written
 //! ([`connection::ConnectionControl`]), the locks shared between engines on that remote
 //! ([`locks::RemoteLocks`]), the landing of changes on the remote main under the shared lock
-//! ([`landing::LockLanding`]) and the id of this machine's engine ([`engine_id`]), composed into
+//! ([`landing::LockLanding`]), the detection of forged flips of the authority on that main
+//! ([`flip::FlipDetector`]) and the id of this machine's engine ([`engine_id`]), composed into
 //! the `github` authority system ([`github::GithubAuthority`]), which [`init`] registers while
 //! project authority is on.
 
 pub mod cache;
 pub mod connection;
 pub mod engine_id;
+pub mod flip;
 pub mod github;
 pub mod landing;
 pub mod locks;
@@ -44,6 +46,8 @@ mod cache_tests;
 mod connection_tests;
 #[cfg(test)]
 mod engine_id_tests;
+#[cfg(test)]
+mod flip_tests;
 #[cfg(test)]
 mod github_tests;
 #[cfg(test)]
