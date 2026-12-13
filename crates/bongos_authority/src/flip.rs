@@ -84,7 +84,9 @@ impl FlipDetector {
 
     /// Stops or releases the connection after an adoption that decided: [`Adoption::Held`] is a
     /// forged flip at its commit; [`Adoption::Adopted`] and [`Adoption::Unchanged`] reached the
-    /// remote main, so no flip is in its way. A rewritten or deferred adoption decides nothing.
+    /// remote main, so no flip is in its way. A rewritten or deferred adoption decides nothing
+    /// about a flip. Every adoption but a deferred one ends the wait for the first check
+    /// ([`ConnectionControl::await_flip_check`]).
     pub fn observe(&self, adoption: &Adoption) {
         let connection = &self.inner.connection;
         match adoption {
@@ -101,6 +103,21 @@ impl FlipDetector {
             Adoption::Adopted { .. } | Adoption::Unchanged => connection.set_forged_flip(None),
             Adoption::Rewritten { .. } | Adoption::Deferred { .. } => {}
         }
+        if !matches!(adoption, Adoption::Deferred { .. }) {
+            connection.flip_checked();
+        }
+    }
+
+    /// Refuses writes until the first adoption that decided (or [`Self::no_remote_main`]); the
+    /// hook that adopts the remote main after each refresh calls it once, when registered.
+    pub fn await_first_check(&self) {
+        self.inner.connection.await_flip_check();
+    }
+
+    /// Ends the wait for the first check when the project does not land on a remote main: no
+    /// adoption runs there, so no forged flip can be found.
+    pub fn no_remote_main(&self) {
+        self.inner.connection.flip_checked();
     }
 
     /// The commit of the forged flip that stops writes now, if one does.
@@ -127,10 +144,16 @@ impl FlipDetector {
     /// records the handoff ref `state/v1/handoff/<n>` of the commit's new handoff number on the
     /// remote (kept as it is when another engine recorded it first), then adopts the remote main
     /// again, which goes on past the commit, and observes that adoption. Fails, recording
-    /// nothing, for a commit that does not raise the handoff number (only a revert undoes that)
-    /// or while the remote cannot be reached. The ref is written outside the connection's
+    /// nothing, for a commit other than the forged flip that stops writes now ([`Self::forged`]),
+    /// for one that does not raise the handoff number (only a revert undoes that) or while the
+    /// remote cannot be reached. The commit's first parent names the last confirmed authority,
+    /// since the adoption holds at the first unconfirmed change, so the handoff number is
+    /// compared with the parent's. The ref is written outside the connection's
     /// write budget, since a forged flip stops the connection.
     pub async fn confirm_flip(&self, _person: PersonAtKeyboard, commit: &str) -> Result<Adoption> {
+        if self.forged().as_deref() != Some(commit) {
+            bail!("main commit {commit} is not the forged flip that stops writes now");
+        }
         let repo = self
             .inner
             .repo

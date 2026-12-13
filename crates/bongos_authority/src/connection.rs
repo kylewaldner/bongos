@@ -178,6 +178,11 @@ struct State {
     /// The main commit that changed `[authority]` without a handoff ref, while one stops the
     /// connection (see [`crate::flip`]). Kept in memory only.
     forged: Option<String>,
+    /// Whether the remote main still waits for its first adoption that decided whether a forged
+    /// flip stops writes (see [`crate::flip`]). Set only when an adoption hook is registered
+    /// ([`ConnectionControl::await_flip_check`]); while set, writes fail as unreachable and new
+    /// work is held, so nothing is written between the first good fetch and that adoption.
+    flip_unchecked: bool,
     /// Whether storing the last change of `stopped` failed, so the next observation of the
     /// definitions stores it again.
     marker_unsaved: bool,
@@ -276,6 +281,7 @@ impl ConnectionControl {
                     budget_waiting: false,
                     left_reachable: Vec::new(),
                     forged: None,
+                    flip_unchecked: false,
                     marker_unsaved: false,
                     restoring: 0,
                 }),
@@ -428,6 +434,25 @@ impl ConnectionControl {
         self.inner.state.lock().forged.clone()
     }
 
+    /// Refuses writes (as unreachable) and holds new work until [`Self::flip_checked`]: called
+    /// once, when the hook that adopts the remote main and checks it for a forged flip is
+    /// registered, so a good fetch alone does not open writes before that adoption decided.
+    pub fn await_flip_check(&self) {
+        let mut state = self.inner.state.lock();
+        state.flip_unchecked = true;
+        self.inner.settle(&mut state);
+    }
+
+    /// Ends the wait of [`Self::await_flip_check`]: an adoption of the remote main decided.
+    pub fn flip_checked(&self) {
+        let mut state = self.inner.state.lock();
+        if !state.flip_unchecked {
+            return;
+        }
+        state.flip_unchecked = false;
+        self.inner.settle(&mut state);
+    }
+
     /// Runs the remote write `op`, unless the remote cannot be used now.
     ///
     /// While `Unreachable` it answers [`StateError::RemoteUnreachable`] and while `Stopped`
@@ -549,7 +574,7 @@ impl Inner {
             Err(StateError::Stopped {
                 commit: commit.clone(),
             })
-        } else if state.unreachable_since.is_some() {
+        } else if state.unreachable_since.is_some() || state.flip_unchecked {
             Err(unreachable())
         } else {
             Ok(())
@@ -607,7 +632,9 @@ impl Inner {
     /// came back; does nothing otherwise. Sources are called under the state lock, so they
     /// must not call back into the controller.
     fn settle(&self, state: &mut State) {
-        let hold = state.connection() != Connection::Reachable || state.restoring > 0;
+        let hold = state.connection() != Connection::Reachable
+            || state.restoring > 0
+            || state.flip_unchecked;
         if hold == state.held {
             return;
         }

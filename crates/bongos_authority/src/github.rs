@@ -523,9 +523,11 @@ impl AuthoritySystem for GithubAuthority {
     }
 
     /// Holds new work (on top of the connection's own hold), refuses while work runs, then
-    /// imports every record of the remote into the cache whole.
+    /// imports every record of the remote into the cache whole, and waits for the adoption of
+    /// the remote main that import started, so writes can go on once it answers.
     fn restore_from_remote(&self) -> Option<Task<Result<RemoteRestore>>> {
         let connection = self.connection.clone();
+        let adoption = self.adoption.clone();
         let cache = self.cache.clone();
         let writer = self.writer.clone();
         let sources = self.sources.clone();
@@ -539,6 +541,7 @@ impl AuthoritySystem for GithubAuthority {
             let refreshed = connection
                 .refresh_whole(&cache, || definitions_handoff(&writer))
                 .await?;
+            adoption.settled().await;
             Ok(RemoteRestore::Imported(refreshed.report()))
         }))
     }

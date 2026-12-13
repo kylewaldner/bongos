@@ -309,7 +309,9 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
-    pub(crate) async fn open(
+    /// Opens the engine `name` on `remote` and refreshes once, without waiting for the adoption
+    /// of the remote main that refresh starts.
+    pub(crate) async fn open_unsettled(
         remote: &Remote,
         name: &str,
         timer: Arc<dyn LandingTimer>,
@@ -392,13 +394,25 @@ impl Engine {
         .unwrap();
         let system = Arc::new(system);
         repo.use_authority(system.clone());
-        // The connection takes writes after its first good fetch.
+        // The connection takes writes after its first good fetch and the adoption it starts.
         system.refresh().await.unwrap();
         Engine {
             repo,
             system,
             writer,
         }
+    }
+
+    /// [`Self::open_unsettled`], and the adoption its first good fetch started has ended.
+    pub(crate) async fn open(
+        remote: &Remote,
+        name: &str,
+        timer: Arc<dyn LandingTimer>,
+        cx: &TestAppContext,
+    ) -> Self {
+        let engine = Self::open_unsettled(remote, name, timer, cx).await;
+        engine.system.adoption_settled().await;
+        engine
     }
 
     pub(crate) async fn change(&self, name: &str, files: &[(String, String)]) -> WorkingCopy {
