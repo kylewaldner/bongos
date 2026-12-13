@@ -171,6 +171,7 @@ fn test_options(executor: BackgroundExecutor) -> GithubOptions {
         .collect();
     let clock = Arc::new(FixedClock(AtomicU64::new(START)));
     GithubOptions {
+        landing_timer: Arc::new(crate::cache::ExecutorTimer(executor.clone())),
         executor,
         clock: clock.clone(),
         lock_clock: clock,
@@ -851,7 +852,9 @@ async fn shared_writes_go_through_the_connection(cx: &mut TestAppContext) {
          this machine keeps a cache and can be off without stopping work."
     );
     assert!(!system.approvals_here());
-    assert!(matches!(system.landing(), LandingRoute::LocalQueue));
+    // `landing = "lock"` (the default) lands on the remote main.
+    assert!(matches!(system.landing(), LandingRoute::Remote(_)));
+    assert!(system.landing().remote_main().is_some());
     assert_eq!(system.provenance("queues"), Provenance::Cache { at: None });
     let SharedWrites::Remote(state) = system.shared() else {
         panic!("github writes the remote");

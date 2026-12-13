@@ -31,6 +31,7 @@ use parking_lot::Mutex;
 
 use crate::cache::{Cache, CacheClock, CacheConfig, ExecutorTimer, RefreshTimer, SystemCacheClock};
 use crate::connection::{BudgetWaiter, ConnectionConfig, ConnectionControl};
+use crate::landing::{LandingConfig, LandingTimer, LockLanding};
 use crate::locks::{LockClock, RemoteLocks, SystemClock};
 use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteStore};
 
@@ -90,8 +91,10 @@ pub struct GithubOptions {
     pub budget_waiter: Arc<dyn BudgetWaiter>,
     /// The exporters the cache imports through; `None` reads the app's registry at each refresh.
     pub exporters: Option<Vec<Arc<dyn StateExporter>>>,
-    /// How long one fetch or push of readiness may take.
+    /// How long one fetch or push of readiness or of a landing may take.
     pub network_timeout: Duration,
+    /// The waits of a landing for the shared `landing` lock.
+    pub landing_timer: Arc<dyn LandingTimer>,
 }
 
 impl GithubOptions {
@@ -102,6 +105,7 @@ impl GithubOptions {
             lock_clock: Arc::new(SystemClock),
             retry_waiter: Arc::new(ExecutorRetryWaiter(executor.clone())),
             budget_waiter: Arc::new(ExecutorTimer(executor.clone())),
+            landing_timer: Arc::new(ExecutorTimer(executor.clone())),
             exporters: None,
             network_timeout: DEFAULT_NETWORK_TIMEOUT,
             executor,
@@ -120,6 +124,7 @@ pub struct GithubAuthority {
     cache: Cache,
     connection: ConnectionControl,
     locks: RemoteLocks,
+    landing: LockLanding,
     clock: Arc<dyn CacheClock>,
     executor: BackgroundExecutor,
     network_timeout: Duration,
@@ -192,6 +197,17 @@ impl GithubAuthority {
             options.lock_clock.clone(),
             DEFAULT_LOCK_EXPIRY_SECONDS,
         );
+        let landing = LockLanding::new(LandingConfig {
+            store: store.clone(),
+            locks: locks.clone(),
+            connection: connection.clone(),
+            engine: engine.clone(),
+            executor: options.executor.clone(),
+            timer: options.landing_timer.clone(),
+            retry_waiter: options.retry_waiter.clone(),
+            retry,
+            network_timeout: options.network_timeout,
+        });
         Ok(GithubAuthority {
             record,
             engine,
@@ -202,6 +218,7 @@ impl GithubAuthority {
             cache,
             connection,
             locks,
+            landing,
             clock: options.clock,
             executor: options.executor,
             network_timeout: options.network_timeout,
@@ -218,6 +235,11 @@ impl GithubAuthority {
     /// The cache of the remote state.
     pub fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    /// The landing on the remote main under the shared lock.
+    pub fn lock_landing(&self) -> &LockLanding {
+        &self.landing
     }
 
     /// Refreshes through the connection every `refresh_interval_seconds`, waiting through
@@ -402,9 +424,13 @@ impl AuthoritySystem for GithubAuthority {
         }))
     }
 
-    /// The local queue until the remote landing exists; the remote main is not written yet.
+    /// `landing = "lock"` lands on the remote main under the shared lock. A pull-request landing
+    /// is not made by this bongos yet, so it still goes through the local queue.
     fn landing(&self) -> LandingRoute {
-        LandingRoute::LocalQueue
+        match self.record.landing {
+            LandingPath::Lock => LandingRoute::Remote(Arc::new(self.landing.clone())),
+            LandingPath::PullRequest => LandingRoute::LocalQueue,
+        }
     }
 
     fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
