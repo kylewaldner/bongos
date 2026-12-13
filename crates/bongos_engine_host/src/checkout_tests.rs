@@ -7,6 +7,8 @@ use bongos_project_repo::{
     Missing, RefreshReport, RepositoryLocations, SharedLocks, SharedWrites, StateApplyHooks,
 };
 use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::{Task, TestAppContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -37,8 +39,8 @@ title = "Invoicing"
 struct FakeReader(&'static str);
 
 impl CheckoutReader for FakeReader {
-    fn main_project_file(&self, _checkout: &Path) -> Task<Result<String>> {
-        Task::ready(Ok(self.0.to_string()))
+    fn main_project_file(&self, _checkout: &Path) -> BoxFuture<'static, Result<String>> {
+        futures::future::ready(Ok(self.0.to_string())).boxed()
     }
 }
 
@@ -65,9 +67,9 @@ impl FakeProbe {
 }
 
 impl RemoteProbe for FakeProbe {
-    fn reach(&self, _checkout: &Path, remote: &str) -> Task<Result<(), String>> {
+    fn reach(&self, _checkout: &Path, remote: &str) -> BoxFuture<'static, Result<(), String>> {
         self.asked.lock().push(remote.to_string());
-        Task::ready(self.answer.clone())
+        futures::future::ready(self.answer.clone()).boxed()
     }
 }
 
@@ -100,9 +102,7 @@ impl Runner {
 }
 
 #[gpui::test]
-async fn a_github_checkout_on_an_empty_runner_starts_and_makes_its_cache(
-    _cx: &mut TestAppContext,
-) {
+async fn a_github_checkout_on_an_empty_runner_starts_and_makes_its_cache(_cx: &mut TestAppContext) {
     let runner = Runner::new();
     assert!(!runner.state_dir.exists());
     let probe = FakeProbe::reachable();

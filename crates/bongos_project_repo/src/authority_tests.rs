@@ -441,10 +441,16 @@ async fn read_fresh_under_the_local_authority_reads_the_state_store(_cx: &mut Te
     let generation = writer(&repo).generation().unwrap().to_string();
 
     // Before any system is opened, a local project reads its store.
-    let before = repo.read_fresh(&[task_key(), absent.clone()]).await.unwrap();
+    let before = repo
+        .read_fresh(&[task_key(), absent.clone()])
+        .await
+        .unwrap();
     repo.authority_with(engine(), &settings(), &AuthoritySystems::new())
         .unwrap();
-    let opened = repo.read_fresh(&[task_key(), absent.clone()]).await.unwrap();
+    let opened = repo
+        .read_fresh(&[task_key(), absent.clone()])
+        .await
+        .unwrap();
 
     for fresh in [before, opened] {
         assert_eq!(
@@ -466,5 +472,8 @@ async fn read_fresh_refuses_a_remote_authority_that_is_not_open(_cx: &mut TestAp
 
     let error = repo.read_fresh(&[task_key()]).await.unwrap_err();
 
-    assert!(error.to_string().contains("`remote` is not open"), "{error}");
+    assert!(
+        error.to_string().contains("`remote` is not open"),
+        "{error}"
+    );
 }

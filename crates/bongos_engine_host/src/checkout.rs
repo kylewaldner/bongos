@@ -26,7 +26,8 @@ use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL};
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, FILES_DIR, PROJECT_FILE, STATE_DIR, WORKING_COPIES_DIR,
 };
-use gpui::{BackgroundExecutor, Task};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 
 use crate::socket::project_hex;
 
@@ -81,20 +82,19 @@ pub fn not_ready_line(project_id: &str, system: &str, what: &str) -> String {
 /// Reads the project file on the `main` of a checkout.
 pub trait CheckoutReader {
     /// The text of `definitions/project.toml` on `main` in the checkout at `checkout`.
-    fn main_project_file(&self, checkout: &Path) -> Task<Result<String>>;
+    fn main_project_file(&self, checkout: &Path) -> BoxFuture<'static, Result<String>>;
 }
 
-/// Reads a checkout with git.
+/// Reads a checkout with git. Needs no executor, so it runs before the app does.
 pub struct GitCheckoutReader {
     pub git: Git,
-    pub executor: BackgroundExecutor,
 }
 
 impl CheckoutReader for GitCheckoutReader {
-    fn main_project_file(&self, checkout: &Path) -> Task<Result<String>> {
+    fn main_project_file(&self, checkout: &Path) -> BoxFuture<'static, Result<String>> {
         let git = self.git.clone();
         let checkout = checkout.to_path_buf();
-        self.executor.spawn(async move {
+        async move {
             let object = format!(
                 "{}:{DEFINITIONS_DIR}/{PROJECT_FILE}",
                 bongos_project_repo::MAIN_BRANCH
@@ -102,7 +102,8 @@ impl CheckoutReader for GitCheckoutReader {
             git.run(&checkout, &["show", &object])
                 .await
                 .with_context(|| format!("reading {object} in {}", checkout.display()))
-        })
+        }
+        .boxed()
     }
 }
 
@@ -111,13 +112,13 @@ pub trait RemoteProbe {
     /// `Err` with the reason when `remote` of the checkout at `checkout` cannot be reached. A
     /// remote that answers but refuses this engine counts as reached: readiness names the
     /// missing credential.
-    fn reach(&self, checkout: &Path, remote: &str) -> Task<Result<(), String>>;
+    fn reach(&self, checkout: &Path, remote: &str) -> BoxFuture<'static, Result<(), String>>;
 }
 
-/// Lists the remote's `main` with git, giving up after `timeout`.
+/// Lists the remote's `main` with git, giving up after `timeout`. Its timer is a thread of its
+/// own, so it runs before the app does.
 pub struct GitRemoteProbe {
     pub git: Git,
-    pub executor: BackgroundExecutor,
     pub timeout: Duration,
 }
 
@@ -125,13 +126,21 @@ pub struct GitRemoteProbe {
 pub const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl RemoteProbe for GitRemoteProbe {
-    fn reach(&self, checkout: &Path, remote: &str) -> Task<Result<(), String>> {
+    fn reach(&self, checkout: &Path, remote: &str) -> BoxFuture<'static, Result<(), String>> {
         let git = self.git.clone();
         let checkout = checkout.to_path_buf();
         let remote = remote.to_string();
-        let timeout = self.executor.timer(self.timeout);
-        self.executor.spawn(async move {
+        let (expired, timeout) = futures::channel::oneshot::channel::<()>();
+        let limit = self.timeout;
+        std::thread::spawn(move || {
+            std::thread::sleep(limit);
+            expired.send(()).ok();
+        });
+        async move {
             let main = format!("refs/heads/{}", bongos_project_repo::MAIN_BRANCH);
+            let timeout = async move {
+                timeout.await.ok();
+            };
             match git
                 .list_remote_refs(&checkout, &remote, &[&main], timeout)
                 .await
@@ -139,7 +148,8 @@ impl RemoteProbe for GitRemoteProbe {
                 Ok(_) | Err(PushFailure::Denied) => Ok(()),
                 Err(failure) => Err(failure.to_string()),
             }
-        })
+        }
+        .boxed()
     }
 }
 

@@ -159,7 +159,7 @@ pub(crate) fn start(
 }
 
 /// The paths and the version, before the headless app is made.
-fn init_process() -> AppVersion {
+fn init_process() -> semver::Version {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
         fail(1, format!("cannot create directories: {file_errors:?}"));
@@ -177,7 +177,7 @@ fn init_process() -> AppVersion {
 /// locations work opens its projects from.
 fn init_engine(
     app_db: db::AppDatabase,
-    app_version: AppVersion,
+    app_version: semver::Version,
     fs: Arc<RealFs>,
     locations: Option<PathBuf>,
     custom_data_dir: bool,
@@ -228,8 +228,6 @@ fn exit_checkout(exit: CheckoutExit) -> ! {
 /// `--user-data-dir`.
 pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
     let app_version = init_process();
-    let app = gpui_platform::headless();
-    let executor = app.background_executor();
     let git = match Git::locate() {
         Ok(git) => git,
         Err(error) => fail(1, error),
@@ -238,21 +236,19 @@ pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
         checkout,
         state_dir: paths::state_dir().clone(),
     };
-    let reader = GitCheckoutReader {
-        git: git.clone(),
-        executor: executor.clone(),
-    };
+    let reader = GitCheckoutReader { git: git.clone() };
     let probe = GitRemoteProbe {
         git,
-        executor: executor.clone(),
         timeout: REMOTE_PROBE_TIMEOUT,
     };
-    let prepared = match executor.block_on(prepare_checkout(&request, &reader, &probe)) {
+    // Before the app: the cache record it opens the project from is made here.
+    let prepared = match futures::executor::block_on(prepare_checkout(&request, &reader, &probe)) {
         Ok(prepared) => prepared,
         Err(exit) => exit_checkout(exit),
     };
+    let app = gpui_platform::headless();
     let app_db = db::AppDatabase::new();
-    let fs = Arc::new(RealFs::new(None, executor));
+    let fs = Arc::new(RealFs::new(None, app.background_executor()));
 
     app.run(move |cx| {
         init_engine(
@@ -267,7 +263,11 @@ pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
         if let Some(message) = first_setting_off(cx) {
             fail(1, message);
         }
-        host(prepared.location.clone(), Some(prepared.authority.system.clone()), cx);
+        host(
+            prepared.location.clone(),
+            Some(prepared.authority.system.clone()),
+            cx,
+        );
     });
     process::exit(0)
 }
