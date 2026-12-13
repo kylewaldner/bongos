@@ -2095,6 +2095,61 @@ JetBrains and stay under JetBrains' terms.
 - `kotlin.log` in the logs directory records each install and every fallback from IntelliJ to
   kotlin-lsp.
 
+## What bongos removed from Zed
+
+- **Themes.** Only three themes ship: The Inner Light, True Dark and Worker Bee Dark. A settings file
+  that names another theme (such as "One Dark") still loads; bongos falls back to the default.
+- **Icon theme.** There is one icon theme, named bongos, and no `icon_theme` setting. An old
+  `icon_theme` key is ignored.
+- **Zed import.** The Import Zed Settings command and menu entry are gone.
+- **SSH remoting.** The remote connection and remote server crates are deleted, along with WSL and dev
+  container connections and the `ssh_connections`, `wsl_connections`, `dev_container_connections` and
+  `read_ssh_config` settings. Recent projects list local projects only.
+- **REPL.** The Jupyter REPL, its commands and the `jupyter` and `repl` settings are gone.
+- **Other removed settings.** `calls`, the title bar sign-in keys (`show_onboarding_banner`,
+  `show_user_picture`, `show_user_menu`, `show_sign_in`), `telemetry`, `auto_update`, `server_url`,
+  `collaboration_panel` and the audio input device. Old files that still hold these keys load without an
+  error; the keys do nothing.
+- **Links.** Buttons, banners and messages that pointed at Zed documentation, the extension marketplace
+  or other Zed pages are removed.
+
+### The string check
+
+`script/bongos/check-strings` keeps the word "zed" out of what a user can see. The scanner,
+`script/bongos/check_strings.py`, counts one hit per line for the case-insensitive word `zed` when it is not
+next to a letter, digit or underscore (`zed_actions` and `ZED_TERM` do not count). It reads:
+
+- Rust string literals under `crates/` (normal, byte and raw, across lines; comments are skipped, and
+  test files and `tests`, `test_data`, `fixtures` and `benches` directories are left out). Doc comments also
+  count in `settings_content`, `zed_actions`, `workspace` and `agent_ui`, because they become schema and
+  action descriptions;
+- every line of the JSON in `assets/settings` and `assets/keymaps`;
+- shipped markdown: `assets/**/*.md`, `crates/*/builtin/**/*.md` and any `.md` named in an `include_str!`.
+
+`script/bongos/strings-allow.txt` lists the files that may still hit. A line reads
+`<path> <max> <kind>: <reason>`, where the kind is one of:
+
+- `permanent`: a stored id, wire name, ABI, provenance or test fixture that cannot change;
+- `service`: a value a service stops working without, such as a download URL or a header it validates;
+- `queued-fix`: a hit that a queued fix already owns.
+
+To allow a new hit, add a line for its file with the exact count and a one-sentence reason, for example
+`crates/example/src/lib.rs 2 permanent: the stored id "zed-test" in saved data`. A file over its max, a file
+with hits that is not listed, and a line with a missing kind or reason all fail the check. A lower count
+or a listed file with no hits is only reported: lower the max, or delete the line. `check-strings --list`
+prints every count found, and `check-strings --self-test` runs the scanner on the fixtures.
+
+### Settings row guards
+
+The settings page has tests, in `crates/settings_ui/src/row_guard_tests.rs`, that stop removed settings
+from coming back as rows:
+
+- every row's key must be read by code outside the `settings`, `settings_content`, `settings_json` and
+  `settings_ui` crates, or be listed in `ROWS_WITHOUT_READER` with a reason;
+- no key may appear on two pages, unless it is listed in `KEYS_ON_TWO_PAGES` with a reason.
+
+Run them with `BONGOS_TEST_FILTER=row_guard script/bongos/test settings_ui`.
+
 ## Layout
 
 | Path | What |
