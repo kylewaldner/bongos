@@ -26,6 +26,7 @@ mod dump;
 mod inbox_settings;
 mod item;
 mod modal;
+pub mod remote;
 pub mod rows;
 #[cfg(debug_assertions)]
 mod sidebar;
@@ -623,6 +624,7 @@ pub fn init(dirs: InboxDirs, fs: Arc<dyn Fs>, cx: &mut App) {
         .and_then(|secs| secs.parse::<u64>().ok())
         .filter(|secs| *secs > 0)
         .map_or(RESCAN_INTERVAL, Duration::from_secs);
+    remote::init(dirs.root.clone());
     let state = cx.new(|cx| InboxState::new(fs, dirs, periodic_rescan(interval), cx));
     cx.set_global(Inbox(state));
     register_actions(cx);
