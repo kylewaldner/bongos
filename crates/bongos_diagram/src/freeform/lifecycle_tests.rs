@@ -350,6 +350,7 @@ fn open_view(
             &ViewRow::new("l1", slug),
             Some(task.to_path_buf()),
             store.clone(),
+            gpui::WeakEntity::new_invalid(),
             cx,
         )
         .unwrap()

@@ -1,0 +1,50 @@
+{
+  "context": {
+    "task_goal": "Load plugins lazily",
+    "plan_headings": [
+      "Lazy load",
+      "Sandbox limits"
+    ],
+    "module_names": [
+      "host",
+      "sandbox",
+      "api"
+    ],
+    "diagram_titles": [
+      "Plugin lifecycle"
+    ]
+  },
+  "candidates": {
+    "origin": "call_hierarchy",
+    "items": [
+      {
+        "title": "Event Bus",
+        "binding": {
+          "path": "src/event_bus.kt",
+          "startLine": 10,
+          "endLine": 40,
+          "symbol": "EventBus"
+        },
+        "label": "publishes"
+      },
+      {
+        "title": "ErrorTranslator",
+        "binding": {
+          "path": "src/errortranslator.kt",
+          "startLine": 5,
+          "endLine": 25,
+          "symbol": "ErrorTranslator"
+        }
+      },
+      {
+        "title": "MetricsRecorder",
+        "binding": {
+          "path": "src/metricsrecorder.kt",
+          "startLine": 6,
+          "endLine": 26,
+          "symbol": "MetricsRecorder"
+        }
+      }
+    ]
+  }
+}

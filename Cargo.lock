@@ -2085,7 +2085,9 @@ dependencies = [
  "bongos_scratch",
  "bongos_server",
  "bongos_server_model",
+ "bongos_setup",
  "bongos_slack",
+ "bongos_suggest",
  "bongos_supervision",
  "bongos_terraform",
  "bongos_unattended",
@@ -2486,6 +2488,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.17",
  "toml 0.8.23",
+ "ui",
  "util",
  "uuid",
  "which 6.0.3",
@@ -2540,6 +2543,7 @@ dependencies = [
  "bongos_notes_model",
  "bongos_review",
  "bongos_review_model",
+ "bongos_suggest_model",
  "bongos_window",
  "bongos_work",
  "bongos_work_model",
@@ -3162,6 +3166,7 @@ dependencies = [
  "bongos_navigation_model",
  "bongos_query_replace",
  "bongos_window",
+ "breadcrumbs",
  "command_palette_hooks",
  "db",
  "editor",
@@ -3686,6 +3691,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_setup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_minibuffer",
+ "bongos_project_repo",
+ "bongos_setup_model",
+ "bongos_work",
+ "bongos_work_model",
+ "command_palette_hooks",
+ "db",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "menu",
+ "paths",
+ "project",
+ "release_channel",
+ "semver",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "ui",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
+name = "bongos_setup_model"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bongos_slack"
 version = "0.1.0"
 dependencies = [
@@ -3729,6 +3773,45 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.17",
+]
+
+[[package]]
+name = "bongos_suggest"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_chat",
+ "bongos_diagram",
+ "bongos_diagram_model",
+ "bongos_suggest_model",
+ "bongos_work",
+ "bongos_work_model",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "http_client",
+ "language",
+ "log",
+ "lsp",
+ "paths",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "ui",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_suggest_model"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_diagram_model",
+ "bongos_work_model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3970,6 +4053,7 @@ dependencies = [
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",
+ "bongos_setup_model",
  "bongos_wait_graph",
  "bongos_wait_graph_model",
  "bongos_work_model",
@@ -3994,6 +4078,8 @@ dependencies = [
  "settings",
  "task",
  "tempfile",
+ "theme",
+ "theme_settings",
  "ui",
  "util",
  "which 6.0.3",

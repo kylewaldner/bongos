@@ -433,6 +433,18 @@ seed_settings() {
 JSON
 }
 
+# fresh_home: a machine that never ran the app. Empties the throwaway home and the runtime dir the
+# sandbox points the app at (the XDG_* variables that hold state are unset, so they live in the
+# home), then recreates them empty, so no config, state, marker or log is left. Call it with the app
+# quit; it leaves no seeded settings, so the app writes its own.
+fresh_home() {
+  find "$RUN/home" -mindepth 1 -delete
+  find "$RUN/xdg" -mindepth 1 -delete
+  find "$RUN/tmp" -mindepth 1 -delete
+  mkdir -p "$RUN/home" "$RUN/tmp"
+  mkdir -p -m 700 "$RUN/xdg"
+}
+
 launch() {
   "$BONGOS_BIN" "$@" >>"$RUN/app.out" 2>&1 &
   APP_PID=$!

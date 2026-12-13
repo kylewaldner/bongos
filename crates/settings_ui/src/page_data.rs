@@ -2720,7 +2720,39 @@ fn diagram_page() -> SettingsPage {
         };
     }
 
-    fn settings_section() -> [SettingsPageItem; 14] {
+    macro_rules! suggestions_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("diagram.suggestions.", stringify!($key))),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .suggestions
+                            .as_ref()?
+                            .$key
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .suggestions
+                            .get_or_insert_default()
+                            .$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn settings_section() -> [SettingsPageItem; 22] {
         [
             SettingsPageItem::SectionHeader("Diagrams"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -2877,6 +2909,46 @@ fn diagram_page() -> SettingsPage {
                 "Export Scale",
                 "How many pixels a diagram unit is in a PNG export. Default: 2.",
                 export_scale
+            ),
+            suggestions_item!(
+                "Enable Diagram Suggestions",
+                "Whether ghost boxes, edges and titles are proposed while a diagram is idle. Default: true.",
+                enabled
+            ),
+            suggestions_item!(
+                "Suggestions Call Cap",
+                "The most model calls suggestions make. Default: 300.",
+                call_cap
+            ),
+            suggestions_item!(
+                "Suggestions Model",
+                "The model that makes suggestions. Default: \"claude-haiku-5-5\".",
+                model
+            ),
+            suggestions_item!(
+                "Suggestions Local Endpoint",
+                "The address of a local model endpoint to use instead of the hosted model; null uses the hosted model. Default: null.",
+                local_endpoint
+            ),
+            suggestions_item!(
+                "Suggestions Idle Milliseconds",
+                "Milliseconds to wait after the last edit before asking for a suggestion. Default: 600.",
+                idle_ms
+            ),
+            suggestions_item!(
+                "Suggestions Turns Per Process",
+                "How many suggestions one model process answers before a new one starts. Default: 30.",
+                turns_per_process
+            ),
+            suggestions_item!(
+                "Suggestions Silence After",
+                "How many suggestions are shown before suggestions go quiet when too few were accepted. Default: 20.",
+                silence_after
+            ),
+            suggestions_item!(
+                "Suggestions Silence Minimum Accepted",
+                "The fewest accepted suggestions among the last `silence_after` that keeps suggestions on. Default: 1.",
+                silence_min_accepted
             ),
         ]
     }
@@ -3131,6 +3203,9 @@ const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
 const ROUTING_ADD_TABLE: &str = "routing::AddTable";
 const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
+/// The name of the `settings: open general` action, run by name from the General page.
+pub(crate) const OPEN_GENERAL_SETTINGS: &str = "settings::OpenGeneral";
+
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
 pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
 
@@ -3285,6 +3360,18 @@ fn general_page(cx: &App) -> SettingsPage {
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Open general settings".into(),
+                description: Some(
+                    "The general settings view: keymap, prompt style and the other first-run choices."
+                        .into(),
+                ),
+                button_text: "Open General Settings".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    run_in_original_window(settings_window, window, cx, OPEN_GENERAL_SETTINGS);
+                }),
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "When Closing With No Tabs",
                 description: "What to do when using the 'close active item' action with no tabs.",
@@ -13767,9 +13854,19 @@ mod tests {
             .collect();
         let (default, _) = settings::parse_json::<serde_json::Value>(&settings::default_settings());
         let default = default.expect("default.json parses");
-        let keys = default["diagram"].as_object().unwrap();
+        let mut keys: Vec<(String, serde_json::Value)> = Vec::new();
+        for (key, value) in default["diagram"].as_object().unwrap() {
+            match (key.as_str(), value) {
+                ("suggestions", serde_json::Value::Object(nested)) => {
+                    for (nested_key, nested_value) in nested {
+                        keys.push((format!("suggestions.{nested_key}"), nested_value.clone()));
+                    }
+                }
+                _ => keys.push((key.clone(), value.clone())),
+            }
+        }
         assert_eq!(items.len(), keys.len(), "{items:?}");
-        for (key, value) in keys {
+        for (key, value) in &keys {
             let path = format!("diagram.{key}");
             let (_, description) = items
                 .iter()
@@ -13785,7 +13882,9 @@ mod tests {
                 "{path}: {description:?} lacks {default_text:?}"
             );
         }
-        assert_eq!(keys["enabled"], serde_json::json!(true));
+        let value_of = |key: &str| keys.iter().find(|(name, _)| name == key).unwrap().1.clone();
+        assert_eq!(value_of("enabled"), serde_json::json!(true));
+        assert_eq!(value_of("suggestions.enabled"), serde_json::json!(true));
     }
 
     #[test]
@@ -14525,5 +14624,34 @@ mod pools_page_tests {
 
     fn texts_of(page: &SettingsPage, wanted: &String) -> usize {
         texts(page).iter().filter(|text| *text == wanted).count()
+    }
+}
+
+#[cfg(test)]
+mod general_link_tests {
+    use super::*;
+
+    // The General page links to the general settings view, and the link runs the action by name.
+    #[gpui::test]
+    fn general_page_links_to_the_general_settings_view(cx: &mut gpui::TestAppContext) {
+        let page = cx.update(|cx| general_page(cx));
+        let link = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                SettingsPageItem::ActionLink(link) if link.title == "Open general settings" => {
+                    Some(link)
+                }
+                _ => None,
+            })
+            .expect("the General page has the Open general settings link");
+        assert_eq!(link.button_text.as_ref(), "Open General Settings");
+        assert_eq!(OPEN_GENERAL_SETTINGS, "settings::OpenGeneral");
+        cx.update(|cx| {
+            let action = cx
+                .build_action(OPEN_GENERAL_SETTINGS, None)
+                .expect("the action the link runs is registered");
+            assert_eq!(action.name(), "settings::OpenGeneral");
+        });
     }
 }

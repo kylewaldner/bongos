@@ -24,6 +24,7 @@ bongos_notes.workspace = true
 bongos_notes_model.workspace = true
 bongos_review.workspace = true
 bongos_review_model.workspace = true
+bongos_suggest_model.workspace = true
 bongos_window.workspace = true
 bongos_work.workspace = true
 bongos_work_model.workspace = true

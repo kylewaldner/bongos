@@ -14,7 +14,7 @@ use command_palette_hooks::{
 
 use fuzzy_nucleo::{StringMatch, StringMatchCandidate};
 use gpui::{
-    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     ParentElement, Render, SharedString, Styled, Task, TaskExt, WeakEntity, Window,
 };
 use persistence::CommandPaletteDB;
@@ -296,7 +296,59 @@ impl Clone for Command {
     }
 }
 
+const STRIP_NAME_SELECTOR: &str = "command-palette-row-name";
+const STRIP_KEYS_SELECTOR: &str = "command-palette-row-keys";
+const CHIPS_SELECTOR: &str = "command-palette-row-chips";
+
+/// A command row: the name on the left, the keys (when it has any) on the right.
+fn command_row(
+    ix: usize,
+    selected: bool,
+    name: impl IntoElement,
+    keys: Option<AnyElement>,
+) -> ListItem {
+    ListItem::new(ix)
+        .inset(true)
+        .spacing(ListItemSpacing::Sparse)
+        .toggle_state(selected)
+        .child(
+            h_flex()
+                .w_full()
+                .py_px()
+                .justify_between()
+                .child(name)
+                .children(keys),
+        )
+}
+
+/// The keys of a row in Emacs notation: the buffer font, the muted color, one line.
+fn keys_label(keys: SharedString, cx: &App) -> Label {
+    Label::new(keys)
+        .buffer_font(cx)
+        .color(Color::Muted)
+        .single_line()
+}
+
+/// The two labels of a strip row: the name with its matched letters in semibold, and the keys
+/// (when it has any) in Emacs notation at 12 px.
+fn strip_row_labels(
+    name: SharedString,
+    positions: Vec<usize>,
+    keys: Option<SharedString>,
+    cx: &App,
+) -> (HighlightedLabel, Option<Label>) {
+    (
+        HighlightedLabel::new(name, positions).highlight_weight(FontWeight::SEMIBOLD),
+        keys.map(|keys| keys_label(keys, cx).size(LabelSize::Custom(rems_from_px(12.)))),
+    )
+}
+
 impl CommandPaletteDelegate {
+    /// The binding of the command's action in Emacs notation, or `None` when it has none.
+    fn binding_text(&self, command: &Command, window: &Window) -> Option<SharedString> {
+        picker::emacs_binding_text(&*command.action, &self.previous_focus_handle, window)
+    }
+
     fn new(
         command_palette: WeakEntity<CommandPalette>,
         workspace: WeakEntity<Workspace>,
@@ -661,65 +713,56 @@ impl PickerDelegate for CommandPaletteDelegate {
     ) -> Option<Self::ListItem> {
         let matching_command = self.matches.get(ix)?;
         let command = self.commands.get(matching_command.candidate_id)?;
-        // The keys on the right in Emacs notation, in the buffer font and the muted color.
-        let keys =
-            picker::emacs_binding_text(&*command.action, &self.previous_focus_handle, window);
+        let keys = self.binding_text(command, window);
 
-        Some(
-            ListItem::new(ix)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .py_px()
-                        .justify_between()
-                        .child(HighlightedLabel::new(
-                            command.name.clone(),
-                            matching_command.positions.clone(),
-                        ))
-                        .children(keys.map(|keys| {
-                            Label::new(keys)
-                                .buffer_font(cx)
-                                .color(Color::Muted)
-                                .single_line()
-                        })),
-                ),
-        )
+        Some(command_row(
+            ix,
+            selected,
+            HighlightedLabel::new(command.name.clone(), matching_command.positions.clone()),
+            keys.map(|keys| keys_label(keys, cx).into_any_element()),
+        ))
     }
 
     fn render_match(
         &self,
         ix: usize,
         selected: bool,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let matching_command = self.matches.get(ix)?;
         let command = self.commands.get(matching_command.candidate_id)?;
+        if workspace::drawn_by_minibuffer(MINIBUFFER_NAME, cx) {
+            let keys = self.binding_text(command, window);
+            let (name, keys) = strip_row_labels(
+                command.name.clone().into(),
+                matching_command.positions.clone(),
+                keys,
+                cx,
+            );
+            let keys = keys.map(|keys| {
+                div()
+                    .debug_selector(|| STRIP_KEYS_SELECTOR.into())
+                    .child(keys)
+                    .into_any_element()
+            });
+            let name = div()
+                .debug_selector(|| STRIP_NAME_SELECTOR.into())
+                .child(name)
+                .into_any_element();
+            return Some(command_row(ix, selected, name, keys));
+        }
 
-        Some(
-            ListItem::new(ix)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .py_px()
-                        .justify_between()
-                        .child(HighlightedLabel::new(
-                            command.name.clone(),
-                            matching_command.positions.clone(),
-                        ))
-                        .child(KeyBinding::for_action_in(
-                            &*command.action,
-                            &self.previous_focus_handle,
-                            cx,
-                        )),
-                ),
-        )
+        let name = HighlightedLabel::new(command.name.clone(), matching_command.positions.clone());
+        let chips = div()
+            .debug_selector(|| CHIPS_SELECTOR.into())
+            .child(KeyBinding::for_action_in(
+                &*command.action,
+                &self.previous_focus_handle,
+                cx,
+            ))
+            .into_any_element();
+        Some(command_row(ix, selected, name, Some(chips)))
     }
 
     fn render_footer(
@@ -867,11 +910,11 @@ mod tests {
     use super::*;
     use editor::Editor;
     use go_to_line::GoToLine;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Bounds, TestAppContext, VisualTestContext, point, size};
     use language::Point;
     use project::Project;
     use settings::KeymapFile;
-    use workspace::{AppState, MultiWorkspace, Workspace};
+    use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
 
     #[test]
     fn test_humanize_action_name() {
@@ -975,6 +1018,167 @@ mod tests {
                 ("minibuffer::HistoryPrev", "history".to_string()),
             ]
         );
+    }
+
+    /// A view that draws one row, since a row needs a view to render in.
+    struct RowHost(Option<ListItem>);
+
+    impl Render for RowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.take().unwrap_or_else(|| ListItem::new("empty"))
+        }
+    }
+
+    struct RowProbe {
+        drawn_by_minibuffer: bool,
+        keys_text: Option<SharedString>,
+        name: Option<Bounds<Pixels>>,
+        keys: Option<Bounds<Pixels>>,
+        chips: Option<Bounds<Pixels>>,
+    }
+
+    /// Draws the first row of the palette for "workspace: new file", with the palette routed to
+    /// the minibuffer or not.
+    async fn probe_row(routed: bool, cx: &mut TestAppContext) -> RowProbe {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            cx.bind_keys(KeymapFile::load_panic_on_failure(
+                r#"[{ "bindings": { "ctrl-x ctrl-n": "workspace::NewFile" } }]"#,
+                cx,
+            ));
+            if routed {
+                cx.default_global::<MinibufferRouting>()
+                    .set_routes(vec![MINIBUFFER_NAME.to_string()]);
+            }
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(zed_actions::command_palette::Toggle);
+        let picker = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<CommandPalette>(cx)
+                .unwrap()
+                .read(cx)
+                .picker
+                .clone()
+        });
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_query("workspace: new file", window, cx)
+        });
+        cx.run_until_parked();
+
+        let (item, keys_text) = picker.update_in(cx, |picker, window, cx| {
+            let command = &picker.delegate.commands[picker.delegate.matches[0].candidate_id];
+            assert_eq!(command.name, "workspace: new file");
+            let keys_text = picker.delegate.binding_text(command, window);
+            (
+                picker.delegate.render_match(0, false, window, cx),
+                keys_text,
+            )
+        });
+        let item = item.expect("the first match has a row");
+        let drawn_by_minibuffer =
+            cx.update(|_, cx| workspace::drawn_by_minibuffer(MINIBUFFER_NAME, cx));
+        let host = cx.new_window_entity(|_, _| RowHost(Some(item)));
+        cx.draw(point(px(0.), px(0.)), size(px(600.), px(60.)), |_, _| {
+            host.into_any_element()
+        });
+        RowProbe {
+            drawn_by_minibuffer,
+            keys_text,
+            name: cx.debug_bounds(STRIP_NAME_SELECTOR),
+            keys: cx.debug_bounds(STRIP_KEYS_SELECTOR),
+            chips: cx.debug_bounds(CHIPS_SELECTOR),
+        }
+    }
+
+    #[gpui::test]
+    async fn the_strip_row_draws_the_emacs_binding_right_of_the_name(cx: &mut TestAppContext) {
+        let probe = probe_row(true, cx).await;
+        assert!(probe.drawn_by_minibuffer);
+        assert_eq!(
+            probe.keys_text.as_ref().map(|keys| keys.as_ref()),
+            Some("C-x C-n")
+        );
+        let name = probe.name.expect("the strip row draws the name");
+        let keys = probe.keys.expect("the strip row draws the binding as text");
+        assert!(
+            keys.left() >= name.right(),
+            "the binding is right of the name"
+        );
+        assert!(keys.right() > name.right());
+        assert!(probe.chips.is_none(), "the strip row draws no key chips");
+    }
+
+    #[gpui::test]
+    async fn strip_row_labels_carry_semibold_matches_and_a_muted_12px_buffer_font_binding(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (name, keys) = cx.update(|cx| {
+            strip_row_labels(
+                "workspace: new file".into(),
+                vec![0, 11],
+                Some("C-x C-n".into()),
+                cx,
+            )
+        });
+        assert_eq!(name.highlighted_weight(), Some(FontWeight::SEMIBOLD));
+        assert_eq!(name.highlight_indices(), [0, 11]);
+        let keys = keys.expect("a bound command has a binding label");
+        assert_eq!(keys.text(), "C-x C-n");
+        let style = keys.style_parts();
+        assert!(style.uses_buffer_font());
+        assert_eq!(style.label_color(), Color::Muted);
+        assert_eq!(style.label_size(), LabelSize::Custom(rems_from_px(12.)));
+        let none = cx.update(|cx| strip_row_labels("x".into(), vec![], None, cx).1);
+        assert!(none.is_none());
+    }
+
+    #[gpui::test]
+    async fn the_hint_line_reads_enter_run_m_o_actions_m_p_history(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("enter", zed_actions::minibuffer::Confirm, Some("Picker")),
+                gpui::KeyBinding::new("alt-o", zed_actions::minibuffer::Actions, Some("Picker")),
+                gpui::KeyBinding::new(
+                    "alt-p",
+                    zed_actions::minibuffer::HistoryPrev,
+                    Some("Picker"),
+                ),
+            ]);
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(zed_actions::command_palette::Toggle);
+        let picker = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<CommandPalette>(cx)
+                .unwrap()
+                .read(cx)
+                .picker
+                .clone()
+        });
+        let (_, hints) = picker.update_in(cx, |picker, window, cx| {
+            picker.minibuffer_count_and_hints(window, cx)
+        });
+        assert_eq!(
+            hints.iter().map(|hint| hint.as_ref()).collect::<Vec<_>>(),
+            ["Enter run", "M-o actions", "M-p history"]
+        );
+    }
+
+    #[gpui::test]
+    async fn the_unrouted_palette_row_keeps_the_key_chips(cx: &mut TestAppContext) {
+        let probe = probe_row(false, cx).await;
+        assert!(!probe.drawn_by_minibuffer);
+        assert!(probe.chips.is_some(), "the modal row draws key chips");
+        assert!(probe.name.is_none() && probe.keys.is_none());
     }
 
     #[gpui::test]

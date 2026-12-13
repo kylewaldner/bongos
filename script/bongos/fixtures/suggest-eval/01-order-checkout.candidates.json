@@ -1,0 +1,52 @@
+{
+  "context": {
+    "task_goal": "Add coupon support to checkout",
+    "plan_headings": [
+      "Coupon model",
+      "Price rules",
+      "Receipt"
+    ],
+    "module_names": [
+      "checkout",
+      "pricing",
+      "payments"
+    ],
+    "diagram_titles": [
+      "Refund flow",
+      "Cart sync"
+    ]
+  },
+  "candidates": {
+    "origin": "call_hierarchy",
+    "items": [
+      {
+        "title": "ReceiptMailer",
+        "binding": {
+          "path": "src/receiptmailer.kt",
+          "startLine": 10,
+          "endLine": 40,
+          "symbol": "ReceiptMailer"
+        },
+        "label": "send receipt"
+      },
+      {
+        "title": "ErrorTranslator",
+        "binding": {
+          "path": "src/errortranslator.kt",
+          "startLine": 5,
+          "endLine": 25,
+          "symbol": "ErrorTranslator"
+        }
+      },
+      {
+        "title": "MetricsRecorder",
+        "binding": {
+          "path": "src/metricsrecorder.kt",
+          "startLine": 6,
+          "endLine": 26,
+          "symbol": "MetricsRecorder"
+        }
+      }
+    ]
+  }
+}

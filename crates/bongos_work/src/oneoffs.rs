@@ -112,7 +112,7 @@ pub fn ensure_oneoffs_project_headless(
     if oneoffs_project(tree, &title).is_some() {
         return Task::ready(Ok(Some(title)));
     }
-    let request = create_request(&settings, &title);
+    let request = create_request(&settings, &title, Vec::new());
     cx.spawn(async move |cx| {
         let (location, _) = cx
             .background_spawn(async move {
@@ -155,7 +155,7 @@ pub(crate) fn new_oneoff(
         submit_oneoff(title, activity, new, workspace, window, cx);
         return;
     }
-    let request = create_request(&settings, &title);
+    let request = create_request(&settings, &title, Vec::new());
     let locations_path = locations_path(cx);
     let ensured = cx.background_spawn(async move {
         ensure_oneoffs_project(request, &locations_path, Git::locate).await

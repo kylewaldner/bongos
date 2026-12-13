@@ -324,11 +324,15 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
     ),
     (
         "DiagramTitleEdit",
-        "title being typed on a freeform diagram canvas, named with its `Editor`; its rows are Esc, Tab, C-Tab, S-Tab, Up, Down and C-k",
+        "title being typed on a freeform diagram canvas, named with its `Editor`; its rows are Esc, Tab, C-Tab, S-Tab, Up, Down, C-k, M-] and M-[",
     ),
     (
         "freeform",
         "freeform mode of the diagram canvas, only named together with `DiagramCanvas`",
+    ),
+    (
+        "suggestion",
+        "a diagram suggestion is shown on the diagram canvas, only named together with `DiagramCanvas`; its only row is Tab",
     ),
     (
         "DiagramSearch",

@@ -2703,7 +2703,7 @@
     // "scratch_write_file", "scratch_overwrite", "notes_list", "notes_title", "notes_url",
     // "notes_scope", "notes_default", "notes_delete",
     // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
-    // "notion_confirm", "notion_new_page".
+    // "notion_confirm", "notion_new_page", "setup_repository_path".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2748,7 +2748,8 @@
       "notion_pull",
       "notion_push",
       "notion_confirm",
-      "notion_new_page"
+      "notion_new_page",
+      "setup_repository_path"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -3047,6 +3048,11 @@
       "unsandboxed": "ask",
     },
   },
+  "setup": {
+    // Whether the first-run setup screen can show on a first start, and whether the setup
+    // actions and General Settings are available. Set to false to turn them all off.
+    "enabled": true,
+  },
   "scratch": {
     // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
     // say "Scratch notes are off (scratch.enabled)".
@@ -3243,6 +3249,25 @@
     "handoff_prompt": "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.",
     // How many pixels a diagram unit is in a PNG export.
     "export_scale": 2,
+    "suggestions": {
+      // Whether suggestions are on.
+      "enabled": true,
+      // The most model calls suggestions make.
+      "call_cap": 300,
+      // The model that makes suggestions.
+      "model": "claude-haiku-5-5",
+      // The address of a local model endpoint to use instead of the hosted model; null uses the
+      // hosted model.
+      "local_endpoint": null,
+      // Milliseconds to wait after the last edit before asking for a suggestion.
+      "idle_ms": 600,
+      // How many suggestions one model process answers before a new one starts.
+      "turns_per_process": 30,
+      // How many suggestions are shown before suggestions go quiet when too few were accepted.
+      "silence_after": 20,
+      // The fewest accepted suggestions among the last `silence_after` that keeps suggestions on.
+      "silence_min_accepted": 1,
+    },
   },
   "unattended_runs": {
     // Whether unattended runs are on. While false, runs behave as without this feature.

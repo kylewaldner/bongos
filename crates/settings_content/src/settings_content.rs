@@ -354,6 +354,9 @@ pub struct SettingsContent {
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
 
+    /// Settings for first-run setup: the screen that asks for a keymap, a prompt style and
+    /// repositories on the first start.
+    pub setup: Option<SetupSettingsContent>,
     /// Settings for signed, verifiable person approvals of changes.
     pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
 
@@ -1859,6 +1862,16 @@ pub struct ScratchSettingsContent {
     pub autosave_delay: Option<u64>,
 }
 
+/// Settings for first-run setup.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SetupSettingsContent {
+    /// Whether the first-run setup screen can show on a first start.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
 /// Settings for task notes.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -3086,6 +3099,47 @@ pub struct DiagramSettingsContent {
     ///
     /// Default: 2
     pub export_scale: Option<u32>,
+    /// Settings for diagram autocomplete suggestions.
+    pub suggestions: Option<DiagramSuggestionsContent>,
+}
+
+/// Settings for diagram autocomplete suggestions (user level only).
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct DiagramSuggestionsContent {
+    /// Whether suggestions are on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The most model calls suggestions make.
+    ///
+    /// Default: 300
+    pub call_cap: Option<u32>,
+    /// The model that makes suggestions.
+    ///
+    /// Default: "claude-haiku-5-5"
+    pub model: Option<String>,
+    /// The address of a local model endpoint to use instead of the hosted model. Null uses the
+    /// hosted model.
+    ///
+    /// Default: null
+    pub local_endpoint: Option<String>,
+    /// Milliseconds to wait after the last edit before asking for a suggestion.
+    ///
+    /// Default: 600
+    pub idle_ms: Option<u32>,
+    /// How many suggestions one model process answers before a new one starts.
+    ///
+    /// Default: 30
+    pub turns_per_process: Option<u32>,
+    /// How many suggestions are shown before suggestions go quiet when too few were accepted.
+    ///
+    /// Default: 20
+    pub silence_after: Option<u32>,
+    /// The fewest accepted suggestions among the last `silence_after` that keeps suggestions on.
+    ///
+    /// Default: 1
+    pub silence_min_accepted: Option<u32>,
 }
 
 /// Settings for confining jobs to their job tree, scratch directory and declared directories.
@@ -3348,6 +3402,30 @@ mod base_keymap_tests {
         for name in names {
             assert!(schema.contains(name), "{name} missing from {schema}");
         }
+    }
+}
+
+#[cfg(test)]
+mod setup_settings_tests {
+    use super::SettingsContent;
+
+    #[test]
+    fn setup_enabled_parses_and_is_unset_when_absent() {
+        let content: SettingsContent =
+            serde_json::from_str(r#"{ "setup": { "enabled": true } }"#).unwrap();
+        assert_eq!(content.setup.and_then(|setup| setup.enabled), Some(true));
+
+        let content: SettingsContent = serde_json::from_str(r#"{ "setup": {} }"#).unwrap();
+        assert_eq!(content.setup.and_then(|setup| setup.enabled), None);
+
+        let content: SettingsContent = serde_json::from_str("{}").unwrap();
+        assert!(content.setup.is_none());
+        assert!(
+            !content
+                .setup
+                .and_then(|setup| setup.enabled)
+                .unwrap_or(false)
+        );
     }
 }
 

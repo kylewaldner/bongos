@@ -100,6 +100,36 @@ Any other file in a task directory is an artifact, described and made visible or
   the refs cannot be watched, so the check runs every 5 minutes instead. Starting bongos with
   `ZED_FILE_WATCHER_MODE=poll` does the same for every repository.
 
+## First run and general settings
+
+The first time bongos starts on a machine with no configuration, it opens a setup tab in the center
+pane. It asks three questions, one page at a time:
+
+1. **Keybinding mode.** Emacs (the default), Vim or VS Code.
+2. **Prompt style.** A modal dialog, or the minibuffer, the strip at the bottom of the window.
+3. **Repositories.** The git repositories your tasks can name. Add a folder with the folder picker, or
+   choose "Type a path" and type it.
+
+The last page is a summary of your answers, with the settings file they are saved to. **Finish**
+writes the answers, records the repositories and opens the Work panel. **Skip** keeps a page's
+preselected answer and goes on, and **Skip setup** applies every preselected answer and ends the
+flow. Nothing is written until you finish or skip, and the flow makes no network request.
+
+General settings is a page in the center pane with the same three choices, for changing them later:
+run `settings: open general` from the command palette, or choose Settings, then General Settings in
+the bongos menu. Each repository row shows whether its folder was found and offers Locate and Remove.
+The Settings page's General section has an "Open general settings" link to it too.
+
+To run the first-run setup again, choose Settings, then Run First-Run Setup in the bongos menu (the
+command is `setup: run first run setup`).
+
+Setup is on by default. Set `setup.enabled` to `false` in your settings to turn it off: the flow
+never shows, and the setup commands and General Settings say that setup is off.
+
+```json
+{ "setup": { "enabled": false } }
+```
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of
@@ -1939,7 +1969,8 @@ As in Emacs, prompts open in a one-line strip at the bottom of the window, below
 instead of a centered modal: M-x (the command palette), the file finder, the tab switcher, the
 Work prompts and questions, messages (the echo area) and the hint that lists what keys can follow a
 prefix. It is on by default. The matches show in a list above the strip and focus returns where
-it was when the prompt ends.
+it was when the prompt ends. The list rises above the status bar, and the strip line shows the
+match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
 `["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name", "scratch_write_file", "scratch_overwrite"]`. Remove a name
@@ -2304,6 +2335,14 @@ sticky an agent wrote at the same time is never overwritten.
 | `diagram.palette` | `true` | the tool palette shows when a sketch opens |
 | `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
 | `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
+| `diagram.suggestions.enabled` | `true` | autocomplete suggestions on |
+| `diagram.suggestions.call_cap` | `300` | the most model calls suggestions make |
+| `diagram.suggestions.model` | `claude-haiku-5-5` | the model that makes suggestions |
+| `diagram.suggestions.local_endpoint` | `null` | a local model endpoint; null uses the hosted model |
+| `diagram.suggestions.idle_ms` | `600` | milliseconds after the last edit before a suggestion is asked for |
+| `diagram.suggestions.turns_per_process` | `30` | suggestions one model process answers before a new one starts |
+| `diagram.suggestions.silence_after` | `20` | suggestions shown before going quiet when too few are accepted |
+| `diagram.suggestions.silence_min_accepted` | `1` | the fewest accepted among the last `silence_after` |
 
 They are also on the settings page under Diagrams.
 
@@ -2324,6 +2363,22 @@ notes, followed by `diagram.handoff_prompt`. `RET` sends and submits it. The out
 line and is never to be edited): every box, arrow, group and note, with kinds, labels and the
 decisions a box still needs. A human-only sketch (`C-c d h`) is refused, and its outline and sticky
 notes are human-only from the moment they exist.
+
+## Diagram suggestions
+
+While a diagram sits idle, bongos proposes the next boxes, edges and titles as ghosts, drawn dimmed
+on the canvas. `Tab` accepts the ghost in view, `M-]` and `M-[` show the next and the previous
+proposal. A box title being typed in a sketch is completed the
+same way, and `M-]` and `M-[` there cycle the proposals instead of the edit predictions of an editor.
+`C-c d s` turns suggestions on or off.
+
+Suggestions use your Claude CLI login, so there is nothing to configure; with
+`diagram.suggestions.local_endpoint` set to the address of a local model they go there instead. The
+settings, all under `diagram.suggestions` and on the settings page under Diagrams (user level
+only), are listed in the table of the freeform diagram settings. `call_cap` is the most model calls
+suggestions make (300 by default), and `idle_ms` is how long a diagram sits idle before one is
+asked for. Suggestions silence themselves when they are not wanted: after `silence_after` (20)
+shown with fewer than `silence_min_accepted` (1) accepted, they stop.
 
 ## Rich markdown
 

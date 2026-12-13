@@ -2,7 +2,7 @@
 //! (`status_item.rs`) only draws these values, so every state is tested without a window.
 
 use settings::KotlinServerKind;
-use ui::Color;
+use workspace::StatusTone;
 
 use crate::{
     intellij::EULA_NOT_ACCEPTED_REASON,
@@ -89,9 +89,7 @@ impl Snapshot {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatusLine {
     pub text: String,
-    pub color: Color,
-    /// Work is in progress: the item shows a spinner.
-    pub busy: bool,
+    pub tone: StatusTone,
 }
 
 fn display_name(server: KotlinServerKind) -> &'static str {
@@ -134,8 +132,7 @@ fn expired_progress(snapshot: &Snapshot) -> Option<StatusLine> {
     };
     Some(StatusLine {
         text,
-        color: Color::Default,
-        busy: true,
+        tone: StatusTone::Muted,
     })
 }
 
@@ -148,15 +145,13 @@ pub fn status_line(snapshot: &Snapshot) -> StatusLine {
     if let Some(fallback) = &snapshot.fallback {
         text.push_str(&format!(" (fallback: {})", fallback.reason));
     }
-    let mut color = if snapshot.fallback.is_some() {
-        Color::Warning
+    let mut tone = if snapshot.fallback.is_some() {
+        StatusTone::Warning
     } else {
-        Color::Default
+        StatusTone::Muted
     };
-    let mut busy = false;
     match &snapshot.status {
         ServerStatus::Installing { done, total } => {
-            busy = true;
             text.push_str(", installing");
             match total {
                 Some(total) if *total > 0 => text.push_str(&format!(
@@ -170,11 +165,9 @@ pub fn status_line(snapshot: &Snapshot) -> StatusLine {
             }
         }
         ServerStatus::Starting => {
-            busy = true;
             text.push_str(", starting");
         }
         ServerStatus::Indexing { label } => {
-            busy = true;
             text.push_str(&format!(", indexing {label}"));
         }
         ServerStatus::Ready => {
@@ -183,7 +176,7 @@ pub fn status_line(snapshot: &Snapshot) -> StatusLine {
             }
         }
         ServerStatus::Failed { reason } => {
-            color = Color::Warning;
+            tone = StatusTone::Error;
             if reason == EXPIRED_REASON {
                 text.push_str(&format!(", {reason}"));
             } else {
@@ -194,7 +187,7 @@ pub fn status_line(snapshot: &Snapshot) -> StatusLine {
             intellij,
             kotlin_lsp,
         } => {
-            color = Color::Warning;
+            tone = StatusTone::Error;
             text = format!("Kotlin: no server (IntelliJ: {intellij}; kotlin-lsp: {kotlin_lsp})");
         }
     }
@@ -209,7 +202,7 @@ pub fn status_line(snapshot: &Snapshot) -> StatusLine {
             _ => {}
         }
     }
-    StatusLine { text, color, busy }
+    StatusLine { text, tone }
 }
 
 /// What a menu entry does. The view maps each to an action.
@@ -375,9 +368,9 @@ mod tests {
         count * 1024 * 1024
     }
 
-    fn line(snapshot: &Snapshot) -> (String, Color, bool) {
+    fn line(snapshot: &Snapshot) -> (String, StatusTone) {
         let line = status_line(snapshot);
-        (line.text, line.color, line.busy)
+        (line.text, line.tone)
     }
 
     fn labels(items: &[MenuItem]) -> Vec<&str> {
@@ -414,8 +407,7 @@ mod tests {
             line(&lsp(status)),
             (
                 "Kotlin: kotlin-lsp, installing 38% (52/137 MB)".into(),
-                Color::Default,
-                true
+                StatusTone::Muted
             )
         );
         let status = ServerStatus::Installing {
@@ -460,7 +452,7 @@ mod tests {
     fn test_starting_indexing_and_ready() {
         assert_eq!(
             line(&intellij(ServerStatus::Starting)),
-            ("Kotlin: IntelliJ, starting".into(), Color::Default, true)
+            ("Kotlin: IntelliJ, starting".into(), StatusTone::Muted)
         );
         assert_eq!(
             line(&intellij(ServerStatus::Indexing {
@@ -468,32 +460,29 @@ mod tests {
             })),
             (
                 "Kotlin: IntelliJ, indexing 12/57 modules".into(),
-                Color::Default,
-                true
+                StatusTone::Muted
             )
         );
         assert_eq!(
             line(&lsp(ServerStatus::Ready)),
-            ("Kotlin: kotlin-lsp, ready".into(), Color::Default, false)
+            ("Kotlin: kotlin-lsp, ready".into(), StatusTone::Muted)
         );
     }
 
     #[test]
-    fn test_failures_are_warnings() {
+    fn test_failures_are_errors() {
         assert_eq!(
             line(&intellij(failed("IntelliJ unlicensed"))),
             (
                 "Kotlin: IntelliJ, failed: IntelliJ unlicensed".into(),
-                Color::Warning,
-                false
+                StatusTone::Error,
             )
         );
         assert_eq!(
             line(&lsp(failed(EXPIRED_REASON))),
             (
                 "Kotlin: kotlin-lsp, server expired, update bongos".into(),
-                Color::Warning,
-                false
+                StatusTone::Error,
             )
         );
         assert_eq!(
@@ -503,8 +492,7 @@ mod tests {
             })),
             (
                 "Kotlin: no server (IntelliJ: not installed; kotlin-lsp: install failed)".into(),
-                Color::Warning,
-                false
+                StatusTone::Error,
             )
         );
     }
@@ -517,8 +505,7 @@ mod tests {
             line(&snapshot),
             (
                 "Kotlin: kotlin-lsp (fallback: IntelliJ unlicensed)".into(),
-                Color::Warning,
-                false
+                StatusTone::Warning,
             )
         );
         snapshot.status = ServerStatus::Starting;
@@ -526,10 +513,23 @@ mod tests {
             line(&snapshot),
             (
                 "Kotlin: kotlin-lsp (fallback: IntelliJ unlicensed), starting".into(),
-                Color::Warning,
-                true
+                StatusTone::Warning,
             )
         );
+    }
+
+    #[test]
+    fn test_busy_states_have_no_spinner_and_stay_muted() {
+        for status in [
+            ServerStatus::Starting,
+            ServerStatus::Indexing { label: "x".into() },
+            ServerStatus::Installing {
+                done: 1,
+                total: None,
+            },
+        ] {
+            assert_eq!(status_line(&lsp(status)).tone, StatusTone::Muted);
+        }
     }
 
     #[test]

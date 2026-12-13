@@ -21,12 +21,12 @@ use project::{
     project_settings::ProjectSettings, trusted_worktrees::TrustedWorktrees,
 };
 use settings::{Settings as _, SettingsStore};
-use ui::{
-    ContextMenu, ContextMenuEntry, Indicator, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
-};
+use ui::{ContextMenu, ContextMenuEntry, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 
 use util::{ResultExt, paths::PathExt, rel_path::RelPath};
-use workspace::{StatusItemView, ToggleWorktreeSecurity, Workspace};
+use workspace::{
+    STATUS_ITEM_PADDING, StatusItemView, StatusText, StatusTone, ToggleWorktreeSecurity, Workspace,
+};
 
 use crate::lsp_log_view;
 
@@ -1300,12 +1300,86 @@ impl StatusItemView for LspButton {
             settings.global_lsp_settings.get_or_insert_default().button = Some(false);
         }))
     }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        self.shown(self.is_restricted(cx), cx)
+    }
 }
 
-impl Render for LspButton {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl ui::IntoElement {
-        let is_restricted = self
-            .server_state
+/// What the button says about the language servers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LspState {
+    Restricted,
+    Errors,
+    Warnings,
+    Notifications,
+    Operational,
+}
+
+impl LspState {
+    fn of(
+        is_restricted: bool,
+        has_errors: bool,
+        has_warnings: bool,
+        has_other_notifications: bool,
+    ) -> Self {
+        if is_restricted {
+            Self::Restricted
+        } else if has_errors {
+            Self::Errors
+        } else if has_warnings {
+            Self::Warnings
+        } else if has_other_notifications {
+            Self::Notifications
+        } else {
+            Self::Operational
+        }
+    }
+
+    /// The description in the button's tooltip.
+    fn description(self) -> &'static str {
+        match self {
+            Self::Restricted => "Restricted Mode",
+            Self::Errors => "Server with errors",
+            Self::Warnings => "Server with warnings",
+            Self::Notifications => "Server with notifications",
+            Self::Operational => "All Servers Operational",
+        }
+    }
+
+    /// The words shown beside the bolt, or `None` when all servers are fine.
+    fn words(self) -> Option<&'static str> {
+        match self {
+            Self::Operational => None,
+            _ => Some(self.description()),
+        }
+    }
+}
+
+/// The tone of the words of `state`; `None` when there are no words.
+fn tone_of(state: LspState) -> Option<StatusTone> {
+    match state {
+        LspState::Restricted | LspState::Warnings => Some(StatusTone::Warning),
+        LspState::Errors => Some(StatusTone::Error),
+        LspState::Notifications => Some(StatusTone::Info),
+        LspState::Operational => None,
+    }
+}
+
+/// The words beside the bolt in their tone, or `None` when there are none.
+fn state_text(state: LspState) -> Option<StatusText> {
+    Some(StatusText::new(state.words()?, tone_of(state)?))
+}
+
+/// Whether the button draws anything: in restricted mode always, otherwise only while there are
+/// language servers and a menu to open.
+fn is_button_shown(is_restricted: bool, has_servers: bool, has_menu: bool) -> bool {
+    is_restricted || (has_servers && has_menu)
+}
+
+impl LspButton {
+    fn is_restricted(&self, cx: &App) -> bool {
+        self.server_state
             .read(cx)
             .workspace
             .upgrade()
@@ -1313,11 +1387,23 @@ impl Render for LspButton {
                 let worktree_store = workspace.read(cx).project().read(cx).worktree_store();
                 TrustedWorktrees::has_restricted_worktrees(&worktree_store, cx)
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
+    }
 
-        if !is_restricted
-            && (self.server_state.read(cx).language_servers.is_empty() || self.lsp_menu.is_none())
-        {
+    fn shown(&self, is_restricted: bool, cx: &App) -> bool {
+        is_button_shown(
+            is_restricted,
+            !self.server_state.read(cx).language_servers.is_empty(),
+            self.lsp_menu.is_some(),
+        )
+    }
+}
+
+impl Render for LspButton {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl ui::IntoElement {
+        let is_restricted = self.is_restricted(cx);
+
+        if !self.shown(is_restricted, cx) {
             return div().hidden();
         }
 
@@ -1347,62 +1433,146 @@ impl Render for LspButton {
             }
         }
 
-        let (indicator, description) = if is_restricted {
-            (
-                Some(Indicator::dot().color(Color::Warning)),
-                "Restricted Mode",
-            )
-        } else if has_errors {
-            (
-                Some(Indicator::dot().color(Color::Error)),
-                "Server with errors",
-            )
-        } else if has_warnings {
-            (
-                Some(Indicator::dot().color(Color::Warning)),
-                "Server with warnings",
-            )
-        } else if has_other_notifications {
-            (
-                Some(Indicator::dot().color(Color::Modified)),
-                "Server with notifications",
-            )
-        } else {
-            (None, "All Servers Operational")
-        };
+        let lsp_state = LspState::of(
+            is_restricted,
+            has_errors,
+            has_warnings,
+            has_other_notifications,
+        );
+        let description = lsp_state.description();
 
         let lsp_button = cx.weak_entity();
 
         div().child(
-            PopoverMenu::new("lsp-tool")
-                .on_open(Rc::new(move |_window, cx| {
-                    let copilot_enabled = all_language_settings(None, cx).edit_predictions.provider
-                        == EditPredictionProvider::Copilot;
-                    telemetry::event!(
-                        "Toolbar Menu Opened",
-                        name = "Language Servers",
-                        copilot_enabled,
-                        is_via_ssh,
-                    );
-                }))
-                .menu(move |_, cx| {
-                    lsp_button
-                        .read_with(cx, |lsp_button, _| lsp_button.lsp_menu.clone())
-                        .ok()
-                        .flatten()
-                })
-                .anchor(Anchor::BottomLeft)
-                .with_handle(self.popover_menu_handle.clone())
-                .trigger_with_tooltip(
-                    IconButton::new("zed-lsp-tool-button", IconName::BoltOutlined)
-                        .when_some(indicator, IconButton::indicator)
-                        .icon_size(IconSize::Small)
-                        .when(is_restricted, |s| s.icon_color(Color::Warning))
-                        .indicator_border_color(Some(cx.theme().colors().status_bar_background)),
-                    move |_window, cx| {
-                        Tooltip::with_meta("Language Servers", Some(&ToggleMenu), description, cx)
-                    },
-                ),
+            h_flex()
+                .child(
+                    PopoverMenu::new("lsp-tool")
+                        .on_open(Rc::new(move |_window, cx| {
+                            let copilot_enabled =
+                                all_language_settings(None, cx).edit_predictions.provider
+                                    == EditPredictionProvider::Copilot;
+                            telemetry::event!(
+                                "Toolbar Menu Opened",
+                                name = "Language Servers",
+                                copilot_enabled,
+                                is_via_ssh,
+                            );
+                        }))
+                        .menu(move |_, cx| {
+                            lsp_button
+                                .read_with(cx, |lsp_button, _| lsp_button.lsp_menu.clone())
+                                .ok()
+                                .flatten()
+                        })
+                        .anchor(Anchor::BottomLeft)
+                        .with_handle(self.popover_menu_handle.clone())
+                        .trigger_with_tooltip(
+                            IconButton::new("zed-lsp-tool-button", IconName::BoltOutlined)
+                                .icon_size(IconSize::Small)
+                                .when(is_restricted, |s| s.icon_color(Color::Warning)),
+                            move |_window, cx| {
+                                Tooltip::with_meta(
+                                    "Language Servers",
+                                    Some(&ToggleMenu),
+                                    description,
+                                    cx,
+                                )
+                            },
+                        ),
+                )
+                .when_some(state_text(lsp_state), |this, text| {
+                    this.child(
+                        div()
+                            .min_w_0()
+                            .pr(STATUS_ITEM_PADDING)
+                            .debug_selector(|| "lsp-state-words".to_string())
+                            .child(text),
+                    )
+                }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [LspState; 5] = [
+        LspState::Restricted,
+        LspState::Errors,
+        LspState::Warnings,
+        LspState::Notifications,
+        LspState::Operational,
+    ];
+
+    #[test]
+    fn state_follows_the_order_restricted_errors_warnings_notifications() {
+        assert_eq!(LspState::of(true, true, true, true), LspState::Restricted);
+        assert_eq!(LspState::of(false, true, true, true), LspState::Errors);
+        assert_eq!(LspState::of(false, false, true, true), LspState::Warnings);
+        assert_eq!(
+            LspState::of(false, false, false, true),
+            LspState::Notifications
+        );
+        assert_eq!(
+            LspState::of(false, false, false, false),
+            LspState::Operational
+        );
+    }
+
+    #[test]
+    fn each_state_has_its_words_and_tone() {
+        let expected = [
+            (LspState::Restricted, "Restricted Mode", StatusTone::Warning),
+            (LspState::Errors, "Server with errors", StatusTone::Error),
+            (
+                LspState::Warnings,
+                "Server with warnings",
+                StatusTone::Warning,
+            ),
+            (
+                LspState::Notifications,
+                "Server with notifications",
+                StatusTone::Info,
+            ),
+        ];
+        for (state, words, tone) in expected {
+            assert_eq!(state.words(), Some(words), "{state:?}");
+            assert_eq!(tone_of(state), Some(tone), "{state:?}");
+            let text = state_text(state).expect("words in a tone");
+            assert_eq!(text.text(), words);
+            assert_eq!(text.segments().len(), 1);
+            assert_eq!(text.segments()[0].1, tone);
+        }
+    }
+
+    #[test]
+    fn all_servers_fine_shows_no_words() {
+        assert_eq!(LspState::Operational.words(), None);
+        assert_eq!(tone_of(LspState::Operational), None);
+        assert_eq!(state_text(LspState::Operational), None);
+        assert_eq!(
+            LspState::Operational.description(),
+            "All Servers Operational",
+            "the tooltip keeps its description"
+        );
+    }
+
+    #[test]
+    fn the_words_are_the_tooltip_description() {
+        for state in ALL {
+            if let Some(words) = state.words() {
+                assert_eq!(words, state.description());
+            }
+        }
+    }
+
+    #[test]
+    fn the_button_is_shown_only_with_servers_and_a_menu_or_when_restricted() {
+        assert!(is_button_shown(true, false, false));
+        assert!(is_button_shown(false, true, true));
+        assert!(!is_button_shown(false, true, false));
+        assert!(!is_button_shown(false, false, true));
+        assert!(!is_button_shown(false, false, false));
     }
 }

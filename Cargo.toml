@@ -239,6 +239,8 @@ members = [
     "crates/bongos_review",
     "crates/bongos_review_model",
     "crates/bongos_scratch_model",
+    "crates/bongos_setup",
+    "crates/bongos_setup_model",
     "crates/bongos_server",
     "crates/bongos_server_model",
     "crates/bongos_minibuffer",
@@ -276,6 +278,8 @@ members = [
     "crates/bongos_pools_model",
     "crates/bongos_project_profile",
     "crates/bongos_project_profile_model",
+    "crates/bongos_suggest",
+    "crates/bongos_suggest_model",
     "crates/bongos_supervision",
     "crates/bongos_supervision_model",
     "crates/bongos_wait_graph",
@@ -560,6 +564,8 @@ bongos_query_replace_model = { path = "crates/bongos_query_replace_model" }
 bongos_review = { path = "crates/bongos_review" }
 bongos_review_model = { path = "crates/bongos_review_model" }
 bongos_scratch_model = { path = "crates/bongos_scratch_model" }
+bongos_setup = { path = "crates/bongos_setup" }
+bongos_setup_model = { path = "crates/bongos_setup_model" }
 bongos_server = { path = "crates/bongos_server" }
 bongos_server_model = { path = "crates/bongos_server_model" }
 bongos_minibuffer = { path = "crates/bongos_minibuffer" }
@@ -596,6 +602,8 @@ bongos_pools = { path = "crates/bongos_pools" }
 bongos_pools_model = { path = "crates/bongos_pools_model" }
 bongos_project_profile = { path = "crates/bongos_project_profile" }
 bongos_project_profile_model = { path = "crates/bongos_project_profile_model" }
+bongos_suggest = { path = "crates/bongos_suggest" }
+bongos_suggest_model = { path = "crates/bongos_suggest_model" }
 bongos_supervision = { path = "crates/bongos_supervision" }
 bongos_supervision_model = { path = "crates/bongos_supervision_model" }
 bongos_wait_graph = { path = "crates/bongos_wait_graph" }

@@ -382,6 +382,13 @@ impl RowChipsSource for ChecksChips {
             _ => Vec::new(),
         }
     }
+
+    fn badges(&self, task_id: &str, _cx: &App) -> Vec<ui::Badge> {
+        match self.0.unsatisfied(task_id) {
+            Some(count) if count > 0 => vec![ui::Badge::checks(count as u64)],
+            _ => Vec::new(),
+        }
+    }
 }
 
 struct GlobalHolds {

@@ -3,8 +3,8 @@
 //! opens the call log.
 
 use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div};
-use ui::{Button, ButtonCommon as _, Clickable as _, LabelSize, Tooltip, prelude::*};
-use workspace::{ItemHandle, StatusItemView};
+use ui::{ButtonCommon as _, Clickable as _, Tooltip, prelude::*};
+use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone, status_button};
 
 use crate::log_view::ShowLog;
 use crate::server::{McpService, ServerStatus};
@@ -75,16 +75,17 @@ impl Render for McpStatus {
         let Some(shown) = self.text(cx) else {
             return div().hidden().into_any_element();
         };
-        let mut button = Button::new("mcp-status", shown.text)
-            .label_size(LabelSize::Small)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowLog), cx));
-        if shown.is_error {
-            button = button.color(Color::Error);
-        }
-        button = match shown.tooltip {
-            Some(reason) => button.tooltip(Tooltip::text(reason)),
-            None => button.tooltip(Tooltip::text("Show the MCP call log")),
+        let tone = if shown.is_error {
+            StatusTone::Error
+        } else {
+            StatusTone::Muted
         };
+        let tooltip = shown
+            .tooltip
+            .unwrap_or_else(|| "Show the MCP call log".to_string());
+        let button = status_button("mcp-status", StatusText::new(shown.text, tone))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowLog), cx))
+            .tooltip(Tooltip::text(tooltip));
         div().child(button).into_any_element()
     }
 }
@@ -96,6 +97,10 @@ impl StatusItemView for McpStatus {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        self.text(cx).is_some()
     }
 
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
@@ -186,6 +191,7 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(item.read_with(cx, |item, cx| item.text(cx)), None);
+        assert!(!item.read_with(cx, |item, cx| item.is_shown(cx)));
 
         // No store, so enabling the server leaves it down with a reason.
         cx.update(|cx| {
@@ -197,6 +203,7 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert!(notified.load(Ordering::SeqCst) > 0);
+        assert!(item.read_with(cx, |item, cx| item.is_shown(cx)));
         let shown = item.read_with(cx, |item, cx| item.text(cx)).unwrap();
         assert_eq!(shown.text, "MCP down");
         assert!(shown.is_error && shown.tooltip.is_some());
