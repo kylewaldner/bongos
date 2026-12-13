@@ -1,0 +1,370 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::Result;
+use bongos_project_repo::{
+    AuthoritySystem, EngineEnvironment, HandoffSide, LandingRoute, LocalAuthority, Location,
+    Missing, RefreshReport, RepositoryLocations, SharedLocks, SharedWrites, StateApplyHooks,
+};
+use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance};
+use gpui::{Task, TestAppContext};
+use parking_lot::Mutex;
+use tempfile::TempDir;
+
+use crate::checkout::{
+    CHECKOUT_CACHES_DIR, CheckoutReader, CheckoutRequest, NEEDS_LOCATION_RECORD,
+    NOT_READY_EXIT_CODE, RemoteProbe, check_readiness, checkout_cache_dir, parse_project_file,
+    prepare_checkout,
+};
+use crate::open_host_writer;
+
+const GITHUB_PROJECT: &str = r#"
+id = "p-1"
+title = "Invoicing"
+
+[authority]
+system = "github"
+handoff = 1
+remote = "origin"
+"#;
+
+const LOCAL_PROJECT: &str = r#"
+id = "p-1"
+title = "Invoicing"
+"#;
+
+/// A checkout whose `main` holds `text` as its project file.
+struct FakeReader(&'static str);
+
+impl CheckoutReader for FakeReader {
+    fn main_project_file(&self, _checkout: &Path) -> Task<Result<String>> {
+        Task::ready(Ok(self.0.to_string()))
+    }
+}
+
+/// A remote that answers `answer`, and remembers each remote it was asked about.
+struct FakeProbe {
+    answer: Result<(), String>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl FakeProbe {
+    fn reachable() -> Self {
+        Self {
+            answer: Ok(()),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn unreachable() -> Self {
+        Self {
+            answer: Err("the remote could not be reached".to_string()),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl RemoteProbe for FakeProbe {
+    fn reach(&self, _checkout: &Path, remote: &str) -> Task<Result<(), String>> {
+        self.asked.lock().push(remote.to_string());
+        Task::ready(self.answer.clone())
+    }
+}
+
+/// A fresh runner: an empty state directory and a checkout, each in its own temporary folder.
+struct Runner {
+    _root: TempDir,
+    state_dir: PathBuf,
+    checkout: PathBuf,
+}
+
+impl Runner {
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let state_dir = root.path().join("state");
+        let checkout = root.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        Self {
+            state_dir,
+            checkout: std::fs::canonicalize(&checkout).unwrap(),
+            _root: root,
+        }
+    }
+
+    fn request(&self) -> CheckoutRequest {
+        CheckoutRequest {
+            checkout: self.checkout.clone(),
+            state_dir: self.state_dir.clone(),
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_github_checkout_on_an_empty_runner_starts_and_makes_its_cache(
+    _cx: &mut TestAppContext,
+) {
+    let runner = Runner::new();
+    assert!(!runner.state_dir.exists());
+    let probe = FakeProbe::reachable();
+
+    let prepared = prepare_checkout(&runner.request(), &FakeReader(GITHUB_PROJECT), &probe)
+        .await
+        .unwrap();
+
+    let cache = checkout_cache_dir(&runner.state_dir, &runner.checkout);
+    assert!(cache.starts_with(runner.state_dir.join(CHECKOUT_CACHES_DIR)));
+    assert_eq!(prepared.cache_dir.as_ref(), Some(&cache));
+    assert_eq!(prepared.project_id, "p-1");
+    assert_eq!(prepared.authority.system, "github");
+    assert_eq!(prepared.location.repository, runner.checkout);
+    assert!(prepared.location.state.starts_with(&cache));
+    for dir in [
+        &cache,
+        &prepared.location.state,
+        &prepared.location.working_copies,
+        &prepared.location.files,
+    ] {
+        assert!(dir.is_dir(), "{} was not made", dir.display());
+    }
+    assert_eq!(*probe.asked.lock(), vec!["origin".to_string()]);
+    // The engine opens its project from the cache's own record, not a per-machine one.
+    assert!(prepared.record.starts_with(&cache));
+    let record = RepositoryLocations::load(&prepared.record).unwrap();
+    assert_eq!(record.locations(), std::slice::from_ref(&prepared.location));
+    assert!(!runner.request().machine_record().exists());
+
+    // A second start finds the same cache and the same one-location record.
+    let again = prepare_checkout(&runner.request(), &FakeReader(GITHUB_PROJECT), &probe)
+        .await
+        .unwrap();
+    assert_eq!(again, prepared);
+    let record = RepositoryLocations::load(&again.record).unwrap();
+    assert_eq!(record.locations().len(), 1);
+}
+
+#[gpui::test]
+async fn a_local_checkout_without_a_location_record_is_refused(_cx: &mut TestAppContext) {
+    let runner = Runner::new();
+    let probe = FakeProbe::reachable();
+
+    let exit = prepare_checkout(&runner.request(), &FakeReader(LOCAL_PROJECT), &probe)
+        .await
+        .unwrap_err();
+
+    assert_eq!(exit.code, NOT_READY_EXIT_CODE);
+    assert_eq!(exit.lines.len(), 1);
+    assert!(exit.lines[0].contains(NEEDS_LOCATION_RECORD), "{exit:?}");
+    assert!(
+        exit.lines[0].starts_with("cannot run project p-1 under local authority: "),
+        "{exit:?}"
+    );
+    assert!(probe.asked.lock().is_empty());
+    assert!(!runner.state_dir.join(CHECKOUT_CACHES_DIR).exists());
+}
+
+#[gpui::test]
+async fn a_local_checkout_with_a_location_record_opens_the_recorded_location(
+    _cx: &mut TestAppContext,
+) {
+    let runner = Runner::new();
+    let recorded = Location {
+        id: "p-1".to_string(),
+        folder: runner.checkout.clone(),
+        repository: runner.checkout.clone(),
+        working_copies: runner.state_dir.join("wc"),
+        state: runner.state_dir.join("st"),
+        files: runner.state_dir.join("files"),
+        remote: None,
+        converted_from: None,
+    };
+    let machine = runner.request().machine_record();
+    RepositoryLocations::load(&machine)
+        .unwrap()
+        .record(recorded.clone())
+        .unwrap();
+
+    let prepared = prepare_checkout(
+        &runner.request(),
+        &FakeReader(LOCAL_PROJECT),
+        &FakeProbe::reachable(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(prepared.location, recorded);
+    assert_eq!(prepared.record, machine);
+    assert_eq!(prepared.cache_dir, None);
+}
+
+#[gpui::test]
+async fn an_unreachable_remote_at_start_is_a_not_ready_exit(_cx: &mut TestAppContext) {
+    let runner = Runner::new();
+
+    let exit = prepare_checkout(
+        &runner.request(),
+        &FakeReader(GITHUB_PROJECT),
+        &FakeProbe::unreachable(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(exit.code, NOT_READY_EXIT_CODE);
+    assert_eq!(exit.lines.len(), 1);
+    assert!(exit.lines[0].contains("remote unreachable"), "{exit:?}");
+    assert!(exit.lines[0].contains("`origin`"), "{exit:?}");
+    assert!(!runner.state_dir.join(CHECKOUT_CACHES_DIR).exists());
+}
+
+#[gpui::test]
+async fn a_checkout_that_cannot_be_read_is_a_plain_failure(_cx: &mut TestAppContext) {
+    let runner = Runner::new();
+
+    let exit = prepare_checkout(
+        &runner.request(),
+        &FakeReader("title = \"no id\""),
+        &FakeProbe::reachable(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_ne!(exit.code, NOT_READY_EXIT_CODE);
+    assert!(exit.lines[0].contains("names no project id"), "{exit:?}");
+}
+
+#[test]
+fn the_authority_comes_only_from_the_project_file() {
+    let (id, authority) = parse_project_file(GITHUB_PROJECT).unwrap();
+    assert_eq!(id, "p-1");
+    assert_eq!(authority.system, "github");
+    assert_eq!(authority.remote.as_deref(), Some("origin"));
+    let (_, local) = parse_project_file(LOCAL_PROJECT).unwrap();
+    assert_eq!(local, AuthorityRecord::default());
+}
+
+/// A `github` system that lacks `missing`; the rest is the local system's.
+struct Lacking {
+    local: LocalAuthority,
+    missing: Vec<Missing>,
+}
+
+impl Lacking {
+    fn new(missing: Vec<Missing>) -> Arc<dyn AuthoritySystem> {
+        let record = AuthorityRecord {
+            system: "github".to_string(),
+            remote: Some("origin".to_string()),
+            ..AuthorityRecord::default()
+        };
+        Arc::new(Self {
+            local: LocalAuthority::new(EngineId::new("engine-a").unwrap(), record),
+            missing,
+        })
+    }
+}
+
+impl AuthoritySystem for Lacking {
+    fn engine_id(&self) -> &EngineId {
+        self.local.engine_id()
+    }
+
+    fn record(&self) -> &AuthorityRecord {
+        self.local.record()
+    }
+
+    fn sentence(&self) -> String {
+        "kept on a remote".to_string()
+    }
+
+    fn shared(&self) -> SharedWrites {
+        self.local.shared()
+    }
+
+    fn landing(&self) -> LandingRoute {
+        self.local.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> Provenance {
+        self.local.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(&self, _env: &EngineEnvironment) -> Task<Vec<Missing>> {
+        Task::ready(self.missing.clone())
+    }
+
+    fn refresh(&self) -> Task<Result<RefreshReport>> {
+        self.local.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn HandoffSide> {
+        self.local.handoff()
+    }
+}
+
+#[gpui::test]
+async fn a_missing_credential_is_one_not_ready_line_naming_it(_cx: &mut TestAppContext) {
+    let system = Lacking::new(vec![
+        Missing {
+            what: "no credential can write refs/bongos on remote `origin`".to_string(),
+            fix: "give this engine a credential that may push to refs/bongos/".to_string(),
+        },
+        Missing {
+            what: "the only credential is GITHUB_TOKEN".to_string(),
+            fix: "give the job a personal-access token".to_string(),
+        },
+    ]);
+
+    let exit = check_readiness("p-1", system, &EngineEnvironment::default())
+        .await
+        .unwrap_err();
+
+    assert_eq!(exit.code, NOT_READY_EXIT_CODE);
+    assert_eq!(exit.lines.len(), 2);
+    assert!(
+        exit.lines[0].starts_with(
+            "cannot run project p-1 under github authority: no credential can write \
+             refs/bongos on remote `origin`"
+        ),
+        "{exit:?}"
+    );
+    assert!(exit.lines[1].contains("GITHUB_TOKEN"), "{exit:?}");
+}
+
+#[gpui::test]
+async fn a_system_that_lacks_nothing_lets_the_engine_start(_cx: &mut TestAppContext) {
+    let system = Lacking::new(Vec::new());
+    check_readiness("p-1", system, &EngineEnvironment::default())
+        .await
+        .unwrap();
+}
+
+#[gpui::test]
+async fn a_second_engine_on_the_same_checkout_is_refused_by_the_host_lock(
+    _cx: &mut TestAppContext,
+) {
+    let runner = Runner::new();
+    let probe = FakeProbe::reachable();
+    let first = prepare_checkout(&runner.request(), &FakeReader(GITHUB_PROJECT), &probe)
+        .await
+        .unwrap();
+    let second = prepare_checkout(&runner.request(), &FakeReader(GITHUB_PROJECT), &probe)
+        .await
+        .unwrap();
+    assert_eq!(first.location, second.location);
+
+    let hooks = StateApplyHooks::new();
+    let held = open_host_writer(&first.location, &hooks).unwrap();
+    let refused = open_host_writer(&second.location, &hooks)
+        .err()
+        .expect("the second engine is refused while the first holds the lock");
+    assert!(refused.contains("already running"), "{refused}");
+
+    drop(held);
+    open_host_writer(&second.location, &hooks).unwrap();
+}

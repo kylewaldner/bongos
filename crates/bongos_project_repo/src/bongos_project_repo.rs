@@ -67,10 +67,10 @@ pub use approval_audit::{
 pub use authority::{
     AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityFactory, AuthorityOpen,
     AuthoritySystem, AuthoritySystems, BackupMode, Decision, EngineEnvironment, FetchedMain, Fresh,
-    HandoffBundle, HandoffSide, LandingRoute, LedgerAppend, LocalAuthority, Missing,
-    REMOTE_REFS_BACKUP_OFF, RecordWrite, RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard,
+    HandoffBundle, HandoffSide, LOCAL_RECORD_PREFIX, LandingRoute, LedgerAppend, LocalAuthority,
+    Missing, REMOTE_REFS_BACKUP_OFF, RecordWrite, RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard,
     RemoteMain, RemoteRestore, RetryWaiter, SharedLocks, SharedState, SharedWrites, StateError,
-    SwapOutcome, Swapped, Versioned, WeakProjectRepo, swap_with_retry,
+    SwapOutcome, Swapped, Versioned, WeakProjectRepo, local_record_key, swap_with_retry,
 };
 pub use authority_settings::{
     AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,
@@ -126,7 +126,7 @@ pub use landing_checks::{
 };
 pub use listing::{AmendedBy, ChangeListing, ListedChange};
 pub use loader::{LoadedProject, StateHandle, load_definition_tree};
-pub use locations::{Location, LocationError, RepositoryLocations};
+pub use locations::{LOCATIONS_FILE, Location, LocationError, RepositoryLocations};
 pub use master::{
     Adoption, HistoryKind, HistoryRow, MasterStatus, NOT_A_LANDING, OutsideChange, Recovery,
     Resolved, SplitMaster, SplitResolution, UNAPPROVED_OUTSIDE_CHANGE,

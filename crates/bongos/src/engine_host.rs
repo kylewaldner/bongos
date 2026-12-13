@@ -9,19 +9,29 @@
 //! [`bongos_engine_host::ReadModes`]): it opens the project's store for reading only, never as
 //! the writer, prints what the mode returns on stdout and exits. Exit codes: 0 done, 1 a setting
 //! is off or the project cannot be read, 2 no read mode of that name is registered.
+//!
+//! `bongos --engine-host --checkout <path>` starts the same host from a checkout of the project's
+//! repository instead of a project id (see [`run_checkout`]). It exits with
+//! [`NOT_READY_EXIT_CODE`] (3), one line per missing thing on standard error, when the project
+//! cannot run under the authority its checkout's `main` names.
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{process, rc::Rc, sync::Arc};
 
 use anyhow::anyhow;
+use bongos_engine_host::checkout::{
+    self, CheckoutExit, CheckoutRequest, GitCheckoutReader, GitRemoteProbe, NOT_READY_EXIT_CODE,
+    REMOTE_PROBE_TIMEOUT, prepare_checkout,
+};
 use bongos_engine_host::{
     ClientOptions, EngineHostProcess, HostProcessOptions, ReadExit, ReadModes, ReadProject,
     host_log_path, take_host_writer,
 };
 use bongos_lanes::LanesSettings;
 use bongos_project_repo::{
-    ClientKind, Location, RepositoryLocations, StateApplyHooks, StateStore, StateWriter,
+    AuthoritySettings, ClientKind, Git, Location, RepositoryLocations, StateApplyHooks, StateStore,
+    StateWriter,
 };
 use bongos_work::{OpenedProject, ProjectOpening};
 use fs::{Fs, RealFs};
@@ -148,54 +158,138 @@ pub(crate) fn start(
     }
 }
 
-/// Starts the engine host for `project_id` and never returns. `custom_data_dir` says the data
-/// directory was given with `--user-data-dir`.
-pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
+/// The paths and the version, before the headless app is made.
+fn init_process() -> AppVersion {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
         fail(1, format!("cannot create directories: {file_errors:?}"));
     }
     let app_commit_sha =
         option_env!("ZED_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));
-    let app_version = AppVersion::load(
+    AppVersion::load(
         env!("CARGO_PKG_VERSION"),
         option_env!("ZED_BUILD_ID"),
         app_commit_sha,
-    );
+    )
+}
 
+/// Initializes the parts of the app the engine needs. `locations` is the record of project
+/// locations work opens its projects from.
+fn init_engine(
+    app_db: db::AppDatabase,
+    app_version: AppVersion,
+    fs: Arc<RealFs>,
+    locations: Option<PathBuf>,
+    custom_data_dir: bool,
+    cx: &mut App,
+) {
+    cx.set_global(app_db);
+    release_channel::init(app_version, cx);
+    settings::init(cx);
+    load_user_settings(cx);
+    <dyn Fs>::set_global(fs.clone(), cx);
+    bongos_approvals::watch(cx);
+    let mut dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
+    dirs.locations = locations;
+    bongos_work::init(fs, dirs, cx);
+    bongos_workflow::init(cx);
+    // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`), so
+    // their outcome reports go to the engine that runs them.
+    bongos_mcp::init_headless(
+        bongos_mcp::McpDirs {
+            data_dir: paths::data_dir().clone(),
+            custom_data_dir,
+        },
+        cx,
+    );
+    bongos_checks::init(cx);
+    bongos_lanes::init(cx);
+    bongos_graph::init(cx);
+    bongos_pools::init(cx);
+    bongos_project_profile::init(cx);
+    bongos_unattended::init(cx);
+    bongos_supervision::init(cx);
+    bongos_supervision::init_writer(false, cx);
+    bongos_engine_host::init(cx);
+}
+
+/// Ends the start from a checkout: each line on standard error, then the exit code.
+fn exit_checkout(exit: CheckoutExit) -> ! {
+    for line in &exit.lines {
+        eprintln!("{line}");
+    }
+    process::exit(exit.code)
+}
+
+/// `bongos --engine-host --checkout <path>`: starts the engine host of the project in the
+/// checkout at `checkout` and never returns. The checkout's `main` says the project's authority;
+/// what it lacks ends the process with [`NOT_READY_EXIT_CODE`] before any work is taken (see
+/// [`bongos_engine_host::checkout`]). `custom_data_dir` says the data directory was given with
+/// `--user-data-dir`.
+pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
+    let app_version = init_process();
+    let app = gpui_platform::headless();
+    let executor = app.background_executor();
+    let git = match Git::locate() {
+        Ok(git) => git,
+        Err(error) => fail(1, error),
+    };
+    let request = CheckoutRequest {
+        checkout,
+        state_dir: paths::state_dir().clone(),
+    };
+    let reader = GitCheckoutReader {
+        git: git.clone(),
+        executor: executor.clone(),
+    };
+    let probe = GitRemoteProbe {
+        git,
+        executor: executor.clone(),
+        timeout: REMOTE_PROBE_TIMEOUT,
+    };
+    let prepared = match executor.block_on(prepare_checkout(&request, &reader, &probe)) {
+        Ok(prepared) => prepared,
+        Err(exit) => exit_checkout(exit),
+    };
+    let app_db = db::AppDatabase::new();
+    let fs = Arc::new(RealFs::new(None, executor));
+
+    app.run(move |cx| {
+        init_engine(
+            app_db,
+            app_version,
+            fs,
+            Some(prepared.record.clone()),
+            custom_data_dir,
+            cx,
+        );
+        bongos_authority::init(cx);
+        if let Some(message) = first_setting_off(cx) {
+            fail(1, message);
+        }
+        host(prepared.location.clone(), Some(prepared.authority.system.clone()), cx);
+    });
+    process::exit(0)
+}
+
+/// Starts the engine host for `project_id` and never returns. `custom_data_dir` says the data
+/// directory was given with `--user-data-dir`.
+pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
+    let app_version = init_process();
     let app = gpui_platform::headless();
     let app_db = db::AppDatabase::new();
     let fs = Arc::new(RealFs::new(None, app.background_executor()));
 
     app.run(move |cx| {
-        cx.set_global(app_db);
-        release_channel::init(app_version, cx);
-        settings::init(cx);
-        load_user_settings(cx);
-        <dyn Fs>::set_global(fs.clone(), cx);
-        bongos_approvals::watch(cx);
-        let dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
-        let locations = dirs.locations.clone();
-        bongos_work::init(fs, dirs, cx);
-        bongos_workflow::init(cx);
-        // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`), so
-        // their outcome reports go to the engine that runs them.
-        bongos_mcp::init_headless(
-            bongos_mcp::McpDirs {
-                data_dir: paths::data_dir().clone(),
-                custom_data_dir,
-            },
+        let locations = Some(bongos_project_repo::RepositoryLocations::default_path());
+        init_engine(
+            app_db,
+            app_version,
+            fs,
+            locations.clone(),
+            custom_data_dir,
             cx,
         );
-        bongos_checks::init(cx);
-        bongos_lanes::init(cx);
-        bongos_graph::init(cx);
-        bongos_pools::init(cx);
-        bongos_project_profile::init(cx);
-        bongos_unattended::init(cx);
-        bongos_supervision::init(cx);
-        bongos_supervision::init_writer(false, cx);
-        bongos_engine_host::init(cx);
 
         match start(&project_id, mode, locations.as_deref(), cx) {
             Err(exit) => exit.exit(),
@@ -203,7 +297,10 @@ pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
                 println!("engine host ready");
                 process::exit(0);
             }
-            Ok(Started::Host) => host(&project_id, locations.as_deref(), cx),
+            Ok(Started::Host) => match find_location(&project_id, locations.as_deref()) {
+                Ok(location) => host(location, None, cx),
+                Err(exit) => exit.exit(),
+            },
             Ok(Started::Read(running)) => cx
                 .spawn(async move |_| match running.await {
                     Ok(output) => {
@@ -334,19 +431,19 @@ pub(crate) fn find_location(project_id: &str, locations: Option<&Path>) -> Resul
         .ok_or_else(|| Exit::new(1, format!("no project repository {project_id} is known")))
 }
 
-/// Becomes the engine host of `project_id`: takes its writer (or exits when another live process
-/// holds it), opens only that project, and serves it once it is open.
-fn host(project_id: &str, locations: Option<&Path>, cx: &mut App) {
+/// Becomes the engine host of the project at `location`: takes its writer (or exits when another
+/// live process holds it), opens only that project, and serves it once it is open. Started from a
+/// checkout (`checkout` names the authority system of its `main`), it first opens the project's
+/// authority system and serves only once that system lacks nothing.
+fn host(location: Location, checkout: Option<String>, cx: &mut App) {
+    let project_id = location.id.clone();
+    let project_id = project_id.as_str();
     init_log(project_id, cx);
     init_agent_health(cx);
     log::info!(
         "engine host of {project_id} starting (pid {})",
         process::id()
     );
-    let location = match find_location(project_id, locations) {
-        Ok(location) => location,
-        Err(exit) => exit.exit(),
-    };
     // After every feature registered its state hooks: opening the writer seals them. A window
     // that holds the writer is asked to hand it over; this waits (blocking) until it lets go.
     let start_timeout = LanesSettings::get_global(cx).host.start_timeout;
@@ -390,7 +487,10 @@ fn host(project_id: &str, locations: Option<&Path>, cx: &mut App) {
             if repo.location().id != id {
                 return;
             }
-            serve(repo, cx);
+            match &checkout {
+                None => serve(repo, cx),
+                Some(system) => serve_when_ready(repo, system, cx),
+            }
         },
     );
     ProjectOpening::install(opener, Some(served), cx);
@@ -408,6 +508,40 @@ fn host(project_id: &str, locations: Option<&Path>, cx: &mut App) {
             log::logger().flush();
             fail(1, format!("could not open {id}"));
         }
+    })
+    .detach();
+}
+
+/// Opens the authority system of the project of a checkout (named `system` on its `main`) and
+/// asks it what this engine lacks; serves the project only when it lacks nothing, and otherwise
+/// exits with [`NOT_READY_EXIT_CODE`] and one line per missing thing, before any work is taken.
+fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &mut App) {
+    let id = repo.location().id.clone();
+    let not_ready = |exit: CheckoutExit| -> ! {
+        for line in &exit.lines {
+            log::info!("not ready: {line}");
+        }
+        log::logger().flush();
+        exit_checkout(exit)
+    };
+    let engine = match bongos_authority::engine_id::load_or_create(paths::state_dir(), |name| {
+        std::env::var(name).ok()
+    }) {
+        Ok(engine) => engine,
+        Err(error) => fail(1, format!("{error:#}")),
+    };
+    let settings = AuthoritySettings::get_global(cx).clone();
+    let opened = match repo.authority(engine, &settings) {
+        Ok(opened) => opened,
+        Err(error) => not_ready(checkout::open_refused(&id, system, &error)),
+    };
+    let env = checkout::process_environment();
+    cx.spawn(async move |cx| {
+        if let Err(exit) = checkout::check_readiness(&id, opened, &env).await {
+            not_ready(exit);
+        }
+        log::info!("{id} lacks nothing under its authority; serving it");
+        cx.update(|cx| serve(repo, cx));
     })
     .detach();
 }
