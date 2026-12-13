@@ -557,7 +557,15 @@ impl SessionHandle {
             return;
         }
         *self.core.status.borrow_mut() = status.into();
-        self.view.update(cx, |_, cx| cx.notify()).ok();
+        // The strip draws the status inside the picker, so the picker redraws too. Deferred:
+        // a refusal sets the status from inside an update of the picker.
+        self.view
+            .update(cx, |view, cx| {
+                let picker = view.picker.clone();
+                cx.defer(move |cx| picker.update(cx, |_, cx| cx.notify()));
+                cx.notify();
+            })
+            .ok();
     }
 
     /// Replaces the text of the input, which narrows the candidates as typing would.

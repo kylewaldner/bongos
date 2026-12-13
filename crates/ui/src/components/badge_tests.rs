@@ -23,6 +23,7 @@ fn badge_styles_follow_the_vocabulary(cx: &mut TestAppContext) {
             (BadgeKind::Unverified, cx.theme().status().error),
             (BadgeKind::Checks, cx.theme().colors().text_muted),
             (BadgeKind::Pr, cx.theme().status().info),
+            (BadgeKind::Preview, cx.theme().colors().text_muted),
             (BadgeKind::Inbox, cx.theme().status().info),
         ];
         assert_eq!(expected.len(), BadgeKind::ALL.len());
@@ -54,6 +55,7 @@ fn badge_labels() {
         Badge::new(BadgeKind::Unverified),
         Badge::checks(2),
         Badge::number(941),
+        Badge::new(BadgeKind::Preview),
     ]
     .iter()
     .map(|badge| badge.label().to_string())
@@ -68,7 +70,8 @@ fn badge_labels() {
             "healed",
             "unverified",
             "checks 2",
-            "941"
+            "941",
+            "preview"
         ]
     );
 }
@@ -111,7 +114,7 @@ fn draw_pill(
 }
 
 #[gpui::test]
-fn all_eight_pills_are_17px_tall(cx: &mut TestAppContext) {
+fn all_pills_are_17px_tall(cx: &mut TestAppContext) {
     let badges = [
         (Badge::new(BadgeKind::NeedsYou), "badge-needs you"),
         (Badge::new(BadgeKind::Blocked), "badge-blocked"),
@@ -121,6 +124,7 @@ fn all_eight_pills_are_17px_tall(cx: &mut TestAppContext) {
         (Badge::new(BadgeKind::Unverified), "badge-unverified"),
         (Badge::checks(2), "badge-checks 2"),
         (Badge::number(941), "badge-941"),
+        (Badge::new(BadgeKind::Preview), "badge-preview"),
     ];
     for (badge, selector) in badges {
         let bounds = draw_pill(cx, badge, selector);

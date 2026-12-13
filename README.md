@@ -1885,7 +1885,8 @@ As in Emacs, prompts open in a one-line strip at the bottom of the window, below
 instead of a centered modal: M-x (the command palette), the file finder, the tab switcher, the
 Work prompts and questions, messages (the echo area) and the hint that lists what keys can follow a
 prefix. It is on by default. The matches show in a list above the strip and focus returns where
-it was when the prompt ends.
+it was when the prompt ends. The list rises above the status bar, and the strip line shows the
+match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
 `["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name", "scratch_write_file", "scratch_overwrite"]`. Remove a name
