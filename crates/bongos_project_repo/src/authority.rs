@@ -27,6 +27,17 @@ pub const AUTHORITY_NAMESPACE: &str = "authority";
 /// its remote, so the snapshot timer and push do not run.
 pub const REMOTE_REFS_BACKUP_OFF: &str = "the state is the remote refs; nothing to back up";
 
+/// The prefix of the keys in the [`AUTHORITY_NAMESPACE`] under which a project whose shared
+/// state is written in its own transaction keeps a record of that state.
+pub const LOCAL_RECORD_PREFIX: &str = "records/";
+
+/// The key in the [`AUTHORITY_NAMESPACE`] of `state.db` that holds the record `key` of a project
+/// whose shared state is written in its own transaction: [`LOCAL_RECORD_PREFIX`] and the
+/// record's ref name.
+pub fn local_record_key(key: &RecordKey) -> String {
+    format!("{LOCAL_RECORD_PREFIX}{}", key.ref_name())
+}
+
 /// A system that owns a project's shared state.
 pub trait AuthoritySystem: Send + Sync + 'static {
     /// The engine (this machine's bongos) the system was opened for.
@@ -827,6 +838,63 @@ impl ProjectRepo {
             return Ok(None);
         };
         restore.await.map(Some)
+    }
+
+    /// Reads `keys` fresh, for a watcher: under a system that writes the shared state on a
+    /// remote ([`SharedWrites::Remote`]) from that remote through [`SharedState::read_fresh`];
+    /// under one that writes it in the project's own transaction ([`SharedWrites::InTransaction`])
+    /// from `state.db`, where each record is the string at [`local_record_key`] in the
+    /// [`AUTHORITY_NAMESPACE`] and its version is the state's generation. The system is the one
+    /// opened for the project; before one is, only a project under the local system reads (from
+    /// `state.db`), and any other is refused, so a remote record is never read from a cache.
+    pub async fn read_fresh(&self, keys: &[RecordKey]) -> Result<Fresh> {
+        let shared = match self.opened_authority() {
+            Some(system) => system.shared(),
+            None => {
+                let record = self.authority_record()?;
+                if record.system != LOCAL {
+                    bail!(
+                        "this project's authority system `{}` is not open, so its shared state \
+                         cannot be read fresh",
+                        record.system
+                    );
+                }
+                SharedWrites::InTransaction
+            }
+        };
+        match shared {
+            SharedWrites::Remote(state) => state.read_fresh(keys).await,
+            SharedWrites::InTransaction => self.read_local_records(keys),
+        }
+    }
+
+    /// The records of `keys` as `state.db` holds them (see [`Self::read_fresh`]).
+    fn read_local_records(&self, keys: &[RecordKey]) -> Result<Fresh> {
+        let Some(state) = self.state.as_ref() else {
+            bail!("the state store of {} is not open", self.location.id);
+        };
+        state.read(|read| {
+            let version = read.generation()?.to_string();
+            let kv = read.kv(AUTHORITY_NAMESPACE);
+            let mut records = HashMap::new();
+            for key in keys {
+                let Some(value) = kv.get(&local_record_key(key))? else {
+                    continue;
+                };
+                let body = match value {
+                    toml::Value::String(body) => body,
+                    other => other.to_string(),
+                };
+                records.insert(
+                    key.clone(),
+                    Versioned {
+                        version: version.clone(),
+                        body,
+                    },
+                );
+            }
+            Ok(Fresh { records })
+        })
     }
 
     /// [`Self::restore_from_authority`] with `systems`.

@@ -14,7 +14,7 @@ use crate::{
     AUTHORITY_NAMESPACE, AuthorityOpen, AuthoritySettings, AuthoritySystem, AuthoritySystems,
     Decision, EngineEnvironment, Fresh, LandingRoute, LedgerAppend, LocalAuthority, ProjectRepo,
     RecordWrite, RetryWaiter, SharedState, SharedWrites, StateError, SwapOutcome, Swapped,
-    Versioned, swap_with_retry,
+    Versioned, local_record_key, swap_with_retry,
 };
 
 fn engine() -> EngineId {
@@ -337,5 +337,143 @@ fn state_errors_say_what_happened() {
         StateError::Contention { attempts: 4 }
             .to_string()
             .contains("after 4 tries")
+    );
+}
+
+/// A system that writes the shared state on a remote, `state`; the rest is the local system's.
+struct RemoteShared {
+    local: LocalAuthority,
+    state: Arc<FakeState>,
+}
+
+impl AuthoritySystem for RemoteShared {
+    fn engine_id(&self) -> &EngineId {
+        self.local.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.local.record()
+    }
+
+    fn sentence(&self) -> String {
+        "kept on a remote".to_string()
+    }
+
+    fn shared(&self) -> SharedWrites {
+        SharedWrites::Remote(self.state.clone())
+    }
+
+    fn landing(&self) -> LandingRoute {
+        self.local.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> Provenance {
+        self.local.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<crate::Missing>> {
+        self.local.readiness(env)
+    }
+
+    fn refresh(&self) -> Task<Result<crate::RefreshReport>> {
+        self.local.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
+        self.local.handoff()
+    }
+}
+
+#[gpui::test]
+async fn read_fresh_under_a_remote_authority_reads_the_remote_not_the_store(
+    _cx: &mut TestAppContext,
+) {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    // A stale copy in the store must not be what a fresh read answers.
+    writer(&repo)
+        .transact(|tx| {
+            tx.authority_kv().put(
+                &local_record_key(&task_key()),
+                toml::Value::String("stale".to_string()),
+            )
+        })
+        .unwrap();
+    let state = Arc::new(FakeState::losing(0));
+    repo.use_authority(Arc::new(RemoteShared {
+        local: LocalAuthority::new(engine(), Default::default()),
+        state: state.clone(),
+    }));
+
+    let fresh = repo.read_fresh(&[task_key()]).await.unwrap();
+
+    assert_eq!(*state.reads.lock(), 1);
+    assert_eq!(
+        fresh.get(&task_key()),
+        Some(&Versioned {
+            version: "v1".to_string(),
+            body: "body v1".to_string(),
+        })
+    );
+}
+
+#[gpui::test]
+async fn read_fresh_under_the_local_authority_reads_the_state_store(_cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    let absent = RecordKey::Task("t2".to_string());
+    writer(&repo)
+        .transact(|tx| {
+            tx.authority_kv().put(
+                &local_record_key(&task_key()),
+                toml::Value::String("claimed".to_string()),
+            )
+        })
+        .unwrap();
+    let generation = writer(&repo).generation().unwrap().to_string();
+
+    // Before any system is opened, a local project reads its store.
+    let before = repo
+        .read_fresh(&[task_key(), absent.clone()])
+        .await
+        .unwrap();
+    repo.authority_with(engine(), &settings(), &AuthoritySystems::new())
+        .unwrap();
+    let opened = repo
+        .read_fresh(&[task_key(), absent.clone()])
+        .await
+        .unwrap();
+
+    for fresh in [before, opened] {
+        assert_eq!(
+            fresh.get(&task_key()),
+            Some(&Versioned {
+                version: generation.clone(),
+                body: "claimed".to_string(),
+            })
+        );
+        assert_eq!(fresh.get(&absent), None);
+    }
+}
+
+#[gpui::test]
+async fn read_fresh_refuses_a_remote_authority_that_is_not_open(_cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    authority_table(&repo, toml::toml! { system = "remote" });
+
+    let error = repo.read_fresh(&[task_key()]).await.unwrap_err();
+
+    assert!(
+        error.to_string().contains("`remote` is not open"),
+        "{error}"
     );
 }
