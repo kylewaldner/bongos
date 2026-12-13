@@ -485,3 +485,41 @@ fn an_outside_commit_before_the_first_landing_is_outside_not_adopted() {
         outside
     );
 }
+
+#[test]
+fn an_adoption_cut_short_before_its_ref_move_is_completed_by_the_next_check() {
+    let root = TempDir::new().unwrap();
+    let (repo, _) = landed_project(&root, &StateApplyHooks::new());
+    let before = verified(&repo).unwrap();
+    // The remote main the adoption reached: a commit on the verified one that main is not at.
+    let adopted = outside_document(&repo, "note.md", "landed by another engine");
+    run_git(&repo, &["update-ref", "refs/heads/main", &before]);
+    // The adoption's state transaction committed, and the process stopped before main moved.
+    let definitions = Arc::new(
+        block_on(crate::load_definition_tree(
+            repo.git(),
+            &repo.location().repository,
+            &crate::TreeRef::Commit(crate::CommitId(adopted.clone())),
+        ))
+        .unwrap(),
+    );
+    let in_flight = crate::landing::InFlight {
+        change_id: crate::master::ADOPTION_IN_FLIGHT.to_string(),
+        commit: adopted.clone(),
+        old: before.clone(),
+    };
+    let text = toml::to_string(&in_flight).unwrap();
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| {
+            tx.set_verified_commit(&adopted, definitions.clone())?;
+            tx.set_meta(crate::landing::LANDING_IN_FLIGHT_KEY, &text)
+        })
+        .unwrap();
+
+    assert_eq!(block_on(repo.check_master()).unwrap(), MasterStatus::Clean);
+    assert_eq!(main_commit(&repo), adopted, "main follows the verified commit");
+    assert_eq!(verified(&repo).as_deref(), Some(adopted.as_str()));
+    assert_eq!(repo.in_flight().unwrap(), None);
+    assert_eq!(repo.outside_change().unwrap(), None, "no outside change is recorded");
+}

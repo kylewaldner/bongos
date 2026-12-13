@@ -239,6 +239,18 @@ impl CacheConfig {
         self.hooks = Arc::new(move || hooks.all());
         self
     }
+
+    /// Runs `hook` too, after the hooks of the registry, at each successful refresh of this
+    /// cache only: a hook of the cache's own project.
+    pub fn with_added_hook(mut self, hook: Arc<dyn AfterRefresh>) -> Self {
+        let source = self.hooks.clone();
+        self.hooks = Arc::new(move || {
+            let mut hooks = source();
+            hooks.push(hook.clone());
+            hooks
+        });
+        self
+    }
 }
 
 /// The local cache of a remote authority's shared state. Cloning shares the cache.
