@@ -558,10 +558,14 @@ pub fn table_lanes(table: &LaneTable, opts: &PickOptions) -> Vec<LaneId> {
 }
 
 fn effective_count(table: &LaneTable, opts: &PickOptions, kind: &str) -> Option<u32> {
+    count_of(table, &opts.counts, kind)
+}
+
+fn count_of(table: &LaneTable, counts: &BTreeMap<String, u32>, kind: &str) -> Option<u32> {
     if !table.kinds.iter().any(|declared| declared.name == kind) {
         return None;
     }
-    opts.counts.get(kind).copied().or_else(|| {
+    counts.get(kind).copied().or_else(|| {
         table
             .kinds
             .iter()
@@ -573,7 +577,14 @@ fn effective_count(table: &LaneTable, opts: &PickOptions, kind: &str) -> Option<
 
 /// Whether the lane still exists: its kind is declared and its index is within the count.
 fn lane_exists(table: &LaneTable, opts: &PickOptions, lane: &LaneId) -> bool {
-    effective_count(table, opts, &lane.kind).is_some_and(|count| lane.index <= count)
+    lane_in_table(table, &opts.counts, lane)
+}
+
+/// Whether `lane` exists by `table` and the effective `counts` (a kind not listed uses the
+/// table's count), as the picker decides it: a stopped or ahead owner naming a lane that does
+/// not exist may be taken by any lane.
+pub fn lane_in_table(table: &LaneTable, counts: &BTreeMap<String, u32>, lane: &LaneId) -> bool {
+    count_of(table, counts, &lane.kind).is_some_and(|count| lane.index <= count)
 }
 
 /// Whether the lane can take work: it has no record yet, or its record is not paused, stopped or

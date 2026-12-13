@@ -61,6 +61,12 @@ pub(crate) struct TestHost {
     /// An ahead job's landings resolve only when the test sends what they came to.
     pub(crate) landing_gated: Cell<bool>,
     landing_gates: RefCell<Vec<(String, oneshot::Sender<AheadLanding>)>>,
+    /// The project's authority, when a test gives it one.
+    pub(crate) authority: RefCell<Option<crate::remote_claims::LanesAuthority>>,
+    /// The graph is not loaded: every snapshot answers none.
+    pub(crate) no_graph: Cell<bool>,
+    /// Runs once at the next graph snapshot, as another writer of the store would.
+    pub(crate) on_graph: RefCell<Option<Box<dyn FnOnce(&StateWriter)>>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -101,6 +107,14 @@ impl LanesHost for TestHost {
         gpui::Task::ready(self.staleness.borrow().clone())
     }
 
+    fn authority(&self) -> Option<crate::remote_claims::LanesAuthority> {
+        self.authority.borrow().clone()
+    }
+
+    fn claim_waiter(&self, _cx: &App) -> Arc<dyn bongos_project_repo::RetryWaiter> {
+        Arc::new(crate::remote_claims_tests::InstantWaiter::default())
+    }
+
     fn snapshot_after_job(&self, lane: &LaneId, run: &str, status: RunStatus, _cx: &mut App) {
         self.snapshots
             .borrow_mut()
@@ -139,6 +153,13 @@ impl LanesHost for TestHost {
     }
 
     fn graph(&self, _cx: &App) -> Option<PickGraph> {
+        if self.no_graph.get() {
+            return None;
+        }
+        let hook = self.on_graph.borrow_mut().take();
+        if let Some(hook) = hook {
+            hook(&self.writer);
+        }
         let left = self.writes_on_graph.get();
         if left > 0 {
             self.writes_on_graph.set(left - 1);
@@ -452,6 +473,9 @@ fn harness_of(
         snapshots: RefCell::new(Vec::new()),
         landing_gated: Cell::new(false),
         landing_gates: RefCell::new(Vec::new()),
+        authority: RefCell::new(None),
+        no_graph: Cell::new(false),
+        on_graph: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {
@@ -509,13 +533,13 @@ impl Harness {
             .unwrap_or_else(|| panic!("no lane works on {task}"))
     }
 
-    fn set_run(&self, task: &str, status: RunStatus, cx: &mut TestAppContext) {
+    pub(crate) fn set_run(&self, task: &str, status: RunStatus, cx: &mut TestAppContext) {
         let run = self.run_of(task);
         cx.update(|cx| self.engine.set(&run, status, cx));
         cx.run_until_parked();
     }
 
-    fn update_graph(&self, f: impl FnOnce(&mut Vec<PickTask>)) {
+    pub(crate) fn update_graph(&self, f: impl FnOnce(&mut Vec<PickTask>)) {
         let graph = self.host.graph.borrow().clone();
         let top = graph.top().to_vec();
         let mut tasks: Vec<PickTask> = graph.walk().cloned().collect();
@@ -1501,7 +1525,7 @@ mod lane_control_tests;
 pub(crate) mod adopt_tests;
 
 #[path = "counts_tests.rs"]
-mod counts_tests;
+pub(crate) mod counts_tests;
 #[path = "job_hooks_tests.rs"]
 mod job_hooks_tests;
 

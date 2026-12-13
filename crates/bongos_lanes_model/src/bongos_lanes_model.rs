@@ -21,7 +21,7 @@ pub use graph::{
 pub use picker::{
     AreaExemption, AssignedWork, Assignment, DryRun, ExtensionTree, InstanceUse, LaneHold,
     OwnerChange, PickBound, PickOptions, PickOutcome, Refresh, Waiting, area_conflict, explain,
-    parallel, pick, table_lanes,
+    lane_in_table, parallel, pick, table_lanes,
 };
 pub use problem::Problem;
 pub use rank::{Chains, RankKey, RankLevel, critical_path};
