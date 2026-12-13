@@ -96,11 +96,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 #[cfg(target_os = "macos")]
                 MenuItem::action("Show All", super::ShowAll),
                 MenuItem::separator(),
-                if server_on {
-                    MenuItem::action("Quit bongos", bongos_server::Quit)
-                } else {
-                    MenuItem::action("Quit bongos", zed_actions::Quit)
-                },
+                MenuItem::action("Quit bongos", zed_actions::Quit),
             ],
         },
         Menu {

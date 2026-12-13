@@ -269,7 +269,6 @@ pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(quit);
-    cx.on_action(|_: &bongos_server::Quit, cx| quit(&Quit, cx));
 
     cx.observe_flag::<PanicFeatureFlag, _>({
         let mut added = false;
