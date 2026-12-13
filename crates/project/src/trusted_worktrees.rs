@@ -1,7 +1,7 @@
-//! A module, responsible for managing the trust logic in Zed.
+//! A module, responsible for managing the trust logic in bongos.
 //!
 //! It deals with multiple hosts, distinguished by [`RemoteHostLocation`].
-//! Each [`crate::Project`] and `HeadlessProject` should call [`init_global`], if wants to establish the trust mechanism.
+//! Each [`crate::Project`] should call [`init_global`], if wants to establish the trust mechanism.
 //! This will set up a [`gpui::Global`] with [`TrustedWorktrees`] entity that will persist, restore and allow querying for worktree trust.
 //! It's also possible to subscribe on [`TrustedWorktreesEvent`] events of this entity to track trust changes dynamically.
 //!
