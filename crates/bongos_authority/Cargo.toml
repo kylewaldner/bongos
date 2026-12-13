@@ -16,6 +16,8 @@ doctest = false
 anyhow.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
+bongos_work_model.workspace = true
+chrono.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
@@ -27,7 +29,7 @@ util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bongos_approvals_model.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
-chrono.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

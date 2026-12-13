@@ -35,7 +35,7 @@ const HANDOFF: u64 = 1;
 const START: UnixSeconds = 1_000_000;
 const QUEUE_LIMIT: Duration = Duration::from_secs(45);
 
-struct NoWait;
+pub(crate) struct NoWait;
 
 impl RetryWaiter for NoWait {
     fn jitter(&self) -> f64 {
@@ -52,7 +52,7 @@ impl BudgetWaiter for NoWait {
     }
 }
 
-struct FixedClock(AtomicU64);
+pub(crate) struct FixedClock(pub(crate) AtomicU64);
 
 impl CacheClock for FixedClock {
     fn now(&self) -> UnixSeconds {
@@ -108,7 +108,7 @@ impl LandingTimer for TestTimer {
 }
 
 /// Approves every change it is asked about, for the rule it implements.
-struct ApproveAll(AutomaticRule);
+pub(crate) struct ApproveAll(pub(crate) AutomaticRule);
 
 impl ApprovalHook for ApproveAll {
     fn name(&self) -> &str {
@@ -145,7 +145,7 @@ impl LandingCheck for MasterRecorder {
     }
 }
 
-fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     DateTime::from_timestamp(1_772_000_000, 0).unwrap()
 }
 
@@ -162,7 +162,7 @@ fn definition_toml(id: &str, goal: &str, extra: &str) -> String {
 
 /// The definitions of the project: the top group `g1` with the leaves `backfill` (`l1`) and
 /// `report` (`l2`).
-fn fixture_definitions() -> Vec<(&'static str, String)> {
+pub(crate) fn fixture_definitions() -> Vec<(&'static str, String)> {
     vec![
         (
             "project.toml",

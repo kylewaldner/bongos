@@ -214,7 +214,7 @@ impl SharedState for RemoteStore {
 }
 
 impl Inner {
-    fn timeout(&self) -> Task<()> {
+    pub(crate) fn timeout(&self) -> Task<()> {
         self.executor.timer(self.network_timeout)
     }
 
@@ -605,7 +605,7 @@ fn validated(keys: Vec<RecordKey>) -> Result<Vec<RecordKey>, StateError> {
         .collect()
 }
 
-fn remote_error(failure: PushFailure) -> StateError {
+pub(crate) fn remote_error(failure: PushFailure) -> StateError {
     match failure {
         PushFailure::Stale => StateError::Contention { attempts: 1 },
         PushFailure::Unreachable => StateError::RemoteUnreachable(failure.to_string()),

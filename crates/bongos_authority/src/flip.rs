@@ -181,58 +181,87 @@ impl FlipDetector {
     /// Creates the handoff ref of `handoff` on the remote, confirming `commit`; one already
     /// there is kept.
     async fn record_handoff(&self, handoff: u64, commit: &str) -> Result<()> {
-        let store = &self.inner.store.inner.config;
-        let reference = RecordKey::Handoff(handoff).ref_name();
-        if self.remote_has(&reference).await? {
-            return Ok(());
-        }
-        let record = write_record_commit(
-            &store.git,
-            &store.directory,
-            &Identity::default(),
-            &RecordFile::new(handoff, format!("confirms main commit {commit}")),
-            &[],
-            &format!(
-                "bongos handoff {handoff}\n\nconfirms: {commit}\nengine: {}\n",
-                store.engine
-            ),
+        record_handoff_ref(
+            &self.inner.store,
+            &self.inner.executor,
+            self.inner.network_timeout,
+            handoff,
+            commit,
         )
-        .await?;
-        let swap = RefSwap {
-            reference: reference.clone(),
-            new: Some(record),
-            expected: None,
-        };
-        let pushed = store
-            .git
-            .push_cas(
-                &store.directory,
-                &store.remote,
-                &[swap],
-                self.inner.executor.timer(self.inner.network_timeout),
-            )
-            .await;
-        match pushed {
-            Ok(()) => Ok(()),
-            // Created by another engine meanwhile: confirmed all the same.
-            Err(PushFailure::Stale) if self.remote_has(&reference).await? => Ok(()),
-            Err(failure) => Err(anyhow!("recording {reference} on the remote: {failure}")),
-        }
+        .await
     }
+}
 
-    /// Whether the remote has `reference`.
-    async fn remote_has(&self, reference: &str) -> Result<bool> {
-        let store = &self.inner.store.inner.config;
-        let listed = store
-            .git
-            .list_remote_refs(
-                &store.directory,
-                &store.remote,
-                &[reference],
-                self.inner.executor.timer(self.inner.network_timeout),
-            )
-            .await
-            .map_err(|failure| anyhow!("reading {reference} on the remote: {failure}"))?;
-        Ok(listed.iter().any(|(name, _)| name == reference))
+/// Creates the handoff ref `state/v1/handoff/<handoff>` on `store`'s remote, confirming main
+/// commit `commit`; one already there (recorded by another engine first) is kept. The ref is
+/// written alone, with no lease of the meta record.
+pub(crate) async fn record_handoff_ref(
+    store: &RemoteStore,
+    executor: &BackgroundExecutor,
+    network_timeout: Duration,
+    handoff: u64,
+    commit: &str,
+) -> Result<()> {
+    let config = &store.inner.config;
+    let reference = RecordKey::Handoff(handoff).ref_name();
+    if remote_has(store, executor, network_timeout, &reference).await? {
+        return Ok(());
     }
+    let record = write_record_commit(
+        &config.git,
+        &config.directory,
+        &Identity::default(),
+        &RecordFile::new(handoff, format!("confirms main commit {commit}")),
+        &[],
+        &format!(
+            "bongos handoff {handoff}\n\nconfirms: {commit}\nengine: {}\n",
+            config.engine
+        ),
+    )
+    .await?;
+    let swap = RefSwap {
+        reference: reference.clone(),
+        new: Some(record),
+        expected: None,
+    };
+    let pushed = config
+        .git
+        .push_cas(
+            &config.directory,
+            &config.remote,
+            &[swap],
+            executor.timer(network_timeout),
+        )
+        .await;
+    match pushed {
+        Ok(()) => Ok(()),
+        // Created by another engine meanwhile: confirmed all the same.
+        Err(PushFailure::Stale)
+            if remote_has(store, executor, network_timeout, &reference).await? =>
+        {
+            Ok(())
+        }
+        Err(failure) => Err(anyhow!("recording {reference} on the remote: {failure}")),
+    }
+}
+
+/// Whether `store`'s remote has `reference`.
+async fn remote_has(
+    store: &RemoteStore,
+    executor: &BackgroundExecutor,
+    network_timeout: Duration,
+    reference: &str,
+) -> Result<bool> {
+    let config = &store.inner.config;
+    let listed = config
+        .git
+        .list_remote_refs(
+            &config.directory,
+            &config.remote,
+            &[reference],
+            executor.timer(network_timeout),
+        )
+        .await
+        .map_err(|failure| anyhow!("reading {reference} on the remote: {failure}"))?;
+    Ok(listed.iter().any(|(name, _)| name == reference))
 }
