@@ -26,9 +26,9 @@ use bongos_project_repo::{StateExporter, StateRead, StateTx};
 use util::rel_path::{RelPath, RelPathBuf};
 
 use crate::handoff::{
-    ActivityProbe, ExporterState, HANDOFF_LOCK, HandoffConfig, HandoffFaults, HandoffOutcome,
-    HandoffRefused, HandoffRequest, HandoffStep, LocalState, LocalStateSource, hand_over_to_github,
-    handoff_message, with_authority,
+    ActivityProbe, ExporterState, HANDOFF_LOCK, HANDOFF_SUBJECT, HandoffConfig, HandoffFaults,
+    HandoffOutcome, HandoffRefused, HandoffRequest, HandoffStep, InFlight, LocalState,
+    LocalStateSource, hand_over_to_github, handoff_message, with_authority,
 };
 use crate::landing_tests::{ApproveAll, FixedClock, NoWait, fixture_definitions, now};
 use crate::store::{RecordFile, write_record_commit};
@@ -1060,4 +1060,240 @@ async fn a_failed_main_push_is_resumed_by_a_rerun(cx: &mut TestAppContext) {
     assert_eq!(local.reopened.load(Ordering::SeqCst), 1);
     assert_eq!(remote.lock_holder(), None);
     assert_eq!(local.source.counts(), (2, 2));
+}
+
+/// Deletes every shared state ref of the remote, as a person emptying it would.
+fn wipe_state(remote: &Remote) {
+    for reference in remote.bongos_refs() {
+        remote.run(&["update-ref", "-d", &reference]);
+    }
+}
+
+/// Lands a handoff to `remote` at handoff 1 by hand: the person lands a change with the
+/// handoff's subject and trailer naming github, which no export preceded.
+async fn land_handoff_by_hand(local: &Local, remote: &Remote) -> String {
+    let request = person(false);
+    let author = request.ctx.author.clone();
+    let copy = local
+        .repo
+        .create_working_copy("handoff-by-hand", "work/", &author, request.now)
+        .await
+        .unwrap();
+    let project_file = copy.path.join("definitions/project.toml");
+    let text = std::fs::read_to_string(&project_file).unwrap();
+    let authority = AuthorityRecord {
+        system: GITHUB.to_string(),
+        handoff: 1,
+        remote: Some(remote.url()),
+        ..local.authority()
+    };
+    std::fs::write(&project_file, with_authority(&text, &authority).unwrap()).unwrap();
+    local
+        .repo
+        .git()
+        .commit_all(&copy.path, &handoff_message(1), &Identity::default())
+        .await
+        .unwrap();
+    let result = local
+        .repo
+        .land_as_person(
+            &copy.change_id,
+            LandRequest {
+                meta: ChangeMeta::new(HANDOFF_SUBJECT, author),
+                mode: LandMode::Land,
+            },
+            request.ctx,
+            request.now,
+        )
+        .await
+        .unwrap();
+    match result {
+        LandingResult::Landed { commit } => commit,
+        other => panic!("expected a landing, got {other:?}"),
+    }
+}
+
+// Edge (resume): a tip with the handoff's subject and trailer that no export of this engine
+// preceded is not confirmed while the export fails; the next rerun exports the local state
+// first and only then pushes main and records the handoff ref.
+#[gpui::test]
+async fn a_landed_handoff_without_its_export_is_not_confirmed_until_exported(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    *local.state.0.lock() = local_state();
+    let seeded = remote.main();
+    let tip = land_handoff_by_hand(&local, &remote).await;
+    assert_eq!(local.authority().system, GITHUB);
+    let mut config = local.config(&remote, cx);
+    config.faults.export = Some(PushFailure::Unreachable);
+
+    assert!(local.hand_over(config).await.is_err());
+    assert_eq!(remote.main(), seeded, "main is not pushed");
+    assert_eq!(remote.value(&RecordKey::Handoff(1).ref_name()), None);
+    assert_eq!(remote.record(&RecordKey::Meta), None);
+    assert_eq!(local.reopened.load(Ordering::SeqCst), 0);
+    assert_eq!(remote.lock_holder(), None);
+
+    let outcome = local.hand_over(local.config(&remote, cx)).await.unwrap();
+    let HandoffOutcome::HandedOver { plan, landed } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+    assert_eq!(landed, tip);
+    assert!(plan.steps.contains(&HandoffStep::Export {
+        records: 3,
+        ledger_entries: 2
+    }));
+    for (key, text) in local_state().records {
+        assert_eq!(body(&remote, &key, 1).as_deref(), Some(text.as_str()));
+    }
+    assert_eq!(remote.record(&RecordKey::Meta).unwrap().handoff, 1);
+    assert_eq!(remote.main().as_deref(), Some(tip.as_str()));
+    assert_eq!(
+        body(&remote, &RecordKey::Handoff(1), 1),
+        Some(format!("confirms main commit {tip}"))
+    );
+    assert_eq!(local.reopened.load(Ordering::SeqCst), 1);
+}
+
+// Edge (resume): the remote state was emptied after the export and before main reached the
+// remote; the rerun exports the local state again before it confirms the handoff.
+#[gpui::test]
+async fn a_resume_after_the_remote_state_was_emptied_exports_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    *local.state.0.lock() = local_state();
+    let mut config = local.config(&remote, cx);
+    config.faults.push_main = Some(PushFailure::Unreachable);
+    assert!(local.hand_over(config).await.is_err());
+    wipe_state(&remote);
+    assert!(remote.bongos_refs().is_empty());
+
+    let landed = handed_over(local.hand_over(local.config(&remote, cx)).await.unwrap());
+
+    for (key, text) in local_state().records {
+        assert_eq!(body(&remote, &key, 1).as_deref(), Some(text.as_str()));
+    }
+    assert_eq!(remote.main().as_deref(), Some(landed.as_str()));
+    assert_eq!(
+        body(&remote, &RecordKey::Handoff(1), 1),
+        Some(format!("confirms main commit {landed}"))
+    );
+}
+
+// Edge (resume): a remote main that moved to a commit this machine's main does not contain is
+// refused on resume; nothing is confirmed.
+#[gpui::test]
+async fn a_resume_over_a_diverged_remote_main_is_refused(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    let mut config = local.config(&remote, cx);
+    config.faults.push_main = Some(PushFailure::Unreachable);
+    assert!(local.hand_over(config).await.is_err());
+
+    let seed = remote.root.path().join("seed");
+    std::fs::write(seed.join("other.txt"), "other\n").unwrap();
+    remote
+        .git
+        .commit_all(&seed, "another change", &Identity::default())
+        .await
+        .unwrap();
+    remote
+        .git
+        .run(
+            &seed,
+            &["push", "-q", &remote.url(), "main:refs/heads/main"],
+        )
+        .await
+        .unwrap();
+    let moved = remote.main().unwrap();
+
+    let refused = refusal(
+        local
+            .hand_over(local.config(&remote, cx))
+            .await
+            .unwrap_err(),
+    );
+    assert!(
+        matches!(&refused, HandoffRefused::MainDiverged { remote, .. } if *remote == moved),
+        "{refused:?}"
+    );
+    assert_eq!(remote.main(), Some(moved));
+    assert_eq!(remote.value(&RecordKey::Handoff(1).ref_name()), None);
+    assert_eq!(local.reopened.load(Ordering::SeqCst), 0);
+    assert_eq!(remote.lock_holder(), None);
+}
+
+// Edge (resume): recording the handoff ref failed after main reached the remote; the rerun
+// records it and reopens.
+#[gpui::test]
+async fn a_failed_handoff_ref_is_recorded_by_a_rerun(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    *local.state.0.lock() = local_state();
+    let mut config = local.config(&remote, cx);
+    config.faults.record_handoff = true;
+
+    let error = local.hand_over(config).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("run the handoff again"),
+        "{error:#}"
+    );
+    let tip = local
+        .repo
+        .git()
+        .rev_parse(&local.repo.location().repository, "main")
+        .await
+        .unwrap();
+    assert_eq!(remote.main().as_deref(), Some(tip.as_str()));
+    assert_eq!(remote.value(&RecordKey::Handoff(1).ref_name()), None);
+    assert_eq!(local.reopened.load(Ordering::SeqCst), 0);
+
+    let outcome = local.hand_over(local.config(&remote, cx)).await.unwrap();
+    let HandoffOutcome::HandedOver { plan, landed } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+    assert_eq!(landed, tip);
+    assert!(plan.records.is_empty(), "the export is not repeated");
+    assert_eq!(
+        body(&remote, &RecordKey::Handoff(1), 1),
+        Some(format!("confirms main commit {tip}"))
+    );
+    assert_eq!(local.reopened.load(Ordering::SeqCst), 1);
+    assert_eq!(remote.lock_holder(), None);
+}
+
+// Edge (concurrency): while this process hands a project over to a remote, a second handoff of
+// it to that remote is refused before it holds work or takes the lock.
+#[gpui::test]
+async fn a_second_handoff_in_this_process_is_refused_while_one_runs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    let running = InFlight::start(&local.config(&remote, cx)).unwrap();
+
+    let refused = refusal(
+        local
+            .hand_over(local.config(&remote, cx))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(refused, HandoffRefused::InProgress);
+    assert_eq!(local.source.counts(), (0, 0));
+    assert!(remote.bongos_refs().is_empty());
+    local.assert_local_in_force();
+
+    drop(running);
+    handed_over(local.hand_over(local.config(&remote, cx)).await.unwrap());
+    assert_eq!(local.authority().system, GITHUB);
 }

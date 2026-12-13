@@ -40,11 +40,19 @@
 //! A failure after the landing (main not pushed, or the handoff ref not recorded) leaves this
 //! machine's definitions naming github at N+1 while the remote does not confirm it yet. A rerun
 //! sees the landed handoff commit at the tip of main and resumes: it takes the lock, pushes main,
-//! records the handoff ref and reopens, exporting nothing again.
+//! records the handoff ref and reopens. It exports nothing again when the remote holds this
+//! engine's meta record at N+1 (written with the export, in the same atomic push); otherwise (a
+//! remote emptied since the export, or a handoff commit landed by hand) it reads the local state
+//! again under the lock and exports it first, so the authority never moves to github without the
+//! N+1 records on the remote.
+//!
+//! One bongos process runs one handoff of a project to a remote at a time: a second call while
+//! one runs is refused ([`HandoffRefused::InProgress`]).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -378,6 +386,8 @@ pub enum HandoffRefused {
     AlreadyHandedOver { target: u64 },
     /// The remote main is not this machine's main.
     MainDiverged { local: String, remote: String },
+    /// This bongos process is handing the project over to the remote already.
+    InProgress,
 }
 
 impl fmt::Display for HandoffRefused {
@@ -410,6 +420,10 @@ impl fmt::Display for HandoffRefused {
                 f,
                 "the remote main ({remote}) is not this machine's main ({local}); bring them \
                  together first"
+            ),
+            HandoffRefused::InProgress => write!(
+                f,
+                "this project is being handed over to that remote already; wait for it to finish"
             ),
         }
     }
@@ -455,6 +469,8 @@ pub(crate) struct HandoffFaults {
     pub(crate) crash_after_export: bool,
     /// The push of main after the landing fails so, without reaching the remote.
     pub(crate) push_main: Option<PushFailure>,
+    /// Recording the handoff ref fails, without reaching the remote.
+    pub(crate) record_handoff: bool,
 }
 
 impl HandoffConfig {
@@ -642,7 +658,8 @@ async fn landed_handoff(config: &HandoffConfig, record: &AuthorityRecord) -> Opt
 }
 
 /// The plan of resuming the handoff that landed as main commit `landed`: push main, record the
-/// handoff ref and reopen, exporting nothing.
+/// handoff ref and reopen. It exports only when the remote turns out not to hold the export
+/// ([`resume`]).
 fn resume_plan(config: &HandoffConfig, record: AuthorityRecord, landed: String) -> HandoffPlan {
     HandoffPlan {
         steps: vec![
@@ -718,6 +735,36 @@ pub(crate) async fn take_handoff_lock(locks: &RemoteLocks, engine: &EngineId) ->
     .into())
 }
 
+/// The handoffs running in this process, by repository and remote.
+static IN_FLIGHT: Mutex<BTreeSet<(PathBuf, String)>> = Mutex::new(BTreeSet::new());
+
+/// A handoff of one project to one remote running in this process; dropping it ends it.
+pub(crate) struct InFlight((PathBuf, String));
+
+impl InFlight {
+    /// Marks the handoff of `config`'s project to its remote as running; refused while one is.
+    pub(crate) fn start(config: &HandoffConfig) -> Result<InFlight, HandoffRefused> {
+        let key = (
+            config.repo.location().repository.clone(),
+            config.remote.clone(),
+        );
+        let mut running = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+        if !running.insert(key.clone()) {
+            return Err(HandoffRefused::InProgress);
+        }
+        Ok(InFlight(key))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
 /// Hands `config`'s project over from the local authority to github (see the module docs). A
 /// dry run answers the plan and does nothing else.
 pub async fn hand_over_to_github(
@@ -728,6 +775,7 @@ pub async fn hand_over_to_github(
     if request.dry_run {
         return Ok(HandoffOutcome::Planned(first));
     }
+    let _in_flight = InFlight::start(&config)?;
     let project_id = config.repo.location().id.clone();
     // Held before the activity is read, so no job starts between the check and the export.
     let _hold = hold_new_work(&project_id, config.hold_sources.clone());
@@ -771,21 +819,25 @@ async fn under_lock(
             plan.target
         );
     }
-    let landed = match &plan.resume {
-        Some(landed) => resume(config, store, &plan, landed).await?,
-        None => run(config, store, &plan, request).await?,
-    };
-    Ok((plan, landed))
+    match plan.resume.clone() {
+        Some(landed) => Ok((resume(config, store, plan, &landed).await?, landed)),
+        None => {
+            let landed = run(config, store, &plan, request).await?;
+            Ok((plan, landed))
+        }
+    }
 }
 
-/// Finishes the handoff whose definitions change landed as main commit `landed`: pushes main
-/// (unless the remote has it), records the handoff ref and reopens.
+/// Finishes the handoff whose definitions change landed as main commit `landed`: exports the
+/// local state first unless the remote holds this engine's export at the target handoff, then
+/// pushes main (unless the remote has it), records the handoff ref and reopens. Answers the
+/// plan carried out.
 async fn resume(
     config: &HandoffConfig,
     store: &RemoteStore,
-    plan: &HandoffPlan,
+    mut plan: HandoffPlan,
     landed: &str,
-) -> Result<String> {
+) -> Result<HandoffPlan> {
     let repository = &config.repo.location().repository;
     let remote_main = remote_main_now(config).await?;
     if let Some(remote) = &remote_main
@@ -802,8 +854,57 @@ async fn resume(
         }
         .into());
     }
-    confirm(config, store, plan, landed, remote_main.as_deref()).await?;
-    Ok(landed.to_string())
+    if !exported(store, &plan).await? {
+        plan = with_local_state(config, plan)?;
+        export(config, store, &plan).await?;
+    }
+    confirm(config, store, &plan, landed, remote_main.as_deref()).await?;
+    Ok(plan)
+}
+
+/// Whether the remote holds the export of `plan`: this engine's meta record at the target
+/// handoff, which the export writes in the same atomic push as every other record.
+async fn exported(store: &RemoteStore, plan: &HandoffPlan) -> Result<bool> {
+    let inner = &store.inner;
+    let remote = inner.fetch().await?;
+    let Some(meta) = remote.get(&RecordKey::Meta.ref_name()) else {
+        return Ok(false);
+    };
+    let record = inner
+        .load(std::slice::from_ref(meta))
+        .await?
+        .pop()
+        .flatten();
+    Ok(record.is_some_and(|record| {
+        record.handoff == plan.target && record.body == meta_body(&plan.engine)
+    }))
+}
+
+/// `plan` exporting the local state as it reads now: its records, ledger, ceded claims and the
+/// export step.
+fn with_local_state(config: &HandoffConfig, mut plan: HandoffPlan) -> Result<HandoffPlan> {
+    let state = config.source.read()?;
+    let (records, ceded) = cede_claims(state.records);
+    let export = HandoffStep::Export {
+        records: records.len(),
+        ledger_entries: state.ledger.len(),
+    };
+    let at = plan
+        .steps
+        .iter()
+        .position(|step| *step == HandoffStep::TakeLock)
+        .map_or(0, |at| at + 1);
+    plan.steps.insert(at, export);
+    plan.records = records;
+    plan.ledger = state.ledger;
+    plan.ceded = ceded;
+    plan.not_exported = state.not_exported;
+    Ok(plan)
+}
+
+/// The body of the meta record `engine`'s export writes.
+fn meta_body(engine: &EngineId) -> String {
+    format!("handed over from {LOCAL} to {GITHUB} by engine {engine}")
 }
 
 /// A test's crash right after the export: nothing more runs and nothing is released.
@@ -899,15 +1000,21 @@ async fn confirm(
             }
         }
     }
-    record_handoff_ref(
-        store,
-        &config.executor,
-        config.network_timeout,
-        plan.target,
-        landed,
-    )
-    .await
-    .with_context(|| {
+    let recorded = async {
+        #[cfg(test)]
+        if config.faults.record_handoff {
+            bail!("the remote refused the handoff ref");
+        }
+        record_handoff_ref(
+            store,
+            &config.executor,
+            config.network_timeout,
+            plan.target,
+            landed,
+        )
+        .await
+    };
+    recorded.await.with_context(|| {
         format!(
             "the handoff landed as main commit {landed} and the remote has it, but recording \
              the handoff ref failed; run the handoff again to confirm it"
@@ -982,10 +1089,7 @@ async fn export_swaps(
     }
     let meta = RecordKey::Meta.ref_name();
     let expected = remote.get(&meta).cloned();
-    let body = format!(
-        "handed over from {LOCAL} to {GITHUB} by engine {}",
-        plan.engine
-    );
+    let body = meta_body(&plan.engine);
     let commit = inner
         .commit(&RecordKey::Meta, &body, &[], expected.as_deref())
         .await?;
