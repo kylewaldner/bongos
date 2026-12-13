@@ -20,8 +20,13 @@
 //! - [`recover`] repairs a crash between the swap and the cache write: it answers the task the
 //!   remote says the lane holds, and [`adopted_owner`] gives the owner record the cache lacks,
 //!   unless the task ended ([`task_ended`]).
-//! - [`release`] deletes both refs of a claim once its task ended or its lane did not use it,
-//!   so a later recovery cannot bring the task back.
+//! - [`release`] deletes both refs of a claim its lanes no longer hold ([`held_claims`]: the
+//!   task ended, the lane did not use it, the task was prepared or stopped on a lane that no
+//!   longer exists), so a later recovery cannot bring the task back and another lane may take
+//!   it. The dispatcher keeps the set of claims it holds and releases, at every pass, those its
+//!   lanes do not hold, so a missed or failed release is made at the next pass.
+//! - A lane that takes a task deletes, in the same swap, the ref of the task its lane ref still
+//!   named ([`ClaimRequest::replaces_previous`]), so no task ref names a lane holding another.
 //!
 //! A task whose owner names a lane whose ref is gone (or no longer names the task) is a
 //! retained claim: it is reported ([`Skip::Retained`]) and never taken again by a lane; whether
@@ -83,6 +88,10 @@ pub struct ClaimRequest {
     pub candidates: Vec<TaskId>,
     /// Where the lane's jobs run, written into both refs.
     pub runs_on: Option<String>,
+    /// The lane holds no task in the store, so a task its lane ref still names (another than
+    /// the one taken) is a leftover: the swap that takes a task also deletes that task's ref,
+    /// when it still names this lane at the version read.
+    pub replaces_previous: bool,
 }
 
 impl ClaimRequest {
@@ -94,6 +103,41 @@ impl ClaimRequest {
     fn owns(&self, claim: &TaskClaim) -> bool {
         claim.engine == self.engine && claim.lane == self.lane
     }
+
+    /// The task the lane's ref names in `fresh`, when the request replaces it.
+    fn previous(&self, fresh: &Fresh) -> Option<TaskId> {
+        if !self.replaces_previous {
+            return None;
+        }
+        fresh
+            .get(&self.lane_key())
+            .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
+            .map(|claim| claim.task)
+    }
+}
+
+/// The claims the lanes of `state` hold, by task and lane, as the picker decides who holds a
+/// task: an active or halted owner holds it for its lane, and a stopped or ahead owner for its
+/// lane while that lane exists (`lane_exists`; any lane may take it from a lane that does not).
+/// A done owner, a prepared one (it names no lane) and a task without an owner hold nothing.
+/// Under a remote authority the remote claims of this engine are released down to these.
+pub fn held_claims(
+    state: &LanesState,
+    lane_exists: impl Fn(&LaneId) -> bool,
+) -> BTreeSet<(TaskId, LaneId)> {
+    state
+        .owners
+        .iter()
+        .filter_map(|(task, owner)| {
+            let lane = owner.lane.as_ref()?;
+            let holds = match owner.state {
+                OwnerState::Active | OwnerState::Halted => true,
+                OwnerState::Stopped | OwnerState::Ahead => lane_exists(lane),
+                OwnerState::Prepared | OwnerState::Done => false,
+            };
+            holds.then(|| (task.clone(), lane.clone()))
+        })
+        .collect()
 }
 
 /// The ref of `lane` on `engine`.
@@ -221,7 +265,7 @@ pub fn decide(
         };
         let take = || {
             (
-                Decision::Writes(claim_writes(request, task, &key, fresh)),
+                Decision::Writes(claim_writes(request, task, &key, keys, fresh)),
                 Decided::Take(task.clone()),
             )
         };
@@ -269,8 +313,35 @@ pub fn decide(
     (Decision::GiveUp, Decided::Nothing(skipped))
 }
 
-/// The two writes that give `task` (at `key`) to the request's lane, each at the version read.
+/// The two writes that give `task` (at `key`) to the request's lane, each at the version read,
+/// and, when the request replaces the lane's previous task, the delete of that task's ref while
+/// it still names this lane (read in `fresh`, whose keys are `keys`), so no ref is left naming a
+/// lane that holds another task.
 fn claim_writes(
+    request: &ClaimRequest,
+    task: &TaskId,
+    key: &RecordKey,
+    keys: &BTreeSet<String>,
+    fresh: &Fresh,
+) -> Vec<RecordWrite> {
+    let mut writes = take_writes(request, task, key, fresh);
+    if let Some(previous) = request.previous(fresh)
+        && &previous != task
+        && let Ok(previous_key) = task_key(&previous)
+        && keys.contains(&previous_key.ref_name())
+        && let Some(record) = fresh.get(&previous_key)
+        && toml::from_str::<TaskClaim>(&record.body).is_ok_and(|claim| request.owns(&claim))
+    {
+        writes.push(RecordWrite {
+            key: previous_key,
+            expected: Some(record.version.clone()),
+            body: None,
+        });
+    }
+    writes
+}
+
+fn take_writes(
     request: &ClaimRequest,
     task: &TaskId,
     key: &RecordKey,
@@ -341,9 +412,13 @@ pub async fn claim(
         .filter_map(|record| toml::from_str::<TaskClaim>(&record.body).ok())
         .map(|claim| lane_key(&claim.engine, &claim.lane))
         .collect();
-    for owner in owners {
-        if !keys.contains(&owner) {
-            keys.push(owner);
+    // The task the lane's ref names, so the swap can delete a leftover claim of this lane.
+    let previous = request
+        .previous(&first)
+        .and_then(|previous| task_key(&previous).ok());
+    for key in owners.into_iter().chain(previous) {
+        if !keys.contains(&key) {
+            keys.push(key);
         }
     }
     let names: BTreeSet<String> = keys.iter().map(RecordKey::ref_name).collect();
