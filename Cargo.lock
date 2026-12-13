@@ -7450,7 +7450,6 @@ dependencies = [
  "prompt_store",
  "proto",
  "rand 0.9.4",
- "release_channel",
  "remote",
  "schemars 1.0.4",
  "search",

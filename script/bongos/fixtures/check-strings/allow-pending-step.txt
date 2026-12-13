@@ -1,0 +1,2 @@
+# fixture allowlist
+crates/a/src/a.rs 1 pending-step-7: removed by step 7

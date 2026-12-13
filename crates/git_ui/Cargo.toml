@@ -47,7 +47,6 @@ project.workspace = true
 prompt_store.workspace = true
 proto.workspace = true
 rand.workspace = true
-release_channel.workspace = true
 remote.workspace = true
 schemars.workspace = true
 search.workspace = true

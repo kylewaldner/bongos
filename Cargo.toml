@@ -610,7 +610,6 @@ bitflags = "2.6.0"
 brotli = "8.0.2"
 bytes = "1.0"
 cargo_metadata = "0.19"
-cargo_toml = "0.21"
 brush-parser = "0.3"
 cfg-if = "1.0.3"
 chardetng = "0.1"
@@ -803,7 +802,6 @@ serde_json_lenient = { version = "0.2", features = [
     "preserve_order",
     "raw_value",
 ] }
-serde_yaml = "0.9.34"
 serde_path_to_error = "0.1.17"
 serde_urlencoded = "0.7"
 sha2 = "0.10"
@@ -903,7 +901,6 @@ wasm-bindgen = "0.2.120"
 web-time = "1.1.0"
 wgpu = { git = "https://github.com/zed-industries/wgpu.git", rev = "357a0c56e0070480ad9daea5d2eaa83150b79e88" }
 windows-core = "0.61"
-yaml-rust2 = "0.8"
 yawc = "0.2.5"
 zeroize = "1.8"
 zstd = "0.11"
