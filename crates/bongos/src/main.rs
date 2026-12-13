@@ -167,7 +167,7 @@ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
                 process::exit(1);
             };
 
-            let notification_id = "dev.zed.Oops";
+            let notification_id = "dev.bongos.Oops";
             proxy
                 .add_notification(
                     notification_id,
@@ -345,7 +345,7 @@ fn main() {
         .unwrap();
 
     log::info!(
-        "========== starting zed version {}, sha {} ==========",
+        "========== starting bongos version {}, sha {} ==========",
         app_version,
         app_commit_sha
             .as_ref()
@@ -1592,7 +1592,7 @@ fn stdout_is_a_pty() -> bool {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "zed", disable_version_flag = true, max_term_width = 100)]
+#[command(name = "bongos", disable_version_flag = true, max_term_width = 100)]
 struct Args {
     /// Print the bongos version and the Zed release it was forked from.
     #[arg(long)]
