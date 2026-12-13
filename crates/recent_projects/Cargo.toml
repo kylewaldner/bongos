@@ -39,7 +39,6 @@ editor = { workspace = true, features = ["test-support"] }
 fs.workspace = true
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
 picker = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 remote = { workspace = true, features = ["test-support"] }
