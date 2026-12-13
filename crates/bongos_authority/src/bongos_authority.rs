@@ -2,7 +2,8 @@
 //! ([`store::RemoteStore`]), its local cache with the age and source of what it shows
 //! ([`cache::Cache`]), whether the remote can be used now and how fast it may be written
 //! ([`connection::ConnectionControl`]), the locks shared between engines on that remote
-//! ([`locks::RemoteLocks`]) and the id of this machine's engine ([`engine_id`]), composed into
+//! ([`locks::RemoteLocks`]), the landing of changes on the remote main under the shared lock
+//! ([`landing::LockLanding`]) and the id of this machine's engine ([`engine_id`]), composed into
 //! the `github` authority system ([`github::GithubAuthority`]), which [`init`] registers while
 //! project authority is on.
 
@@ -10,6 +11,7 @@ pub mod cache;
 pub mod connection;
 pub mod engine_id;
 pub mod github;
+pub mod landing;
 pub mod locks;
 pub mod store;
 
@@ -18,7 +20,8 @@ use settings::{Settings as _, SettingsStore};
 
 /// Registers the `github` system in the app's [`AuthoritySystems`] while
 /// `project_authority.enabled` is on, and follows the setting: turning it off removes the system
-/// (a project naming it then refuses to open), turning it on adds it. Needs the authority
+/// (a project naming it then refuses to open), turning it on adds it. Every system opened stays
+/// told of the settings (a changed write budget reaches its connection). Needs the authority
 /// settings registered (`bongos_project_repo::init`).
 pub fn init(cx: &mut gpui::App) {
     let executor = cx.background_executor().clone();
@@ -28,11 +31,9 @@ pub fn init(cx: &mut gpui::App) {
         &executor,
     );
     cx.observe_global::<SettingsStore>(move |cx| {
-        github::sync_registration(
-            AuthoritySystems::global(),
-            AuthoritySettings::get_global(cx),
-            &executor,
-        );
+        let settings = AuthoritySettings::get_global(cx);
+        github::sync_registration(AuthoritySystems::global(), settings, &executor);
+        github::OpenedSystems::global().settings_changed(settings);
     })
     .detach();
 }
@@ -45,6 +46,8 @@ mod connection_tests;
 mod engine_id_tests;
 #[cfg(test)]
 mod github_tests;
+#[cfg(test)]
+mod landing_tests;
 #[cfg(test)]
 mod locks_tests;
 #[cfg(test)]

@@ -163,7 +163,15 @@ pub(crate) fn restore_message(outcome: &RestoreOutcome) -> String {
             "Not restored: work is running ({}); stop it at a job boundary first",
             activity.join("; ")
         ),
+        RestoreOutcome::Imported { changed } => imported_message(changed.len()),
     }
+}
+
+fn imported_message(count: usize) -> String {
+    format!(
+        "Restored the state from the authority's remote: imported every record ({count} {})",
+        if count == 1 { "record" } else { "records" }
+    )
 }
 
 fn preview_label(preview: &RestorePreview) -> String {
@@ -185,13 +193,7 @@ pub(crate) fn remote_restore_message(outcome: Option<&RemoteRestore>) -> String 
         Some(RemoteRestore::Refused { activity }) => restore_message(&RestoreOutcome::Refused {
             activity: activity.clone(),
         }),
-        Some(RemoteRestore::Imported(report)) => {
-            let count = report.changed.len();
-            format!(
-                "Restored the state from the authority's remote: imported every record ({count} {})",
-                if count == 1 { "record" } else { "records" }
-            )
-        }
+        Some(RemoteRestore::Imported(report)) => imported_message(report.changed.len()),
     }
 }
 

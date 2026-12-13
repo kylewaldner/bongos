@@ -1316,3 +1316,40 @@ fn a_landed_malformed_compatibility_line_stays_and_the_change_is_unmarked() {
     );
     assert_eq!(trailer(&message, "Bongos-Compatibility"), None);
 }
+
+#[test]
+fn under_the_local_route_an_outside_commit_is_still_recorded_and_landings_refuse() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let system = Arc::new(crate::LocalAuthority::new(
+        bongos_project_repo_model::authority::EngineId::new("engine-a").unwrap(),
+        bongos_project_repo_model::authority::AuthorityRecord::default(),
+    ));
+    repo.use_authority(system);
+    assert!(matches!(
+        crate::AuthoritySystem::landing(repo.opened_authority().unwrap().as_ref()),
+        crate::LandingRoute::LocalQueue
+    ));
+    let author = person();
+    let first = new_copy(&repo, "first-change-0000", &author);
+    add_task(&first, "first", "f1");
+    let before = landed(land(&repo, &first, &author));
+
+    let outside = crate::test_support::outside_document(&repo, "note.md", "an edit made with git");
+    let crate::MasterStatus::Outside(seen) = block_on(repo.check_master()).unwrap() else {
+        panic!("expected an outside change");
+    };
+    assert_eq!(seen.commit, outside);
+    assert_eq!(repo.outside_change().unwrap().unwrap().commit, outside);
+
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    assert_eq!(
+        land(&repo, &copy, &author),
+        LandingResult::Refused {
+            reasons: vec![crate::UNAPPROVED_OUTSIDE_CHANGE.to_string()]
+        }
+    );
+    assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
+    assert_eq!(main_commit(&repo), outside);
+}

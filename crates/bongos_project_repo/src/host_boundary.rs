@@ -281,6 +281,13 @@ impl HostBoundary {
             RepoCommand::Restore { source, person } => {
                 // Replacing every task's state is a person's call, as an approval is.
                 grant(Some(person), peer).ok_or_else(|| anyhow!(RESTORE_NEEDS_A_WINDOW))?;
+                // Under a system that keeps the state on its remote, snapshots are not the
+                // state: the restore imports every record from the remote instead.
+                if let Some(restored) = self.repo.restore_from_opened_authority().await? {
+                    return Ok(RepoReply::Restore {
+                        outcome: restored.into(),
+                    });
+                }
                 Ok(RepoReply::Restore {
                     outcome: self.repo.restore(&source, now).await?,
                 })

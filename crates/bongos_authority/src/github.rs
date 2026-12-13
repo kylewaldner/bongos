@@ -12,7 +12,7 @@
 //! ([`BackupMode::Off`] with [`BACKUP_OFF_SENTENCE`]), and a restore is a full import of every
 //! record from the refs ([`AuthoritySystem::restore_from_remote`]).
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
@@ -31,6 +31,7 @@ use parking_lot::Mutex;
 
 use crate::cache::{Cache, CacheClock, CacheConfig, ExecutorTimer, RefreshTimer, SystemCacheClock};
 use crate::connection::{BudgetWaiter, ConnectionConfig, ConnectionControl};
+use crate::landing::{LandingConfig, LandingTimer, LockLanding};
 use crate::locks::{LockClock, RemoteLocks, SystemClock};
 use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteStore};
 
@@ -90,8 +91,10 @@ pub struct GithubOptions {
     pub budget_waiter: Arc<dyn BudgetWaiter>,
     /// The exporters the cache imports through; `None` reads the app's registry at each refresh.
     pub exporters: Option<Vec<Arc<dyn StateExporter>>>,
-    /// How long one fetch or push of readiness may take.
+    /// How long one fetch or push of readiness or of a landing may take.
     pub network_timeout: Duration,
+    /// The waits of a landing for the shared `landing` lock.
+    pub landing_timer: Arc<dyn LandingTimer>,
 }
 
 impl GithubOptions {
@@ -102,6 +105,7 @@ impl GithubOptions {
             lock_clock: Arc::new(SystemClock),
             retry_waiter: Arc::new(ExecutorRetryWaiter(executor.clone())),
             budget_waiter: Arc::new(ExecutorTimer(executor.clone())),
+            landing_timer: Arc::new(ExecutorTimer(executor.clone())),
             exporters: None,
             network_timeout: DEFAULT_NETWORK_TIMEOUT,
             executor,
@@ -120,6 +124,7 @@ pub struct GithubAuthority {
     cache: Cache,
     connection: ConnectionControl,
     locks: RemoteLocks,
+    landing: LockLanding,
     clock: Arc<dyn CacheClock>,
     executor: BackgroundExecutor,
     network_timeout: Duration,
@@ -192,6 +197,17 @@ impl GithubAuthority {
             options.lock_clock.clone(),
             DEFAULT_LOCK_EXPIRY_SECONDS,
         );
+        let landing = LockLanding::new(LandingConfig {
+            store: store.clone(),
+            locks: locks.clone(),
+            connection: connection.clone(),
+            engine: engine.clone(),
+            executor: options.executor.clone(),
+            timer: options.landing_timer.clone(),
+            retry_waiter: options.retry_waiter.clone(),
+            retry,
+            network_timeout: options.network_timeout,
+        });
         Ok(GithubAuthority {
             record,
             engine,
@@ -202,6 +218,7 @@ impl GithubAuthority {
             cache,
             connection,
             locks,
+            landing,
             clock: options.clock,
             executor: options.executor,
             network_timeout: options.network_timeout,
@@ -218,6 +235,11 @@ impl GithubAuthority {
     /// The cache of the remote state.
     pub fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    /// The landing on the remote main under the shared lock.
+    pub fn lock_landing(&self) -> &LockLanding {
+        &self.landing
     }
 
     /// Refreshes through the connection every `refresh_interval_seconds`, waiting through
@@ -402,9 +424,13 @@ impl AuthoritySystem for GithubAuthority {
         }))
     }
 
-    /// The local queue until the remote landing exists; the remote main is not written yet.
+    /// `landing = "lock"` lands on the remote main under the shared lock. A pull-request landing
+    /// is not made by this bongos yet, so it still goes through the local queue.
     fn landing(&self) -> LandingRoute {
-        LandingRoute::LocalQueue
+        match self.record.landing {
+            LandingPath::Lock => LandingRoute::Remote(Arc::new(self.landing.clone())),
+            LandingPath::PullRequest => LandingRoute::LocalQueue,
+        }
     }
 
     fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
@@ -594,14 +620,63 @@ impl HandoffSide for GithubHandoff {
     }
 }
 
+/// The systems opened in this process, told of each change of the settings while they live.
+pub struct OpenedSystems {
+    systems: Mutex<Vec<Weak<dyn AuthoritySystem>>>,
+}
+
+static GLOBAL_OPENED: OpenedSystems = OpenedSystems::new();
+
+impl Default for OpenedSystems {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OpenedSystems {
+    pub const fn new() -> Self {
+        OpenedSystems {
+            systems: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The systems the app's factory opened.
+    pub fn global() -> &'static Self {
+        &GLOBAL_OPENED
+    }
+
+    /// Tells `system` of the settings from now on, until it is dropped.
+    pub fn add(&self, system: &Arc<dyn AuthoritySystem>) {
+        let mut systems = self.systems.lock();
+        systems.retain(|opened| opened.strong_count() > 0);
+        systems.push(Arc::downgrade(system));
+    }
+
+    /// Gives every system still open `settings` ([`AuthoritySystem::settings_changed`]).
+    pub fn settings_changed(&self, settings: &AuthoritySettings) {
+        let open: Vec<Arc<dyn AuthoritySystem>> = {
+            let mut systems = self.systems.lock();
+            systems.retain(|opened| opened.strong_count() > 0);
+            systems.iter().filter_map(Weak::upgrade).collect()
+        };
+        // Told outside the lock: a system may take its own locks.
+        for system in open {
+            system.settings_changed(settings);
+        }
+    }
+}
+
 /// The factory of the system, opening each project on `executor` with the wall clocks and
-/// starting its automatic refresh.
+/// starting its automatic refresh. Each system it opens follows the settings through
+/// [`OpenedSystems::global`].
 pub fn factory(executor: BackgroundExecutor) -> AuthorityFactory {
     Arc::new(
         move |open: AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
             let system = GithubAuthority::open(open, GithubOptions::new(executor.clone()))?;
             system.start_auto_refresh(Arc::new(ExecutorTimer(executor.clone())));
-            Ok(Arc::new(system))
+            let system: Arc<dyn AuthoritySystem> = Arc::new(system);
+            OpenedSystems::global().add(&system);
+            Ok(system)
         },
     )
 }

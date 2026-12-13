@@ -1338,6 +1338,50 @@ impl Git {
         Ok(())
     }
 
+    /// Moves the branch `branch` of `remote` (a validated remote name or URL) to `new` through a
+    /// lease: only while it still is `expected` (`None`: while the remote has no such branch).
+    /// A lease that no longer holds is [`PushFailure::Stale`]; gives up as
+    /// [`PushFailure::Unreachable`] when `timeout` resolves. `new` must be a full object id that
+    /// exists in the repository at `directory`.
+    pub async fn push_branch_cas(
+        &self,
+        directory: &Path,
+        remote: &str,
+        branch: &str,
+        new: &str,
+        expected: Option<&str>,
+        timeout: impl std::future::Future<Output = ()>,
+    ) -> Result<(), PushFailure> {
+        let reference = format!("refs/heads/{branch}");
+        let valid_branch = !branch.is_empty()
+            && !branch.starts_with('-')
+            && !branch.contains(':')
+            && !branch.contains("..")
+            && !branch.chars().any(char::is_whitespace);
+        if !valid_branch {
+            return Err(PushFailure::Other(format!("not a branch name: {branch:?}")));
+        }
+        for oid in std::iter::once(new).chain(expected) {
+            if !is_full_object_id(oid) {
+                return Err(PushFailure::Other(format!(
+                    "not a full object id for {reference}: {oid:?}"
+                )));
+            }
+        }
+        let args = vec![
+            OsString::from("push"),
+            OsString::from("--porcelain"),
+            OsString::from(format!(
+                "--force-with-lease={reference}:{}",
+                expected.unwrap_or("")
+            )),
+            OsString::from("--"),
+            OsString::from(remote),
+            OsString::from(format!("{new}:{reference}")),
+        ];
+        self.run_remote(directory, args, timeout).await.map(|_| ())
+    }
+
     /// Clones `remote` (a validated remote name or URL) into `destination`, which must not
     /// exist, checking out `branch`; gives up when `timeout` resolves. Options end before the
     /// remote, and the `ext` transport is refused.
