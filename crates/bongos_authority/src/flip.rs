@@ -125,6 +125,11 @@ impl FlipDetector {
         self.inner.connection.forged_flip()
     }
 
+    /// Whether the first adoption that decides about a flip has not run yet.
+    pub fn check_pending(&self) -> bool {
+        self.inner.connection.flip_check_pending()
+    }
+
     /// The "needs you" item of the forged flip that stops writes now, if one does.
     pub fn needs_you(&self) -> Option<FlipNeedsYou> {
         let commit = self.forged()?;

@@ -21,7 +21,9 @@ use bongos_project_repo::{
     FORMAT_FILE, FORMAT_LINE, Fresh, Git, Identity, LedgerAppend, PushFailure, RecordWrite,
     RefSwap, RetryWaiter, SharedState, StateError, Swapped, Versioned,
 };
-use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy, STATE_SCHEMA, refs};
+use bongos_project_repo_model::authority::{
+    EngineId, RecordKey, RetryPolicy, STATE_SCHEMA, UnixSeconds, refs,
+};
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
@@ -186,6 +188,15 @@ impl RemoteStore {
         self.inner
             .executor
             .spawn(async move { inner.read_ledger(&engine).await })
+    }
+
+    /// Every engine that has a ledger ref on the remote, with the committer time of the newest
+    /// entry of its ledger (`None` when that time cannot be read), sorted by engine.
+    pub fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
+        let inner = self.inner.clone();
+        self.inner
+            .executor
+            .spawn(async move { inner.ledger_writes().await })
     }
 }
 
@@ -569,6 +580,31 @@ impl Inner {
                 .await;
             retries += 1;
         }
+    }
+
+    async fn ledger_writes(&self) -> Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError> {
+        let remote = self.fetch().await?;
+        let mut tips: Vec<(EngineId, String)> = remote
+            .into_iter()
+            .filter_map(|(name, commit)| match RecordKey::parse_ref(&name)? {
+                RecordKey::Ledger(engine) => Some((engine, commit)),
+                _ => None,
+            })
+            .collect();
+        tips.sort_by_key(|tip| tip.0.to_string());
+        let mut rows = Vec::new();
+        for (engine, tip) in tips {
+            let newest = self
+                .config
+                .git
+                .rev_list_first_parent(self.directory(), &tip)
+                .await
+                .ok()
+                .and_then(|chain| chain.first().map(|commit| commit.committed_at))
+                .and_then(|time| UnixSeconds::try_from(time).ok());
+            rows.push((engine, newest));
+        }
+        Ok(rows)
     }
 
     async fn read_ledger(&self, engine: &EngineId) -> Result<Vec<String>, StateError> {

@@ -89,6 +89,12 @@ pub trait AuthoritySystem: Send + Sync + 'static {
     /// Takes the settings as they are now, for a system opened under earlier ones. What cannot
     /// change on an opened system keeps its value from the open.
     fn settings_changed(&self, _settings: &AuthoritySettings) {}
+
+    /// The system as [`std::any::Any`], for a caller that needs what only this system offers
+    /// (such as the authority view); `None` for a system that offers nothing more.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
 }
 
 /// Whether a project's state is backed up by snapshots.
