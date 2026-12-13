@@ -136,7 +136,7 @@ impl LandingCheck for MasterRecorder {
     }
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
-        self.masters.lock().push(input.master.0.clone());
+        self.masters.lock().push(input.master.0);
         Box::pin(futures::future::ready(CheckOutcome::Pass))
     }
 }
