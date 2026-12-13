@@ -91,8 +91,9 @@ jobs:
             echo "::error::an API key is set; shard jobs never use one"
             exit 1
           fi
+          # Match the whole value in bash: grep reads lines, so an empty value never matched.
           check() {
-            if ! printf '%s' "$2" | grep -Eq "$3"; then
+            if ! [[ "$2" =~ $3 ]]; then
               echo "::error::input $1 is malformed"
               exit 1
             fi

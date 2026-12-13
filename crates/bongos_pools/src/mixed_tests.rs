@@ -343,6 +343,7 @@ async fn mixed_transactions_and_declarations_run_on_the_background_executor(
         guard: None,
         settle_seconds: DeclDefaults { settle_seconds: 5 }.settle_seconds,
         hold_while_waiting: false,
+        releasable: false,
         max_hold: None,
     };
     let declared = stores

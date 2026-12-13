@@ -754,7 +754,8 @@ impl WaitNode {
     /// The wait's sandbox policy: the scratch directory writable, the rest read-only, the
     /// worktree's git directories protected, and the network per condition. A `gh` condition
     /// reaches the task remote's hosts, a URL `pr`'s host and any declared ones, and is told its
-    /// repository (`--repo`, set here); `command` and `deploy` reach the declared hosts only.
+    /// repository (`--repo`, set here); `command` and `deploy` reach the declared hosts only, and
+    /// in a test-mode run none ([`crate::dispatch_program::confine_for_test_mode`]).
     fn policy(
         &self,
         start: &BuiltinStart<'_>,
@@ -763,12 +764,16 @@ impl WaitNode {
         let key = start.key;
         let binding = binding(start)?;
         let denied = |detail: &str| failure(FailureReason::PermissionDenied, key, detail);
-        let declared = start
+        let mut permissions = start
             .definition
             .node(&key.node)
-            .and_then(|node| node.permissions.as_ref())
-            .map(|permissions| permissions.network.clone())
+            .and_then(|node| node.permissions.clone())
             .unwrap_or_default();
+        // A test-mode run's wait reaches no network, whatever it declares.
+        if binding.setup.facts.test_mode {
+            crate::dispatch_program::confine_for_test_mode(&mut permissions);
+        }
+        let declared = permissions.network;
         let wants_remote = declared.iter().any(|entry| entry == REMOTE_ENTRY);
         let gh = request.condition.uses_gh();
         let remote = (wants_remote || gh)

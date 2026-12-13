@@ -58,7 +58,7 @@ fn split_focused(
 /// meanwhile. When there is no item to clone the new pane is empty; when the clone yields
 /// nothing, or `pane` left the center before it resolved, no pane is added. The new pane is
 /// focused unless `keep_focus`, which leaves focus in `pane`. Resolves to the new pane.
-pub(crate) fn split_pane(
+pub fn split_pane(
     workspace: &mut Workspace,
     pane: Entity<Pane>,
     direction: SplitDirection,

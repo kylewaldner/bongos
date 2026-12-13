@@ -44,8 +44,8 @@ use crate::actions::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message
 use crate::adopt::{AdoptRequest, LeftWork};
 use crate::definitions::{LANES_FILE, LANES_FOLDER};
 use crate::dispatcher::{
-    AheadLanding, Dispatcher, JobEngine, JobSetup, Lanes, LanesHost, LanesParts, StartLanes,
-    VerifiedCommitPolicy,
+    AheadLanding, Dispatcher, JobDefinitionPolicies, JobEngine, JobSetup, Lanes, LanesHost,
+    LanesParts, StartLanes,
 };
 use crate::job_trees::{
     JobRepositories, JobRepository, LaneJobRequest, forbidden_for, prepare_lane_job,
@@ -355,7 +355,7 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
         .and_then(|store| store.read(cx).snapshot())
         .and_then(|tree| from_work_tree(&tree, &project, &live_facts(&tree, cx)));
     let engine = cx.try_global::<WorkflowEngine>().cloned();
-    crate::status_doc::status_doc_with(
+    crate::status_doc::status_doc_with_arrivals(
         status,
         &crate::status_doc::StatusFacts {
             project: &project,
@@ -367,16 +367,16 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
                     .map(|task| task.name.clone())
             },
             run_lifecycle: &|run| {
-                engine
-                    .as_ref()
-                    .and_then(|engine| engine.lifecycle().status(run))
-                    .map(|status| format!("{status:?}").to_lowercase())
+                engine.as_ref().and_then(|engine| {
+                    crate::lanes_rows::run_lifecycle_text(&engine.lifecycle(), run)
+                })
             },
             // A running job of a lane waits on the landing while master is split; the
             // landing's own wait event is not tracked per lane here.
             waits_on_landing: &|_| true,
         },
         &crate::wait_text::WaitTextFormatters::global(cx),
+        &|task| bongos_work::task_arrival(&project, &task.0, cx),
     )
 }
 
@@ -546,6 +546,7 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     let repo = sole_writer_repo(cx).ok()?;
     let writer = repo.state()?.writer()?.clone();
     let engine = WorkflowEngine::ensure(cx)?;
+    let policy = JobDefinitionPolicies::current_for(&repo.location().id, cx);
     let mut project_host = ProjectLanesHost::new(repo);
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
@@ -555,7 +556,7 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     let lanes = Rc::new(Lanes::new(LanesParts {
         host,
         engine,
-        policy: Rc::new(VerifiedCommitPolicy),
+        policy,
         writer,
     }));
     cx.set_global(WindowLanes(Some(lanes.clone())));

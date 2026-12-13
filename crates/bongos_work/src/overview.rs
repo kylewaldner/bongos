@@ -12,6 +12,7 @@ use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bongos_setup_model::{RepositoryHealth, health};
 use bongos_work_model::store::WorkTree;
 pub use bongos_work_model::worktree_path::Source as RootSource;
 use bongos_work_model::worktree_path::{
@@ -50,6 +51,15 @@ pub struct RepositoryRow {
     /// Tasks whose recorded worktree is under `<path>/.bongos-worktrees/` and still exists, as
     /// `(task id, slug)`.
     pub old_root: Vec<(String, String)>,
+    /// The state of the checkout at `path` as written (D13): found, a folder, a git repository.
+    pub checkout: RepositoryHealth,
+}
+
+impl RepositoryRow {
+    /// What is wrong with the checkout, as `Folder not found`; `None` when it is healthy.
+    pub fn checkout_problem(&self) -> Option<String> {
+        (self.checkout != RepositoryHealth::Ok).then(|| self.checkout.to_string())
+    }
 }
 
 /// The root a layer above the user's settings decided for a repository: its template (with
@@ -261,6 +271,7 @@ pub(crate) fn row(
         problem,
         slow_poll,
         old_root,
+        checkout: health(&repository.path, &layout.home),
     }
 }
 
@@ -344,6 +355,9 @@ pub(crate) fn dump_text(rows: &[RepositoryRow], stats: &Stats) -> String {
         writeln!(text, "  new worktrees go to: {}", row.preview).ok();
         if let Some(problem) = &row.problem {
             writeln!(text, "  problem: {problem}").ok();
+        }
+        if let Some(problem) = row.checkout_problem() {
+            writeln!(text, "  checkout: {problem}").ok();
         }
         writeln!(text, "  slow poll: {}", row.slow_poll).ok();
         for (id, slug) in &row.old_root {

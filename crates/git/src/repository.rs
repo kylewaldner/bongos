@@ -4340,9 +4340,15 @@ fn parse_upstream_track(upstream_track: &str) -> Result<UpstreamTracking> {
 fn checkpoint_author_envs() -> HashMap<String, String> {
     HashMap::from_iter([
         ("GIT_AUTHOR_NAME".to_string(), "bongos".to_string()),
-        ("GIT_AUTHOR_EMAIL".to_string(), "hi@zed.dev".to_string()),
+        (
+            "GIT_AUTHOR_EMAIL".to_string(),
+            "noreply@bongos.rocks".to_string(),
+        ),
         ("GIT_COMMITTER_NAME".to_string(), "bongos".to_string()),
-        ("GIT_COMMITTER_EMAIL".to_string(), "hi@zed.dev".to_string()),
+        (
+            "GIT_COMMITTER_EMAIL".to_string(),
+            "noreply@bongos.rocks".to_string(),
+        ),
     ])
 }
 
@@ -4397,6 +4403,35 @@ mod tests {
         let mut env = checkpoint_author_envs();
         env.insert("GIT_ASKPASS".to_string(), "false".to_string());
         env
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    #[test]
+    fn checkpoint_commits_use_bongos_identity() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        git_init_repo(repo_dir.path());
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo_dir.path())
+                .env("GIT_CONFIG_GLOBAL", "")
+                .env("GIT_CONFIG_SYSTEM", "")
+                .envs(checkpoint_author_envs())
+                .output()
+                .expect("failed to run git command");
+            assert!(
+                output.status.success(),
+                "git command failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        run(&["commit", "--allow-empty", "-m", "checkpoint"]);
+        let identity = run(&["log", "-1", "--format=%an <%ae> / %cn <%ce>"]);
+        assert_eq!(
+            identity.trim(),
+            "bongos <noreply@bongos.rocks> / bongos <noreply@bongos.rocks>"
+        );
     }
 
     #[track_caller]

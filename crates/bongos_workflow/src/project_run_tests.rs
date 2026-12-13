@@ -666,6 +666,7 @@ fn a_lane_run_records_its_lane_directories_and_edits_and_a_plain_start_none() {
             facts: crate::runtime::RunFacts {
                 unattended: false,
                 started_by: Some(StartedBy::Person),
+                test_mode: false,
             },
             ..RunSetup::default()
         }
@@ -1013,6 +1014,9 @@ fn a_program_of_a_work_directory_run_may_write_only_its_own_work_directory() {
                 budget_left_usd: None,
                 binding: Some(&binding),
                 grant: None,
+                resume: None,
+                reply: None,
+                routed: None,
             },
             &binding,
             &snapshot,

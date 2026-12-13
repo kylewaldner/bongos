@@ -8,7 +8,9 @@
 //! The decision ([`close_first`], [`close_last_window`]) goes through [`LastWindowClose`], so a
 //! test stands in for the prompt, the setting, the handover and the interrupt.
 //! [`close_window_after_lanes`] wires it into the close of a window, from the platform or the
-//! `CloseWindow` action (through `workspace::CloseWindowGuard`). Quitting the app does not ask.
+//! `CloseWindow` action (through `workspace::CloseWindowGuard`). Quitting the app does not ask,
+//! except through the session's quit, which lists the live runs and then settles them through the
+//! same choice ([`live_runs_at_quit`], [`settle_live_runs_at_quit`]).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -199,14 +201,17 @@ fn projects_with_live_runs(cx: &mut App) -> Vec<(ProjectRepo, Vec<String>)> {
 
 /// [`LastWindowClose`] of a real window.
 struct WindowCloser {
-    window: AnyWindowHandle,
+    /// Where to ask and say what happens; none for a quit with no window to ask in.
+    window: Option<AnyWindowHandle>,
     projects: Vec<(ProjectRepo, Vec<String>)>,
 }
 
 impl LastWindowClose for WindowCloser {
     fn ask(&self, cx: &mut App) -> Task<LastWindowAnswer> {
         // The close runs while the window is being updated, so the prompt opens once that ended.
-        let handle = self.window;
+        let Some(handle) = self.window else {
+            return Task::ready(answer_of(None));
+        };
         cx.spawn(async move |cx| {
             let asked = handle.update(cx, |_, window, cx| {
                 window.prompt(
@@ -249,8 +254,9 @@ impl LastWindowClose for WindowCloser {
             .collect();
         // The window stays open until every handover ended, which can take as long as the
         // longest live node; say so, once the window is no longer being updated.
-        let handle = self.window;
-        cx.defer(move |cx| show_toast(handle, HANDING_OVER, cx));
+        if let Some(handle) = self.window {
+            cx.defer(move |cx| show_toast(handle, HANDING_OVER, cx));
+        }
         cx.spawn(async move |_| {
             // Every handover runs to its end (moved, or taken back) before the answer.
             let mut failed = None;
@@ -355,7 +361,7 @@ pub fn close_window_after_lanes(
         return true;
     };
     let closer = Rc::new(WindowCloser {
-        window: window.window_handle(),
+        window: Some(window.window_handle()),
         projects,
     });
     let closing = close_last_window(first, closer, cx);
@@ -381,4 +387,39 @@ pub fn close_window_after_lanes(
         })
         .detach();
     true
+}
+
+/// The live runs a quit would end, as `<run> (<project>)`: the runs of projects whose writer this
+/// process holds (no engine host serves them).
+pub fn live_runs_at_quit(cx: &mut App) -> Vec<String> {
+    projects_with_live_runs(cx)
+        .into_iter()
+        .flat_map(|(repo, runs)| {
+            let project = repo.location().id.to_string();
+            runs.into_iter()
+                .map(move |run| format!("{run} ({project})"))
+        })
+        .collect()
+}
+
+/// Keeps the live runs running or stops them before a quit, as closing the last window does by
+/// `lanes.on_last_window_close` (with lanes on): `ask` asks in `window`, or, with no window to
+/// ask in, stops them; `keep` hands them over to an engine host; `stop` interrupts them. Resolves
+/// with whether the quit goes on.
+pub fn settle_live_runs_at_quit(
+    window: Option<AnyWindowHandle>,
+    cx: &mut App,
+) -> Task<CloseOutcome> {
+    let settings = LanesSettings::get_global(cx);
+    if !settings.enabled {
+        return Task::ready(CloseOutcome::Close);
+    }
+    let setting = settings.on_last_window_close;
+    let projects = projects_with_live_runs(cx);
+    let first = match close_first(setting, true, projects.len()) {
+        CloseFirst::Ask if window.is_none() => CloseFirst::Stop,
+        first => first,
+    };
+    let closer = Rc::new(WindowCloser { window, projects });
+    close_last_window(first, closer, cx)
 }

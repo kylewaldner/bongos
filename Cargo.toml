@@ -196,6 +196,8 @@ members = [
     "crates/x_ai",
     "crates/bongos",
     "crates/bongos_app",
+    "crates/bongos_approvals",
+    "crates/bongos_approvals_model",
     "crates/bongos_avy",
     "crates/bongos_avy_model",
     "crates/bongos_buffers",
@@ -204,9 +206,14 @@ members = [
     "crates/bongos_builder_model",
     "crates/bongos_chat",
     "crates/bongos_chat_model",
+    "crates/bongos_mcp",
+    "crates/bongos_mcp_model",
     "crates/bongos_checks",
     "crates/bongos_checks_model",
     "crates/bongos_confine",
+    "crates/bongos_diagram",
+    "crates/bongos_diagram_model",
+    "crates/bongos_diagram_share",
     "crates/bongos_inbox",
     "crates/bongos_inbox_model",
     "crates/bongos_java",
@@ -223,14 +230,24 @@ members = [
     "crates/bongos_isearch_model",
     "crates/bongos_query_replace",
     "crates/bongos_query_replace_model",
+    "crates/bongos_review",
+    "crates/bongos_review_model",
     "crates/bongos_scratch_model",
+    "crates/bongos_setup",
+    "crates/bongos_setup_model",
+    "crates/bongos_server",
+    "crates/bongos_server_model",
     "crates/bongos_minibuffer",
     "crates/bongos_minibuffer_model",
     "crates/bongos_navigation",
     "crates/bongos_navigation_model",
+    "crates/bongos_slack",
+    "crates/bongos_slack_model",
     "crates/bongos_window",
     "crates/bongos_net",
     "crates/bongos_notes_model",
+    "crates/bongos_notion",
+    "crates/bongos_notion_model",
     "crates/bongos_engine_host",
     "crates/bongos_graph",
     "crates/bongos_graph_model",
@@ -255,7 +272,15 @@ members = [
     "crates/bongos_pools_model",
     "crates/bongos_project_profile",
     "crates/bongos_project_profile_model",
+    "crates/bongos_suggest",
+    "crates/bongos_suggest_model",
+    "crates/bongos_supervision",
+    "crates/bongos_supervision_model",
+    "crates/bongos_wait_graph",
+    "crates/bongos_wait_graph_model",
     "crates/bongos_workflow_model",
+    "crates/bongos_unattended",
+    "crates/bongos_unattended_model",
     "crates/zed_actions",
     "crates/windows_resources",
     "crates/zed_credentials_provider",
@@ -489,6 +514,8 @@ worktree = { path = "crates/worktree" }
 x_ai = { path = "crates/x_ai" }
 bongos = { path = "crates/bongos" }
 bongos_app = { path = "crates/bongos_app" }
+bongos_approvals = { path = "crates/bongos_approvals" }
+bongos_approvals_model = { path = "crates/bongos_approvals_model" }
 bongos_avy = { path = "crates/bongos_avy" }
 bongos_avy_model = { path = "crates/bongos_avy_model" }
 bongos_buffers = { path = "crates/bongos_buffers" }
@@ -497,9 +524,14 @@ bongos_builder = { path = "crates/bongos_builder" }
 bongos_builder_model = { path = "crates/bongos_builder_model" }
 bongos_chat = { path = "crates/bongos_chat" }
 bongos_chat_model = { path = "crates/bongos_chat_model" }
+bongos_mcp = { path = "crates/bongos_mcp" }
+bongos_mcp_model = { path = "crates/bongos_mcp_model" }
 bongos_checks = { path = "crates/bongos_checks" }
 bongos_checks_model = { path = "crates/bongos_checks_model" }
 bongos_confine = { path = "crates/bongos_confine" }
+bongos_diagram = { path = "crates/bongos_diagram" }
+bongos_diagram_model = { path = "crates/bongos_diagram_model" }
+bongos_diagram_share = { path = "crates/bongos_diagram_share" }
 bongos_engine_host = { path = "crates/bongos_engine_host" }
 bongos_inbox = { path = "crates/bongos_inbox" }
 bongos_inbox_model = { path = "crates/bongos_inbox_model" }
@@ -517,14 +549,24 @@ bongos_isearch = { path = "crates/bongos_isearch" }
 bongos_isearch_model = { path = "crates/bongos_isearch_model" }
 bongos_query_replace = { path = "crates/bongos_query_replace" }
 bongos_query_replace_model = { path = "crates/bongos_query_replace_model" }
+bongos_review = { path = "crates/bongos_review" }
+bongos_review_model = { path = "crates/bongos_review_model" }
 bongos_scratch_model = { path = "crates/bongos_scratch_model" }
+bongos_setup = { path = "crates/bongos_setup" }
+bongos_setup_model = { path = "crates/bongos_setup_model" }
+bongos_server = { path = "crates/bongos_server" }
+bongos_server_model = { path = "crates/bongos_server_model" }
 bongos_minibuffer = { path = "crates/bongos_minibuffer" }
 bongos_minibuffer_model = { path = "crates/bongos_minibuffer_model" }
 bongos_navigation = { path = "crates/bongos_navigation" }
 bongos_navigation_model = { path = "crates/bongos_navigation_model" }
+bongos_slack = { path = "crates/bongos_slack" }
+bongos_slack_model = { path = "crates/bongos_slack_model" }
 bongos_window = { path = "crates/bongos_window" }
 bongos_net = { path = "crates/bongos_net" }
 bongos_notes_model = { path = "crates/bongos_notes_model" }
+bongos_notion = { path = "crates/bongos_notion" }
+bongos_notion_model = { path = "crates/bongos_notion_model" }
 bongos_graph = { path = "crates/bongos_graph" }
 bongos_graph_model = { path = "crates/bongos_graph_model" }
 bongos_project_repo = { path = "crates/bongos_project_repo" }
@@ -548,7 +590,15 @@ bongos_pools = { path = "crates/bongos_pools" }
 bongos_pools_model = { path = "crates/bongos_pools_model" }
 bongos_project_profile = { path = "crates/bongos_project_profile" }
 bongos_project_profile_model = { path = "crates/bongos_project_profile_model" }
+bongos_suggest = { path = "crates/bongos_suggest" }
+bongos_suggest_model = { path = "crates/bongos_suggest_model" }
+bongos_supervision = { path = "crates/bongos_supervision" }
+bongos_supervision_model = { path = "crates/bongos_supervision_model" }
+bongos_wait_graph = { path = "crates/bongos_wait_graph" }
+bongos_wait_graph_model = { path = "crates/bongos_wait_graph_model" }
 bongos_workflow_model = { path = "crates/bongos_workflow_model" }
+bongos_unattended = { path = "crates/bongos_unattended" }
+bongos_unattended_model = { path = "crates/bongos_unattended_model" }
 zed_actions = { path = "crates/zed_actions" }
 zed_credentials_provider = { path = "crates/zed_credentials_provider" }
 zed_env_vars = { path = "crates/zed_env_vars" }
@@ -807,6 +857,7 @@ serde_urlencoded = "0.7"
 sha2 = "0.10"
 shellexpand = "3.1"
 shlex = "1.3.0"
+signal-hook = "0.4.4"
 simplelog = "0.12.2"
 slotmap = "1.0.6"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
@@ -902,6 +953,7 @@ web-time = "1.1.0"
 wgpu = { git = "https://github.com/zed-industries/wgpu.git", rev = "357a0c56e0070480ad9daea5d2eaa83150b79e88" }
 windows-core = "0.61"
 yawc = "0.2.5"
+zbus = { version = "5.13.2", default-features = false, features = ["async-io"] }
 zeroize = "1.8"
 zstd = "0.11"
 

@@ -81,3 +81,7 @@ crates/bongos_kotlin/src/manifest.rs www.bongos.rocks
 crates/bongos_kotlin/src/manifest.rs notbongos.rocks
 # The same rule for the jdtls and terraform-ls tables of the user manifest: a refused test URL, never contacted
 crates/bongos_kotlin/src/pinned.rs downloads.bongos.rocks
+# The author and committer email of checkpoint commits (noreply@bongos.rocks); an address in a commit, never contacted
+crates/git/src/repository.rs bongos.rocks
+# the first-run setup scenario names the one host a fresh start may reach (the agent registry CDN) and fails on any other
+script/bongos/scenarios/43-first-run-setup.sh cdn.agentclientprotocol.com

@@ -76,7 +76,9 @@ use bongos_confine::{
 };
 use bongos_workflow_model::definition::{Node, OutputField, Permissions, Polls};
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
-use bongos_workflow_model::{Failure, FailureReason, NodeKey, StateDoc, TypedResult, schema};
+use bongos_workflow_model::{
+    Failure, FailureClass, FailureReason, NodeKey, StateDoc, TypedResult, schema,
+};
 use sandbox::{CommandAndArgs, Sandbox, SandboxNetPolicy, SandboxPolicy};
 use serde_json::{Value, json};
 
@@ -306,6 +308,9 @@ pub struct ProgramNode {
     pub output: Vec<OutputField>,
     /// The node's compiled schema; the result is checked against it.
     pub schema: std::sync::Arc<bongos_workflow_model::OutputSchema>,
+    /// The workflow's `[failure_reasons]` with their classes: the names a result's
+    /// `bongos_failure` may carry.
+    pub failure_reasons: Vec<(String, FailureClass)>,
     pub permissions: Permissions,
     pub caps: ProgramCaps,
     pub polls: Option<PollPlan>,
@@ -677,7 +682,7 @@ pub fn classify(
         }
         ResultFile::Text(text) => text,
     };
-    let value = match serde_json::from_str::<Value>(text.trim()) {
+    let mut value = match serde_json::from_str::<Value>(text.trim()) {
         Ok(value) => value,
         Err(error) => {
             return fail(
@@ -686,6 +691,45 @@ pub fn classify(
             );
         }
     };
+    // A program that reports one of the workflow's declared failures fails the node with it.
+    // A null `bongos_failure` is the same as none: the program reported no failure.
+    if let Some(object) = value.as_object_mut()
+        && object.get("bongos_failure").is_some_and(Value::is_null)
+    {
+        object.remove("bongos_failure");
+    }
+    if let Some(declared) = value.get("bongos_failure") {
+        let Some(name) = declared.as_str() else {
+            return fail(
+                FailureReason::ProgramResultInvalid,
+                format!("bongos_failure must be a string, got {declared}"),
+            );
+        };
+        return match node.failure_reasons.iter().find(|(known, _)| known == name) {
+            Some((_, class)) => Err(Failure::declared(name, *class, Some(key.clone()))),
+            None => fail(
+                FailureReason::ProgramResultInvalid,
+                format!("bongos_failure names '{name}', which [failure_reasons] does not declare"),
+            ),
+        };
+    }
+    // A program that reports a prerequisite owes no declared field; the report is kept.
+    if schema::reports_prerequisite(&node.schema, &value) {
+        if let Err(errors) = schema::validate(&node.schema, &value) {
+            return fail(
+                FailureReason::ProgramResultInvalid,
+                schema::format_errors(&errors),
+            );
+        }
+        let field = bongos_workflow_model::prereq::PREREQUISITE_FIELD;
+        return Ok(TypedResult {
+            fields: vec![bongos_workflow_model::TypedField {
+                name: field.to_string(),
+                value: bongos_workflow_model::TypedValue::Data(value[field].clone()),
+                outcome: None,
+            }],
+        });
+    }
     schema::check(&node.schema, &value)
         .or_else(|problems| fail(FailureReason::ProgramResultInvalid, problems))
 }

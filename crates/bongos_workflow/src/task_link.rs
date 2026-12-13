@@ -52,6 +52,9 @@ pub const TODO_MOVED: &str = "todo moved or done by hand";
 pub const RUN_STARTED: &str = "run started";
 pub const RUN_FAILED: &str = "run failed";
 pub const RUN_CANCELLED: &str = "run cancelled";
+/// The history event of a run whose todo had no id when it was advanced and the run was
+/// reloaded after: nothing tells whether that todo was advanced, so a person looks.
+pub const RUN_ADVANCE_UNKNOWN: &str = "run advance unknown";
 
 /// `workflow:<name>`.
 pub fn by(workflow: &str) -> String {
@@ -224,6 +227,66 @@ pub fn complete_change(tree: &WorkTree, ctx: &Context, task_id: &str, todo: &Tod
     commands::complete_run_todo(tree, ctx, task_id, index)
 }
 
+/// The refusal of [`advance_if_open`] when the todo is no longer open: the advance happened.
+pub const ALREADY_ADVANCED: &str = "the run's todo was advanced already";
+
+/// The stable id of the run's todo in `task` now ([`locate_todo`]); `None` when it cannot be
+/// found or was written before todos had ids.
+pub fn todo_id(task: Option<&Task>, todo: &TodoRef) -> Option<String> {
+    let task = task?;
+    let index = locate_todo(task, todo)?;
+    task.file.as_ref()?.todos.get(index)?.id.clone()
+}
+
+/// The advance of exactly the todo an earlier `Advancing` named, after a crash that may have
+/// come before or after its write: that todo (by `todo_id`) is advanced when it is still open,
+/// and the change is refused with [`ALREADY_ADVANCED`] when it is not. Never another todo, even
+/// one of the same name: with no id nothing tells the run's todo from one put at its place
+/// since (after a person let a moved todo go, say), so nothing is advanced: when an open todo
+/// of the run's (`todo`, [`locate_todo`]) is there, the change is only `run advance unknown` in
+/// the task's history, so a todo left open by a crash right after `Advancing` is noted for a
+/// person rather than the run advancing the wrong one; with none it is refused as advanced.
+pub fn advance_if_open(
+    tree: &WorkTree,
+    ctx: &Context,
+    task_id: &str,
+    todo_id: Option<&str>,
+    todo: &TodoRef,
+) -> Outcome {
+    let task = tree
+        .task_by_id(task_id)
+        .ok_or_else(|| format!("no task {task_id} is loaded"))?;
+    if todo_id.is_none() && locate_todo(task, todo).is_some() {
+        return commands::record_event(
+            tree,
+            ctx,
+            task_id,
+            RUN_ADVANCE_UNKNOWN,
+            Some(
+                "the run's todo had no id; check whether it was advanced and advance it by hand \
+                 if not"
+                    .to_string(),
+            ),
+        );
+    }
+    let todos = task
+        .file
+        .as_ref()
+        .map(|file| file.todos.as_slice())
+        .unwrap_or_default();
+    let index = todo_id.and_then(|id| {
+        todos
+            .iter()
+            .position(|found| found.id.as_deref() == Some(id))
+    });
+    match index {
+        Some(index) if todos[index].state == TodoState::Open => {
+            commands::complete_run_todo(tree, ctx, task_id, index)
+        }
+        _ => Err(ALREADY_ADVANCED.to_string()),
+    }
+}
+
 /// `run failed: <reason> at <node>` in the history; the todo stays open.
 pub fn failed_change(
     tree: &WorkTree,
@@ -309,6 +372,12 @@ impl Finale {
             ship_todo,
             merge_is_ship,
         }
+    }
+
+    /// Whether a run that has nothing to merge may skip the final merge gate: it has no `merge`
+    /// node and its todo is not the ships todo, which always waits for the sign-off.
+    pub fn may_skip_merge_gate(&self) -> bool {
+        !self.merge_node && !self.ship_todo
     }
 
     /// A ship todo whose merge is not its ship completes only after a confirmed deploy: the

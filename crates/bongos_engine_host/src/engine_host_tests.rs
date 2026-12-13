@@ -123,7 +123,9 @@ pub(crate) fn fixture() -> Fixture {
             .unwrap();
     });
     let writer = StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap();
-    let repo = ProjectRepo::new(location, git).with_state(StateHandle::Writer(Arc::new(writer)));
+    let repo = bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(Arc::new(writer))),
+    );
     Fixture { root, repo }
 }
 
@@ -264,7 +266,7 @@ async fn with_lanes_off_the_window_serves_no_socket_and_a_second_process_is_refu
 }
 
 #[gpui::test]
-async fn a_cli_peers_approve_with_a_person_claim_writes_no_approval_and_a_window_peers_does(
+async fn a_cli_peers_approve_with_a_person_claim_writes_no_approval_and_a_window_peers_unsigned_claim_is_refused(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -290,6 +292,8 @@ async fn a_cli_peers_approve_with_a_person_claim_writes_no_approval_and_a_window
             person: PersonClaim {
                 name: "Kim".to_string(),
             },
+            basis: ApprovalBasis::PersonApprove,
+            signed: None,
         })
     };
 
@@ -302,10 +306,12 @@ async fn a_cli_peers_approve_with_a_person_claim_writes_no_approval_and_a_window
     assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
 
     let window = fixture.connect(ClientKind::Window, cx);
-    window.request(approve()).await.unwrap();
+    // A window's claim with no signed line is refused; the host keeps only the unsigned row.
+    window.request(approve()).await.unwrap_err();
     let rows = repo.approvals(&copy.change_id).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].basis, ApprovalBasis::PersonApprove);
+    assert_eq!(rows[0].signed, None);
 }
 
 // `project: approve` and abandoning in a client window go to the writer, which writes the
@@ -347,15 +353,18 @@ async fn a_client_windows_approve_and_abandon_reach_the_writer(cx: &mut TestAppC
     .unwrap() else {
         panic!("the second opener took the writer");
     };
-    let client_repo = ProjectRepo::new(fixture.location().clone(), fixture.repo.git().clone())
-        .with_state(StateHandle::Reader(Arc::new(reader)));
+    let client_repo = bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(fixture.location().clone(), fixture.repo.git().clone())
+            .with_state(StateHandle::Reader(Arc::new(reader))),
+    );
     client_repo.replace_sink(Arc::new(client));
 
     let keyboard = bongos_work_model::commands::Context::at_keyboard(
         bongos_work_model::PersonAtKeyboard::for_test(),
     );
+    // The host takes a signed line only when it is dated near the host's own clock.
     let approved = client_repo
-        .approve(&copies[0].change_id, keyboard, at)
+        .approve(&copies[0].change_id, keyboard, chrono::Utc::now())
         .await
         .unwrap();
     assert_eq!(approved.basis, ApprovalBasis::PersonApprove);
@@ -446,6 +455,123 @@ async fn a_stale_protocol_with_the_same_version_string_is_refused_and_the_curren
         hello_with(bongos_version::ENGINE_HOST_PROTOCOL),
         ServerMessage::Welcome { .. }
     ));
+}
+
+// A window from before approvals were signed sends its approvals unsigned: the host refuses it
+// at the hello, with the version text.
+#[gpui::test]
+async fn a_window_of_the_unsigned_approval_protocol_is_refused_with_the_version_text(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    assert_eq!(bongos_version::ENGINE_HOST_PROTOCOL, 2);
+    let fixture = fixture();
+    let host = start_writer(&fixture, true, cx);
+    let socket = host.server().unwrap().socket().to_path_buf();
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    let hello = ClientMessage::Hello {
+        protocol: 1,
+        bongos_version: VERSION.to_string(),
+        client: ClientKind::Window,
+    };
+    stream
+        .write_all(&crate::protocol::encode_line(&hello).unwrap())
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&line).unwrap(),
+        ServerMessage::Refused {
+            text: version_refusal(VERSION)
+        }
+    );
+}
+
+// A window from before quick edits were signed in two rounds would expect its edit started at
+// once: the host refuses it at the hello, with the version text, and its quick edit writes
+// nothing, not even a branch.
+#[gpui::test]
+async fn a_window_of_an_old_protocol_is_refused_and_its_quick_edit_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = fixture();
+    let host = start_writer(&fixture, true, cx);
+    let socket = host.server().unwrap().socket().to_path_buf();
+    let repository = fixture.location().repository.clone();
+    let git = fixture.repo.git().clone();
+    let refs = || {
+        block_on(git.run(
+            &repository,
+            &["for-each-ref", "--format=%(refname) %(objectname)"],
+        ))
+        .unwrap()
+    };
+    let refs_before = refs();
+    let base = block_on(git.run(&repository, &["rev-parse", "HEAD"])).unwrap();
+    let edit = bongos_project_repo::QuickEdit {
+        base: base.trim().to_string(),
+        definition: vec![bongos_project_repo::router::DefinitionOp::Write {
+            path: bongos_project_repo_model::RelPath::new("tasks/backfill/task.toml".to_string())
+                .unwrap(),
+            bytes: definition("l1", "Backfill events").into_bytes(),
+        }],
+        state: Vec::new(),
+        files: Vec::new(),
+        meta: bongos_project_repo_model::ChangeMeta::new(
+            String::new(),
+            Author::unattributed("Ada"),
+        ),
+        tasks: Vec::new(),
+        name: None,
+    };
+
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    let hello = ClientMessage::Hello {
+        protocol: 1,
+        bongos_version: VERSION.to_string(),
+        client: ClientKind::Window,
+    };
+    stream
+        .write_all(&crate::protocol::encode_line(&hello).unwrap())
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&line).unwrap(),
+        ServerMessage::Refused {
+            text: version_refusal(VERSION)
+        }
+    );
+    // The connection ends after the refusal: a quick edit sent anyway is never answered (the
+    // write itself may already fail on the closed connection).
+    let request = ClientMessage::Request {
+        id: 1,
+        command: HostCommand::Repo(RepoCommand::QuickEdit {
+            edit,
+            person: Some(PersonClaim {
+                name: "Ada".to_string(),
+            }),
+        }),
+    };
+    stream
+        .write_all(&crate::protocol::encode_line(&request).unwrap())
+        .ok();
+    line.clear();
+    let read = reader.read_line(&mut line);
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?} {line}");
+    assert!(line.is_empty(), "{line}");
+    assert!(
+        fixture
+            .repo
+            .state()
+            .unwrap()
+            .read(|read| read.changes())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(refs(), refs_before);
 }
 
 #[gpui::test]

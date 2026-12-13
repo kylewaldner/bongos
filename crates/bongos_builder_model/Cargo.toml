@@ -13,6 +13,7 @@ path = "src/bongos_builder_model.rs"
 doctest = false
 
 [dependencies]
+bongos_mcp_model.workspace = true
 bongos_work_model.workspace = true
 sha2.workspace = true
 toml.workspace = true

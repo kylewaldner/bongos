@@ -17,10 +17,33 @@ use crate::deps::DepGraph;
 use crate::derive::{self, Shape, State};
 use crate::graph::state_label;
 use crate::store::{Project, Task, WorkTree};
-use crate::types::{Kind, ResultKind, Status, TaskFile, TaskResult, Todo, TodoRole};
+use crate::types::{
+    DocsHome, Kind, ProjectFile, ResultKind, Status, TaskFile, TaskResult, Todo, TodoRole,
+};
 
 /// Why a command was refused, in words the UI shows as they are.
 pub type Refusal = String;
+
+/// Where a project keeps its documents, as the sync reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocsHomeKind {
+    Git,
+    Notion {
+        /// The Notion page new pages are created under, when one was set.
+        root: Option<String>,
+    },
+}
+
+/// The docs home of a project: git unless its `project.toml` says Notion. No file (a one-off) or no
+/// `docs_home` key reads as git.
+pub fn effective_docs_home(file: Option<&ProjectFile>) -> DocsHomeKind {
+    match file.and_then(|file| file.docs_home.as_ref()) {
+        Some(DocsHome::Notion { page, .. }) => DocsHomeKind::Notion {
+            root: (!page.trim().is_empty()).then(|| page.clone()),
+        },
+        _ => DocsHomeKind::Git,
+    }
+}
 
 /// Why the goal of `file` cannot be changed here, or `None` when it can. A synced link (`linear`
 /// and `linear_state` both set) takes its title from Linear. An unlinked task, a hand-set

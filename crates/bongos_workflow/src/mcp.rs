@@ -380,6 +380,20 @@ pub fn check_start(
     installed: &BTreeSet<String>,
     exclude: &[String],
 ) -> Result<(), Failure> {
+    check_start_with_seam(agent, key, allowed_tools, installed, exclude, None)
+}
+
+/// [`check_start`] with the answer of the launch seam for the `bongos` server: `Some(Ok)` makes it
+/// available, `Some(Err(reason))` makes it unavailable carrying the reason, and `None` (no
+/// answer, as when `workflows.mcp_exclude` skips the seam) leaves it to `installed`.
+pub fn check_start_with_seam(
+    agent: AgentKind,
+    key: Option<&NodeKey>,
+    allowed_tools: &[String],
+    installed: &BTreeSet<String>,
+    exclude: &[String],
+    bongos: Option<&Result<(), String>>,
+) -> Result<(), Failure> {
     let refuse =
         |detail: String| Failure::new(FailureReason::McpServerUnavailable, key.cloned(), detail);
     let cli = cli_name(agent);
@@ -407,7 +421,13 @@ pub fn check_start(
                  from workflows.mcp_exclude"
             )));
         }
-        if !installed.contains(&server) {
+        if server == crate::launch_extras::BONGOS_SERVER
+            && let Some(answer) = bongos
+        {
+            if let Err(reason) = answer {
+                return Err(refuse(format!("{server}: {reason}")));
+            }
+        } else if !installed.contains(&server) {
             return Err(refuse(format!(
                 "{server}: MCP server not installed for {cli}; install it with `{cli} mcp \
                  add`, or remove it from allowed_tools"

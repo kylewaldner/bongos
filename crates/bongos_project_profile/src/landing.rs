@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
+use bongos_confine::protected::{self, ProtectedLocation};
 use bongos_lanes_model::LaneTable;
 use bongos_pools_model::{On, PoolKind};
 use bongos_project_profile_model::format::{LaneBinding, Profile, ProfileProblem};
@@ -301,11 +302,7 @@ pub fn refusals(
     changed: &[String],
     rules: &Rules,
 ) -> Vec<ProfileProblem> {
-    let touched: BTreeSet<&str> = changed
-        .iter()
-        .filter_map(|path| path.strip_prefix("profiles/")?.split_once('/'))
-        .map(|(slug, _)| slug)
-        .collect();
+    let touched = touched_slugs(changed);
     let old: BTreeSet<(String, String)> = profile_problems(before, rules)
         .into_iter()
         .filter(|problem| !problem.warning)
@@ -337,19 +334,52 @@ pub fn touches_profile_folders(summary: &ChangeSummary) -> bool {
     })
 }
 
+/// The slugs of the profiles `changed` touches (a changed file under `profiles/<slug>/`).
+fn touched_slugs(changed: &[String]) -> BTreeSet<&str> {
+    changed
+        .iter()
+        .filter_map(|path| path.strip_prefix("profiles/")?.split_once('/'))
+        .map(|(slug, _)| slug)
+        .collect()
+}
+
+/// The refusals for a directory that a profile the change touches declares inside, around or
+/// at a protected location. Unlike [`refusals`], one that predates the change refuses too: no
+/// job could ever write there.
+pub fn protected_refusals(
+    after: &DefinitionFiles,
+    changed: &[String],
+    locations: &[ProtectedLocation],
+) -> Vec<ProfileProblem> {
+    if locations.is_empty() {
+        return Vec::new();
+    }
+    let touched = touched_slugs(changed);
+    after
+        .profiles()
+        .into_iter()
+        .filter(|(slug, _, _)| touched.contains(slug.as_str()))
+        .filter_map(|(slug, path, text)| {
+            let profile = parse_profile(&path, &text).ok()?;
+            Some(crate::protected_dirs::profile_refusals(
+                &path, &slug, &profile, locations,
+            ))
+        })
+        .flatten()
+        .collect()
+}
+
 /// The outcome for a change: pass, or fail with one refusal per line.
 pub fn outcome(
     before: &DefinitionFiles,
     after: &DefinitionFiles,
     changed: &[String],
     rules: &Rules,
+    locations: &[ProtectedLocation],
 ) -> CheckOutcome {
-    CheckOutcome::from_refusals(
-        refusals(before, after, changed, rules)
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
-    )
+    let mut refused = refusals(before, after, changed, rules);
+    refused.extend(protected_refusals(after, changed, locations));
+    CheckOutcome::from_refusals(refused.iter().map(ToString::to_string).collect())
 }
 
 /// The `project-profile` landing check, run in the queue on the change's tree.
@@ -385,6 +415,7 @@ impl LandingCheck for ProfileLandingCheck {
         let after = DefinitionFiles::load(&input.root.join(DEFINITIONS_DIR));
         let before = DefinitionFiles::load(&input.master_root.join(DEFINITIONS_DIR));
         let changed = changed_paths(input.summary);
-        futures::future::ready(outcome(&before, &after, &changed, &rules)).boxed()
+        let locations = protected::current();
+        futures::future::ready(outcome(&before, &after, &changed, &rules, &locations)).boxed()
     }
 }

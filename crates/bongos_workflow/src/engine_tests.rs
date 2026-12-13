@@ -397,3 +397,80 @@ fn a_reloaded_run_of_a_project_without_the_switch_keeps_the_allow_mode(cx: &mut 
         bongos_workflow_model::unsandboxed::Mode::Allow
     );
 }
+
+fn recorded_unattended(linked: &Linked, run: &str) -> Option<UnattendedChoice> {
+    linked
+        .engine
+        .lifecycle()
+        .shown_record(run)
+        .unwrap()
+        .unattended
+}
+
+#[gpui::test]
+fn a_hand_start_with_no_choice_records_the_unattended_project_default(cx: &mut TestAppContext) {
+    let world = World::new();
+    let linked = attached(&world, auto_runner(), cx);
+    cx.update(|cx| crate::ProjectUnattended::set(|_, _| true, cx));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    assert_eq!(
+        recorded_unattended(&linked, &run),
+        Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Project,
+        })
+    );
+}
+
+#[gpui::test]
+fn a_hand_start_records_the_unattended_project_default_whatever_it_is(cx: &mut TestAppContext) {
+    let world = World::new();
+    let linked = attached(&world, auto_runner(), cx);
+    cx.update(|cx| crate::ProjectUnattended::set(|_, _| false, cx));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    assert_eq!(
+        recorded_unattended(&linked, &run),
+        Some(UnattendedChoice {
+            value: false,
+            source: UnattendedSource::Project,
+        })
+    );
+}
+
+#[gpui::test]
+fn a_hand_start_with_the_unattended_toggle_off_records_the_start_choice(cx: &mut TestAppContext) {
+    let world = World::new();
+    let linked = attached(&world, auto_runner(), cx);
+    cx.update(|cx| {
+        crate::ProjectUnattended::set(|_, _| true, cx);
+        let mut toggled = std::collections::BTreeMap::new();
+        toggled.insert("flip".to_string(), false);
+        crate::SummaryChoices::register(
+            "flip",
+            |_, _| None,
+            |request, value| {
+                request.unattended = Some(UnattendedChoice {
+                    value,
+                    source: UnattendedSource::Start,
+                })
+            },
+            cx,
+        );
+        let mut request = StartRequest::new(LEAF);
+        crate::SummaryChoices::apply(&toggled, &mut request, cx);
+        assert_eq!(request.unattended.map(|choice| choice.value), Some(false));
+    });
+    let mut request = StartRequest::new(LEAF);
+    request.unattended = Some(UnattendedChoice {
+        value: false,
+        source: UnattendedSource::Start,
+    });
+    let run = linked.start(request, cx);
+    assert_eq!(
+        recorded_unattended(&linked, &run),
+        Some(UnattendedChoice {
+            value: false,
+            source: UnattendedSource::Start,
+        })
+    );
+}

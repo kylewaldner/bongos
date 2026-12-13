@@ -40,6 +40,7 @@ pub enum Kind {
     Document,
     Spike,
     Babysit,
+    Review,
     Other,
 }
 

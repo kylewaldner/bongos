@@ -346,6 +346,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         script: launch.script.clone(),
         output: Vec::new(),
         schema: Arc::new(schema),
+        failure_reasons: Vec::new(),
         permissions: launch.permissions.clone(),
         caps: ProgramCaps {
             max_minutes: u32::MAX,

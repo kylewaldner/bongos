@@ -45,9 +45,12 @@
             <string>hh</string>
             <string>hpp</string>
             <string>html</string>
+            <string>java</string>
             <string>js</string>
             <string>json</string>
             <string>jsx</string>
+            <string>kt</string>
+            <string>kts</string>
             <string>md</string>
             <string>py</string>
             <string>rb</string>

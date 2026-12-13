@@ -819,6 +819,7 @@ impl CodexRunner {
             elapsed_ms: entry.started.elapsed().as_millis() as u64,
             session_id: classified.session_id,
             confinement_refusals: settled.refusals,
+            agent: crate::runtime::AgentEnd::default(),
         }
     }
 }

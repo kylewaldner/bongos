@@ -607,3 +607,19 @@ fn need_modes_show_in_the_summary() {
     );
     assert_eq!(crate::lanes_sections::need_text(&need("jobs")), "jobs");
 }
+
+#[gpui::test]
+fn explain_takes_the_wait_graph_item_of_a_waiter_row_only(cx: &mut TestAppContext) {
+    let source: Arc<dyn PoolsViewSource> = Arc::new(FakeSource(Mutex::new(jobs_facts())));
+    let section = FactsSection::pools(source);
+    cx.update(|cx| section.rows(cx));
+    let item = |row| section.explain_item(row);
+    assert_eq!(item(0), None, "the pool's own row");
+    assert_eq!(item(1), None, "a hold");
+    for waiter in [3, 4] {
+        let key = item(waiter).expect("a waiter row names its request");
+        assert!(key.starts_with("request:"), "{key}");
+    }
+    assert_ne!(item(3), item(4));
+    assert_eq!(item(9), None);
+}

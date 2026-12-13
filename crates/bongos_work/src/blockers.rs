@@ -13,6 +13,8 @@ use bongos_work_model::rules::Place;
 use bongos_work_model::store::{Task, WorkTree};
 use gpui::{App, Global};
 
+use crate::wait_arrival::ItemArrival;
+
 /// The title of the blockers buffer.
 pub const BLOCKERS_TITLE: &str = "Blockers";
 
@@ -121,6 +123,19 @@ pub fn blockers_text(
     id: &str,
     standing: &dyn Fn(&str, &str, &str) -> Option<Standing>,
 ) -> String {
+    blockers_text_with(tree, id, standing, &|_, _| None)
+}
+
+/// [`blockers_text`] with what the wait graph says of each blocker: `arrival` gives the verdict on
+/// `(project, task)`. It adds an `arrival:` line to a blocker and, for one that cannot arrive, a
+/// `because:` line with the chain, and an `item:` line with the key the wait graph names it by; a blocker `arrival` knows nothing of keeps its lines as they
+/// are.
+pub fn blockers_text_with(
+    tree: &WorkTree,
+    id: &str,
+    standing: &dyn Fn(&str, &str, &str) -> Option<Standing>,
+    arrival: &dyn Fn(&str, &str) -> Option<ItemArrival>,
+) -> String {
     let Ok(place) = Place::locate(tree, id) else {
         return format!("no task has the id {id}");
     };
@@ -166,6 +181,14 @@ pub fn blockers_text(
             {
                 out.push_str(&line);
                 out.push('\n');
+            }
+            if let Some(arrival) = arrival(&project.slug, blocker_id) {
+                out.push_str(&format!("  arrival: {}\n", arrival.text));
+                // The key the wait graph names the blocker by, for `wait: explain` at point.
+                out.push_str(&format!("  item: task:{blocker_id}\n"));
+                if let Some(chain) = &arrival.chain {
+                    out.push_str(&format!("  because: {chain}\n"));
+                }
             }
         }
     }

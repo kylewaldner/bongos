@@ -1,4 +1,4 @@
-use settings::{RegisterSetting, Settings, SettingsContent};
+use settings::{ChatTextProposals, RegisterSetting, Settings, SettingsContent};
 
 /// The `task_builder` settings (user level).
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
@@ -11,6 +11,8 @@ pub struct TaskBuilderSettings {
     pub auto_apply: bool,
     /// The number of todos on a task after which the builder suggests splitting it.
     pub todo_warning: u32,
+    /// What to do with a text proposal written by a chat.
+    pub chat_text_proposals: ChatTextProposals,
 }
 
 impl Settings for TaskBuilderSettings {
@@ -29,6 +31,9 @@ impl Settings for TaskBuilderSettings {
             todo_warning: builder
                 .todo_warning
                 .expect("default.json defines `task_builder.todo_warning`"),
+            chat_text_proposals: builder
+                .chat_text_proposals
+                .expect("default.json defines `task_builder.chat_text_proposals`"),
         }
     }
 }

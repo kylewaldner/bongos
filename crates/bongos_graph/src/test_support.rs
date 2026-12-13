@@ -64,7 +64,7 @@ pub fn project_with(root: &TempDir, extra: &[(&str, &str)]) -> ProjectRepo {
 }
 
 /// The project repository `id` titled `title` in the folder `name` of `root`, with the tasks of
-/// [`project`] and `extra`.
+/// [`project`] and `extra`. Person approvals are signed with the fake test key, which it trusts.
 pub fn project_in(
     root: &TempDir,
     name: &str,
@@ -143,7 +143,9 @@ pub fn project_in(
     });
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+    bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer)),
+    )
 }
 
 /// Marks `task` started: it has a branch.

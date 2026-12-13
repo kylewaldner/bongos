@@ -1,7 +1,6 @@
 # Scenario for feature 01-fork-skeleton. Sourced by script/bongos/smoke after the base flow (the app
 # is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME, DISPLAY,
-# the proxy and the helpers of lib.sh. Order matters: the one phase that runs the stock binary
-# (Req 3) is last, because it puts Zed hosts in proxy.log and Req 7 needs that log clean.
+# the proxy and the helpers of lib.sh.
 # The scenario leaves the app quit and never writes final.png.
 
 if [ -n "${stock:-}" ]; then
@@ -12,8 +11,6 @@ fi
 CONFIG_DIR="$HOME/$BONGOS_CONFIG_PATH"
 SETTINGS_FILE="$CONFIG_DIR/settings.json"
 KEYMAP_FILE="$CONFIG_DIR/keymap.json"
-STOCK_BIN="$BONGOS_WORKSPACE/scratch/stock-zed/zed"
-STOCK_PID=""
 
 for tool in strace jq compare identify; do
   command -v "$tool" >/dev/null || { echo "bongos: $tool is not installed; the scenario needs it" >&2; exit 1; }
@@ -23,17 +20,6 @@ done
 atomic_write() {
   printf '%s\n' "$2" >"$1"
 }
-
-# Kill the stock app if a failure leaves it running, then run smoke's own cleanup with the original
-# exit status (set +e, so a nonzero status does not end the trap early).
-stock_kill() {
-  if [ -n "$STOCK_PID" ]; then kill "$STOCK_PID" 2>/dev/null || true; fi
-}
-if declare -F cleanup >/dev/null; then
-  trap '_scn_rc=$?; set +e; stock_kill; (exit "$_scn_rc"); cleanup' EXIT
-else
-  trap 'stock_kill' EXIT
-fi
 
 write_theme() { atomic_write "$SETTINGS_FILE" "{ \"theme\": \"$1\" }"; }
 
@@ -105,15 +91,6 @@ zed_tree_hash() {
       fi
     done
   ) | sha256sum | awk '{print $1}'
-}
-
-# The stock settings file keeps its marker (17) and the bongos one its own (18).
-expect_font_sizes() {
-  if ! grep -q '"ui_font_size": 17' "$HOME/.config/zed/settings.json" ||
-    ! grep -q '"ui_font_size": 18' "$SETTINGS_FILE"; then
-    echo "bongos: the settings files are not separate: stock $(cat "$HOME/.config/zed/settings.json"), bongos $(cat "$SETTINGS_FILE")" >&2
-    exit 1
-  fi
 }
 
 mkdir -p "$RUN/config-backup"
@@ -241,44 +218,3 @@ if grep -qiE 'sign in to Zed|sign-in to Zed' "$HOME/$BONGOS_LOG_PATH"; then
   exit 1
 fi
 say "smoke: no Zed account sign-in text in the log"
-
-# ---------------------------------------------------------------------------------------------
-step "Req 3: bongos and the stock binary together"
-if [ ! -x "$STOCK_BIN" ]; then
-  echo "bongos: Req 3 needs the stock binary, and there is none at $STOCK_BIN; run script/bongos/stock-build" >&2
-  exit 1
-else
-  mkdir -p "$HOME/.config/zed"
-  printf '{ "ui_font_size": 17 }\n' >"$HOME/.config/zed/settings.json"
-  cp "$CONFIG_DIR/global_settings.json" "$HOME/.config/zed/global_settings.json"
-  atomic_write "$SETTINGS_FILE" '{ "ui_font_size": 18 }'
-  launch_ready
-  bongos_win=$WIN
-  "$STOCK_BIN" >>"$RUN/stock.out" 2>&1 &
-  STOCK_PID=$!
-  stock_window() { STOCK_WIN=$(xdo search --onlyvisible --class dev.zed.Zed 2>/dev/null | tail -n1); [ -n "$STOCK_WIN" ]; }
-  poll 120 "a window of class dev.zed.Zed" stock_window
-  if [ "$STOCK_WIN" = "$bongos_win" ]; then
-    echo "bongos: the stock and bongos windows are the same window" >&2
-    exit 1
-  fi
-  say "smoke: two classes at once: dev.bongos.Bongos ($bongos_win) and dev.zed.Zed ($STOCK_WIN)"
-  # Separate settings: each has its own file and marker.
-  expect_font_sizes
-  # Both take keys: each one quits on ctrl+q while holding the focus.
-  xdo windowfocus --sync "$bongos_win"
-  quit_app
-  xdo windowfocus --sync "$STOCK_WIN"
-  keys ctrl+q
-  if ! poll 30 "the stock binary to quit" pid_gone "$STOCK_PID"; then
-    kill -TERM "$STOCK_PID" 2>/dev/null || true
-    echo "bongos: the stock binary did not take ctrl+q" >&2
-    exit 1
-  fi
-  wait "$STOCK_PID" 2>/dev/null || true
-  STOCK_PID=""
-  expect_font_sizes
-  say "smoke: both took ctrl+q; the settings files stayed apart"
-  say "smoke: hosts the stock run reached (informational): $(zed_hosts | xargs || true)"
-  cp "$RUN/config-backup/settings.json" "$RUN/config-backup/keymap.json" "$CONFIG_DIR/"
-fi

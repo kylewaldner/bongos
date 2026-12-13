@@ -214,6 +214,11 @@ impl Win {
         self.badge.read_with(&self.cx, |badge, cx| badge.text(cx))
     }
 
+    pub(crate) fn shown(&self) -> bool {
+        self.badge
+            .read_with(&self.cx, |badge, cx| badge.is_shown(cx))
+    }
+
     pub(crate) fn notifications(&self) -> usize {
         self.workspace
             .read_with(&self.cx, |workspace, _| workspace.notification_ids().len())
@@ -235,6 +240,7 @@ async fn the_badge_is_hidden_at_zero_and_shows_three_after_three_deliveries(
     let mut win = window(cx, &env, false).await;
     assert_eq!(win.text(), None);
     assert!(win.cx.debug_bounds("inbox-badge").is_none());
+    assert!(!win.shown());
 
     for summary in ["one", "two", "three"] {
         env.deliver(summary);
@@ -243,6 +249,7 @@ async fn the_badge_is_hidden_at_zero_and_shows_three_after_three_deliveries(
     win.cx.run_until_parked();
     assert_eq!(win.text().as_deref(), Some("3"));
     assert!(win.cx.debug_bounds("inbox-badge").is_some());
+    assert!(win.shown());
 }
 
 #[gpui::test]

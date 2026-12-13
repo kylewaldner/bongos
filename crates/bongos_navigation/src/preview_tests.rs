@@ -4,20 +4,21 @@
 use std::{cell::RefCell, rc::Rc};
 
 use bongos_minibuffer::SessionHandle;
+use breadcrumbs::Breadcrumbs;
 use editor::Editor;
 use futures::channel::oneshot;
 use gpui::{
     Action as _, App, AppContext as _, BorrowAppContext as _, Context, DismissEvent, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Pixels,
-    Render, Size, Styled as _, Task, TestAppContext, VisualTestContext, Window, WindowHandle, div,
-    px, size,
+    EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    KeyBinding, Pixels, Render, Size, Styled as _, Task, TestAppContext, VisualTestContext, Window,
+    WindowHandle, div, px, size,
 };
 use language::Point;
 use project::{Fs as _, Project, ProjectPath};
 use settings::{MinibufferStyleContent, Settings as _, SettingsStore};
 use theme::ActiveTheme as _;
 use workspace::{
-    AppState, DialogSize, ItemHandle, ModalPreview, ModalView, MultiWorkspace, Pane,
+    AppState, DialogSize, ItemHandle, ModalPreview, ModalView, MultiWorkspace, Pane, SaveIntent,
     SplitDirection, Workspace, WorkspaceHandle as _,
     dock::{DockPosition, test::TestPanel},
     item::test::TestItem,
@@ -29,8 +30,10 @@ use crate::NavigationSettings;
 use crate::goto_file::{self, HOST};
 use crate::goto_file_open::FileTarget;
 use crate::preview::{
-    LineOfInterest, NO_PREVIEW, Preview, PreviewMessage, PreviewSession, PreviewTarget,
+    LineOfInterest, NO_PREVIEW, Preview, PreviewFrame, PreviewMessage, PreviewSession,
+    PreviewTarget,
 };
+use crate::switcher;
 use crate::target::PaneChoice;
 use crate::test_support::{WorldSnapshot, world_snapshot};
 
@@ -162,8 +165,14 @@ fn slot_message(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<Strin
     Some(cx.read(|cx| message.read(cx).text().to_string()))
 }
 
+fn slot_frame(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<Entity<PreviewFrame>> {
+    slot(pane, cx)?.downcast::<PreviewFrame>().ok()
+}
+
+/// The transient editor in the slot's frame.
 fn slot_editor(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<Entity<Editor>> {
-    slot(pane, cx)?.downcast::<Editor>().ok()
+    let frame = slot_frame(pane, cx)?;
+    Some(cx.read(|cx| frame.read(cx).editor().clone()))
 }
 
 fn path_target(path: ProjectPath, row: Option<u32>, pane: &Entity<Pane>) -> Preview {
@@ -584,7 +593,11 @@ async fn dialog_setup(
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 let minibuffer = content.minibuffer.get_or_insert_default();
-                minibuffer.enabled_for = Some(vec![HOST.to_string(), DIALOG_STAND_IN.to_string()]);
+                minibuffer.enabled_for = Some(vec![
+                    HOST.to_string(),
+                    DIALOG_STAND_IN.to_string(),
+                    switcher::HOST.to_string(),
+                ]);
                 minibuffer.style = Some(style);
             });
         });
@@ -1037,4 +1050,261 @@ async fn below_640_px_the_column_hides_and_growing_back_shows_the_current_select
     let editor = column_editor(&workspace, cx).expect("the column shows an editor");
     let name = second.trim_end_matches(".kt").to_lowercase();
     assert!(editor_text(&editor, cx).starts_with(&format!("{name} line 0\n")));
+}
+
+// The header of a transient editor in a pane slot (the strip host).
+
+/// The path of the item the header of the slot shows the breadcrumbs of, which is always the
+/// framed editor.
+fn header_path(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<String> {
+    let frame = slot_frame(pane, cx)?;
+    cx.read(|cx| {
+        let frame = frame.read(cx);
+        let item = frame.breadcrumbs().read(cx).active_item()?;
+        assert_eq!(
+            item.item_id(),
+            frame.editor().entity_id(),
+            "the breadcrumbs follow the framed editor"
+        );
+        item.project_path(cx)
+            .map(|path| path.path.as_unix_str().to_string())
+    })
+}
+
+/// The strip's own keys, as the default keymap binds them.
+fn bind_strip_keys(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        let context = Some("Minibuffer > Editor");
+        cx.bind_keys([
+            KeyBinding::new("ctrl-g", minibuffer::Cancel, context),
+            KeyBinding::new("escape", minibuffer::Cancel, context),
+            KeyBinding::new("enter", minibuffer::Confirm, context),
+        ]);
+    });
+}
+
+fn header_drawn(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("preview-header").is_some()
+}
+
+fn badge_drawn(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("badge-preview").is_some()
+}
+
+fn has_badge(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> bool {
+    slot_frame(pane, cx).is_some_and(|frame| cx.read(|cx| frame.read(cx).has_badge()))
+}
+
+#[gpui::test]
+async fn go_to_file_shows_the_header_with_the_breadcrumb_and_the_preview_badge(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open(&workspace, "Alpha.kt", cx).await;
+    let pane = active_pane(&workspace, cx);
+
+    let handle = open_goto_file(&workspace, cx);
+    type_input(&handle, "Beta", cx);
+    assert_eq!(header_path(&pane, cx).as_deref(), Some("Beta.kt"));
+    let editor = slot_editor(&pane, cx).expect("the slot frames an editor");
+    assert!(editor_text(&editor, cx).starts_with("beta line 0\n"));
+    assert!(has_badge(&pane, cx));
+    assert!(header_drawn(cx), "the header is drawn");
+    assert!(badge_drawn(cx), "the preview badge is drawn");
+}
+
+#[gpui::test]
+async fn moving_the_selection_updates_the_breadcrumb_and_the_badge(cx: &mut TestAppContext) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    let pane = active_pane(&workspace, cx);
+
+    let handle = open_goto_file(&workspace, cx);
+    type_input(&handle, "kt", cx);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let selected = selected_path(&handle, cx).expect("a row is selected");
+        assert_eq!(header_path(&pane, cx), Some(selected.clone()));
+        let editor = slot_editor(&pane, cx).expect("the slot frames an editor");
+        let name = selected.trim_end_matches(".kt").to_lowercase();
+        assert!(editor_text(&editor, cx).starts_with(&format!("{name} line 0\n")));
+        assert!(has_badge(&pane, cx));
+        assert!(header_drawn(cx));
+        assert!(badge_drawn(cx));
+        seen.push(selected);
+        select_next(cx);
+    }
+    seen.sort();
+    assert_eq!(seen, ["Alpha.kt", "Beta.kt", "Gamma.kt"]);
+}
+
+#[gpui::test]
+async fn ctrl_g_and_escape_clear_the_header_and_restore_the_previous_buffer(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open(&workspace, "Alpha.kt", cx).await;
+    let beta = open(&workspace, "Beta.kt", cx).await;
+    let pane = active_pane(&workspace, cx);
+    pane.update_in(cx, |pane, window, cx| {
+        let breadcrumbs = cx.new(|_| Breadcrumbs::new());
+        pane.toolbar()
+            .update(cx, |toolbar, cx| toolbar.add_item(breadcrumbs, window, cx));
+    });
+    cx.run_until_parked();
+    let toolbar = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let toolbar = pane.read(cx).toolbar().read(cx);
+            let shown = toolbar
+                .item_of_type::<Breadcrumbs>()
+                .and_then(|breadcrumbs| {
+                    breadcrumbs
+                        .read(cx)
+                        .active_item()
+                        .map(|item| item.item_id())
+                });
+            (toolbar.hidden(), shown)
+        })
+    };
+    let toolbar_before = toolbar(cx);
+    assert_eq!(toolbar_before.1, Some(beta.item_id()));
+    bind_strip_keys(cx);
+    let before = stable_snapshot(&workspace, cx);
+
+    for key in ["ctrl-g", "escape"] {
+        let handle = open_goto_file(&workspace, cx);
+        type_input(&handle, "Gamma", cx);
+        assert_eq!(header_path(&pane, cx).as_deref(), Some("Gamma.kt"), "{key}");
+        assert!(header_drawn(cx), "{key}");
+        assert!(badge_drawn(cx), "{key}");
+
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(slot_id(&pane, cx), None, "{key} clears the slot");
+        assert!(!header_drawn(cx), "{key} clears the header");
+        assert!(!badge_drawn(cx), "{key} clears the badge");
+        assert_eq!(stable_snapshot(&workspace, cx), before, "{key}");
+        assert_eq!(toolbar(cx), toolbar_before, "{key}");
+        let active = cx.read(|cx| pane.read(cx).active_item().map(|item| item.item_id()));
+        assert_eq!(
+            active,
+            Some(beta.item_id()),
+            "{key} restores the previous buffer"
+        );
+    }
+}
+
+#[gpui::test]
+async fn enter_opens_the_file_with_no_header_or_badge_left(cx: &mut TestAppContext) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open(&workspace, "Alpha.kt", cx).await;
+    let pane = active_pane(&workspace, cx);
+
+    bind_strip_keys(cx);
+    let handle = open_goto_file(&workspace, cx);
+    type_input(&handle, "Beta", cx);
+    assert!(header_drawn(cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert_eq!(slot_id(&pane, cx), None);
+    assert!(!header_drawn(cx));
+    assert!(!badge_drawn(cx));
+    let active = cx.read(|cx| {
+        pane.read(cx)
+            .active_item()
+            .and_then(|item| item.project_path(cx))
+            .map(|path| path.path.as_unix_str().to_string())
+    });
+    assert_eq!(active.as_deref(), Some("Beta.kt"));
+}
+
+#[gpui::test]
+async fn a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    let alpha = open(&workspace, "Alpha.kt", cx).await;
+    open(&workspace, "Beta.kt", cx).await;
+    let pane = active_pane(&workspace, cx);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.close_item_by_id(alpha.item_id(), SaveIntent::Skip, window, cx)
+    })
+    .await
+    .expect("alpha closes");
+    cx.run_until_parked();
+
+    let handle = cx
+        .update(|window, cx| switcher::start(&workspace, window, cx))
+        .expect("the switcher opens");
+    cx.run_until_parked();
+    type_input(&handle, "Alpha", cx);
+    assert_eq!(header_path(&pane, cx).as_deref(), Some("Alpha.kt"));
+    assert!(!has_badge(&pane, cx));
+    assert!(header_drawn(cx), "the header is drawn");
+    assert!(!badge_drawn(cx), "no preview badge");
+
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    assert_eq!(slot_id(&pane, cx), None);
+    assert!(!header_drawn(cx));
+}
+
+#[gpui::test]
+async fn a_failed_load_shows_no_preview_with_no_header_and_no_badge(cx: &mut TestAppContext) {
+    let (workspace, mut cx) =
+        dialog_setup(cx, &kotlin_files(), MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open(&workspace, "Alpha.kt", cx).await;
+    let pane = active_pane(&workspace, cx);
+    picker_takes_focus(&workspace, cx);
+    let before = snapshot(&workspace, cx);
+    let session = cx.update(|_, cx| cx.new(|cx| PreviewSession::new(&workspace, cx).with_badge()));
+
+    // A loaded file shows the header and badge; no candidate (an empty list) clears both.
+    send(
+        &session,
+        path_target(project_path(&workspace, "Beta.kt", cx), Some(2), &pane),
+        cx,
+    );
+    cx.run_until_parked();
+    assert_eq!(header_path(&pane, cx).as_deref(), Some("Beta.kt"));
+    assert!(header_drawn(cx));
+    assert!(badge_drawn(cx));
+    send(&session, Preview::NoCandidate, cx);
+    cx.run_until_parked();
+    assert_eq!(slot_id(&pane, cx), None);
+    assert!(!header_drawn(cx), "an empty list draws no header");
+    assert!(!badge_drawn(cx));
+
+    session.update(cx, |session, _| {
+        session.set_load_buffer(Rc::new(|_, _, _| {
+            Task::ready(Err(anyhow::anyhow!("the file cannot be read")))
+        }));
+    });
+
+    send(
+        &session,
+        path_target(project_path(&workspace, "Gamma.kt", cx), Some(2), &pane),
+        cx,
+    );
+    cx.run_until_parked();
+    assert_eq!(slot_message(&pane, cx).as_deref(), Some(NO_PREVIEW));
+    assert!(slot_frame(&pane, cx).is_none());
+    assert!(!header_drawn(cx), "no header");
+    assert!(!badge_drawn(cx), "no badge");
+    assert_eq!(snapshot(&workspace, cx).without_previews(), before);
+
+    send(&session, Preview::Cancelled, cx);
+    cx.run_until_parked();
+    assert_eq!(snapshot(&workspace, cx), before);
 }

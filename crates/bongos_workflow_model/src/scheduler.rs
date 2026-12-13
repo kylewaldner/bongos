@@ -44,6 +44,10 @@
 //! - Checks nodes: a `no_verdict` result with no route for it holds the run on that key
 //!   (`check had no verdict`) instead of failing it, and a resume reruns just that key. A routed
 //!   `no_verdict` routes like any result; `fail` is an ordinary result, never a failure.
+//! - Environment waits: a run with an open environment wait gets no command. A key whose wait
+//!   cleared is ready to start again whatever its last try says, and the failure the wait
+//!   answered does not count against `retries`. Whether an environment failure waits is the
+//!   runtime's (a setting); this module only reads the waits the log records.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -360,6 +364,10 @@ pub fn step(
         || state.ended.is_some()
         || state.halted
         || !state.held.is_empty()
+        || !state.env_waits.is_empty()
+        || !state.questions.is_empty()
+        || !state.blocked.is_empty()
+        || !state.prereq_waits.is_empty()
     {
         return Vec::new();
     }
@@ -479,6 +487,7 @@ fn outcome_name(outcome: Outcome) -> &'static str {
         Outcome::Pr => "pr",
         Outcome::Document => "document",
         Outcome::Tasks => "tasks",
+        Outcome::MergedPr => "merged_pr",
     }
 }
 
@@ -624,9 +633,13 @@ fn compatible(old: &FieldType, new: &FieldType) -> bool {
 /// Whether a failure with this reason is retried automatically. Not retried: failures a rerun of
 /// the same key cannot change (routing, bounds, width, outcomes, a merge conflict, a merge that
 /// merged only some repositories), and those that are Kyle's or the engine's decision (a cancelled
-/// gate, an interruption not resumed, a missing OS sandbox that needs or got an answer), and a
-/// pool request refused (an undeclared pool, a kind clash or a deadlock, which an immediate rerun
-/// meets again).
+/// gate, an interruption not resumed, a missing OS sandbox that needs or got an answer), a pool
+/// request refused (an undeclared pool, a kind clash or a deadlock, which an immediate rerun meets
+/// again), and a post that did not go through, since it may have been sent.
+///
+/// Environment failures keep the answer they had before the class existed (retried, as any
+/// failure a rerun may change). When environment waits are on, the runtime records a wait for
+/// every environment failure before the scheduler sees it, so none of them is retried then.
 pub fn is_retried(reason: FailureReason) -> bool {
     !matches!(
         reason,
@@ -637,6 +650,7 @@ pub fn is_retried(reason: FailureReason) -> bool {
             | FailureReason::MergeConflict
             | FailureReason::GateCancelled
             | FailureReason::InterruptedNotResumed
+            | FailureReason::PostNotSent
             | FailureReason::SandboxRequired
             | FailureReason::SandboxRefused
             | FailureReason::GraphEditRefused
@@ -855,6 +869,15 @@ impl<'a> Walk<'a> {
         if self.state.interrupted.contains_key(key) {
             return Status::Interrupted;
         }
+        // An open gate holds the key whatever the node declares: a built-in's start gate is
+        // opened by the runtime on a key whose node has no gate of its own.
+        if self.state.open_gates.contains_key(key) {
+            return Status::Gated;
+        }
+        // Its environment wait cleared: it reruns from its start, whatever its last try says.
+        if self.state.env_cleared.contains(key) {
+            return Status::Ready;
+        }
         let indices = self.finishes.get(key).map(Vec::as_slice).unwrap_or(&[]);
         let Some(&last) = indices.last() else {
             return self.before_first_try(key, node);
@@ -870,7 +893,12 @@ impl<'a> Walk<'a> {
             .gate
             .as_ref()
             .is_some_and(|gate| gate.when == GateWhen::Before);
-        if !gated || self.state.closed_gates.iter().any(|gate| &gate.key == key) {
+        let closed = self
+            .state
+            .closed_gates
+            .iter()
+            .any(|gate| &gate.key == key && !gate.person_only);
+        if !gated || closed {
             Status::Ready
         } else if self.state.open_gates.contains_key(key) {
             Status::Gated
@@ -888,17 +916,39 @@ impl<'a> Walk<'a> {
         failure: &Failure,
     ) -> Status {
         let floor = self.state.retry_floors.get(key).copied().unwrap_or(0);
+        // A failure an environment wait answered, or a try stopped as uncounted, is not counted
+        // against `retries`.
         let failures: Vec<&Failure> = indices
             .iter()
-            .filter_map(|index| self.state.finished[*index].failure.as_ref())
+            .filter_map(|index| {
+                let failure = self.state.finished[*index].failure.as_ref()?;
+                Some((*index, failure))
+            })
             .skip(floor)
+            .filter(|(index, _)| !self.state.env_waited_finishes.contains(index))
+            .filter(|(index, _)| !self.state.finished[*index].stop.uncounted)
+            .map(|(_, failure)| failure)
             .collect();
+        // No failed try since a retry step's floor: the step's start gate was approved and the new
+        // try has not started yet, whatever the reason of the failure it reruns. Counted before the
+        // environment-wait and uncounted filters, which may leave `failures` empty without a retry
+        // step.
+        let failed_since_floor = indices
+            .iter()
+            .filter(|index| self.state.finished[**index].failure.is_some())
+            .count()
+            > floor;
+        if !failed_since_floor {
+            return Status::Ready;
+        }
+        let last = *indices.last().unwrap_or(&0);
+        // A stop that holds the retry fails the branch whatever the budget says.
+        let held = self.state.finished[last].stop.hold_retry;
         let retries = retries_of(self.definition, node, self.limits);
-        if is_retried(failure.reason) && failures.len() <= retries {
+        if !held && is_retried(failure.reason) && failures.len() <= retries {
             return Status::Ready;
         }
         let every_try_hit = failures.iter().all(|each| each.reason == failure.reason);
-        let last = *indices.last().unwrap_or(&0);
         Status::Failed(
             last,
             Failure::after_retries(
@@ -930,7 +980,7 @@ impl<'a> Walk<'a> {
                 .state
                 .closed_gates
                 .iter()
-                .filter(|gate| &gate.key == key)
+                .filter(|gate| &gate.key == key && !gate.person_only)
                 .collect();
             let Some(close) = closes.last().filter(|_| closes.len() >= successes) else {
                 return if self.state.open_gates.contains_key(key) {
@@ -945,6 +995,11 @@ impl<'a> Walk<'a> {
             if let (Some(Value::Object(edit)), Value::Object(result)) = (&close.edit, &mut value) {
                 result.extend(edit.clone());
             }
+        }
+        // The engine-owned fields (`bongos_*`) the runner keeps beside the declared ones are never
+        // routed on, and the definition's schema does not name them.
+        if let Value::Object(result) = &mut value {
+            result.retain(|name, _| !name.starts_with(schema::ENGINE_FIELD_PREFIX));
         }
         let typed = match schema::check(&node.schema, &value) {
             Ok(typed) => typed,

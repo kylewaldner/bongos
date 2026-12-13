@@ -1,0 +1,50 @@
+{
+  "context": {
+    "task_goal": "Respect quiet hours",
+    "plan_headings": [
+      "Quiet hours",
+      "Preferences"
+    ],
+    "module_names": [
+      "notify",
+      "senders",
+      "log"
+    ],
+    "diagram_titles": [
+      "Rate limits"
+    ]
+  },
+  "candidates": {
+    "origin": "call_hierarchy",
+    "items": [
+      {
+        "title": "Delivery Log",
+        "binding": {
+          "path": "src/delivery_log.kt",
+          "startLine": 10,
+          "endLine": 40,
+          "symbol": "DeliveryLog"
+        },
+        "label": "result"
+      },
+      {
+        "title": "ErrorTranslator",
+        "binding": {
+          "path": "src/errortranslator.kt",
+          "startLine": 5,
+          "endLine": 25,
+          "symbol": "ErrorTranslator"
+        }
+      },
+      {
+        "title": "MetricsRecorder",
+        "binding": {
+          "path": "src/metricsrecorder.kt",
+          "startLine": 6,
+          "endLine": 26,
+          "symbol": "MetricsRecorder"
+        }
+      }
+    ]
+  }
+}

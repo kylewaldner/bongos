@@ -9,6 +9,8 @@ mod buffers_keymap_tests;
 mod builder_keymap_tests;
 #[cfg(test)]
 mod chat_keymap_tests;
+#[cfg(test)]
+mod diagram_keymap_tests;
 pub mod edit_prediction_registry;
 #[cfg(test)]
 mod emacs_ghost_tests;
@@ -36,13 +38,15 @@ mod lanes_keymap_tests;
 #[cfg(test)]
 mod lanes_view_keymap_tests;
 #[cfg(test)]
+mod ledger_keymap_tests;
+#[cfg(test)]
 mod linear_keymap_tests;
-#[cfg(target_os = "macos")]
-pub(crate) mod mac_only_instance;
 #[cfg(test)]
 mod mark_keymap_tests;
 #[cfg(test)]
 mod markdown_keymap_tests;
+#[cfg(test)]
+mod mcp_keymap_tests;
 #[cfg(test)]
 mod meanings_tests;
 #[cfg(test)]
@@ -81,9 +85,23 @@ mod quick_action_bar;
 #[cfg(test)]
 mod rectangle_keymap_tests;
 #[cfg(test)]
+mod review_keymap_tests;
+#[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
+#[cfg(test)]
+mod server_keymap_tests;
+#[cfg(test)]
+mod server_restore_tests;
+#[cfg(test)]
+mod slack_keymap_tests;
+#[cfg(test)]
+mod slack_read_tests;
+#[cfg(test)]
+mod supervision_keymap_tests;
+#[cfg(test)]
+mod supervision_view_keymap_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
@@ -123,11 +141,11 @@ use git_ui::git_panel::GitPanel;
 use git_ui::project_diff::{BranchDiffToolbar, ProjectDiffToolbar};
 use git_ui::solo_diff_view::{SoloDiffGitToolbar, SoloDiffStyleToolbar};
 use gpui::{
-    Action, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, DismissEvent,
-    Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding, ParentElement,
-    PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt, TitlebarOptions,
-    UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    actions, image_cache, img, point, px, retain_all,
+    Action, App, AppContext as _, AsyncApp, AsyncWindowContext, ClipboardItem, Context,
+    DismissEvent, Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding,
+    ParentElement, PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt,
+    TitlebarOptions, UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, actions, image_cache, img, point, px, retain_all,
 };
 use image_viewer::ImageInfo;
 use language::Capability;
@@ -182,7 +200,7 @@ use workspace::{
     notifications::simple_message_notification::MessageNotification, open_new,
 };
 use workspace::{CloseIntent, CloseProject, CloseWindow, with_active_or_new_workspace};
-use workspace::{Pane, notifications::DetachAndPromptErr};
+use workspace::{Pane, StatusSlot, notifications::DetachAndPromptErr};
 use zed_actions::{About, OpenBrowser, OpenServerSettings, OpenSettingsFile, OpenZedUrl, Quit};
 
 actions!(
@@ -251,6 +269,7 @@ pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(quit);
+    cx.on_action(|_: &bongos_server::Quit, cx| quit(&Quit, cx));
 
     cx.observe_flag::<PanicFeatureFlag, _>({
         let mut added = false;
@@ -433,27 +452,14 @@ pub fn init(cx: &mut App) {
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
+    // While the server is on the process outlives its windows, and nothing is bound.
     #[cfg(target_os = "macos")]
-    {
-        WorkspaceSettings::get_global(cx)
-            .on_last_window_closed
-            .is_quit_app()
-            .then(|| {
-                cx.on_window_closed(|cx, _window_id| {
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                })
-            })
-    }
+    let quits = WorkspaceSettings::get_global(cx)
+        .on_last_window_closed
+        .is_quit_app();
     #[cfg(not(target_os = "macos"))]
-    {
-        Some(cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        }))
-    }
+    let quits = true;
+    bongos_server::survival::quit_when_last_window_closes(quits, |cx| cx.quit(), cx)
 }
 
 pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowOptions {
@@ -520,21 +526,39 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
 }
 
 pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
-    let mut _on_close_subscription = bind_on_window_closed(cx);
-    cx.observe_global::<SettingsStore>(move |cx| {
-        // A 1.92 regression causes unused-assignment to trigger on this variable.
-        _ = _on_close_subscription.is_some();
-        _on_close_subscription = bind_on_window_closed(cx);
+    // Re-checked when the settings change and when the server's session turns on or off, since
+    // the session can stay on after `server.enabled` turned off.
+    let on_close_subscription =
+        std::rc::Rc::new(std::cell::RefCell::new(bind_on_window_closed(cx)));
+    let rebind = move |cx: &mut App| {
+        *on_close_subscription.borrow_mut() = bind_on_window_closed(cx);
+        #[cfg(target_os = "macos")]
+        cx.set_dock_menu(dock_menu(cx));
+    };
+    cx.observe_global::<SettingsStore>({
+        let rebind = rebind.clone();
+        move |cx| rebind(cx)
     })
     .detach();
+    if let Some(subscription) = bongos_server::survival::observe_keeps_running(rebind, cx) {
+        subscription.detach();
+    }
 
     init_cursor_hide_mode(cx);
 
     // Closing the last window with live runs, from the platform or the CloseWindow action,
-    // does what `lanes.on_last_window_close` says first, and closes the window afterwards.
-    cx.set_global(workspace::CloseWindowGuard(std::rc::Rc::new(
+    // does what `lanes.on_last_window_close` says first, and closes the window afterwards. While
+    // the server is on the process outlives its windows, the runs keep running, and the window
+    // closes as usual.
+    cx.set_global(bongos_server::survival::close_window_guard(
         bongos_lanes::close_window_after_lanes,
-    )));
+    ));
+    bongos_server::quit::set_host(
+        std::rc::Rc::new(AppQuitHost {
+            app_state: app_state.clone(),
+        }),
+        cx,
+    );
 
     cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
@@ -800,20 +824,33 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_prompts::register(workspace);
         bongos_builder::register(workspace);
         bongos_linear::register(workspace);
+        bongos_notion::register(workspace);
         bongos_workflow::register(workspace);
         bongos_checks::register(workspace);
+        bongos_review::register(workspace);
+        bongos_diagram::register(workspace);
         bongos_lanes::register(workspace);
         bongos_scratch::register(workspace);
         bongos_notes::register(workspace);
         bongos_graph::register(workspace);
         bongos_pools::register(workspace);
         bongos_project_profile::register(workspace);
+        bongos_unattended::register(workspace);
+        bongos_supervision::heal_command::register(workspace);
+        bongos_supervision::supervision_commands::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
+        let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
+        let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
+        let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
+        #[cfg(unix)]
+        bongos_mcp::register_workspace(workspace, cx);
+        #[cfg(unix)]
+        let mcp_status = cx.new(bongos_mcp::status::McpStatus::new);
         let prompts_mode_line = cx.new(|_| bongos_prompts::PromptsModeLine::new());
         let inbox_badge = cx.new(bongos_inbox::InboxBadge::new);
 
@@ -825,30 +862,44 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
         let key_hint = cx.new(|_| bongos_minibuffer::KeyHintItem::new());
         workspace.status_bar().update(cx, |status_bar, cx| {
-            status_bar.add_left_item(search_button, window, cx);
-            status_bar.add_left_item(lsp_button, window, cx);
-            status_bar.add_left_item(kotlin_status, window, cx);
-            status_bar.add_left_item(language_status, window, cx);
-            status_bar.add_left_item(language_offer, window, cx);
-            status_bar.add_left_item(extension_build_status, window, cx);
-            status_bar.add_left_item(work_focus, window, cx);
-            status_bar.add_left_item(workflow_status, window, cx);
-            status_bar.add_left_item(prompts_mode_line, window, cx);
-            status_bar.add_left_item(diagnostic_summary, window, cx);
-            status_bar.add_left_item(active_file_name, window, cx);
-            status_bar.add_left_item(merge_conflict_indicator, window, cx);
-            status_bar.add_left_item(activity_indicator, window, cx);
-            // First, so that it is the rightmost item: right items are laid out in reverse.
-            status_bar.add_right_item(inbox_badge, window, cx);
-            status_bar.add_right_item(key_hint, window, cx);
-            status_bar.add_right_item(edit_prediction_ui, window, cx);
-            status_bar.add_right_item(active_buffer_encoding, window, cx);
-            status_bar.add_right_item(active_buffer_language, window, cx);
-            status_bar.add_right_item(active_toolchain_language, window, cx);
-            status_bar.add_right_item(line_ending_indicator, window, cx);
-            status_bar.add_right_item(vim_mode_indicator, window, cx);
-            status_bar.add_right_item(cursor_position, window, cx);
-            status_bar.add_right_item(image_info, window, cx);
+            status_bar.add_item(StatusSlot::Search, search_button, window, cx);
+            status_bar.add_item(StatusSlot::LspServers, lsp_button, window, cx);
+            status_bar.add_item(StatusSlot::KotlinServer, kotlin_status, window, cx);
+            status_bar.add_item(StatusSlot::LanguageServer, language_status, window, cx);
+            status_bar.add_item(StatusSlot::ExtensionOffer, language_offer, window, cx);
+            status_bar.add_item(
+                StatusSlot::ExtensionBuild,
+                extension_build_status,
+                window,
+                cx,
+            );
+            status_bar.add_item(StatusSlot::NeedsYou, needs_you_pill, window, cx);
+            status_bar.add_item(StatusSlot::Task, work_focus, window, cx);
+            status_bar.add_item(StatusSlot::Workflow, workflow_status, window, cx);
+            status_bar.add_item(StatusSlot::Suggest, suggest_status, window, cx);
+            status_bar.add_item(StatusSlot::Slack, slack_status, window, cx);
+            #[cfg(unix)]
+            status_bar.add_item(StatusSlot::Mcp, mcp_status, window, cx);
+            status_bar.add_item(StatusSlot::PromptsMode, prompts_mode_line, window, cx);
+            status_bar.add_item(StatusSlot::Diagnostics, diagnostic_summary, window, cx);
+            status_bar.add_item(StatusSlot::FileName, active_file_name, window, cx);
+            status_bar.add_item(
+                StatusSlot::MergeConflict,
+                merge_conflict_indicator,
+                window,
+                cx,
+            );
+            status_bar.add_item(StatusSlot::Activity, activity_indicator, window, cx);
+            status_bar.add_item(StatusSlot::Inbox, inbox_badge, window, cx);
+            status_bar.add_item(StatusSlot::KeyHint, key_hint, window, cx);
+            status_bar.add_item(StatusSlot::EditPrediction, edit_prediction_ui, window, cx);
+            status_bar.add_item(StatusSlot::Encoding, active_buffer_encoding, window, cx);
+            status_bar.add_item(StatusSlot::Language, active_buffer_language, window, cx);
+            status_bar.add_item(StatusSlot::Toolchain, active_toolchain_language, window, cx);
+            status_bar.add_item(StatusSlot::LineEnding, line_ending_indicator, window, cx);
+            status_bar.add_item(StatusSlot::VimMode, vim_mode_indicator, window, cx);
+            status_bar.add_item(StatusSlot::Position, cursor_position, window, cx);
+            status_bar.add_item(StatusSlot::ImageInfo, image_info, window, cx);
         });
 
         let panels_task = initialize_panels(window, cx);
@@ -1826,6 +1877,17 @@ fn install_cli(
 
 static WAITING_QUIT_CONFIRMATION: AtomicBool = AtomicBool::new(false);
 fn quit(_: &Quit, cx: &mut App) {
+    // With the server on, the quit lists what it would lose and asks once about all of it.
+    if bongos_server::quit::takes_over(cx) {
+        bongos_server::quit::quit(cx);
+        return;
+    }
+    quit_asking(cx);
+}
+
+/// The quit as it was before the server: asks about running chats or `confirm_quit`, then each
+/// workspace asks about its unsaved items.
+fn quit_asking(cx: &mut App) {
     if WAITING_QUIT_CONFIRMATION.load(atomic::Ordering::Acquire) {
         return;
     }
@@ -1837,19 +1899,34 @@ fn quit(_: &Quit, cx: &mut App) {
             .confirm_quit
             .then(|| "Are you sure you want to quit?".to_string())
     });
-    cx.spawn(async move |cx| {
-        let mut workspace_windows: Vec<WindowHandle<MultiWorkspace>> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<MultiWorkspace>())
-                .collect::<Vec<_>>()
-        });
 
-        // If multiple windows have unsaved changes, and need a save prompt,
-        // prompt in the active window before switching to a different window.
-        cx.update(|cx| {
-            workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
-        });
+    // With the server on and no window open (the dock menu's Quit), the prompts below have
+    // nowhere to show: bring up a window, then quit through it. When no window opens, quit
+    // anyway; the recovery store writes its files as the app quits. A second quit while that
+    // window comes up is the same quit.
+    if let Some(app_state) = AppState::try_global(cx)
+        && bongos_server::survival::quit_through_window(
+            question.is_some(),
+            |cx| crate::ensure_window(app_state, cx),
+            |opened, cx| {
+                let has_window = cx
+                    .windows()
+                    .iter()
+                    .any(|window| window.downcast::<MultiWorkspace>().is_some());
+                if opened && has_window {
+                    quit_asking(cx);
+                } else {
+                    cx.quit();
+                }
+            },
+            cx,
+        )
+    {
+        return;
+    }
+
+    cx.spawn(async move |cx| {
+        let workspace_windows = cx.update(workspace_windows_active_first);
 
         if let Some(question) = question
             && let Some(multi_workspace) = workspace_windows.first()
@@ -1870,6 +1947,81 @@ fn quit(_: &Quit, cx: &mut App) {
             }
         }
 
+        close_workspaces_and_quit(workspace_windows, cx).await
+    })
+    .detach_and_log_err(cx);
+}
+
+/// What the server's quit asks and acts through in the app.
+struct AppQuitHost {
+    app_state: Arc<AppState>,
+}
+
+impl bongos_server::QuitHost for AppQuitHost {
+    fn live_chats(&self, cx: &App) -> Vec<String> {
+        bongos_chat::live_chats(cx)
+    }
+
+    fn live_runs(&self, cx: &mut App) -> Vec<String> {
+        bongos_lanes::live_runs_at_quit(cx)
+    }
+
+    fn settle_runs(
+        &self,
+        window: Option<gpui::AnyWindowHandle>,
+        cx: &mut App,
+    ) -> Task<bongos_server::quit::RunsSettled> {
+        let settling = bongos_lanes::settle_live_runs_at_quit(window, cx);
+        cx.spawn(async move |_| match settling.await {
+            bongos_lanes::CloseOutcome::Close => bongos_server::quit::RunsSettled::Proceed,
+            bongos_lanes::CloseOutcome::StayOpen(message) => {
+                bongos_server::quit::RunsSettled::Cancel(message)
+            }
+        })
+    }
+
+    fn ensure_window(&self, cx: &mut App) -> Task<anyhow::Result<()>> {
+        crate::ensure_window(self.app_state.clone(), cx)
+    }
+
+    fn quit_unasked(&self, cx: &mut App) {
+        quit_asking(cx);
+    }
+
+    fn quit_now(&self, cx: &mut App) -> Task<anyhow::Result<()>> {
+        quit_answered(cx)
+    }
+}
+
+/// The open windows, the active one first: if several windows need a save prompt, the active
+/// window asks before the others.
+fn workspace_windows_active_first(cx: &mut App) -> Vec<WindowHandle<MultiWorkspace>> {
+    let mut workspace_windows = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .collect::<Vec<_>>();
+    workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
+    workspace_windows
+}
+
+/// The quit once the server's quit asked about everything: every workspace closes without a
+/// prompt (the server answered for them), then the app quits.
+fn quit_answered(cx: &mut App) -> Task<anyhow::Result<()>> {
+    cx.spawn(async move |cx| {
+        let workspace_windows = cx.update(workspace_windows_active_first);
+        close_workspaces_and_quit(workspace_windows, cx).await
+    })
+}
+
+/// Closes every workspace of `workspace_windows` for the quit (each may ask to save its items),
+/// flushes their serialization and quits the app. Stops, leaving the app running, when a save
+/// prompt is cancelled.
+async fn close_workspaces_and_quit(
+    workspace_windows: Vec<WindowHandle<MultiWorkspace>>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    {
         // Scratch text is discarded without asking; say so before any save prompt.
         cx.update(bongos_buffers::announce_quit);
 
@@ -1950,8 +2102,7 @@ fn quit(_: &Quit, cx: &mut App) {
 
         cx.update(|cx| cx.quit());
         anyhow::Ok(())
-    })
-    .detach_and_log_err(cx);
+    }
 }
 
 fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2532,12 +2683,22 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     cx.set_menus(menus);
     // On Windows, this is set in the `update_jump_list` method of the `HistoryManager`.
     #[cfg(not(target_os = "windows"))]
-    cx.set_dock_menu(vec![gpui::MenuItem::action(
-        "New Window",
-        workspace::NewWindow,
-    )]);
+    cx.set_dock_menu(dock_menu(cx));
     // todo: nicer api here?
     keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
+}
+
+/// The dock menu. On macOS while the server is on, the process runs with no window: New Window
+/// brings one up and Quit ends the process.
+#[cfg(not(target_os = "windows"))]
+fn dock_menu(cx: &App) -> Vec<gpui::MenuItem> {
+    if cfg!(target_os = "macos") && bongos_server::survival::keeps_running(cx) {
+        return vec![
+            gpui::MenuItem::action("New Window", bongos_server::survival::EnsureWindow),
+            gpui::MenuItem::action("Quit", bongos_server::Quit),
+        ];
+    }
+    vec![gpui::MenuItem::action("New Window", workspace::NewWindow)]
 }
 
 pub fn load_default_keymap(cx: &mut App) {
@@ -3618,6 +3779,150 @@ mod tests {
                         assert!(editor.is_dirty(cx));
                     });
                 });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_status_bar_items_sit_in_their_slots(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let multi_workspace = cx
+            .update(|cx| cx.windows().first().unwrap().downcast::<MultiWorkspace>())
+            .unwrap();
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let status_bar = workspace.read(cx).status_bar().read(cx);
+                assert_eq!(status_bar.unplaced_item_count(), 0);
+                let expected = [
+                    (
+                        status_bar.slot_of_item::<search::search_status_button::SearchButton>(),
+                        StatusSlot::Search,
+                    ),
+                    (
+                        status_bar.slot_of_item::<LspButton>(),
+                        StatusSlot::LspServers,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_kotlin::KotlinStatusItem>(),
+                        StatusSlot::KotlinServer,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_language_status::LanguageStatusItem>(),
+                        StatusSlot::LanguageServer,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_extensions::offer::LanguageOffer>(),
+                        StatusSlot::ExtensionOffer,
+                    ),
+                    (
+                        status_bar
+                            .slot_of_item::<bongos_extensions::status_item::ExtensionBuildStatus>(),
+                        StatusSlot::ExtensionBuild,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::NeedsYouPill>(),
+                        StatusSlot::NeedsYou,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::FocusStatus>(),
+                        StatusSlot::Task,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_workflow::WorkflowStatus>(),
+                        StatusSlot::Workflow,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_suggest::status_item::SuggestStatusItem>(),
+                        StatusSlot::Suggest,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_slack::SlackStatusItem>(),
+                        StatusSlot::Slack,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_prompts::PromptsModeLine>(),
+                        StatusSlot::PromptsMode,
+                    ),
+                    (
+                        status_bar.slot_of_item::<diagnostics::items::DiagnosticIndicator>(),
+                        StatusSlot::Diagnostics,
+                    ),
+                    (
+                        status_bar.slot_of_item::<workspace::active_file_name::ActiveFileName>(),
+                        StatusSlot::FileName,
+                    ),
+                    (
+                        status_bar.slot_of_item::<git_ui::MergeConflictIndicator>(),
+                        StatusSlot::MergeConflict,
+                    ),
+                    (
+                        status_bar.slot_of_item::<activity_indicator::ActivityIndicator>(),
+                        StatusSlot::Activity,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_inbox::InboxBadge>(),
+                        StatusSlot::Inbox,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_minibuffer::KeyHintItem>(),
+                        StatusSlot::KeyHint,
+                    ),
+                    (
+                        status_bar.slot_of_item::<edit_prediction_ui::EditPredictionButton>(),
+                        StatusSlot::EditPrediction,
+                    ),
+                    (
+                        status_bar.slot_of_item::<encoding_selector::ActiveBufferEncoding>(),
+                        StatusSlot::Encoding,
+                    ),
+                    (
+                        status_bar.slot_of_item::<language_selector::ActiveBufferLanguage>(),
+                        StatusSlot::Language,
+                    ),
+                    (
+                        status_bar.slot_of_item::<toolchain_selector::ActiveToolchain>(),
+                        StatusSlot::Toolchain,
+                    ),
+                    (
+                        status_bar.slot_of_item::<line_ending_selector::LineEndingIndicator>(),
+                        StatusSlot::LineEnding,
+                    ),
+                    (
+                        status_bar.slot_of_item::<vim::ModeIndicator>(),
+                        StatusSlot::VimMode,
+                    ),
+                    (
+                        status_bar.slot_of_item::<go_to_line::cursor_position::CursorPosition>(),
+                        StatusSlot::Position,
+                    ),
+                    (
+                        status_bar.slot_of_item::<ImageInfo>(),
+                        StatusSlot::ImageInfo,
+                    ),
+                ];
+                for (actual, slot) in expected {
+                    assert_eq!(actual, Some(slot));
+                }
+                #[cfg(unix)]
+                assert_eq!(
+                    status_bar.slot_of_item::<bongos_mcp::status::McpStatus>(),
+                    Some(StatusSlot::Mcp)
+                );
+                // The three dock button rows share one type, so check them by slot.
+                let placed = status_bar.placed_slots();
+                for slot in [
+                    StatusSlot::LeftDock,
+                    StatusSlot::BottomDock,
+                    StatusSlot::RightDock,
+                ] {
+                    assert!(placed.contains(&slot), "{slot:?} is empty");
+                }
+                assert!(placed.windows(2).all(|pair| pair[0] <= pair[1]));
             })
             .unwrap();
     }
@@ -5645,8 +5950,10 @@ mod tests {
                 "cursor",
                 "debug_panel",
                 "debugger",
+                "decision",
                 "dev",
                 "diagnostics",
+                "diagram",
                 "edit_prediction",
                 "editor",
                 "emacs",
@@ -5660,6 +5967,7 @@ mod tests {
                 "git_picker",
                 "go_to_line",
                 "graph",
+                "heal",
                 "highlights_tree_view",
                 "hook",
                 "image_viewer",
@@ -5674,18 +5982,23 @@ mod tests {
                 "languages",
                 "lanes",
                 "lanes_view",
+                "ledger",
+                "ledger_view",
                 "line_ending_selector",
                 "linear",
                 "lsp_tool",
                 "markdown",
+                "mcp",
                 "menu",
                 "minibuffer",
                 "multi_workspace",
                 "navigation",
                 "new_process_modal",
+                "notion",
                 "notes",
                 "outline",
                 "outline_panel",
+                "overrun",
                 "pane",
                 "panel",
                 "picker",
@@ -5705,15 +6018,23 @@ mod tests {
                 "queue",
                 "recent_projects",
                 "repository",
+                "review",
+                "roll",
+                "routing",
                 "scratch",
                 "scratch_list",
                 "search",
+                "server",
                 "settings",
                 "settings_editor",
                 "settings_profile_selector",
+                "setup",
                 "skill_creator",
+                "slack",
                 "snippets",
                 "stash_picker",
+                "supervision",
+                "supervision_view",
                 "svg",
                 "syntax_tree_view",
                 "tab_switcher",
@@ -5731,6 +6052,8 @@ mod tests {
                 "undo_tree",
                 "variable_list",
                 "vim",
+                "wait",
+                "watch",
                 "window",
                 "work",
                 "workflow",
@@ -6061,6 +6384,7 @@ mod tests {
             });
             initialize_workspace(app_state.clone(), cx);
             search::init(cx);
+            bongos_server::init(cx);
             cx.set_global(workspace::PaneSearchBarCallbacks {
                 setup_search_bar: |languages, toolbar, window, cx| {
                     let search_bar =
@@ -6523,6 +6847,14 @@ mod tests {
     async fn test_quit_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         cx.update(init);
+        // With the server on a quit keeps unsaved items instead of asking.
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.server.get_or_insert_default().enabled = Some(false);
+                });
+            });
+        });
 
         app_state
             .fs

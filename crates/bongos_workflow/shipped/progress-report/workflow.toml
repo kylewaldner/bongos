@@ -1,0 +1,33 @@
+schema = 1
+name = "progress report"
+description = "Say in ten lines where the unattended runs stand, from a summary of the ledger"
+start = "report"
+
+# A project run a person asks for with `supervision: progress report`. The summary is the only
+# input a start overrides; the agent gets no tools and reads no file.
+[inputs]
+summary = { type = "text", from = "literal:(no summary was given)" }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "dontAsk"
+allowed_tools = []
+max_turns = 3
+max_cost_usd = 1.0
+max_minutes = 5
+retries = 1
+
+# One step on the lightest tier the routing table has: a triage step of low risk.
+[nodes.report]
+kind = "agent"
+purpose = "Say where the unattended runs stand"
+prompt = "report.md"
+tier = "auto"
+step_kind = "triage"
+risk = "low"
+output = { answer = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"

@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bongos_chat_model::{
-    Agent, ChatRecord, LaunchKind, Layout, NamedBy, SHIPPED_TYPES, SKILLS_DIR, TaskFacts,
-    parse_type_config, read_record, resolve, timestamp_utc,
+    Agent, ChatRecord, HIDDEN_TYPES, LaunchKind, Layout, NamedBy, SHIPPED_TYPES, SKILLS_DIR,
+    TaskFacts, parse_type_config, read_record, resolve, timestamp_utc,
 };
 use bongos_work::{
     ChatStartHooks, ChatStarted, WorkSettings, WorkStore, ask, pick, ready, with_task,
@@ -372,7 +372,8 @@ fn choose_agent(
 }
 
 /// The session types under `types_root`, as (name, picker label): every directory with a
-/// `type.toml`, the shipped ones first in their order, then the others by name.
+/// `type.toml`, the shipped ones first in their order, then the others by name. The hidden types
+/// (`HIDDEN_TYPES`), which bongos starts itself, are left out.
 pub fn list_types(types_root: &Path) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(types_root) else {
         return Vec::new();
@@ -382,7 +383,11 @@ pub fn list_types(types_root: &Path) -> Vec<(String, String)> {
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
             let config = entry.path().join("type.toml");
-            if name == SKILLS_DIR || name.starts_with('.') || !config.is_file() {
+            if name == SKILLS_DIR
+                || name.starts_with('.')
+                || HIDDEN_TYPES.contains(&name.as_str())
+                || !config.is_file()
+            {
                 return None;
             }
             let description = std::fs::read_to_string(&config)
@@ -637,6 +642,32 @@ fn context_of(
     }
     session_context(scope_dir)
         .map_err(|error| format!("Could not read what the task shares with chats: {error}"))
+}
+
+/// Starts a `chat_type` chat of `agent` on the task `task_id`, as `chat: new` would with its
+/// defaults, for a caller that sends the first message itself. Resolves to the chat id, or the
+/// reason the chat could not start.
+pub fn start_chat_for_handoff(
+    task_id: &str,
+    agent: Agent,
+    chat_type: &str,
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> Task<Result<String, String>> {
+    let scope = match scope_for(task_id, chat_type, None, cx) {
+        Ok(scope) => scope,
+        Err(message) => return Task::ready(Err(message)),
+    };
+    let projects = local_projects(workspace, cx);
+    let plan = ChatPlan {
+        scope,
+        agent,
+        chat_type: chat_type.to_string(),
+        name: None,
+        model: None,
+        layout: None,
+    };
+    start_chat(plan, projects, cx)
 }
 
 /// Creates the record of `plan` and launches it in the first local project of `projects`.

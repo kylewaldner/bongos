@@ -7,7 +7,8 @@ use bongos_work_model::store::Task;
 use super::run_view_tests::engine_of;
 use super::*;
 use crate::lifecycle::RunStatus;
-use crate::runs_panel::{Filters, RunRow, cap_label};
+use crate::runs_panel::{Filters, RunRow, RunsPanel, cap_label};
+use gpui::{Focusable as _, WeakEntity};
 
 const SECOND: &str = "leaf-two";
 
@@ -153,4 +154,84 @@ fn a_cap_halted_row_shows_its_reason(cx: &mut TestAppContext) {
         Some("cost cap of $1.00 reached at node a")
     );
     assert!(row.text().contains("cost cap of $1.00"), "{}", row.text());
+}
+
+#[gpui::test]
+fn a_row_shows_whether_its_run_is_unattended_and_why(cx: &mut TestAppContext) {
+    let world = two_task_world();
+    let engine = engine_of(&world, cx);
+    start_task(&engine, &world, LEAF, cx);
+    let mut row = rows_of(&engine).remove(0);
+    assert_eq!(
+        row.unattended,
+        Some(UnattendedChoice {
+            value: true,
+            source: UnattendedSource::Project,
+        })
+    );
+    assert!(
+        row.text().contains("unattended: on (project setting)"),
+        "{}",
+        row.text()
+    );
+    row.unattended = None;
+    assert!(row.text().contains("unattended: not recorded"));
+    row.unattended = Some(UnattendedChoice {
+        value: false,
+        source: UnattendedSource::Start,
+    });
+    assert!(row.text().contains("unattended: off (your choice)"));
+}
+
+#[test]
+fn a_run_holding_a_question_shows_its_attention_text_without_env_waits() {
+    use bongos_workflow_model::record::{NodeKey, Question};
+
+    let mut state = bongos_workflow_model::RunState::default();
+    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
+    state.questions.insert(
+        NodeKey::new("work", 1),
+        Question {
+            question: "Which parser?".to_string(),
+            options: vec!["nom".to_string(), "pest".to_string()],
+            recommended: None,
+            why: String::new(),
+        },
+    );
+    assert!(state.env_waits.is_empty());
+    let text = crate::runs_panel::env_wait_text(&state).expect("a held question shows");
+    assert!(text.contains("Which parser?"), "{text}");
+}
+
+#[test]
+fn a_cancelled_run_at_a_gate_shows_no_attention_text() {
+    use bongos_workflow_model::record::NodeKey;
+
+    let mut state = bongos_workflow_model::RunState::default();
+    state
+        .open_gates
+        .insert(NodeKey::new("review", 1), "Ship it?".to_string());
+    assert!(crate::runs_panel::env_wait_text(&state).is_some());
+    state.cancelled = true;
+    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
+}
+
+#[gpui::test]
+fn explain_on_the_selected_run_asks_for_that_run(cx: &mut TestAppContext) {
+    let world = two_task_world();
+    cx.update(|cx| {
+        workspace::AppState::test(cx);
+    });
+    let engine = engine_of(&world, cx);
+    let run = start_task(&engine, &world, LEAF, cx);
+    cx.update(|cx| cx.set_global(engine.clone()));
+
+    let (panel, cx) = cx.add_window_view(|_, cx| RunsPanel::new(WeakEntity::new_invalid(), cx));
+    let handle = panel.read_with(cx, |panel, cx| panel.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&handle, cx));
+    cx.dispatch_action(bongos_wait_graph::Explain);
+    cx.run_until_parked();
+
+    let key = cx.update(|_, cx| bongos_wait_graph::take_explain_request(cx));
+    assert_eq!(key, Some(format!("run:{run}")));
 }

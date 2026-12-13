@@ -142,16 +142,24 @@ impl ProfileLaneSource {
             let scripts =
                 crate::confirmation::Scripts::read(self.profiles().store(), project, &inputs.slug);
             let all = trusted_requirements(&inputs, &scripts);
+            // A declared directory at a protected location refuses every start, whatever the
+            // scope: no job could write it.
+            let protected = crate::protected_dirs::requirement_problems(
+                &inputs.slug,
+                &all,
+                &bongos_confine::protected::current(),
+            );
             let requirements = match scope {
                 PreflightScope::Lane(lane) => lane_subset(all, lane),
                 _ => select(all, &VerifyScope::Fast),
             };
-            let secrets = match (scope, &pinned) {
+            let mut secrets = match (scope, &pinned) {
                 (PreflightScope::Lane(lane), Some(commit)) => {
                     self.lane_secret_problems(project, lane, commit, &inputs.slug)
                 }
                 _ => Vec::new(),
             };
+            secrets.extend(protected);
             let budget = ProjectProfileSettings::try_get(cx)
                 .map_or(DEFAULT_BUDGET, |settings| settings.preflight_budget);
             Some(Ok((

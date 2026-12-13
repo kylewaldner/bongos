@@ -20,7 +20,7 @@ use project::{DisableAiSettings, Project};
 use serde_json::json;
 use settings::Settings as _;
 use tempfile::TempDir;
-use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace};
+use workspace::{AppState, MultiWorkspace, OpenOptions, SessionProjects, StatusTone, Workspace};
 
 use crate::command_tests::{dispatch, wait_until};
 use crate::commands::{WorkToast, init_palette, register};
@@ -84,6 +84,12 @@ fn seed(root: &Path, worktree: &Path) {
             });
         }),
     );
+    // A leaf with an empty goal (`l4`), so its label falls back to the slug.
+    let blank = layout::child_dir(&project, "blank");
+    write(
+        &layout::task_file(&blank),
+        &task_toml("l4", "", true, |_| {}),
+    );
 }
 
 struct Window {
@@ -93,7 +99,7 @@ struct Window {
     fs: Arc<FakeFs>,
     root: PathBuf,
     worktree: PathBuf,
-    _temp: TempDir,
+    _temp: Arc<TempDir>,
 }
 
 /// A window whose first workspace holds `/code` (or nothing, when `folders` is false), over a
@@ -165,7 +171,7 @@ async fn window(
             fs,
             root,
             worktree,
-            _temp: temp,
+            _temp: Arc::new(temp),
         },
         cx,
     )
@@ -210,6 +216,19 @@ impl Window {
     fn status(&self, cx: &mut VisualTestContext) -> Option<String> {
         let status = cx.update(|_, cx| cx.new(FocusStatus::new));
         status.read_with(cx, |status, cx| status.text(cx))
+    }
+
+    fn label(&self, cx: &mut VisualTestContext) -> Option<Vec<(String, StatusTone)>> {
+        let status = cx.update(|_, cx| cx.new(FocusStatus::new));
+        status.read_with(cx, |status, cx| {
+            status.label(cx).map(|label| {
+                label
+                    .segments()
+                    .iter()
+                    .map(|(text, tone)| (text.to_string(), *tone))
+                    .collect()
+            })
+        })
     }
 
     fn picker(&self, cx: &mut VisualTestContext) -> Option<Entity<ChoicePicker>> {
@@ -460,6 +479,82 @@ async fn the_status_names_the_path_current_todo_and_kind(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn the_label_shows_the_goal_and_the_current_todo(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    assert_eq!(window.label(cx), None, "nothing is focused");
+    window
+        .focus(cx, "task::Focus", "backfill", &window.worktree.clone())
+        .await;
+    let todo = cx.update(|_, cx| {
+        let tree = WorkStore::global(cx).unwrap().read(cx).snapshot().unwrap();
+        let place = bongos_work_model::rules::Place::locate(&tree, "l1").unwrap();
+        bongos_work_model::derive::current_todo(place.task)
+            .unwrap()
+            .name
+            .clone()
+    });
+    assert_eq!(
+        window.label(cx),
+        Some(vec![
+            ("task: ".to_string(), StatusTone::Muted),
+            ("Backfill".to_string(), StatusTone::Text),
+            (" · ".to_string(), StatusTone::Muted),
+            (todo, StatusTone::Info),
+        ])
+    );
+}
+
+#[gpui::test]
+async fn the_label_uses_the_slug_for_an_empty_goal(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    // The seeded tree holds `blank` (`l4`) with an empty goal, loaded with the rest.
+    cx.update(|_, cx| {
+        Focus::global(cx)
+            .unwrap()
+            .update(cx, |focus, cx| focus.set(Some("l4".to_string()), cx))
+    });
+    let label = window.label(cx).unwrap();
+    assert_eq!(label[0], ("task: ".to_string(), StatusTone::Muted));
+    assert_eq!(label[1], ("blank".to_string(), StatusTone::Text));
+}
+
+#[gpui::test]
+async fn the_label_of_a_group_has_no_stage(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    let project = task_dir(&window.root, &[]);
+    window
+        .focus(cx, "project::Focus", "invoicing", &project)
+        .await;
+    assert_eq!(
+        window.label(cx),
+        Some(vec![
+            ("task: ".to_string(), StatusTone::Muted),
+            ("Invoicing".to_string(), StatusTone::Text),
+        ])
+    );
+}
+
+#[gpui::test]
+async fn clicking_the_status_item_dispatches_task_focus(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    window
+        .focus(cx, "task::Focus", "backfill", &window.worktree.clone())
+        .await;
+    let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = dispatched.clone();
+    cx.update(|_, cx| {
+        cx.on_action(move |_: &crate::actions::task::Focus, _| {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    });
+    let (_status, cx) = cx.add_window_view(|_, cx| FocusStatus::new(cx));
+    cx.run_until_parked();
+    cx.simulate_click(gpui::point(gpui::px(12.), gpui::px(8.)), Default::default());
+    cx.run_until_parked();
+    assert!(dispatched.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[gpui::test]
 async fn focus_is_written_to_and_restored_from_the_key_value_store(cx: &mut TestAppContext) {
     let (window, cx) = window(cx, true, true).await;
     window
@@ -544,4 +639,101 @@ async fn open_and_copy_commands_by_name(cx: &mut TestAppContext) {
         cx.dispatch_action(menu::Cancel);
         cx.run_until_parked();
     }
+}
+
+/// A second window over `/code`, sharing the store and file system of `first`.
+async fn second_window(first: &Window, cx: &mut VisualTestContext) -> (Window, VisualTestContext) {
+    let project = Project::test(first.fs.clone(), [Path::new("/code")], cx).await;
+    let handle = cx.update(|_, cx| {
+        cx.open_window(Default::default(), |window, cx| {
+            cx.new(|cx| MultiWorkspace::test_new(project, window, cx))
+        })
+        .unwrap()
+    });
+    let mut cx2 = VisualTestContext::from_window(handle.into(), &cx.cx);
+    let multi = handle.root(&mut cx2).unwrap();
+    let home = multi.read_with(&cx2, |multi, _| multi.workspace().clone());
+    cx2.run_until_parked();
+    (
+        Window {
+            multi,
+            home,
+            fs: first.fs.clone(),
+            root: first.root.clone(),
+            worktree: first.worktree.clone(),
+            _temp: first._temp.clone(),
+        },
+        cx2,
+    )
+}
+
+fn project_of(window: &Window, cx: &mut VisualTestContext) -> Entity<Project> {
+    window
+        .active(cx)
+        .read_with(cx, |workspace, _| workspace.project().clone())
+}
+
+#[gpui::test]
+async fn focusing_in_one_window_switches_the_other_with_the_session_on(cx: &mut TestAppContext) {
+    let (one, cx) = window(cx, true, true).await;
+    cx.update(|_, cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.focus(&mut cx2, "task::Focus", "backfill", &one.worktree.clone())
+        .await;
+    wait_until(cx, "window one to follow", |cx| {
+        one.roots(cx) == [one.worktree.clone()]
+    })
+    .await;
+    assert_ne!(one.active(cx), one.home);
+}
+
+#[gpui::test]
+async fn both_windows_show_the_same_project_entity(cx: &mut TestAppContext) {
+    let (one, cx) = window(cx, true, true).await;
+    cx.update(|_, cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.focus(&mut cx2, "task::Focus", "backfill", &one.worktree.clone())
+        .await;
+    wait_until(cx, "window one to follow", |cx| {
+        one.roots(cx) == [one.worktree.clone()]
+    })
+    .await;
+    assert_eq!(project_of(&one, cx), project_of(&two, &mut cx2));
+}
+
+#[gpui::test]
+async fn with_the_session_off_only_the_current_window_switches(cx: &mut TestAppContext) {
+    let (one, cx) = window(cx, true, true).await;
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.focus(&mut cx2, "task::Focus", "backfill", &one.worktree.clone())
+        .await;
+    cx.run_until_parked();
+    assert_eq!(one.active(cx), one.home);
+    assert_eq!(one.roots(cx), [PathBuf::from("/code")]);
+    assert_ne!(project_of(&one, cx), project_of(&two, &mut cx2));
+}
+
+#[gpui::test]
+async fn unfocus_returns_both_windows(cx: &mut TestAppContext) {
+    let (one, cx) = window(cx, true, true).await;
+    cx.update(|_, cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.focus(&mut cx2, "task::Focus", "backfill", &one.worktree.clone())
+        .await;
+    wait_until(cx, "window one to follow", |cx| {
+        one.roots(cx) == [one.worktree.clone()]
+    })
+    .await;
+
+    dispatch(&mut cx2, "task::Unfocus");
+    wait_until(&mut cx2, "window two home", |cx| two.active(cx) == two.home).await;
+    wait_until(cx, "window one home", |cx| one.active(cx) == one.home).await;
+    assert_eq!(one.focused(cx), None);
 }

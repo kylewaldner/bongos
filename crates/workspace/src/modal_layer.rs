@@ -29,6 +29,12 @@ pub trait ModalView: ManagedView {
         false
     }
 
+    /// A color laid over the window behind this modal, in place of `fade_out_background`; `None`
+    /// for none. A translucent black dims the window in light and dark themes alike.
+    fn scrim(&self) -> Option<gpui::Hsla> {
+        None
+    }
+
     fn render_bare(&self) -> bool {
         false
     }
@@ -344,6 +350,7 @@ trait ModalViewHandle {
     fn on_before_dismiss(&mut self, window: &mut Window, cx: &mut App) -> DismissDecision;
     fn view(&self) -> AnyView;
     fn fade_out_background(&self, cx: &mut App) -> bool;
+    fn scrim(&self, cx: &mut App) -> Option<gpui::Hsla>;
     fn render_bare(&self, cx: &mut App) -> bool;
     fn focus(&self, window: &mut Window, cx: &mut App);
     fn contains_focused(&self, window: &Window, cx: &App) -> bool;
@@ -360,6 +367,10 @@ impl<V: ModalView> ModalViewHandle for Entity<V> {
 
     fn fade_out_background(&self, cx: &mut App) -> bool {
         self.read(cx).fade_out_background()
+    }
+
+    fn scrim(&self, cx: &mut App) -> Option<gpui::Hsla> {
+        self.read(cx).scrim()
     }
 
     fn render_bare(&self, cx: &mut App) -> bool {
@@ -762,16 +773,21 @@ impl Render for ModalLayer {
             return active_modal.modal.view().into_any_element();
         }
 
+        let scrim = active_modal.modal.scrim(cx);
         div()
             .absolute()
             .size_full()
             .inset_0()
             .occlude()
-            .when(active_modal.modal.fade_out_background(cx), |this| {
-                let mut background = cx.theme().colors().elevated_surface_background;
-                background.fade_out(0.2);
-                this.bg(background)
-            })
+            .when_some(scrim, |this, scrim| this.bg(scrim))
+            .when(
+                scrim.is_none() && active_modal.modal.fade_out_background(cx),
+                |this| {
+                    let mut background = cx.theme().colors().elevated_surface_background;
+                    background.fade_out(0.2);
+                    this.bg(background)
+                },
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

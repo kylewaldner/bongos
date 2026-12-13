@@ -504,6 +504,106 @@ impl PoolsNodes {
         pools
     }
 
+    /// Releases the run's own holds (`Level::Run`) in the pools `chosen` answers true for, and
+    /// forgets the asks of them a drain left to make again; returns the needs released. The
+    /// holds of other pools stay. The waiters behind the released holds are granted by the
+    /// release's transaction.
+    pub fn release_run(&self, run: &str, chosen: &dyn Fn(&str) -> bool) -> Vec<Need> {
+        let (released, dropped) = {
+            let mut worker = self.worker.borrow_mut();
+            let mut released = Vec::new();
+            let mut dropped = Vec::new();
+            if let Some(leases) = worker.run_holds.get_mut(run) {
+                let mut kept = Vec::new();
+                for lease in std::mem::take(leases) {
+                    let held: BTreeSet<String> =
+                        lease.hold_ids().into_iter().map(|hold| hold.pool).collect();
+                    let going: BTreeSet<String> =
+                        held.iter().filter(|pool| chosen(pool)).cloned().collect();
+                    if going.is_empty() {
+                        kept.push(lease);
+                        continue;
+                    }
+                    released.extend(
+                        lease
+                            .needs()
+                            .iter()
+                            .filter(|need| going.contains(&need.pool))
+                            .cloned(),
+                    );
+                    if going.len() == held.len() {
+                        dropped.push(lease);
+                    } else {
+                        dropped.extend(lease.split_off(&going));
+                        kept.push(lease);
+                    }
+                }
+                *leases = kept;
+            }
+            if worker.run_holds.get(run).is_some_and(Vec::is_empty) {
+                worker.run_holds.remove(run);
+            }
+            for (parked, needs) in &mut worker.run_parked {
+                if parked != run {
+                    continue;
+                }
+                let (going, staying): (Vec<Need>, Vec<Need>) = std::mem::take(needs)
+                    .into_iter()
+                    .partition(|need| chosen(&need.pool));
+                released.extend(going);
+                *needs = staying;
+            }
+            worker.run_parked.retain(|(_, needs)| !needs.is_empty());
+            (released, dropped)
+        };
+        // Dropped outside the borrow: a release goes to the broker's queue.
+        drop(dropped);
+        released
+    }
+
+    /// Asks `broker` again for `needs` as run `run`'s own holds (`Level::Run`), in line behind the
+    /// requests already waiting for them; the task resolves once they are held (kept until the
+    /// run ends, as the holds it released were) or refused.
+    pub fn reacquire_run(
+        &self,
+        broker: &Rc<PoolBroker>,
+        run: &str,
+        needs: Vec<Need>,
+    ) -> Task<Result<(), Refused>> {
+        if needs.is_empty() {
+            return Task::ready(Ok(()));
+        }
+        if broker.is_draining() {
+            return Task::ready(Err(Refused::Draining));
+        }
+        let holder = Holder {
+            // The broker sets its own project and host.
+            project: String::new(),
+            path: HolderPath {
+                owner: OwnerKey(run.to_string()),
+                level: Level::Run,
+            },
+            label: HolderLabel(format!("run {run}")),
+            host: HostRef { pid: 0, start: 0 },
+            process: None,
+        };
+        let waiting = broker.acquire(Request { needs, holder });
+        let weak = Rc::downgrade(&self.worker);
+        let run = run.to_string();
+        broker.foreground().spawn(async move {
+            let lease = waiting.ready().await?;
+            if let Some(worker) = weak.upgrade() {
+                worker
+                    .borrow_mut()
+                    .run_holds
+                    .entry(run)
+                    .or_default()
+                    .push(lease);
+            }
+            Ok(())
+        })
+    }
+
     /// How many store failures were logged as warnings (once per key until another answer).
     #[cfg(test)]
     pub(crate) fn store_warnings(&self) -> usize {

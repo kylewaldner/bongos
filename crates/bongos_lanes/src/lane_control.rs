@@ -5,7 +5,9 @@
 //! with no job boundary (halted, paused) keeps its state, task and reason when a stop is asked
 //! for. The dispatcher's run ends when every lane is at rest (stopped, halted or paused) and every
 //! job that went through the job hooks got its `after_job`: cancelled when `stop` with no lane
-//! asked for it, succeeded when the lanes stopped for a bound. With `lanes.exit_when_idle` true it
+//! asked for it, succeeded when the lanes stopped for a bound. A `stop` with no lane does not wait
+//! for the `after_job` of a started job a halted or paused lane keeps: the lane keeps it through
+//! the end, and the next dispatcher this handle starts takes the job over. With `lanes.exit_when_idle` true it
 //! also ends, succeeded, once every lane is idle and nothing is left to take.
 
 use std::cell::RefCell;
@@ -190,12 +192,13 @@ impl Dispatcher {
     }
 
     /// Ends the dispatcher's run when every lane is at rest and no job is in the job hooks (one
-    /// still owed its `after_job`, or still in `before_job`). With `lanes.exit_when_idle` true it
-    /// also ends when every lane is idle and nothing is left to take
-    /// ([`Dispatcher::nothing_left_to_take`]), so the engine host is no longer kept busy by it.
-    /// Returns whether it ended.
+    /// still owed its `after_job`, or still in `before_job`), or, on a stop of every lane, when
+    /// every job left in the job hooks is a started run its halted or paused lane keeps
+    /// ([`Dispatcher::hooked_jobs_at_rest`]). With `lanes.exit_when_idle` true it also ends when
+    /// every lane is idle and nothing is left to take ([`Dispatcher::nothing_left_to_take`]), so
+    /// the engine host is no longer kept busy by it. Returns whether it ended.
     pub(crate) fn end_if_at_rest(&self, cx: &mut App) -> bool {
-        if !self.0.hooked.borrow().is_empty() {
+        if !self.0.hooked.borrow().is_empty() && !self.stopped_with_hooked_jobs_at_rest() {
             return false;
         }
         let exit_when_idle =
@@ -212,6 +215,25 @@ impl Dispatcher {
             }
             Err(error) => {
                 log::error!("lanes: ending the dispatcher: {error:#}");
+                false
+            }
+        }
+    }
+
+    /// Whether a stop of every lane was asked for and every job left in the job hooks is kept by
+    /// its lane at rest.
+    fn stopped_with_hooked_jobs_at_rest(&self) -> bool {
+        let read = self
+            .parts()
+            .writer
+            .read(|read| Ok((read_state(read)?, read_dispatcher_record(read)?)));
+        match read {
+            Ok((state, record)) => {
+                record.is_some_and(|record| record.stopped_by.is_some())
+                    && self.hooked_jobs_at_rest(&state)
+            }
+            Err(error) => {
+                log::error!("lanes: reading the state before ending the dispatcher: {error:#}");
                 false
             }
         }

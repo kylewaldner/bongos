@@ -30,6 +30,92 @@ pub fn json_schema(output: &[OutputField]) -> Value {
     })
 }
 
+/// Names starting with this belong to the engine; a definition may not declare one.
+pub const ENGINE_FIELD_PREFIX: &str = "bongos_";
+
+/// The engine-owned optional result fields, with their fixed object shapes: `bongos_decisions`,
+/// `bongos_question` and `bongos_stop` on every agent node, and `bongos_failure` on a program node.
+/// None is ever routed on.
+pub fn engine_fields(program: bool) -> Vec<(&'static str, Value)> {
+    let text = json!({ "type": "string" });
+    let texts = json!({ "type": "array", "items": { "type": "string" } });
+    if program {
+        return vec![("bongos_failure", text)];
+    }
+    vec![
+        (
+            "bongos_decisions",
+            json!({
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "question": text,
+                        "options": texts,
+                        "default": text,
+                        "why": text,
+                    },
+                    "required": ["question", "options", "default", "why"],
+                    "additionalProperties": false,
+                },
+            }),
+        ),
+        (
+            "bongos_question",
+            json!({
+                "type": "object",
+                "properties": {
+                    "question": text,
+                    "options": texts,
+                    "recommended": text,
+                    "why": text,
+                },
+                "required": ["question"],
+                "additionalProperties": false,
+            }),
+        ),
+        (
+            "bongos_stop",
+            json!({
+                "type": "object",
+                "properties": { "item": text, "detail": text },
+                "required": ["item", "detail"],
+                "additionalProperties": false,
+            }),
+        ),
+    ]
+}
+
+/// The fixed shape of `bongos_prerequisite`, offered to agent and program nodes while unattended
+/// runs are on: `target` (a task id, or `<task id>/<todo id>`), `point` (the task's unblock point,
+/// `merged` when absent), `needs` and `why`.
+pub fn prerequisite_field() -> Value {
+    let text = json!({ "type": "string" });
+    json!({
+        "type": "object",
+        "properties": {
+            "target": text,
+            "point": { "type": "string", "enum": ["implemented", "review", "merged"] },
+            "needs": text,
+            "why": text,
+        },
+        "required": ["target", "needs", "why"],
+        "additionalProperties": false,
+    })
+}
+
+/// Whether `value` reports a prerequisite (a `bongos_prerequisite` that is not null) and
+/// `schema` offers that field. Such a result owes none of the node's declared fields: the step
+/// parks, and its rerun gives them.
+pub fn reports_prerequisite(schema: &OutputSchema, value: &Value) -> bool {
+    let field = crate::prereq::PREREQUISITE_FIELD;
+    schema
+        .document()
+        .get("properties")
+        .is_some_and(|properties| properties.get(field).is_some())
+        && value.get(field).is_some_and(|report| !report.is_null())
+}
+
 /// The schema Codex's `--output-schema` strict mode accepts, derived from a node's schema
 /// `document`: every property is `required`, and a property the document does not require is
 /// nullable (`type` is `[T, "null"]`, an `enum` also lists `null`). The result check treats `null`
@@ -405,6 +491,39 @@ impl OutputSchema {
         &self.document
     }
 
+    /// This schema with the engine-owned optional fields of a node of that kind added to its
+    /// properties ([`engine_fields`]). The declared field list is unchanged, so nothing routes on
+    /// an engine field.
+    pub fn with_engine_fields(&self, program: bool) -> Result<OutputSchema, String> {
+        self.with_engine_fields_for(program, false)
+    }
+
+    /// [`Self::with_engine_fields`], with `bongos_prerequisite` too when `prerequisite` (while
+    /// unattended runs are on).
+    pub fn with_engine_fields_for(
+        &self,
+        program: bool,
+        prerequisite: bool,
+    ) -> Result<OutputSchema, String> {
+        let mut document = self.document.clone();
+        if let Some(root) = document.as_object_mut()
+            && let Value::Object(properties) = root
+                .entry("properties")
+                .or_insert_with(|| Value::Object(Map::new()))
+        {
+            for (name, schema) in engine_fields(program) {
+                properties.insert(name.to_string(), schema);
+            }
+            if prerequisite {
+                properties.insert(
+                    crate::prereq::PREREQUISITE_FIELD.to_string(),
+                    prerequisite_field(),
+                );
+            }
+        }
+        OutputSchema::compile(document, self.fields.clone())
+    }
+
     pub fn fields(&self) -> &[OutputField] {
         &self.fields
     }
@@ -448,14 +567,16 @@ pub struct CheckError {
 pub fn validate(schema: &OutputSchema, value: &Value) -> Result<(), Vec<CheckError>> {
     let (normalized, dropped) = drop_null_optionals(schema, value);
     let value = normalized.as_ref().unwrap_or(value);
+    let reports = reports_prerequisite(schema, value);
     let mut errors = Vec::new();
     for error in schema.validator.iter_errors(value) {
         let parent = error.instance_path().as_str().to_string();
         match error.kind() {
             jsonschema::error::ValidationErrorKind::Required { property } => {
                 let name = property.as_str().unwrap_or_default();
-                // A strict schema requires every property; a dropped null is not missing.
-                if parent.is_empty() && dropped.iter().any(|dropped| dropped == name) {
+                // A strict schema requires every property; a dropped null is not missing. A
+                // result that reports a prerequisite owes none of its declared fields.
+                if parent.is_empty() && (reports || dropped.iter().any(|dropped| dropped == name)) {
                     continue;
                 }
                 errors.push(CheckError {

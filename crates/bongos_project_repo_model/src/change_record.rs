@@ -65,10 +65,15 @@ pub fn author_kind_word(kind: AuthorKind) -> &'static str {
     }
 }
 
-/// `text` without the lines that look like a landing's trailers.
+/// `text` without the lines that look like a landing's trailers, the approval evidence ones
+/// included. Git reads trailer keys in any case, so the prefix is matched in any case too.
 pub fn strip_trailers(text: &str) -> String {
     text.lines()
-        .filter(|line| !line.trim_start().starts_with(TRAILER_PREFIX))
+        .filter(|line| {
+            let line = line.trim_start().as_bytes();
+            !(line.len() >= TRAILER_PREFIX.len()
+                && line[..TRAILER_PREFIX.len()].eq_ignore_ascii_case(TRAILER_PREFIX.as_bytes()))
+        })
         .collect::<Vec<_>>()
         .join("\n")
         .trim()

@@ -1,0 +1,1968 @@
+//! The app's wiring of healing: the heal coordinator of every project whose writer this process
+//! holds, built over the workflow engine and the project's repository and state, behind the
+//! [`HealHub`] the alert router asks.
+//!
+//! - The coordinator's seams are real: run facts from the engine's records, bounds from the
+//!   workflow definitions and the `supervision.heal` settings, heal runs started through the
+//!   engine in a working copy the repository makes, landing through the repository, reruns through
+//!   `WorkflowEngine::retry_fresh_at`, the job's heal count in the ledger, and the restart
+//!   recovery of the healer's working copies.
+//! - The coordinator runs on the router's background thread, while the engine and landing act on
+//!   the main thread with the app: those acts go through a queue the main thread drains
+//!   ([`MainQueue`]); nothing waits on the main thread, so a pass holding the router can never
+//!   deadlock with the main thread. An act the engine refuses later is told back to the
+//!   coordinator ([`Coordinator::start_refused`], [`Coordinator::rerun_refused`]).
+//! - The engine's run events reach the coordinator: a heal run's triage and end, the success of a
+//!   rerun the coordinator verifies, a cancelled run; so do the landing events of the projects'
+//!   changes. A timer ends heals past their wall time and applies the stall stops.
+//! - Healing stays gated: every entry point reads `supervision.enabled`, and whether healing is on
+//!   for a run reads `supervision.heal.enabled` (default off) through the effective bounds.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use bongos_project_repo::{
+    AbandonRefused, ChangeFilter, ChangeState, LandMode, LandRequest, ProjectRepo,
+};
+use bongos_project_repo_model::FileChange;
+use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_project_repo_model::{AuthorKind, ChangeMeta};
+use bongos_supervision_model::FileSet;
+use bongos_supervision_model::bounds::{
+    self, AppHeal, EffectiveHeal, HealBounds, HealLimits, ProjectHeal,
+};
+use bongos_supervision_model::brief::{BriefEvidence, BriefFailure, BriefInput};
+use bongos_supervision_model::heal::{ActiveHeal, HealLogRow, LOG_PREFIX};
+use bongos_supervision_model::heal_run::{TRIAGE_NODE, TestsReport, changed_paths};
+use bongos_supervision_model::protected::{PROJECT_ADDITIONS_FILE, ProtectedSection};
+use bongos_supervision_model::snapshot::Snapshot;
+use bongos_unattended_model::routing::RoutingTable;
+use bongos_work::OpenProjectRepos;
+use bongos_work_model::Author;
+use bongos_workflow::{RunStatus, StartRequest, WorkflowEngine, WorkflowEvent};
+use bongos_workflow_model::definition::HealDecl;
+use bongos_workflow_model::record::{EndState, RunSubject, RunToml, RunTreeRecord, StartedBy};
+use bongos_workflow_model::{FailureReason, NodeKey, RunState, UnattendedChoice};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use gpui::{App, AppContext as _, Global};
+use settings::{Settings as _, SettingsStore};
+
+use crate::SupervisionSettings;
+use crate::estimate_writer::EstimateWriter;
+use crate::heal_check::{CheckContext, CheckTrees, HealCheckWork};
+use crate::heal_coordinator::{Coordinator, CoordinatorSeams};
+use crate::heal_handoff::TryEnd;
+use crate::heal_hub::{HealHub, HealHubGlobal};
+use crate::heal_landing::{ChangeNow, HealChange, HealLandingSeam, HealRunRecord};
+use crate::heal_notes::HealLearning;
+use crate::heal_recovery::{HealRecovery, HealerCopy, NO_WORKING_COPY};
+use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
+use crate::heal_rows::change_digest;
+use crate::heal_seams::{
+    HealBoundsSource, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams, OverrunStops,
+    QueuedStallStops, RunFacts, RunFactsSource,
+};
+use crate::heal_starter::{
+    HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
+    HealRunSeams, HealRunStarter, HealWorkingCopies,
+};
+use crate::heal_store::{HEAL_NAMESPACE, HealStore, StateWriterHealStore, json_of};
+use crate::notices::NoticeFanout;
+use crate::router_store::StateWriterStore;
+use crate::supervision_source::SupervisionSource as _;
+use crate::writer_wiring::{HandlerEnvironmentSink, ProcessPresence, SystemDesktop, context_inbox};
+
+/// Where the files of a heal run made for a working copy go, under the project's `files/`.
+pub const HEAL_RUN_FILES: &str = "heal";
+/// The longest the wall-time timer sleeps between two looks.
+const TIMER_MAX: Duration = Duration::from_secs(60);
+
+/// Something the main thread does with the app.
+pub type MainJob = Box<dyn FnOnce(&mut App) + Send>;
+
+/// Acts the main thread takes, queued from any thread and run in order. Nobody waits for them.
+#[derive(Clone)]
+pub struct MainQueue(mpsc::UnboundedSender<MainJob>);
+
+impl MainQueue {
+    /// A queue drained by a task of `cx`'s main thread.
+    pub fn new(cx: &mut App) -> Self {
+        let (sender, mut receiver) = mpsc::unbounded::<MainJob>();
+        cx.spawn(async move |cx| {
+            while let Some(job) = receiver.next().await {
+                cx.update(|cx| job(cx));
+            }
+        })
+        .detach();
+        Self(sender)
+    }
+
+    pub fn run(&self, job: impl FnOnce(&mut App) + Send + 'static) {
+        if self.0.unbounded_send(Box::new(job)).is_err() {
+            log::warn!("supervision: the main thread stopped taking heal acts");
+        }
+    }
+}
+
+/// Starts a workflow run on the main thread; the run's id.
+pub trait RunStarts: Send + Sync {
+    fn start(&self, request: StartRequest, cx: &mut App) -> Result<String, String>;
+}
+
+/// Starts runs through the app's workflow engine.
+pub struct EngineStarts;
+
+impl RunStarts for EngineStarts {
+    fn start(&self, request: StartRequest, cx: &mut App) -> Result<String, String> {
+        let engine = cx
+            .try_global::<WorkflowEngine>()
+            .cloned()
+            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+        engine
+            .start(request, cx)
+            .map_err(|refusal| refusal.to_string())
+    }
+}
+
+/// What the main thread last read of the app for the seams, which run on other threads.
+#[derive(Default)]
+struct Shared {
+    /// The open projects whose writer this process holds.
+    repos: BTreeMap<String, ProjectRepo>,
+    engine: Option<WorkflowEngine>,
+    supervision_on: bool,
+    app_heal: AppHeal,
+    watch_interval: Option<Duration>,
+    /// The watchers' thresholds of `supervision.watch`, which the overrun tests read.
+    thresholds: Option<bongos_supervision_model::pass::Thresholds>,
+    routing: BTreeMap<String, Option<RoutingTable>>,
+    routing_path: Option<String>,
+    unattended: BTreeMap<String, UnattendedChoice>,
+    max_fix_rounds: Option<u32>,
+    /// The heal run of each heal, as this process started it.
+    heal_runs: BTreeMap<String, String>,
+    /// The heal runs whose triage was told to the coordinator.
+    triaged: BTreeSet<String>,
+    /// The agent tries of heal runs told to the coordinator, as `<run> <node key> <try>`.
+    tries_seen: BTreeSet<String>,
+    /// The runs whose estimate this process wrote (or found written).
+    estimated: BTreeSet<String>,
+    /// `supervision.watch.estimate_*`.
+    estimate_params: Option<bongos_supervision_model::estimate::EstimateParams>,
+    /// The projects whose coordinator was made and recovered.
+    recovered: BTreeSet<String>,
+    /// The projects whose landing events are heard.
+    hearing: BTreeSet<String>,
+    stalls: BTreeMap<String, Arc<QueuedStallStops>>,
+    /// The `[heal]` tables of each project's workflow definitions and of its `project.toml`, by
+    /// the commit they were read at.
+    decls: BTreeMap<String, (String, ProjectDecls)>,
+    runs: Option<Arc<dyn RunFactsSource>>,
+    starts: Option<Arc<dyn RunStarts>>,
+    /// `supervision.roll`.
+    roll: Option<crate::supervision_settings::RollSettings>,
+    /// The inbox's root while it is on.
+    inbox_root: Option<PathBuf>,
+    /// This process is a window (its own client), not an engine host.
+    window: bool,
+}
+
+/// The heal wiring of this process.
+pub struct HealContext {
+    shared: Mutex<Shared>,
+    queue: MainQueue,
+    hub: Arc<HealHub>,
+}
+
+#[derive(Clone)]
+pub struct HealContextGlobal(pub Arc<HealContext>);
+
+impl Global for HealContextGlobal {}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    futures::executor::block_on(future)
+}
+
+impl HealContext {
+    /// The wiring of this process, made on first use.
+    pub fn global(cx: &mut App) -> Arc<HealContext> {
+        if let Some(global) = cx.try_global::<HealContextGlobal>() {
+            return global.0.clone();
+        }
+        let context = Arc::new(HealContext {
+            shared: Mutex::new(Shared::default()),
+            queue: MainQueue::new(cx),
+            hub: HealHubGlobal::get(cx),
+        });
+        cx.set_global(HealContextGlobal(context.clone()));
+        context
+    }
+
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        lock(&self.shared)
+    }
+
+    pub fn repo(&self, project: &str) -> Option<ProjectRepo> {
+        self.shared().repos.get(project).cloned()
+    }
+
+    pub(crate) fn engine(&self) -> Option<WorkflowEngine> {
+        self.shared().engine.clone()
+    }
+
+    pub(crate) fn supervision_on(&self) -> bool {
+        self.shared().supervision_on
+    }
+
+    pub(crate) fn queue(&self) -> &MainQueue {
+        &self.queue
+    }
+
+    pub(crate) fn hub(&self) -> &Arc<HealHub> {
+        &self.hub
+    }
+
+    /// `supervision.roll` as the main thread last read it, or its defaults.
+    pub(crate) fn roll_settings(&self) -> crate::supervision_settings::RollSettings {
+        self.shared()
+            .roll
+            .clone()
+            .unwrap_or(crate::supervision_settings::RollSettings {
+                canary_jobs: 1,
+                automatic: true,
+            })
+    }
+
+    /// The inbox's root as the main thread last read it, while the inbox is on.
+    pub(crate) fn inbox_root(&self) -> Option<PathBuf> {
+        self.shared().inbox_root.clone()
+    }
+
+    /// Says whether this process is a window (its own client) or an engine host.
+    pub fn set_window(&self, window: bool) {
+        self.shared().window = window;
+    }
+
+    pub(crate) fn runs(self: &Arc<Self>) -> Arc<dyn RunFactsSource> {
+        match self.shared().runs.clone() {
+            Some(runs) => runs,
+            None => Arc::new(EngineRunFacts(self.clone())),
+        }
+    }
+
+    fn starts(&self) -> Arc<dyn RunStarts> {
+        self.shared()
+            .starts
+            .clone()
+            .unwrap_or_else(|| Arc::new(EngineStarts))
+    }
+
+    /// The heal run started for heal `heal_id` here, if any.
+    pub fn heal_run(&self, heal_id: &str) -> Option<String> {
+        self.shared().heal_runs.get(heal_id).cloned()
+    }
+
+    /// Reads again what the seams need of the app. Main thread only.
+    pub fn refresh(&self, cx: &mut App) {
+        let repos: BTreeMap<String, ProjectRepo> = OpenProjectRepos::listed(cx)
+            .into_iter()
+            .map(|loaded| loaded.repo().clone())
+            .filter(|repo| repo.state().and_then(|state| state.writer()).is_some())
+            .map(|repo| (repo.location().id.clone(), repo))
+            .collect();
+        let settings = SupervisionSettings::try_get(cx).cloned();
+        let routing_on = bongos_unattended::is_enabled(cx);
+        let routing: BTreeMap<String, Option<RoutingTable>> = repos
+            .iter()
+            .map(|(id, repo)| {
+                let table = routing_on
+                    .then(|| bongos_unattended::routing::RoutingTables::current(repo, cx).table)
+                    .flatten()
+                    .map(|table| (*table).clone());
+                (id.clone(), table)
+            })
+            .collect();
+        let routing_path =
+            bongos_unattended::unattended_settings::UnattendedRunsSettings::try_get(cx)
+                .map(|settings| settings.routing.table.clone());
+        let unattended = repos
+            .keys()
+            .map(|id| {
+                (
+                    id.clone(),
+                    bongos_workflow::ProjectUnattended::choice(id, cx),
+                )
+            })
+            .collect();
+        let max_fix_rounds = bongos_workflow::WorkflowsSettings::try_get(cx)
+            .map(|settings| settings.unattended_rules.max_fix_rounds);
+        let engine = cx.try_global::<WorkflowEngine>().cloned();
+        let inbox_root = bongos_unattended::inbox_bridge::inbox_root(cx);
+        let mut shared = self.shared();
+        shared.roll = settings.as_ref().map(|settings| settings.roll.clone());
+        shared.inbox_root = inbox_root;
+        shared.supervision_on = settings.as_ref().is_some_and(|settings| settings.enabled);
+        shared.watch_interval = settings.as_ref().map(|settings| settings.watch.interval);
+        shared.estimate_params = settings
+            .as_ref()
+            .map(|settings| settings.watch.estimate_params());
+        shared.thresholds = settings
+            .as_ref()
+            .map(|settings| crate::watch_thresholds(&settings.watch, 0, 0));
+        shared.app_heal = settings
+            .as_ref()
+            .map(|settings| app_heal(&settings.heal))
+            .unwrap_or_default();
+        shared.repos = repos;
+        shared.routing = routing;
+        shared.routing_path = routing_path;
+        shared.unattended = unattended;
+        shared.max_fix_rounds = max_fix_rounds;
+        shared.engine = engine;
+    }
+
+    fn stalls_of(&self, project: &str) -> Arc<QueuedStallStops> {
+        self.shared()
+            .stalls
+            .entry(project.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// The coordinator of `project`, built over its repository; `None` when this process does not
+    /// hold its writer.
+    pub fn build_coordinator(self: &Arc<Self>, project: &str) -> Option<Arc<Coordinator>> {
+        let repo = self.repo(project)?;
+        let writer = repo.state()?.writer()?.clone();
+        let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
+        let runs = self.runs();
+        let bounds: Arc<dyn HealBoundsSource> = Arc::new(DefinitionBounds(self.clone()));
+        let engine = Arc::new(QueuedEngine(self.clone()));
+        let copies = Arc::new(RepoCopies(self.clone()));
+        let project_seams = Arc::new(ContextProject(self.clone()));
+        let learning = Arc::new(RepoLearning(self.clone()));
+        let starter = HealRunStarter::new(HealRunSeams {
+            engine: engine.clone(),
+            copies: copies.clone(),
+            routing: project_seams.clone(),
+            project: project_seams,
+            failures: Arc::new(EngineFailures(self.clone())),
+            briefs: Arc::new(StoreBriefs {
+                context: self.clone(),
+                store: store.clone(),
+            }),
+            bounds: bounds.clone(),
+        })
+        .with_learning(learning.clone());
+        let context = self.clone();
+        // A heal notice reaches the alert rows, `notices.md`, the desktop when no window is
+        // attached, and the inbox while it is on.
+        let notices = NoticeFanout::new(
+            &repo.location().state,
+            Arc::new(StateWriterStore(writer.clone())),
+            Arc::new(ProcessPresence {
+                window: self.shared().window,
+            }),
+            Arc::new(SystemDesktop),
+            Some(context_inbox(self)),
+        );
+        let seams = CoordinatorSeams {
+            runs,
+            bounds,
+            environment: Arc::new(HandlerEnvironmentSink(self.queue.clone())),
+            inbox: Arc::new(notices),
+            start: Arc::new(QueuedHealStart {
+                starter,
+                context: self.clone(),
+            }),
+            stalls: self.stalls_of(project),
+            jobs: Arc::new(bongos_unattended::Ledger::new(writer)),
+            definitions: Arc::new(NoDefinitionEdit),
+            engine,
+            copies,
+            landing: Arc::new(RepoLanding(self.clone())),
+            roll: Arc::new(HubRoll(self.clone())),
+            rerun: Arc::new(QueuedRerun(self.clone())),
+            enabled: Arc::new(move || context.supervision_on()),
+        };
+        let coordinator = Coordinator::new(
+            project,
+            store,
+            seams,
+            crate::supervision_participant::system_clock(),
+        )
+        .with_learning(learning)
+        .with_recovery(Arc::new(RepoRecovery(self.clone())))
+        .with_overrun(self.overrun_seams());
+        Some(Arc::new(coordinator))
+    }
+
+    /// The overrun seams: tries stopped through the engine on the main thread, the overrun tests
+    /// judged on the project's last watch snapshot, and at most one stop per watch interval.
+    fn overrun_seams(self: &Arc<Self>) -> OverrunSeams {
+        let interval = self.clone();
+        OverrunSeams {
+            stops: Arc::new(EngineOverrunStops(self.clone())),
+            firing: Arc::new(SnapshotOverrunFiring(self.clone())),
+            interval_ms: Arc::new(move || {
+                interval
+                    .shared()
+                    .watch_interval
+                    .map_or(60_000, |interval| interval.as_millis() as i64)
+            }),
+        }
+    }
+
+    /// Makes the coordinators of the held projects not made yet, recovers what a restart left
+    /// (working copies, landings), and hears the projects' landing events. Main thread only.
+    fn start_projects(self: &Arc<Self>, cx: &mut App) {
+        let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
+        for project in projects {
+            self.hear_landings(&project, cx);
+            if !self.supervision_on() {
+                continue;
+            }
+            crate::roll_wiring::start_roll(self, &project, cx);
+            if !self.shared().recovered.insert(project.clone()) {
+                continue;
+            }
+            let hub = self.hub.clone();
+            cx.background_spawn(async move {
+                let Some(coordinator) = hub.coordinator(&project) else {
+                    return;
+                };
+                if let Err(error) = coordinator.started() {
+                    log::error!("supervision: recovering the heals of {project}: {error}");
+                }
+                if let Err(error) = coordinator.resume_landings() {
+                    log::error!("supervision: resuming the landings of {project}: {error}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn hear_landings(self: &Arc<Self>, project: &str, cx: &mut App) {
+        let Some(repo) = self.repo(project) else {
+            return;
+        };
+        if !self.shared().hearing.insert(project.to_string()) {
+            return;
+        }
+        let mut events = repo.landing_events();
+        let hub = self.hub.clone();
+        let context = self.clone();
+        let project = project.to_string();
+        cx.spawn(async move |cx| {
+            while let Some((change_id, event)) = events.next().await {
+                if !context.supervision_on() {
+                    continue;
+                }
+                let hub = hub.clone();
+                let project = project.clone();
+                cx.background_spawn(async move {
+                    let Some(coordinator) = hub.coordinator(&project) else {
+                        return;
+                    };
+                    if let Err(error) = coordinator.on_landing_event(&change_id, &event) {
+                        log::error!(
+                            "supervision: the landing event of {change_id} in {project}: {error}"
+                        );
+                    }
+                })
+                .await;
+            }
+        })
+        .detach();
+    }
+
+    /// What a run event tells the coordinator of the run's project. Main thread only.
+    fn run_changed(self: &Arc<Self>, run: &str, status: RunStatus, cx: &mut App) {
+        self.refresh(cx);
+        self.start_projects(cx);
+        if !self.supervision_on() {
+            return;
+        }
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let Some(project) = engine.run_project_id(run) else {
+            return;
+        };
+        if status == RunStatus::Running && self.shared().estimated.insert(run.to_string()) {
+            self.write_estimate(&engine, &project, run, cx);
+        }
+        let (heal_id, triage) = {
+            let lifecycle = engine.lifecycle();
+            let Some(record) = lifecycle.record(run) else {
+                return;
+            };
+            let heal_id = heal_id_of(record);
+            let triage = heal_id
+                .as_ref()
+                .and_then(|_| lifecycle.state(run))
+                .and_then(|state| triage_text(&state));
+            (heal_id, triage)
+        };
+        if let Some(heal_id) = &heal_id {
+            self.shared()
+                .heal_runs
+                .entry(heal_id.clone())
+                .or_insert_with(|| run.to_string());
+        }
+        let triage = triage.filter(|_| self.shared().triaged.insert(run.to_string()));
+        let tries = match &heal_id {
+            Some(_) => self.new_try_ends(&engine, &project, run),
+            None => Vec::new(),
+        };
+        let hub = self.hub.clone();
+        let run = run.to_string();
+        cx.background_spawn(async move {
+            let Some(coordinator) = hub.coordinator(&project) else {
+                return;
+            };
+            let result = match heal_id {
+                Some(heal_id) => {
+                    let mut result = Ok(());
+                    tell_try_ends(&coordinator, &project, &heal_id, &tries);
+                    if let Some(text) = triage {
+                        result = coordinator.triage_done(&heal_id, &run, &text).map(|_| ());
+                    }
+                    let ended = !status.is_active() || status == RunStatus::Failed;
+                    if result.is_ok() && ended {
+                        result = coordinator.heal_run_ended(&heal_id, &run).map(|_| ());
+                    }
+                    result
+                }
+                None => match status {
+                    RunStatus::Succeeded => coordinator.run_succeeded(&run).map(|_| ()),
+                    RunStatus::Cancelled => coordinator.run_cancelled(&run).map(|_| ()),
+                    _ => Ok(()),
+                },
+            };
+            if let Err(error) = result {
+                log::error!("supervision: the heal coordinator of {project} on {run}: {error}");
+            }
+        })
+        .detach();
+    }
+
+    /// One look of the timer: reads the app again, applies the queued stall stops and ends the
+    /// heals past their wall time. Main thread only.
+    fn tick(self: &Arc<Self>, cx: &mut App) {
+        self.refresh(cx);
+        self.start_projects(cx);
+        crate::test_mode::refresh(cx);
+        if !self.supervision_on() {
+            return;
+        }
+        // A project opened since the last look gets its alert toasts in a window.
+        if self.shared().window {
+            crate::toast_wiring::attach_open_projects(cx);
+        }
+        let mut tries: Vec<(String, String, Vec<TryEnd>)> = Vec::new();
+        if let Some(engine) = self.engine() {
+            let stalls: Vec<Arc<QueuedStallStops>> =
+                self.shared().stalls.values().cloned().collect();
+            for stops in stalls {
+                stops.apply(&engine, cx);
+            }
+            // A run event comes when a run's status changes; the tries of a heal run that ends
+            // between two of them are read here.
+            let heal_runs: Vec<(String, String)> = self
+                .shared()
+                .heal_runs
+                .iter()
+                .map(|(heal_id, run)| (heal_id.clone(), run.clone()))
+                .collect();
+            for (heal_id, run) in heal_runs {
+                let Some(project) = engine.run_project_id(&run) else {
+                    continue;
+                };
+                let ended = self.new_try_ends(&engine, &project, &run);
+                if !ended.is_empty() {
+                    tries.push((project, heal_id, ended));
+                }
+            }
+        }
+        let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
+        let hub = self.hub.clone();
+        cx.background_spawn(async move {
+            let now = crate::supervision_participant::system_clock()();
+            for (project, heal_id, ended) in &tries {
+                if let Some(coordinator) = hub.coordinator(project) {
+                    tell_try_ends(&coordinator, project, heal_id, ended);
+                }
+            }
+            for project in projects {
+                let Some(coordinator) = hub.coordinator(&project) else {
+                    continue;
+                };
+                match coordinator.next_deadline() {
+                    Ok(Some(deadline)) if deadline <= now => {
+                        if let Err(error) = coordinator.wall_time_pass() {
+                            log::error!(
+                                "supervision: the wall time of the heals of {project}: {error}"
+                            );
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::error!("supervision: the heal deadlines of {project}: {error}")
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Writes the estimate of `run` of `project`, which started, unless it has one already (a
+    /// restart sees the start again). The ledger's history is read off the main thread.
+    fn write_estimate(
+        self: &Arc<Self>,
+        engine: &WorkflowEngine,
+        project: &str,
+        run: &str,
+        cx: &mut App,
+    ) {
+        let Some(record) = engine.lifecycle().record(run).cloned() else {
+            return;
+        };
+        let Some(writer) = self
+            .repo(project)
+            .and_then(|repo| repo.state()?.writer().cloned())
+        else {
+            return;
+        };
+        let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
+        let params = self.clone();
+        let enabled = self.clone();
+        let estimates = EstimateWriter::new(
+            store.clone(),
+            Arc::new(bongos_unattended::Ledger::new(writer)),
+            Arc::new(move || params.shared().estimate_params.unwrap_or_default()),
+            crate::supervision_participant::system_clock(),
+            Arc::new(move || enabled.supervision_on()),
+        );
+        let run = run.to_string();
+        cx.background_spawn(async move {
+            let key = bongos_supervision_model::estimate::estimate_key(&run);
+            let written = store
+                .scan(crate::router_store::SUPERVISION_NAMESPACE, &key)
+                .is_ok_and(|rows| rows.iter().any(|(found, _)| *found == key));
+            if written {
+                return;
+            }
+            let lane = record.lane.as_ref().map(|lane| lane.id.as_str());
+            if let Err(error) = estimates.on_start(&run, &record.workflow, lane) {
+                log::error!("supervision: writing the estimate of {run}: {error}");
+            }
+        })
+        .detach();
+    }
+
+    /// The agent tries of heal run `run` of `project` that ended since the last look, each once.
+    fn new_try_ends(&self, engine: &WorkflowEngine, project: &str, run: &str) -> Vec<TryEnd> {
+        let lifecycle = engine.lifecycle();
+        let (Some(record), Some(state)) = (lifecycle.record(run), lifecycle.state(run)) else {
+            return Vec::new();
+        };
+        let attempt = lifecycle.current_attempt_dir(run);
+        let routing = self.shared().routing.get(project).cloned().flatten();
+        let continues = RunStatus::of(&state).is_active();
+        let mut shared = self.shared();
+        try_ends(
+            run,
+            &state,
+            record,
+            attempt.as_deref(),
+            routing.as_ref(),
+            continues,
+            &mut shared.tries_seen,
+        )
+    }
+
+    /// How long the timer sleeps: the watch interval, at most [`TIMER_MAX`].
+    fn timer_interval(&self) -> Duration {
+        self.shared()
+            .watch_interval
+            .unwrap_or(TIMER_MAX)
+            .min(TIMER_MAX)
+            .max(Duration::from_secs(1))
+    }
+}
+
+/// The app layer of the bounds: the `supervision.heal` settings.
+pub fn app_heal(heal: &crate::HealSettings) -> AppHeal {
+    AppHeal {
+        bounds: HealBounds {
+            enabled: Some(heal.enabled),
+            max_per_job: Some(heal.max_per_job),
+            same_key_limit: Some(heal.same_key_limit),
+            fix_rounds: Some(heal.fix_rounds),
+            timeout_minutes: Some(heal.timeout_minutes),
+            rerun: Some(heal.rerun),
+            review_rounds: Some(heal.review.rounds),
+            review_tier: Some(heal.review.tier.clone()),
+        },
+        limits: HealLimits {
+            context_limit_percent: Some(heal.context_limit_percent),
+            notes_path: Some(heal.notes_path.clone()),
+            notes_max_lines: Some(heal.notes_max_lines),
+            recurrence_runs: Some(heal.recurrence_runs),
+            recurrence_days: Some(heal.recurrence_days),
+            triage_tier: Some(heal.triage_tier.clone()),
+            fix_tier: Some(heal.fix_tier.clone()),
+            overrun_cancel: Some(heal.overrun_cancel),
+        },
+    }
+}
+
+/// The heal a run of the `heal` workflow started by the healer works for: the name of the working
+/// copy it runs in.
+pub fn heal_id_of(record: &RunToml) -> Option<String> {
+    if record.workflow != HEAL_WORKFLOW || record.started_by != StartedBy::Healer {
+        return None;
+    }
+    match &record.tree {
+        Some(RunTreeRecord::Existing { path }) => {
+            Some(path.file_name()?.to_string_lossy().into_owned())
+        }
+        _ => None,
+    }
+}
+
+/// The agent tries of heal run `run` that finished and are not in `seen` yet (they are added):
+/// each with its stream from the attempt folder, its tokens, its tier's `context_tokens` from
+/// `routing`, and the `notes_so_far` and `summary` of its result. A try counts as an agent's when
+/// its runner reported tokens or a session. `continues`: the run goes on to another step.
+pub fn try_ends(
+    run: &str,
+    state: &RunState,
+    record: &RunToml,
+    attempt: Option<&Path>,
+    routing: Option<&RoutingTable>,
+    continues: bool,
+    seen: &mut BTreeSet<String>,
+) -> Vec<TryEnd> {
+    state
+        .finished
+        .iter()
+        .filter(|finished| finished.tokens.is_some() || finished.session_id.is_some())
+        .filter(|finished| seen.insert(format!("{run} {} {}", finished.key, finished.try_number)))
+        .map(|finished| {
+            let stream = attempt
+                .map(|dir| {
+                    bongos_workflow::run_view::try_dir(dir, &finished.key, finished.try_number)
+                        .join(bongos_workflow::runner_claude::STREAM_FILE)
+                })
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .map(|text| text.lines().map(str::to_string).collect())
+                .unwrap_or_default();
+            let tier = record
+                .node_tiers
+                .iter()
+                .find(|tier| tier.node == finished.key.node)
+                .map(|tier| tier.tier.as_str());
+            let field = |name: &str| {
+                finished
+                    .result
+                    .as_ref()?
+                    .get(name)?
+                    .as_str()
+                    .map(str::to_string)
+            };
+            TryEnd {
+                node: finished.key.node.clone(),
+                stream,
+                tokens: finished.tokens,
+                context_tokens: tier.and_then(|tier| routing?.context_tokens_for(tier)),
+                notes_so_far: field("notes_so_far"),
+                summary: field("summary").unwrap_or_default(),
+                continues,
+            }
+        })
+        .collect()
+}
+
+/// Tells the coordinator of `project` each agent try of heal `heal_id` that ended.
+fn tell_try_ends(coordinator: &Coordinator, project: &str, heal_id: &str, tries: &[TryEnd]) {
+    for end in tries {
+        match coordinator.agent_try_ended(heal_id, end) {
+            Ok(Some(hand_off)) => log::info!(
+                "supervision: {heal_id} of {project} handed to healer generation {} at {}% of its context",
+                hand_off.generation,
+                hand_off.percent
+            ),
+            Ok(None) => {}
+            Err(error) => {
+                log::error!(
+                    "supervision: the {} try of {heal_id} in {project}: {error}",
+                    end.node
+                )
+            }
+        }
+    }
+}
+
+/// The final text of the triage node of a heal run, once it finished.
+pub fn triage_text(state: &RunState) -> Option<String> {
+    let finished = state
+        .finished
+        .iter()
+        .rev()
+        .find(|node| node.key.node == TRIAGE_NODE && node.succeeded())?;
+    Some(match finished.result.as_ref()? {
+        serde_json::Value::String(text) => text.clone(),
+        value => ["text", "final", "output"]
+            .iter()
+            .find_map(|field| value.get(field)?.as_str().map(str::to_string))
+            .unwrap_or_else(|| value.to_string()),
+    })
+}
+
+/// The verified commit of `repo` (or the creation commit before one).
+fn shown_commit(repo: &ProjectRepo) -> Result<String, String> {
+    block_on(repo.shown_commit())
+        .map(|commit| commit.0)
+        .map_err(|error| format!("{error:#}"))
+}
+
+fn git(repo: &ProjectRepo, dir: &Path, args: &[&str]) -> Result<String, String> {
+    block_on(repo.git().run_raw(dir, args))
+        .map(|output| String::from_utf8_lossy(&output).into_owned())
+        .map_err(|error| format!("{error}"))
+}
+
+/// The file `relative` of the definitions at `commit`; `None` when it has none.
+fn definition_at(repo: &ProjectRepo, commit: &str, relative: &str) -> Option<String> {
+    git(
+        repo,
+        &repo.location().repository,
+        &["show", &format!("{commit}:{DEFINITIONS_DIR}/{relative}")],
+    )
+    .ok()
+}
+
+/// Every file of the definitions at `commit`, by path relative to `definitions/`.
+fn definitions_at(repo: &ProjectRepo, commit: &str) -> FileSet {
+    let listing = git(
+        repo,
+        &repo.location().repository,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            commit,
+            "--",
+            DEFINITIONS_DIR,
+        ],
+    )
+    .unwrap_or_default();
+    let prefix = format!("{DEFINITIONS_DIR}/");
+    FileSet::new(listing.lines().filter_map(|path| {
+        let relative = path.strip_prefix(&prefix)?;
+        Some((relative.to_string(), definition_at(repo, commit, relative)?))
+    }))
+}
+
+/// The files of the working copy `copy`'s definitions.
+fn definitions_in(copy: &Path) -> FileSet {
+    crate::heal_promote_command::read_tree(&copy.join(DEFINITIONS_DIR))
+}
+
+/// How each changed path differs between `master` and `change`.
+fn file_changes(master: &FileSet, change: &FileSet) -> Vec<(String, FileChange)> {
+    changed_paths(master, change)
+        .into_iter()
+        .map(|path| {
+            let kind = match (master.get(path), change.get(path)) {
+                (None, _) => FileChange::Added,
+                (_, None) => FileChange::Removed,
+                _ => FileChange::Modified,
+            };
+            (path.to_string(), kind)
+        })
+        .collect()
+}
+
+/// Run facts read from the engine's records.
+pub struct EngineRunFacts(pub Arc<HealContext>);
+
+impl RunFactsSource for EngineRunFacts {
+    fn facts(&self, project: &str, run_id: &str) -> Option<RunFacts> {
+        let engine = self.0.engine()?;
+        if engine.run_project_id(run_id).as_deref() != Some(project) {
+            return None;
+        }
+        let lifecycle = engine.lifecycle();
+        let record = lifecycle.record(run_id)?;
+        let state = lifecycle.state(run_id)?;
+        Some(facts_of(run_id, record, &state))
+    }
+}
+
+/// The coordinator's facts of run `run_id`, from its record and replayed state.
+pub fn facts_of(run_id: &str, record: &RunToml, state: &RunState) -> RunFacts {
+    let status = RunStatus::of(state);
+    let failure = match &state.ended {
+        Some((EndState::Failed, Some(failure))) => Some(failure.clone()),
+        _ => None,
+    };
+    let waits_on = match state.attention() {
+        Some(bongos_workflow_model::record::Attention::WaitingOnWork(target)) => Some(target),
+        _ => None,
+    };
+    RunFacts {
+        workflow: record.workflow.clone(),
+        job: run_id.to_string(),
+        healer_started: record.started_by == StartedBy::Healer,
+        test_mode: record.is_test_mode(),
+        prerequisite_only: failure.is_none() && waits_on.is_some(),
+        failure_key: failure.as_ref().map(|failure| failure.key.clone()),
+        failure_class: failure.as_ref().map(|failure| failure.class),
+        waits_on,
+        lane: record.lane.as_ref().map(|lane| lane.id.clone()),
+        status: Some(status),
+        task: match &record.subject {
+            RunSubject::Task { id } => Some(id.clone()),
+            _ => None,
+        },
+        progress_at: None,
+        definition_commit: record
+            .attempts
+            .last()
+            .and_then(|attempt| attempt.definition_commit.clone()),
+    }
+}
+
+/// The effective bounds: the workflow definition's `[heal]` (the project's definitions at the
+/// verified commit, else the shipped or user-level definition), then the `supervision.heal`
+/// settings.
+struct DefinitionBounds(Arc<HealContext>);
+
+/// What a project's definitions and `project.toml` declare of healing at one commit.
+#[derive(Clone, Default)]
+struct ProjectDecls {
+    workflows: BTreeMap<String, Option<HealDecl>>,
+    project: ProjectHeal,
+}
+
+impl DefinitionBounds {
+    /// The project's declarations at its verified commit, read once per commit.
+    fn project_decls(&self, project: &str) -> Option<ProjectDecls> {
+        let repo = self.0.repo(project)?;
+        let commit = shown_commit(&repo).ok()?;
+        let cached = self
+            .0
+            .shared()
+            .decls
+            .get(project)
+            .filter(|(at, _)| *at == commit)
+            .map(|(_, decls)| decls.clone());
+        if cached.is_some() {
+            return cached;
+        }
+        let source = crate::supervision_source::StoreSupervision::new(repo);
+        let decls = ProjectDecls {
+            workflows: source.project_workflow_decls().into_iter().collect(),
+            project: source.project_heal(),
+        };
+        self.0
+            .shared()
+            .decls
+            .insert(project.to_string(), (commit, decls.clone()));
+        Some(decls)
+    }
+
+    fn decl(&self, decls: Option<&ProjectDecls>, workflow: &str) -> Option<HealDecl> {
+        if let Some(decl) = decls.and_then(|decls| decls.workflows.get(workflow)) {
+            return decl.clone();
+        }
+        let dirs = bongos_workflow::landing::resolver_dirs()?;
+        let (_, dir) = crate::heal_promote_command::origin_of(workflow, &dirs)?;
+        let text = std::fs::read_to_string(dir.join("workflow.toml")).ok()?;
+        bongos_workflow_model::definition::parse(&text).ok()?.heal
+    }
+}
+
+impl HealBoundsSource for DefinitionBounds {
+    fn effective(&self, project: &str, workflow: &str) -> EffectiveHeal {
+        let app = self.0.shared().app_heal.clone();
+        let decls = self.project_decls(project);
+        let decl = self.decl(decls.as_ref(), workflow);
+        let project_layer = decls.map(|decls| decls.project).unwrap_or_default();
+        bounds::effective(decl.as_ref(), workflow, &project_layer, &app)
+    }
+}
+
+/// The engine's acts, queued to the main thread; reads are taken here.
+struct QueuedEngine(Arc<HealContext>);
+
+fn node_key(key: &str) -> Result<NodeKey, String> {
+    key.parse::<NodeKey>()
+        .map_err(|_| format!("{key} is not a node key"))
+}
+
+impl HealEngine for QueuedEngine {
+    fn start(&self, _project: &str, request: StartRequest) -> Result<String, String> {
+        let starts = self.0.starts();
+        self.0.queue.run(move |cx| {
+            if let Err(error) = starts.start(request, cx) {
+                log::error!("supervision: starting a heal run: {error}");
+            }
+        });
+        Ok(String::new())
+    }
+
+    fn cancel(&self, _project: &str, run: &str, reason: &str) -> Result<(), String> {
+        let run = run.to_string();
+        let reason = reason.to_string();
+        self.0.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.cancel(&run, cx) {
+                log::info!("supervision: heal run {run} not cancelled ({reason}): {refusal}");
+            }
+        });
+        Ok(())
+    }
+
+    fn retry(
+        &self,
+        _project: &str,
+        run: &str,
+        key: &str,
+        _fresh_session: bool,
+    ) -> Result<(), String> {
+        let key = node_key(key)?;
+        let run = run.to_string();
+        self.0.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.retry(&run, Some(key), false, cx) {
+                log::error!("supervision: retrying {run} after triage: {refusal}");
+            }
+        });
+        Ok(())
+    }
+
+    fn revise(&self, _project: &str, run: &str, key: &str, comment: &str) -> Result<(), String> {
+        let key = node_key(key)?;
+        let run = run.to_string();
+        let comment = comment.to_string();
+        self.0.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.revise(&run, &key, comment, cx) {
+                log::error!("supervision: revising {run} after triage: {refusal}");
+            }
+        });
+        Ok(())
+    }
+
+    fn cost_usd(&self, _project: &str, run: &str) -> f64 {
+        self.0
+            .engine()
+            .and_then(|engine| engine.lifecycle().state(run))
+            .map_or(0.0, |state| state.cost_usd)
+    }
+}
+
+/// Stops an overrun try through the engine, on the main thread. A run that is gone or ended, or a
+/// key that names no node, is refused here; a refusal the engine gives later is logged.
+struct EngineOverrunStops(Arc<HealContext>);
+
+impl OverrunStops for EngineOverrunStops {
+    fn stop_overrun(
+        &self,
+        _project: &str,
+        run_id: &str,
+        node_key_text: &str,
+        stop: bongos_workflow_model::StopOptions,
+    ) -> Result<(), String> {
+        let key = node_key(node_key_text)?;
+        let engine = self
+            .0
+            .engine()
+            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+        match engine.lifecycle().status(run_id) {
+            Some(status) if status.is_active() => {}
+            Some(status) => return Err(format!("run {run_id} is {}", status.label())),
+            None => return Err(format!("there is no run {run_id}")),
+        }
+        let run = run_id.to_string();
+        self.0.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.stop_try(&run, &key, FailureReason::Overrun, stop, cx) {
+                log::info!("supervision: the overrun try of {run} was not stopped: {refusal:?}");
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Whether an overrun line still fires: the overrun tests over the project's last watch
+/// snapshot, with the `supervision.watch` thresholds, now.
+struct SnapshotOverrunFiring(Arc<HealContext>);
+
+impl OverrunFiring for SnapshotOverrunFiring {
+    fn fires(&self, project: &str, run_id: &str, key: &str) -> bool {
+        let Some(repo) = self.0.repo(project) else {
+            return false;
+        };
+        let Some(thresholds) = self.0.shared().thresholds.clone() else {
+            return false;
+        };
+        let paths = crate::watcher_host::HostPaths::new(&repo.location().state);
+        let Some(snapshot) = std::fs::read_to_string(paths.snapshot())
+            .ok()
+            .and_then(|text| Snapshot::from_json(&text).ok())
+        else {
+            return false;
+        };
+        let now = crate::supervision_participant::system_clock()();
+        overrun_fires(&snapshot, &thresholds, now, run_id, key)
+    }
+}
+
+/// Whether the overrun line `key` of `run_id` fires on `snapshot` at `now`.
+pub fn overrun_fires(
+    snapshot: &Snapshot,
+    thresholds: &bongos_supervision_model::pass::Thresholds,
+    now: bongos_supervision_model::snapshot::Timestamp,
+    run_id: &str,
+    key: &str,
+) -> bool {
+    bongos_supervision_model::overrun::entries(snapshot, thresholds, now)
+        .iter()
+        .any(|entry| entry.run == run_id && entry.key == key)
+}
+
+/// Starts the `heal` workflow: the request (and its working copy) is made here, the run is
+/// started on the main thread, and a start the engine refuses ends the heal.
+struct QueuedHealStart {
+    starter: HealRunStarter,
+    context: Arc<HealContext>,
+}
+
+impl HealStart for QueuedHealStart {
+    fn start(&self, project: &str, heal: &ActiveHeal) -> Result<(), String> {
+        let request = self.starter.request(project, heal)?;
+        let context = self.context.clone();
+        let project = project.to_string();
+        let heal_id = heal.heal_id.clone();
+        self.context
+            .queue
+            .run(move |cx| match context.starts().start(request, cx) {
+                Ok(run) => {
+                    context.shared().heal_runs.insert(heal_id, run);
+                }
+                Err(error) => {
+                    let hub = context.hub.clone();
+                    cx.background_spawn(async move {
+                        let Some(coordinator) = hub.coordinator(&project) else {
+                            return;
+                        };
+                        if let Err(error) = coordinator.start_refused(&heal_id, &error) {
+                            log::error!("supervision: ending {heal_id} of {project}: {error}");
+                        }
+                    })
+                    .detach();
+                }
+            });
+        Ok(())
+    }
+}
+
+/// Reruns a healed run's failed node on the main thread; a refusal the engine gives there ends
+/// the heal.
+pub(crate) struct QueuedRerun(pub(crate) Arc<HealContext>);
+
+impl HealRerunEngine for QueuedRerun {
+    fn retry_fresh_at(
+        &self,
+        project: &str,
+        run: &str,
+        failure_key: &str,
+        commit: &str,
+    ) -> Result<(), RetryRefusal> {
+        let refused = |reason: String| RetryRefusal {
+            reason,
+            restart: false,
+        };
+        let engine = self
+            .0
+            .engine()
+            .ok_or_else(|| refused("no workflow engine runs in this process".into()))?;
+        let state = engine
+            .lifecycle()
+            .state(run)
+            .ok_or_else(|| refused(format!("there is no run {run}")))?;
+        let Some((EndState::Failed, Some(failure))) = &state.ended else {
+            return Err(refused(format!("run {run} is not failed")));
+        };
+        if !failure_key.is_empty() && failure.key != failure_key {
+            log::info!(
+                "supervision: run {run} failed with {} now, not {failure_key}; its failed node reruns",
+                failure.key
+            );
+        }
+        let key = failure
+            .node
+            .clone()
+            .ok_or_else(|| refused(format!("the failure of run {run} names no node")))?;
+        let hub = self.0.hub.clone();
+        let (project, run, commit) = (project.to_string(), run.to_string(), commit.to_string());
+        self.0.queue.run(move |cx| {
+            let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+                return;
+            };
+            if let Err(refusal) = engine.retry_fresh_at(&run, &key, &commit, cx) {
+                let restart = !refusal.offers.is_empty();
+                let reason = refusal.to_string();
+                cx.background_spawn(async move {
+                    let Some(coordinator) = hub.coordinator(&project) else {
+                        return;
+                    };
+                    if let Err(error) = coordinator.rerun_refused(&run, &reason, restart) {
+                        log::error!("supervision: the refused rerun of {run}: {error}");
+                    }
+                })
+                .detach();
+            }
+        });
+        Ok(())
+    }
+}
+
+/// The roll coordinator's answer when the project has one; without one a hand-started run takes
+/// master and a lane's job waits for its next job.
+struct HubRoll(Arc<HealContext>);
+
+impl HealRoll for HubRoll {
+    fn commit_for_rerun(&self, project: &str, lane: Option<&str>) -> RerunCommit {
+        if let Some(roll) = self.0.hub.roll(project) {
+            return roll.commit_for_rerun(project, lane);
+        }
+        if lane.is_some() {
+            return RerunCommit::Wait(
+                "no roll coordinator runs for the project; the lane takes the fix at its next job"
+                    .into(),
+            );
+        }
+        match self.0.repo(project).map(|repo| shown_commit(&repo)) {
+            Some(Ok(commit)) => RerunCommit::Use(commit),
+            Some(Err(error)) => RerunCommit::Wait(error),
+            None => RerunCommit::Wait(format!("project {project} is not open here")),
+        }
+    }
+
+    fn includes(&self, project: &str, commit: &str, landed: &str) -> bool {
+        if let Some(roll) = self.0.hub.roll(project) {
+            return roll.includes(project, commit, landed);
+        }
+        let Some(repo) = self.0.repo(project) else {
+            return false;
+        };
+        commit == landed
+            || git(
+                &repo,
+                &repo.location().repository,
+                &["merge-base", "--is-ancestor", landed, commit],
+            )
+            .is_ok()
+    }
+}
+
+/// The healer's working copies in the project's repository.
+struct RepoCopies(Arc<HealContext>);
+
+impl RepoCopies {
+    fn repo(&self, project: &str) -> Result<ProjectRepo, String> {
+        self.0
+            .repo(project)
+            .ok_or_else(|| format!("this process does not hold the writer of project {project}"))
+    }
+}
+
+/// The open (or requested) change of the healer's working copy `name`.
+fn healer_change(repo: &ProjectRepo, name: &str) -> Option<bongos_project_repo::ChangeRow> {
+    repo.changes(&ChangeFilter {
+        author_kind: Some(AuthorKind::Healer),
+        ..ChangeFilter::default()
+    })
+    .ok()?
+    .into_iter()
+    .find(|row| row.name == name)
+}
+
+fn abandon(repo: &ProjectRepo, change_id: &str) -> Result<(), String> {
+    match block_on(repo.abandon_now(change_id, chrono::Utc::now())) {
+        Ok(()) => Ok(()),
+        Err(AbandonRefused::Unknown(id)) => Err(format!("{NO_WORKING_COPY}: {id}")),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+impl HealWorkingCopies for RepoCopies {
+    fn create(&self, project: &str, name: &str, author: &Author) -> Result<PathBuf, String> {
+        let repo = self.repo(project)?;
+        let prefix = repo.land_options().branch_prefix;
+        block_on(repo.create_working_copy(name, &prefix, author, chrono::Utc::now()))
+            .map(|copy| copy.path)
+            .map_err(|error| format!("making the working copy {name}: {error:#}"))
+    }
+
+    fn abandon(&self, project: &str, name: &str) -> Result<(), String> {
+        let repo = self.repo(project)?;
+        let change =
+            healer_change(&repo, name).ok_or_else(|| format!("{NO_WORKING_COPY}: {name}"))?;
+        abandon(&repo, &change.change_id)
+    }
+
+    fn put_run_file(
+        &self,
+        project: &str,
+        name: &str,
+        file: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let repo = self.repo(project)?;
+        let dir = repo.location().files.join(HEAL_RUN_FILES).join(name);
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join(file), text))
+            .map_err(|error| format!("writing {file} for {name}: {error}"))
+    }
+}
+
+/// The project's routing table, runner policy and unattended choice, as the main thread read them.
+struct ContextProject(Arc<HealContext>);
+
+impl HealRouting for ContextProject {
+    fn table(&self, project: &str) -> Option<RoutingTable> {
+        self.0.shared().routing.get(project).cloned().flatten()
+    }
+
+    fn runner_enforces_policy(&self, _project: &str, runner: &str) -> bool {
+        // No runner declares whether it has a policy hook yet: every named runner is taken to.
+        !runner.trim().is_empty()
+    }
+}
+
+impl HealProject for ContextProject {
+    fn unattended(&self, project: &str) -> UnattendedChoice {
+        self.0
+            .shared()
+            .unattended
+            .get(project)
+            .cloned()
+            .unwrap_or(bongos_workflow::ProjectUnattended::FALLBACK)
+    }
+
+    fn max_fix_rounds(&self, _project: &str) -> Option<u32> {
+        self.0.shared().max_fix_rounds
+    }
+}
+
+/// The failure of the healed run, from its replayed state.
+struct EngineFailures(Arc<HealContext>);
+
+impl HealFailures for EngineFailures {
+    fn failure(&self, _project: &str, heal: &ActiveHeal) -> HealFailure {
+        let read = self.0.engine().and_then(|engine| {
+            let lifecycle = engine.lifecycle();
+            let record = lifecycle.record(&heal.run)?.clone();
+            let state = lifecycle.state(&heal.run)?;
+            Some((record, state))
+        });
+        let failure = read.as_ref().and_then(|(_, state)| match &state.ended {
+            Some((EndState::Failed, Some(failure))) => Some(failure.clone()),
+            _ => None,
+        });
+        let text = match &failure {
+            Some(failure) => format!(
+                "{}: {}: {}\nkey: {}\nnode: {}",
+                failure.class.label(),
+                failure.reason.label(),
+                failure.detail,
+                failure.key,
+                failure
+                    .node
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            ),
+            None => match &heal.overrun_line {
+                Some(line) => format!("overrun: {line}\nkey: {}", heal.key),
+                None => format!("key: {}", heal.key),
+            },
+        };
+        let program_node = failure
+            .as_ref()
+            .is_some_and(|failure| failure.reason == FailureReason::ProgramExitedNonzero);
+        let override_from = read
+            .as_ref()
+            .filter(|(record, _)| record.layer != "project")
+            .and_then(|(record, _)| {
+                let dirs = bongos_workflow::landing::resolver_dirs()?;
+                crate::heal_promote_command::origin_of(&record.workflow, &dirs).map(|(_, dir)| dir)
+            });
+        HealFailure {
+            text,
+            program_node,
+            override_from,
+        }
+    }
+}
+
+/// The brief's facts: the failure record and the paths of the run's evidence, and the heal log
+/// rows of the workflow.
+struct StoreBriefs {
+    context: Arc<HealContext>,
+    store: Arc<dyn HealStore>,
+}
+
+impl HealBriefs for StoreBriefs {
+    fn input(&self, _project: &str, heal: &ActiveHeal) -> BriefInput {
+        let mut input = BriefInput::default();
+        if let Some(engine) = self.context.engine() {
+            let lifecycle = engine.lifecycle();
+            if let Some((EndState::Failed, Some(failure))) =
+                lifecycle.state(&heal.run).and_then(|state| state.ended)
+            {
+                input.failure = BriefFailure {
+                    class: failure.class.label().to_string(),
+                    reason: failure.reason.label().to_string(),
+                    key: failure.key.clone(),
+                    detail: failure.detail.clone(),
+                    node: failure
+                        .node
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                };
+            }
+            if let Some(dir) = lifecycle.current_attempt_dir(&heal.run) {
+                input.evidence = BriefEvidence {
+                    stream: dir.join("stream.jsonl").to_string_lossy().into_owned(),
+                    policy: dir.join("policy.jsonl").to_string_lossy().into_owned(),
+                };
+            }
+        }
+        if input.failure.key.is_empty() {
+            input.failure.key = heal.key.clone();
+        }
+        let mut rows: Vec<(u64, HealLogRow)> = self
+            .store
+            .scan(HEAL_NAMESPACE, LOG_PREFIX)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let n = key.rsplit('/').next()?.parse::<u64>().ok()?;
+                let row = HealLogRow::from_json(json_of(&value)?).ok()?;
+                (row.workflow == heal.workflow).then_some((n, row))
+            })
+            .collect();
+        rows.sort_by_key(|(n, _)| *n);
+        input.log_rows = rows.into_iter().map(|(_, row)| row).collect();
+        input
+    }
+}
+
+/// Notes on master, and the notes attached to a failed run.
+struct RepoLearning(Arc<HealContext>);
+
+/// The file in a run's attempt folder the notes filed for its failure are appended to.
+pub const FAILURE_NOTES_FILE: &str = "heal-notes.md";
+
+impl HealLearning for RepoLearning {
+    fn master_notes(&self, project: &str, path: &str) -> Result<Option<String>, String> {
+        let repo = self
+            .0
+            .repo(project)
+            .ok_or_else(|| format!("project {project} is not open here"))?;
+        let commit = shown_commit(&repo)?;
+        Ok(definition_at(&repo, &commit, path))
+    }
+
+    fn attach_to_failure(&self, _project: &str, run: &str, text: &str) -> Result<(), String> {
+        let dir = self
+            .0
+            .engine()
+            .and_then(|engine| engine.lifecycle().current_attempt_dir(run))
+            .ok_or_else(|| format!("run {run} has no attempt folder here"))?;
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(FAILURE_NOTES_FILE))
+            .and_then(|mut file| writeln!(file, "{text}"))
+            .map_err(|error| format!("attaching the notes to {run}: {error}"))
+    }
+}
+
+/// The healer's working copies at a restart.
+struct RepoRecovery(Arc<HealContext>);
+
+impl RepoRecovery {
+    fn repo(&self, project: &str) -> Result<ProjectRepo, String> {
+        self.0
+            .repo(project)
+            .ok_or_else(|| format!("project {project} is not open here"))
+    }
+
+    fn copy_of(&self, repo: &ProjectRepo, row: &bongos_project_repo::ChangeRow) -> HealerCopy {
+        let path = repo.working_copy_path(&row.name);
+        let (clean, commits_beyond_base) = if path.exists() {
+            let clean = git(repo, &path, &["status", "--porcelain"])
+                .map(|status| status.trim().is_empty())
+                .unwrap_or(false);
+            let commits = shown_commit(repo)
+                .and_then(|base| {
+                    git(
+                        repo,
+                        &path,
+                        &["rev-list", "--count", &format!("{base}..HEAD")],
+                    )
+                })
+                .ok()
+                .and_then(|count| count.trim().parse::<u32>().ok())
+                .unwrap_or(1);
+            (clean, commits)
+        } else {
+            (true, 0)
+        };
+        HealerCopy {
+            change_id: row.change_id.clone(),
+            name: row.name.clone(),
+            run: row.author.run.clone(),
+            clean,
+            commits_beyond_base,
+        }
+    }
+}
+
+impl HealRecovery for RepoRecovery {
+    fn open_healer_copies(&self, project: &str) -> Result<Vec<HealerCopy>, String> {
+        let repo = self.repo(project)?;
+        let rows = repo
+            .changes(&ChangeFilter {
+                author_kind: Some(AuthorKind::Healer),
+                state: Some(ChangeState::Open),
+                ..ChangeFilter::default()
+            })
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(rows.iter().map(|row| self.copy_of(&repo, row)).collect())
+    }
+
+    fn healer_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
+        let repo = self.repo(project)?;
+        let row = repo
+            .change(change_id)
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(row
+            .filter(|row| row.state == ChangeState::Open && row.author.kind() == AuthorKind::Healer)
+            .map(|row| self.copy_of(&repo, &row)))
+    }
+
+    fn change_copy(&self, project: &str, change_id: &str) -> Result<Option<HealerCopy>, String> {
+        let repo = self.repo(project)?;
+        let row = repo
+            .change(change_id)
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(row
+            .filter(|row| repo.working_copy_path(&row.name).exists())
+            .map(|row| self.copy_of(&repo, &row)))
+    }
+
+    fn abandon_change(&self, project: &str, change_id: &str) -> Result<(), String> {
+        abandon(&self.repo(project)?, change_id)
+    }
+}
+
+/// The heal run's state from the engine, the heal's change from its working copy, and landing
+/// through the repository.
+struct RepoLanding(Arc<HealContext>);
+
+impl RepoLanding {
+    fn repo(&self, project: &str) -> Result<ProjectRepo, String> {
+        self.0
+            .repo(project)
+            .ok_or_else(|| format!("project {project} is not open here"))
+    }
+}
+
+impl HealLandingSeam for RepoLanding {
+    fn run(&self, _project: &str, heal_run: &str) -> Result<HealRunRecord, String> {
+        let engine = self
+            .0
+            .engine()
+            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+        let lifecycle = engine.lifecycle();
+        let record = lifecycle
+            .record(heal_run)
+            .ok_or_else(|| format!("the heal run {heal_run} has no record here"))?;
+        let state = lifecycle
+            .state(heal_run)
+            .ok_or_else(|| format!("the state of heal run {heal_run} cannot be read"))?;
+        Ok(HealRunRecord {
+            state,
+            pass_limits: record.pass_limits.clone(),
+        })
+    }
+
+    fn change(&self, project: &str, heal_id: &str) -> Result<HealChange, String> {
+        let repo = self.repo(project)?;
+        let row = healer_change(&repo, heal_id)
+            .ok_or_else(|| format!("the working copy of {heal_id} has no open change"))?;
+        let copy = repo.working_copy_path(&row.name);
+        let master = definitions_at(&repo, &shown_commit(&repo)?);
+        let files = file_changes(&master, &definitions_in(&copy));
+        Ok(HealChange {
+            change_id: row.change_id,
+            digest: change_digest(&copy, &files),
+            files: files.into_iter().map(|(path, _)| path).collect(),
+        })
+    }
+
+    fn land(&self, project: &str, change_id: &str, meta: ChangeMeta) -> Result<(), String> {
+        let repo = self.repo(project)?;
+        let change_id = change_id.to_string();
+        self.0.queue.run(move |cx| {
+            let landing = repo.land(
+                &change_id,
+                LandRequest {
+                    meta,
+                    mode: LandMode::Land,
+                },
+                cx,
+            );
+            cx.background_spawn(async move {
+                if let Err(error) = landing.await {
+                    log::error!("supervision: landing the heal change {change_id}: {error:#}");
+                }
+            })
+            .detach();
+        });
+        Ok(())
+    }
+
+    fn change_now(&self, project: &str, change_id: &str) -> Option<ChangeNow> {
+        let row = self.repo(project).ok()?.change(change_id).ok()??;
+        Some(match row.state {
+            ChangeState::Open => ChangeNow::Open,
+            ChangeState::Requested => ChangeNow::Requested,
+            ChangeState::Landed => ChangeNow::Landed {
+                commit: row.commit.unwrap_or_default(),
+            },
+            ChangeState::Abandoned => ChangeNow::Abandoned,
+        })
+    }
+
+    fn landing_stopped(&self, project: &str, change_id: &str) -> bool {
+        self.repo(project)
+            .is_ok_and(|repo| !repo.landing_in_process(change_id))
+    }
+
+    fn review_again(&self, _: &str, _: &ActiveHeal, change_id: &str) -> Result<(), String> {
+        Err(format!(
+            "the heal workflow has no review-only start, so the rebased change {change_id} is not reviewed again"
+        ))
+    }
+
+    fn heal_run_alive(&self, project: &str, heal_id: &str) -> bool {
+        let Some(run) = self.heal_run_of(project, heal_id) else {
+            return false;
+        };
+        self.0
+            .engine()
+            .and_then(|engine| engine.lifecycle().status(&run))
+            .is_some_and(|status| status.is_active())
+    }
+
+    fn heal_run_of(&self, project: &str, heal_id: &str) -> Option<String> {
+        let engine = self.0.engine()?;
+        if let Some(run) = self.0.heal_run(heal_id)
+            && engine
+                .lifecycle()
+                .status(&run)
+                .is_some_and(|status| status.is_active())
+        {
+            return Some(run);
+        }
+        let lifecycle = engine.lifecycle();
+        lifecycle.active_runs().into_iter().rev().find(|run| {
+            lifecycle
+                .record(run)
+                .and_then(heal_id_of)
+                .is_some_and(|id| id == heal_id)
+                && engine.run_project_id(run).as_deref() == Some(project)
+        })
+    }
+}
+
+/// The `heal-check` work over the project: the heal run's working copy, the protected section
+/// and compatibility declaration of master, the commit of the copy, and the healed workflow's
+/// tests, run in test mode on the copy's commit through the runner `workflow: run tests` uses
+/// ([`crate::run_tests`]), live cases skipped. A workflow with no `tests/` folder, or whose cases
+/// all lack a verdict, is reported untested (and its review raised a tier).
+pub struct RepoHealCheck(pub Arc<HealContext>);
+
+impl RepoHealCheck {
+    fn project_of(&self, run: &str) -> Result<(String, ProjectRepo), String> {
+        let engine = self
+            .0
+            .engine()
+            .ok_or_else(|| "no workflow engine runs in this process".to_string())?;
+        let project = engine
+            .run_project_id(run)
+            .ok_or_else(|| format!("heal run {run} has no project"))?;
+        let repo = self
+            .0
+            .repo(&project)
+            .ok_or_else(|| format!("this process does not hold the writer of project {project}"))?;
+        Ok((project, repo))
+    }
+}
+
+impl HealCheckWork for RepoHealCheck {
+    fn working_copy(&self, run: &str) -> Option<PathBuf> {
+        let engine = self.0.engine()?;
+        let lifecycle = engine.lifecycle();
+        match &lifecycle.record(run)?.tree {
+            Some(RunTreeRecord::Existing { path }) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
+    fn context(&self, run: &str, copy: &Path) -> Result<CheckContext, String> {
+        let (project, repo) = self.project_of(run)?;
+        let commit = shown_commit(&repo)?;
+        let section =
+            ProtectedSection::new(definition_at(&repo, &commit, PROJECT_ADDITIONS_FILE).as_deref())
+                .map_err(|error| error.to_string())?;
+        let shared = definition_at(
+            &repo,
+            &commit,
+            bongos_supervision_model::compat::DECLARATION_FILE,
+        )
+        .map(|text| {
+            bongos_supervision_model::compat::Declaration::parse(&text)
+                .map(|declaration| declaration.shared)
+                .map_err(|error| error.to_string())
+        })
+        .transpose()?
+        .unwrap_or_default();
+        let heal_id = copy
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let healed = heal_id
+            .and_then(|heal_id| {
+                self.0
+                    .hub
+                    .coordinator(&project)?
+                    .heal_by_id(&heal_id)
+                    .ok()
+                    .flatten()
+            })
+            .map(|heal| {
+                bongos_workflow::landing::resolver_dirs()
+                    .and_then(|dirs| crate::heal_promote_command::origin_of(&heal.workflow, &dirs))
+                    .and_then(|(_, dir)| Some(dir.file_name()?.to_string_lossy().into_owned()))
+                    .unwrap_or(heal.workflow)
+            });
+        let routing_table = self
+            .0
+            .shared()
+            .routing_path
+            .clone()
+            .or_else(|| Some(String::from("routing/routing.toml")));
+        Ok(CheckContext {
+            section,
+            healed,
+            routing_table,
+            shared,
+        })
+    }
+
+    fn commit(&self, run: &str, copy: &Path) -> Result<CheckTrees, String> {
+        let (_, repo) = self.project_of(run)?;
+        git(&repo, copy, &["add", "-A"])?;
+        git(
+            &repo,
+            copy,
+            &[
+                "-c",
+                "user.name=healer",
+                "-c",
+                "user.email=healer@bongos.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                &format!("heal check of {run}"),
+            ],
+        )?;
+        let commit = git(&repo, copy, &["rev-parse", "HEAD"])?.trim().to_string();
+        Ok(CheckTrees {
+            commit,
+            master: definitions_at(&repo, &shown_commit(&repo)?),
+            change: definitions_in(copy),
+        })
+    }
+
+    fn tests(&self, run: &str, copy: &Path, commit: &str, dir: &str) -> TestsReport {
+        let definition_dir = copy
+            .join(DEFINITIONS_DIR)
+            .join(crate::heal_starter::WORKFLOWS_DIR)
+            .join(dir);
+        if !definition_dir
+            .join(bongos_workflow::workflow_tests::TESTS_DIR)
+            .is_dir()
+        {
+            return TestsReport::Untested;
+        }
+        let no_verdict = |why: String| {
+            TestsReport::Cases(vec![bongos_supervision_model::heal_run::CaseReport {
+                name: dir.to_string(),
+                verdict: bongos_supervision_model::heal_run::CaseVerdict::NoVerdict,
+                why,
+                refusals: Vec::new(),
+            }])
+        };
+        let project = match self.project_of(run) {
+            Ok((project, _)) => project,
+            Err(why) => return no_verdict(why),
+        };
+        // The bench is made on the main thread; the cases run here, on the check's own thread.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let commit = commit.to_string();
+        self.0.queue().run(move |cx| {
+            let made = crate::run_tests::TestsTarget::read(
+                &definition_dir,
+                project,
+                Some(commit),
+                &crate::run_tests::engine_dirs(cx),
+            )
+            .and_then(|target| {
+                crate::run_tests::bench_for(&target, StartedBy::Healer, cx)
+                    .map(|bench| (target, bench))
+            });
+            sender.send(made).ok();
+        });
+        let (target, mut bench) = match receiver.recv_timeout(BENCH_TIMEOUT) {
+            Ok(Ok(made)) => made,
+            Ok(Err(why)) => return no_verdict(why),
+            Err(_) => return no_verdict("the app did not make a test bench".to_string()),
+        };
+        match crate::run_tests::run_all(&mut bench, &target, StartedBy::Healer, true) {
+            Ok(results) => crate::run_tests::tests_report(results.as_deref()),
+            Err(why) => no_verdict(why),
+        }
+    }
+}
+
+/// How long a heal's check waits for the main thread to make its test bench.
+const BENCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Installs the heal wiring: the hub's coordinator factory over the held projects, the run and
+/// landing events, and the wall-time timer. Once per process; the participant's router asks the
+/// hub (see [`crate::writer_wiring::init_writer`]).
+pub fn install(cx: &mut App) -> Arc<HealContext> {
+    install_with(None, None, cx)
+}
+
+/// [`install`] with the run facts and the run starts given (tests); `None` takes the engine's.
+pub fn install_with(
+    runs: Option<Arc<dyn RunFactsSource>>,
+    starts: Option<Arc<dyn RunStarts>>,
+    cx: &mut App,
+) -> Arc<HealContext> {
+    let context = HealContext::global(cx);
+    {
+        let mut shared = context.shared();
+        if runs.is_some() {
+            shared.runs = runs;
+        }
+        if starts.is_some() {
+            shared.starts = starts;
+        }
+    }
+    struct Installed;
+    impl Global for Installed {}
+    if cx.has_global::<Installed>() {
+        return context;
+    }
+    cx.set_global(Installed);
+    let factory_context = context.clone();
+    context.hub.set_factory(Arc::new(move |project| {
+        factory_context.build_coordinator(project)
+    }));
+    crate::roll_coordinator::install_roll_seams(&context.hub, cx);
+    bongos_engine_host::WriterParticipants::register(
+        std::rc::Rc::new(HealWriter(context.clone())),
+        cx,
+    );
+    context.refresh(cx);
+    context.start_projects(cx);
+    let observed = context.clone();
+    cx.observe_global::<SettingsStore>(move |cx| {
+        observed.refresh(cx);
+        observed.start_projects(cx);
+    })
+    .detach();
+    let events = context.clone();
+    WorkflowEngine::observe(cx, move |event, cx| {
+        let WorkflowEvent::Changed { run, state, .. } = event;
+        let (run, state, events) = (run.clone(), *state, events.clone());
+        // After the engine's publish, like the other observers of run ends.
+        cx.defer(move |cx| events.run_changed(&run, state, cx));
+    });
+    let timer = context.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            let interval = timer.timer_interval();
+            cx.background_executor().timer(interval).await;
+            cx.update(|cx| timer.tick(cx));
+        }
+    })
+    .detach();
+    context
+}
+
+/// The heal and roll coordinators follow this process's writer: made when it becomes a project's
+/// writer, dropped when the writer moves away, so only the writer's coordinators act during a
+/// handover.
+struct HealWriter(Arc<HealContext>);
+
+impl bongos_engine_host::WriterParticipant for HealWriter {
+    fn started(&self, project: &str, cx: &mut App) {
+        self.0.hub.resume(project);
+        self.0.refresh(cx);
+        self.0.start_projects(cx);
+    }
+
+    fn drain(&self, project: &str, cx: &mut App) -> gpui::Task<()> {
+        self.0.hub.release(project);
+        self.0.shared().recovered.remove(project);
+        crate::roll_wiring::stop_roll(project, cx);
+        gpui::Task::ready(())
+    }
+
+    fn undrain(&self, project: &str, cx: &mut App) -> anyhow::Result<()> {
+        self.started(project, cx);
+        Ok(())
+    }
+}

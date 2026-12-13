@@ -4,7 +4,7 @@ use terminal_view::terminal_panel;
 use zed_actions::{debug_panel, dev};
 
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
-    use zed_actions::Quit;
+    let server_on = bongos_server::survival::keeps_running(cx);
 
     let mut view_items = vec![
         MenuItem::action(
@@ -65,6 +65,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::submenu(Menu::new("Settings").items([
                     MenuItem::action("Open Settings", zed_actions::OpenSettings),
+                    MenuItem::action("General Settings", zed_actions::settings::OpenGeneral),
+                    MenuItem::action("Run First-Run Setup", bongos_setup::setup::RunFirstRunSetup),
                     MenuItem::action("Open Settings File", super::OpenSettingsFile),
                     MenuItem::action("Open Project Settings", zed_actions::OpenProjectSettings),
                     MenuItem::action("Open Project Settings File", super::OpenProjectSettingsFile),
@@ -94,7 +96,11 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 #[cfg(target_os = "macos")]
                 MenuItem::action("Show All", super::ShowAll),
                 MenuItem::separator(),
-                MenuItem::action("Quit bongos", Quit),
+                if server_on {
+                    MenuItem::action("Quit bongos", bongos_server::Quit)
+                } else {
+                    MenuItem::action("Quit bongos", zed_actions::Quit)
+                },
             ],
         },
         Menu {
@@ -130,7 +136,11 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                     },
                 ),
                 MenuItem::action("Close Project", workspace::CloseProject),
-                MenuItem::action("Close Window", workspace::CloseWindow),
+                if server_on {
+                    MenuItem::action("Close Window", bongos_server::windows::Close)
+                } else {
+                    MenuItem::action("Close Window", workspace::CloseWindow)
+                },
             ],
         },
         Menu {
@@ -313,5 +323,34 @@ mod tests {
             .filter(|name| name.contains("Import") && name.contains("Zed"))
             .collect();
         assert!(offenders.is_empty(), "{offenders:?}");
+    }
+
+    #[gpui::test]
+    fn settings_submenu_has_the_setup_items(cx: &mut TestAppContext) {
+        let menus = cx.update(app_menus);
+        let settings = menus
+            .iter()
+            .flat_map(|menu| menu.items.iter())
+            .find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name == "Settings" => Some(menu),
+                _ => None,
+            })
+            .expect("the Settings submenu exists");
+        let action_named = |label: &str| {
+            settings.items.iter().find_map(|item| match item {
+                MenuItem::Action { name, action, .. } if name.as_ref() == label => {
+                    Some(action.name())
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            action_named("General Settings"),
+            Some("settings::OpenGeneral")
+        );
+        assert_eq!(
+            action_named("Run First-Run Setup"),
+            Some("setup::RunFirstRunSetup")
+        );
     }
 }

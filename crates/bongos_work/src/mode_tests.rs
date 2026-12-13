@@ -80,7 +80,7 @@ async fn chat_and_run_toast_when_nothing_handles_them(cx: &mut TestAppContext) {
     focus_on(&harness, "l1", cx);
     let calls = Arc::new(Calls::default());
 
-    for mode in ["Chat:", "Run:"] {
+    for mode in ["Chat:", "Run:", "Review:"] {
         harness.clear_toasts(cx);
         harness.run(cx, "task::Mode", &[Input::Pick(mode)]).await;
         assert!(harness.has_toast(cx), "{mode} showed no toast");
@@ -88,6 +88,17 @@ async fn chat_and_run_toast_when_nothing_handles_them(cx: &mut TestAppContext) {
     }
     assert_eq!(calls.chats.load(Ordering::SeqCst), 0);
     assert_eq!(calls.runs.load(Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
+async fn the_mode_picker_lists_review_last(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    focus_on(&harness, "l1", cx);
+    dispatch(cx, "task::Mode");
+    wait_until(cx, "the mode picker", |cx| harness.picker(cx).is_some()).await;
+    let choices = harness.choices(cx);
+    assert_eq!(choices.len(), 5, "{choices:?}");
+    assert!(choices[4].starts_with("Review:"), "{choices:?}");
 }
 
 #[gpui::test]

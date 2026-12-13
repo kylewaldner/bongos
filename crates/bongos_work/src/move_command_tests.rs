@@ -83,6 +83,7 @@ fn project(id: &str, title: &str, repositories: &str, files: &[(&str, String)]) 
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
     let repo = ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer.clone()));
+    crate::approval_wiring_tests::configure(&repo);
     Repo {
         repo,
         writer,

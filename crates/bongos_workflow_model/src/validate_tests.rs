@@ -291,8 +291,8 @@ fn use_naming_no_shipped_program() {
         &text,
         Some("merge"),
         "use = ",
-        "'mrege' is not a shipped program node (shipped: checks, merge, rebalance-analyze, \
-         rebalance-verify, wait)",
+        "'mrege' is not a shipped program node (shipped: checks, heal-check, merge, \
+         rebalance-analyze, rebalance-verify, slack-post, slack-read, wait)",
     );
 }
 
@@ -1293,6 +1293,114 @@ fn project_subject_problems_name_every_task_or_todo_input() {
     assert!(problems.iter().all(Diagnostic::is_error));
 }
 
+/// A read of a channel feeding a post of the summary to another.
+const SLACK: &str = r##"
+schema = 1
+name = "slack"
+start = "read"
+
+[nodes.read]
+kind = "program"
+use = "slack-read"
+with = { channel = "#incidents", count = 50 }
+routes = [{ to = "post" }]
+
+[nodes.post]
+kind = "program"
+use = "slack-post"
+with = { channel = "#releases", text = "{{nodes.read.count}} messages" }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"##;
+
+#[test]
+fn slack_nodes_get_their_fixed_output_and_check_their_with_keys_and_count() {
+    assert_no_errors(SLACK);
+    let definition = parse(SLACK).unwrap();
+    let names = |node: &str| {
+        definition
+            .node(node)
+            .unwrap()
+            .output
+            .iter()
+            .map(|field| field.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("read"), ["messages", "quoted", "count", "has_older"]);
+    assert_eq!(names("post"), ["link", "channel", "ts"]);
+
+    let read_with = r##"with = { channel = "#incidents", count = 50 }"##;
+    assert_no_errors(&SLACK.replace(
+        read_with,
+        r##"with = { channel = "{{inputs.channel}}", count = 200, thread = "1730000000.000100" }"##,
+    ));
+    assert_no_errors(&SLACK.replace(read_with, r#"with = { channel = "C0123", count = 1 }"#));
+    let cases = [
+        (
+            r##"with = { channel = "#a", count = 0 }"##,
+            "`with.count` must be a whole number from 1 to 200",
+        ),
+        (
+            r##"with = { channel = "#a", count = 201 }"##,
+            "`with.count` must be a whole number from 1 to 200",
+        ),
+        (
+            r##"with = { channel = "#a", count = "ten" }"##,
+            "`with.count` must be a whole number from 1 to 200",
+        ),
+        (
+            r##"with = { channel = "#a", text = "hi" }"##,
+            "unknown `with` key 'text' for a slack-read node",
+        ),
+        (
+            r#"with = { count = 5 }"#,
+            "a slack-read node needs `with.channel`",
+        ),
+        (r#"with = { channel = 5 }"#, "`with.channel` must be text"),
+        (
+            r#"with = { channel = "{{inputs" }"#,
+            "`with.channel` is not a valid template",
+        ),
+    ];
+    for (with, message) in cases {
+        let text = SLACK.replace(read_with, with);
+        assert_error(&text, Some("read"), r#"use = "slack-read""#, message);
+    }
+
+    let post_with = r##"with = { channel = "#releases", text = "{{nodes.read.count}} messages" }"##;
+    let cases = [
+        (
+            r##"with = { channel = "#releases" }"##,
+            "a slack-post node needs `with.text`",
+        ),
+        (
+            r##"with = { channel = "#releases", text = "hi", count = 3 }"##,
+            "unknown `with` key 'count' for a slack-post node",
+        ),
+        (
+            r##"with = { channel = "", text = "hi" }"##,
+            "`with.channel` must not be empty",
+        ),
+    ];
+    for (with, message) in cases {
+        let text = SLACK.replace(post_with, with);
+        assert_error(&text, Some("post"), r#"use = "slack-post""#, message);
+    }
+
+    let declared = SLACK.replace(
+        r#"use = "slack-post""#,
+        "use = \"slack-post\"\noutput = { link = { type = \"text\" } }",
+    );
+    assert_error(
+        &declared,
+        Some("post"),
+        "output = { link",
+        "a slack-post node's output is fixed",
+    );
+}
+
 #[test]
 fn a_route_on_a_schema_data_field_is_refused() {
     let mut definition = parse(&mutate(
@@ -1358,4 +1466,101 @@ fn a_codex_node_cannot_return_graph_edits() {
     );
     let claude = codex.replace("agent = \"codex\"", "agent = \"claude\"");
     assert_no_errors(&claude);
+}
+
+fn with_failure_reasons(table: &str) -> String {
+    format!("{VALID}\n[failure_reasons]\n{table}\n")
+}
+
+#[test]
+fn declared_failure_reasons_parse_and_validate() {
+    let text = with_failure_reasons(
+        "flaky_vpn = { class = \"environment\", wait = \"wait\" }\nbad_data = { class = \"task\" }",
+    );
+    let definition = parse(&text).unwrap();
+    assert_eq!(definition.failure_reasons.len(), 2);
+    assert_eq!(
+        definition.failure_reasons[0].class,
+        crate::failure::FailureClass::Environment
+    );
+    assert_eq!(
+        definition.failure_reasons[0].wait,
+        Some(crate::failure::FailureWait::Wait)
+    );
+    assert!(
+        !has_errors(&diagnostics(&text)),
+        "{}",
+        render(&diagnostics(&text))
+    );
+}
+
+#[test]
+fn reclassifying_a_built_in_failure_reason_is_an_error() {
+    for name in ["disk below floor", "disk_below_floor"] {
+        let text = with_failure_reasons(&format!("\"{name}\" = {{ class = \"task\" }}"));
+        assert_error(
+            &text,
+            None,
+            name,
+            "reclassifying a built-in reason is not allowed",
+        );
+    }
+}
+
+#[test]
+fn a_wait_needs_the_environment_class() {
+    let text = with_failure_reasons("bad_data = { class = \"task\", wait = \"ask\" }");
+    assert_error(
+        &text,
+        None,
+        "bad_data",
+        "only valid for the environment class",
+    );
+}
+
+#[test]
+fn a_declared_engine_field_in_a_result_is_an_error() {
+    let text = mutate(
+        "output = { notes = { type = \"text\" } }",
+        "output = { notes = { type = \"text\" }, bongos_x = { type = \"text\", optional = true } }",
+    );
+    assert_error(
+        &text,
+        Some("fix"),
+        "bongos_x",
+        "names starting with `bongos_` belong to the engine",
+    );
+}
+
+#[test]
+fn zero_heal_bounds_are_errors_with_lines() {
+    let text = format!(
+        "{VALID}\n[heal]\nmax_per_job = 0\nsame_key_limit = 1\nfix_rounds = 0\ntimeout_minutes = 0\n\n[heal.review]\nrounds = 0\ntier = \"nothing\"\n"
+    );
+    let found = diagnostics(&text)
+        .into_iter()
+        .filter(|d| d.is_error())
+        .map(|d| (d.line, d.message))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (
+                line_of(&text, "max_per_job"),
+                "heal max_per_job must be at least 1".to_string()
+            ),
+            (
+                line_of(&text, "fix_rounds"),
+                "heal fix_rounds must be at least 1".to_string()
+            ),
+            (
+                line_of(&text, "timeout_minutes"),
+                "heal timeout_minutes must be at least 1".to_string()
+            ),
+            (
+                text.lines().position(|line| line == "rounds = 0").unwrap() + 1,
+                "heal review.rounds must be at least 1".to_string()
+            ),
+        ]
+    );
 }

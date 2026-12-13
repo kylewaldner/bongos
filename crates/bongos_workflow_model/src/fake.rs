@@ -186,6 +186,7 @@ impl FakeRunner {
                 self.events.push(Event::GateOpened {
                     key: key.clone(),
                     question: "fake question".to_string(),
+                    person_only: false,
                 });
                 self.events.push(Event::GateClosed {
                     key: key.clone(),
@@ -304,6 +305,8 @@ impl FakeRunner {
             elapsed_ms: 0,
             session_id: None,
             confinement_refusals: Vec::new(),
+            tokens: None,
+            stop: Default::default(),
         });
     }
 

@@ -661,3 +661,37 @@ fn graph_edits_field_rejects_unknown_operations() {
     assert!(check(&schema, &json!({ "edits": { "project": "w" } })).is_err());
     assert!(check(&schema, &json!({ "edits": "none" })).is_err());
 }
+
+#[test]
+fn engine_fields_are_injected_into_the_result_schema() {
+    let schema = schema_of(&output(r#"{ summary = { type = "text" } }"#));
+    let agent = schema.with_engine_fields(false).unwrap();
+    let properties = agent.document()["properties"].as_object().unwrap();
+    for name in [
+        "summary",
+        "bongos_decisions",
+        "bongos_question",
+        "bongos_stop",
+    ] {
+        assert!(properties.contains_key(name), "{name}");
+    }
+    assert!(!properties.contains_key("bongos_failure"));
+    assert_eq!(agent.document()["required"], json!(["summary"]));
+    assert_eq!(agent.fields(), schema.fields());
+    assert_eq!(validate(&agent, &json!({ "summary": "x" })), Ok(()));
+    let with = json!({
+        "summary": "x",
+        "bongos_stop": { "item": "a", "detail": "b" },
+        "bongos_decisions": [{ "question": "q", "options": ["a"], "default": "a", "why": "w" }],
+    });
+    assert_eq!(validate(&agent, &with), Ok(()));
+    let bad = json!({ "summary": "x", "bongos_stop": { "item": "a" } });
+    assert!(validate(&agent, &bad).is_err());
+    // The plain schema still refuses them.
+    assert!(validate(&schema, &with).is_err());
+
+    let program = schema.with_engine_fields(true).unwrap();
+    let properties = program.document()["properties"].as_object().unwrap();
+    assert!(properties.contains_key("bongos_failure"));
+    assert!(!properties.contains_key("bongos_stop"));
+}

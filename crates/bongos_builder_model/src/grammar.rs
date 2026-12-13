@@ -12,12 +12,13 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const LABEL_HELP: &str =
     "use lowercase letters, digits and '-', starting with a letter or digit";
 
-pub const KIND_NAMES: [(&str, Kind); 6] = [
+pub const KIND_NAMES: [(&str, Kind); 7] = [
     ("pr-ship", Kind::PrShip),
     ("pr-merge", Kind::PrMerge),
     ("document", Kind::Document),
     ("spike", Kind::Spike),
     ("babysit", Kind::Babysit),
+    ("review", Kind::Review),
     ("other", Kind::Other),
 ];
 

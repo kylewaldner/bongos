@@ -9,6 +9,10 @@
 #   --fake-state DIR      writes DIR/state-write
 #   --fake-outside FILE   writes FILE; a refused write is reported on stderr and as a tool result
 #   --fake-commit         commits (empty) in the working directory with git
+#   --fake-run-dir DIR    writes `run-dir-result` in the working directory: whether a client
+#                         connects to DIR/bongos.sock (`connect=ok|fail`) and DIR/stale.sock
+#                         (`stale=ok|fail`), and whether removing DIR/victim (`unlink=ok|fail`)
+#                         and creating DIR/new (`create=ok|fail`) works
 # and then succeeds.
 # `--version`, `--help` and `mcp list` answer like Claude Code 2.1.322 (`mcp list` replays a
 # recorded output).
@@ -57,12 +61,14 @@ log=
 state=
 outside=
 commit=
+rundir=
 for arg in "$@"; do
     case "$want" in
     scenario) scenario=$arg ;;
     log) log=$arg ;;
     state) state=$arg ;;
     outside) outside=$arg ;;
+    rundir) rundir=$arg ;;
     esac
     want=
     case "$arg" in
@@ -70,6 +76,7 @@ for arg in "$@"; do
     --fake-log) want=log ;;
     --fake-state) want=state ;;
     --fake-outside) want=outside ;;
+    --fake-run-dir) want=rundir ;;
     --fake-commit) commit=1 ;;
     esac
 done
@@ -133,6 +140,15 @@ confined)
     if [ -n "$outside" ] && ! out=$({ echo outside > "$outside"; } 2>&1); then
         echo "$out" >&2
         printf '{"type":"user","message":{"content":[{"type":"tool_result","content":"%s","is_error":true}]}}\n' "$out"
+    fi
+    if [ -n "$rundir" ]; then
+        connect='import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])'
+        {
+            if python3 -c "$connect" "$rundir/bongos.sock" 2>/dev/null; then echo connect=ok; else echo connect=fail; fi
+            if python3 -c "$connect" "$rundir/stale.sock" 2>/dev/null; then echo stale=ok; else echo stale=fail; fi
+            if rm "$rundir/victim" 2>/dev/null; then echo unlink=ok; else echo unlink=fail; fi
+            if touch "$rundir/new" 2>/dev/null; then echo create=ok; else echo create=fail; fi
+        } > run-dir-result
     fi
     if [ -n "$commit" ]; then
         git -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m inside || exit 6

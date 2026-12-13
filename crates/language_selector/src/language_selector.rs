@@ -594,6 +594,83 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_active_buffer_language_is_shown_and_click_opens_selector(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::Modifiers;
+        use settings::SettingsStore;
+        use workspace::StatusItemView as _;
+
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/test"), json!({ "rust_file.rs": "fn main() {}\n" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/test").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        register_test_languages(&project, cx);
+        let item = workspace.update_in(cx, |workspace, window, cx| {
+            let item = cx.new(|_| ActiveBufferLanguage::new(workspace));
+            workspace.status_bar().update(cx, |status_bar, cx| {
+                status_bar.add_right_item(item.clone(), window, cx);
+            });
+            item
+        });
+        let is_shown =
+            |cx: &mut VisualTestContext| item.read_with(cx, |item, cx| item.is_shown(cx));
+
+        assert!(!is_shown(cx), "no language before an editor is active");
+
+        let editor = open_file_editor(&workspace, &project, "rust_file.rs", cx).await;
+        set_editor_language(&project, &editor, "Rust", cx).await;
+        cx.run_until_parked();
+        assert!(is_shown(cx));
+
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, ()>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .status_bar
+                        .get_or_insert_default()
+                        .active_language_button = Some(false);
+                });
+            });
+        });
+        assert!(!is_shown(cx), "hidden when the setting is off");
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, ()>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .status_bar
+                        .get_or_insert_default()
+                        .active_language_button = Some(true);
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert!(is_shown(cx));
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<LanguageSelector>(cx).is_none());
+        });
+        let bounds = cx
+            .debug_bounds("change-language")
+            .expect("the language button should be rendered");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<LanguageSelector>(cx).is_some(),
+                "clicking the button opens the language selector"
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn test_language_selector_selects_first_match_after_querying_new_buffer(
         cx: &mut TestAppContext,
     ) {

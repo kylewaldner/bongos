@@ -302,7 +302,7 @@ fn unknown_kind() {
         single("proposal 1\ntask a: g | kind weird\n"),
         error(
             2,
-            "unknown kind 'weird': expected pr-ship, pr-merge, document, spike, babysit or other"
+            "unknown kind 'weird': expected pr-ship, pr-merge, document, spike, babysit, review or other"
         )
     );
 }
@@ -571,7 +571,7 @@ task root: r | id r1
             (7, "unknown todo attribute 'bogus'"),
             (
                 9,
-                "unknown kind 'weird': expected pr-ship, pr-merge, document, spike, babysit or other"
+                "unknown kind 'weird': expected pr-ship, pr-merge, document, spike, babysit, review or other"
             ),
             (12, "tab in indentation: indent with two spaces per level"),
         ]

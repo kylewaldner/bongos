@@ -5,7 +5,7 @@
 # An entry without a kind and a reason, or with an unknown kind, fails the check.
 assets/keymaps/specific-overrides.json 3 permanent: gpui's built-in zed::Unbind keeps its name
 assets/licenses.md 17 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
-assets/settings/default.json 8 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples name zed paths
+assets/settings/default.json 5 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples name zed paths
 crates/acp_thread/src/mention.rs 28 permanent: the zed:/// mention URI scheme stored in saved threads
 crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id in saved threads, and test scopes named zed
 crates/agent/src/db.rs 2 permanent: internal temp directory prefix
@@ -27,7 +27,7 @@ crates/bongos/src/zed/edit_prediction_registry.rs 2 permanent: test that a setti
 crates/bongos/src/zed/open_listener.rs 5 permanent: test fixtures: clone URLs of the real zed-industries repository
 crates/bongos_net/src/bongos_net.rs 5 permanent: the blocked host list names the Zed hosts it blocks, and its tests
 crates/bongos_version/src/bongos_version.rs 4 permanent: provenance, "forked from Zed" version text and its test
-crates/client/src/client.rs 5 permanent: x-zed-* protocol header names of the cloud wire format
+crates/client/src/client.rs 8 permanent: x-zed-* protocol header names of the cloud wire format, and the stock zed URL scheme the scheme tests compare against
 crates/client/src/telemetry.rs 1 permanent: the telemetry event_source property value "zed" is a stored wire value
 crates/cloud_api_client/src/cloud_api_client.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/cloud_api_types/src/cloud_api_types.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
@@ -56,7 +56,7 @@ crates/extension_host/src/wasm_host/wit/since_v0_5_0.rs 9 permanent: extension A
 crates/extension_host/src/wasm_host/wit/since_v0_6_0.rs 6 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
 crates/extension_host/src/wasm_host/wit/since_v0_8_0.rs 1 permanent: extension ABI: the zed:extension WIT package and the zed:api-version wasm section
 crates/git/src/remote.rs 12 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/git/src/repository.rs 11 permanent: .git/info/exclude block markers are stored in user repos and must match to be removed; test fixtures name real zed-industries remotes
+crates/git/src/repository.rs 9 permanent: .git/info/exclude block markers are stored in user repos and must match to be removed; test fixtures name real zed-industries remotes
 crates/git_hosting_providers/src/git_hosting_providers.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/git_hosting_providers/src/providers/bitbucket.rs 58 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/git_hosting_providers/src/providers/forgejo.rs 30 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
@@ -101,18 +101,19 @@ crates/migrator/src/migrations/m_2026_02_03/settings.rs 1 permanent: migration o
 crates/migrator/src/migrator.rs 11 permanent: migration of stored settings: old provider value "zed" and its tests
 crates/node_runtime/src/node_runtime.rs 4 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/notifications/src/status_toast.rs 3 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
+crates/paths/src/paths.rs 9 permanent: the stock Zed directory, log file and socket names that the path tests compare against
 crates/platform_title_bar/src/system_window_tabs.rs 1 permanent: internal macOS tabbing identifier
 crates/prettier/src/prettier.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/project/src/debugger/session.rs 1 service: the @zed-industries/js-debug-companion-cli npm package name
 crates/proto/build.rs 1 permanent: the zed.proto file and zed.messages package name
 crates/proto/src/proto.rs 1 permanent: the zed.proto file and zed.messages package name
-crates/release_channel/src/lib.rs 4 permanent: the Zed-Editor-<channel> Windows app ids shared with the installer and AppxManifest stay
+crates/release_channel/src/lib.rs 6 permanent: the Zed-Editor-<channel> Windows app ids shared with the installer and AppxManifest stay, and the stock Zed app ids that the app-id test compares against (dev.zed.Zed and its channel suffixes)
 crates/remote/src/remote_identity.rs 2 permanent: remote-server binary and test identifiers (the remote crate stays)
 crates/remote/src/transport/docker.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
 crates/remote/src/transport/ssh.rs 4 permanent: remote-server temp names and env test stay
 crates/remote/src/transport/wsl.rs 1 permanent: remote-server binary and test identifiers (the remote crate stays)
 crates/reqwest_client/src/reqwest_client.rs 2 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/sandbox/src/linux_bubblewrap.rs 28 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
+crates/sandbox/src/linux_bubblewrap.rs 32 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/macos_seatbelt.rs 5 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/sandbox.rs 1 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix
 crates/sandbox/src/windows_wsl.rs 9 permanent: internal sandbox identifiers: bridge flag, temp paths, probe prefixes and stderr prefix

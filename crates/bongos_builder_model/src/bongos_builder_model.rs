@@ -14,6 +14,7 @@ pub mod offers;
 pub mod parse;
 pub mod preview;
 pub mod print;
+pub mod tool;
 pub mod validate;
 
 pub use diff::{
@@ -46,5 +47,7 @@ mod preview_tests;
 mod print_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tool_tests;
 #[cfg(test)]
 mod validate_tests;

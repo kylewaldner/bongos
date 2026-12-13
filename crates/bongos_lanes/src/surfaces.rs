@@ -31,6 +31,7 @@ use crate::summary::{
     HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySections,
     WorkflowSummary, summary_text,
 };
+use bongos_workflow::ProjectUnattended;
 
 /// The title of the dry-run buffer.
 pub const DRY_RUN_TITLE: &str = "Lanes: dry run";
@@ -171,6 +172,8 @@ pub struct SummaryContext {
     pub ungated: BTreeMap<String, Vec<String>>,
     /// The group the lanes are bounded to, when the start names one.
     pub within: Option<String>,
+    /// The project default of the unattended setting; `None` is on.
+    pub project_unattended: Option<bool>,
 }
 
 /// The summary inputs from the lane table: each kind's effective count with its layer (the
@@ -226,7 +229,9 @@ pub fn summary_inputs(
             },
             None => crate::summary::UnattendedChoice {
                 kind: kind.name.clone(),
-                unattended: PROJECT_UNATTENDED.value,
+                unattended: context
+                    .project_unattended
+                    .unwrap_or(PROJECT_UNATTENDED.value),
                 source: "the project default".to_string(),
             },
         })
@@ -376,11 +381,13 @@ pub fn summarize_then_start(
                     project_id: project_id.clone(),
                     workflows,
                 };
+                let project_unattended = ProjectUnattended::choice(&project_id, cx).value;
                 let context = SummaryContext {
                     project_id,
                     profile,
                     ungated,
                     within,
+                    project_unattended: Some(project_unattended),
                 };
                 let inputs = summary_inputs(&table, handover, &context);
                 let sections = SummarySections::sections(cx);
