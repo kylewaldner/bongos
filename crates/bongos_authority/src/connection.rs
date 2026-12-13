@@ -647,17 +647,48 @@ impl Inner {
         self.apply_hold(hold);
     }
 
-    /// Adds this controller's hold to (or takes it from) the count of each source, telling a
-    /// source to hold only when its count leaves 0 and to release only when it comes back to 0.
-    /// The sources are called under the count's lock, so holds and releases of the controllers
-    /// of a project reach them in the order they were counted. That lock is one for the whole
-    /// process, shared by the controllers of every project, so a source must answer quickly.
+    /// Adds this controller's hold to (or takes it from) the count of each source; see
+    /// [`count_hold`].
     fn apply_hold(&self, hold: bool) {
-        let project = &self.config.project_id;
-        let mut holds = HOLDS.lock();
+        count_hold(&self.config.project_id, &self.config.sources, hold);
+    }
+}
+
+/// New work held in some activity sources of a project by [`hold_new_work`]; dropping it ends
+/// this hold (the sources are released once nothing else holds them).
+pub struct NewWorkHold {
+    project_id: String,
+    sources: Vec<Arc<dyn ActivitySource>>,
+}
+
+impl Drop for NewWorkHold {
+    fn drop(&mut self) {
+        count_hold(&self.project_id, &self.sources, false);
+    }
+}
+
+/// Holds new work of `project_id` in every one of `sources` until the answer is dropped, on top
+/// of (never instead of) the holds of the connection controllers: it is counted with theirs, so
+/// a source is released only once nothing holds it. A handoff holds work this way, with or
+/// without a controller of the project alive.
+pub fn hold_new_work(project_id: &str, sources: Vec<Arc<dyn ActivitySource>>) -> NewWorkHold {
+    count_hold(project_id, &sources, true);
+    NewWorkHold {
+        project_id: project_id.to_string(),
+        sources,
+    }
+}
+
+/// Adds one hold to (or takes one from) the count of each source of `project`, telling a source
+/// to hold only when its count leaves 0 and to release only when it comes back to 0. The sources
+/// are called under the count's lock, so holds and releases reach them in the order they were
+/// counted. That lock is one for the whole process, shared by every project, so a source must
+/// answer quickly.
+fn count_hold(project: &str, sources: &[Arc<dyn ActivitySource>], hold: bool) {
+    let mut holds = HOLDS.lock();
         let holds = holds.get_or_insert_with(HashMap::new);
-        for source in &self.config.sources {
-            let key = (project.clone(), Arc::as_ptr(source).cast::<()>() as usize);
+        for source in sources {
+            let key = (project.to_string(), Arc::as_ptr(source).cast::<()>() as usize);
             let count = holds.entry(key.clone()).or_insert(0);
             let edge = if hold {
                 *count += 1;
@@ -689,5 +720,4 @@ impl Inner {
                 );
             }
         }
-    }
 }
