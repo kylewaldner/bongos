@@ -41,6 +41,7 @@ sha2.workspace = true
 tempfile.workspace = true
 util.workspace = true
 workspace.workspace = true
+zed_actions.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
