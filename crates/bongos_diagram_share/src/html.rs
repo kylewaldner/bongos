@@ -215,7 +215,9 @@ mod tests {
     #[test]
     fn only_a_box_takes_pointer_events_so_what_is_drawn_over_it_does_not_swallow_clicks() {
         let html = render(&document());
-        let none = html.find("#bd-stage svg * { pointer-events: none; }").unwrap();
+        let none = html
+            .find("#bd-stage svg * { pointer-events: none; }")
+            .unwrap();
         let box_rule = html
             .find("#bd-stage svg rect.box[data-id] { pointer-events: all;")
             .unwrap();

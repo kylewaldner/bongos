@@ -523,7 +523,10 @@ async fn export_shows_the_summary_then_writes_a_self_contained_page(cx: &mut Tes
     let data_at = html.find(open_tag).unwrap();
     let data_end = data_at + html[data_at..].find("</script>").unwrap();
     let drawn = format!("{}{}", &html[..data_at], &html[data_end..]);
-    assert!(drawn.contains(EDGE), "the arrow's label is drawn on the page");
+    assert!(
+        drawn.contains(EDGE),
+        "the arrow's label is drawn on the page"
+    );
     assert!(leaked(&html).is_empty(), "{:?}", leaked(&html));
     assert!(
         open.toasts
