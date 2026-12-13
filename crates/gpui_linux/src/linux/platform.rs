@@ -1375,7 +1375,10 @@ mod tests {
             let store = FakeStore::default();
             store.add(LEGACY_KEYRING_LABEL, URL, "old-user", b"old-secret");
             let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
-            assert_eq!(found, Some(("old-user".to_string(), b"old-secret".to_vec())));
+            assert_eq!(
+                found,
+                Some(("old-user".to_string(), b"old-secret".to_vec()))
+            );
         }
 
         #[test]
@@ -1383,7 +1386,10 @@ mod tests {
             let store = FakeStore::default();
             store.add(KEYRING_LABEL, URL, "new-user", b"new-secret");
             let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
-            assert_eq!(found, Some(("new-user".to_string(), b"new-secret".to_vec())));
+            assert_eq!(
+                found,
+                Some(("new-user".to_string(), b"new-secret".to_vec()))
+            );
         }
 
         #[test]
@@ -1392,7 +1398,10 @@ mod tests {
             store.add(LEGACY_KEYRING_LABEL, URL, "old-user", b"old-secret");
             store.add(KEYRING_LABEL, URL, "new-user", b"new-secret");
             let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
-            assert_eq!(found, Some(("new-user".to_string(), b"new-secret".to_vec())));
+            assert_eq!(
+                found,
+                Some(("new-user".to_string(), b"new-secret".to_vec()))
+            );
         }
 
         #[test]
@@ -1422,7 +1431,10 @@ mod tests {
                 vec![LEGACY_KEYRING_LABEL.to_string()]
             );
             let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
-            assert_eq!(found, Some(("new-user".to_string(), b"new-secret".to_vec())));
+            assert_eq!(
+                found,
+                Some(("new-user".to_string(), b"new-secret".to_vec()))
+            );
         }
 
         #[test]
@@ -1443,7 +1455,10 @@ mod tests {
             expected.sort();
             assert_eq!(labels, expected);
             let found = smol::block_on(read_keyring_credentials(&store, URL)).unwrap();
-            assert_eq!(found, Some(("new-user".to_string(), b"new-secret".to_vec())));
+            assert_eq!(
+                found,
+                Some(("new-user".to_string(), b"new-secret".to_vec()))
+            );
         }
 
         #[test]
