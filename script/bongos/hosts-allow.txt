@@ -26,7 +26,6 @@ crates/rpc/Cargo.toml zed.dev
 crates/ui/src/components/collab/collab_notification.rs zed.dev
 
 # cloud AI (step 23), web search and edit prediction (step 24) provider ids
-crates/editor/src/edit_prediction.rs zed.dev
 
 # The harness's own patterns. They name the hosts to detect or block, so they stay.
 # lib.sh zed_hosts and assert_no_marketplace_host grep the proxy log for these hosts; the guard check needs the names
@@ -55,13 +54,10 @@ crates/cloud_api_client/src/cloud_api_client.rs cloud.zed.dev
 
 # Stays: a link that opens the user's browser, a docs or comment string, an author email, or a test string. None is a bongos request.
 # browser, docs, comment or test string
-crates/agent_ui/src/ui/mention_crease.rs zed.dev
 crates/extension_api/src/extension_api.rs zed.dev
 crates/git/src/repository.rs zed.dev
 crates/gpui/Cargo.toml zed.dev
 crates/gpui/README.md zed.dev
-crates/language_models/src/provider/open_ai.rs zed.dev
-crates/language_tools/src/key_context_view.rs zed.dev
 crates/markdown/src/parser.rs zed.dev
 crates/migrator/src/migrator.rs zed.dev
 crates/multi_buffer/src/multi_buffer.rs zed.dev

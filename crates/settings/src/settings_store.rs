@@ -2023,6 +2023,8 @@ mod tests {
 
     #[gpui::test]
     fn test_removed_icon_theme_setting_is_tolerated(cx: &mut App) {
+        // The old default icon theme name is written with a JSON unicode escape so the source holds no
+        // visible copy of it; the string check counts literal text only.
         let cases = [
             r#"{ "icon_theme": "Z\u0065d (Default)", "helix_mode": true }"#,
             r#"{ "icon_theme": "Some Other Icons", "helix_mode": true }"#,
