@@ -571,12 +571,13 @@ async fn a_replaced_system_never_ends_the_hold_of_its_successor(cx: &mut TestApp
     assert_eq!(fixture.source.counts(), (1, 0));
 
     // The successor (as after a handoff) replaces it; the old one is dropped while holding.
-    let successor: Arc<dyn AuthoritySystem> = Arc::new(fixture.open(cx));
+    let successor = Arc::new(fixture.open(cx));
     fixture.repo.use_authority(successor.clone());
     assert_eq!(fixture.source.counts(), (1, 0));
 
-    // Only the successor's own good fetch ends the hold.
-    successor.refresh().await.unwrap();
+    // Only the successor's own good fetch (and the adoption it starts) ends the hold.
+    AuthoritySystem::refresh(&*successor).await.unwrap();
+    successor.adoption_settled().await;
     assert_eq!(fixture.source.counts(), (1, 1));
 }
 
@@ -882,8 +883,9 @@ async fn shared_writes_go_through_the_connection(cx: &mut TestAppContext) {
         None
     );
 
-    // After a refresh they reach the remote.
+    // After a refresh, and the adoption of the remote main it starts, they reach the remote.
     system.refresh().await.unwrap();
+    system.adoption_settled().await;
     let swapped = state.swap(vec![write()]).await.unwrap();
     assert_eq!(
         fixture.remote_value(&queue.ref_name()),

@@ -15,7 +15,8 @@
 //!   fetch within the authority's retry policy.
 //!
 //! [`AdoptOnRefresh`] adopts the remote main after each successful refresh of the cache, so what
-//! other engines landed becomes this engine's main and verified commit.
+//! other engines landed becomes this engine's main and verified commit, and hands each adoption
+//! that decided to the [`FlipDetector`], which stops the connection on a forged flip.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use gpui::{BackgroundExecutor, Task};
 
 use crate::cache::ExecutorTimer;
 use crate::connection::ConnectionControl;
+use crate::flip::FlipDetector;
 use crate::locks::RemoteLocks;
 use crate::store::RemoteStore;
 
@@ -451,23 +453,36 @@ impl RemoteLanding for LockLanding {
 /// the project's own cache. Each refresh that succeeded fetches the remote main and adopts it
 /// ([`ProjectRepo::adopt_fetched_remote_main`]) on the executor, one adoption after the other and
 /// never while a landing of this process holds the shared lock (that landing adopts for itself).
-/// A failed refresh runs no hook, so nothing is adopted until the next good one.
+/// A failed refresh runs no hook, so nothing is adopted until the next good one. Each adoption
+/// that answered is observed by the [`FlipDetector`], so a forged flip is detected on every good
+/// fetch and a failed one decides nothing.
 ///
 /// [`ProjectRepo::adopt_fetched_remote_main`]: bongos_project_repo::ProjectRepo::adopt_fetched_remote_main
 pub struct AdoptOnRefresh {
     repo: WeakProjectRepo,
     landing: LockLanding,
     executor: BackgroundExecutor,
+    flips: FlipDetector,
     /// The adoption started last; it waits for the one before it.
     last: parking_lot::Mutex<Option<Shared<Task<()>>>>,
 }
 
 impl AdoptOnRefresh {
-    pub fn new(repo: WeakProjectRepo, landing: LockLanding, executor: BackgroundExecutor) -> Self {
+    /// The hook adopting `repo`'s remote main, waiting for `landing`'s landings, and telling
+    /// `flips` what each adoption answered. Writes are refused until the first adoption decided,
+    /// so none passes between the first good fetch and that adoption's check for a forged flip.
+    pub fn new(
+        repo: WeakProjectRepo,
+        landing: LockLanding,
+        executor: BackgroundExecutor,
+        flips: FlipDetector,
+    ) -> Self {
+        flips.await_first_check();
         AdoptOnRefresh {
             repo,
             landing,
             executor,
+            flips,
             last: parking_lot::Mutex::new(None),
         }
     }
@@ -492,6 +507,7 @@ impl AfterRefresh for AdoptOnRefresh {
         };
         let here = self.landing.inner.here.clone();
         let project_id = project_id.to_string();
+        let flips = self.flips.clone();
         let mut last = self.last.lock();
         let previous = last.take();
         let task = self.executor.spawn(async move {
@@ -499,7 +515,13 @@ impl AfterRefresh for AdoptOnRefresh {
                 previous.await;
             }
             let _here = here.lock_owned().await;
-            match repo.adopt_fetched_remote_main().await {
+            let adopted = repo.adopt_fetched_remote_main().await;
+            match &adopted {
+                Ok(Some(adoption)) => flips.observe(adoption),
+                Ok(None) => flips.no_remote_main(),
+                Err(_) => {}
+            }
+            match adopted {
                 Ok(Some(Adoption::Held { at, commit })) => log::warn!(
                     "project {project_id}: the remote main is adopted up to {at}; {commit} \
                      changes [authority] without a handoff ref and waits for confirmation"
