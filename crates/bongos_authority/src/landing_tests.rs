@@ -1,15 +1,17 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use bongos_project_repo::{
-    ApprovalHook, ApprovalInput, ApprovalOpinion, AuthorityOpen, AuthoritySettings,
-    AuthoritySystem as _, AutomaticRule, ChangeState, CheckInput, CheckOutcome, CheckPhase, Git,
-    Identity, LANDED_ON_REMOTE, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest,
-    LandingCheck, LandingResult, LandingRoute, Location, MAIN_DIVERGED, ProjectRepo,
-    ProjectValueOverrides, RefSwap, RemoteLock, RetryWaiter, StateApplyHooks, StateError,
-    StateHandle, StateStore, StateWriter, WorkingCopy,
+    Adoption, ApprovalHook, ApprovalInput, ApprovalOpinion, AuthorityOpen, AuthoritySettings,
+    AuthoritySystem as _, AutomaticRule, ChangeState, CheckInput, CheckOutcome, CheckPhase,
+    FetchedMain, Git, Identity, LANDED_ON_REMOTE, LANDING_LOCK_HELD_BY, LandMode, LandOptions,
+    LandRequest, LandingCheck, LandingResult, LandingRoute, Location, MAIN_DIVERGED, MasterStatus,
+    ProjectRepo, ProjectValueOverrides, RefSwap, RemoteLock, RemoteMain, RetryWaiter,
+    StateApplyHooks, StateError, StateHandle, StateStore, StateWriter, UNAPPROVED_OUTSIDE_CHANGE,
+    UNCONFIRMED_AUTHORITY_CHANGE, WorkingCopy,
 };
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, GITHUB, LandingPath, LockRecord, RecordKey, RetryPolicy, UnixSeconds,
@@ -25,7 +27,7 @@ use tempfile::TempDir;
 use crate::cache::CacheClock;
 use crate::connection::BudgetWaiter;
 use crate::github::{GithubAuthority, GithubOptions};
-use crate::landing::{LANDING_LOCK, LandingTimer};
+use crate::landing::{LANDING_LOCK, LandingTimer, RemoteTasks};
 use crate::locks::LockClock;
 use crate::store::{RecordFile, write_record_commit};
 
@@ -886,8 +888,301 @@ async fn a_local_failure_after_the_push_reports_the_remote_landing(cx: &mut Test
         reason.starts_with(&format!("{LANDED_ON_REMOTE} {main}")),
         "{reason}"
     );
-    assert_eq!(engine.main().await, remote.initial);
+    assert!(reason.contains("main followed it"), "{reason}");
+    // The remote main moved and this machine's state did not record the landing, so the
+    // adoption after the push brings local main and the verified commit along.
+    assert_eq!(engine.main().await, main);
+    assert_eq!(engine.verified().as_deref(), Some(main.as_str()));
+    assert_eq!(engine.repo.outside_change().unwrap(), None);
     assert_eq!(remote.landing_lock(), None);
+}
+
+/// The fetched remote main as a landing or a refresh hands it to the adoption.
+fn fetched(main: Option<String>) -> FetchedMain {
+    FetchedMain {
+        main,
+        live: Arc::new(RemoteTasks(BTreeSet::new())),
+    }
+}
+
+fn token(engine: &Engine) -> RemoteMain {
+    LandingRoute::Remote(Arc::new(engine.system.lock_landing().clone()))
+        .remote_main()
+        .unwrap()
+}
+
+impl Engine {
+    /// A refresh of the cache, and the adoption it started.
+    async fn refresh(&self) -> anyhow::Result<()> {
+        let refreshed = self.system.refresh().await.map(|_| ());
+        self.system.adoption_settled().await;
+        refreshed
+    }
+}
+
+impl Remote {
+    /// Commits `files` (under `definitions/`) on the seeding repository's main, not pushed.
+    fn commit(&self, files: &[(&str, &str)], message: &str) -> String {
+        for (relative, text) in files {
+            let path = self.seed.join("definitions").join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        futures::executor::block_on(
+            self.git
+                .commit_all(&self.seed, message, &Identity::default()),
+        )
+        .unwrap();
+        self.run_in_seed(&["rev-parse", "HEAD"])
+    }
+
+    /// Moves the remote main to `commit`, as a push of another engine (or one of this engine
+    /// whose local half never ran) would.
+    fn push_main(&self, commit: &str) {
+        self.run_in_seed(&[
+            "push",
+            "-q",
+            &self.url(),
+            &format!("{commit}:refs/heads/main"),
+        ]);
+    }
+}
+
+#[gpui::test]
+async fn a_remote_main_equal_to_local_main_adopts_as_a_fast_forward(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    engine.refresh().await.unwrap();
+    assert_eq!(engine.main().await, remote.initial);
+
+    let adoption = engine
+        .repo
+        .adopt_remote_main(&fetched(Some(remote.initial.clone())), &token(&engine))
+        .await
+        .unwrap();
+    assert_eq!(adoption, Adoption::Unchanged);
+    assert_eq!(engine.main().await, remote.initial);
+    assert_eq!(
+        engine.repo.check_master().await.unwrap(),
+        MasterStatus::Clean
+    );
+    // A remote with no main yet adopts nothing either.
+    let adoption = engine
+        .repo
+        .adopt_remote_main(&fetched(None), &token(&engine))
+        .await
+        .unwrap();
+    assert_eq!(adoption, Adoption::Unchanged);
+}
+
+#[gpui::test]
+async fn another_engines_landing_is_adopted_on_refresh_and_the_next_landing_goes_on(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let first = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let second = Engine::open(
+        &remote,
+        "engine-b",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let theirs = landed(
+        first
+            .land(
+                &first
+                    .change("amber-otter-0001", &[new_task("alpha", "a1")])
+                    .await,
+            )
+            .await,
+    );
+
+    second.refresh().await.unwrap();
+    assert_eq!(second.main().await, theirs);
+    assert_eq!(second.verified().as_deref(), Some(theirs.as_str()));
+    assert_eq!(
+        second.repo.check_master().await.unwrap(),
+        MasterStatus::Clean,
+        "another engine's landing is not an outside change"
+    );
+    assert_eq!(second.repo.outside_change().unwrap(), None);
+    assert!(
+        second.writer.definitions().node("a1").is_some(),
+        "the verified definitions are the adopted commit's"
+    );
+
+    let copy = second
+        .change("brown-heron-0002", &[new_task("beta", "b1")])
+        .await;
+    let ours = match second.land(&copy).await {
+        LandingResult::Landed { commit } => commit,
+        LandingResult::Refused { reasons } => {
+            assert!(
+                !reasons
+                    .iter()
+                    .any(|reason| reason == UNAPPROVED_OUTSIDE_CHANGE),
+                "{reasons:?}"
+            );
+            panic!("expected a landing, got a refusal: {reasons:?}");
+        }
+        other => panic!("expected a landing, got {other:?}"),
+    };
+    assert_eq!(remote.parent(&ours), theirs);
+    assert_eq!(second.main().await, ours);
+    assert_eq!(remote.main().as_deref(), Some(ours.as_str()));
+}
+
+#[gpui::test]
+async fn a_failed_refresh_adopts_nothing_until_the_next_good_one(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let theirs = remote.outside_commit();
+    remote.push_main(&theirs);
+    // The remote cannot be reached.
+    let away = remote.root.path().join("remote-away.git");
+    std::fs::rename(&remote.bare, &away).unwrap();
+
+    assert!(engine.refresh().await.is_err());
+    assert_eq!(engine.main().await, remote.initial);
+    assert_eq!(engine.verified(), None);
+
+    std::fs::rename(&away, &remote.bare).unwrap();
+    engine.refresh().await.unwrap();
+    assert_eq!(engine.main().await, theirs);
+    assert_eq!(engine.verified().as_deref(), Some(theirs.as_str()));
+}
+
+#[gpui::test]
+async fn a_remote_main_that_moved_without_local_main_is_fast_forwarded_by_the_next_refresh(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    // This engine's push reached the remote main, and the process stopped before its state and
+    // local main followed.
+    let pushed = remote.outside_commit();
+    remote.push_main(&pushed);
+    assert_eq!(engine.main().await, remote.initial);
+
+    engine.refresh().await.unwrap();
+    assert_eq!(engine.main().await, pushed);
+    assert_eq!(engine.verified().as_deref(), Some(pushed.as_str()));
+    assert_eq!(engine.repo.outside_change().unwrap(), None);
+    assert_eq!(
+        engine.repo.check_master().await.unwrap(),
+        MasterStatus::Clean
+    );
+}
+
+#[gpui::test]
+async fn a_remote_main_that_moved_without_local_main_is_fast_forwarded_by_the_next_landing(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let pushed = remote.outside_commit();
+    remote.push_main(&pushed);
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let commit = landed(engine.land(&copy).await);
+    assert_eq!(remote.parent(&commit), pushed);
+    assert_eq!(engine.main().await, commit);
+    assert_eq!(engine.verified().as_deref(), Some(commit.as_str()));
+    assert_eq!(engine.repo.outside_change().unwrap(), None);
+}
+
+#[gpui::test]
+async fn an_authority_change_without_a_handoff_ref_holds_the_adoption_at_its_parent(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let before = remote.commit(&[("documents/before.md", "before\n")], "before the flip");
+    let project = format!(
+        "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n\n[authority]\n\
+         system = \"github\"\nhandoff = 2\nremote = \"{}\"\nlanding = \"lock\"\n",
+        remote.url()
+    );
+    let flip = remote.commit(&[("project.toml", &project)], "hand the authority over");
+    let after = remote.commit(&[("documents/after.md", "after\n")], "after the flip");
+    remote.push_main(&after);
+
+    engine.refresh().await.unwrap();
+    assert_eq!(engine.main().await, before, "held at the flip's parent");
+    assert_eq!(engine.verified().as_deref(), Some(before.as_str()));
+    assert_eq!(
+        engine
+            .repo
+            .adopt_remote_main(&fetched(Some(after.clone())), &token(&engine))
+            .await
+            .unwrap(),
+        Adoption::Held {
+            at: before.clone(),
+            commit: flip.clone()
+        }
+    );
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    match engine.land(&copy).await {
+        LandingResult::NoVerdict { reason } => assert!(
+            reason.starts_with(&format!("{UNCONFIRMED_AUTHORITY_CHANGE} {flip}")),
+            "{reason}"
+        ),
+        other => panic!("expected no verdict, got {other:?}"),
+    }
+    assert_eq!(remote.main().as_deref(), Some(after.as_str()));
+
+    // Once the handoff ref of handoff 2 is recorded, the adoption goes on past the flip.
+    remote.put(&RecordKey::Handoff(2), "handoff 2");
+    engine.refresh().await.unwrap();
+    assert_eq!(engine.main().await, after);
+    assert_eq!(engine.verified().as_deref(), Some(after.as_str()));
 }
 
 #[gpui::test]

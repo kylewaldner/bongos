@@ -13,17 +13,22 @@
 //! - a push of the remote main under a lease on the commit fetched; a remote main that moved
 //!   meanwhile is a lost lease (`StateError::Contention`), and the landing runs again from the
 //!   fetch within the authority's retry policy.
+//!
+//! [`AdoptOnRefresh`] adopts the remote main after each successful refresh of the cache, so what
+//! other engines landed becomes this engine's main and verified commit.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_project_repo::{
-    FetchedMain, LiveSource, MAIN_BRANCH, PushFailure, RemoteLanding, RemoteLock, RemoteLockGuard,
-    RemoteMain, RetryWaiter, SharedLocks as _, StateError,
+    Adoption, AfterRefresh, FetchedMain, LiveSource, MAIN_BRANCH, PushFailure, RefreshReport,
+    RemoteLanding, RemoteLock, RemoteLockGuard, RemoteMain, RetryWaiter, SharedLocks as _,
+    StateError, WeakProjectRepo,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy};
-use futures::future::Either;
+use futures::FutureExt as _;
+use futures::future::{Either, Shared};
 use gpui::{BackgroundExecutor, Task};
 
 use crate::cache::ExecutorTimer;
@@ -439,6 +444,77 @@ impl RemoteLanding for LockLanding {
     fn pause(&self, retries: u32) -> Task<()> {
         let waiter = &self.inner.config.retry_waiter;
         waiter.wait(self.inner.config.retry.delay(retries, waiter.jitter()))
+    }
+}
+
+/// The adoption of the remote main after each successful refresh: an [`AfterRefresh`] hook of
+/// the project's own cache. Each refresh that succeeded fetches the remote main and adopts it
+/// ([`ProjectRepo::adopt_fetched_remote_main`]) on the executor, one adoption after the other and
+/// never while a landing of this process holds the shared lock (that landing adopts for itself).
+/// A failed refresh runs no hook, so nothing is adopted until the next good one.
+///
+/// [`ProjectRepo::adopt_fetched_remote_main`]: bongos_project_repo::ProjectRepo::adopt_fetched_remote_main
+pub struct AdoptOnRefresh {
+    repo: WeakProjectRepo,
+    landing: LockLanding,
+    executor: BackgroundExecutor,
+    /// The adoption started last; it waits for the one before it.
+    last: parking_lot::Mutex<Option<Shared<Task<()>>>>,
+}
+
+impl AdoptOnRefresh {
+    pub fn new(repo: WeakProjectRepo, landing: LockLanding, executor: BackgroundExecutor) -> Self {
+        AdoptOnRefresh {
+            repo,
+            landing,
+            executor,
+            last: parking_lot::Mutex::new(None),
+        }
+    }
+
+    /// Resolves once every adoption started so far has ended.
+    pub async fn settled(&self) {
+        let last = self.last.lock().clone();
+        if let Some(last) = last {
+            last.await;
+        }
+    }
+}
+
+impl AfterRefresh for AdoptOnRefresh {
+    fn name(&self) -> &str {
+        "adopt the remote main"
+    }
+
+    fn after_refresh(&self, project_id: &str, _report: &RefreshReport) {
+        let Some(repo) = self.repo.upgrade() else {
+            return;
+        };
+        let here = self.landing.inner.here.clone();
+        let project_id = project_id.to_string();
+        let mut last = self.last.lock();
+        let previous = last.take();
+        let task = self.executor.spawn(async move {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let _here = here.lock_owned().await;
+            match repo.adopt_fetched_remote_main().await {
+                Ok(Some(Adoption::Held { at, commit })) => log::warn!(
+                    "project {project_id}: the remote main is adopted up to {at}; {commit} \
+                     changes [authority] without a handoff ref and waits for confirmation"
+                ),
+                Ok(Some(Adoption::Rewritten { main, verified })) => log::warn!(
+                    "project {project_id}: main {main} is not a fast-forward of the verified \
+                     commit {verified}; the remote main is not adopted"
+                ),
+                Ok(_) => {}
+                Err(error) => {
+                    log::warn!("project {project_id}: adopting the remote main: {error:#}")
+                }
+            }
+        });
+        *last = Some(task.shared());
     }
 }
 
