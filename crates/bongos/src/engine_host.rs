@@ -255,7 +255,7 @@ pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
             app_db,
             app_version,
             fs,
-            Some(prepared.record.clone()),
+            Some(prepared.record),
             custom_data_dir,
             cx,
         );
@@ -263,11 +263,7 @@ pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
         if let Some(message) = first_setting_off(cx) {
             fail(1, message);
         }
-        host(
-            prepared.location.clone(),
-            Some(prepared.authority.system.clone()),
-            cx,
-        );
+        host(prepared.location, Some(prepared.authority.system), cx);
     });
     process::exit(0)
 }
