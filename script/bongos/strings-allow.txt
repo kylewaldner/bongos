@@ -83,7 +83,6 @@ crates/inspector_ui/src/div_inspector.rs 1 permanent: internal file name zed-ins
 crates/install_cli/src/install_cli_binary.rs 2 permanent: tests assert the detail text does not say zed
 crates/json_schema_store/src/json_schema_store.rs 1 permanent: internal schema file name zed-inspector-style.json
 crates/keymap_editor/src/keymap_editor.rs 5 permanent: "Zed Keybind Context" is the grammar's language name (crates/grammars/src/zed-keybind-context), and a test unbind written with the zed:: namespace alias
-crates/language_models/src/provider/anthropic/telemetry.rs 1 service: Anthropic's /v1/log/zed endpoint path
 crates/language_models/src/provider/bedrock.rs 1 permanent: internal temp prefix and provider name
 crates/language_models/src/provider/openai_subscribed.rs 2 service: ChatGPT originator value sent with the Codex CLI client id
 crates/language_tools/src/lsp_button.rs 1 permanent: internal element id
