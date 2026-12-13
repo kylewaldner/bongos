@@ -22,9 +22,12 @@ use gpui::TestAppContext;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use bongos_project_repo::{StateExporter, StateRead, StateTx};
+use util::rel_path::{RelPath, RelPathBuf};
+
 use crate::handoff::{
-    ActivityProbe, HANDOFF_LOCK, HandoffConfig, HandoffFaults, HandoffOutcome, HandoffRefused,
-    HandoffRequest, HandoffStep, LocalState, LocalStateSource, hand_over_to_github,
+    ActivityProbe, ExporterState, HANDOFF_LOCK, HandoffConfig, HandoffFaults, HandoffOutcome,
+    HandoffRefused, HandoffRequest, HandoffStep, LocalState, LocalStateSource, hand_over_to_github,
     handoff_message, with_authority,
 };
 use crate::landing_tests::{ApproveAll, FixedClock, NoWait, fixture_definitions, now};
@@ -198,13 +201,92 @@ impl ActivityProbe for FakeActivity {
     }
 }
 
+/// The local state a read answers, and the state that replaces it after the next read.
 #[derive(Default)]
-struct FakeState(Mutex<LocalState>);
+struct FakeState(Mutex<LocalState>, Mutex<Option<LocalState>>);
 
 impl LocalStateSource for FakeState {
     fn read(&self) -> anyhow::Result<LocalState> {
-        Ok(self.0.lock().clone())
+        let read = self.0.lock().clone();
+        if let Some(next) = self.1.lock().take() {
+            *self.0.lock() = next;
+        }
+        Ok(read)
     }
+}
+
+/// A state exporter of the namespace `namespace` that writes `files`, as one of the app's
+/// exporters of that namespace would.
+struct FilesExporter {
+    namespace: &'static str,
+    files: Vec<(&'static str, &'static str)>,
+}
+
+impl StateExporter for FilesExporter {
+    fn namespace(&self) -> &str {
+        self.namespace
+    }
+
+    fn export(&self, _read: &StateRead) -> anyhow::Result<Vec<(RelPathBuf, String)>> {
+        self.files
+            .iter()
+            .map(|(path, text)| Ok((RelPath::unix(path)?.to_rel_path_buf(), text.to_string())))
+            .collect()
+    }
+
+    fn import(&self, _tx: &mut StateTx, _files: &[(RelPathBuf, String)]) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+fn exporter(
+    namespace: &'static str,
+    files: Vec<(&'static str, &'static str)>,
+) -> Arc<dyn StateExporter> {
+    Arc::new(FilesExporter { namespace, files })
+}
+
+/// The app's exporters, by their real namespaces and file layouts: a queue with a claimed item,
+/// a trigger with a firing in flight, a lane owning a task, two ledger files, and check results.
+fn real_exporters() -> Vec<Arc<dyn StateExporter>> {
+    vec![
+        exporter(
+            "queues",
+            vec![(
+                "queues/nightly.toml",
+                "seq = 2\n\n\
+                 [[item]]\nid = \"a\"\nqueue = \"nightly\"\nseq = 1\nstate = \"claimed\"\n\
+                 attempts = 1\n\
+                 [item.claim]\nby = { lane = \"build-1\" }\nrun = \"run-1\"\nsince = \"s\"\n\
+                 [item.pushed]\nby = \"kyle\"\nat = \"t\"\n\n\
+                 [[item]]\nid = \"b\"\nqueue = \"nightly\"\nseq = 2\nstate = \"open\"\n\
+                 [item.pushed]\nby = \"kyle\"\nat = \"t\"\n",
+            )],
+        ),
+        exporter(
+            "triggers.toml",
+            vec![(
+                "triggers.toml",
+                "[trigger.nightly-build]\nlast_slot = \"slot-3\"\n\
+                 [trigger.nightly-build.firing]\nrun = \"run-9\"\n",
+            )],
+        ),
+        exporter(
+            "lanes.toml",
+            vec![(
+                "lanes.toml",
+                "[owners.t1]\nlane = \"build-1\"\n\n[lanes.build-1]\ntask = \"t1\"\n",
+            )],
+        ),
+        exporter(
+            "ledger",
+            vec![
+                ("ledger/jobs-2026-01.tsv", "job\t1\n"),
+                ("ledger/waits.tsv", "wait\t1\n"),
+            ],
+        ),
+        exporter("checks", vec![("checks/results.toml", "x = 1\n")]),
+    ]
 }
 
 /// One engine's local project: a repository under the local authority, its state store, and the
@@ -383,6 +465,7 @@ fn local_state() -> LocalState {
             ),
         ],
         ledger: vec!["first entry".to_string(), "second entry".to_string()],
+        not_exported: Vec::new(),
     }
 }
 
@@ -781,4 +864,200 @@ async fn the_landed_handoff_passes_protected_changes_while_a_jobs_would_not(
         "{reasons:?}"
     );
     job_side.assert_local_in_force();
+}
+
+/// A table read from a record body.
+fn table(body: &str) -> toml::Table {
+    body.parse().unwrap()
+}
+
+// Retained (D13 export): the app's exporters, by their real namespaces, are all accounted for:
+// queues and triggers become records, the ledger a chain, the lanes' owners and lanes are ceded,
+// check results stay here, and queue items lose their claims.
+#[gpui::test]
+async fn real_exporters_are_exported_ceded_or_kept_and_items_lose_their_claims(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    local.repo.use_exporters(real_exporters());
+    let mut config = local.config(&remote, cx);
+    config.source = Arc::new(ExporterState::new(local.repo.clone(), local.engine.clone()));
+
+    let outcome = local.hand_over(config).await.unwrap();
+    let HandoffOutcome::HandedOver { plan, .. } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+
+    let queue = table(&body(&remote, &RecordKey::Queue("nightly".to_string()), 1).unwrap());
+    assert_eq!(queue["seq"].as_integer(), Some(2));
+    let items = queue["item"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        let item = item.as_table().unwrap();
+        assert!(!item.contains_key("claim"), "{item:?}");
+        assert_eq!(item["state"].as_str(), Some("open"), "{item:?}");
+    }
+    assert_eq!(items[0]["attempts"].as_integer(), Some(1));
+
+    let trigger =
+        table(&body(&remote, &RecordKey::Trigger("nightly-build".to_string()), 1).unwrap());
+    assert_eq!(trigger["last_slot"].as_str(), Some("slot-3"));
+    assert!(!trigger.contains_key("firing"), "{trigger:?}");
+
+    let ledger = RecordKey::Ledger(local.engine.clone()).ref_name();
+    assert_eq!(
+        remote.run(&["rev-list", "--first-parent", "--count", &ledger]),
+        "2"
+    );
+    let tip = table(
+        &remote
+            .record(&RecordKey::Ledger(local.engine.clone()))
+            .unwrap()
+            .body,
+    );
+    assert_eq!(tip["file"].as_str(), Some("ledger/waits.tsv"));
+    assert_eq!(tip["text"].as_str(), Some("wait\t1\n"));
+
+    assert_eq!(
+        plan.ceded,
+        vec![
+            RecordKey::Task("t1".to_string()),
+            RecordKey::Lane {
+                engine: local.engine.clone(),
+                lane: "build-1".to_string(),
+            },
+        ]
+    );
+    assert!(
+        !remote
+            .bongos_refs()
+            .iter()
+            .any(|name| name.contains("/lane/") || name.contains("/task/")),
+        "{:?}",
+        remote.bongos_refs()
+    );
+    for kept in ["checks:", "pool records:", "inbox records:"] {
+        assert!(
+            plan.not_exported.iter().any(|line| line.starts_with(kept)),
+            "{kept} {:?}",
+            plan.not_exported
+        );
+    }
+    assert_eq!(local.authority().system, GITHUB);
+}
+
+// Edge (D13 export): an exporter the handoff does not know fails it, naming the exporter, before
+// anything is written; the dry run says so too.
+#[gpui::test]
+async fn an_unknown_exporter_fails_the_handoff_naming_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    let mut exporters = real_exporters();
+    exporters.push(exporter("mystery", vec![("mystery/a.toml", "x = 1\n")]));
+    local.repo.use_exporters(exporters);
+    let config = || {
+        let mut config = local.config(&remote, cx);
+        config.source = Arc::new(ExporterState::new(local.repo.clone(), local.engine.clone()));
+        config
+    };
+
+    let planned = hand_over_to_github(config(), person(true))
+        .await
+        .unwrap_err();
+    assert!(format!("{planned:#}").contains("`mystery`"), "{planned:#}");
+    let error = local.hand_over(config()).await.unwrap_err();
+    assert!(format!("{error:#}").contains("`mystery`"), "{error:#}");
+
+    assert!(
+        remote.bongos_refs().is_empty(),
+        "{:?}",
+        remote.bongos_refs()
+    );
+    local.assert_local_in_force();
+}
+
+// Edge (D13 export): the state is read again under the hold and the lock, so a change made
+// after the first read is what the remote receives.
+#[gpui::test]
+async fn the_export_reads_the_state_again_under_the_lock(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    let queue = RecordKey::Queue("nightly".to_string());
+    let late = RecordKey::Inbox("late".to_string());
+    local.state.0.lock().records = vec![(queue.clone(), "items = 1\n".to_string())];
+    let changed = vec![
+        (queue.clone(), "items = 2\n".to_string()),
+        (late.clone(), "text = \"new\"\n".to_string()),
+    ];
+    *local.state.1.lock() = Some(LocalState {
+        records: changed.clone(),
+        ..LocalState::default()
+    });
+
+    let outcome = local.hand_over(local.config(&remote, cx)).await.unwrap();
+    let HandoffOutcome::HandedOver { plan, .. } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+
+    assert_eq!(plan.records, changed);
+    assert_eq!(body(&remote, &queue, 1).as_deref(), Some("items = 2\n"));
+    assert_eq!(body(&remote, &late, 1).as_deref(), Some("text = \"new\"\n"));
+}
+
+// Edge (D13 failure semantics): main fails to reach the remote after the definitions landed;
+// the error says to run the handoff again, and the rerun resumes: it pushes main, records the
+// handoff ref and reopens.
+#[gpui::test]
+async fn a_failed_main_push_is_resumed_by_a_rerun(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    *local.state.0.lock() = local_state();
+    let seeded = remote.main();
+    let mut config = local.config(&remote, cx);
+    config.faults.push_main = Some(PushFailure::Unreachable);
+
+    let error = local.hand_over(config).await.unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("run the handoff again"), "{message}");
+    assert_eq!(remote.main(), seeded);
+    assert_eq!(remote.value(&RecordKey::Handoff(1).ref_name()), None);
+    assert_eq!(remote.lock_holder(), None);
+    assert_eq!(local.authority().system, GITHUB);
+    assert_eq!(local.reopened.load(Ordering::SeqCst), 0);
+    let tip = local
+        .repo
+        .git()
+        .rev_parse(&local.repo.location().repository, "main")
+        .await
+        .unwrap();
+
+    let outcome = local.hand_over(local.config(&remote, cx)).await.unwrap();
+    let HandoffOutcome::HandedOver { plan, landed } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+
+    assert_eq!(landed, tip);
+    assert_eq!(plan.resume.as_deref(), Some(tip.as_str()));
+    assert!(plan.records.is_empty());
+    assert_eq!(remote.main().as_deref(), Some(tip.as_str()));
+    assert_eq!(
+        body(&remote, &RecordKey::Handoff(1), 1),
+        Some(format!("confirms main commit {tip}"))
+    );
+    for (key, text) in local_state().records {
+        assert_eq!(body(&remote, &key, 1).as_deref(), Some(text.as_str()));
+    }
+    assert_eq!(local.authority().handoff, 1);
+    assert_eq!(local.reopened.load(Ordering::SeqCst), 1);
+    assert_eq!(remote.lock_holder(), None);
+    assert_eq!(local.source.counts(), (2, 2));
 }

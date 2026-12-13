@@ -7,14 +7,19 @@
 //!    job ([`ActivityProbe`]); the refusal names each lane and where it runs;
 //! 2. holds new work in every activity source ([`hold_new_work`]), counted with the holds of the
 //!    connection controllers, and takes the `handoff` lock on the remote. A leftover `handoff`
-//!    lock of this engine is taken again; another engine's is refused naming it and its age;
-//! 3. writes every record of the local state at handoff N+1 (queue items, inbox notes, pool
-//!    state, the ledger, the meta record) in one atomic push. A record not on the remote is
-//!    leased absent, one found there (a leftover of an earlier attempt at N+1, or a record of an
-//!    older handoff) is leased at what it holds and replaced, and a leftover N+1 record the
-//!    local state no longer has is deleted under its lease, so a rerun replaces what a failed
-//!    attempt wrote. Claims are ceded: no task or lane claim is exported, so no lane owner is
-//!    carried over and every task is free to claim under the new authority;
+//!    lock of this engine is taken again; another engine's is refused naming it and its age,
+//!    expired or not: as with every shared lock, only breaking it removes another engine's lock
+//!    (its age in the refusal tells the person whether it ran out);
+//! 3. reads the local state again, now that no new work starts and no other handoff runs, and
+//!    writes every record of it at handoff N+1 (queues, triggers, the ledger, the meta record)
+//!    in one atomic push. A record not on the remote is leased absent, one found there (a
+//!    leftover of an earlier attempt at N+1, or a record of an older handoff) is leased at what
+//!    it holds and replaced, and a leftover N+1 record the local state no longer has is deleted
+//!    under its lease, so a rerun replaces what a failed attempt wrote. Claims are ceded: no
+//!    task owner or lane record is exported and every queue item goes without its claim (a
+//!    claimed item is open again), so no lane owner is carried over and every task is free to
+//!    claim under the new authority. [`ExporterState`] says where the state of each exporter
+//!    goes; one it does not know fails the handoff, naming it;
 //! 4. lands the definitions change `[authority] system = "github", handoff = N+1, remote = ...`
 //!    through the local landing path, as the person, from a working copy whose own commit
 //!    carries `Bongos-Handoff: N+1` (the `protected-changes` check reads the trailer from the
@@ -31,6 +36,11 @@
 //! leftover lock again and replaces them. Two handoffs at once: the `handoff` lock lets one
 //! through, and one that runs after it finds the handoff ref of N+1 on the remote (or a remote
 //! main that moved past its own) and is refused.
+//!
+//! A failure after the landing (main not pushed, or the handoff ref not recorded) leaves this
+//! machine's definitions naming github at N+1 while the remote does not confirm it yet. A rerun
+//! sees the landed handoff commit at the tip of main and resumes: it takes the lock, pushes main,
+//! records the handoff ref and reopens, exporting nothing again.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -51,7 +61,6 @@ use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, Utc};
 use gpui::BackgroundExecutor;
 
-use crate::cache::{KindRoute, RecordRoute};
 use crate::connection::hold_new_work;
 use crate::flip::record_handoff_ref;
 use crate::github::{DEFAULT_LOCK_EXPIRY_SECONDS, ExecutorRetryWaiter};
@@ -79,12 +88,14 @@ impl ActivityProbe for RepoActivity {
     }
 }
 
-/// The local state a handoff exports: each record and its body, and the entries of this
-/// engine's ledger, oldest first.
+/// The local state a handoff exports: each record and its body, the entries of this engine's
+/// ledger, oldest first, and a line for each part of the local state that is not exported,
+/// saying why.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalState {
     pub records: Vec<(RecordKey, String)>,
     pub ledger: Vec<String>,
+    pub not_exported: Vec<String>,
 }
 
 /// Reads the local state a handoff exports. Injected so tests use fakes; [`ExporterState`]
@@ -93,82 +104,209 @@ pub trait LocalStateSource: Send + Sync + 'static {
     fn read(&self) -> Result<LocalState>;
 }
 
-/// The local state as the project's state exporters write it, mapped back to records through a
-/// [`RecordRoute`] (the [`KindRoute`] by default, the route the cache imports records by): an
-/// exporter of a namespace the route has gives a record for each file the route would import.
+/// The namespace of the queues exporter: `queues/<queue>.toml`, one queue record each.
+pub const QUEUES_EXPORTER: &str = "queues";
+/// The namespace of the triggers exporter: `triggers.toml`, one trigger record per entry of its
+/// `trigger` table.
+pub const TRIGGERS_EXPORTER: &str = "triggers.toml";
+/// The namespace of the lanes exporter: `lanes.toml`, its `owners` (task claims) and its
+/// `lanes` (this engine's lane records), all ceded.
+pub const LANES_EXPORTER: &str = "lanes.toml";
+/// The namespace of the ledger exporter: `ledger/<file>`, one ledger entry each.
+pub const LEDGER_EXPORTER: &str = "ledger";
+
+/// The exporters of state that no record kind of the shared state holds, and why each stays on
+/// this machine.
+pub const KEPT_EXPORTERS: &[(&str, &str)] = &[
+    ("checks", "check results of this machine's runs"),
+    ("decisions", "unattended decisions of this machine's lanes"),
+    ("heal", "supervision heal notes of this machine"),
+    ("project-profile.toml", "this machine's project profile"),
+    ("repos.toml", "the repositories this machine's graph knows"),
+];
+
+/// The record kinds of the shared state that this bongos has no local state to export for.
+pub const UNSOURCED_KINDS: &[(&str, &str)] = &[
+    (
+        "pool",
+        "pool holds belong to live processes of this machine and are ceded like claims",
+    ),
+    ("inbox", "no local state exporter writes inbox notes"),
+];
+
+/// The local state as the project's state exporters write it. Every exporter of the project is
+/// accounted for: the queues, triggers and ledger are exported as records, the lanes' owners
+/// and lane records are read only to be ceded, the [`KEPT_EXPORTERS`] stay on this machine, and
+/// an exporter of any other namespace fails the read, naming it.
 pub struct ExporterState {
     pub repo: ProjectRepo,
-    pub route: Arc<dyn RecordRoute>,
+    /// This engine: the lane records of the local state are its lanes.
+    pub engine: EngineId,
 }
 
 impl ExporterState {
-    pub fn new(repo: ProjectRepo) -> Self {
-        ExporterState {
-            repo,
-            route: Arc::new(KindRoute),
-        }
+    pub fn new(repo: ProjectRepo, engine: EngineId) -> Self {
+        ExporterState { repo, engine }
     }
 }
 
 impl LocalStateSource for ExporterState {
     fn read(&self) -> Result<LocalState> {
-        let namespaces = self.route.namespaces();
         let state = self
             .repo
             .state()
             .ok_or_else(|| anyhow!("the project has no state store"))?;
-        let mut records = Vec::new();
+        let mut local = LocalState::default();
+        for (kind, why) in UNSOURCED_KINDS {
+            local.not_exported.push(format!("{kind} records: {why}"));
+        }
         for exporter in self.repo.exporters() {
             let namespace = exporter.namespace().to_string();
-            if !namespaces.contains(&namespace) {
+            if let Some((_, why)) = KEPT_EXPORTERS.iter().find(|(name, _)| *name == namespace) {
+                local
+                    .not_exported
+                    .push(format!("{namespace}: kept on this machine ({why})"));
                 continue;
+            }
+            if ![
+                QUEUES_EXPORTER,
+                TRIGGERS_EXPORTER,
+                LANES_EXPORTER,
+                LEDGER_EXPORTER,
+            ]
+            .contains(&namespace.as_str())
+            {
+                bail!(
+                    "the state exporter `{namespace}` holds state the handoff has no place for, \
+                     so nothing was handed over; the handoff must learn whether its state is \
+                     exported, ceded or kept on this machine first"
+                );
             }
             let files = state
                 .read(|read| exporter.export(read))
-                .with_context(|| format!("reading the local {namespace}"))?;
-            for (path, body) in files {
-                match record_of(self.route.as_ref(), &namespace, path.as_unix_str()) {
-                    Some(key) => records.push((key, body)),
-                    None => log::warn!(
-                        "the local {namespace} file {} is not a record of the shared state",
-                        path.as_unix_str()
-                    ),
-                }
+                .with_context(|| format!("reading the local state of `{namespace}`"))?;
+            for (path, text) in files {
+                let path = path.as_unix_str();
+                let read = match namespace.as_str() {
+                    QUEUES_EXPORTER => queue_record(path, &text).map(|record| vec![record]),
+                    TRIGGERS_EXPORTER => trigger_records(path, &text),
+                    LANES_EXPORTER => lane_records(path, &text, &self.engine),
+                    _ => ledger_entry(path, &text).map(|entry| {
+                        local.ledger.push(entry);
+                        Vec::new()
+                    }),
+                };
+                local
+                    .records
+                    .extend(read.with_context(|| format!("reading {path} of the local state"))?);
             }
         }
-        Ok(LocalState {
-            records,
-            ledger: Vec::new(),
-        })
+        Ok(local)
     }
 }
 
-/// The record `route` imports from the file `path` of `namespace`: the inverse of the route.
-fn record_of(route: &dyn RecordRoute, namespace: &str, path: &str) -> Option<RecordKey> {
+/// `key` checked as a record of the shared state.
+fn checked(key: RecordKey) -> Result<RecordKey> {
+    let shown = key.ref_name();
+    key.validated()
+        .map_err(|error| anyhow!("{shown} is not a record of the shared state: {error}"))
+}
+
+/// The text of `table` as a record body.
+fn body_of(table: &toml::Table) -> Result<String> {
+    toml::to_string(table).context("writing a record")
+}
+
+/// The entries of `table`'s table `name`, none when it has none.
+fn entries(table: &mut toml::Table, name: &str) -> Result<toml::Table> {
+    match table.remove(name) {
+        None => Ok(toml::Table::new()),
+        Some(toml::Value::Table(found)) => Ok(found),
+        Some(_) => bail!("`{name}` is not a table"),
+    }
+}
+
+/// The value `value` of an entry as a table: a table as it is, anything else under `value`.
+fn entry_table(value: toml::Value) -> toml::Table {
+    match value {
+        toml::Value::Table(table) => table,
+        value => toml::Table::from_iter([("value".to_string(), value)]),
+    }
+}
+
+/// The queue record of the queues file `path`: the file with the claim of each item ceded (its
+/// `claim` removed, and a claimed item open again).
+pub(crate) fn queue_record(path: &str, text: &str) -> Result<(RecordKey, String)> {
     let name = path
-        .strip_prefix(&format!("{namespace}/"))?
-        .strip_suffix(".toml")?;
-    let candidates = match namespace {
-        "lanes" => {
-            let (engine, lane) = name.split_once('/')?;
-            vec![RecordKey::Lane {
-                engine: EngineId::new(engine).ok()?,
-                lane: lane.to_string(),
-            }]
+        .strip_prefix(&format!("{QUEUES_EXPORTER}/"))
+        .and_then(|rest| rest.strip_suffix(".toml"))
+        .ok_or_else(|| anyhow!("{path} is not a file of the queues state"))?;
+    let mut table: toml::Table = text.parse().context("reading a queue")?;
+    if let Some(toml::Value::Array(items)) = table.get_mut("item") {
+        for item in items {
+            if let toml::Value::Table(item) = item {
+                item.remove("claim");
+                if item.get("state").and_then(toml::Value::as_str) == Some("claimed") {
+                    item.insert("state".to_string(), toml::Value::from("open"));
+                }
+            }
         }
-        _ => vec![
-            RecordKey::Queue(name.to_string()),
-            RecordKey::Pool(name.to_string()),
-            RecordKey::Trigger(name.to_string()),
-            RecordKey::Inbox(name.to_string()),
-        ],
-    };
-    candidates.into_iter().find(|key| {
-        key.clone().validated().is_ok()
-            && route
-                .route(key)
-                .is_some_and(|(routed, file)| routed == namespace && file.as_unix_str() == path)
-    })
+    }
+    Ok((
+        checked(RecordKey::Queue(name.to_string()))?,
+        body_of(&table)?,
+    ))
+}
+
+/// The trigger records of the triggers file: one per entry of its `trigger` table, without the
+/// marker of a firing in flight.
+fn trigger_records(path: &str, text: &str) -> Result<Vec<(RecordKey, String)>> {
+    if path != TRIGGERS_EXPORTER {
+        bail!("{path} is not a file of the triggers state");
+    }
+    let mut table: toml::Table = text.parse().context("reading the triggers")?;
+    let mut records = Vec::new();
+    for (name, value) in entries(&mut table, "trigger")? {
+        let mut record = entry_table(value);
+        record.remove("firing");
+        records.push((checked(RecordKey::Trigger(name))?, body_of(&record)?));
+    }
+    Ok(records)
+}
+
+/// The records of the lanes file: a task record for each owner and a lane record of `engine`
+/// for each lane. All are claims, which the handoff cedes.
+fn lane_records(path: &str, text: &str, engine: &EngineId) -> Result<Vec<(RecordKey, String)>> {
+    if path != LANES_EXPORTER {
+        bail!("{path} is not a file of the lanes state");
+    }
+    let mut table: toml::Table = text.parse().context("reading the lanes")?;
+    let mut records = Vec::new();
+    for (task, value) in entries(&mut table, "owners")? {
+        records.push((
+            checked(RecordKey::Task(task))?,
+            body_of(&entry_table(value))?,
+        ));
+    }
+    for (lane, value) in entries(&mut table, "lanes")? {
+        let key = RecordKey::Lane {
+            engine: engine.clone(),
+            lane,
+        };
+        records.push((checked(key)?, body_of(&entry_table(value))?));
+    }
+    Ok(records)
+}
+
+/// The ledger entry of the ledger file `path`: its name and its text.
+fn ledger_entry(path: &str, text: &str) -> Result<String> {
+    if !path.starts_with(&format!("{LEDGER_EXPORTER}/")) {
+        bail!("{path} is not a file of the ledger");
+    }
+    body_of(&toml::Table::from_iter([
+        ("file".to_string(), toml::Value::from(path)),
+        ("text".to_string(), toml::Value::from(text)),
+    ]))
 }
 
 /// One step of a handoff, in the order they run.
@@ -216,8 +354,13 @@ pub struct HandoffPlan {
     pub ledger: Vec<String>,
     /// The claims left behind: each task and lane claim of the local state, which is ceded.
     pub ceded: Vec<RecordKey>,
+    /// Each part of the local state that is not exported, saying why.
+    pub not_exported: Vec<String>,
     /// The `[authority]` table the definitions change lands.
     pub authority: AuthorityRecord,
+    /// A resumed handoff: the main commit that landed the definitions change already, which
+    /// the handoff pushes and confirms without exporting again.
+    pub resume: Option<String>,
 }
 
 /// Why a handoff was refused before it changed anything.
@@ -310,6 +453,8 @@ pub(crate) struct HandoffFaults {
     pub(crate) export: Option<PushFailure>,
     /// The process dies right after the export: nothing more runs and nothing is released.
     pub(crate) crash_after_export: bool,
+    /// The push of main after the landing fails so, without reaching the remote.
+    pub(crate) push_main: Option<PushFailure>,
 }
 
 impl HandoffConfig {
@@ -326,7 +471,7 @@ impl HandoffConfig {
         let reopen_engine = engine.clone();
         HandoffConfig {
             activity: Arc::new(RepoActivity(repo.clone())),
-            source: Arc::new(ExporterState::new(repo.clone())),
+            source: Arc::new(ExporterState::new(repo.clone(), engine.clone())),
             hold_sources: repo.activity_sources(),
             retry: repo.retry_policy(&settings.retry_default),
             reopen: Arc::new(move |repo: &ProjectRepo| {
@@ -392,14 +537,18 @@ pub(crate) fn cede_claims(
     (kept, ceded)
 }
 
-/// The plan of a handoff of `config`'s project, read from the local definitions and state only:
-/// it reaches no remote and changes nothing.
-pub fn plan(config: &HandoffConfig) -> Result<HandoffPlan> {
+/// The plan of a handoff of `config`'s project, read from the local definitions, repository and
+/// state only: it reaches no remote and changes nothing. A project whose main ends with the
+/// landed definitions change of a handoff to `config.remote` gets the plan of resuming it.
+pub async fn plan(config: &HandoffConfig) -> Result<HandoffPlan> {
     if config.remote.trim().is_empty() {
         return Err(HandoffRefused::NoRemote.into());
     }
     let record = config.repo.authority_record()?;
     if record.system != LOCAL {
+        if let Some(landed) = landed_handoff(config, &record).await {
+            return Ok(resume_plan(config, record, landed));
+        }
         return Err(HandoffRefused::NotLocal {
             system: record.system,
         }
@@ -449,8 +598,73 @@ pub fn plan(config: &HandoffConfig) -> Result<HandoffPlan> {
         records,
         ledger: state.ledger,
         ceded,
+        not_exported: state.not_exported,
         authority,
+        resume: None,
     })
+}
+
+/// The main commit that landed the definitions change of a handoff to `config.remote` at
+/// `record`'s handoff, when it is the tip of local main: its subject is the handoff's, it names
+/// `record` (github, at that remote), and its parent named the local authority one handoff
+/// before. `None` otherwise.
+async fn landed_handoff(config: &HandoffConfig, record: &AuthorityRecord) -> Option<String> {
+    if record.system != GITHUB
+        || record.remote.as_deref() != Some(config.remote.as_str())
+        || record.handoff == 0
+    {
+        return None;
+    }
+    let git = config.repo.git();
+    let repository = &config.repo.location().repository;
+    let tip = git.rev_parse(repository, MAIN_BRANCH).await.ok()?;
+    let subject = git
+        .run(repository, &["log", "-1", "--format=%s", &tip])
+        .await
+        .ok()?;
+    if subject.trim() != HANDOFF_SUBJECT {
+        return None;
+    }
+    let at = |commit: String| async move {
+        let text = git
+            .run(
+                repository,
+                &["show", &format!("{commit}:definitions/project.toml")],
+            )
+            .await
+            .ok()?;
+        AuthorityRecord::parse_project_toml(&text).ok()
+    };
+    let landed = at(tip.clone()).await?;
+    let before = at(format!("{tip}^1")).await?;
+    (landed == *record && before.system == LOCAL && before.handoff + 1 == record.handoff)
+        .then_some(tip)
+}
+
+/// The plan of resuming the handoff that landed as main commit `landed`: push main, record the
+/// handoff ref and reopen, exporting nothing.
+fn resume_plan(config: &HandoffConfig, record: AuthorityRecord, landed: String) -> HandoffPlan {
+    HandoffPlan {
+        steps: vec![
+            HandoffStep::RefuseWhileWorkRuns,
+            HandoffStep::HoldNewWork,
+            HandoffStep::TakeLock,
+            HandoffStep::PushMain,
+            HandoffStep::RecordHandoff,
+            HandoffStep::Reopen,
+            HandoffStep::Release,
+        ],
+        current: record.handoff - 1,
+        target: record.handoff,
+        remote: config.remote.clone(),
+        engine: config.engine.clone(),
+        records: Vec::new(),
+        ledger: Vec::new(),
+        ceded: Vec::new(),
+        not_exported: Vec::new(),
+        authority: record,
+        resume: Some(landed),
+    }
 }
 
 /// The remote store of the target handoff, on the project's own repository.
@@ -479,7 +693,9 @@ fn writer(repo: &ProjectRepo) -> Result<Arc<StateWriter>> {
 }
 
 /// Takes the `handoff` lock of `locks` for this engine (its own leftover one again); another
-/// engine's lock is refused, naming it and its age as this engine sees it.
+/// engine's lock is refused, naming it and its age as this engine sees it. An expired lock of
+/// another engine is refused too: as for every shared lock ([`crate::locks`]), only breaking it
+/// removes it, since the engine may still be handing over with a slow clock or network.
 pub(crate) async fn take_handoff_lock(locks: &RemoteLocks, engine: &EngineId) -> Result<()> {
     let record = locks
         .take_unleased(HANDOFF_LOCK, "hand the authority over to github")
@@ -508,9 +724,9 @@ pub async fn hand_over_to_github(
     config: HandoffConfig,
     request: HandoffRequest,
 ) -> Result<HandoffOutcome> {
-    let plan = plan(&config)?;
+    let first = plan(&config).await?;
     if request.dry_run {
-        return Ok(HandoffOutcome::Planned(plan));
+        return Ok(HandoffOutcome::Planned(first));
     }
     let project_id = config.repo.location().id.clone();
     // Held before the activity is read, so no job starts between the check and the export.
@@ -519,7 +735,7 @@ pub async fn hand_over_to_github(
     if !activity.is_empty() {
         return Err(HandoffRefused::WorkRunning { activity }.into());
     }
-    let store = target_store(&config, plan.target);
+    let store = target_store(&config, first.target);
     let locks = RemoteLocks::new(
         &store,
         writer(&config.repo)?,
@@ -527,7 +743,7 @@ pub async fn hand_over_to_github(
         config.lock_expiry_seconds,
     );
     take_handoff_lock(&locks, &config.engine).await?;
-    let result = match run(&config, &store, &plan, request).await {
+    let result = match under_lock(&config, &store, first.target, request).await {
         #[cfg(test)]
         Err(error) if error.is::<Crashed>() => return Err(error),
         result => result,
@@ -535,8 +751,59 @@ pub async fn hand_over_to_github(
     if let Err(error) = locks.release_unleased(HANDOFF_LOCK).await {
         log::error!("releasing the handoff lock of project {project_id}: {error}");
     }
-    let landed = result?;
+    let (plan, landed) = result?;
     Ok(HandoffOutcome::HandedOver { plan, landed })
+}
+
+/// The handoff under the hold and the lock: the plan read again (the first read came before
+/// them, and the local state may have changed since), then a fresh handoff or a resumed one.
+async fn under_lock(
+    config: &HandoffConfig,
+    store: &RemoteStore,
+    target: u64,
+    request: HandoffRequest,
+) -> Result<(HandoffPlan, String)> {
+    let plan = plan(config).await?;
+    if plan.target != target {
+        bail!(
+            "the project's definitions changed during the handoff (handoff {} instead of {target}); \
+             try again",
+            plan.target
+        );
+    }
+    let landed = match &plan.resume {
+        Some(landed) => resume(config, store, &plan, landed).await?,
+        None => run(config, store, &plan, request).await?,
+    };
+    Ok((plan, landed))
+}
+
+/// Finishes the handoff whose definitions change landed as main commit `landed`: pushes main
+/// (unless the remote has it), records the handoff ref and reopens.
+async fn resume(
+    config: &HandoffConfig,
+    store: &RemoteStore,
+    plan: &HandoffPlan,
+    landed: &str,
+) -> Result<String> {
+    let repository = &config.repo.location().repository;
+    let remote_main = remote_main_now(config).await?;
+    if let Some(remote) = &remote_main
+        && remote != landed
+        && !config
+            .repo
+            .git()
+            .is_ancestor(repository, remote, landed)
+            .await
+    {
+        return Err(HandoffRefused::MainDiverged {
+            local: landed.to_string(),
+            remote: remote.clone(),
+        }
+        .into());
+    }
+    confirm(config, store, plan, landed, remote_main.as_deref()).await?;
+    Ok(landed.to_string())
 }
 
 /// A test's crash right after the export: nothing more runs and nothing is released.
@@ -583,24 +850,53 @@ async fn run(
     }
 
     let landed = land_definitions(config, plan, request).await?;
-    let pushed = git
-        .push_branch_cas(
-            &repository,
-            &config.remote,
-            MAIN_BRANCH,
-            &landed,
-            remote_main.as_deref(),
-            config.executor.timer(config.network_timeout),
-        )
-        .await;
-    if let Err(failure) = pushed {
-        // A project whose landing pushes master to this remote already did.
-        if remote_main_now(config).await?.as_deref() != Some(landed.as_str()) {
-            return Err(anyhow!(
-                "the handoff landed as main commit {landed} here but pushing it to the remote \
-                 failed ({failure}); push main to {} and confirm the handoff",
-                config.remote
-            ));
+    confirm(config, store, plan, &landed, remote_main.as_deref()).await?;
+    Ok(landed)
+}
+
+/// Pushes main commit `landed` over `remote_main` (unless the remote has it already), records
+/// the handoff ref of the plan's target at it and reopens the project. A failure leaves the
+/// landing in place; running the handoff again resumes here.
+async fn confirm(
+    config: &HandoffConfig,
+    store: &RemoteStore,
+    plan: &HandoffPlan,
+    landed: &str,
+    remote_main: Option<&str>,
+) -> Result<()> {
+    if remote_main != Some(landed) {
+        #[cfg(test)]
+        let fault = config.faults.push_main.clone();
+        #[cfg(not(test))]
+        let fault: Option<PushFailure> = None;
+        let pushed = match fault {
+            Some(failure) => Err(failure),
+            None => {
+                config
+                    .repo
+                    .git()
+                    .push_branch_cas(
+                        &config.repo.location().repository,
+                        &config.remote,
+                        MAIN_BRANCH,
+                        landed,
+                        remote_main,
+                        config.executor.timer(config.network_timeout),
+                    )
+                    .await
+            }
+        };
+        if let Err(failure) = pushed {
+            // A project whose landing pushes master to this remote already did. Whether it did
+            // is best effort: the push's own failure is the one to explain.
+            let now = remote_main_now(config).await.ok().flatten();
+            if now.as_deref() != Some(landed) {
+                return Err(anyhow!(
+                    "the handoff landed as main commit {landed} here but pushing it to {} \
+                     failed ({failure}); run the handoff again to push main and confirm it",
+                    config.remote
+                ));
+            }
         }
     }
     record_handoff_ref(
@@ -608,16 +904,22 @@ async fn run(
         &config.executor,
         config.network_timeout,
         plan.target,
-        &landed,
+        landed,
     )
-    .await?;
+    .await
+    .with_context(|| {
+        format!(
+            "the handoff landed as main commit {landed} and the remote has it, but recording \
+             the handoff ref failed; run the handoff again to confirm it"
+        )
+    })?;
     if let Err(error) = (config.reopen)(&config.repo) {
         log::error!(
             "the authority of project {} is github now, but reopening it here failed: {error:#}",
             config.repo.location().id
         );
     }
-    Ok(landed)
+    Ok(())
 }
 
 /// The remote main, `None` when the remote has none.
@@ -796,34 +1098,47 @@ async fn land_definitions(
     let author = request.ctx.author.clone();
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let name = format!("handoff-{}-{}", plan.target, &suffix[..8]);
+    let now = request.now;
     let copy = repo
-        .create_working_copy(&name, "work/", &author, request.now)
+        .create_working_copy(&name, "work/", &author, now)
         .await?;
-    let project_file = copy.path.join("definitions").join("project.toml");
-    let text = std::fs::read_to_string(&project_file)
-        .with_context(|| format!("reading {}", project_file.display()))?;
-    std::fs::write(&project_file, with_authority(&text, &plan.authority)?)
-        .with_context(|| format!("writing {}", project_file.display()))?;
-    repo.git()
-        .commit_all(
-            &copy.path,
-            &handoff_message(plan.target),
-            &Identity::default(),
-        )
-        .await?;
-    let result = repo
-        .land_as_person(
-            &copy.change_id,
-            LandRequest {
-                meta: ChangeMeta::new(HANDOFF_SUBJECT, author),
-                mode: LandMode::Land,
-            },
-            request.ctx,
-            request.now,
-        )
-        .await?;
-    match result {
-        LandingResult::Landed { commit } => Ok(commit),
-        other => bail!("the definitions change of the handoff did not land: {other:?}"),
+    let landed = async {
+        let project_file = copy.path.join("definitions").join("project.toml");
+        let text = std::fs::read_to_string(&project_file)
+            .with_context(|| format!("reading {}", project_file.display()))?;
+        std::fs::write(&project_file, with_authority(&text, &plan.authority)?)
+            .with_context(|| format!("writing {}", project_file.display()))?;
+        repo.git()
+            .commit_all(
+                &copy.path,
+                &handoff_message(plan.target),
+                &Identity::default(),
+            )
+            .await?;
+        let result = repo
+            .land_as_person(
+                &copy.change_id,
+                LandRequest {
+                    meta: ChangeMeta::new(HANDOFF_SUBJECT, author),
+                    mode: LandMode::Land,
+                },
+                request.ctx,
+                now,
+            )
+            .await?;
+        match result {
+            LandingResult::Landed { commit } => Ok(commit),
+            other => bail!("the definitions change of the handoff did not land: {other:?}"),
+        }
     }
+    .await;
+    if landed.is_err()
+        && let Err(error) = repo.abandon_now(&copy.change_id, now).await
+    {
+        log::error!(
+            "removing the working copy {} of a handoff that did not land: {error:?}",
+            copy.change_id
+        );
+    }
+    landed
 }
