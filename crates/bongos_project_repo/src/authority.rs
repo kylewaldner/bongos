@@ -625,7 +625,43 @@ impl HandoffSide for LocalHandoff {
     }
 }
 
+/// A handle on a project that does not keep its landing machinery alive: what the project's own
+/// authority system may keep (an [`AfterRefresh`] hook of its cache, say) without holding the
+/// project open after its last [`ProjectRepo`] is dropped.
+#[derive(Clone)]
+pub struct WeakProjectRepo {
+    location: crate::Location,
+    git: crate::Git,
+    state: Option<crate::StateHandle>,
+    engine: std::sync::Weak<crate::landing_queue::Engine>,
+    sink: Arc<parking_lot::RwLock<Option<Arc<dyn crate::StateSink>>>>,
+}
+
+impl WeakProjectRepo {
+    /// The project, while a [`ProjectRepo`] of it is still alive.
+    pub fn upgrade(&self) -> Option<ProjectRepo> {
+        Some(ProjectRepo {
+            location: self.location.clone(),
+            git: self.git.clone(),
+            state: self.state.clone(),
+            engine: self.engine.upgrade()?,
+            sink: self.sink.clone(),
+        })
+    }
+}
+
 impl ProjectRepo {
+    /// A handle on the project that does not keep it alive.
+    pub fn downgrade(&self) -> WeakProjectRepo {
+        WeakProjectRepo {
+            location: self.location.clone(),
+            git: self.git.clone(),
+            state: self.state.clone(),
+            engine: Arc::downgrade(&self.engine),
+            sink: self.sink.clone(),
+        }
+    }
+
     /// The `[authority]` table of the verified definitions; the default (local) when the
     /// project file has none.
     pub fn authority_record(&self) -> Result<AuthorityRecord> {
