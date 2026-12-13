@@ -20,6 +20,7 @@ use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 
+use crate::dispatcher_tests::counts_tests::{profile, set_count};
 use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
     ClaimOutcome, ClaimRequest, Decided, LaneClaim, LanesAuthority, Skip, TaskClaim, adopted_owner,
@@ -48,6 +49,8 @@ pub(crate) struct FakeRemote {
     unreadable: Mutex<bool>,
     /// The next swap lands at once but its answer waits until the gate opens.
     gate: Mutex<Option<(BackgroundExecutor, oneshot::Receiver<()>)>>,
+    /// Every swap that only deletes (a release) fails as if the remote could not be reached.
+    refuse_releases: Mutex<bool>,
 }
 
 impl FakeRemote {
@@ -138,7 +141,9 @@ impl SharedState for FakeRemote {
         if let Some(hook) = hook {
             hook(self);
         }
-        if *self.unreachable.lock() {
+        if *self.unreachable.lock()
+            || (*self.refuse_releases.lock() && writes.iter().all(|write| write.body.is_none()))
+        {
             return Task::ready(Err(StateError::RemoteUnreachable(
                 "the remote did not answer".to_string(),
             )));
@@ -1286,11 +1291,16 @@ async fn a_lane_that_moves_to_the_next_task_leaves_no_claim_on_the_last(cx: &mut
     let _started = start(&harness, start_request(), cx).await;
     assert_eq!(harness.engine.job_tasks(), ["a"]);
 
+    // Every release fails: only the swap that takes `b` can delete `a`'s ref.
+    *remote.refuse_releases.lock() = true;
     harness.update_graph(|tasks| finish(tasks, "a"));
     harness.set_run("a", RunStatus::Succeeded, cx);
 
     assert_eq!(harness.engine.job_tasks(), ["a", "b"]);
-    assert!(task_claim(&remote, "a").is_none());
+    assert!(
+        task_claim(&remote, "a").is_none(),
+        "deleted by the claim of b"
+    );
     assert_eq!(task_claim(&remote, "b").unwrap().lane, build(1));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
@@ -1406,4 +1416,42 @@ async fn a_finished_task_turns_done_even_when_the_next_claim_cannot_be_made(
     cx.run_until_parked();
     assert_eq!(harness.engine.job_tasks(), ["a", "b"]);
     assert!(task_claim(&remote, "a").is_none());
+}
+
+#[gpui::test]
+async fn a_lane_that_resumes_its_released_stopped_task_claims_it_before_its_job(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let graph = PickGraph::new(vec![task("a"), task("b")], vec![leaf("a"), leaf("b")]);
+    let harness = remote_harness_of(&remote, graph, 2);
+    let profile = profile(&[("build", 2)], cx);
+    let _started = start(&harness, start_request(), cx).await;
+    let lane_of = |id: &str| harness.state().owners[&task(id)].lane.clone().unwrap();
+    assert_eq!(lane_of("b"), build(2));
+
+    // The count goes down to 1: build-2 stops after its job, its task stopped with it, and the
+    // claim of b is released.
+    set_count(&profile, "build", 1, cx);
+    harness.set_run("b", RunStatus::Succeeded, cx);
+    assert_eq!(
+        harness.state().owners[&task("b")].state,
+        OwnerState::Stopped
+    );
+    assert!(task_claim(&remote, "b").is_none(), "released");
+
+    // Raised again, build-2 resumes b: its claim is swapped before the job starts.
+    let open = gate_next_swap(&remote, cx);
+    set_count(&profile, "build", 2, cx);
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(2));
+    assert_eq!(
+        harness.engine.job_tasks(),
+        ["a", "b"],
+        "no job before the win"
+    );
+
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(harness.engine.job_tasks(), ["a", "b", "b"]);
+    assert_eq!(lane_of("b"), build(2));
 }

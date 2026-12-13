@@ -263,14 +263,23 @@ pub fn decide(
                 continue;
             }
         };
-        let take = || {
-            (
-                Decision::Writes(claim_writes(request, task, &key, keys, fresh)),
-                Decided::Take(task.clone()),
-            )
+        // A claim whose records cannot be written as TOML is skipped, never written empty.
+        let take = |skipped: &mut Vec<Skipped>| match claim_writes(request, task, &key, keys, fresh)
+        {
+            Ok(writes) => Some((Decision::Writes(writes), Decided::Take(task.clone()))),
+            Err(why) => {
+                skipped.push(Skipped {
+                    task: task.clone(),
+                    skip: Skip::Unreadable(why),
+                });
+                None
+            }
         };
         let Some(record) = fresh.get(&key) else {
-            return take();
+            match take(&mut skipped) {
+                Some(decided) => return decided,
+                None => continue,
+            }
         };
         let claim = match toml::from_str::<TaskClaim>(&record.body) {
             Ok(claim) => claim,
@@ -287,7 +296,10 @@ pub fn decide(
                 return (Decision::GiveUp, Decided::Adopt(task.clone()));
             }
             // The task names this lane but the lane's ref does not: write both again.
-            return take();
+            match take(&mut skipped) {
+                Some(decided) => return decided,
+                None => continue,
+            }
         }
         let owner_key = lane_key(&claim.engine, &claim.lane);
         let owner_holds = fresh
@@ -323,8 +335,8 @@ fn claim_writes(
     key: &RecordKey,
     keys: &BTreeSet<String>,
     fresh: &Fresh,
-) -> Vec<RecordWrite> {
-    let mut writes = take_writes(request, task, key, fresh);
+) -> Result<Vec<RecordWrite>, String> {
+    let mut writes = take_writes(request, task, key, fresh)?;
     if let Some(previous) = request.previous(fresh)
         && &previous != task
         && let Ok(previous_key) = task_key(&previous)
@@ -338,15 +350,16 @@ fn claim_writes(
             body: None,
         });
     }
-    writes
+    Ok(writes)
 }
 
+/// The writes of the task's ref and the lane's ref, or why a body cannot be written.
 fn take_writes(
     request: &ClaimRequest,
     task: &TaskId,
     key: &RecordKey,
     fresh: &Fresh,
-) -> Vec<RecordWrite> {
+) -> Result<Vec<RecordWrite>, String> {
     let own = request.lane_key();
     let task_body = TaskClaim {
         engine: request.engine.clone(),
@@ -357,18 +370,22 @@ fn take_writes(
         task: task.clone(),
         runs_on: request.runs_on.clone(),
     };
-    vec![
+    let written =
+        |what: &str, error: toml::ser::Error| format!("its {what} cannot be written: {error}");
+    let task_text = toml::to_string(&task_body).map_err(|error| written("owner record", error))?;
+    let lane_text = toml::to_string(&lane_body).map_err(|error| written("lane record", error))?;
+    Ok(vec![
         RecordWrite {
             key: key.clone(),
             expected: fresh.version(key),
-            body: Some(toml::to_string(&task_body).unwrap_or_default()),
+            body: Some(task_text),
         },
         RecordWrite {
             key: own.clone(),
             expected: fresh.version(&own),
-            body: Some(toml::to_string(&lane_body).unwrap_or_default()),
+            body: Some(lane_text),
         },
-    ]
+    ])
 }
 
 /// Claims the first candidate of `request` it can on `state`.

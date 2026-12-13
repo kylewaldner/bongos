@@ -1166,6 +1166,11 @@ pub(crate) struct Inner {
     /// claim is won or found by a recovery, removed only once a release answered. Each pass
     /// releases those its lanes do not hold ([`crate::remote_claims::held_claims`]), so at rest
     /// this set is exactly what the lanes hold.
+    ///
+    /// It lives in memory and is filled at start by reading the remote refs of the lanes the
+    /// store has and of the lanes owner records name, not by listing every ref: a claim of a
+    /// lane that left the store, whose owner record was cleared and whose release failed before
+    /// a restart, is not found again; it shows as a retained claim for a person to break.
     held: RefCell<BTreeSet<(TaskId, LaneId)>>,
 }
 
@@ -1187,16 +1192,16 @@ struct RemoteClaims {
     retry: RetryPolicy,
 }
 
-/// The owner change of `assignment` that gives `lane` a task it did not hold: the claim a
-/// remote authority must win first.
-fn claim_target(assignment: &Assignment, lane: &LaneId) -> Option<TaskId> {
+/// The task `lane` works on under `assignment`: the one an owner change gives it (taken,
+/// resumed or prepared ahead; a change to done gives nothing), else the one it already holds in
+/// `state`. Under a remote authority the lane must hold that task's claim before its job starts.
+fn lane_task(assignment: &Assignment, state: &LanesState, lane: &LaneId) -> Option<TaskId> {
     assignment
         .owner_change
         .iter()
-        .find(|change| {
-            change.lane.as_ref() == Some(lane) && change.from_lane.as_ref() != Some(lane)
-        })
+        .find(|change| change.lane.as_ref() == Some(lane) && change.to != OwnerState::Done)
         .map(|change| change.task.clone())
+        .or_else(|| held_task(state, lane).map(|(task, _)| task.clone()))
 }
 
 /// A job whose records are committed and whose run is still to start.
@@ -1816,8 +1821,13 @@ impl Dispatcher {
             PickOutcome::Assign(assignment) => {
                 // `runs_on` is set only when claims go to a remote authority.
                 if let Some(runs_on) = runs_on {
-                    if let Some(task) = claim_target(&assignment, lane)
+                    // The lane works on a task only while it holds that task's claim on the
+                    // remote: a task it takes, and one of its own it resumes (stopped or ahead)
+                    // after its claim was released, are claimed first. A claim whose release is
+                    // in flight is not held.
+                    if let Some(task) = lane_task(&assignment, state, lane)
                         && self.0.claimed.borrow().get(lane) != Some(&task)
+                        && !self.holds_claim(&task, lane)
                     {
                         // The lane's own finished task turns done now: that never waits on the
                         // next claim, which may be deferred, declined or lost.
@@ -2112,6 +2122,17 @@ impl Dispatcher {
         }
     }
 
+    /// Whether this engine holds `lane`'s claim on `task` and no release of it is in flight.
+    fn holds_claim(&self, task: &TaskId, lane: &LaneId) -> bool {
+        self.0.held.borrow().contains(&(task.clone(), lane.clone()))
+            && !self
+                .0
+                .releasing
+                .borrow()
+                .iter()
+                .any(|(releasing, _)| releasing == task)
+    }
+
     /// The claims the lanes of `state` hold, by the picker's rules (see
     /// [`crate::remote_claims::held_claims`]).
     fn lanes_hold(&self, state: &LanesState) -> BTreeSet<(TaskId, LaneId)> {
@@ -2159,6 +2180,8 @@ impl Dispatcher {
 
     /// What a remote claim came to: a won claim is written to the store at the lane's next
     /// evaluation; otherwise the lane rests, idle or waiting, with the reason, and nothing starts.
+    /// A lane removed while its claim is in flight is never evaluated again, so its claim stays
+    /// on the remote for a person to break.
     fn claim_done(&self, request: &ClaimRequest, outcome: ClaimOutcome, cx: &mut App) {
         let lane = &request.lane;
         self.0.claims.borrow_mut().remove(lane);
