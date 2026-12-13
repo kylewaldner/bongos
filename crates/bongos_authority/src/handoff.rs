@@ -48,6 +48,14 @@
 //!
 //! One bongos process runs one handoff of a project to a remote at a time: a second call while
 //! one runs is refused ([`HandoffRefused::InProgress`]).
+//!
+//! The reverse, from github back to this machine, is [`hand_over_to_local`] (see [`to_local`]).
+
+mod to_local;
+
+pub use to_local::{
+    LocalHandoffOutcome, LocalHandoffPlan, TO_LOCAL_SUBJECT, hand_over_to_local, plan_to_local,
+};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -337,7 +345,15 @@ pub enum HandoffStep {
     PushMain,
     /// Record the handoff ref of the target handoff at the landed commit.
     RecordHandoff,
-    /// Reopen this machine as a participant of the github authority.
+    /// Fetch every record of the remote state at the current handoff.
+    Fetch,
+    /// Import the fetched records into `state.db`, the task claims adopted by this machine's
+    /// lanes.
+    Import { records: usize, claims: usize },
+    /// Close the remote state at the target handoff (`meta.closed`), so an engine still
+    /// writing at the old number is refused.
+    Close,
+    /// Reopen this machine under the new authority.
     Reopen,
     /// Release the lock and the hold.
     Release,
@@ -376,9 +392,12 @@ pub struct HandoffPlan {
 pub enum HandoffRefused {
     /// The project is not under the `local` authority.
     NotLocal { system: String },
+    /// The project is not under the `github` authority.
+    NotGithub { system: String },
     /// No remote was named.
     NoRemote,
-    /// Lanes run jobs: one line for each, naming it and where it runs.
+    /// Lanes run jobs (here, or under github on any engine): one line for each, naming it and
+    /// where it runs.
     WorkRunning { activity: Vec<String> },
     /// Another engine holds the `handoff` lock.
     LockHeld { holder: EngineId, age_seconds: u64 },
@@ -397,6 +416,11 @@ impl fmt::Display for HandoffRefused {
                 f,
                 "this project's authority is `{system}`; only a project under the local \
                  authority can be handed over to github"
+            ),
+            HandoffRefused::NotGithub { system } => write!(
+                f,
+                "this project's authority is `{system}`; only a project under the github \
+                 authority can be handed over to this machine"
             ),
             HandoffRefused::NoRemote => write!(f, "name the remote to hand the authority to"),
             HandoffRefused::WorkRunning { activity } => write!(
@@ -471,6 +495,13 @@ pub(crate) struct HandoffFaults {
     pub(crate) push_main: Option<PushFailure>,
     /// Recording the handoff ref fails, without reaching the remote.
     pub(crate) record_handoff: bool,
+    /// Runs once the first plan of a handoff to the local authority is made, before the hold.
+    pub(crate) after_plan: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The process dies right after the import into `state.db` of a handoff to the local
+    /// authority: nothing more runs and nothing is released.
+    pub(crate) crash_after_import: bool,
+    /// The process dies right before a handoff to the local authority closes the remote state.
+    pub(crate) crash_before_close: bool,
 }
 
 impl HandoffConfig {
@@ -713,10 +744,12 @@ fn writer(repo: &ProjectRepo) -> Result<Arc<StateWriter>> {
 /// engine's lock is refused, naming it and its age as this engine sees it. An expired lock of
 /// another engine is refused too: as for every shared lock ([`crate::locks`]), only breaking it
 /// removes it, since the engine may still be handing over with a slow clock or network.
-pub(crate) async fn take_handoff_lock(locks: &RemoteLocks, engine: &EngineId) -> Result<()> {
-    let record = locks
-        .take_unleased(HANDOFF_LOCK, "hand the authority over to github")
-        .await?;
+pub(crate) async fn take_handoff_lock(
+    locks: &RemoteLocks,
+    engine: &EngineId,
+    purpose: &str,
+) -> Result<()> {
+    let record = locks.take_unleased(HANDOFF_LOCK, purpose).await?;
     if record.holder == *engine {
         return Ok(());
     }
@@ -790,7 +823,7 @@ pub async fn hand_over_to_github(
         config.lock_clock.clone(),
         config.lock_expiry_seconds,
     );
-    take_handoff_lock(&locks, &config.engine).await?;
+    take_handoff_lock(&locks, &config.engine, HANDOFF_SUBJECT).await?;
     let result = match under_lock(&config, &store, first.target, request).await {
         #[cfg(test)]
         Err(error) if error.is::<Crashed>() => return Err(error),
@@ -950,7 +983,12 @@ async fn run(
         return Err(Crashed.into());
     }
 
-    let landed = land_definitions(config, plan, request).await?;
+    let change = DefinitionsChange {
+        authority: &plan.authority,
+        target: plan.target,
+        subject: HANDOFF_SUBJECT,
+    };
+    let landed = land_definitions(config, change, request).await?;
     confirm(config, store, plan, &landed, remote_main.as_deref()).await?;
     Ok(landed)
 }
@@ -1187,21 +1225,35 @@ pub(crate) fn with_authority(project: &str, authority: &AuthorityRecord) -> Resu
 
 /// The commit message of the working copy's own commit, which carries the trailer the
 /// `protected-changes` check reads.
+#[cfg(test)]
 pub(crate) fn handoff_message(target: u64) -> String {
-    format!("{HANDOFF_SUBJECT}\n\n{HANDOFF_TRAILER}: {target}\n")
+    subject_message(HANDOFF_SUBJECT, target)
 }
 
-/// Lands the definitions change of `plan` through the local landing path, as the person of
-/// `request`; answers the landed commit.
+/// A commit message of `subject` with the trailer naming handoff `target`.
+fn subject_message(subject: &str, target: u64) -> String {
+    format!("{subject}\n\n{HANDOFF_TRAILER}: {target}\n")
+}
+
+/// The definitions change a handoff lands: `authority` at handoff `target`, under `subject`.
+struct DefinitionsChange<'a> {
+    authority: &'a AuthorityRecord,
+    target: u64,
+    subject: &'a str,
+}
+
+/// Lands `change` through the project's landing path (the local queue, or the remote main
+/// under the shared `landing` lock while the project's opened authority lands there), as the
+/// person of `request`; answers the landed commit.
 async fn land_definitions(
     config: &HandoffConfig,
-    plan: &HandoffPlan,
+    change: DefinitionsChange<'_>,
     request: HandoffRequest,
 ) -> Result<String> {
     let repo = &config.repo;
     let author = request.ctx.author.clone();
     let suffix = uuid::Uuid::new_v4().simple().to_string();
-    let name = format!("handoff-{}-{}", plan.target, &suffix[..8]);
+    let name = format!("handoff-{}-{}", change.target, &suffix[..8]);
     let now = request.now;
     let copy = repo
         .create_working_copy(&name, "work/", &author, now)
@@ -1210,12 +1262,12 @@ async fn land_definitions(
         let project_file = copy.path.join("definitions").join("project.toml");
         let text = std::fs::read_to_string(&project_file)
             .with_context(|| format!("reading {}", project_file.display()))?;
-        std::fs::write(&project_file, with_authority(&text, &plan.authority)?)
+        std::fs::write(&project_file, with_authority(&text, change.authority)?)
             .with_context(|| format!("writing {}", project_file.display()))?;
         repo.git()
             .commit_all(
                 &copy.path,
-                &handoff_message(plan.target),
+                &subject_message(change.subject, change.target),
                 &Identity::default(),
             )
             .await?;
@@ -1223,7 +1275,7 @@ async fn land_definitions(
             .land_as_person(
                 &copy.change_id,
                 LandRequest {
-                    meta: ChangeMeta::new(HANDOFF_SUBJECT, author),
+                    meta: ChangeMeta::new(change.subject, author),
                     mode: LandMode::Land,
                 },
                 request.ctx,

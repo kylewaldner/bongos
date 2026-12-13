@@ -81,16 +81,51 @@ pub trait RecordRoute: Send + Sync + 'static {
 
     /// The namespace and file of `key`; `None` for a record the cache does not keep.
     fn route(&self, key: &RecordKey) -> Option<(String, RelPathBuf)>;
+
+    /// The text of the file `key` is imported as, from the record's `body`: the body itself
+    /// unless the namespace's file layout wraps it.
+    fn file_text(&self, _key: &RecordKey, body: &str) -> Result<String> {
+        Ok(body.to_string())
+    }
 }
 
-/// The default route: a record of kind `queue`, `pool`, `trigger`, `inbox` or `lane` goes to
-/// the namespace of that kind's plural (`queues`, ...) as the file `<namespace>/<name>.toml`
-/// (`lanes/<engine>/<lane>.toml` for a lane). The meta, handoff and lock records are the
-/// engine's own, tasks live in the task table rather than in a `kv` namespace, and a ledger is
-/// a chain read with [`RemoteStore::read_ledger`], so none of those is cached.
+/// The default route, by the namespaces of the app's state exporters:
+///
+/// - a `queue` record is the file `queues/<name>.toml` of the `queues` exporter, its body as is;
+/// - a `trigger` record is an entry of the one file `triggers.toml` of the `triggers.toml`
+///   exporter: its body (a trigger's record) under `[trigger.<name>]`, without the marker of a
+///   firing in flight, one file per record (the exporter reads them all);
+/// - a `pool` or `inbox` record goes to the namespace of that kind's plural (`pools/<name>.toml`,
+///   `inbox/<name>.toml`), kept only where an exporter of that namespace is registered.
+///
+/// Lane and task records are claims, which lanes read fresh from the remote and never from the
+/// cache: the `lanes.toml` exporter keeps this machine's own owner and lane records, which a
+/// claim cannot stand for, so neither is cached (a handoff to the local authority adopts the
+/// claims, [`crate::handoff::hand_over_to_local`]). The meta, handoff and lock records are the
+/// engine's own, and a ledger is a chain read with [`RemoteStore::read_ledger`], so none of those
+/// is cached either.
 pub struct KindRoute;
 
-const KIND_NAMESPACES: &[&str] = &["queues", "pools", "triggers", "inbox", "lanes"];
+/// The namespace of the queues exporter.
+pub const QUEUES_NAMESPACE: &str = "queues";
+/// The namespace of the triggers exporter, and its one file.
+pub const TRIGGERS_NAMESPACE: &str = "triggers.toml";
+/// The table of the triggers file that holds each trigger's record by name.
+const TRIGGER_TABLE: &str = "trigger";
+
+const KIND_NAMESPACES: &[&str] = &[QUEUES_NAMESPACE, "pools", TRIGGERS_NAMESPACE, "inbox"];
+
+/// The text of the triggers file holding the record `body` of trigger `name` (a TOML table),
+/// without its `firing` marker.
+pub fn trigger_file_text(name: &str, body: &str) -> Result<String> {
+    let mut record: toml::Table = body
+        .parse()
+        .with_context(|| format!("the record of trigger {name} is not a table"))?;
+    record.remove("firing");
+    let triggers = toml::Table::from_iter([(name.to_string(), toml::Value::Table(record))]);
+    let file = toml::Table::from_iter([(TRIGGER_TABLE.to_string(), toml::Value::Table(triggers))]);
+    toml::to_string(&file).context("writing the triggers file")
+}
 
 impl RecordRoute for KindRoute {
     fn namespaces(&self) -> Vec<String> {
@@ -101,22 +136,27 @@ impl RecordRoute for KindRoute {
     }
 
     fn route(&self, key: &RecordKey) -> Option<(String, RelPathBuf)> {
-        let (namespace, name) = match key {
-            RecordKey::Queue(name) => ("queues", name.clone()),
-            RecordKey::Pool(name) => ("pools", name.clone()),
-            RecordKey::Trigger(name) => ("triggers", name.clone()),
-            RecordKey::Inbox(name) => ("inbox", name.clone()),
-            RecordKey::Lane { engine, lane } => ("lanes", format!("{engine}/{lane}")),
+        let (namespace, path) = match key {
+            RecordKey::Queue(name) => (QUEUES_NAMESPACE, format!("{QUEUES_NAMESPACE}/{name}.toml")),
+            RecordKey::Pool(name) => ("pools", format!("pools/{name}.toml")),
+            RecordKey::Trigger(_) => (TRIGGERS_NAMESPACE, TRIGGERS_NAMESPACE.to_string()),
+            RecordKey::Inbox(name) => ("inbox", format!("inbox/{name}.toml")),
             RecordKey::Meta
             | RecordKey::Task(_)
+            | RecordKey::Lane { .. }
             | RecordKey::Ledger(_)
             | RecordKey::Handoff(_)
             | RecordKey::Lock(_) => return None,
         };
-        let path = RelPath::unix(&format!("{namespace}/{name}.toml"))
-            .ok()?
-            .to_rel_path_buf();
+        let path = RelPath::unix(&path).ok()?.to_rel_path_buf();
         Some((namespace.to_string(), path))
+    }
+
+    fn file_text(&self, key: &RecordKey, body: &str) -> Result<String> {
+        match key {
+            RecordKey::Trigger(name) => trigger_file_text(name, body),
+            _ => Ok(body.to_string()),
+        }
     }
 }
 
@@ -425,11 +465,15 @@ impl Inner {
                 },
             );
         }
-        for (key, record) in records {
+        for (key, mut record) in records {
             let Some((namespace, path)) = config.route.route(&key) else {
                 continue;
             };
             if let Some(entry) = fetched.get_mut(&namespace) {
+                record.body = config
+                    .route
+                    .file_text(&key, &record.body)
+                    .with_context(|| format!("importing {} into the cache", key.ref_name()))?;
                 entry.records.insert(key.ref_name(), (key, path, record));
             }
         }

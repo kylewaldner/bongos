@@ -208,7 +208,7 @@ impl Fixture {
             hooks,
             reports,
             queues: RecordingExporter::new("queues", false),
-            triggers: RecordingExporter::new("triggers", fail),
+            triggers: RecordingExporter::new("triggers.toml", fail),
         }
     }
 
@@ -335,6 +335,9 @@ fn trigger(name: &str) -> RecordKey {
     RecordKey::Trigger(name.to_string())
 }
 
+/// The record of a trigger that fired at its first slot, with a firing in flight.
+const FIRED: &str = "last_slot = \"slot-1\"\n\n[firing]\nrun = \"run-1\"\n";
+
 fn text(body: &str) -> Option<toml::Value> {
     Some(toml::Value::String(body.to_string()))
 }
@@ -361,15 +364,18 @@ async fn a_refresh_imports_what_changed_and_shows_its_age(cx: &mut TestAppContex
     let mut fixture = Fixture::new();
     fixture.put(&RecordKey::Meta, "meta");
     let q1 = fixture.put(&queue("q1"), "first");
-    fixture.put(&trigger("t1"), "fired");
+    fixture.put(&trigger("t1"), FIRED);
     let cache = fixture.cache(cx);
 
     let refreshed = cache.refresh().await.unwrap();
     assert_eq!(refreshed.at, START);
-    assert_eq!(refreshed.namespaces, ["queues", "triggers"]);
+    assert_eq!(refreshed.namespaces, ["queues", "triggers.toml"]);
     assert_eq!(refreshed.changed, [queue("q1"), trigger("t1")]);
     assert_eq!(fixture.kv("queues", "queues/q1.toml"), text("first"));
-    assert_eq!(fixture.kv("triggers", "triggers/t1.toml"), text("fired"));
+    assert_eq!(
+        fixture.kv("triggers.toml", "triggers.toml"),
+        text("[trigger.t1]\nlast_slot = \"slot-1\"\n")
+    );
     let mark = cache.fetched("queues").unwrap();
     assert_eq!(mark.handoff, 1);
     assert_eq!(mark.at, START);
@@ -379,7 +385,7 @@ async fn a_refresh_imports_what_changed_and_shows_its_age(cx: &mut TestAppContex
     );
     assert_eq!(
         fixture.stored_marks(),
-        [fetched_key("queues"), fetched_key("triggers")]
+        [fetched_key("queues"), fetched_key("triggers.toml")]
     );
     // The hooks ran once, after the import, with what changed.
     assert_eq!(
@@ -472,7 +478,7 @@ async fn a_failed_import_writes_no_mark_imports_nothing_and_runs_no_hook(cx: &mu
     let fixture = Fixture::with_failing_triggers(true);
     fixture.put(&RecordKey::Meta, "meta");
     fixture.put(&queue("q1"), "first");
-    fixture.put(&trigger("t1"), "fired");
+    fixture.put(&trigger("t1"), FIRED);
     fixture
         .writer
         .transact(|tx| tx.kv("queues").put("before", toml::Value::Integer(1)))
@@ -481,7 +487,7 @@ async fn a_failed_import_writes_no_mark_imports_nothing_and_runs_no_hook(cx: &mu
 
     let error = cache.refresh().await.unwrap_err();
     assert!(
-        format!("{error:#}").contains("the triggers files cannot be read"),
+        format!("{error:#}").contains("the triggers.toml files cannot be read"),
         "{error:#}"
     );
     // The queues were imported first in the same transaction, and rolled back with it.
@@ -522,23 +528,25 @@ async fn a_fetched_mark_of_an_earlier_handoff_is_discarded_on_open(cx: &mut Test
         .transact(|tx| {
             tx.authority_kv()
                 .put(&fetched_key("queues"), toml::Value::try_from(&stale)?)?;
-            tx.authority_kv()
-                .put(&fetched_key("triggers"), toml::Value::try_from(&current)?)?;
+            tx.authority_kv().put(
+                &fetched_key("triggers.toml"),
+                toml::Value::try_from(&current)?,
+            )?;
             Ok(())
         })
         .unwrap();
 
     let cache = fixture.cache(cx);
     assert_eq!(cache.fetched("queues"), None);
-    assert_eq!(cache.fetched("triggers"), Some(current));
-    assert_eq!(fixture.stored_marks(), [fetched_key("triggers")]);
+    assert_eq!(cache.fetched("triggers.toml"), Some(current));
+    assert_eq!(fixture.stored_marks(), [fetched_key("triggers.toml")]);
     assert_eq!(
         cache.provenance("queues", START),
         Provenance::Cache { at: None }
     );
     // A mark read on open is never shown as remote before this cache fetched.
     assert_eq!(
-        cache.provenance("triggers", START - 19),
+        cache.provenance("triggers.toml", START - 19),
         Provenance::Cache {
             at: Some(START - 20)
         }
@@ -577,7 +585,7 @@ async fn a_namespace_with_no_mark_and_no_remote_records_is_cleared(cx: &mut Test
     let cache = fixture.cache(cx);
     assert_eq!(cache.fetched("queues"), None);
     let refreshed = cache.refresh().await.unwrap();
-    assert_eq!(refreshed.namespaces, ["queues", "triggers"]);
+    assert_eq!(refreshed.namespaces, ["queues", "triggers.toml"]);
     assert!(refreshed.changed.is_empty());
     assert_eq!(fixture.kv("queues", "queues/old.toml"), None);
     assert_eq!(
@@ -611,7 +619,7 @@ async fn an_unparseable_name_in_a_mark_counts_as_moved_and_does_not_fail(cx: &mu
 
     let cache = fixture.cache(cx);
     let refreshed = cache.refresh().await.unwrap();
-    assert_eq!(refreshed.namespaces, ["queues", "triggers"]);
+    assert_eq!(refreshed.namespaces, ["queues", "triggers.toml"]);
     assert_eq!(refreshed.changed, [queue("q1")]);
     assert_eq!(fixture.kv("queues", "queues/q1.toml"), text("first"));
     // The next refresh reads back a clean mark and imports nothing.
@@ -671,4 +679,84 @@ async fn the_auto_refresh_refreshes_on_each_tick_of_its_timer(cx: &mut TestAppCo
             .iter()
             .all(|interval| *interval == Duration::from_secs(60))
     );
+}
+
+/// Reads its files as the app's triggers exporter does: only the file `triggers.toml`, each
+/// trigger's record under its `trigger` table; keeps each record in its namespace by name.
+struct TriggersLayout;
+
+impl StateExporter for TriggersLayout {
+    fn namespace(&self) -> &str {
+        "triggers.toml"
+    }
+
+    fn export(&self, _read: &StateRead) -> Result<Vec<(RelPathBuf, String)>> {
+        Ok(Vec::new())
+    }
+
+    fn import(&self, tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> Result<()> {
+        tx.kv("triggers.toml").clear()?;
+        for (path, text) in files {
+            if path.as_unix_str() != "triggers.toml" {
+                bail!("{} is not a file of the triggers state", path.as_unix_str());
+            }
+            let mut table: toml::Table = text.parse()?;
+            let Some(toml::Value::Table(triggers)) = table.remove("trigger") else {
+                bail!("{text} has no trigger table");
+            };
+            if let Some(unknown) = table.keys().next() {
+                bail!("the triggers file has the unknown key `{unknown}`");
+            }
+            for (name, record) in triggers {
+                tx.kv("triggers.toml").put(&name, record)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// Retained (step 24, the mapping of the cache): trigger records reach the app's triggers
+// exporter (namespace `triggers.toml`) in its file layout, without a firing in flight, and the
+// lane and task claims are not cached.
+#[gpui::test]
+async fn triggers_are_imported_in_the_triggers_file_layout_and_claims_are_not_cached(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.put(&trigger("nightly"), FIRED);
+    fixture.put(&trigger("weekly"), "last_slot = \"slot-9\"\n");
+    let lane = RecordKey::Lane {
+        engine: EngineId::new("engine-b").unwrap(),
+        lane: "build-1".to_string(),
+    };
+    fixture.put(&lane, "task = \"l1\"\n");
+    fixture.put(
+        &RecordKey::Task("l1".to_string()),
+        "engine = \"engine-b\"\n",
+    );
+    let exporters: Vec<Arc<dyn StateExporter>> =
+        vec![fixture.queues.clone(), Arc::new(TriggersLayout)];
+    let cache = Cache::open(fixture.config(cx, 1).with_exporters(exporters)).unwrap();
+
+    let refreshed = cache.refresh().await.unwrap();
+
+    assert_eq!(refreshed.namespaces, ["queues", "triggers.toml"]);
+    assert_eq!(refreshed.changed, [trigger("nightly"), trigger("weekly")]);
+    let record = |name: &str| {
+        fixture
+            .kv("triggers.toml", name)
+            .and_then(|value| value.as_table().cloned())
+            .unwrap()
+    };
+    assert_eq!(record("nightly")["last_slot"].as_str(), Some("slot-1"));
+    assert!(!record("nightly").contains_key("firing"));
+    assert_eq!(record("weekly")["last_slot"].as_str(), Some("slot-9"));
+    assert_eq!(
+        cache.provenance("triggers.toml", START),
+        Provenance::Remote { at: START }
+    );
+    assert_eq!(cache.fetched("lanes"), None);
+    assert_eq!(cache.fetched("lanes.toml"), None);
 }
