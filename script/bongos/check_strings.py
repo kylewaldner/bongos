@@ -10,7 +10,7 @@ The word is case-insensitive `zed` not adjacent to [A-Za-z0-9_] (`Zed`, `zed::Qu
                    zed_actions, workspace and agent_ui (they become schema and action descriptions)
   assets/settings, assets/keymaps  *.json, every line
   shipped markdown assets/**/*.md, crates/*/builtin/**/*.md and every .md named in an include_str!
-Allowlist lines: `<path> <max> <kind>: <reason>`, kind one of permanent, service, queued-fix, pending-step-<N>.
+Allowlist lines: `<path> <max> <kind>: <reason>`, kind one of permanent, service or queued-fix.
 A file over its max or with hits and not listed fails; a lower count or a listed file without hits is reported only.
 """
 import os
@@ -20,7 +20,7 @@ import sys
 WORD = re.compile(r"(?<![A-Za-z0-9_])zed(?![A-Za-z0-9_])", re.IGNORECASE)
 DOC_CRATES = ("settings_content", "zed_actions", "workspace", "agent_ui")
 SKIP_DIRS = {"target", "tests", "test_data", "fixtures", "benches"}
-KIND = r"(?:permanent|service|queued-fix|pending-step-[0-9]+)"
+KIND = r"(?:permanent|service|queued-fix)"
 ALLOW_LINE = re.compile(r"^(\S+) ([0-9]+) (%s): (\S.*)$" % KIND)
 INCLUDE_MD = re.compile(r'include_str!\(\s*"([^"]+\.md)"')
 
@@ -176,8 +176,7 @@ def parse_allow(text):
             continue
         m = ALLOW_LINE.match(s)
         if not m:
-            errors.append("line %d needs '<path> <max> <kind>: <reason>' with kind permanent, service, queued-fix or "
-                          "pending-step-<N>: %s" % (k, s))
+            errors.append("line %d needs '<path> <max> <kind>: <reason>' with kind permanent, service or queued-fix: %s" % (k, s))
         elif m.group(1) in entries:
             errors.append("line %d lists %s twice" % (k, m.group(1)))
         else:
@@ -227,6 +226,8 @@ def self_test(fixtures):
     expect(len(errors) == 2, "reasonless entries are rejected (%s)" % errors)
     _, errors = parse_allow(fx("allow-unknown-kind.txt"))
     expect(len(errors) == 1, "unknown kind is rejected (%s)" % errors)
+    _, errors = parse_allow(fx("allow-pending-step.txt"))
+    expect(len(errors) == 1, "a pending-step kind is rejected (%s)" % errors)
     fails, notes = compare({"a": 2, "b": 1, "c": 1}, {"a": (1, "permanent", "r"), "b": (2, "service", "r"), "d": (1, "queued-fix", "r")})
     expect(len(fails) == 2 and len(notes) == 2, "compare semantics (%s %s)" % (fails, notes))
     for b in bad:

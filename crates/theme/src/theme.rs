@@ -330,11 +330,6 @@ impl GlobalTheme {
         cx.update_global::<Self, _>(|this, _| this.theme = theme);
     }
 
-    /// Updates the active icon theme.
-    pub fn update_icon_theme(cx: &mut App, icon_theme: Arc<IconTheme>) {
-        cx.update_global::<Self, _>(|this, _| this.icon_theme = icon_theme);
-    }
-
     /// Returns the active theme.
     pub fn theme(cx: &App) -> &Arc<Theme> {
         &cx.global::<Self>().theme

@@ -755,17 +755,6 @@ impl Render for ConfigurationView {
                             .color(Color::Muted),
                     )
                     .child(Label::new("bongos also supports OpenAI-compatible models.")),
-            )
-            .child(
-                Button::new("docs", "Learn More")
-                    .end_icon(
-                        Icon::new(IconName::ArrowUpRight)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .on_click(move |_, _window, cx| {
-                        cx.open_url("https://zed.dev/docs/ai/llm-providers#openai-api-compatible")
-                    }),
             );
 
         if self.load_credentials_task.is_some() {

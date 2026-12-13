@@ -472,23 +472,6 @@ impl ExtensionStore {
             })
     }
 
-    /// Returns the path to the icon theme file within an extension, if there is
-    /// an extension that provides the icon theme.
-    pub fn path_to_extension_icon_theme(
-        &self,
-        icon_theme_name: &str,
-    ) -> Option<(PathBuf, PathBuf)> {
-        let entry = self.extension_index.icon_themes.get(icon_theme_name)?;
-
-        let icon_theme_path = self
-            .extensions_dir()
-            .join(entry.extension.as_ref())
-            .join(&entry.path);
-        let icons_root_path = self.extensions_dir().join(entry.extension.as_ref());
-
-        Some((icon_theme_path, icons_root_path))
-    }
-
     pub fn uninstall_extension(
         &mut self,
         extension_id: Arc<str>,
