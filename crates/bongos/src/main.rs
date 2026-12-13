@@ -30,7 +30,7 @@ use agent_ui::AgentPanel;
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use cli::FORCE_CLI_MODE_ENV_VAR_NAME;
-use client::{Client, ProxySettings, UserStore};
+use client::{Client, UserStore};
 use collections::HashMap;
 use db::kvp::{GlobalKeyValueStore, KeyValueStore};
 use editor::Editor;
@@ -42,12 +42,10 @@ use git_ui::clone::clone_and_open;
 use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, UpdateGlobal as _};
 use gpui_platform;
 
-use gpui_tokio::Tokio;
 use language::LanguageRegistry;
 use project_panel::ProjectPanel;
 use prompt_store::PromptBuilder;
 use remote::RemoteConnectionOptions;
-use reqwest_client::ReqwestClient;
 
 use assets::Assets;
 use node_runtime::{NodeBinaryOptions, NodeRuntime};
@@ -234,6 +232,13 @@ fn main() {
             bongos_chat_model::channel::client::main(mode, rest);
         }
         process::exit(0);
+    }
+
+    // `bongos --slack <op> ...` is a chat agent's Slack bridge: it sends one request over the chat
+    // channel, prints the reply and exits, before any settings, logging, database or UI work.
+    #[cfg(not(target_os = "windows"))]
+    if let Some(words) = &args.slack {
+        process::exit(slack_bridge(words));
     }
 
     // `bongos --mcp-bridge` relays an agent's MCP stdio to the IDE's MCP socket, before any
@@ -552,14 +557,9 @@ fn main() {
         handle_keymap_file_changes(user_keymap_file_rx, user_keymap_watcher, cx);
 
         let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
-        let proxy_url = ProxySettings::get_global(cx).proxy_url();
-        let http = {
-            let _guard = Tokio::handle(cx).enter();
-
-            ReqwestClient::proxy_and_user_agent(proxy_url, &user_agent)
-                .expect("could not start HTTP client")
-        };
-        cx.set_http_client(Arc::new(bongos_net::GuardedHttpClient::new(Arc::new(http))));
+        let http =
+            engine_host::guarded_http_client(&user_agent, cx).expect("could not start HTTP client");
+        cx.set_http_client(http);
 
         <dyn Fs>::set_global(fs.clone(), cx);
         bongos_approvals::watch(cx);
@@ -707,6 +707,8 @@ fn main() {
         bongos_extensions::init(cx);
         bongos_linear::init(cx);
         bongos_linear::init_client(cx);
+        bongos_slack::init(cx);
+        bongos_slack::bridge_handler::install(&slack_bridge_program(), cx);
         bongos_notion::init(cx);
         bongos_notion::init_client(cx);
         bongos_workflow::init(cx);
@@ -837,6 +839,7 @@ fn main() {
         bongos_extensions::init_palette(cx);
         bongos_extensions::init_reconcile(cx);
         bongos_linear::init_palette(cx);
+        bongos_slack::init_palette(cx);
         bongos_notion::init_palette(cx);
         bongos_workflow::init_palette(cx);
         bongos_checks::init_palette(cx);
@@ -1805,6 +1808,51 @@ fn chat_channel_config() -> bongos_chat::ChannelConfig {
     bongos_chat::ChannelConfig { reporter }
 }
 
+/// `bongos --slack <op> ...`: sends the operation to the bongos that runs this chat, prints the
+/// answer and returns the exit status.
+#[cfg(not(target_os = "windows"))]
+fn slack_bridge(words: &[String]) -> i32 {
+    use bongos_chat_model::channel::report::ReplyError;
+    use bongos_chat_model::channel::request::{self, REPLY_WAIT, SendError};
+    use bongos_slack::model::bridge;
+
+    let (output, status) =
+        bridge::run_client(words, &|path| std::fs::read_to_string(path), &|body| {
+            request::send(
+                &|name| std::env::var(name).ok(),
+                bridge::KIND,
+                body,
+                REPLY_WAIT,
+            )
+            .map_err(|error| match error {
+                SendError::NoChannel => {
+                    "Not in a bongos chat: the chat channel is not in the environment".to_string()
+                }
+                SendError::Refused(ReplyError::UnknownRequest) => {
+                    "Slack is off in this bongos (slack.enabled)".to_string()
+                }
+                error => format!("Could not reach bongos: {error}"),
+            })
+        });
+    if status == 0 {
+        println!("{output}");
+    } else {
+        eprintln!("{output}");
+    }
+    status
+}
+
+/// How chat agents run the Slack bridge: this executable, then `--slack`.
+fn slack_bridge_program() -> Vec<String> {
+    match std::env::current_exe() {
+        Ok(exe) => vec![exe.to_string_lossy().into_owned()],
+        Err(error) => {
+            log::error!("slack: cannot find the bongos executable for chats: {error}");
+            Vec::new()
+        }
+    }
+}
+
 fn stdout_is_a_pty() -> bool {
     !*FORCE_CLI_MODE && io::stdout().is_terminal()
 }
@@ -1900,6 +1948,18 @@ struct Args {
         value_names = ["MODE", "ARGS"]
     )]
     chat_report: Option<Vec<String>>,
+
+    /// Runs one Slack operation for the chat agent this process runs in, over the chat channel
+    /// socket: `read`, `channels`, `post` or `post-status`. Takes every word after it.
+    #[cfg(not(target_os = "windows"))]
+    #[arg(
+        long,
+        hide = true,
+        num_args = 1..,
+        allow_hyphen_values = true,
+        value_names = ["OP", "ARGS"]
+    )]
+    slack: Option<Vec<String>>,
 
     /// Relays an agent's MCP stdio to the IDE's MCP server socket. The socket and token come from
     /// `BONGOS_MCP_SOCKET` and `BONGOS_MCP_TOKEN`.

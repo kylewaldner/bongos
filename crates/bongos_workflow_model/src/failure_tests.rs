@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 44] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 46] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -43,6 +43,8 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 44] = [
     (InterruptedNotResumed, "interrupted and not resumed", Task),
     (FailureEndReached, "failure end reached", Task),
     (CheckNoVerdict, "check had no verdict", Environment),
+    (ServiceUnavailable, "service unavailable", Task),
+    (PostNotSent, "post not sent", Task),
     (SandboxRequired, "needs an answer: no OS sandbox", Task),
     (SandboxRefused, "refused: no OS sandbox", Task),
     (GraphEditRefused, "graph edit refused", Task),
@@ -97,6 +99,8 @@ fn every_variant_is_named(reason: FailureReason) {
         | InterruptedNotResumed
         | FailureEndReached
         | CheckNoVerdict
+        | ServiceUnavailable
+        | PostNotSent
         | SandboxRequired
         | SandboxRefused
         | GraphEditRefused
@@ -172,7 +176,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 44);
+    assert_eq!(FailureReason::ALL.len(), 46);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -192,6 +196,8 @@ fn serde_names_are_stable_and_distinct() {
         ),
         (InterruptedNotResumed, "interrupted_not_resumed"),
         (CheckNoVerdict, "check_no_verdict"),
+        (ServiceUnavailable, "service_unavailable"),
+        (PostNotSent, "post_not_sent"),
         (SandboxRequired, "sandbox_required"),
         (SandboxRefused, "sandbox_refused"),
         (GraphEditRefused, "graph_edit_refused"),
@@ -213,6 +219,12 @@ fn failure_records_round_trip() {
     let json = serde_json::to_string(&failure).unwrap();
     assert_eq!(serde_json::from_str::<Failure>(&json).unwrap(), failure);
     assert_eq!(Failure::new(TurnCapHit, None, "").class, Task);
+}
+
+#[test]
+fn a_post_not_sent_is_never_retried_and_a_service_unavailable_is() {
+    assert!(!crate::scheduler::is_retried(PostNotSent));
+    assert!(crate::scheduler::is_retried(ServiceUnavailable));
 }
 
 #[test]

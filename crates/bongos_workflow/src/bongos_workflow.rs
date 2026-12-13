@@ -100,7 +100,7 @@ pub use remote::{
 pub use reports::{Deletions, UnattendedRules};
 pub use run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
 pub use runs_panel::{RunsPanel, init_panel};
-pub use runtime::{ProcessOutput, ProcessRequest};
+pub use runtime::{ProcessOutput, ProcessRequest, RunFacts};
 pub use settings::WorkflowsSettings;
 pub use start_preflight::{
     ProjectId, REFUSAL as PROFILE_REFUSAL, StartPreflight, StartPreflights, refusal_text,
@@ -209,6 +209,8 @@ mod settings_tests;
 mod shipped_review_tests;
 #[cfg(test)]
 mod shipped_tests;
+#[cfg(test)]
+mod start_gate_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]

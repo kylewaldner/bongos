@@ -144,6 +144,7 @@ const ANSWERS: &[(&str, Answer)] = &[
     ("workflow::Cancel", Answer::Toast),
     ("workflow::Approve", Answer::Toast),
     ("workflow::Revise", Answer::Toast),
+    ("workflow::CancelGate", Answer::Toast),
     ("workflow::AllowUnsandboxedOnce", Answer::Toast),
     ("workflow::RefuseUnsandboxed", Answer::Toast),
     ("workflow::OpenLogs", Answer::Toast),

@@ -45,6 +45,9 @@ pub mod workflow {
             RefuseUnsandboxed,
             /// Sends the open gate back with notes.
             Revise,
+            /// Cancels the step the run asks about before it starts; the step fails and is not
+            /// retried.
+            CancelGate,
             /// Opens the logs of the run.
             OpenLogs,
             /// Shows the runs of every task.
@@ -93,6 +96,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<workflow::AllowUnsandboxedOnce>(),
         TypeId::of::<workflow::RefuseUnsandboxed>(),
         TypeId::of::<workflow::Revise>(),
+        TypeId::of::<workflow::CancelGate>(),
         TypeId::of::<workflow::OpenLogs>(),
         TypeId::of::<workflow::ShowRuns>(),
         TypeId::of::<workflow::ShowRun>(),

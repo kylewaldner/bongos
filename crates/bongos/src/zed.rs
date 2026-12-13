@@ -97,6 +97,10 @@ mod server_keymap_tests;
 #[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]
+mod slack_keymap_tests;
+#[cfg(test)]
+mod slack_read_tests;
+#[cfg(test)]
 mod supervision_keymap_tests;
 #[cfg(test)]
 mod supervision_view_keymap_tests;
@@ -857,6 +861,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let work_focus = cx.new(bongos_work::FocusStatus::new);
         let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
+        let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
         let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
         #[cfg(unix)]
         bongos_mcp::register_workspace(workspace, cx);
@@ -888,6 +893,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_item(StatusSlot::Task, work_focus, window, cx);
             status_bar.add_item(StatusSlot::Workflow, workflow_status, window, cx);
             status_bar.add_item(StatusSlot::Suggest, suggest_status, window, cx);
+            status_bar.add_item(StatusSlot::Slack, slack_status, window, cx);
             #[cfg(unix)]
             status_bar.add_item(StatusSlot::Mcp, mcp_status, window, cx);
             status_bar.add_item(StatusSlot::PromptsMode, prompts_mode_line, window, cx);
@@ -4031,6 +4037,10 @@ mod tests {
                         StatusSlot::Suggest,
                     ),
                     (
+                        status_bar.slot_of_item::<bongos_slack::SlackStatusItem>(),
+                        StatusSlot::Slack,
+                    ),
+                    (
                         status_bar.slot_of_item::<bongos_prompts::PromptsModeLine>(),
                         StatusSlot::PromptsMode,
                     ),
@@ -6221,6 +6231,7 @@ mod tests {
                 "settings_profile_selector",
                 "setup",
                 "skill_creator",
+                "slack",
                 "snippets",
                 "stash_picker",
                 "supervision",

@@ -288,6 +288,10 @@ pub struct SettingsContent {
 
     /// Settings for the Linear sync of tasks.
     pub linear: Option<LinearSettingsContent>,
+
+    /// Settings for the Slack integration.
+    pub slack: Option<SlackSettingsContent>,
+
     /// Settings for the Notion sync of documents.
     pub notion: Option<NotionSettingsContent>,
     /// Settings for workflows: runs of node graphs on a task.
@@ -1812,6 +1816,19 @@ pub struct LinearSettingsContent {
     /// Whether the Linear sync is on. It is on by default, and a task that is not linked to
     /// Linear is never touched or requested. While it is off, bongos makes no request to Linear
     /// and every Linear command is hidden and only says "Linear sync is off (linear.enabled)".
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
+/// Settings for the Slack integration.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SlackSettingsContent {
+    /// Whether the Slack integration is on. It is on by default, and enabling it starts nothing
+    /// by itself: bongos makes no request to Slack until you connect and run a Slack command,
+    /// step or chat request. While it is off, bongos makes no request to Slack and every Slack
+    /// command is hidden.
     ///
     /// Default: true
     pub enabled: Option<bool>,

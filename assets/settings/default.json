@@ -2943,6 +2943,13 @@
     // (linear.enabled)".
     "enabled": true,
   },
+  "slack": {
+    // Whether the Slack integration is on. It is on by default, and enabling it starts
+    // nothing by itself: bongos makes no request to Slack until you connect and run a
+    // Slack command, step or chat request. While it is off, bongos makes no request to
+    // Slack and every Slack command is hidden.
+    "enabled": true,
+  },
   "notion": {
     // Whether the Notion sync is on. It is on by default, and nothing is requested from
     // Notion until you run a notion: command or add a Notion link. While it is off, bongos

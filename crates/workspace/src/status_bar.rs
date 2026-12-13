@@ -31,6 +31,7 @@ pub enum StatusSlot {
     Activity,
     Mcp,
     Suggest,
+    Slack,
     Diagnostics,
     Search,
     MergeConflict,
@@ -96,7 +97,7 @@ pub const TASK_MIN_WIDTH: Pixels = px(230.);
 pub const STATUS_DIVIDER_HEIGHT: Pixels = px(14.);
 
 impl StatusSlot {
-    pub const ALL: [StatusSlot; 29] = [
+    pub const ALL: [StatusSlot; 30] = [
         StatusSlot::LeftDock,
         StatusSlot::BottomDock,
         StatusSlot::NeedsYou,
@@ -113,6 +114,7 @@ impl StatusSlot {
         StatusSlot::Activity,
         StatusSlot::Mcp,
         StatusSlot::Suggest,
+        StatusSlot::Slack,
         StatusSlot::Diagnostics,
         StatusSlot::Search,
         StatusSlot::MergeConflict,
@@ -135,9 +137,9 @@ impl StatusSlot {
             NeedsYou | Inbox => StatusGroup::Attention,
             Task | Workflow | PromptsMode => StatusGroup::Task,
             KeyHint | ExtensionBuild | ExtensionOffer | KotlinServer | LanguageServer
-            | LspServers | Activity | Mcp | Suggest | Diagnostics | Search | MergeConflict
-            | FileName | VimMode | Toolchain | Encoding | LineEnding | EditPrediction
-            | ImageInfo => StatusGroup::System,
+            | LspServers | Activity | Mcp | Suggest | Slack | Diagnostics | Search
+            | MergeConflict | FileName | VimMode | Toolchain | Encoding | LineEnding
+            | EditPrediction | ImageInfo => StatusGroup::System,
             Position | Language | RightDock => StatusGroup::Place,
         }
     }
@@ -163,6 +165,7 @@ impl StatusSlot {
             Activity => "activity",
             Mcp => "mcp",
             Suggest => "suggest",
+            Slack => "slack",
             Diagnostics => "diagnostics",
             Search => "search",
             MergeConflict => "merge-conflict",
