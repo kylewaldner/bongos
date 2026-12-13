@@ -469,13 +469,15 @@ pub struct AdoptOnRefresh {
 
 impl AdoptOnRefresh {
     /// The hook adopting `repo`'s remote main, waiting for `landing`'s landings, and telling
-    /// `flips` what each adoption answered.
+    /// `flips` what each adoption answered. Writes are refused until the first adoption decided,
+    /// so none passes between the first good fetch and that adoption's check for a forged flip.
     pub fn new(
         repo: WeakProjectRepo,
         landing: LockLanding,
         executor: BackgroundExecutor,
         flips: FlipDetector,
     ) -> Self {
+        flips.await_first_check();
         AdoptOnRefresh {
             repo,
             landing,
@@ -514,8 +516,10 @@ impl AfterRefresh for AdoptOnRefresh {
             }
             let _here = here.lock_owned().await;
             let adopted = repo.adopt_fetched_remote_main().await;
-            if let Ok(Some(adoption)) = &adopted {
-                flips.observe(adoption);
+            match &adopted {
+                Ok(Some(adoption)) => flips.observe(adoption),
+                Ok(None) => flips.no_remote_main(),
+                Err(_) => {}
             }
             match adopted {
                 Ok(Some(Adoption::Held { at, commit })) => log::warn!(

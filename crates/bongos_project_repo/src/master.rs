@@ -409,8 +409,8 @@ impl ProjectRepo {
     /// parent of the first one that changes `[authority]` without the handoff ref of its new,
     /// higher handoff number (`state/v1/handoff/<n>`, fetched or local). Once that ref is
     /// recorded, adopting again goes on past it. A change that a later commit of the line
-    /// reverts (the remote main names the authority it replaced) is not the remote main's
-    /// authority change, and holds nothing. A remote main that is not a fast-forward of the
+    /// reverts (a later commit names the authority it replaced again) holds nothing, and a
+    /// confirmed handoff after it is adopted. A remote main that is not a fast-forward of the
     /// verified commit adopts nothing ([`Adoption::Rewritten`]). Runs under the landing lock; while
     /// another holds it, nothing is adopted now.
     pub async fn adopt_remote_main(
@@ -580,8 +580,10 @@ impl ProjectRepo {
 
     /// The last commit of the first-parent line from `verified` (exclusive) to `remote` that
     /// can be adopted, and the commit that stopped the walk: the first one that changes
-    /// `[authority]` without the handoff ref of its new, higher handoff number, unless the
-    /// remote main names the authority again that the change replaced (a reverted change).
+    /// `[authority]` without the handoff ref of its new, higher handoff number, unless a later
+    /// commit of the line names the authority again that the change replaced (a reverted
+    /// change). Each commit is compared with the last confirmed authority, so a confirmed
+    /// handoff after a reverted change is adopted.
     async fn adoptable_tip(
         &self,
         verified: &str,
@@ -612,34 +614,41 @@ impl ProjectRepo {
             .map(|(commit, text)| (commit.as_str(), AuthorityTable::read(text)))
             .collect();
         let recorded = self.recorded_handoffs().await?;
-        // The table the line's head names: a change the line reverts before its head is not
-        // the head's authority change, so it holds nothing.
-        let head = line
-            .last()
-            .and_then(|listed| tables.get(listed.id.as_str()));
         let mut tip = verified.to_string();
         // The table of the last confirmed authority, which each commit is compared with.
         let mut trusted: Option<&AuthorityTable> = None;
+        // The first unconfirmed change away from `trusted` (its parent, then itself), until a
+        // later commit names `trusted` again, which reverts it.
+        let mut pending: Option<(String, String)> = None;
         for listed in &line {
+            let held = |tip: String, commit: &str| match pending.clone() {
+                Some((parent, commit)) => (parent, Some(commit)),
+                None => (tip, Some(commit.to_string())),
+            };
             let Some(parent) = listed.parents.first() else {
-                return Ok((tip, Some(listed.id.clone())));
+                return Ok(held(tip, &listed.id));
             };
             let (Some(old), Some(new)) =
                 (tables.get(parent.as_str()), tables.get(listed.id.as_str()))
             else {
-                return Ok((tip, Some(listed.id.clone())));
+                return Ok(held(tip, &listed.id));
             };
             let base = *trusted.get_or_insert(old);
-            if base != new {
+            if base == new {
+                pending = None;
+            } else if pending.is_none() {
                 if new.confirmed_after(base, &recorded) {
                     trusted = Some(new);
-                } else if head != Some(base) {
-                    return Ok((parent.clone(), Some(listed.id.clone())));
+                } else {
+                    pending = Some((parent.clone(), listed.id.clone()));
                 }
             }
             tip = listed.id.clone();
         }
-        Ok((tip, None))
+        Ok(match pending {
+            Some((parent, commit)) => (parent, Some(commit)),
+            None => (tip, None),
+        })
     }
 
     /// The handoff numbers `commit` changes `[authority]` from and to (its first parent's, then
