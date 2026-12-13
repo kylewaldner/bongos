@@ -4,7 +4,7 @@
 # without), queued-fix (owned by a fix already queued).
 # An entry without a kind and a reason, or with an unknown kind, fails the check.
 assets/keymaps/specific-overrides.json 3 permanent: gpui's built-in zed::Unbind keeps its name
-assets/licenses.md 17 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
+assets/licenses.md 16 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
 assets/settings/default.json 5 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples name zed paths
 crates/acp_thread/src/mention.rs 28 permanent: the zed:/// mention URI scheme stored in saved threads
 crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id in saved threads, and test scopes named zed
