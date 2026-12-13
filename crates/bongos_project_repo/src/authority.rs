@@ -12,6 +12,7 @@ use anyhow::{Result, anyhow, bail};
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LOCAL, LockRecord, Provenance, RecordKey, RetryPolicy, UnixSeconds,
 };
+use bongos_project_repo_model::checks::LiveSource;
 use gpui::Task;
 use parking_lot::Mutex;
 
@@ -286,11 +287,78 @@ pub struct RemoteMain {
     _sealed: (),
 }
 
-/// Lands changes on a remote main.
+/// What a landing on a remote main needs from the authority: the shared `landing` lock, a fresh
+/// fetch of the remote main and the task refs, and a push of the main under a lease. The landing
+/// itself (rebase, checks, state, local main) is the project's; see `landing.rs`.
 pub trait RemoteLanding: Send + Sync + 'static {
-    /// Lands `commit`, the change `change_id`, on the remote main; answers the commit main
-    /// points at afterwards.
-    fn land(&self, main: &RemoteMain, change_id: &str, commit: &str) -> Task<Result<String>>;
+    /// Takes the shared `landing` lock for this engine, waiting up to `limit` while another
+    /// engine holds it (expired or not: only a break removes another engine's lock).
+    fn lock(&self, main: &RemoteMain, limit: Duration) -> Task<Result<RemoteLock, StateError>>;
+
+    /// Fetches the remote main and the task refs into the project's repository.
+    fn fetch(&self, main: &RemoteMain) -> Task<Result<FetchedMain, StateError>>;
+
+    /// Moves the remote main to `commit`, only while it still is `expected` (`None`: the remote
+    /// has no main). A remote main that moved meanwhile answers `StateError::Contention`.
+    fn push(
+        &self,
+        main: &RemoteMain,
+        commit: &str,
+        expected: Option<&str>,
+    ) -> Task<Result<(), StateError>>;
+
+    /// How often a landing whose lease was lost runs again from the fetch.
+    fn retry(&self) -> RetryPolicy;
+
+    /// Resolves once the pause before try `retries + 1` has passed.
+    fn pause(&self, retries: u32) -> Task<()>;
+}
+
+/// What taking the shared `landing` lock came to.
+pub enum RemoteLock {
+    /// This engine holds it until the guard is released or dropped.
+    Taken(RemoteLockGuard),
+    /// Another engine held it for the whole wait.
+    HeldBy(EngineId),
+}
+
+/// The shared `landing` lock while this engine holds it. [`RemoteLockGuard::release`] lets it go;
+/// a guard dropped without a release lets it go in the background, so no exit path keeps it.
+pub struct RemoteLockGuard {
+    release: Option<Box<dyn FnOnce() -> Task<()> + Send>>,
+}
+
+impl RemoteLockGuard {
+    /// A guard whose `release` lets the lock go; the task it answers tries again and reports its
+    /// own failure (the lock then stays held, as expiry never frees it).
+    pub fn new(release: impl FnOnce() -> Task<()> + Send + 'static) -> Self {
+        RemoteLockGuard {
+            release: Some(Box::new(release)),
+        }
+    }
+
+    /// Lets the lock go and waits until that is done.
+    pub async fn release(mut self) {
+        if let Some(release) = self.release.take() {
+            release().await;
+        }
+    }
+}
+
+impl Drop for RemoteLockGuard {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release().detach();
+        }
+    }
+}
+
+/// The remote main and the task refs as one fetch found them.
+pub struct FetchedMain {
+    /// The commit of the remote main, `None` when the remote has no main yet.
+    pub main: Option<String>,
+    /// What the fetched task refs say is started, for the landing checks.
+    pub live: Arc<dyn LiveSource>,
 }
 
 /// Locks shared between engines.
@@ -710,6 +778,19 @@ impl ProjectRepo {
     ) -> Result<Option<RemoteRestore>> {
         self.restore_from_authority_with(engine, settings, AuthoritySystems::global())
             .await
+    }
+
+    /// [`Self::restore_from_authority`] by the system this process already opened, as the host
+    /// of the project runs a window's restore; `None` when no system is open or the open one
+    /// restores from snapshots.
+    pub async fn restore_from_opened_authority(&self) -> Result<Option<RemoteRestore>> {
+        let Some(system) = self.opened_authority() else {
+            return Ok(None);
+        };
+        let Some(restore) = system.restore_from_remote() else {
+            return Ok(None);
+        };
+        restore.await.map(Some)
     }
 
     /// [`Self::restore_from_authority`] with `systems`.

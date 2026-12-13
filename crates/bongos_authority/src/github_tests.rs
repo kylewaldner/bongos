@@ -171,6 +171,7 @@ fn test_options(executor: BackgroundExecutor) -> GithubOptions {
         .collect();
     let clock = Arc::new(FixedClock(AtomicU64::new(START)));
     GithubOptions {
+        landing_timer: Arc::new(crate::cache::ExecutorTimer(executor.clone())),
         executor,
         clock: clock.clone(),
         lock_clock: clock,
@@ -851,7 +852,9 @@ async fn shared_writes_go_through_the_connection(cx: &mut TestAppContext) {
          this machine keeps a cache and can be off without stopping work."
     );
     assert!(!system.approvals_here());
-    assert!(matches!(system.landing(), LandingRoute::LocalQueue));
+    // `landing = "lock"` (the default) lands on the remote main.
+    assert!(matches!(system.landing(), LandingRoute::Remote(_)));
+    assert!(system.landing().remote_main().is_some());
     assert_eq!(system.provenance("queues"), Provenance::Cache { at: None });
     let SharedWrites::Remote(state) = system.shared() else {
         panic!("github writes the remote");
@@ -889,4 +892,28 @@ async fn shared_writes_go_through_the_connection(cx: &mut TestAppContext) {
     let taken: LockRecord = locks.take("landing", "land").await.unwrap();
     assert_eq!(taken.holder, engine());
     locks.release("landing").await.unwrap();
+}
+
+#[gpui::test]
+async fn a_changed_write_budget_reaches_an_opened_systems_connection(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.github();
+    let system = Arc::new(fixture.open(cx));
+    let opened = crate::github::OpenedSystems::new();
+    let as_system: Arc<dyn AuthoritySystem> = system.clone();
+    opened.add(&as_system);
+    drop(as_system);
+    assert_eq!(system.connection().max_writes_per_minute(), 6);
+
+    opened.settings_changed(&AuthoritySettings {
+        max_writes_per_minute: 9,
+        ..settings(true)
+    });
+    assert_eq!(system.connection().max_writes_per_minute(), 9);
+
+    // A system let go is no longer told.
+    drop(system);
+    opened.settings_changed(&settings(true));
 }

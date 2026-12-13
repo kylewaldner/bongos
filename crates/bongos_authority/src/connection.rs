@@ -343,6 +343,11 @@ impl ConnectionControl {
             .store(max_writes_per_minute.max(1), Ordering::SeqCst);
     }
 
+    /// The write budget now: how many remote writes may start in any sliding minute.
+    pub fn max_writes_per_minute(&self) -> u32 {
+        self.inner.budget.load(Ordering::SeqCst)
+    }
+
     async fn refresh_with(
         &self,
         cache: &Cache,
