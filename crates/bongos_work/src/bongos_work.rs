@@ -7,6 +7,9 @@ pub mod actions;
 mod approval_key_commands;
 mod approval_rows;
 mod artifacts;
+#[cfg(test)]
+mod authority_command_tests;
+mod authority_commands;
 mod backup_commands;
 mod blockers;
 mod changes;
