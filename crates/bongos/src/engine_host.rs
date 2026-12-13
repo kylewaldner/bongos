@@ -12,8 +12,8 @@
 //!
 //! `bongos --engine-host --checkout <path>` starts the same host from a checkout of the project's
 //! repository instead of a project id (see [`run_checkout`]). It exits with
-//! [`NOT_READY_EXIT_CODE`] (3), one line per missing thing on standard error, when the project
-//! cannot run under the authority its checkout's `main` names.
+//! [`checkout::NOT_READY_EXIT_CODE`] (3), one line per missing thing on standard error, when the
+//! project cannot run under the authority its checkout's `main` names.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,8 +21,8 @@ use std::{process, rc::Rc, sync::Arc};
 
 use anyhow::anyhow;
 use bongos_engine_host::checkout::{
-    self, CheckoutExit, CheckoutRequest, GitCheckoutReader, GitRemoteProbe, NOT_READY_EXIT_CODE,
-    REMOTE_PROBE_TIMEOUT, prepare_checkout,
+    self, CheckoutExit, CheckoutRequest, GitCheckoutReader, GitRemoteProbe, REMOTE_PROBE_TIMEOUT,
+    prepare_checkout,
 };
 use bongos_engine_host::{
     ClientOptions, EngineHostProcess, HostProcessOptions, ReadExit, ReadModes, ReadProject,
@@ -223,9 +223,9 @@ fn exit_checkout(exit: CheckoutExit) -> ! {
 
 /// `bongos --engine-host --checkout <path>`: starts the engine host of the project in the
 /// checkout at `checkout` and never returns. The checkout's `main` says the project's authority;
-/// what it lacks ends the process with [`NOT_READY_EXIT_CODE`] before any work is taken (see
-/// [`bongos_engine_host::checkout`]). `custom_data_dir` says the data directory was given with
-/// `--user-data-dir`.
+/// what it lacks ends the process with [`checkout::NOT_READY_EXIT_CODE`] before any work is
+/// taken (see [`bongos_engine_host::checkout`]). `custom_data_dir` says the data directory was
+/// given with `--user-data-dir`.
 pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
     let app_version = init_process();
     let git = match Git::locate() {
@@ -514,7 +514,8 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
 
 /// Opens the authority system of the project of a checkout (named `system` on its `main`) and
 /// asks it what this engine lacks; serves the project only when it lacks nothing, and otherwise
-/// exits with [`NOT_READY_EXIT_CODE`] and one line per missing thing, before any work is taken.
+/// exits with [`checkout::NOT_READY_EXIT_CODE`] and one line per missing thing, before any work
+/// is taken.
 fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &mut App) {
     let id = repo.location().id.clone();
     let not_ready = |exit: CheckoutExit| -> ! {
