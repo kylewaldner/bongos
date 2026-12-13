@@ -117,8 +117,8 @@ pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
 pub use landing::{
     ALREADY_LANDING, COMPATIBILITY_SAFE_LINE, COMPATIBILITY_STOP_LINE, DEFAULT_SECRET_PATTERNS,
     LANDED_ON_REMOTE, LANDING_ABANDONED, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest,
-    LandingEvent, LandingResult, MAIN_REF, MASTER_IS_SPLIT, RepoEvent, UNSAVED_EDITS,
-    WAITING_MASTER_SPLIT, parse_compatibility_line, take_compatibility_line,
+    LandingEvent, LandingResult, MAIN_DIVERGED, MAIN_REF, MASTER_IS_SPLIT, RepoEvent,
+    UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line, take_compatibility_line,
 };
 pub use landing_checks::{
     AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,

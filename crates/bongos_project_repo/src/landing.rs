@@ -80,6 +80,9 @@ pub const LANDING_LOCK_HELD_BY: &str = "landing lock held by";
 /// How a landing begins its answer when the remote main holds the change but this machine's
 /// state or main did not follow; the commit follows.
 pub const LANDED_ON_REMOTE: &str = "landed on the remote main as";
+/// How a landing on a remote main begins its refusal when the remote main does not descend from
+/// this machine's main.
+pub const MAIN_DIVERGED: &str = "the remote main does not hold this machine's main";
 
 /// The secret patterns a landing uses when no setting gives them (`default.json` has the same).
 pub const DEFAULT_SECRET_PATTERNS: [&str; 6] = [
@@ -1241,6 +1244,19 @@ impl ProjectRepo {
                     }));
                 }
             };
+            // The local main follows the remote one by a fast-forward only: a remote main that
+            // does not hold it would drop the commits only this machine has.
+            if let Some(fetched_main) = &fetched.main
+                && *fetched_main != old
+                && !self.git.is_ancestor(repository, &old, fetched_main).await
+            {
+                return Ok(RemoteStep::Ended(LandingResult::Refused {
+                    reasons: vec![format!(
+                        "{MAIN_DIVERGED} (this machine's main is {old}, the remote main is \
+                         {fetched_main}); bring the two together, then land again"
+                    )],
+                }));
+            }
             // A remote with no main yet takes this engine's main as its first.
             let remote_main = fetched.main.clone().unwrap_or_else(|| old.clone());
             if remote_main != based_on {

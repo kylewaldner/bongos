@@ -6,15 +6,17 @@ use std::time::Duration;
 use bongos_project_repo::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AuthorityOpen, AuthoritySettings,
     AuthoritySystem as _, AutomaticRule, ChangeState, CheckInput, CheckOutcome, CheckPhase, Git,
-    Identity, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest, LandingCheck,
-    LandingResult, Location, ProjectRepo, ProjectValueOverrides, RefSwap, RetryWaiter,
-    StateApplyHooks, StateError, StateHandle, StateStore, WorkingCopy,
+    Identity, LANDED_ON_REMOTE, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest,
+    LandingCheck, LandingResult, LandingRoute, Location, MAIN_DIVERGED, ProjectRepo,
+    ProjectValueOverrides, RefSwap, RemoteLock, RetryWaiter, StateApplyHooks, StateError,
+    StateHandle, StateStore, StateWriter, WorkingCopy,
 };
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, GITHUB, LandingPath, LockRecord, RecordKey, RetryPolicy, UnixSeconds,
 };
 use bongos_project_repo_model::{Author, ChangeMeta};
 use chrono::{DateTime, Utc};
+use futures::StreamExt as _;
 use futures::future::{BoxFuture, pending};
 use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
@@ -301,6 +303,7 @@ impl Remote {
 struct Engine {
     repo: ProjectRepo,
     system: Arc<GithubAuthority>,
+    writer: Arc<StateWriter>,
 }
 
 impl Engine {
@@ -332,8 +335,8 @@ impl Engine {
         let writer = Arc::new(
             StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap(),
         );
-        let repo =
-            ProjectRepo::new(location, remote.git.clone()).with_state(StateHandle::Writer(writer));
+        let repo = ProjectRepo::new(location, remote.git.clone())
+            .with_state(StateHandle::Writer(writer.clone()));
         repo.use_exporters(Vec::new());
         repo.use_value_overrides(Arc::new(ProjectValueOverrides::new()));
         repo.use_activity_sources(Vec::new());
@@ -386,7 +389,11 @@ impl Engine {
         repo.use_authority(system.clone());
         // The connection takes writes after its first good fetch.
         system.refresh().await.unwrap();
-        Engine { repo, system }
+        Engine {
+            repo,
+            system,
+            writer,
+        }
     }
 
     async fn change(&self, name: &str, files: &[(String, String)]) -> WorkingCopy {
@@ -697,5 +704,262 @@ async fn two_engines_landing_at_once_lose_no_commit(cx: &mut TestAppContext) {
     assert_eq!(main, top);
     assert_eq!(remote.parent(&top), below);
     assert_eq!(remote.parent(&below), remote.initial);
+    assert_eq!(remote.landing_lock(), None);
+}
+
+/// An in-queue check that runs `action` and passes.
+struct ActingCheck(Box<dyn Fn() + Send + Sync>);
+
+impl LandingCheck for ActingCheck {
+    fn name(&self) -> &str {
+        "acting-check"
+    }
+
+    fn phase(&self) -> CheckPhase {
+        CheckPhase::InQueue
+    }
+
+    fn run(&self, _input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
+        (self.0)();
+        Box::pin(futures::future::ready(CheckOutcome::Pass))
+    }
+}
+
+#[gpui::test]
+async fn a_failed_release_of_the_lock_is_tried_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let landing = engine.system.lock_landing();
+    landing.fail_next_release(StateError::RemoteUnreachable("injected".to_string()));
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let commit = landed(engine.land(&copy).await);
+
+    assert_eq!(remote.main().as_deref(), Some(commit.as_str()));
+    assert_eq!(
+        landing.release_failures_left(),
+        0,
+        "the failed release was made"
+    );
+    assert_eq!(
+        remote.landing_lock(),
+        None,
+        "the second try released the lock"
+    );
+}
+
+#[gpui::test]
+async fn a_lock_whose_release_keeps_failing_is_let_go_by_the_next_landing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let landing = engine.system.lock_landing();
+    // The first try and every retry the policy allows.
+    let tries = RetryPolicy::default().max + 1;
+    for _ in 0..tries {
+        landing.fail_next_release(StateError::RemoteUnreachable("injected".to_string()));
+    }
+
+    let first = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    landed(engine.land(&first).await);
+    assert_eq!(landing.release_failures_left(), 0);
+    assert!(
+        remote.landing_lock().is_some(),
+        "the lock stays held after the last try"
+    );
+
+    let second = engine
+        .change("brown-heron-0002", &[new_task("beta", "b1")])
+        .await;
+    let commit = landed(engine.land(&second).await);
+    assert_eq!(remote.main().as_deref(), Some(commit.as_str()));
+    assert_eq!(remote.landing_lock(), None, "the next landing let it go");
+}
+
+#[gpui::test]
+async fn a_remote_main_that_does_not_hold_the_local_main_is_refused(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    // The remote main is rewritten to a history without this machine's main.
+    let rewritten = remote.run_in_seed(&[
+        "-c",
+        "user.name=someone",
+        "-c",
+        "user.email=someone@example.com",
+        "commit-tree",
+        &format!("{}^{{tree}}", remote.initial),
+        "-m",
+        "rewritten",
+    ]);
+    remote.run_in_seed(&[
+        "push",
+        "-q",
+        &remote.url(),
+        &format!("+{rewritten}:refs/heads/main"),
+    ]);
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let reasons = match engine.land(&copy).await {
+        LandingResult::Refused { reasons } => reasons,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.starts_with(MAIN_DIVERGED)),
+        "{reasons:?}"
+    );
+    assert_eq!(remote.main().as_deref(), Some(rewritten.as_str()));
+    assert_eq!(
+        engine.main().await,
+        remote.initial,
+        "no local commit is dropped"
+    );
+    assert_eq!(remote.landing_lock(), None);
+}
+
+#[gpui::test]
+async fn a_local_failure_after_the_push_reports_the_remote_landing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    // The change is abandoned here while its push is on its way, so this machine's state does
+    // not follow the remote main.
+    engine.system.lock_landing().before_push(Arc::new({
+        let writer = engine.writer.clone();
+        let change_id = copy.change_id.clone();
+        move || {
+            writer
+                .transact(|tx| {
+                    let mut row = tx.change(&change_id)?.unwrap();
+                    row.state = ChangeState::Abandoned;
+                    tx.set_change(&row)
+                })
+                .unwrap();
+        }
+    }));
+
+    let reason = match engine.land(&copy).await {
+        LandingResult::NoVerdict { reason } => reason,
+        other => panic!("expected no verdict, got {other:?}"),
+    };
+
+    let main = remote.main().unwrap();
+    assert_ne!(main, remote.initial, "the remote main holds the change");
+    assert!(
+        reason.starts_with(&format!("{LANDED_ON_REMOTE} {main}")),
+        "{reason}"
+    );
+    assert_eq!(engine.main().await, remote.initial);
+    assert_eq!(remote.landing_lock(), None);
+}
+
+#[gpui::test]
+async fn a_landing_that_errors_releases_the_lock(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    // The local main disappears during the checks, so the landing ends in an error.
+    let repository = engine.repo.location().repository.clone();
+    let git = remote.git.clone();
+    engine
+        .repo
+        .add_landing_check(Arc::new(ActingCheck(Box::new(move || {
+            futures::executor::block_on(
+                git.run(&repository, &["update-ref", "-d", "refs/heads/main"]),
+            )
+            .unwrap();
+        }))));
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let result = engine
+        .repo
+        .land_now(
+            &copy.change_id,
+            LandRequest {
+                meta: ChangeMeta::new("land it", author()),
+                mode: LandMode::Land,
+            },
+            now(),
+        )
+        .await;
+
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(remote.main().as_deref(), Some(remote.initial.as_str()));
+    assert_eq!(remote.landing_lock(), None, "the lock is released");
+}
+
+#[gpui::test]
+async fn a_dropped_lock_guard_releases_the_lock(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let landing = engine.system.lock_landing().clone();
+    let token = LandingRoute::Remote(Arc::new(landing.clone()))
+        .remote_main()
+        .unwrap();
+    let mut released = landing.releases();
+
+    let guard = match bongos_project_repo::RemoteLanding::lock(&landing, &token, QUEUE_LIMIT)
+        .await
+        .unwrap()
+    {
+        RemoteLock::Taken(guard) => guard,
+        RemoteLock::HeldBy(engine) => panic!("held by {engine}"),
+    };
+    assert!(remote.landing_lock().is_some());
+
+    drop(guard);
+    released.next().await.unwrap();
     assert_eq!(remote.landing_lock(), None);
 }
