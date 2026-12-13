@@ -1186,6 +1186,53 @@ async fn an_authority_change_without_a_handoff_ref_holds_the_adoption_at_its_par
 }
 
 #[gpui::test]
+async fn a_landing_whose_adoption_is_deferred_lands_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = Engine::open(
+        &remote,
+        "engine-a",
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    remote.commit(&[("documents/before.md", "before\n")], "before the flip");
+    let project = format!(
+        "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n\n[authority]\n\
+         system = \"github\"\nhandoff = 2\nremote = \"{}\"\nlanding = \"lock\"\n",
+        remote.url()
+    );
+    remote.commit(&[("project.toml", &project)], "hand the authority over");
+    let after = remote.commit(&[("documents/after.md", "after\n")], "after the flip");
+    remote.push_main(&after);
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+
+    // Another process holds this machine's landing lock, so the adoption is deferred.
+    let lock = std::fs::File::create(
+        engine
+            .repo
+            .location()
+            .state
+            .join(bongos_project_repo_model::layout::LANDING_LOCK_FILE),
+    )
+    .unwrap();
+    lock.try_lock().unwrap();
+
+    match engine.land(&copy).await {
+        LandingResult::NoVerdict { reason } => {
+            assert!(reason.contains("could not be adopted now"), "{reason}")
+        }
+        other => panic!("expected no verdict, got {other:?}"),
+    }
+    assert_eq!(remote.main().as_deref(), Some(after.as_str()));
+    assert_eq!(engine.main().await, remote.initial);
+    assert_eq!(engine.verified(), None);
+    drop(lock);
+}
+
+#[gpui::test]
 async fn a_landing_that_errors_releases_the_lock(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let remote = Remote::new();

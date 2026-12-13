@@ -1275,7 +1275,23 @@ impl ProjectRepo {
                             ),
                         }));
                     }
-                    Ok(_) => {}
+                    Ok(Adoption::Adopted { .. } | Adoption::Unchanged) => {}
+                    Ok(Adoption::Rewritten { main, verified }) => {
+                        return Ok(RemoteStep::Ended(LandingResult::Refused {
+                            reasons: vec![format!(
+                                "{MAIN_DIVERGED} (this machine's verified commit is {verified}, \
+                                 the main is {main}); bring the two together, then land again"
+                            )],
+                        }));
+                    }
+                    Ok(Adoption::Deferred { reason }) => {
+                        return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
+                            reason: format!(
+                                "the remote main {fetched_main} could not be adopted now \
+                                 ({reason}); land again"
+                            ),
+                        }));
+                    }
                     Err(error) => {
                         return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
                             reason: format!(
@@ -1285,6 +1301,17 @@ impl ProjectRepo {
                     }
                 }
                 old = self.shown_commit().await?.0;
+                // The landing moves local main from `old` to the pushed commit, so every commit
+                // between them must have been walked by the adoption: anything short of the
+                // fetched main lands nothing.
+                if old != *fetched_main {
+                    return Ok(RemoteStep::Ended(LandingResult::NoVerdict {
+                        reason: format!(
+                            "this machine's main is {old}, short of the remote main \
+                             {fetched_main} after adopting it; land again"
+                        ),
+                    }));
+                }
             }
             // A remote with no main yet takes this engine's main as its first.
             let remote_main = fetched.main.clone().unwrap_or_else(|| old.clone());
