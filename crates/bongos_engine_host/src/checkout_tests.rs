@@ -9,14 +9,14 @@ use bongos_project_repo::{
 use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
-use gpui::{Task, TestAppContext};
+use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use crate::checkout::{
     CHECKOUT_CACHES_DIR, CheckoutReader, CheckoutRequest, NEEDS_LOCATION_RECORD,
     NOT_READY_EXIT_CODE, RemoteProbe, check_readiness, checkout_cache_dir, parse_project_file,
-    prepare_checkout,
+    prepare_checkout, ready_then,
 };
 use crate::open_host_writer;
 
@@ -242,13 +242,23 @@ fn the_authority_comes_only_from_the_project_file() {
 }
 
 /// A `github` system that lacks `missing`; the rest is the local system's.
+/// With `hang`, its readiness never answers.
 struct Lacking {
     local: LocalAuthority,
     missing: Vec<Missing>,
+    hang: Option<BackgroundExecutor>,
 }
 
 impl Lacking {
     fn new(missing: Vec<Missing>) -> Arc<dyn AuthoritySystem> {
+        Self::build(missing, None)
+    }
+
+    fn hanging(executor: BackgroundExecutor) -> Arc<dyn AuthoritySystem> {
+        Self::build(Vec::new(), Some(executor))
+    }
+
+    fn build(missing: Vec<Missing>, hang: Option<BackgroundExecutor>) -> Arc<dyn AuthoritySystem> {
         let record = AuthorityRecord {
             system: "github".to_string(),
             remote: Some("origin".to_string()),
@@ -257,6 +267,7 @@ impl Lacking {
         Arc::new(Self {
             local: LocalAuthority::new(EngineId::new("engine-a").unwrap(), record),
             missing,
+            hang,
         })
     }
 }
@@ -295,7 +306,10 @@ impl AuthoritySystem for Lacking {
     }
 
     fn readiness(&self, _env: &EngineEnvironment) -> Task<Vec<Missing>> {
-        Task::ready(self.missing.clone())
+        match &self.hang {
+            Some(executor) => executor.spawn(futures::future::pending()),
+            None => Task::ready(self.missing.clone()),
+        }
     }
 
     fn refresh(&self) -> Task<Result<RefreshReport>> {
@@ -342,6 +356,107 @@ async fn a_system_that_lacks_nothing_lets_the_engine_start(_cx: &mut TestAppCont
     check_readiness("p-1", system, &EngineEnvironment::default())
         .await
         .unwrap();
+}
+
+#[gpui::test]
+async fn an_engine_that_lacks_something_never_serves(_cx: &mut TestAppContext) {
+    let system = Lacking::new(vec![Missing {
+        what: "no credential".to_string(),
+        fix: "give one".to_string(),
+    }]);
+    let mut served = 0;
+
+    let exit = ready_then(
+        "p-1",
+        system,
+        &EngineEnvironment::default(),
+        futures::future::pending(),
+        || served += 1,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(served, 0);
+    assert_eq!(exit.code, NOT_READY_EXIT_CODE);
+    assert_eq!(exit.lines.len(), 1);
+}
+
+#[gpui::test]
+async fn an_engine_that_lacks_nothing_serves_exactly_once(_cx: &mut TestAppContext) {
+    let mut served = 0;
+
+    ready_then(
+        "p-1",
+        Lacking::new(Vec::new()),
+        &EngineEnvironment::default(),
+        futures::future::pending(),
+        || served += 1,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(served, 1);
+}
+
+#[gpui::test]
+async fn readiness_that_never_answers_is_a_not_ready_exit_without_serving(cx: &mut TestAppContext) {
+    let mut served = 0;
+
+    let exit = ready_then(
+        "p-1",
+        Lacking::hanging(cx.executor()),
+        &EngineEnvironment::default(),
+        futures::future::ready(()),
+        || served += 1,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(served, 0);
+    assert_eq!(exit.code, NOT_READY_EXIT_CODE);
+    assert_eq!(exit.lines.len(), 1);
+    assert!(
+        exit.lines[0].starts_with("cannot run project p-1 under github authority: "),
+        "{exit:?}"
+    );
+    assert!(exit.lines[0].contains("did not say what"), "{exit:?}");
+}
+
+#[gpui::test]
+async fn a_local_record_of_another_repository_is_refused(_cx: &mut TestAppContext) {
+    let runner = Runner::new();
+    let elsewhere = runner.state_dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let recorded = Location {
+        id: "p-1".to_string(),
+        folder: elsewhere.clone(),
+        repository: elsewhere.clone(),
+        working_copies: runner.state_dir.join("wc"),
+        state: runner.state_dir.join("st"),
+        files: runner.state_dir.join("files"),
+        remote: None,
+        converted_from: None,
+    };
+    RepositoryLocations::load(&runner.request().machine_record())
+        .unwrap()
+        .record(recorded)
+        .unwrap();
+
+    let exit = prepare_checkout(
+        &runner.request(),
+        &FakeReader(LOCAL_PROJECT),
+        &FakeProbe::reachable(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(exit.code, NOT_READY_EXIT_CODE);
+    assert_eq!(exit.lines.len(), 1);
+    assert!(
+        exit.lines[0].starts_with("cannot run project p-1 under local authority: "),
+        "{exit:?}"
+    );
+    assert!(exit.lines[0].contains("not at the checkout"), "{exit:?}");
 }
 
 #[gpui::test]

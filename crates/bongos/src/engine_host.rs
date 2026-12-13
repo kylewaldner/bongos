@@ -477,6 +477,10 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
             .ok_or_else(|| anyhow!("the engine host opened {id} already"))
     });
     let id = project_id.to_string();
+    // Once the project is open and its readiness is being asked, readiness has its own bound
+    // (exit 3), so the open timeout below no longer applies.
+    let checking = Rc::new(std::cell::Cell::new(false));
+    let checking_set = checking.clone();
     let served = Rc::new(
         move |loaded: &Arc<bongos_project_repo::LoadedProject>, cx: &mut App| {
             let repo = loaded.repo().clone();
@@ -485,7 +489,10 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
             }
             match &checkout {
                 None => serve(repo, cx),
-                Some(system) => serve_when_ready(repo, system, cx),
+                Some(system) => {
+                    checking_set.set(true);
+                    serve_when_ready(repo, system, cx)
+                }
             }
         },
     );
@@ -496,7 +503,7 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
     let id = project_id.to_string();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(OPEN_TIMEOUT).await;
-        if !cx.update(|cx| EngineHostProcess::is_running(cx)) {
+        if !checking.get() && !cx.update(|cx| EngineHostProcess::is_running(cx)) {
             log::error!(
                 "{id} was not open after {}s; exiting",
                 OPEN_TIMEOUT.as_secs()
@@ -534,11 +541,15 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
     };
     let env = checkout::process_environment();
     cx.spawn(async move |cx| {
-        if let Err(exit) = checkout::check_readiness(&id, opened, &env).await {
+        let deadline = cx.background_executor().timer(checkout::READINESS_TIMEOUT);
+        let ready = checkout::ready_then(&id, opened, &env, deadline, || {
+            log::info!("{id} lacks nothing under its authority; serving it");
+            cx.update(|cx| serve(repo, cx))
+        })
+        .await;
+        if let Err(exit) = ready {
             not_ready(exit);
         }
-        log::info!("{id} lacks nothing under its authority; serving it");
-        cx.update(|cx| serve(repo, cx));
     })
     .detach();
 }

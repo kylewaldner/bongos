@@ -6,7 +6,7 @@
 //! on this machine: its [`Location`] is the checkout plus a cache directory under the state
 //! directory ([`checkout_cache_dir`]), made on first use. Under the local authority the state
 //! lives only on this machine, so the project must have a location record there; a checkout
-//! without one is refused.
+//! without one is refused, as is one whose record names another repository.
 //!
 //! Before the engine takes any work it asks the authority system what this engine lacks
 //! ([`check_readiness`]); anything missing ends the process with [`NOT_READY_EXIT_CODE`] and one
@@ -30,9 +30,6 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
 use crate::socket::project_hex;
-
-/// The flag that names the checkout, beside `--engine-host` with no project id.
-pub const CHECKOUT_FLAG: &str = "--checkout";
 
 /// The exit code of an engine that cannot run its project as the checkout says it must: the
 /// authority system lacks something, the remote cannot be reached, or a local project has no
@@ -257,6 +254,20 @@ pub async fn prepare_checkout(
                 ),
             )]));
         };
+        let recorded = std::fs::canonicalize(&location.repository)
+            .unwrap_or_else(|_| location.repository.clone());
+        if recorded != checkout {
+            return Err(CheckoutExit::not_ready(vec![not_ready_line(
+                &project_id,
+                LOCAL,
+                &format!(
+                    "{} records its repository at {}, not at the checkout {}",
+                    record.display(),
+                    location.repository.display(),
+                    checkout.display()
+                ),
+            )]));
+        }
         return Ok(PreparedCheckout {
             project_id,
             authority,
@@ -359,6 +370,37 @@ pub async fn check_readiness(
             })
             .collect(),
     ))
+}
+
+/// How long the authority system may take to say what this engine lacks.
+pub const READINESS_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Runs `on_ready` only after `system` says this engine lacks nothing to run project
+/// `project_id`, and never when it lacks something or does not answer before `deadline` ends
+/// (both a [`NOT_READY_EXIT_CODE`] exit). `deadline` is the bound of [`READINESS_TIMEOUT`].
+pub async fn ready_then<R>(
+    project_id: &str,
+    system: Arc<dyn AuthoritySystem>,
+    env: &EngineEnvironment,
+    deadline: impl std::future::Future<Output = ()>,
+    on_ready: impl FnOnce() -> R,
+) -> Result<R, CheckoutExit> {
+    let name = system.record().system.clone();
+    let readiness = std::pin::pin!(check_readiness(project_id, system, env));
+    let deadline = std::pin::pin!(deadline);
+    match futures::future::select(readiness, deadline).await {
+        futures::future::Either::Left((ready, _)) => ready.map(|()| on_ready()),
+        futures::future::Either::Right(((), _)) => {
+            Err(CheckoutExit::not_ready(vec![not_ready_line(
+                project_id,
+                &name,
+                &format!(
+                    "the authority system did not say what this engine lacks within {}s",
+                    READINESS_TIMEOUT.as_secs()
+                ),
+            )]))
+        }
+    }
 }
 
 /// The line an authority system that cannot be opened for project `project_id` ends with.
