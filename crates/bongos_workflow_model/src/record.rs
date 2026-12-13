@@ -256,6 +256,10 @@ pub enum Event {
     GateOpened {
         key: NodeKey,
         question: String,
+        /// A start gate of a built-in: only a person at a window may close it, only as is (no
+        /// edit, no revision), and the key's next start spends it. Absent in older logs.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        person_only: bool,
     },
     GateClosed {
         key: NodeKey,
@@ -1490,6 +1494,9 @@ pub struct ClosedGate {
     pub by: String,
     pub edit: Option<serde_json::Value>,
     pub comment: Option<String>,
+    /// Whether the gate it closed was a built-in's start gate (`person_only`). A static gate of
+    /// the node never counts such a close as its own.
+    pub person_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1566,6 +1573,8 @@ pub struct RunState {
     pub cost_usd: f64,
     /// Gates open now, with their question.
     pub open_gates: BTreeMap<NodeKey, String>,
+    /// The keys of `open_gates` whose gate is a built-in's start gate (`person_only`).
+    pub person_only_gates: BTreeSet<NodeKey>,
     pub closed_gates: Vec<ClosedGate>,
     pub merged: Vec<MergedBranch>,
     pub routes: Vec<TakenRoute>,
@@ -1583,11 +1592,13 @@ pub struct RunState {
     /// The definition revision in use: `None` until a `DefinitionReloaded`, meaning revision 0.
     pub definition_rev: Option<u32>,
     /// How the attempt ended. A failed end is not final: retry step reruns the failed key in the
-    /// same attempt, so a later `NodeStarted` or `DefinitionReloaded` clears it.
+    /// same attempt, so a later `NodeStarted`, `DefinitionReloaded` or `person_only` `GateOpened`
+    /// (a built-in's start gate standing for the rerun's start) clears it.
     pub ended: Option<(EndState, Option<Failure>)>,
     pub cancelled: bool,
-    /// For each key restarted by a retry step (the first `NodeStarted` after a failed `Ended`, or
-    /// after the `DefinitionReloaded` of a fresh retry), the number of failed finishes it had
+    /// For each key restarted by a retry step (the first `NodeStarted`, or `person_only`
+    /// `GateOpened` standing for one, after a failed `Ended` or after the `DefinitionReloaded` of
+    /// a fresh retry), the number of failed finishes it had
     /// then. Automatic retries count only the failures after it, so a retry step gives the node
     /// its full `retries` again.
     pub retry_floors: BTreeMap<NodeKey, usize>,
@@ -1955,7 +1966,8 @@ fn with_key(failure: &Option<Failure>) -> Option<Failure> {
 
 /// Rebuilds the run state from its events. Pure: the same events always give the same state.
 ///
-/// After a failed `Ended` every event still applies, and a `NodeStarted` (retry step) or
+/// After a failed `Ended` every event still applies, and a `NodeStarted` (retry step), a
+/// `person_only` `GateOpened` (a retry step of a built-in that asks before it starts) or a
 /// `DefinitionReloaded` (retry step fresh) makes the run live again; a `Cancelled` closes it.
 /// Once the attempt is over ([`RunState::is_over`]) only `NodeFinished` and `RepoMerged` still
 /// apply, so a try's cost and a merge that happened are never lost; the lifecycle stays as it
@@ -1974,6 +1986,7 @@ pub fn replay(events: &[Event]) -> RunState {
             }
             continue;
         }
+        // A built-in's start gate opened by a retry step stands for the start it holds back.
         // A start gate's wait on a retry step's key reopens a failed end as the start would have.
         // A verification process is no start of a node.
         if state.ended.is_some()
@@ -1982,15 +1995,34 @@ pub fn replay(events: &[Event]) -> RunState {
                 event,
                 Event::NodeStarted { .. }
                     | Event::DefinitionReloaded { .. }
+                    | Event::GateOpened {
+                        person_only: true,
+                        ..
+                    }
                     | Event::EnvWaitStarted { key: Some(_), .. }
             )
         {
             state.ended = None;
             retry_pending = true;
         }
-        if retry_pending
-            && let Event::NodeStarted { key, .. } | Event::EnvWaitStarted { key: Some(key), .. } =
-                event
+        // The rerun key's floor is set at its start, or at the start gate or environment wait
+        // that stands for it: the gate's approval must find the key with its retries given back,
+        // not failed again.
+        let rerun_key = match event {
+            Event::NodeStarted { key, .. }
+            | Event::GateOpened {
+                key,
+                person_only: true,
+                ..
+            }
+            | Event::EnvWaitStarted { key: Some(key), .. }
+                if retry_pending =>
+            {
+                Some(key)
+            }
+            _ => None,
+        };
+        if let Some(key) = rerun_key
             && !key.is_verify()
         {
             let failed = state
@@ -2004,6 +2036,39 @@ pub fn replay(events: &[Event]) -> RunState {
         apply(&mut state, event);
     }
     state
+}
+
+/// Whether the start gate of `key` asking exactly `question` is approved and not yet spent: the
+/// key's last `GateClosed` is `person`'s and closes a `person_only` `GateOpened` with that
+/// question, and no `NodeStarted` of the key came after it. A changed question, a close by
+/// anyone else or a start since all ask again.
+pub fn start_gate_approved(events: &[Event], key: &NodeKey, question: &str, person: &str) -> bool {
+    let mut asked: Option<&str> = None;
+    let mut approved = false;
+    for event in events {
+        match event {
+            Event::GateOpened {
+                key: opened,
+                question: text,
+                person_only,
+            } if opened == key => {
+                asked = person_only.then_some(text.as_str());
+                approved = false;
+            }
+            Event::GateClosed {
+                key: closed, by, ..
+            } if closed == key => {
+                approved = by == person && asked == Some(question);
+                asked = None;
+            }
+            Event::NodeStarted { key: started, .. } if started == key => {
+                asked = None;
+                approved = false;
+            }
+            _ => {}
+        }
+    }
+    approved
 }
 
 fn bump_pass(state: &mut RunState, node: &str, pass: u32) {
@@ -2090,6 +2155,10 @@ fn apply(state: &mut RunState, event: &Event) {
             state.judged = None;
             state.interrupted.remove(key);
             state.held.remove(key);
+            // A start spends the key's start gate: a cancelled one is recorded as a failed try.
+            if state.person_only_gates.remove(key) {
+                state.open_gates.remove(key);
+            }
             state.env_cleared.remove(key);
             state.replies.remove(key);
             state.questions.remove(key);
@@ -2148,8 +2217,21 @@ fn apply(state: &mut RunState, event: &Event) {
                 had_start,
             });
         }
-        Event::GateOpened { key, question } => {
+        Event::GateOpened {
+            key,
+            question,
+            person_only,
+        } => {
             state.open_gates.insert(key.clone(), question.clone());
+            if *person_only {
+                // It stands where the key's start would: a resume or a retry step that asked
+                // instead of starting leaves the key waiting on the gate, not interrupted or held.
+                state.interrupted.remove(key);
+                state.held.remove(key);
+                state.person_only_gates.insert(key.clone());
+            } else {
+                state.person_only_gates.remove(key);
+            }
         }
         Event::GateClosed {
             key,
@@ -2157,12 +2239,14 @@ fn apply(state: &mut RunState, event: &Event) {
             edit,
             comment,
         } => {
-            state.open_gates.remove(key);
+            let person_only =
+                state.open_gates.remove(key).is_some() && state.person_only_gates.remove(key);
             state.closed_gates.push(ClosedGate {
                 key: key.clone(),
                 by: by.clone(),
                 edit: edit.clone(),
                 comment: comment.clone(),
+                person_only,
             });
         }
         Event::BranchMerged { join, branch, sha } => state.merged.push(MergedBranch {

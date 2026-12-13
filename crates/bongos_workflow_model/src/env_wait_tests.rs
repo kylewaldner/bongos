@@ -203,6 +203,7 @@ fn attention_puts_a_person_first_then_the_environment() {
     events.push(Event::GateOpened {
         key: key("review"),
         question: "Ship it?".to_string(),
+        person_only: false,
     });
     assert_eq!(
         replay(&events).attention(),

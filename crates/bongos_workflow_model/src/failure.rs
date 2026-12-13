@@ -65,6 +65,12 @@ pub enum FailureReason {
     /// A checks node gave no verdict and the definition has no route for that. The run is held
     /// on the node rather than failed, so a resume reruns just that node.
     CheckNoVerdict,
+    /// A service a built-in step talks to could not be reached or refused for now (a network
+    /// error, a server error, a rate limit past its wait). Retried like any task failure.
+    ServiceUnavailable,
+    /// A built-in step's outward post did not go through or may not have. Never retried: a post
+    /// that may have been sent is not sent again.
+    PostNotSent,
     /// A program start found no OS sandbox and needs a person's answer before it may run
     /// unsandboxed. Internal: the runtime turns it into a question and never records it as a try.
     SandboxRequired,
@@ -120,7 +126,7 @@ pub enum FailureReason {
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 44] = [
+    pub const ALL: [FailureReason; 46] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -144,6 +150,8 @@ impl FailureReason {
         Self::InterruptedNotResumed,
         Self::FailureEndReached,
         Self::CheckNoVerdict,
+        Self::ServiceUnavailable,
+        Self::PostNotSent,
         Self::SandboxRequired,
         Self::SandboxRefused,
         Self::GraphEditRefused,
@@ -193,6 +201,8 @@ impl FailureReason {
             Self::InterruptedNotResumed => "interrupted and not resumed",
             Self::FailureEndReached => "failure end reached",
             Self::CheckNoVerdict => "check had no verdict",
+            Self::ServiceUnavailable => "service unavailable",
+            Self::PostNotSent => "post not sent",
             Self::SandboxRequired => "needs an answer: no OS sandbox",
             Self::SandboxRefused => crate::unsandboxed::REFUSED_TEXT,
             Self::GraphEditRefused => "graph edit refused",
@@ -249,6 +259,8 @@ impl FailureReason {
             | Self::GateCancelled
             | Self::InterruptedNotResumed
             | Self::FailureEndReached
+            | Self::ServiceUnavailable
+            | Self::PostNotSent
             | Self::GraphEditRefused
             | Self::PartlyMerged
             | Self::ClaimNotVerified

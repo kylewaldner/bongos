@@ -20,6 +20,8 @@ use crate::protocol::HostCommand;
 pub fn register_workflow(cx: &mut App) {
     HostCommands::serve_workflow(
         Rc::new(|verb, payload, peer, cx| {
+            // Only a window can speak for a person: a gate-closing verb from any other peer is
+            // refused on a built-in's start gate.
             let person = peer.may_attest_person();
             let payload = match serde_json::from_value::<WorkflowPayload>(payload) {
                 Ok(payload) => payload,

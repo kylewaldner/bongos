@@ -65,6 +65,7 @@ fn every_event() -> Vec<Event> {
         Event::GateOpened {
             key: plan.clone(),
             question: "Approve the plan?".to_string(),
+            person_only: false,
         },
         Event::GateClosed {
             key: plan.clone(),
@@ -440,6 +441,7 @@ fn replay_of_gates() {
         Event::GateOpened {
             key: plan.clone(),
             question: "Go?".to_string(),
+            person_only: false,
         },
     ]);
     assert_eq!(
@@ -451,6 +453,7 @@ fn replay_of_gates() {
         Event::GateOpened {
             key: plan.clone(),
             question: "Go?".to_string(),
+            person_only: false,
         },
         Event::GateClosed {
             key: plan,
@@ -1453,6 +1456,7 @@ fn ending_is_set_by_ending_and_cleared_only_by_ended() {
     events.push(Event::GateOpened {
         key: key("gate"),
         question: "ok?".to_string(),
+        person_only: false,
     });
     events.push(Event::GateClosed {
         key: key("gate"),
