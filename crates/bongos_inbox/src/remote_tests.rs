@@ -242,7 +242,7 @@ async fn a_failed_publish_stays_local_and_unmarked_until_the_next_try(cx: &mut T
     state.unreachable.store(1, Ordering::SeqCst);
 
     let first = inbox.publish().await.unwrap();
-    assert_eq!(first.failed, [id.clone()]);
+    assert_eq!(first.failed, [id.as_str()]);
     assert!(!first.complete);
     let marker = inbox.marker().unwrap();
     assert!(marker.items.is_empty() && !marker.complete);
@@ -250,7 +250,7 @@ async fn a_failed_publish_stays_local_and_unmarked_until_the_next_try(cx: &mut T
     assert_eq!(remote::local_items(&machine.root()).unwrap().len(), 1);
 
     let second = inbox.publish().await.unwrap();
-    assert_eq!(second.published, [id.clone()]);
+    assert_eq!(second.published, [id.as_str()]);
     assert!(second.complete);
     assert_eq!(state.body(&inbox_key(&id)).unwrap().origin, "pc-a");
     assert!(inbox.marker().unwrap().items.contains(&id));
@@ -268,7 +268,7 @@ async fn a_crash_between_the_write_and_the_mark_marks_without_a_duplicate(cx: &m
     let inbox = machine.inbox("pc-a", 1, &state, cx);
 
     let published = inbox.publish().await.unwrap();
-    assert_eq!(published.published, [id.clone()]);
+    assert_eq!(published.published, [id.as_str()]);
     assert!(published.complete);
     assert_eq!(state.swaps.load(Ordering::SeqCst), 0);
     assert_eq!(state.records.lock()[&inbox_key(&id)], before);
@@ -288,7 +288,7 @@ async fn a_marker_of_an_older_handoff_is_checked_again(cx: &mut TestAppContext) 
     let new = machine.inbox("pc-a", 2, &state, cx);
     assert!(!new.marker().unwrap().complete);
     let published = new.publish().await.unwrap();
-    assert_eq!(published.published, [id.clone()]);
+    assert_eq!(published.published, [id.as_str()]);
     let marker = new.marker().unwrap();
     assert_eq!(marker.handoff, 2);
     assert!(marker.complete);
@@ -325,10 +325,10 @@ async fn two_machines_publishing_one_id_make_one_record_and_a_note(cx: &mut Test
     }));
 
     let b_published = b_inbox.publish().await.unwrap();
-    assert_eq!(b_published.published, [id.clone()]);
+    assert_eq!(b_published.published, [id.as_str()]);
     assert_eq!(state.swaps.load(Ordering::SeqCst), 2);
     let a_published = a_inbox.publish().await.unwrap();
-    assert_eq!(a_published.published, [id.clone()]);
+    assert_eq!(a_published.published, [id.as_str()]);
 
     let record = state.body(&inbox_key(&id)).unwrap();
     assert_eq!(record.origin, "pc-a");
