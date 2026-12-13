@@ -194,14 +194,26 @@ pub fn page_of(
         .iter()
         .map(|share_box| (share_box.id.as_str(), share_box.label.as_str()))
         .collect();
-    let scene = scene.retitled(|scene_box| {
-        if scene_box.title.is_empty() {
-            return None;
-        }
-        labels
-            .get(scene_box.id.as_ref())
-            .map(|label| SharedString::from(label.to_string()))
-    });
+    let arrows: HashMap<&str, &str> = snapshot
+        .arrows
+        .iter()
+        .map(|arrow| (arrow.id.as_str(), arrow.label.as_str()))
+        .collect();
+    let scene = scene.retitled(
+        |scene_box| {
+            if scene_box.title.is_empty() {
+                return None;
+            }
+            labels
+                .get(scene_box.id.as_ref())
+                .map(|label| SharedString::from(label.to_string()))
+        },
+        |edge| {
+            arrows
+                .get(edge.id.as_ref())
+                .map(|label| SharedString::from(label.to_string()))
+        },
+    );
     let svg = svg_of_with(
         &scene,
         &decorations,

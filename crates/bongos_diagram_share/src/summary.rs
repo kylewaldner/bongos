@@ -45,6 +45,14 @@ pub fn render(snapshot: &SharedSnapshot, mode: &SummaryMode) -> String {
         });
     }
 
+    if !snapshot.arrows.is_empty() {
+        lines.push(String::new());
+        lines.push("Arrow labels".to_string());
+        for arrow in &snapshot.arrows {
+            lines.push(format!("- {}: {}", arrow.id, arrow.label));
+        }
+    }
+
     if !snapshot.boxes.is_empty() {
         lines.push(String::new());
         lines.push("Boxes".to_string());
@@ -124,7 +132,7 @@ fn short_commit(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::{NoteSection, ShareBinding, ShareBox, ShareNote};
+    use crate::snapshot::{NoteSection, ShareArrow, ShareBinding, ShareBox, ShareNote};
 
     fn binding(path: &str, start: u32, end: u32, url: Option<&str>) -> Option<ShareBinding> {
         Some(ShareBinding {
@@ -186,6 +194,10 @@ mod tests {
                     ],
                 },
             ],
+            arrows: vec![ShareArrow {
+                id: "e1".into(),
+                label: "on success".into(),
+            }],
         }
     }
 
@@ -209,6 +221,7 @@ mod tests {
             "  line two",
             "- b2: Why",
             "  because",
+            "- e1: on success",
             "- b2: Risk (agent)",
             "  agent wrote this",
         ] {

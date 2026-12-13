@@ -213,6 +213,16 @@ mod tests {
     }
 
     #[test]
+    fn only_a_box_takes_pointer_events_so_what_is_drawn_over_it_does_not_swallow_clicks() {
+        let html = render(&document());
+        let none = html.find("#bd-stage svg * { pointer-events: none; }").unwrap();
+        let box_rule = html
+            .find("#bd-stage svg rect.box[data-id] { pointer-events: all;")
+            .unwrap();
+        assert!(none < box_rule, "the box rule comes after the blanket one");
+    }
+
+    #[test]
     fn agent_sections_are_marked() {
         let html = render(&document());
         assert!(payload_of(&html).contains("\"agent\":true"));

@@ -2270,7 +2270,7 @@ They are also on the settings page under Diagrams.
 
 `C-c d e` exports the diagram in view (a review diagram too) as SVG, PNG or HTML: it asks for the format,
 for the whole diagram or the selection when something is selected, and for a path
-(`exports/<slug>.svg` or `.png` in the task directory first); a file that exists asks before it is
+(`exports/<slug>.svg`, `.png` or `.html` in the task directory first); a file that exists asks before it is
 replaced. The picture covers the boxes and arrows with a margin of 16 units, and a PNG is the SVG
 at `diagram.export_scale` times its size.
 

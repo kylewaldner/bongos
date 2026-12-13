@@ -12,6 +12,15 @@ pub struct SharedSnapshot {
     pub direction: String,
     pub boxes: Vec<ShareBox>,
     pub notes: Vec<ShareNote>,
+    /// The labeled arrows of the diagram; an arrow without a label is not listed.
+    pub arrows: Vec<ShareArrow>,
+}
+
+/// The text on one arrow of a shared diagram.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShareArrow {
+    pub id: String,
+    pub label: String,
 }
 
 /// One box of a shared diagram.

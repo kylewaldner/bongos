@@ -27,7 +27,7 @@ pub const NULL_MARK: &str = "\u{0}null:";
 
 /// In front of the key of an `extra` entry that holds a known key's value of a type the model
 /// cannot hold (a `published` that is not an object), written back as read.
-const RAW_MARK: &str = "\u{0}raw:";
+pub(crate) const RAW_MARK: &str = "\u{0}raw:";
 
 /// Declares an enum of known strings plus `Other(String)` for any other string, so a value written
 /// by a newer bongos or another tool survives a read and a write. It serializes as a plain string.

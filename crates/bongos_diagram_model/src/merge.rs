@@ -93,6 +93,23 @@ pub fn unattached_notes(diagram: &Diagram) -> Vec<String> {
     previous_unattached(diagram.bongos.as_ref())
 }
 
+/// Keeps the old diagram's publish record (`bongos.published`, also one the model cannot read,
+/// kept as written) in `result` when the new one has none, so a regenerated diagram is still
+/// the same published page.
+fn carry_published(old: &Diagram, result: &mut Diagram) {
+    let Some(old_meta) = old.bongos.as_ref() else {
+        return;
+    };
+    let raw_key = format!("{}published", crate::format::RAW_MARK);
+    let meta = result.bongos.get_or_insert_with(DiagramMeta::default);
+    if meta.published.is_none() && !meta.extra.contains_key(&raw_key) {
+        meta.published.clone_from(&old_meta.published);
+        if let Some(raw) = old_meta.extra.get(&raw_key) {
+            meta.extra.insert(raw_key, raw.clone());
+        }
+    }
+}
+
 /// The new diagram with the old one's work carried over. A new box that matches an old one takes
 /// its id (edges and parents follow), note path, pinned and collapsed values, and, when pinned, its
 /// place and size. The note of an old box with no match is returned and kept in the diagram's
@@ -100,6 +117,7 @@ pub fn unattached_notes(diagram: &Diagram) -> Vec<String> {
 pub fn merge(old: &Diagram, new: &Diagram) -> (Diagram, Orphans) {
     let matched = match_boxes(&old.nodes, &new.nodes);
     let mut result = new.clone();
+    carry_published(old, &mut result);
 
     // The final id of each new box: the old id when matched (the first box to claim it), else its
     // own unless a matched box takes it, then the first free `-2`, `-3`, ...

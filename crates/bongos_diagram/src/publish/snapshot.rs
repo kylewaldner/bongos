@@ -21,7 +21,7 @@ use bongos_diagram_model::merge::unattached_notes;
 use bongos_diagram_model::notes::{find_header, note_path};
 use bongos_diagram_model::{Diagram, Node, NodeRole};
 use bongos_diagram_share::snapshot::{
-    NoteSection, ShareBinding, ShareBox, ShareNote, SharedSnapshot,
+    NoteSection, ShareArrow, ShareBinding, ShareBox, ShareNote, SharedSnapshot,
 };
 use bongos_work_model::artifacts::{manifest_visibility, normalize};
 use bongos_work_model::layout::{ARTIFACTS_FILE, NOTES_DIR, TASK_FILE};
@@ -368,6 +368,15 @@ pub fn build(
             .map(|node| share_box(node, shared, rules))
             .collect(),
         notes: Vec::new(),
+        arrows: diagram
+            .edges
+            .iter()
+            .filter(|edge| !edge.label_text().is_empty())
+            .map(|edge| ShareArrow {
+                id: edge.id.clone(),
+                label: edge.label_text().to_string(),
+            })
+            .collect(),
     };
     match visibility {
         Visibility::HumanOnly => Err(Refusal::HumanOnly(snapshot)),

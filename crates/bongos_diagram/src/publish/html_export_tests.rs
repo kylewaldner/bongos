@@ -43,8 +43,9 @@ const SHARED: &str = "SENTINEL-SHARED-50aa";
 const HIDDEN: &str = "SENTINEL-HIDDEN-71cd";
 const STICKY: &str = "SENTINEL-STICKY-0e4b";
 const NAME: &str = "SENTINEL-NAME-9f21";
+/// The label of an arrow: it is on the canvas, so it is on the page and in the summary.
 const EDGE: &str = "SENTINEL-EDGE-3c8d";
-const PRIVATE: [&str; 4] = [HIDDEN, STICKY, NAME, EDGE];
+const PRIVATE: [&str; 3] = [HIDDEN, STICKY, NAME];
 const NS: &str = "http://www.w3.org/2000/svg";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const LINK: &str =
@@ -506,6 +507,7 @@ async fn export_shows_the_summary_then_writes_a_self_contained_page(cx: &mut Tes
     assert!(text.contains(SHARED), "{text}");
     assert!(text.contains(LINK), "{text}");
     assert!(leaked(&text).is_empty(), "{text}");
+    assert!(text.contains(EDGE), "{text}");
     assert!(modal_open(&mut open), "the confirmation is open");
     press("menu::SelectNext", open.cx);
     press("menu::Confirm", open.cx);
@@ -517,6 +519,11 @@ async fn export_shows_the_summary_then_writes_a_self_contained_page(cx: &mut Tes
     let payload = assert_self_contained(&html, &[LINK]);
     assert_eq!(payload.boxes.len(), 4);
     assert!(html.contains(SHARED));
+    let open_tag = "<script type=\"application/json\" id=\"bongos-data\">";
+    let data_at = html.find(open_tag).unwrap();
+    let data_end = data_at + html[data_at..].find("</script>").unwrap();
+    let drawn = format!("{}{}", &html[..data_at], &html[data_end..]);
+    assert!(drawn.contains(EDGE), "the arrow's label is drawn on the page");
     assert!(leaked(&html).is_empty(), "{:?}", leaked(&html));
     assert!(
         open.toasts

@@ -3,6 +3,8 @@ body { background: var(--bd-label-background); color: var(--bd-text); font: 14px
 #bd-stage { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
 #bd-stage.dragging { cursor: grabbing; }
 #bd-stage > svg { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; }
+#bd-stage svg * { pointer-events: none; }
+#bd-stage svg rect.box[data-id] { pointer-events: all; cursor: pointer; }
 rect.box[data-id] { cursor: pointer; }
 rect.box[data-id]:hover { stroke: var(--bd-selection); }
 rect.box[data-id]:focus, rect.box.selected { outline: none; stroke: var(--bd-selection); stroke-width: 2; }
