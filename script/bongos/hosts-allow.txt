@@ -42,7 +42,7 @@ script/bongos/check-hosts MINIDUMP_ENDPOINT
 # Stays: documented in the EDD (Hosts table).
 # CIMD_URL is an id sent to OAuth servers; bongos does not fetch it (Risk 7)
 crates/context_server/src/oauth.rs CIMD_URL
-crates/context_server/src/oauth.rs zed.dev
+crates/context_server/src/oauth.rs bongos.rocks
 
 # ACP registry and docs link (Question 2). The registry host is deliberately absent from the bongos_net block list, so
 # the guard passes requests to it; blocking it is one more entry in BLOCKED_HOSTS
@@ -71,7 +71,6 @@ crates/terminal/src/terminal.rs zed.dev
 crates/ui/src/components/button/button_link.rs zed.dev
 crates/ui/src/components/list/list_bullet_item.rs zed.dev
 crates/util/src/paths.rs zed.dev
-crates/bongos/Cargo.toml zed.dev
 crates/bongos/src/main.rs zed.dev
 
 # bongos never contacts bongos.rocks; the guard in the harness detects it
