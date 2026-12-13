@@ -95,6 +95,10 @@ struct TestHooks {
     before_push: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The answers of the next pushes, made instead of pushing.
     failures: Vec<StateError>,
+    /// The answers of the next releases of the lock, made instead of releasing.
+    release_failures: Vec<StateError>,
+    /// Told each time a release of the lock has ended, released or not.
+    released: Option<futures::channel::mpsc::UnboundedSender<()>>,
 }
 
 impl LockLanding {
@@ -119,6 +123,26 @@ impl LockLanding {
     #[cfg(test)]
     pub(crate) fn fail_next_push(&self, error: StateError) {
         self.inner.hooks.lock().failures.push(error);
+    }
+
+    /// Answers `error` to the next release of the lock instead of releasing it.
+    #[cfg(test)]
+    pub(crate) fn fail_next_release(&self, error: StateError) {
+        self.inner.hooks.lock().release_failures.push(error);
+    }
+
+    /// The releases still to be failed by [`LockLanding::fail_next_release`].
+    #[cfg(test)]
+    pub(crate) fn release_failures_left(&self) -> usize {
+        self.inner.hooks.lock().release_failures.len()
+    }
+
+    /// Tells the receiver each time a release of the lock has ended from now on.
+    #[cfg(test)]
+    pub(crate) fn releases(&self) -> futures::channel::mpsc::UnboundedReceiver<()> {
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
+        self.inner.hooks.lock().released = Some(sender);
+        receiver
     }
 }
 
@@ -183,18 +207,74 @@ impl Inner {
 
     /// The guard of the lock this engine took. The release does not go through the connection:
     /// a landing whose push failed (and so marked the remote unreachable) still lets the lock go
-    /// as soon as the remote answers, rather than leaving it to expire.
-    fn guard(&self, here: futures::lock::OwnedMutexGuard<()>) -> RemoteLockGuard {
-        let locks = self.config.locks.clone();
-        let executor = self.config.executor.clone();
+    /// as soon as the remote answers.
+    fn guard(self: &Arc<Self>, here: futures::lock::OwnedMutexGuard<()>) -> RemoteLockGuard {
+        let inner = self.clone();
         RemoteLockGuard::new(move || {
+            let executor = inner.config.executor.clone();
             executor.spawn(async move {
-                if let Err(error) = locks.release(LANDING_LOCK).await {
-                    log::warn!("releasing the landing lock failed, so it expires: {error}");
-                }
+                inner.release().await;
                 drop(here);
             })
         })
+    }
+
+    /// Lets the shared lock go, trying again with the authority's retry policy while the remote
+    /// does not answer or the lease is lost. Expiry never frees a lock (only a break removes
+    /// another engine's lock), so a lock still held at the end of the tries is an error: this
+    /// engine's next landing takes it again and lets it go, and until then the other engines
+    /// wait for it.
+    async fn release(&self) {
+        let policy = self.config.retry;
+        let waiter = &self.config.retry_waiter;
+        let mut retries = 0u32;
+        loop {
+            let error = match self.release_once().await {
+                // Released, or no longer there.
+                Ok(()) => break,
+                Err(error) => error,
+            };
+            if !matches!(
+                error,
+                StateError::RemoteUnreachable(_) | StateError::Contention { .. }
+            ) {
+                // Held by another engine now (broken and taken again), or refused for good.
+                log::error!("the landing lock could not be released: {error}");
+                break;
+            }
+            if policy.exhausted(retries) {
+                log::error!(
+                    "the landing lock stays held by this bongos ({}): releasing it failed {} \
+                     times, last with: {error}; the next landing here lets it go",
+                    self.config.engine,
+                    retries.saturating_add(1)
+                );
+                break;
+            }
+            waiter.wait(policy.delay(retries, waiter.jitter())).await;
+            retries += 1;
+        }
+        #[cfg(test)]
+        {
+            let released = self.hooks.lock().released.clone();
+            if let Some(released) = released {
+                released.unbounded_send(()).ok();
+            }
+        }
+    }
+
+    async fn release_once(&self) -> Result<(), StateError> {
+        #[cfg(test)]
+        {
+            let failure = {
+                let mut hooks = self.hooks.lock();
+                (!hooks.release_failures.is_empty()).then(|| hooks.release_failures.remove(0))
+            };
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
+        }
+        self.config.locks.release(LANDING_LOCK).await
     }
 
     async fn fetch(&self) -> Result<FetchedMain, StateError> {

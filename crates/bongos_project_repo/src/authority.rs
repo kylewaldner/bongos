@@ -329,8 +329,8 @@ pub struct RemoteLockGuard {
 }
 
 impl RemoteLockGuard {
-    /// A guard whose `release` lets the lock go; the task it answers reports its own failure
-    /// (the lock then expires).
+    /// A guard whose `release` lets the lock go; the task it answers tries again and reports its
+    /// own failure (the lock then stays held, as expiry never frees it).
     pub fn new(release: impl FnOnce() -> Task<()> + Send + 'static) -> Self {
         RemoteLockGuard {
             release: Some(Box::new(release)),
