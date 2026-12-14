@@ -55,6 +55,11 @@ pub(crate) struct FakeRemote {
     ledgers: Mutex<Vec<(EngineId, Option<UnixSeconds>)>>,
     /// How many ledger appends were asked for.
     appends: Mutex<usize>,
+    /// How many fresh reads were asked for.
+    reads: Mutex<usize>,
+    /// How many times the ledger writes were read (once by each claim that passed over a task a
+    /// lane holds).
+    ledger_reads: Mutex<usize>,
 }
 
 impl FakeRemote {
@@ -130,6 +135,7 @@ impl FakeRemote {
 
 impl SharedState for FakeRemote {
     fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        *self.reads.lock() += 1;
         if *self.unreadable.lock() {
             return Task::ready(Err(StateError::RemoteUnreachable(
                 "the remote did not answer".to_string(),
@@ -176,6 +182,7 @@ impl SharedState for FakeRemote {
     }
 
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
+        *self.ledger_reads.lock() += 1;
         Task::ready(Ok(self.ledgers.lock().clone()))
     }
 }
@@ -293,7 +300,7 @@ fn request(lane: u32, candidates: &[&str]) -> ClaimRequest {
         candidates: candidates.iter().map(|id| task(id)).collect(),
         runs_on: Some("laptop".to_string()),
         replaces_previous: false,
-        at: 0,
+        at: Some(0),
     }
 }
 
@@ -1585,6 +1592,109 @@ async fn a_lane_with_every_candidate_held_stays_idle_with_the_reason(cx: &mut Te
     assert_eq!(harness.engine.job_tasks(), ["b"]);
 }
 
+#[gpui::test]
+async fn a_lane_that_passed_over_its_own_engines_retained_claim_settles_on_the_next(
+    cx: &mut TestAppContext,
+) {
+    // A lane of this engine that no longer exists keeps the claim of `a`, the first pick.
+    let remote = Arc::new(FakeRemote::default());
+    let retained = TaskClaim {
+        engine: engine(),
+        lane: build(4),
+        runs_on: None,
+    };
+    remote.put(tkey("a"), toml::to_string(&retained).unwrap());
+    let harness = remote_harness_with(&remote, two_leaves());
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+    assert_eq!(remote.swap_count(), 1, "one claim, of b");
+    assert_eq!(*remote.ledger_reads.lock(), 1, "one claim passed over a");
+    assert_eq!(task_claim(&remote, "a").unwrap(), retained);
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(1));
+    assert_eq!(harness.lane("build", 1).state, LaneState::Running);
+
+    // A later pass that is not full claims nothing more.
+    let reads = *remote.reads.lock();
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().evaluate(false, cx));
+    cx.run_until_parked();
+    assert_eq!(remote.swap_count(), 1);
+    assert_eq!(*remote.ledger_reads.lock(), 1);
+    assert_eq!(*remote.reads.lock(), reads);
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+}
+
+#[gpui::test]
+async fn a_lane_whose_full_batch_of_candidates_is_held_tries_the_next_batch_then_stops(
+    cx: &mut TestAppContext,
+) {
+    // Twenty tasks, every one held by another engine: a first claim of sixteen, then one of the
+    // last four, and no more.
+    let ids: Vec<String> = (0..20).map(|index| format!("t{index:02}")).collect();
+    let graph = PickGraph::new(
+        ids.iter().map(|id| task(id)).collect(),
+        ids.iter().map(|id| leaf(id)),
+    );
+    let remote = Arc::new(FakeRemote::default());
+    for (index, id) in ids.iter().enumerate() {
+        held_by(&remote, &other_engine(), &build(index as u32 + 1), id);
+    }
+    let harness = remote_harness_with(&remote, graph);
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(remote.swap_count(), 0, "nothing is written");
+    assert_eq!(
+        *remote.ledger_reads.lock(),
+        2,
+        "two claims, the batch and the rest"
+    );
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle);
+    let text = reason_text(&lane.reason);
+    assert!(
+        text.starts_with(crate::remote_claims::EVERY_CANDIDATE_HELD),
+        "{text}"
+    );
+    for id in &ids {
+        assert!(
+            text.contains(&format!("{id} is claimed by")),
+            "{id}: {text}"
+        );
+    }
+
+    // A later pass that is not full claims nothing more.
+    let reads = *remote.reads.lock();
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().evaluate(false, cx));
+    cx.run_until_parked();
+    assert_eq!(*remote.ledger_reads.lock(), 2);
+    assert_eq!(*remote.reads.lock(), reads);
+    assert!(harness.engine.job_tasks().is_empty());
+}
+
+#[gpui::test]
+async fn a_candidate_that_cannot_be_claimed_is_not_shown_as_held(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    remote.put(tkey("a"), "not a claim".to_string());
+    let harness = remote_harness(&remote);
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    // The lane's next pick leaves `a` without saying anybody holds it.
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().evaluate(false, cx));
+    cx.run_until_parked();
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle);
+    assert!(
+        matches!(&lane.reason, Some(WaitReason::Other(text)) if text.contains("a cannot be claimed")),
+        "{:?}",
+        lane.reason
+    );
+}
+
 /// A pick extension that assigns `build-1` a job on task `a` whenever it is free, writing its
 /// own record of the job in the same transaction.
 #[derive(Default)]
@@ -1731,9 +1841,17 @@ async fn a_claim_shows_its_engines_last_ledger_write_and_is_never_released_by_ag
         &engine(),
         &engine(),
         &Ok(remote.ledgers.lock().clone()),
-        since(),
+        Some(since()),
     );
     assert_eq!(mine, "this PC, wrote 2m ago");
+    // With no time now, no age is made up.
+    let unknown = crate::remote_claims::holder_written(
+        &other_engine(),
+        &engine(),
+        &Ok(remote.ledgers.lock().clone()),
+        None,
+    );
+    assert_eq!(unknown, "engine desk, last write unknown");
 
     // Thirty days on, with full passes between, the claim is still held and nothing was written.
     let swaps = remote.swap_count();

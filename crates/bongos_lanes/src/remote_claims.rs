@@ -99,8 +99,9 @@ pub struct ClaimRequest {
     /// the one taken) is a leftover: the swap that takes a task also deletes that task's ref,
     /// when it still names this lane at the version read.
     pub replaces_previous: bool,
-    /// When the claim is asked, so the last ledger write of a holder shows as an age.
-    pub at: UnixSeconds,
+    /// When the claim is asked, so the last ledger write of a holder shows as an age; `None`
+    /// when this engine's clock cannot be read, and then no age is shown.
+    pub at: Option<UnixSeconds>,
 }
 
 impl ClaimRequest {
@@ -210,6 +211,17 @@ impl Skipped {
         }
     }
 
+    /// What a lane that leaves it waits on: a candidate a lane holds is held; one that cannot be
+    /// claimed is not, nobody holding it.
+    pub fn wait_reason(&self) -> WaitReason {
+        match self.skip {
+            Skip::Owned { .. } | Skip::Retained { .. } => WaitReason::Held {
+                reason: self.text(),
+            },
+            Skip::Unreadable(_) => WaitReason::Other(self.text()),
+        }
+    }
+
     /// The sentence a lane shows for it.
     pub fn text(&self) -> String {
         let written = self
@@ -232,12 +244,12 @@ impl Skipped {
 
 /// When `holder` last wrote its ledger ref by `writes` (what [`SharedState::ledger_writes`]
 /// answered), told at `at`: "this PC, wrote 2m ago" for the engine `this`, "engine desk, wrote
-/// 40m ago" for another.
+/// 40m ago" for another; with no time now (`at` is `None`), "last write unknown".
 pub fn holder_written(
     holder: &EngineId,
     this: &EngineId,
     writes: &Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>,
-    at: UnixSeconds,
+    at: Option<UnixSeconds>,
 ) -> String {
     let who = if holder == this {
         "this PC".to_string()
@@ -247,10 +259,10 @@ pub fn holder_written(
     let found = writes
         .as_ref()
         .map(|writes| writes.iter().find(|(engine, _)| engine == holder));
-    match found {
-        Ok(Some((_, Some(then)))) => format!("{who}, wrote {}", age_ago(at, *then)),
-        Ok(None) => format!("{who}, no ledger write seen"),
-        Ok(Some((_, None))) | Err(_) => format!("{who}, last write unknown"),
+    match (found, at) {
+        (Ok(Some((_, Some(then)))), Some(at)) => format!("{who}, wrote {}", age_ago(at, *then)),
+        (Ok(None), _) => format!("{who}, no ledger write seen"),
+        (Ok(Some(_)) | Err(_), _) => format!("{who}, last write unknown"),
     }
 }
 
