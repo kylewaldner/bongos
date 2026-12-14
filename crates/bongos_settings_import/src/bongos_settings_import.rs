@@ -4,6 +4,7 @@ mod apply;
 mod discover;
 pub use discover::discover;
 mod plan;
+pub use plan::plan_import;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
