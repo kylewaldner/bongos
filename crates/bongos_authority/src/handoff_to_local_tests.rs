@@ -29,12 +29,14 @@ use crate::landing::{LANDING_LOCK, LandingTimer};
 use crate::landing_tests::{NoWait, TestTimer};
 use crate::store::{RecordFile, closed_marker, write_record_commit};
 
-/// A state exporter that answers `export` and records the files of each import; an import
-/// replaces what `export` answers, as a real exporter's state would.
+/// A state exporter that answers `export` and records the files of each import and of each
+/// merge (`import_missing`); an import replaces what `export` answers, as a real exporter's
+/// state would.
 struct Recorder {
     namespace: &'static str,
     export: Mutex<Vec<(String, String)>>,
     imports: Mutex<Vec<Vec<(String, String)>>>,
+    merges: Mutex<Vec<Vec<(String, String)>>>,
 }
 
 impl Recorder {
@@ -43,6 +45,7 @@ impl Recorder {
             namespace,
             export: Mutex::new(Vec::new()),
             imports: Mutex::new(Vec::new()),
+            merges: Mutex::new(Vec::new()),
         })
     }
 
@@ -71,6 +74,20 @@ impl StateExporter for Recorder {
             .collect();
         *self.export.lock() = files.clone();
         self.imports.lock().push(files);
+        Ok(())
+    }
+
+    fn import_missing(
+        &self,
+        _tx: &mut StateTx,
+        files: &[(RelPathBuf, String)],
+    ) -> anyhow::Result<()> {
+        self.merges.lock().push(
+            files
+                .iter()
+                .map(|(path, text)| (path.as_unix_str().to_string(), text.clone()))
+                .collect(),
+        );
         Ok(())
     }
 }
@@ -384,7 +401,7 @@ async fn first_use_an_empty_remote_state_imports_an_empty_state(cx: &mut TestApp
     }));
     assert_eq!(project.queues.imports.lock().clone(), vec![Vec::new()]);
     assert!(
-        project.triggers.imports.lock().is_empty(),
+        project.triggers.imports.lock().is_empty() && project.triggers.merges.lock().is_empty(),
         "no remote trigger to add: this machine's triggers are left alone"
     );
     assert!(project.lanes.imports.lock().is_empty());
@@ -689,8 +706,9 @@ async fn a_hosted_lane_starting_a_job_during_the_plan_is_caught_before_the_landi
 }
 
 // Retained (D13 import): the remote queues are imported in their exporter's file layout, the
-// remote triggers are merged into this machine's (its own record of a trigger is kept, one only
-// the remote has is added without a firing in flight), and each task claim is adopted by this
+// remote triggers this machine lacks are added to its triggers state without replacing it (its
+// own record of a trigger is kept, one only the remote has is added without a firing in flight),
+// and each task claim is adopted by this
 // machine's lanes: a claim another engine's lane left behind becomes an owner record of that
 // lane here, and one this machine's lanes state owns already stays as it is.
 #[gpui::test]
@@ -758,15 +776,19 @@ async fn the_remote_state_is_imported_and_its_claims_adopted_by_this_machines_la
             "seq = 3\n".to_string()
         )])
     );
-    let triggers = project.triggers.last().unwrap();
+    assert!(
+        project.triggers.imports.lock().is_empty(),
+        "the triggers state is never replaced"
+    );
+    let merges = project.triggers.merges.lock().clone();
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    let triggers = &merges[0];
     assert_eq!(triggers.len(), 1);
     assert_eq!(triggers[0].0, "triggers.toml");
     let file: toml::Table = triggers[0].1.parse().unwrap();
-    let nightly = file["trigger"]["nightly"].as_table().unwrap();
-    assert_eq!(
-        nightly["last_slot"].as_str(),
-        Some("slot-9"),
-        "this machine's record is kept"
+    assert!(
+        !file["trigger"].as_table().unwrap().contains_key("nightly"),
+        "this machine's record is kept: {file:?}"
     );
     let weekly = file["trigger"]["weekly"].as_table().unwrap();
     assert_eq!(weekly["last_slot"].as_str(), Some("slot-1"));
@@ -1071,5 +1093,139 @@ async fn triggers_this_machine_has_are_not_imported_over(cx: &mut TestAppContext
 
     let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
     assert!(project.triggers.imports.lock().is_empty());
+    assert!(project.triggers.merges.lock().is_empty());
     project.assert_handed_over(&landed);
+}
+
+// Edge (D13 import, triggers): the remote adds trigger `weekly` while this machine's trigger
+// `nightly` has a firing in flight and a pending condition; the import only adds `weekly`
+// (through the exporter's merge, never its replacing import, which clears the namespace), so
+// this machine's marker and pending condition survive. The triggers exporter's merge itself is
+// tested in bongos_pools (`a_merge_adds_missing_triggers_and_keeps_markers_and_pending_conditions`).
+#[gpui::test]
+async fn a_remote_trigger_is_added_without_dropping_a_local_firing_or_pending_condition(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.put(
+        &RecordKey::Trigger("nightly".to_string()),
+        1,
+        "last_slot = \"slot-1\"\n",
+    );
+    project.put(
+        &RecordKey::Trigger("weekly".to_string()),
+        1,
+        "last_slot = \"slot-2\"\n\n[firing]\nrun = \"run-3\"\n",
+    );
+    // This machine's export (no marker, no pending row: neither is exported).
+    *project.triggers.export.lock() = vec![(
+        "triggers.toml".to_string(),
+        "[trigger.nightly]\nlast_slot = \"slot-9\"\n".to_string(),
+    )];
+
+    let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
+    assert!(
+        project.triggers.imports.lock().is_empty(),
+        "the triggers namespace is never replaced, so nothing of it is cleared"
+    );
+    let merges = project.triggers.merges.lock().clone();
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    let file: toml::Table = merges[0][0].1.parse().unwrap();
+    let added = file["trigger"].as_table().unwrap();
+    assert_eq!(added.keys().collect::<Vec<_>>(), ["weekly"]);
+    assert_eq!(added["weekly"]["last_slot"].as_str(), Some("slot-2"));
+    assert!(added["weekly"].get("firing").is_none());
+    project.assert_handed_over(&landed);
+}
+
+// Edge (D13 crash between two writes): a crash after the import adopted claim l1, the claim then
+// ends on the remote, and the rerun has no claim at all: the owner record the crashed run adopted
+// is still taken out of the lanes state, so none outlives the claim it stood for.
+#[gpui::test]
+async fn a_rerun_with_no_claims_left_removes_the_crashed_runs_adoption(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    let claim = RecordKey::Task("l1".to_string());
+    project.put(&claim, 1, "engine = \"engine-b\"\nlane = \"build-1\"\n");
+    *project.lanes.export.lock() = vec![(
+        "lanes.toml".to_string(),
+        "[owners.l9]\nlane = \"build-9\"\nstate = \"active\"\n".to_string(),
+    )];
+    let mut config = project.config(cx);
+    config.faults.crash_after_import = true;
+    assert!(project.hand_over(config).await.is_err());
+    assert_eq!(project.adopted_lane("l1").as_deref(), Some("build-1"));
+
+    project.remote.run(&["update-ref", "-d", &claim.ref_name()]);
+    let outcome = project.hand_over(project.config(cx)).await.unwrap();
+    let LocalHandoffOutcome::HandedOver { plan, landed } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+    assert!(plan.claims.is_empty());
+    assert_eq!(project.lanes.imports.lock().len(), 2);
+    assert_eq!(project.adopted_lane("l1"), None, "no stale owner record");
+    let lanes = project.lanes.last().unwrap();
+    let file: toml::Table = lanes[0].1.parse().unwrap();
+    assert_eq!(
+        file["owners"]["l9"]["state"].as_str(),
+        Some("active"),
+        "this machine's own owner record stays"
+    );
+    project.assert_handed_over(&landed);
+}
+
+// Edge (D13 failure semantics): the landing's push reaches the remote main and then reports a
+// failure (a timeout); the handoff finds its definitions change on the remote main, keeps the
+// adopted claim and goes on to confirm it (handoff ref, close, reopen) instead of undoing it.
+#[gpui::test]
+async fn a_landing_that_reached_the_remote_though_it_failed_is_confirmed_with_the_adoption_kept(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.put(
+        &RecordKey::Task("l1".to_string()),
+        1,
+        "engine = \"engine-b\"\nlane = \"build-1\"\n",
+    );
+    let mut config = project.config(cx);
+    config.faults.fail_after_landing = true;
+
+    let landed = landed(project.hand_over(config).await.unwrap());
+    project.assert_handed_over(&landed);
+    assert_eq!(project.reopened.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        project.lanes.imports.lock().len(),
+        1,
+        "the adoption is not undone"
+    );
+    assert_eq!(project.adopted_lane("l1").as_deref(), Some("build-1"));
+    project.assert_work_released();
+}
+
+// Edge (D13 plan): once the handoff to local is done, a remote that is gone (deleted, or not
+// reachable) makes a further run (and its dry run) a refusal naming the local authority, not a
+// network error.
+#[gpui::test]
+async fn a_gone_remote_after_the_handoff_is_refused_as_not_github(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
+    project.assert_handed_over(&landed);
+    std::fs::remove_dir_all(&project.remote.bare).unwrap();
+
+    for dry_run in [true, false] {
+        let refused = refusal(
+            hand_over_to_local(project.config(cx), person(dry_run))
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(
+            refused,
+            HandoffRefused::NotGithub {
+                system: LOCAL.to_string()
+            }
+        );
+    }
 }

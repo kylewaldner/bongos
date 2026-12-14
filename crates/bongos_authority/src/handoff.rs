@@ -505,6 +505,9 @@ pub(crate) struct HandoffFaults {
     pub(crate) after_import: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The process dies right before a handoff to the local authority closes the remote state.
     pub(crate) crash_before_close: bool,
+    /// The landing of a handoff to the local authority reaches the remote main and then reports
+    /// a failure (its push timed out).
+    pub(crate) fail_after_landing: bool,
 }
 
 impl HandoffConfig {
@@ -1071,7 +1074,7 @@ async fn confirm(
 }
 
 /// The remote main, `None` when the remote has none.
-async fn remote_main_now(config: &HandoffConfig) -> Result<Option<String>> {
+pub(crate) async fn remote_main_now(config: &HandoffConfig) -> Result<Option<String>> {
     let reference = format!("refs/heads/{MAIN_BRANCH}");
     let listed = config
         .repo
