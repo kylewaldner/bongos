@@ -23,8 +23,9 @@ use parking_lot::Mutex;
 use crate::dispatcher_tests::counts_tests::{profile, set_count};
 use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
-    ClaimOutcome, ClaimRequest, Decided, LaneClaim, LanesAuthority, Skip, TaskClaim, adopted_owner,
-    claim, decide, held_claims, lane_key, recover, release, task_ended, task_key,
+    ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim, LanesAuthority, Skip,
+    TaskClaim, adopted_owner, claim, decide, held_claims, lane_key, recover, release, task_ended,
+    task_key,
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
@@ -335,7 +336,8 @@ async fn the_first_claim_creates_the_task_ref_and_the_lane_ref(_cx: &mut TestApp
         outcome,
         ClaimOutcome::Claimed {
             task: task("t1"),
-            adopted: false
+            adopted: false,
+            taken_over: None
         }
     );
     let swaps = remote.swaps.lock().clone();
@@ -347,8 +349,8 @@ async fn the_first_claim_creates_the_task_ref_and_the_lane_ref(_cx: &mut TestApp
         "both records are expected absent: {swaps:?}"
     );
     let owner = task_claim(&remote, "t1").unwrap();
-    assert_eq!(owner.engine, engine());
-    assert_eq!(owner.lane, build(1));
+    assert_eq!(owner.engine, Some(engine()));
+    assert_eq!(owner.lane, Some(build(1)));
     assert_eq!(owner.runs_on.as_deref(), Some("laptop"));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
@@ -401,7 +403,8 @@ async fn a_won_swap_whose_cache_write_was_lost_is_recovered_and_adopted(_cx: &mu
         again,
         ClaimOutcome::Claimed {
             task: task("t1"),
-            adopted: true
+            adopted: true,
+            taken_over: None
         }
     );
     assert_eq!(remote.swap_count(), swaps);
@@ -421,11 +424,7 @@ async fn a_won_swap_whose_cache_write_was_lost_is_recovered_and_adopted(_cx: &mu
 #[gpui::test]
 async fn a_retained_claim_is_shown_and_never_retaken(_cx: &mut TestAppContext) {
     let remote = Arc::new(FakeRemote::default());
-    let retained = TaskClaim {
-        engine: other_engine(),
-        lane: build(2),
-        runs_on: None,
-    };
+    let retained = TaskClaim::owned(&other_engine(), &build(2));
     let body = toml::to_string(&retained).unwrap();
     // The owner's lane ref is gone.
     remote.put(tkey("t1"), body.clone());
@@ -459,7 +458,8 @@ async fn a_retained_claim_is_shown_and_never_retaken(_cx: &mut TestAppContext) {
         outcome,
         ClaimOutcome::Claimed {
             task: task("t2"),
-            adopted: false
+            adopted: false,
+            taken_over: None
         }
     );
     assert_eq!(remote.body(&tkey("t1")), Some(body));
@@ -496,7 +496,8 @@ async fn of_two_lanes_picking_one_task_one_holds_it_and_the_other_re_picks(
         second,
         ClaimOutcome::Claimed {
             task: task("t2"),
-            adopted: false
+            adopted: false,
+            taken_over: None
         }
     );
     let swaps = remote.swaps.lock().clone();
@@ -505,8 +506,8 @@ async fn of_two_lanes_picking_one_task_one_holds_it_and_the_other_re_picks(
     assert_eq!(swaps[0][0].expected, None);
     assert_eq!(swaps[1][0].key, tkey("t2"));
     assert_eq!(waiter.delays.lock().len(), 1);
-    assert_eq!(task_claim(&remote, "t1").unwrap().lane, build(1));
-    assert_eq!(task_claim(&remote, "t2").unwrap().lane, build(2));
+    assert_eq!(task_claim(&remote, "t1").unwrap().lane, Some(build(1)));
+    assert_eq!(task_claim(&remote, "t2").unwrap().lane, Some(build(2)));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
         task("t1")
@@ -524,7 +525,7 @@ async fn of_two_lanes_picking_one_task_one_holds_it_and_the_other_re_picks(
     assert_eq!(
         skipped[0].skip,
         Skip::Owned {
-            engine: engine(),
+            engine: Some(engine()),
             lane: build(1)
         }
     );
@@ -592,7 +593,7 @@ async fn the_dispatcher_starts_a_job_only_after_its_claim_won(cx: &mut TestAppCo
     start(&harness, start_request(), cx).await;
 
     assert_eq!(harness.engine.job_tasks(), ["a"]);
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
     let lane = harness.lane("build", 1);
     assert_eq!(lane.state, LaneState::Running);
     assert_eq!(lane.runs_on.as_deref(), Some("laptop"));
@@ -647,11 +648,7 @@ async fn the_dispatcher_adopts_a_claim_whose_cache_write_was_lost(cx: &mut TestA
 #[gpui::test]
 async fn the_dispatcher_leaves_a_retained_claim_to_a_person(cx: &mut TestAppContext) {
     let remote = Arc::new(FakeRemote::default());
-    let retained = TaskClaim {
-        engine: other_engine(),
-        lane: build(4),
-        runs_on: None,
-    };
+    let retained = TaskClaim::owned(&other_engine(), &build(4));
     remote.put(tkey("a"), toml::to_string(&retained).unwrap());
     let harness = remote_harness(&remote);
 
@@ -707,6 +704,7 @@ async fn release_on(remote: &FakeRemote, lane: u32, id: &str) -> Result<bool, St
         &engine(),
         &build(lane),
         &task(id),
+        None,
         policy(),
         &waiter,
     )
@@ -871,7 +869,11 @@ async fn a_won_claim_the_lane_no_longer_picks_is_released_for_the_new_pick(
     let open = gate_next_swap(&remote, cx);
 
     let _started = start(&harness, start_request(), cx).await;
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1), "a is won");
+    assert_eq!(
+        task_claim(&remote, "a").unwrap().lane,
+        Some(build(1)),
+        "a is won"
+    );
     assert!(harness.engine.job_tasks().is_empty());
 
     // Between the win and the lane's next evaluation, a finished.
@@ -884,7 +886,7 @@ async fn a_won_claim_the_lane_no_longer_picks_is_released_for_the_new_pick(
         task_claim(&remote, "a").is_none(),
         "the unused claim is released"
     );
-    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, Some(build(1)));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
         task("b")
@@ -930,7 +932,7 @@ async fn a_lane_that_lost_to_contention_claims_on_the_next_full_pass(cx: &mut Te
     cx.update(|cx| dispatcher.pick_now(cx));
     cx.run_until_parked();
     assert_eq!(harness.engine.job_tasks(), ["a"]);
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
 }
 
 #[gpui::test]
@@ -987,7 +989,11 @@ async fn a_claim_won_again_is_not_released_over_a_done_owner_of_its_lane(cx: &mu
     // The lane claims `a` again once that release landed; the claim's answer waits.
     let open = gate_next_swap(&remote, cx);
     let _started = start(&harness, start_request(), cx).await;
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1), "a is won");
+    assert_eq!(
+        task_claim(&remote, "a").unwrap().lane,
+        Some(build(1)),
+        "a is won"
+    );
     assert!(harness.engine.job_tasks().is_empty());
 
     // Meanwhile a done owner of `a` naming build-1 shows up, kept while checks are owed; the
@@ -1010,7 +1016,7 @@ async fn a_claim_won_again_is_not_released_over_a_done_owner_of_its_lane(cx: &mu
 
     assert_eq!(harness.engine.job_tasks(), ["a"]);
     assert_eq!(
-        task_claim(&remote, "a").map(|claim| claim.lane),
+        task_claim(&remote, "a").and_then(|claim| claim.lane),
         Some(build(1)),
         "the claim the job runs on is not released"
     );
@@ -1039,7 +1045,7 @@ async fn a_won_claim_is_kept_while_the_store_cannot_be_read(cx: &mut TestAppCont
     });
     cx.run_until_parked();
     assert_eq!(remote.swap_count(), swaps, "nothing is released");
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
 
     // Read again, the store shows the claim unused: it is released.
     let state = harness.state();
@@ -1061,7 +1067,7 @@ async fn a_recovery_without_the_graph_waits_for_the_next_pass(cx: &mut TestAppCo
     assert!(harness.engine.job_tasks().is_empty());
     assert!(harness.state().owners.is_empty(), "nothing adopted");
     assert_eq!(remote.swap_count(), swaps, "nothing released");
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
 
     // The graph loaded: the next pass recovers the claim and adopts it.
     harness.host.no_graph.set(false);
@@ -1109,7 +1115,7 @@ async fn a_lane_waits_to_claim_a_task_whose_release_is_in_flight(cx: &mut TestAp
     open.send(()).unwrap();
     cx.run_until_parked();
     assert_eq!(harness.engine.job_tasks(), ["a"]);
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
 }
 
 fn done_record() -> DoneRecord {
@@ -1177,7 +1183,8 @@ async fn a_claim_that_replaces_the_lanes_previous_task_deletes_its_ref_in_the_sa
         outcome,
         ClaimOutcome::Claimed {
             task: task("t2"),
-            adopted: false
+            adopted: false,
+            taken_over: None
         }
     );
     let all = remote.swaps.lock().clone();
@@ -1193,7 +1200,7 @@ async fn a_claim_that_replaces_the_lanes_previous_task_deletes_its_ref_in_the_sa
         "at the version read"
     );
     assert!(task_claim(&remote, "t1").is_none());
-    assert_eq!(task_claim(&remote, "t2").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "t2").unwrap().lane, Some(build(1)));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
         task("t2")
@@ -1211,11 +1218,7 @@ async fn a_claim_leaves_the_previous_task_alone_unless_it_still_names_the_lane(
     let remote = Arc::new(FakeRemote::default());
     claim_on(&remote, &request(1, &["t1"])).await;
     // Another engine's lane took t1 since (a person broke the claim).
-    let theirs = TaskClaim {
-        engine: other_engine(),
-        lane: build(1),
-        runs_on: None,
-    };
+    let theirs = TaskClaim::owned(&other_engine(), &build(1));
     remote.put(tkey("t1"), toml::to_string(&theirs).unwrap());
 
     let mut next = request(1, &["t2"]);
@@ -1226,18 +1229,14 @@ async fn a_claim_leaves_the_previous_task_alone_unless_it_still_names_the_lane(
     // A lane that still holds a task in the store replaces nothing.
     claim_on(&remote, &request(2, &["t3"])).await;
     claim_on(&remote, &request(2, &["t4"])).await;
-    assert_eq!(task_claim(&remote, "t3").unwrap().lane, build(2));
+    assert_eq!(task_claim(&remote, "t3").unwrap().lane, Some(build(2)));
 }
 
 #[gpui::test]
 async fn a_release_leaves_another_engines_claim_on_the_task(_cx: &mut TestAppContext) {
     let remote = Arc::new(FakeRemote::default());
     claim_on(&remote, &request(1, &["t1"])).await;
-    let theirs = TaskClaim {
-        engine: other_engine(),
-        lane: build(1),
-        runs_on: None,
-    };
+    let theirs = TaskClaim::owned(&other_engine(), &build(1));
     remote.put(tkey("t1"), toml::to_string(&theirs).unwrap());
 
     assert_eq!(release_on(&remote, 1, "t1").await, Ok(true));
@@ -1252,7 +1251,11 @@ async fn a_won_claim_not_taken_over_a_done_owner_of_its_lane_is_released(cx: &mu
     let harness = remote_harness(&remote);
     let open = gate_next_swap(&remote, cx);
     let _started = start(&harness, start_request(), cx).await;
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1), "a is won");
+    assert_eq!(
+        task_claim(&remote, "a").unwrap().lane,
+        Some(build(1)),
+        "a is won"
+    );
 
     // Meanwhile a done owner of `a` naming build-1 shows up and stays, as checks are owed.
     harness
@@ -1292,7 +1295,7 @@ async fn a_task_that_ends_again_after_reopening_is_released_again(cx: &mut TestA
     cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
     cx.run_until_parked();
     assert_eq!(harness.engine.job_tasks(), ["a", "a"]);
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
 
     harness.update_graph(|tasks| finish(tasks, "a"));
     harness.set_run("a", RunStatus::Succeeded, cx);
@@ -1318,7 +1321,7 @@ async fn a_lane_that_moves_to_the_next_task_leaves_no_claim_on_the_last(cx: &mut
         task_claim(&remote, "a").is_none(),
         "deleted by the claim of b"
     );
-    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, Some(build(1)));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
         task("b")
@@ -1341,7 +1344,7 @@ async fn a_prepared_tasks_claim_is_released_for_the_lane_that_takes_it(cx: &mut 
     start(&harness, start_request(), cx).await;
 
     assert_eq!(harness.engine.job_tasks(), ["a"]);
-    let taker = task_claim(&remote, "a").unwrap().lane;
+    let taker = task_claim(&remote, "a").unwrap().lane.unwrap();
     assert_eq!(harness.state().owners[&task("a")].lane, Some(taker.clone()));
     assert_eq!(
         lane_claim(&remote, &engine(), &taker).unwrap().task,
@@ -1371,7 +1374,7 @@ async fn a_stopped_task_of_a_lane_that_no_longer_exists_is_released_and_taken(
     start(&harness, start_request(), cx).await;
 
     assert_eq!(harness.engine.job_tasks(), ["a"]);
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
     assert!(lane_claim(&remote, &engine(), &build(3)).is_none());
 }
 
@@ -1388,7 +1391,7 @@ async fn a_restart_releases_a_claim_whose_done_owner_was_cleared(cx: &mut TestAp
 
     assert_eq!(harness.engine.job_tasks(), ["b"]);
     assert!(task_claim(&remote, "a").is_none());
-    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, Some(build(1)));
 }
 
 #[gpui::test]
@@ -1455,12 +1458,16 @@ async fn a_lane_that_resumes_its_released_stopped_task_claims_it_before_its_job(
         harness.state().owners[&task("b")].state,
         OwnerState::Stopped
     );
-    assert!(task_claim(&remote, "b").is_none(), "released");
+    // Released: no owner, the stopped state kept for whoever takes it.
+    let released = task_claim(&remote, "b").unwrap();
+    assert_eq!(released.owner(), None, "released");
+    assert_eq!(released.state, Some(OwnerState::Stopped));
+    assert!(lane_claim(&remote, &engine(), &build(2)).is_none());
 
     // Raised again, build-2 resumes b: its claim is swapped before the job starts.
     let open = gate_next_swap(&remote, cx);
     set_count(&profile, "build", 2, cx);
-    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(2));
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, Some(build(2)));
     assert_eq!(
         harness.engine.job_tasks(),
         ["a", "b"],
@@ -1485,11 +1492,7 @@ fn since() -> UnixSeconds {
 /// Puts on `remote` the claim of `lane` on `engine` on `id`: both its refs, as that engine's
 /// swap would have.
 fn held_by(remote: &FakeRemote, engine: &EngineId, lane: &LaneId, id: &str) {
-    let claim = TaskClaim {
-        engine: engine.clone(),
-        lane: lane.clone(),
-        runs_on: None,
-    };
+    let claim = TaskClaim::owned(engine, lane);
     remote.put(tkey(id), toml::to_string(&claim).unwrap());
     let held = LaneClaim {
         task: task(id),
@@ -1529,8 +1532,11 @@ async fn a_lane_whose_first_candidate_another_engine_holds_starts_the_next(
     let swaps = remote.swaps.lock().clone();
     assert_eq!(swaps.len(), 1, "one claim, of b: {swaps:?}");
     assert_eq!(swaps[0][0].key, tkey("b"));
-    assert_eq!(task_claim(&remote, "b").unwrap().engine, engine());
-    assert_eq!(task_claim(&remote, "a").unwrap().engine, other_engine());
+    assert_eq!(task_claim(&remote, "b").unwrap().engine, Some(engine()));
+    assert_eq!(
+        task_claim(&remote, "a").unwrap().engine,
+        Some(other_engine())
+    );
     let lane = harness.lane("build", 1);
     assert_eq!(lane.state, LaneState::Running);
     assert_eq!(harness.state().owners[&task("b")].lane, Some(build(1)));
@@ -1598,11 +1604,7 @@ async fn a_lane_that_passed_over_its_own_engines_retained_claim_settles_on_the_n
 ) {
     // A lane of this engine that no longer exists keeps the claim of `a`, the first pick.
     let remote = Arc::new(FakeRemote::default());
-    let retained = TaskClaim {
-        engine: engine(),
-        lane: build(4),
-        runs_on: None,
-    };
+    let retained = TaskClaim::owned(&engine(), &build(4));
     remote.put(tkey("a"), toml::to_string(&retained).unwrap());
     let harness = remote_harness_with(&remote, two_leaves());
 
@@ -1612,7 +1614,7 @@ async fn a_lane_that_passed_over_its_own_engines_retained_claim_settles_on_the_n
     assert_eq!(remote.swap_count(), 1, "one claim, of b");
     assert_eq!(*remote.ledger_reads.lock(), 1, "one claim passed over a");
     assert_eq!(task_claim(&remote, "a").unwrap(), retained);
-    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, Some(build(1)));
     assert_eq!(harness.lane("build", 1).state, LaneState::Running);
 
     // A later pass that is not full claims nothing more.
@@ -1757,7 +1759,7 @@ async fn a_pick_extension_assignment_claims_before_it_starts(cx: &mut TestAppCon
     let started = start(&harness, start_request(), cx).await;
 
     // The claim landed but its answer waits: no job, and the extension's write was rolled back.
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
     assert!(
         harness.engine.job_tasks().is_empty(),
         "no job before the win"
@@ -1782,7 +1784,7 @@ async fn a_pick_extension_assignment_claims_before_it_starts(cx: &mut TestAppCon
     // The claim is kept while the job runs.
     cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
     cx.run_until_parked();
-    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
         task("a")
@@ -1870,7 +1872,10 @@ async fn a_claim_shows_its_engines_last_ledger_write_and_is_never_released_by_ag
         "no claim is released or written"
     );
     assert_eq!(*remote.appends.lock(), 0, "no ledger write");
-    assert_eq!(task_claim(&remote, "a").unwrap().engine, other_engine());
+    assert_eq!(
+        task_claim(&remote, "a").unwrap().engine,
+        Some(other_engine())
+    );
     assert_eq!(
         lane_claim(&remote, &other_engine(), &build(1))
             .unwrap()
@@ -1990,4 +1995,279 @@ async fn the_lanes_host_of_a_local_project_opens_nothing(_cx: &mut TestAppContex
         assert!(host.authority().is_none());
         assert!(repo.opened_authority().is_none());
     }
+}
+
+// Taking over the work a released claim left on the remote.
+
+/// The claim of `lane` on `engine` for `candidates`.
+fn request_of(engine: &EngineId, lane: u32, candidates: &[&str]) -> ClaimRequest {
+    ClaimRequest {
+        engine: engine.clone(),
+        runs_on: Some(engine.to_string()),
+        ..request(lane, candidates)
+    }
+}
+
+async fn release_from(
+    remote: &FakeRemote,
+    engine: &EngineId,
+    lane: u32,
+    id: &str,
+    kept: Option<&KeptState>,
+) -> Result<bool, StateError> {
+    let waiter = InstantWaiter::default();
+    release(
+        remote,
+        engine,
+        &build(lane),
+        &task(id),
+        kept,
+        policy(),
+        &waiter,
+    )
+    .await
+}
+
+fn kept(state: OwnerState, commit: Option<&str>) -> KeptState {
+    KeptState {
+        state,
+        prepared_commit: commit.map(str::to_string),
+    }
+}
+
+#[gpui::test]
+async fn an_engine_takes_over_the_work_another_engine_prepared_and_released(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    // build-1 of desk claimed `a`, prepared it at c9 and released the claim.
+    let desk = request_of(&other_engine(), 1, &["a"]);
+    assert!(matches!(
+        claim_on(&remote, &desk).await,
+        ClaimOutcome::Claimed { .. }
+    ));
+    let prepared = kept(OwnerState::Prepared, Some("c9"));
+    assert_eq!(
+        release_from(&remote, &other_engine(), 1, "a", Some(&prepared)).await,
+        Ok(true)
+    );
+    let record = task_claim(&remote, "a").unwrap();
+    assert_eq!(record.owner(), None, "the claim is given up");
+    assert_eq!(record.state, Some(OwnerState::Prepared));
+    assert_eq!(record.prepared_commit.as_deref(), Some("c9"));
+    assert!(lane_claim(&remote, &other_engine(), &build(1)).is_none());
+
+    // This engine's lane takes it over and goes on from the prepared commit.
+    let harness = remote_harness(&remote);
+    start(&harness, start_request(), cx).await;
+
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    let owner = harness.state().owners[&task("a")].clone();
+    assert_eq!(owner.lane, Some(build(1)));
+    assert_eq!(owner.state, OwnerState::Active);
+    assert_eq!(owner.prepared_commit.as_deref(), Some("c9"));
+    let record = task_claim(&remote, "a").unwrap();
+    assert!(record.owned_by(&engine(), &build(1)), "{record:?}");
+    assert_eq!(record.prepared_commit.as_deref(), Some("c9"));
+}
+
+#[gpui::test]
+async fn a_stopped_task_released_by_its_engine_stays_takeable_and_keeps_its_state(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &request_of(&other_engine(), 2, &["t1"])).await;
+    let stopped = kept(OwnerState::Stopped, Some("c4"));
+    assert_eq!(
+        release_from(&remote, &other_engine(), 2, "t1", Some(&stopped)).await,
+        Ok(true)
+    );
+
+    // Released again, or read by a lane that takes something else, it keeps its state.
+    assert_eq!(
+        release_from(&remote, &other_engine(), 2, "t1", Some(&stopped)).await,
+        Ok(false)
+    );
+    let record = task_claim(&remote, "t1").unwrap();
+    assert_eq!(record.owner(), None);
+    assert_eq!(record.kept(), Some(stopped.clone()));
+
+    let outcome = claim_on(&remote, &request(1, &["t1"])).await;
+
+    assert_eq!(
+        outcome,
+        ClaimOutcome::Claimed {
+            task: task("t1"),
+            adopted: false,
+            taken_over: Some(stopped.clone()),
+        }
+    );
+    let record = task_claim(&remote, "t1").unwrap();
+    assert!(record.owned_by(&engine(), &build(1)), "{record:?}");
+    assert_eq!(record.prepared_commit.as_deref(), Some("c4"));
+    // The store gets the stopped work on the lane that took it.
+    let owner = stopped.owner_record(&build(1), "now");
+    assert_eq!(owner.lane, Some(build(1)));
+    assert_eq!(owner.state, OwnerState::Stopped);
+    assert_eq!(owner.prepared_commit.as_deref(), Some("c4"));
+}
+
+#[gpui::test]
+async fn a_task_whose_record_names_an_owner_is_not_taken_over(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    // Prepared work whose owner still holds it, and prepared work whose owner's lane ref is gone.
+    let owned = |lane: u32| TaskClaim {
+        state: Some(OwnerState::Prepared),
+        prepared_commit: Some("c9".to_string()),
+        ..TaskClaim::owned(&other_engine(), &build(lane))
+    };
+    held_by(&remote, &other_engine(), &build(1), "t1");
+    remote.put(tkey("t1"), toml::to_string(&owned(1)).unwrap());
+    remote.put(tkey("t2"), toml::to_string(&owned(2)).unwrap());
+    let before = remote.snapshot(&[tkey("t1"), tkey("t2")]);
+
+    let outcome = claim_on(&remote, &request(1, &["t1", "t2"])).await;
+
+    let ClaimOutcome::Idle { skipped, .. } = &outcome else {
+        panic!("expected idle, got {outcome:?}");
+    };
+    let skips: Vec<Skip> = skipped.iter().map(|skipped| skipped.skip.clone()).collect();
+    assert_eq!(
+        skips,
+        [
+            Skip::Owned {
+                engine: Some(other_engine()),
+                lane: build(1)
+            },
+            Skip::Retained {
+                engine: other_engine(),
+                lane: build(2)
+            },
+        ]
+    );
+    assert_eq!(
+        owned(1).kept(),
+        None,
+        "an owned record keeps nothing to take"
+    );
+    assert_eq!(remote.swap_count(), 0, "nothing is written");
+    assert_eq!(remote.snapshot(&[tkey("t1"), tkey("t2")]), before);
+}
+
+#[gpui::test]
+async fn the_same_lane_name_on_two_engines_is_two_lanes(_cx: &mut TestAppContext) {
+    let laptop = ClaimOwner {
+        engine: Some(engine()),
+        lane: build(1),
+    };
+    let desk = ClaimOwner {
+        engine: Some(other_engine()),
+        lane: build(1),
+    };
+    assert_ne!(laptop, desk);
+
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &request(1, &["t1"])).await;
+    // build-1 of desk does not take what build-1 of laptop holds, and takes the next task.
+    let theirs = claim_on(&remote, &request_of(&other_engine(), 1, &["t1", "t2"])).await;
+    assert!(
+        matches!(&theirs, ClaimOutcome::Claimed { task: taken, adopted: false, .. } if taken == &task("t2")),
+        "{theirs:?}"
+    );
+    let t1 = task_claim(&remote, "t1").unwrap();
+    let t2 = task_claim(&remote, "t2").unwrap();
+    assert_eq!(t1.owner(), Some(laptop));
+    assert_eq!(t2.owner(), Some(desk));
+    assert!(!t1.owned_by(&other_engine(), &build(1)));
+    assert!(!t2.owned_by(&engine(), &build(1)));
+    assert_eq!(
+        lane_claim(&remote, &engine(), &build(1)).unwrap().task,
+        task("t1")
+    );
+    assert_eq!(
+        lane_claim(&remote, &other_engine(), &build(1))
+            .unwrap()
+            .task,
+        task("t2")
+    );
+    assert_eq!(
+        recover(remote.as_ref(), &engine(), &build(1)).await,
+        Ok(Some(task("t1")))
+    );
+    assert_eq!(
+        recover(remote.as_ref(), &other_engine(), &build(1)).await,
+        Ok(Some(task("t2")))
+    );
+
+    // Neither engine's build-1 releases the other's claim.
+    let swaps = remote.swap_count();
+    let prepared = kept(OwnerState::Prepared, Some("c1"));
+    assert_eq!(
+        release_from(&remote, &other_engine(), 1, "t1", Some(&prepared)).await,
+        Ok(false)
+    );
+    assert_eq!(
+        release_from(&remote, &engine(), 1, "t2", None).await,
+        Ok(false)
+    );
+    assert_eq!(remote.swap_count(), swaps, "nothing is written");
+    assert_eq!(task_claim(&remote, "t1").unwrap(), t1);
+    assert_eq!(task_claim(&remote, "t2").unwrap(), t2);
+}
+
+#[gpui::test]
+async fn a_task_ref_written_without_the_new_fields_still_reads(_cx: &mut TestAppContext) {
+    // Only the lane: owned by that lane of an engine the record does not name.
+    let lane_only = "lane = \"build-1\"\n";
+    let read: TaskClaim = toml::from_str(lane_only).unwrap();
+    assert_eq!(
+        read.owner(),
+        Some(ClaimOwner {
+            engine: None,
+            lane: build(1)
+        })
+    );
+    assert_eq!((read.state, read.prepared_commit.clone()), (None, None));
+    assert!(!read.owned_by(&engine(), &build(1)));
+
+    // The engine and lane of an earlier claim.
+    let earlier = "engine = \"desk\"\nlane = \"build-2\"\nruns_on = \"desk\"\n";
+    let read: TaskClaim = toml::from_str(earlier).unwrap();
+    assert!(read.owned_by(&other_engine(), &build(2)));
+    assert_eq!(read.kept(), None);
+
+    // A lane-only record still holds its task.
+    let remote = Arc::new(FakeRemote::default());
+    remote.put(tkey("t1"), lane_only.to_string());
+    let outcome = claim_on(&remote, &request(1, &["t1"])).await;
+    let ClaimOutcome::Idle { skipped, .. } = &outcome else {
+        panic!("expected idle, got {outcome:?}");
+    };
+    assert_eq!(
+        skipped[0].skip,
+        Skip::Owned {
+            engine: None,
+            lane: build(1)
+        }
+    );
+    assert!(
+        skipped[0].text().contains("t1 is claimed by build-1"),
+        "{}",
+        skipped[0].text()
+    );
+    assert_eq!(release_on(&remote, 1, "t1").await, Ok(false));
+    assert_eq!(remote.body(&tkey("t1")).as_deref(), Some(lane_only));
+
+    // An owner record with no lane (prepared work) is a released claim, taken over.
+    let prepared = "state = \"prepared\"\nsince = \"2026-01-01T00:00:00Z\"\nby = \"system\"\nprepared_commit = \"c3\"\n";
+    remote.put(tkey("t2"), prepared.to_string());
+    let outcome = claim_on(&remote, &request(1, &["t2"])).await;
+    assert_eq!(
+        outcome,
+        ClaimOutcome::Claimed {
+            task: task("t2"),
+            adopted: false,
+            taken_over: Some(kept(OwnerState::Prepared, Some("c3"))),
+        }
+    );
 }
