@@ -44,6 +44,8 @@ struct RecordingHost {
     sent: Mutex<Vec<RepoCommand>>,
     /// When set, every send fails with this message and records nothing.
     failure: Option<String>,
+    /// When set, the host answers that approvals are given elsewhere (a github authority).
+    approvals_elsewhere: bool,
 }
 
 impl GrantHost for RecordingHost {
@@ -53,6 +55,10 @@ impl GrantHost for RecordingHost {
         }
         self.sent.lock().unwrap().push(command);
         futures::future::ready(Ok(())).boxed()
+    }
+
+    fn approvals_here(&self) -> bool {
+        !self.approvals_elsewhere
     }
 }
 
@@ -267,4 +273,34 @@ fn a_failed_send_is_returned_and_nothing_is_stored() {
 
     assert_eq!(error, GrantError::Send("the host is gone".to_string()));
     assert!(host.sent.lock().unwrap().is_empty(), "nothing is sent");
+}
+
+// While the project's authority gives approvals elsewhere, a window's grant is refused with the
+// deferred message: nothing is signed (no key is even read) and nothing is sent.
+#[test]
+fn a_grant_is_refused_while_approvals_are_deferred() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let (store, _) = store_with_key();
+    let host = RecordingHost {
+        approvals_elsewhere: true,
+        ..RecordingHost::default()
+    };
+    let shared: SharedKeyStore = store;
+
+    let refused = block_on(grant_approval(
+        person(),
+        ProcessKind::Window,
+        shared,
+        dir.path(),
+        &host,
+        &clock,
+        request(class()),
+    ))
+    .unwrap_err();
+
+    assert_eq!(refused, GrantError::Deferred);
+    assert_eq!(refused.to_string(), bongos_project_repo::APPROVALS_DEFERRED);
+    assert!(host.sent.lock().unwrap().is_empty());
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
 }

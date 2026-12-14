@@ -1372,3 +1372,273 @@ fn whitespace_changed_inside_a_line_after_approval_needs_a_person_again() {
         "{reason}"
     );
 }
+
+/// The local system of the test's engine, except that approvals are given elsewhere (as under a
+/// github authority): what every deferred-approval test opens for its project.
+pub(crate) struct ApprovalsElsewhere(crate::LocalAuthority);
+
+impl ApprovalsElsewhere {
+    pub(crate) fn open(repo: &ProjectRepo) {
+        let engine = bongos_project_repo_model::authority::EngineId::new("laptop").unwrap();
+        let record = bongos_project_repo_model::authority::AuthorityRecord::default();
+        repo.use_authority(Arc::new(Self(crate::LocalAuthority::new(engine, record))));
+    }
+}
+
+impl crate::AuthoritySystem for ApprovalsElsewhere {
+    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
+        self.0.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.0.record()
+    }
+
+    fn sentence(&self) -> String {
+        "approvals are given in a verified window elsewhere".to_string()
+    }
+
+    fn shared(&self) -> crate::SharedWrites {
+        self.0.shared()
+    }
+
+    fn landing(&self) -> crate::LandingRoute {
+        self.0.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        self.0.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(&self, env: &crate::EngineEnvironment) -> gpui::Task<Vec<crate::Missing>> {
+        self.0.readiness(env)
+    }
+
+    fn refresh(&self) -> gpui::Task<Result<crate::RefreshReport>> {
+        self.0.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
+        self.0.handoff()
+    }
+}
+
+// Under an authority that gives approvals elsewhere, `project: approve` and a verified window's
+// `Approve` over the host socket are refused with the deferred message, and neither writes a
+// row (not even the unverified claim a window's unsigned approval leaves otherwise).
+#[test]
+fn approving_here_is_refused_while_approvals_are_deferred() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let agent = Author::agent("chat 1");
+    let copy = new_copy(&repo, "amber-otter-0001", &agent);
+    add_task(&copy, "alpha", "a1");
+    commit(&repo, &copy, "add alpha");
+    ApprovalsElsewhere::open(&repo);
+    assert!(!repo.approvals_here());
+
+    let error = block_on(repo.approve(&copy.change_id, keyboard(), start())).unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+
+    let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
+    assert!(window.may_attest_person());
+    let error = block_on(HostBoundary::new(repo.clone()).accept_now(
+        RepoCommand::Approve {
+            change_id: copy.change_id.clone(),
+            person: PersonClaim {
+                name: person().name,
+            },
+            basis: ApprovalBasis::PersonApprove,
+            signed: None,
+        },
+        &window,
+        start(),
+    ))
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+        "{error:#}"
+    );
+    assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+}
+
+// Under an authority that gives approvals elsewhere, a person's `project: land` of their own
+// change is refused with the deferred message before anything is written: no `PersonLand` row,
+// master and the change's state untouched. The land approval a landing already running would
+// record for the person is refused the same way. Only a handoff's definitions change lands with
+// its person's approval.
+#[test]
+fn project_land_writes_no_approval_while_approvals_are_deferred() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let own = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&own, "alpha", "a1");
+    commit(&repo, &own, "add alpha");
+    ApprovalsElsewhere::open(&repo);
+    let before = main_commit(&repo);
+    let state = repo.change(&own.change_id).unwrap().unwrap().state;
+
+    let error = block_on(land_as(
+        &repo,
+        &own.change_id,
+        request("own", &author),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert!(repo.approvals(&own.change_id).unwrap().is_empty());
+    assert_eq!(main_commit(&repo), before);
+    assert_eq!(repo.change(&own.change_id).unwrap().unwrap().state, state);
+
+    let writer = repo.writer_or_error().unwrap();
+    let row = repo.change(&own.change_id).unwrap().unwrap();
+    let error = block_on(repo.record_land_approval(
+        &writer,
+        &row,
+        PersonGrant::for_test(&author.name),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert!(repo.approvals(&own.change_id).unwrap().is_empty());
+
+    // The definitions change of a handoff back to this engine is the one land whose approval is
+    // recorded meanwhile.
+    let handoff = handoff_copy(&repo, "calm-heron-0002", &author);
+    let before = main_commit(&repo);
+    landed(
+        block_on(repo.land_handoff_as_person(
+            &handoff.change_id,
+            request("hand over", &author),
+            keyboard(),
+            start(),
+        ))
+        .unwrap(),
+    );
+    assert_ne!(main_commit(&repo), before);
+    let rows = repo.approvals(&handoff.change_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
+}
+
+/// A person's working copy holding the definitions change of a handoff from 0 to 1: the
+/// fixture's project file with an `[authority]` table at handoff 1, committed with the trailer.
+pub(crate) fn handoff_copy(repo: &ProjectRepo, name: &str, author: &Author) -> crate::WorkingCopy {
+    let copy = new_copy(repo, name, author);
+    write_definition(
+        &copy,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(repo, &copy, "hand over\n\nBongos-Handoff: 1\n");
+    copy
+}
+
+// `land_handoff_as_person` reads the change itself: a person's ordinary change, a handoff whose
+// copy also adds a task, and one whose trailer names another handoff are refused before anything
+// is written, under any authority.
+#[test]
+fn landing_a_change_that_is_no_handoff_as_one_is_refused() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let ordinary = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&ordinary, "alpha", "a1");
+    commit(&repo, &ordinary, "add alpha");
+    let mixed = handoff_copy(&repo, "calm-heron-0002", &author);
+    add_task(&mixed, "beta", "b1");
+    commit(&repo, &mixed, "add beta\n\nBongos-Handoff: 1\n");
+    let mismatched = new_copy(&repo, "quiet-lynx-0003", &author);
+    write_definition(
+        &mismatched,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(&repo, &mismatched, "hand over\n\nBongos-Handoff: 2\n");
+    let before = main_commit(&repo);
+
+    for (copy, deferred) in [(&ordinary, false), (&mixed, false), (&mismatched, true)] {
+        if deferred {
+            ApprovalsElsewhere::open(&repo);
+        }
+        let error = block_on(repo.land_handoff_as_person(
+            &copy.change_id,
+            request("hand over", &author),
+            keyboard(),
+            start(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.to_string(), crate::approval::NOT_A_HANDOFF_CHANGE);
+        assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+    }
+    assert_eq!(main_commit(&repo), before);
+}
+
+/// Asserts that landing `copy` as a handoff is refused as no handoff, writing nothing.
+fn assert_refused_as_no_handoff(repo: &ProjectRepo, copy: &crate::WorkingCopy, author: &Author) {
+    let before = main_commit(repo);
+    let error = block_on(repo.land_handoff_as_person(
+        &copy.change_id,
+        request("hand over", author),
+        keyboard(),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::approval::NOT_A_HANDOFF_CHANGE);
+    assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+    assert_eq!(main_commit(repo), before);
+}
+
+// A handoff number raised by two, even with a trailer naming that number, is no handoff.
+#[test]
+fn a_handoff_number_raised_by_two_is_no_handoff() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let skipping = new_copy(&repo, "brisk-finch-0004", &author);
+    write_definition(
+        &skipping,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 2\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(&repo, &skipping, "hand over\n\nBongos-Handoff: 2\n");
+    assert_refused_as_no_handoff(&repo, &skipping, &author);
+}
+
+// A handoff that also edits a project key outside `[authority]` is no handoff, though its number
+// and trailer are right.
+#[test]
+fn a_handoff_that_also_edits_a_key_outside_authority_is_no_handoff() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let retitled = new_copy(&repo, "still-crane-0005", &author);
+    write_definition(
+        &retitled,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML.replace("Invoicing", "Billing")
+        ),
+    );
+    commit(&repo, &retitled, "hand over\n\nBongos-Handoff: 1\n");
+    assert_refused_as_no_handoff(&repo, &retitled, &author);
+}

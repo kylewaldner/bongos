@@ -1294,7 +1294,8 @@ struct DefinitionsChange<'a> {
 
 /// Lands `change` through the project's landing path (the local queue, or the remote main
 /// under the shared `landing` lock while the project's opened authority lands there), as the
-/// person of `request`; answers the landed commit.
+/// person of `request`; answers the landed commit. The person's land approval is recorded even
+/// while the authority gives approvals elsewhere, since this change brings them back.
 async fn land_definitions(
     config: &HandoffConfig,
     change: DefinitionsChange<'_>,
@@ -1328,7 +1329,7 @@ async fn land_definitions(
         let mut meta = ChangeMeta::new(change.subject, author);
         meta.body = by;
         let result = repo
-            .land_as_person(
+            .land_handoff_as_person(
                 &copy.change_id,
                 LandRequest {
                     meta,

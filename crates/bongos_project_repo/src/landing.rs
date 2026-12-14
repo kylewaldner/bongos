@@ -50,7 +50,9 @@ use futures::future::Either;
 use serde::{Deserialize, Serialize};
 
 use crate::amending::Amended;
-use crate::approval::{ApprovalRow, NEEDS_A_WINDOW, PersonGrant, approved_line};
+use crate::approval::{
+    ApprovalRow, NEEDS_A_WINDOW, NOT_A_HANDOFF_CHANGE, PersonGrant, approved_line,
+};
 use crate::authority::{
     FetchedMain, LandingRoute, RemoteLanding, RemoteLock, RemoteMain, RequestToSend, SentRequest,
     StateError,
@@ -729,6 +731,45 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        self.land_person_grant(change_id, request, grant, now).await
+    }
+
+    /// [`Self::land_as_person`] of the definitions change of an authority handoff, the one land
+    /// of a person whose approval is recorded while the project's authority gives approvals
+    /// elsewhere: handing the project back to this engine is how they come back here. Refused,
+    /// before anything is sent or written, unless the change, as its branch is now, is one
+    /// ([`Self::is_handoff_change`]).
+    pub async fn land_handoff_as_person(
+        &self,
+        change_id: &str,
+        request: LandRequest,
+        mut ctx: WorkContext,
+        now: DateTime<Utc>,
+    ) -> Result<LandingResult> {
+        let row = self
+            .change(change_id)?
+            .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
+        if !self.is_handoff_change(&row).await? {
+            bail!(NOT_A_HANDOFF_CHANGE);
+        }
+        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        self.land_person_grant(change_id, request, grant, now).await
+    }
+
+    async fn land_person_grant(
+        &self,
+        change_id: &str,
+        request: LandRequest,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
+    ) -> Result<LandingResult> {
+        // A person's land approves their own change: refused, before anything is sent or
+        // written, while approvals are given elsewhere, unless it is a handoff's definitions
+        // change. A window that does not hold the writer judges by its own reading; the host
+        // judges again when the approval reaches it.
+        if request.mode == LandMode::Land {
+            self.refuse_deferred_land(change_id).await?;
+        }
         if self.works_through_host() {
             // Another process holds the writer: it lands, and the person's approval follows
             // signed from here.
@@ -745,6 +786,9 @@ impl ProjectRepo {
         grant: Option<PersonGrant>,
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
+        if grant.is_some() && request.mode == LandMode::Land {
+            self.refuse_deferred_land(change_id).await?;
+        }
         let mut running_elsewhere = false;
         let result = self
             .land_steps(change_id, &request, grant, now, &mut running_elsewhere)

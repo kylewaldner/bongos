@@ -6,6 +6,8 @@ mod decision_command_tests;
 #[cfg(test)]
 mod decisions_tests;
 #[cfg(test)]
+mod deferred_approvals_tests;
+#[cfg(test)]
 mod env_tests;
 #[cfg(test)]
 mod inbox_bridge_tests;
@@ -65,6 +67,7 @@ use settings::{Settings as _, SettingsStore};
 
 pub mod decision_command;
 pub mod decisions;
+pub mod deferred_approvals;
 pub mod engine_waits;
 pub mod env;
 pub mod inbox_bridge;
