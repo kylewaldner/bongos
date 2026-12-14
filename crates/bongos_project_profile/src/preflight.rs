@@ -27,6 +27,7 @@ use std::time::Duration;
 use bongos_lanes::Problem;
 use bongos_lanes_model::LaneId;
 use bongos_pools::TriggerPreflight;
+use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::requirements::{Kind, Requirement};
 use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
@@ -75,6 +76,47 @@ impl PreflightScope {
             Self::Dispatcher => "dispatcher".to_string(),
             Self::Lane(lane) => format!("lane {lane}"),
             Self::Trigger(name) => format!("trigger {name}"),
+        }
+    }
+}
+
+/// One step a participant runs when it starts with nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunnerStep {
+    /// The install action with this id.
+    Install(String),
+    /// The verify step.
+    Verify,
+}
+
+/// What a participant runs for a profile: [`RunnerPlan::steps`] is every install action in the
+/// profile's order, then verify, when the participant's label matches one of the profile's
+/// `[runner]` labels; otherwise it is empty and the participant keeps today's behavior.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunnerPlan {
+    /// Whether verify runs on this participant.
+    pub runs_verify: bool,
+    /// The ordered steps: install actions, then verify.
+    pub steps: Vec<RunnerStep>,
+}
+
+impl RunnerPlan {
+    /// The plan of the participant labeled `label` (`None` when it has none). A profile with no
+    /// `[runner]` table, or a label no runner label equals, gives the empty plan.
+    pub fn for_participant(profile: &Profile, label: Option<&str>) -> Self {
+        let matches = label.is_some_and(|label| profile.runner.labels.iter().any(|l| l == label));
+        if !matches {
+            return Self::default();
+        }
+        let mut steps: Vec<RunnerStep> = profile
+            .install
+            .iter()
+            .map(|action| RunnerStep::Install(action.id.clone()))
+            .collect();
+        steps.push(RunnerStep::Verify);
+        Self {
+            runs_verify: true,
+            steps,
         }
     }
 }

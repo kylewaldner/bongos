@@ -597,3 +597,58 @@ async fn a_run_or_firing_is_refused_while_master_is_not_read(cx: &mut TestAppCon
     healthy(&m);
     assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
 }
+
+fn runner_profile(extra: &str) -> bongos_project_profile_model::Profile {
+    let text = format!(
+        "schema = 1\nname = \"Runner\"\n[[install]]\nid = \"first\"\nmake_directory = [\"{{home}}/a\"]\n\
+         [[install]]\nid = \"second\"\nmake_directory = [\"{{home}}/b\"]\n{extra}\n"
+    );
+    bongos_project_profile_model::parse_profile("profile.toml", &text)
+        .unwrap_or_else(|problem| panic!("{problem}"))
+}
+
+#[test]
+fn a_matching_runner_label_runs_install_then_verify() {
+    use crate::preflight::{RunnerPlan, RunnerStep};
+    let profile = runner_profile("[runner]\nlabels = [\"linux-x64\", \"mac\"]");
+    let plan = RunnerPlan::for_participant(&profile, Some("mac"));
+    assert!(plan.runs_verify);
+    assert_eq!(
+        plan.steps,
+        [
+            RunnerStep::Install("first".into()),
+            RunnerStep::Install("second".into()),
+            RunnerStep::Verify
+        ]
+    );
+}
+
+#[test]
+fn a_mismatched_or_missing_label_and_no_runner_table_run_no_verify() {
+    use crate::preflight::RunnerPlan;
+    let profile = runner_profile("[runner]\nlabels = [\"linux-x64\"]");
+    assert_eq!(
+        RunnerPlan::for_participant(&profile, Some("mac")),
+        RunnerPlan::default()
+    );
+    assert_eq!(
+        RunnerPlan::for_participant(&profile, None),
+        RunnerPlan::default()
+    );
+    let plain = runner_profile("");
+    assert_eq!(
+        RunnerPlan::for_participant(&plain, Some("linux-x64")),
+        RunnerPlan::default()
+    );
+}
+
+#[test]
+fn a_bad_runner_label_is_refused_naming_file_and_line() {
+    let text = "schema = 1\nname = \"Runner\"\n[runner]\nlabels = [\n  \"bad label\",\n]\n";
+    let profile = bongos_project_profile_model::parse_profile("profile.toml", text)
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    let rules = bongos_project_profile_model::validate::Rules::with_defaults(Vec::new());
+    let found = bongos_project_profile_model::validate("profile.toml", &profile, &rules);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].to_string().starts_with("profile.toml line 5:"));
+}
