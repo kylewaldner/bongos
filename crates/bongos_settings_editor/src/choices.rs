@@ -53,6 +53,47 @@ impl RuntimeChoices {
         }
     }
 
+    /// Reads the lists from local registries (no request, no refresh): the theme registry, the
+    /// font names of the text system, and the language and language server names of `languages`.
+    /// Models are not read here; they stay a plain-data input.
+    pub fn gather(languages: &language::LanguageRegistry, cx: &mut App) -> Self {
+        let themes = theme::ThemeRegistry::try_global(cx)
+            .map(|registry| registry.list_names())
+            .unwrap_or_default();
+        let fonts = cx.text_system().all_font_names();
+        let language_names: Vec<String> = languages
+            .language_names()
+            .into_iter()
+            .map(|name| name.to_string())
+            .collect();
+        let mut lsp_adapters: Vec<String> = Vec::new();
+        for name in languages
+            .all_lsp_adapters()
+            .into_iter()
+            .map(|adapter| adapter.name())
+            .chain(languages.available_lsp_adapter_names())
+        {
+            let name = name.to_string();
+            if !lsp_adapters.contains(&name) {
+                lsp_adapters.push(name);
+            }
+        }
+        let empty = Default::default();
+        let params = SettingsJsonSchemaParams {
+            language_names: &language_names,
+            font_names: &fonts,
+            theme_names: &themes,
+            lsp_adapter_names: &lsp_adapters,
+            action_names: &[],
+            action_documentation: &empty,
+            deprecations: &empty,
+            deprecation_messages: &empty,
+        };
+        let profiles = Self::read(cx).profiles;
+        let models = Self::read(cx).models;
+        Self::from_params(&params, profiles, models)
+    }
+
     /// The lists in effect now: those the host set as a global, with the profile names read from
     /// the settings store.
     pub fn read(cx: &App) -> Self {

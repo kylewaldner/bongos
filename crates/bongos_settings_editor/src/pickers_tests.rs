@@ -142,3 +142,26 @@ fn providers_are_plain_data_and_ask_once_without_any_request() {
     assert_eq!(data.names(ChoicesFrom::Models), ["m"]);
     assert_eq!(data.clone(), data);
 }
+
+#[gpui::test]
+async fn gathering_on_open_fills_themes_from_the_registered_theme_registry(
+    cx: &mut TestAppContext,
+) {
+    let languages = language::LanguageRegistry::test(cx.executor());
+    let (choices, registered) = cx.update(|cx| {
+        let registry = theme::ThemeRegistry::default_global(cx);
+        (
+            RuntimeChoices::gather(&languages, cx),
+            registry.list_names(),
+        )
+    });
+    assert!(!registered.is_empty());
+    assert_eq!(
+        choices.themes,
+        registered
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    );
+    assert!(choices.models.is_empty());
+}
