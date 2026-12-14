@@ -1,14 +1,16 @@
 //! The settings editor actions, hidden from the command palette while `settings_editor.enabled`
 //! is false, and their handlers. While it is false each handler only says that the editor is off.
-//! While it is true `settings: open editor` opens or focuses the editor; save, apply and revert
-//! do nothing else yet.
+//! While it is true `settings: open editor` opens or focuses the editor, and save, apply and revert
+//! act on the editor that is the active item (apply with none open loads the settings file).
 
 use std::any::TypeId;
+use std::sync::Arc;
 
 use command_palette_hooks::CommandPaletteFilter;
+use fs::Fs;
 #[cfg(test)]
 use gpui::Global;
-use gpui::{App, Context};
+use gpui::{App, Context, Entity};
 use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
@@ -75,14 +77,46 @@ pub(crate) fn register(workspace: &mut Workspace) {
         },
     );
     workspace.register_action(|workspace, _: &zed_actions::settings::Save, _, cx| {
-        say_off(workspace, cx);
+        if say_off(workspace, cx) {
+            return;
+        }
+        if let Some((file, fs, restart)) = focused_editor(workspace, cx) {
+            crate::header::save(&file, fs, restart, cx);
+        }
     });
     workspace.register_action(|workspace, _: &zed_actions::settings::Apply, _, cx| {
-        say_off(workspace, cx);
+        if say_off(workspace, cx) {
+            return;
+        }
+        let fs = workspace.project().read(cx).fs().clone();
+        match focused_editor(workspace, cx) {
+            Some((file, fs, restart)) => crate::header::apply(&file, fs, restart, cx),
+            None => crate::header::load_file(fs, cx),
+        }
     });
     workspace.register_action(|workspace, _: &zed_actions::settings::Revert, _, cx| {
-        say_off(workspace, cx);
+        if say_off(workspace, cx) {
+            return;
+        }
+        if let Some((file, _, _)) = focused_editor(workspace, cx) {
+            crate::header::revert(&file, cx);
+        }
     });
+}
+
+/// The file of the settings editor that is the active item, with the workspace's file system.
+fn focused_editor(
+    workspace: &Workspace,
+    cx: &App,
+) -> Option<(
+    Entity<crate::EditorFile>,
+    Arc<dyn Fs>,
+    Vec<(bongos_settings_model::SettingPath, String)>,
+)> {
+    let view = workspace.active_item_as::<crate::SettingsEditorView>(cx)?;
+    let fs = workspace.project().read(cx).fs().clone();
+    let view = view.read(cx);
+    Some((view.file().clone(), fs, view.restart_settings()))
 }
 
 /// Shows the off toast and returns true while `settings_editor.enabled` is false.
