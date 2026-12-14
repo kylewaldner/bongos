@@ -85,7 +85,7 @@ impl FlipDetector {
     /// Stops or releases the connection after an adoption that decided: [`Adoption::Held`] is a
     /// forged flip at its commit; [`Adoption::Adopted`] and [`Adoption::Unchanged`] reached the
     /// remote main, so no flip is in its way. A rewritten or deferred adoption decides nothing
-    /// about a flip. Every adoption but a deferred one ends the wait for the first check
+    /// about a flip. Every adoption but those two ends the wait for the first check
     /// ([`ConnectionControl::await_flip_check`]).
     pub fn observe(&self, adoption: &Adoption) {
         let connection = &self.inner.connection;
@@ -103,7 +103,10 @@ impl FlipDetector {
             Adoption::Adopted { .. } | Adoption::Unchanged => connection.set_forged_flip(None),
             Adoption::Rewritten { .. } | Adoption::Deferred { .. } => {}
         }
-        if !matches!(adoption, Adoption::Deferred { .. }) {
+        if !matches!(
+            adoption,
+            Adoption::Rewritten { .. } | Adoption::Deferred { .. }
+        ) {
             connection.flip_checked();
         }
     }

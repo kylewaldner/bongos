@@ -348,6 +348,25 @@ async fn no_write_passes_before_the_first_adoption_decided(cx: &mut TestAppConte
     assert_writes_stopped(&engine, &flip).await;
 }
 
+#[gpui::test]
+async fn a_rewritten_adoption_does_not_end_the_wait_for_the_first_check(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let _lock = hold_landing_lock(&remote, "engine-a");
+    let engine = open_unsettled(&remote, "engine-a", cx).await;
+    engine.system.adoption_settled().await;
+    assert!(engine.system.flips().check_pending());
+
+    engine.system.flips().observe(&Adoption::Rewritten {
+        main: "main-commit".to_string(),
+        verified: "verified-commit".to_string(),
+    });
+    assert!(engine.system.flips().check_pending());
+
+    engine.system.flips().observe(&Adoption::Unchanged);
+    assert!(!engine.system.flips().check_pending());
+}
+
 async fn open_unsettled(remote: &Remote, name: &str, cx: &TestAppContext) -> Engine {
     Engine::open_unsettled(remote, name, TestTimer::new(cx.executor(), false), cx).await
 }
