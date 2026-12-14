@@ -950,10 +950,10 @@ fn lanes_file(
         if owners.contains_key(task) {
             continue;
         }
-        owners.insert(
-            task.clone(),
-            toml::Value::Table(adopted_owner(task, body, target, now)?),
-        );
+        let Some(owner) = adopted_owner(task, body, target, now)? else {
+            continue;
+        };
+        owners.insert(task.clone(), toml::Value::Table(owner));
         changed = true;
     }
     let text = toml::to_string(&table).context("writing the lanes state")?;
@@ -1005,20 +1005,26 @@ fn is_adoption(owner: &toml::Value, target: u64) -> bool {
 
 /// The owner record of this machine's lanes for the claim `body` of task `task`: the claim's
 /// lane holds it, stopped, so no other lane takes it and a person or the dispatcher goes on with
-/// it on this machine.
-fn adopted_owner(task: &str, body: &str, target: u64, now: DateTime<Utc>) -> Result<toml::Table> {
+/// it on this machine. A record with no lane was released by its engine: prepared work is kept
+/// as a prepared owner (with its commit) any lane may take, and anything else adopts nothing.
+fn adopted_owner(
+    task: &str,
+    body: &str,
+    target: u64,
+    now: DateTime<Utc>,
+) -> Result<Option<toml::Table>> {
     let mut claim: toml::Table = body
         .parse()
         .with_context(|| format!("the claim of task {task} cannot be read"))?;
-    let lane = claim
-        .remove("lane")
-        .ok_or_else(|| anyhow!("the claim of task {task} names no lane"))?;
+    let Some(lane) = claim.remove("lane") else {
+        return Ok(released_owner(&claim, target, now));
+    };
     let engine = claim
         .get("engine")
         .and_then(toml::Value::as_str)
         .unwrap_or("another engine")
         .to_string();
-    Ok(toml::Table::from_iter([
+    Ok(Some(toml::Table::from_iter([
         ("lane".to_string(), lane),
         ("state".to_string(), toml::Value::from("stopped")),
         ("since".to_string(), toml::Value::from(now.to_rfc3339())),
@@ -1030,7 +1036,31 @@ fn adopted_owner(task: &str, body: &str, target: u64, now: DateTime<Utc>) -> Res
                 adoption_mark(target)
             )),
         ),
-    ]))
+    ])))
+}
+
+/// The owner record for a released claim `claim` (one with no lane): a prepared owner with its
+/// commit when the work was prepared, otherwise `None`.
+fn released_owner(claim: &toml::Table, target: u64, now: DateTime<Utc>) -> Option<toml::Table> {
+    if claim.get("state").and_then(toml::Value::as_str) != Some("prepared") {
+        return None;
+    }
+    let mut owner = toml::Table::from_iter([
+        ("state".to_string(), toml::Value::from("prepared")),
+        ("since".to_string(), toml::Value::from(now.to_rfc3339())),
+        ("by".to_string(), toml::Value::from("system")),
+        (
+            "reason".to_string(),
+            toml::Value::from(format!(
+                "prepared under github and released; {}",
+                adoption_mark(target)
+            )),
+        ),
+    ]);
+    if let Some(commit) = claim.get("prepared_commit") {
+        owner.insert("prepared_commit".to_string(), commit.clone());
+    }
+    Some(owner)
 }
 
 /// The body of the meta record that closes the github state at `plan.target`.
