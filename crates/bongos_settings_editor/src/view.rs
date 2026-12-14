@@ -8,18 +8,22 @@ use bongos_settings_model::{
     Control, DefaultShown, Draft, Problem, ProblemKind, RowSpec, SettingPath, Staged, problems,
     rows,
 };
+use std::sync::Arc;
+
+use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use serde_json::Value;
-use settings::{SettingsJsonSchemaParams, SettingsStore};
 use ui::{Button, Clickable as _, Color, Label, LabelCommon as _, LabelSize, prelude::*};
 use workspace::Workspace;
 use workspace::item::Item;
 
 use crate::controls;
 use crate::editor_file::EditorFile;
+use crate::header;
 
 /// The tab title.
 pub const TITLE: &str = "Settings";
@@ -200,8 +204,24 @@ fn json_text(value: &Value) -> String {
 
 /// The schema of the user settings file, with the runtime lists (themes, fonts, languages) left
 /// open.
-fn real_schema() -> Value {
-    SettingsStore::json_schema(&SettingsJsonSchemaParams {
+pub(crate) fn real_schema() -> Value {
+    // Building the schema of every setting takes tens of seconds in a debug build, so tests
+    // use a small one.
+    #[cfg(test)]
+    return serde_json::json!({
+        "type": "object",
+        "properties": {
+            "ui_font_size": {
+                "type": "integer", "x-label": "UI font size", "x-section": "Appearance"
+            },
+            "window_decorations": {
+                "type": "string", "enum": ["client", "server"],
+                "x-label": "Window decorations", "x-section": "Appearance", "x-restart": true
+            }
+        }
+    });
+    #[cfg(not(test))]
+    settings::SettingsStore::json_schema(&settings::SettingsJsonSchemaParams {
         language_names: &[],
         font_names: &[],
         theme_names: &[],
@@ -217,15 +237,21 @@ fn real_schema() -> Value {
 pub struct SettingsEditorView {
     focus_handle: FocusHandle,
     file: Entity<EditorFile>,
+    fs: Arc<dyn Fs>,
+    workspace: WeakEntity<Workspace>,
     schema: Value,
     defaults: Value,
     _file_changed: Subscription,
 }
 
 impl SettingsEditorView {
-    fn new(file: Entity<EditorFile>, workspace: &Workspace, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        file: Entity<EditorFile>,
+        workspace: &Workspace,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let fs = workspace.project().read(cx).fs().clone();
-        let reload = file.update(cx, |file, cx| file.reload(fs, cx));
+        let reload = file.update(cx, |file, cx| file.reload(fs.clone(), cx));
         reload.detach();
         let defaults =
             serde_json_lenient::from_str(&settings::default_settings()).unwrap_or(Value::Null);
@@ -233,9 +259,21 @@ impl SettingsEditorView {
             focus_handle: cx.focus_handle(),
             _file_changed: cx.observe(&file, |_, _, cx| cx.notify()),
             file,
+            fs,
+            workspace: workspace.weak_handle(),
             schema: real_schema(),
             defaults,
         }
+    }
+
+    /// The file this editor shows, shared with every editor of it.
+    pub fn file(&self) -> &Entity<EditorFile> {
+        &self.file
+    }
+
+    /// What the header shows now.
+    pub fn header(&self, cx: &App) -> header::HeaderModel {
+        header::HeaderModel::of(self.file.read(cx), cx)
     }
 
     /// What the view shows now.
@@ -265,7 +303,13 @@ impl Render for SettingsEditorView {
             .p_4()
             .gap_6()
             .bg(colors.editor_background)
-            .child(Label::new(TITLE).size(LabelSize::Large));
+            .child(Label::new(TITLE).size(LabelSize::Large))
+            .child(header::render_header(
+                &self.file,
+                &self.fs,
+                &self.workspace,
+                cx,
+            ));
         for section in model.sections {
             let mut block = v_flex()
                 .gap_2()

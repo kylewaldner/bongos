@@ -1,14 +1,24 @@
 //! One staged copy of each settings file per process. Views of the same file share it, so edits
-//! staged from one place show in every other.
+//! staged from one place show in every other. It also writes the file (Save and Apply) and
+//! follows what changes the file outside the editor.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bongos_settings_model::Draft;
+use bongos_settings_model::{Draft, SettingPath};
 use fs::Fs;
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
+use serde_json::Value;
+use settings::{SettingsStore, WriteMode, WriteOutcome};
+
+/// What the editor does with a change it did not make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideChange {
+    /// The text the settings file holds now.
+    pub text: String,
+}
 
 /// A settings file as loaded, with the edits staged against it.
 pub struct EditorFile {
@@ -16,6 +26,21 @@ pub struct EditorFile {
     pub draft: Draft,
     /// Whether the file's text has been read yet.
     pub loaded: bool,
+    /// The text of the last write of this editor, which the file may still deliver late.
+    pub(crate) last_written: Option<String>,
+    /// How many texts of the user file the store had delivered when this file last looked.
+    seen_generation: u64,
+    /// Set while the file changed outside the editor and staged edits wait for a choice.
+    pub(crate) outside: Option<OutsideChange>,
+    /// Whether the staged edits were kept over an outside change (the header says how many
+    /// settings Save will change).
+    pub(crate) kept_mine: bool,
+    /// Why the last write failed, if it did.
+    pub(crate) write_error: Option<String>,
+    /// What the last Apply did, for the header.
+    pub(crate) note: Option<String>,
+    busy: bool,
+    _store_changed: Subscription,
 }
 
 impl EditorFile {
@@ -24,10 +49,20 @@ impl EditorFile {
         if let Some(existing) = cx.default_global::<EditorFiles>().files.get(path).cloned() {
             return existing;
         }
-        let file = cx.new(|_| EditorFile {
+        let file = cx.new(|cx| EditorFile {
             path: path.to_path_buf(),
             draft: Draft::default(),
             loaded: false,
+            last_written: None,
+            seen_generation: 0,
+            outside: None,
+            kept_mine: false,
+            write_error: None,
+            note: None,
+            busy: false,
+            _store_changed: cx.observe_global::<SettingsStore>(|file: &mut EditorFile, cx| {
+                file.store_changed(cx)
+            }),
         });
         cx.global_mut::<EditorFiles>()
             .files
@@ -35,9 +70,24 @@ impl EditorFile {
         file
     }
 
-    /// Reads the file and rebases the draft on its text. A file that does not exist is an empty
-    /// one. Any other read error leaves the draft as it was.
-    pub fn reload(&self, fs: Arc<dyn Fs>, cx: &mut Context<Self>) -> Task<()> {
+    /// Reads the file once. The settings file of the process is taken from what the store has
+    /// observed; any other file, or a store that watches nothing, is read from `fs`. Later
+    /// changes come through [`Self::store_changed`] alone. A file that does not exist is an empty
+    /// one. Any other read error leaves the file unloaded.
+    pub fn reload(&mut self, fs: Arc<dyn Fs>, cx: &mut Context<Self>) -> Task<()> {
+        if self.loaded {
+            return Task::ready(());
+        }
+        if self.path.as_path() == paths::settings_file().as_path() {
+            let observed = cx
+                .try_global::<SettingsStore>()
+                .and_then(|store| store.observed_user_text())
+                .map(|(text, generation)| (text.to_string(), generation));
+            if let Some((text, generation)) = observed {
+                self.adopt_first_text(text, generation, cx);
+                return Task::ready(());
+            }
+        }
         let path = self.path.clone();
         cx.spawn(async move |this, cx| {
             let text = match fs.load(&path).await {
@@ -51,17 +101,219 @@ impl EditorFile {
                 },
             };
             this.update(cx, |file, cx| {
-                if file.loaded {
-                    file.draft.rebase(text);
-                } else {
-                    file.draft = Draft::new(text);
-                    file.loaded = true;
+                if !file.loaded {
+                    file.adopt_first_text(text, 0, cx);
+                }
+            })
+            .ok();
+        })
+    }
+
+    fn adopt_first_text(&mut self, text: String, generation: u64, cx: &mut Context<Self>) {
+        self.draft = Draft::new(text);
+        self.loaded = true;
+        self.seen_generation = generation;
+        cx.notify();
+    }
+
+    /// Whether the file's text does not parse, with what is wrong. Such a file is never written.
+    pub fn read_only_problem(&self) -> Option<String> {
+        let base = &self.draft.base;
+        if base.trim().is_empty() {
+            return None;
+        }
+        serde_json_lenient::from_str::<Value>(base)
+            .err()
+            .map(|error| format!("The settings file does not parse: {error}"))
+    }
+
+    /// Looks at the text the store last observed in the settings file.
+    fn store_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.path.as_path() != paths::settings_file().as_path() {
+            cx.notify();
+            return;
+        }
+        let observed = cx
+            .try_global::<SettingsStore>()
+            .and_then(|store| store.observed_user_text())
+            .map(|(text, generation)| (text.to_string(), generation));
+        if let Some((text, generation)) = observed
+            && generation != self.seen_generation
+        {
+            self.seen_generation = generation;
+            self.see_text(text);
+        }
+        cx.notify();
+    }
+
+    /// A text the file holds that the editor did not write.
+    fn see_text(&mut self, text: String) {
+        if text == self.draft.base || self.last_written.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        if self.draft.staged.is_empty() {
+            self.draft.base = text;
+            self.outside = None;
+            self.kept_mine = false;
+        } else {
+            self.outside = Some(OutsideChange { text });
+        }
+    }
+
+    /// The outside change, taken: staged edits are dropped and the file's text is the base.
+    pub fn reload_outside(&mut self, cx: &mut Context<Self>) {
+        if let Some(change) = self.outside.take() {
+            self.draft.staged.clear();
+            self.draft.base = change.text;
+            self.kept_mine = false;
+            self.write_error = None;
+            cx.notify();
+        }
+    }
+
+    /// The outside change, kept under the staged edits. Returns how many settings Save would
+    /// change now.
+    pub fn keep_mine(&mut self, cx: &mut Context<Self>) -> usize {
+        let Some(change) = self.outside.take() else {
+            return self.draft.staged.len();
+        };
+        let count = self.draft.rebase(change.text);
+        self.kept_mine = true;
+        self.write_error = None;
+        cx.notify();
+        count
+    }
+
+    /// Drops every staged edit.
+    pub fn revert(&mut self, cx: &mut Context<Self>) {
+        self.draft.staged.clear();
+        self.kept_mine = false;
+        self.write_error = None;
+        self.note = None;
+        if let Some(change) = self.outside.take() {
+            self.draft.base = change.text;
+        }
+        cx.notify();
+    }
+
+    /// Writes the staged edits to the file and leaves the store as it is.
+    pub fn save(&mut self, fs: Arc<dyn Fs>, cx: &mut Context<Self>) -> Task<()> {
+        self.write(fs, WriteMode::Hold, Vec::new(), cx)
+    }
+
+    /// Writes the staged edits to the file and loads it, or only loads it when nothing is
+    /// staged. `restart` lists the settings that take effect after a restart, with their labels.
+    pub fn apply(
+        &mut self,
+        fs: Arc<dyn Fs>,
+        restart: Vec<(SettingPath, String)>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        if !self.draft.staged.is_empty() {
+            return self.write(fs, WriteMode::Load, restart, cx);
+        }
+        let rx = cx.global::<SettingsStore>().apply_user_file(fs);
+        cx.spawn(async move |this, cx| {
+            let result = rx.await;
+            this.update(cx, |file, cx| {
+                match result {
+                    Ok(Ok(())) => {
+                        file.write_error = None;
+                        file.note = Some(APPLIED.to_string());
+                    }
+                    Ok(Err(error)) => file.write_error = Some(format!("{error:#}")),
+                    Err(_) => file.write_error = Some("the settings were not applied".into()),
                 }
                 cx.notify();
             })
             .ok();
         })
     }
+
+    fn write(
+        &mut self,
+        fs: Arc<dyn Fs>,
+        mode: WriteMode,
+        restart: Vec<(SettingPath, String)>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        if self.busy
+            || !self.loaded
+            || self.draft.staged.is_empty()
+            || self.read_only_problem().is_some()
+            || self.path.as_path() != paths::settings_file().as_path()
+        {
+            return Task::ready(());
+        }
+        let rendered = match self.draft.render() {
+            Ok(rendered) => rendered,
+            Err(error) => {
+                self.write_error = Some(error.to_string());
+                cx.notify();
+                return Task::ready(());
+            }
+        };
+        let restart_labels: Vec<String> = restart
+            .into_iter()
+            .filter(|(path, _)| self.draft.staged.contains_key(path))
+            .map(|(_, label)| label)
+            .collect();
+        let rx = cx.global::<SettingsStore>().write_user_text(
+            fs,
+            self.draft.base.clone(),
+            rendered.clone(),
+            mode,
+        );
+        // The watcher may deliver the written text before the write reports back.
+        let previous = self.last_written.replace(rendered.clone());
+        self.busy = true;
+        self.write_error = None;
+        self.note = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = rx.await;
+            this.update(cx, |file, cx| {
+                file.busy = false;
+                match result {
+                    Ok(Ok(WriteOutcome::Written)) => {
+                        file.draft.base = rendered;
+                        file.draft.staged.clear();
+                        file.kept_mine = false;
+                        file.outside = None;
+                        if mode == WriteMode::Load {
+                            file.note = Some(if restart_labels.is_empty() {
+                                APPLIED.to_string()
+                            } else {
+                                restart_note(&restart_labels)
+                            });
+                        }
+                    }
+                    Ok(Ok(WriteOutcome::Conflict { current })) => {
+                        file.last_written = previous;
+                        file.outside = Some(OutsideChange { text: current });
+                    }
+                    Ok(Err(error)) => {
+                        file.last_written = previous;
+                        file.write_error = Some(format!("{error:#}"));
+                    }
+                    Err(_) => {
+                        file.last_written = previous;
+                        file.write_error = Some("the settings file was not written".into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+}
+
+/// The header note after Apply.
+pub const APPLIED: &str = "Applied";
+
+/// The header note after an Apply that wrote settings that need a restart.
+pub fn restart_note(labels: &[String]) -> String {
+    format!("{}: takes effect after restart", labels.join(", "))
 }
 
 /// Every `EditorFile` of the process, by path.
