@@ -14,6 +14,7 @@ mod meta_keymap;
 mod meta_keymap_tests;
 mod settings_file;
 mod settings_store;
+mod settings_validation;
 mod vscode_import;
 
 pub use settings_macros::RegisterSetting;
@@ -58,6 +59,7 @@ pub use meta_keymap::{
 };
 pub use settings_file::*;
 pub use settings_json::*;
+pub use settings_validation::{SettingsTextProblem, validate_user_settings_text};
 pub use settings_store::{
     DefaultSemanticTokenRules, InvalidSettingsError, LSP_SETTINGS_SCHEMA_URL_PREFIX,
     LocalSettingsKind, LocalSettingsPath, MigrationStatus, Settings, SettingsFile,
