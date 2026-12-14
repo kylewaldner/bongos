@@ -2,7 +2,7 @@
 //! everything else in the file (comments, trailing commas, key order, unknown keys) survives byte
 //! for byte.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use serde_json::Value;
 use settings_json::ValueLocation;
@@ -22,6 +22,8 @@ pub enum RenderError {
     NotAnObject(SettingPath),
     #[error("the path `{0}` names a list item, any key or the whole file, not one setting")]
     UnsupportedSegment(SettingPath),
+    #[error("a key on the way to `{0}` is written with escapes in the settings file")]
+    EscapedKey(SettingPath),
     #[error("the edited settings file would not parse")]
     UnparseableResult,
 }
@@ -59,6 +61,11 @@ impl Draft {
 
     /// The file's text with every staged edit applied, in path order. An empty draft returns the
     /// file unchanged, even one that does not parse.
+    ///
+    /// A key added to an object with no keys yet (only comments, or `{}`) is inserted just
+    /// before that object's closing brace, so its comments stay where they are. New text is
+    /// indented with spaces and joined with `\n`, even in a file that uses tabs or CRLF line
+    /// endings; the file's own text is left as it is.
     pub fn render(&self) -> Result<String, RenderError> {
         if self.staged.is_empty() {
             return Ok(self.base.clone());
@@ -76,8 +83,19 @@ impl Draft {
             match settings_json::locate_value_in_json_text(&text, &keys) {
                 ValueLocation::Found(_) => {}
                 ValueLocation::Absent => {
-                    if *staged == Staged::Remove {
-                        continue;
+                    if written_with_escapes(&text, &keys) {
+                        return Err(RenderError::EscapedKey(path.clone()));
+                    }
+                    match staged {
+                        Staged::Remove => continue,
+                        Staged::Set(value) => {
+                            if let Some((range, insertion)) =
+                                insert_into_empty_object(&text, &keys, value)
+                            {
+                                text.replace_range(range, &insertion);
+                                continue;
+                            }
+                        }
                     }
                 }
                 ValueLocation::Duplicated => return Err(RenderError::DuplicatedKey(path.clone())),
@@ -153,18 +171,90 @@ fn lookup<'a>(root: &'a Value, path: &SettingPath) -> Option<&'a Value> {
         })
 }
 
-/// The keys of `path`. An empty path (the whole file) is refused like a list item.
+/// The keys of `path`. An empty path (the whole file) is refused like a list item, and so is a
+/// key after the first shaped `#<digits>`, which `settings_json` would take for a list index and
+/// write a list over the object holding it.
 fn key_path(path: &SettingPath) -> Result<Vec<&str>, RenderError> {
     if path.0.is_empty() {
         return Err(RenderError::UnsupportedSegment(path.clone()));
     }
     path.0
         .iter()
-        .map(|segment| match segment {
+        .enumerate()
+        .map(|(index, segment)| match segment {
+            PathSegment::Key(key) if index > 0 && is_index_key(key) => {
+                Err(RenderError::UnsupportedSegment(path.clone()))
+            }
             PathSegment::Key(key) => Ok(key.as_str()),
             PathSegment::Item | PathSegment::AnyKey => {
                 Err(RenderError::UnsupportedSegment(path.clone()))
             }
         })
         .collect()
+}
+
+fn is_index_key(key: &str) -> bool {
+    key.strip_prefix('#')
+        .is_some_and(|digits| digits.parse::<usize>().is_ok())
+}
+
+/// How many keys of `keys` lead to an existing value (each appearing once), and that value's
+/// byte range in `text`. Zero keys means the top-level value.
+fn deepest_located(text: &str, keys: &[&str]) -> Option<(usize, Range<usize>)> {
+    (0..keys.len()).rev().find_map(|depth| {
+        match settings_json::locate_value_in_json_text(text, &keys[..depth]) {
+            ValueLocation::Found(range) => Some((depth, range)),
+            _ => None,
+        }
+    })
+}
+
+/// Whether the key `settings_json` could not find (it compares key text as written) is in the
+/// parsed file anyway, written with escapes such as `"a"`. Setting it would add a duplicate
+/// and removing it would leave it.
+fn written_with_escapes(text: &str, keys: &[&str]) -> bool {
+    let (Some((depth, _)), Some(root)) = (deepest_located(text, keys), parse(text)) else {
+        return false;
+    };
+    keys[..=depth]
+        .iter()
+        .try_fold(&root, |value, key| value.as_object()?.get(*key))
+        .is_some()
+}
+
+/// When the deepest object on the way to `keys` has no keys yet (only comments, or `{}`), the
+/// edit that adds the missing keys just before its closing brace, replacing only the whitespace
+/// there. `settings_json` would instead rewrite the whole object and lose its comments.
+fn insert_into_empty_object(
+    text: &str,
+    keys: &[&str],
+    value: &Value,
+) -> Option<(Range<usize>, String)> {
+    let (depth, range) = deepest_located(text, keys)?;
+    let object = &text[range.clone()];
+    if !object.ends_with('}') || !parse(object)?.as_object()?.is_empty() {
+        return None;
+    }
+    let close = range.end - 1;
+    let content_end = text[..close].trim_end().len();
+    let line_start = text[..range.start]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let indent: String = text[line_start..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let inner_indent = format!("{indent}{}", " ".repeat(TAB_SIZE));
+    let nested = keys[depth + 1..]
+        .iter()
+        .rev()
+        .fold(value.clone(), |value, key| {
+            Value::Object([(key.to_string(), value)].into_iter().collect())
+        });
+    let key = serde_json::to_string(keys[depth]).ok()?;
+    let pretty = settings_json::to_pretty_json(&nested, TAB_SIZE, inner_indent.len());
+    Some((
+        content_end..close,
+        format!("\n{inner_indent}{key}: {pretty}\n{indent}"),
+    ))
 }

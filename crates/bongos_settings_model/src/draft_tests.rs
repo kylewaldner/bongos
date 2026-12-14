@@ -188,6 +188,63 @@ fn empty_base_renders_from_an_empty_object() {
 }
 
 #[test]
+fn list_index_shaped_key_after_the_first_refuses_to_render() {
+    let base = r##"{"a": {"#0": 1, "keep": 2}}"##;
+    let mut draft = Draft::new(base.to_string());
+    let path = keys(&["a", "#0"]);
+    draft.stage(path.clone(), Staged::Set(json!(5)));
+    assert_eq!(draft.render(), Err(RenderError::UnsupportedSegment(path)));
+}
+
+fn assert_renders(base: &str, path: &[&str], value: serde_json::Value, expected: &str) {
+    let mut draft = Draft::new(base.to_string());
+    draft.stage(keys(path), Staged::Set(value));
+    let rendered = draft.render().unwrap();
+    assert_eq!(rendered, expected);
+    serde_json_lenient::from_str::<serde_json::Value>(&rendered).unwrap();
+}
+
+#[test]
+fn set_in_a_top_level_object_of_only_comments_keeps_every_comment() {
+    assert_renders(
+        "// header\n/* block */\n{\n  // inner\n}\n// footer\n",
+        &["theme"],
+        json!("x"),
+        "// header\n/* block */\n{\n  // inner\n  \"theme\": \"x\"\n}\n// footer\n",
+    );
+}
+
+#[test]
+fn set_in_a_one_line_empty_object_keeps_its_block_comment() {
+    assert_renders(
+        "{ /* keep me */ }",
+        &["theme"],
+        json!("x"),
+        "{ /* keep me */\n  \"theme\": \"x\"\n}",
+    );
+}
+
+#[test]
+fn set_in_a_nested_empty_object_keeps_its_comment() {
+    assert_renders(
+        "{\n  \"a\": { /* keep */ }\n}",
+        &["a", "x", "y"],
+        json!(1),
+        "{\n  \"a\": { /* keep */\n    \"x\": {\n      \"y\": 1\n    }\n  }\n}",
+    );
+}
+
+#[test]
+fn escaped_key_refuses_to_render() {
+    // The key is `a` written as a unicode escape: backslash, `u0061`.
+    let base = format!("{{ \"{}u0061\": {{ \"b\": 1 }} }}", '\\');
+    let mut draft = Draft::new(base);
+    let path = keys(&["a", "c"]);
+    draft.stage(path.clone(), Staged::Set(json!(2)));
+    assert_eq!(draft.render(), Err(RenderError::EscapedKey(path)));
+}
+
+#[test]
 fn empty_base_drops_a_remove() {
     let mut draft = Draft::new(String::new());
     draft.stage(keys(&["theme"]), Staged::Remove);
