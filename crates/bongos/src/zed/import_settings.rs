@@ -174,13 +174,11 @@ pub(crate) fn run_import(
 }
 
 /// Validates source files with the loaders of the running app.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct AppValidator<'a> {
     cx: &'a App,
 }
 
 impl<'a> AppValidator<'a> {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(cx: &'a App) -> Self {
         Self { cx }
     }
