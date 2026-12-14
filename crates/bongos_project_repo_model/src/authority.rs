@@ -13,6 +13,17 @@ use toml::{Table, Value};
 /// A point in time as whole seconds since the Unix epoch.
 pub type UnixSeconds = u64;
 
+/// How long before `now` `then` was, as "5m ago".
+pub fn age_ago(now: UnixSeconds, then: UnixSeconds) -> String {
+    let seconds = now.saturating_sub(then);
+    match seconds {
+        0..=59 => format!("{seconds}s ago"),
+        60..=3599 => format!("{}m ago", seconds / 60),
+        3600..=86_399 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86_400),
+    }
+}
+
 /// The authority system of a project that has no remote authority.
 pub const LOCAL: &str = "local";
 /// The authority system that keeps shared state in a GitHub repository.

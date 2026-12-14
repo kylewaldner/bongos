@@ -67,6 +67,8 @@ pub(crate) struct TestHost {
     pub(crate) no_graph: Cell<bool>,
     /// Runs once at the next graph snapshot, as another writer of the store would.
     pub(crate) on_graph: RefCell<Option<Box<dyn FnOnce(&StateWriter)>>>,
+    /// What `now` answers instead of [`SINCE`], when a test moves the clock.
+    pub(crate) now: RefCell<Option<String>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -182,7 +184,10 @@ impl LanesHost for TestHost {
     }
 
     fn now(&self) -> String {
-        SINCE.to_string()
+        self.now
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| SINCE.to_string())
     }
 
     fn reevaluate_interval(&self, _cx: &App) -> Duration {
@@ -476,6 +481,7 @@ fn harness_of(
         authority: RefCell::new(None),
         no_graph: Cell::new(false),
         on_graph: RefCell::new(None),
+        now: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {

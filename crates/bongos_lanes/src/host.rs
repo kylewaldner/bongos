@@ -22,10 +22,10 @@ use bongos_lanes_model::{
     RunSubject, StampFile, TaskId, TokenValues, WaitReason, from_work_tree, parse, short_run,
 };
 use bongos_project_repo::{
-    AuthoritySettings, ChangeFilter, ChangeState, LandingEvent, LandingResult, PeerIdentity,
-    PersonClaim, ProjectRepo, RepoEvent, SnapshotReason,
+    AuthoritySettings, AuthoritySystems, ChangeFilter, ChangeState, LandingEvent, LandingResult,
+    PeerIdentity, PersonClaim, ProjectRepo, RepoEvent, SnapshotReason,
 };
-use bongos_project_repo_model::authority::EngineId;
+use bongos_project_repo_model::authority::{EngineId, LOCAL};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work::{OpenProjectRepos, WorkStore};
 use bongos_work_model::store::WorkTree;
@@ -553,6 +553,17 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
     }
+    // A window and a headless engine host open the project's authority alike, so under a remote
+    // authority their lanes claim each task there before they start it.
+    if let Some(settings) = AuthoritySettings::try_get(cx).cloned()
+        && let Err(error) = project_host.open_project_authority(
+            &settings,
+            AuthoritySystems::global(),
+            bongos_work::this_engine,
+        )
+    {
+        log::warn!("lanes: the project's authority could not be opened for its lanes: {error:#}");
+    }
     let host: Rc<dyn LanesHost> = Rc::new(project_host);
     let engine: Rc<dyn JobEngine> = Rc::new(engine);
     let lanes = Rc::new(Lanes::new(LanesParts {
@@ -620,10 +631,36 @@ impl ProjectLanesHost {
     /// Opens the project's authority for the engine `engine` (`ProjectRepo::authority`) with the
     /// project's retry policy, so the dispatcher writes lane claims the way that authority says.
     pub fn open_authority(&mut self, engine: EngineId, settings: &AuthoritySettings) -> Result<()> {
-        let system = self.repo.authority(engine, settings)?;
+        self.open_authority_with(engine, settings, AuthoritySystems::global())
+    }
+
+    /// [`Self::open_authority`] from `systems`.
+    pub fn open_authority_with(
+        &mut self,
+        engine: EngineId,
+        settings: &AuthoritySettings,
+        systems: &AuthoritySystems,
+    ) -> Result<()> {
+        let system = self.repo.authority_with(engine, settings, systems)?;
         let retry = self.repo.retry_policy(&settings.retry_default);
         self.authority = Some(LanesAuthority { system, retry });
         Ok(())
+    }
+
+    /// Opens the project's authority from `systems` for this machine's engine (`engine` reads
+    /// its id) when the project names one other than `local`, so its lanes claim their tasks
+    /// where that authority keeps the shared state. A local project opens nothing and asks for
+    /// no engine id: its lanes keep their claims in the lanes transaction, as before.
+    pub fn open_project_authority(
+        &mut self,
+        settings: &AuthoritySettings,
+        systems: &AuthoritySystems,
+        engine: impl FnOnce() -> Result<EngineId>,
+    ) -> Result<()> {
+        if self.repo.authority_record()?.system == LOCAL {
+            return Ok(());
+        }
+        self.open_authority_with(engine()?, settings, systems)
     }
 
     fn table_path() -> String {

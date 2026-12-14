@@ -91,8 +91,12 @@ fn open_system(
     if let Some(opened) = repo.opened_authority() {
         return Ok(opened);
     }
-    let engine = engine_id::load_or_create(paths::state_dir(), |name| std::env::var(name).ok())?;
-    repo.authority(engine, settings)
+    repo.authority(this_engine()?, settings)
+}
+
+/// This machine's engine id, kept in the state directory (made there the first time).
+pub fn this_engine() -> anyhow::Result<bongos_project_repo_model::authority::EngineId> {
+    engine_id::load_or_create(paths::state_dir(), |name| std::env::var(name).ok())
 }
 
 /// Collects the attention items posted, to show where a person looks.

@@ -120,6 +120,11 @@ pub struct PickOptions {
     pub waiting_limit: Option<usize>,
     /// The recorded graph stamp (`stamp.toml`); `None` turns the stamp check (rule 1) off.
     pub stamp: Option<StampFile>,
+    /// Owner tasks a claim on the project's remote authority passed over (a lane holds them, or
+    /// they cannot be claimed), each with what a lane waiting on it shows ([`WaitReason::Held`]
+    /// with who holds it, or why it cannot be claimed): a free lane does not take them. Empty
+    /// under a local authority.
+    pub claimed_elsewhere: BTreeMap<TaskId, WaitReason>,
 }
 
 /// A change to an owner record that an assignment implies. The pick stays pure; the
@@ -359,6 +364,30 @@ pub fn pick(
 ) -> PickOutcome {
     let picker = Picker::new(graph, table, opts);
     picker.pick(state, lane)
+}
+
+/// The owner tasks `lane` could take now, best ranked first, each once: the tasks the eligible
+/// leaves of [`pick`] give the lane (rules 1 to 7). A lane under a remote authority asks to claim
+/// them in this order, so a task another engine holds gives way to the next one.
+pub fn claim_candidates(
+    graph: &PickGraph,
+    state: &LanesState,
+    table: &LaneTable,
+    lane: &LaneId,
+    opts: &PickOptions,
+) -> Vec<TaskId> {
+    let Ok(evaluation) = Picker::new(graph, table, opts).evaluate(state, lane) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    evaluation
+        .eligible
+        .into_iter()
+        .filter_map(|ranked| ranked.value.owner_change)
+        .filter(|change| change.lane.as_ref() == Some(lane) && change.to != OwnerState::Done)
+        .map(|change| change.task)
+        .filter(|task| seen.insert(task.clone()))
+        .collect()
 }
 
 /// The dry run: [`pick`] for every lane in index order against a scratch copy of the state, so
@@ -986,6 +1015,15 @@ impl<'a> Picker<'a> {
         } else {
             Some(self.claim(state, lane, leaf)?)
         };
+        // A claim on the remote passed the task over: a free lane leaves it.
+        if !owned
+            && let Some(reason) = self
+                .opts
+                .claimed_elsewhere
+                .get(&owner_key(self.graph, self.table, &leaf.id))
+        {
+            return Err(reason.clone());
+        }
         self.check_bound(leaf, owned)?;
         let path = self.graph.path(&leaf.id);
         for step in path.iter().rev() {
