@@ -395,6 +395,7 @@ async fn readiness_lists_each_missing_thing(cx: &mut TestAppContext) {
     let job = EngineEnvironment {
         programs: vec!["git".to_string()],
         variables: vec!["GITHUB_TOKEN".to_string()],
+        runner_label: None,
     };
 
     // No remote named, and a pull-request landing with only the job's own token.

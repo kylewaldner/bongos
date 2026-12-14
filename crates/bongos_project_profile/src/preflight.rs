@@ -181,6 +181,15 @@ impl ProfileLaneSource {
                 // let through. A read master that lacks the profile runs as if none is active.
                 return (!self.master_is_read(project)).then_some(Err(()));
             };
+            // A participant labeled as one of the profile's runners starts by installing, then
+            // verifies; any other plans nothing and keeps today's behavior.
+            let plan = self.plan_for(&inputs.profile);
+            if plan.runs_verify {
+                log::info!(
+                    "project profile: {project}: this runner installs {} action(s), then verifies",
+                    plan.steps.len().saturating_sub(1)
+                );
+            }
             let scripts =
                 crate::confirmation::Scripts::read(self.profiles().store(), project, &inputs.slug);
             let all = trusted_requirements(&inputs, &scripts);
