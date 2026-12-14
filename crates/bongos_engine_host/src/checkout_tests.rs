@@ -15,6 +15,7 @@ use tempfile::TempDir;
 
 use crate::checkout::{
     CHECKOUT_CACHES_DIR, CheckoutReader, CheckoutRequest, NEEDS_LOCATION_RECORD,
+    RUNNER_LABEL_VARIABLE, environment_from,
     NOT_READY_EXIT_CODE, RemoteProbe, check_readiness, checkout_cache_dir, parse_project_file,
     prepare_checkout, ready_then,
 };
@@ -482,4 +483,19 @@ async fn a_second_engine_on_the_same_checkout_is_refused_by_the_host_lock(
 
     drop(held);
     open_host_writer(&second.location, &hooks).unwrap();
+}
+
+#[test]
+fn the_environment_carries_the_runner_label_and_only_the_names_of_variables() {
+    let environment = environment_from([
+        ("PATH".to_string(), "/usr/bin".to_string()),
+        (RUNNER_LABEL_VARIABLE.to_string(), " mac ".to_string()),
+    ]);
+    assert_eq!(environment.runner_label.as_deref(), Some("mac"));
+    assert_eq!(
+        environment.variables,
+        ["PATH".to_string(), RUNNER_LABEL_VARIABLE.to_string()]
+    );
+    let unlabeled = environment_from([(RUNNER_LABEL_VARIABLE.to_string(), "  ".to_string())]);
+    assert_eq!(unlabeled.runner_label, None);
 }

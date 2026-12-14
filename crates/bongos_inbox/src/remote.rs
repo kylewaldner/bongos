@@ -15,7 +15,7 @@ use bongos_authority::github::ExecutorRetryWaiter;
 use bongos_inbox_model::maildir;
 use bongos_inbox_model::remote::{self, PUBLISHED_MARKER, Publish, PublishMarker, RemoteItem};
 use bongos_project_repo::{
-    AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, Decision, ProjectRepo, RecordWrite,
+    AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityDropped, AuthorityDroppedHooks, Decision, ProjectRepo, RecordWrite,
     RefreshReport, RetryWaiter, SharedState, SharedWrites, StateWriter, swap_with_retry,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy};
@@ -375,6 +375,11 @@ impl RemoteInboxes {
     pub fn close(&self, project_id: &str) {
         self.inboxes.lock().remove(project_id);
     }
+
+    /// Whether an inbox runs for the project `project_id`.
+    pub fn is_open(&self, project_id: &str) -> bool {
+        self.inboxes.lock().contains_key(project_id)
+    }
 }
 
 struct GlobalHook;
@@ -396,11 +401,22 @@ impl AfterRefresh for GlobalHook {
     }
 }
 
-/// Registers the global hook running [`RemoteInboxes`] with the maildir `root`.
+/// Closes the inbox of a project whose authority system is dropped.
+struct CloseOnDrop;
+
+impl AuthorityDropped for CloseOnDrop {
+    fn authority_dropped(&self, project_id: &str) {
+        RemoteInboxes::global().close(project_id);
+    }
+}
+
+/// Registers the global hook running [`RemoteInboxes`] with the maildir `root`, and the hook that
+/// closes a project's inbox when its authority system is dropped.
 pub fn init(root: PathBuf) {
     let mut known = RemoteInboxes::global().root.lock();
     if known.replace(root).is_none() {
         AfterRefreshHooks::global().register(Arc::new(GlobalHook));
+        AuthorityDroppedHooks::global().register(Arc::new(CloseOnDrop));
     }
 }
 

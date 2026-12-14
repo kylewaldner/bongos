@@ -593,3 +593,83 @@ fn a_project_adds_nothing_under_local_authority_or_before_a_system_is_open() {
     repo.use_authority(Arc::new(LocalAuthority::new(engine(), Default::default())));
     assert_eq!(repo.source_note(1_000_000), None);
 }
+
+/// A window of another process on `host`'s project: it holds no writer and opens no system.
+fn client_window(host: &ProjectRepo) -> ProjectRepo {
+    let reader = crate::StateStore::open_reader(host.location()).unwrap();
+    ProjectRepo::new(host.location().clone(), host.git().clone())
+        .with_state(crate::StateHandle::Reader(Arc::new(reader)))
+}
+
+#[test]
+fn a_client_window_shows_the_provenance_the_engine_host_published() {
+    let root = TempDir::new().unwrap();
+    let now = 1_000_000;
+    let host = Noted::open(&root, Provenance::Remote { at: now - 4 }, None);
+    let client = client_window(&host);
+    assert!(client.opened_authority().is_none());
+    // Nothing is published yet.
+    assert_eq!(client.source_note(now), None);
+
+    assert!(host.publish_source_facts().unwrap());
+    assert_eq!(client.source_note(now).as_deref(), Some("remote, 4 s ago"));
+    assert_eq!(client.source_note(now + 60).as_deref(), Some("remote, 1 min ago"));
+    // The same facts are not written again.
+    assert!(!host.publish_source_facts().unwrap());
+
+    let root = TempDir::new().unwrap();
+    let host = Noted::open(
+        &root,
+        Provenance::Cache {
+            at: Some(now - 300),
+        },
+        None,
+    );
+    let client = client_window(&host);
+    host.publish_source_facts().unwrap();
+    assert_eq!(client.source_note(now).as_deref(), Some("cache, 5 min ago"));
+}
+
+#[test]
+fn a_client_window_says_the_remote_is_unreachable_when_the_engine_host_does() {
+    let root = TempDir::new().unwrap();
+    let now = 1_000_000;
+    let host = Noted::open(
+        &root,
+        Provenance::Cache {
+            at: Some(now - 180),
+        },
+        Some(Some(now - 180)),
+    );
+    let client = client_window(&host);
+    host.publish_source_facts().unwrap();
+    assert_eq!(
+        client.source_note(now).as_deref(),
+        Some("remote unreachable, showing cache from 3m ago")
+    );
+
+    let root = TempDir::new().unwrap();
+    let host = Noted::open(&root, Provenance::Cache { at: None }, Some(None));
+    let client = client_window(&host);
+    host.publish_source_facts().unwrap();
+    assert_eq!(
+        client.source_note(now).as_deref(),
+        Some("remote unreachable, no fetch succeeded yet")
+    );
+}
+
+#[test]
+fn a_client_window_shows_nothing_once_the_engine_host_is_under_local_authority() {
+    let root = TempDir::new().unwrap();
+    let now = 1_000_000;
+    let host = Noted::open(&root, Provenance::Remote { at: now - 4 }, None);
+    let client = client_window(&host);
+    host.publish_source_facts().unwrap();
+    assert!(client.source_note(now).is_some());
+
+    host.use_authority(Arc::new(LocalAuthority::new(engine(), Default::default())));
+    assert!(host.publish_source_facts().unwrap());
+    assert_eq!(client.source_note(now), None);
+    // The host itself never reads the published facts.
+    assert_eq!(host.source_note(now), None);
+}

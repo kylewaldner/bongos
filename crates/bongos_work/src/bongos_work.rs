@@ -108,7 +108,7 @@ pub use settings::{DEFAULT_BRANCH_TEMPLATE, Repository, WorkSettings};
 pub use start_hooks::{
     StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted, failure_message,
 };
-pub use status::{FocusStatus, breadcrumb};
+pub use status::{FocusStatus, SourceNoteStatus, breadcrumb};
 pub use store::{
     CONVERSION_EXPLANATION, CONVERSION_NOTICE_KEY, ConversionNotice, ConvertedOld, ECHO_TTL,
     MAX_RETRIES, OLD_WORKTREE_NOTICE_KEY, Stats, WATCH_LATENCY, WorkCommand, WorkStore,
