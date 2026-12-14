@@ -519,6 +519,67 @@ async fn apply_after_a_save_still_names_the_restart_settings(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn apply_with_staged_edits_after_a_save_names_the_held_restart_settings(
+    cx: &mut TestAppContext,
+) {
+    let (_fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (view, file) = open_editor(&workspace, cx);
+    stage(&file, &["window_decorations"], json!("server"), cx);
+    dispatch("settings::Save", cx);
+    assert!(held(cx));
+    stage_right(&file, cx);
+
+    dispatch("settings::Apply", cx);
+
+    assert!(!held(cx));
+    assert_eq!(staged_count(&file, cx), 0);
+    let label = restart_of(&view, cx)
+        .into_iter()
+        .find(|(path, _)| path == &path_of("window_decorations"))
+        .map(|(_, label)| label)
+        .unwrap();
+    assert_eq!(
+        header(&file, cx).status,
+        [crate::editor_file::restart_note(&[label])]
+    );
+}
+
+#[gpui::test]
+async fn an_edit_set_back_while_a_write_is_in_flight_stays_staged(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    stage_right(&file, cx);
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
+    assert!(file.read_with(cx, |file, _| file.is_busy()));
+    stage(&file, &["tabs", "close_position"], json!("left"), cx);
+    // Revert waits for the write.
+    file.update(cx, |file, cx| file.revert(cx));
+    settle(cx);
+
+    assert!(!file.read_with(cx, |file, _| file.is_busy()));
+    assert!(disk(&fs).contains(r#""close_position": "right""#));
+    assert_eq!(base_of(&file, cx), disk(&fs));
+    let staged = file.read_with(cx, |file, _| file.draft.staged.clone());
+    assert_eq!(
+        staged.into_iter().collect::<Vec<_>>(),
+        [(
+            path(&["tabs", "close_position"]),
+            bongos_settings_model::Staged::Set(json!("left"))
+        )]
+    );
+
+    // An edit staged during the write equal to the written value is no change.
+    stage(&file, &["tabs", "git_status"], json!(true), cx);
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
+    stage(&file, &["tabs", "git_status"], json!(true), cx);
+    stage(&file, &["tabs", "close_position"], json!("left"), cx);
+    settle(cx);
+    assert!(disk(&fs).contains(r#""close_position": "left""#));
+    assert_eq!(staged_count(&file, cx), 0);
+    assert_eq!(header(&file, cx).status, [SAVED_NOT_APPLIED]);
+}
+
+#[gpui::test]
 async fn a_write_error_keeps_the_staged_edits_and_the_base(cx: &mut TestAppContext) {
     let (fs, workspace, cx) = harness(None, cx).await;
     let (_view, file) = open_editor(&workspace, cx);

@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bongos_settings_model::{Draft, SettingPath};
+use bongos_settings_model::{Draft, SettingPath, Staged};
 use fs::Fs;
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use serde_json::Value;
@@ -182,7 +182,11 @@ impl EditorFile {
     }
 
     /// The outside change, taken: staged edits are dropped and the file's text is the base.
+    /// Does nothing while a write is in flight, which would overwrite the base.
     pub fn reload_outside(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         if let Some(change) = self.outside.take() {
             self.draft.staged.clear();
             self.draft.base = change.text;
@@ -193,8 +197,11 @@ impl EditorFile {
     }
 
     /// The outside change, kept under the staged edits. Returns how many settings Save would
-    /// change now.
+    /// change now. Does nothing while a write is in flight.
     pub fn keep_mine(&mut self, cx: &mut Context<Self>) -> usize {
+        if self.busy {
+            return self.draft.staged.len();
+        }
         let Some(change) = self.outside.take() else {
             return self.draft.staged.len();
         };
@@ -205,8 +212,11 @@ impl EditorFile {
         count
     }
 
-    /// Drops every staged edit.
+    /// Drops every staged edit. Does nothing while a write is in flight.
     pub fn revert(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         self.draft.staged.clear();
         self.kept_mine = false;
         self.write_error = None;
@@ -294,6 +304,9 @@ impl EditorFile {
             .filter(|(path, _)| snapshot.contains_key(path))
             .map(|(_, label)| label)
             .collect();
+        // A Load write ends the hold before it reports back, and ending it clears
+        // `held_restart`, so the labels of earlier Saves are taken now.
+        let held_labels = self.held_restart.clone();
         let rx = cx.global::<SettingsStore>().write_user_text(
             fs,
             self.draft.base.clone(),
@@ -313,11 +326,21 @@ impl EditorFile {
                 match result {
                     Ok(Ok(WriteOutcome::Written)) => {
                         let outside = file.outside.take();
-                        file.draft.base = rendered;
-                        // Edits staged while the write was in flight stay staged.
-                        file.draft
-                            .staged
-                            .retain(|path, staged| snapshot.get(path) != Some(staged));
+                        // A written path the user set back to the old value while the write
+                        // was in flight lost its staged edit then (it matched the old base);
+                        // it is staged again, so the file goes back too.
+                        let old = Draft::new(std::mem::take(&mut file.draft.base));
+                        for path in snapshot.keys() {
+                            if !file.draft.staged.contains_key(path) {
+                                let undo = old
+                                    .effective(path, None)
+                                    .map_or(Staged::Remove, Staged::Set);
+                                file.draft.staged.insert(path.clone(), undo);
+                            }
+                        }
+                        // Edits the written text already has drop out; edits staged while the
+                        // write was in flight stay staged.
+                        file.draft.rebase(rendered);
                         file.kept_mine = false;
                         if let Some(change) = outside {
                             file.see_text(change.text);
@@ -329,7 +352,8 @@ impl EditorFile {
                                 }
                             }
                         } else {
-                            for label in std::mem::take(&mut file.held_restart) {
+                            file.held_restart.clear();
+                            for label in held_labels {
                                 if !restart_labels.contains(&label) {
                                     restart_labels.push(label);
                                 }
