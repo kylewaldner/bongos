@@ -632,6 +632,7 @@ fn lanes_are_counted_by_what_they_wait_on() {
         asked: asked.map(str::to_string),
         job: None,
         jobs_done: 0,
+        runs_on: None,
     };
     let status = LanesStatus {
         phase: Some(DispatcherPhase::Running),

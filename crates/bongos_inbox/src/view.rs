@@ -82,6 +82,20 @@ pub fn set_clock(clock: impl Fn() -> DateTime<Utc> + 'static, cx: &mut App) {
     cx.set_global(Clock(Rc::new(clock)));
 }
 
+/// Where the app reads the line about where the items come from, as of a unix time; set by the
+/// app, which knows the project and its authority system.
+pub struct SourceNoteSource(pub Rc<dyn Fn(u64, &App) -> Option<String>>);
+
+impl Global for SourceNoteSource {}
+
+/// Sets where the inbox views read their source note: `Some` only under a remote authority.
+pub fn set_source_note_source(
+    source: impl Fn(u64, &App) -> Option<String> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(SourceNoteSource(Rc::new(source)));
+}
+
 pub struct InboxView {
     inbox: Option<Entity<InboxState>>,
     workspace: WeakEntity<Workspace>,
@@ -106,6 +120,9 @@ pub struct InboxView {
     selected: Option<RowKey>,
     /// What the list shows: all items, or those of one kind or source.
     filter: view_model::Filter,
+    /// Where the items come from and how old they are, under a remote authority; `None` under
+    /// local authority, which adds nothing to the view.
+    source_note: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,10 +154,31 @@ impl InboxView {
             expanded: HashSet::new(),
             selected: None,
             filter: view_model::Filter::All,
+            source_note: None,
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
         this
+    }
+
+    /// Sets the line about where the items come from (`None` under local authority).
+    pub fn set_source_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        if self.source_note != note {
+            self.source_note = note;
+            cx.notify();
+        }
+    }
+
+    pub fn source_note(&self) -> Option<&str> {
+        self.source_note.as_deref()
+    }
+
+    /// The words added to row `index`: "this machine only" on a `machine_only` item under a
+    /// remote authority.
+    pub fn row_note(&self, index: usize) -> Option<&'static str> {
+        self.rows
+            .get(index)?
+            .machine_only_note(self.source_note.is_some())
     }
 
     pub fn layout(&self) -> Layout {
@@ -284,7 +322,11 @@ impl InboxView {
 
     /// Reads the rows from the inbox's latest snapshot and puts the cursor back on its row, or on
     /// the row that followed it when it went away.
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn rebuild(&mut self, cx: &mut Context<Self>) {
+        if let Some(source) = cx.try_global::<SourceNoteSource>() {
+            let at = u64::try_from(now(cx).timestamp()).unwrap_or(0);
+            self.source_note = (source.0)(at, cx);
+        }
         let (unread, rows) = match self.inbox.as_ref().map(|inbox| inbox.read(cx)) {
             Some(inbox) if inbox.is_enabled() => match inbox.snapshot() {
                 Some(snapshot) => (
@@ -699,7 +741,12 @@ impl InboxView {
                     .flex_1()
                     .min_w_0()
                     .child(first)
-                    .child(render_second_line(row, cx)),
+                    .child(render_second_line(row, cx))
+                    .children(self.row_note(index).map(|note| {
+                        Label::new(note)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                    })),
             )
             .into_any_element()
     }
@@ -793,7 +840,12 @@ impl InboxView {
                     .size(LabelSize::Small)
                     .weight(FontWeight::SEMIBOLD),
             )
-            .child(Label::new(count).size(LabelSize::Small).color(Color::Muted));
+            .child(Label::new(count).size(LabelSize::Small).color(Color::Muted))
+            .children(
+                self.source_note
+                    .clone()
+                    .map(|note| Label::new(note).size(LabelSize::Small).color(Color::Muted)),
+            );
         let body = if self.rows.is_empty() {
             let text = if self.unread.is_some() {
                 "Inbox zero."

@@ -118,6 +118,8 @@ pub struct LaneStatus {
     pub job: Option<JobRecord>,
     /// The jobs the lane finished.
     pub jobs_done: u32,
+    /// Where the lane's jobs run, when not on this engine (a remote authority's claim).
+    pub runs_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -442,6 +444,7 @@ fn status_of(
             asked: asked_text(state, asks, &lane.id()),
             job: lane.job.clone(),
             jobs_done: lane.jobs_done,
+            runs_on: lane.runs_on.clone(),
         })
         .collect();
     LanesStatus {

@@ -136,6 +136,7 @@ fn lane_status(index: u32, state: LaneState) -> LaneStatus {
         asked: None,
         job: None,
         jobs_done: 0,
+        runs_on: None,
     }
 }
 

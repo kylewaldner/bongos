@@ -501,6 +501,38 @@ impl Provenance {
     }
 }
 
+/// The words on a row that exists on this machine only, shown under a remote authority.
+pub const THIS_MACHINE_ONLY: &str = "this machine only";
+
+/// The one place "this machine only" is worded: `Some` for a row of this machine alone (a
+/// machine-scope pool, a `machine_only` inbox item) under a remote authority, `None` otherwise
+/// and always under local authority (`remote` false), where nothing is added to a row.
+pub fn machine_only_note(machine_only: bool, remote: bool) -> Option<&'static str> {
+    (machine_only && remote).then_some(THIS_MACHINE_ONLY)
+}
+
+/// The line a run-state view shows about where its values come from, as of `now`; `None` under
+/// local authority (`Provenance::Live`), so nothing is added there. `unreachable` is `Some` while
+/// the connection to the remote is down, holding when the last fetch succeeded: the line then
+/// says the remote is unreachable and the cache is shown.
+pub fn source_note(
+    provenance: &Provenance,
+    unreachable: Option<Option<UnixSeconds>>,
+    now: UnixSeconds,
+) -> Option<String> {
+    if matches!(provenance, Provenance::Live) {
+        return None;
+    }
+    match unreachable {
+        Some(Some(last_good)) => Some(format!(
+            "remote unreachable, showing cache from {}",
+            age_ago(now, last_good)
+        )),
+        Some(None) => Some("remote unreachable, no fetch succeeded yet".to_string()),
+        None => Some(provenance.label(now)),
+    }
+}
+
 fn age(at: UnixSeconds, now: UnixSeconds) -> String {
     let seconds = now.saturating_sub(at);
     match seconds {

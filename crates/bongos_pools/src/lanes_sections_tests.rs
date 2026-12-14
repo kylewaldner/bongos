@@ -98,6 +98,7 @@ pub(crate) fn facts() -> ViewFacts {
         records: BTreeMap::new(),
         effective: BTreeMap::new(),
         texts: None,
+        source_note: None,
     }
 }
 
@@ -622,4 +623,36 @@ fn explain_takes_the_wait_graph_item_of_a_waiter_row_only(cx: &mut TestAppContex
     }
     assert_ne!(item(3), item(4));
     assert_eq!(item(9), None);
+}
+
+#[test]
+fn a_machine_pool_row_says_this_machine_only_under_a_remote_authority_and_not_under_local() {
+    let mut facts = facts();
+    facts
+        .machine
+        .table
+        .pools
+        .insert("gpu".to_string(), PoolState::new(PoolKind::Slots, 2));
+    facts
+        .project_pools
+        .pools
+        .insert("jobs".to_string(), PoolState::new(PoolKind::Slots, 3));
+    let rows = pool_rows(&facts);
+    let local = lines(&rows);
+    assert!(
+        local.iter().all(|line| !line.contains("this machine only")),
+        "{local:?}"
+    );
+
+    facts.source_note = Some("remote, 4 s ago".to_string());
+    let rows = pool_rows(&facts);
+    let remote = lines(&rows);
+    assert_eq!(remote[0], "remote, 4 s ago");
+    let gpu = remote.iter().find(|line| line.starts_with("gpu")).unwrap();
+    assert!(
+        gpu.ends_with("0 held, 0 waiting  this machine only"),
+        "{gpu}"
+    );
+    let jobs = remote.iter().find(|line| line.starts_with("jobs")).unwrap();
+    assert!(!jobs.contains("this machine only"), "{jobs}");
 }

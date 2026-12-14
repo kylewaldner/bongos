@@ -23,6 +23,7 @@ mod actions;
 mod badge;
 #[cfg(debug_assertions)]
 mod dump;
+pub mod exporter;
 mod inbox_settings;
 mod item;
 mod modal;
@@ -67,7 +68,9 @@ pub use inbox_settings::InboxSettings;
 pub use item::{ActionCap, Block, ItemDetail, LineKind, Paragraph};
 pub use modal::ItemModal;
 pub use targets::{Located, TargetResolvers, TargetState};
-pub use view::{Clock, InboxView, Layout, now, set_clock};
+pub use view::{
+    Clock, InboxView, Layout, SourceNoteSource, now, set_clock, set_source_note_source,
+};
 
 #[cfg(debug_assertions)]
 pub use dump::{DUMP_FILE, DumpDir};
@@ -613,6 +616,14 @@ impl Inbox {
     }
 }
 
+/// What a headless engine needs of the inbox: the delivery of remote inbox items into the
+/// maildir `dirs` after each refresh of a remote authority's cache, and the exporter that makes
+/// the cache fetch them.
+pub fn init_engine(dirs: InboxDirs) {
+    remote::init(dirs.root);
+    exporter::InboxExporter::register();
+}
+
 /// Registers the `inbox` settings and creates the global [`Inbox`], which does nothing until
 /// `inbox.enabled` is true.
 pub fn init(dirs: InboxDirs, fs: Arc<dyn Fs>, cx: &mut App) {
@@ -624,7 +635,7 @@ pub fn init(dirs: InboxDirs, fs: Arc<dyn Fs>, cx: &mut App) {
         .and_then(|secs| secs.parse::<u64>().ok())
         .filter(|secs| *secs > 0)
         .map_or(RESCAN_INTERVAL, Duration::from_secs);
-    remote::init(dirs.root.clone());
+    init_engine(dirs.clone());
     let state = cx.new(|cx| InboxState::new(fs, dirs, periodic_rescan(interval), cx));
     cx.set_global(Inbox(state));
     register_actions(cx);
