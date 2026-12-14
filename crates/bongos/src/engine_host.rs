@@ -566,6 +566,25 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
     .detach();
 }
 
+/// How often the engine host publishes where its run state comes from, for the windows that
+/// hold no writer.
+const SOURCE_FACTS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Keeps the facts a client window words its source note from (see
+/// [`bongos_project_repo::ProjectRepo::source_note`]) current in the shared state: written only
+/// when they change.
+fn publish_source_facts(repo: bongos_project_repo::ProjectRepo, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            if let Err(error) = repo.publish_source_facts() {
+                log::warn!("publishing the source of the run state: {error:#}");
+            }
+            cx.background_executor().timer(SOURCE_FACTS_INTERVAL).await;
+        }
+    })
+    .detach();
+}
+
 /// How long the engine host may take to open its project before it gives up.
 const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -573,6 +592,12 @@ const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// and the idle exit.
 fn serve(repo: bongos_project_repo::ProjectRepo, cx: &mut App) {
     let id = repo.location().id.clone();
+    // The participant plans the profile's install steps and verify only when its runner label
+    // is one of the profile's.
+    if let Some(source) = bongos_project_profile::lane_source::global_source(cx) {
+        source.set_runner_label(checkout::process_environment().runner_label);
+    }
+    publish_source_facts(repo.clone(), cx);
     let options = HostProcessOptions {
         bongos_version: AppVersion::global(cx).to_string(),
         hosts_dir: bongos_engine_host::default_hosts_dir(),
