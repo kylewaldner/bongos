@@ -51,6 +51,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::declare::{DeclareOutcome, PoolConfig};
 use crate::project_store::declare_in;
+use crate::remote_ledgers::LedgerWatch;
+pub use crate::remote_ledgers::ledger_key;
 use crate::store::{HELD_BACK, StoreContext, Transacted, is_mixed};
 
 /// How many seconds an engine's ledger ref may stay unchanged before its holds are shown as
@@ -82,11 +84,6 @@ pub fn pool_key(name: &str) -> Result<RecordKey> {
         .map_err(|error| anyhow!("pool {name} cannot be shared: {error}"))
 }
 
-/// The ledger ref of `engine`.
-pub fn ledger_key(engine: &EngineId) -> RecordKey {
-    RecordKey::Ledger(engine.clone())
-}
-
 /// The holds in `fresh` of the pool at `key`; a pool without a record has none.
 fn record_in(fresh: &Fresh, key: &RecordKey) -> Result<PoolRecord> {
     match fresh.get(key) {
@@ -106,13 +103,6 @@ struct Cache {
     generation: u64,
     /// When the remote was last read.
     fetched_at: Option<UnixSeconds>,
-}
-
-/// One engine's ledger ref as this reader saw it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Seen {
-    version: Option<String>,
-    first_seen: UnixSeconds,
 }
 
 /// A hold as shown.
@@ -163,9 +153,8 @@ pub struct RemotePoolStore {
     context: StoreContext,
     retry: RetryPolicy,
     waiter: Arc<dyn RetryWaiter>,
-    lock_expiry_seconds: u64,
     cache: Mutex<Cache>,
-    seen: Mutex<BTreeMap<EngineId, Seen>>,
+    ledgers: LedgerWatch,
     /// Taken for each transaction, person's release and fresh view, so they run one at a time
     /// on this store: each starts from the cache the one before left.
     turn: futures::lock::Mutex<()>,
@@ -199,14 +188,13 @@ impl RemotePoolStore {
         lock_expiry_seconds: u64,
     ) -> RemotePoolStore {
         RemotePoolStore {
+            ledgers: LedgerWatch::new(engine.clone(), lock_expiry_seconds),
             engine,
             state,
             context,
             retry,
             waiter,
-            lock_expiry_seconds,
             cache: Mutex::new(Cache::default()),
-            seen: Mutex::new(BTreeMap::new()),
             turn: futures::lock::Mutex::new(()),
         }
     }
@@ -501,12 +489,12 @@ impl RemotePoolStore {
                 records.insert(name.clone(), record_in(&fresh, key)?);
             }
         }
-        let engines: BTreeSet<EngineId> = records
-            .values()
-            .flat_map(|record| &record.holds)
-            .map(|hold| hold.engine.clone())
-            .filter(|engine| engine != &self.engine)
-            .collect();
+        let engines = self.ledgers.others(
+            records
+                .values()
+                .flat_map(|record| &record.holds)
+                .map(|hold| &hold.engine),
+        );
         let ledger_keys: Vec<RecordKey> = engines.iter().map(ledger_key).collect();
         let ledgers = if ledger_keys.is_empty() {
             Fresh::default()
@@ -514,7 +502,7 @@ impl RemotePoolStore {
             self.state.read_fresh(&ledger_keys).await?
         };
         let now = self.now_seconds();
-        self.note_ledgers(&engines, &ledgers, now);
+        self.ledgers.note(&engines, &ledgers, now);
 
         let mut foreign = BTreeMap::new();
         let mut pools = Vec::new();
@@ -577,37 +565,10 @@ impl RemotePoolStore {
         }
     }
 
-    /// Remembers when each engine's ledger ref was first seen at its current version, and forgets
-    /// the engines that no longer hold anything.
-    fn note_ledgers(&self, engines: &BTreeSet<EngineId>, ledgers: &Fresh, now: UnixSeconds) {
-        let mut seen = locked(&self.seen);
-        seen.retain(|engine, _| engines.contains(engine));
-        for engine in engines {
-            let version = ledgers.version(&ledger_key(engine));
-            let changed = seen
-                .get(engine)
-                .is_none_or(|known| known.version != version);
-            if changed {
-                seen.insert(
-                    engine.clone(),
-                    Seen {
-                        version,
-                        first_seen: now,
-                    },
-                );
-            }
-        }
-    }
-
     /// Whether `engine`'s holds are stale at `now`: another engine whose ledger ref this reader
     /// has seen unchanged for `lock_expiry_seconds`. This engine's own holds never are.
     pub fn is_stale(&self, engine: &EngineId, now: UnixSeconds) -> bool {
-        if engine == &self.engine {
-            return false;
-        }
-        locked(&self.seen).get(engine).is_some_and(|seen| {
-            now >= seen.first_seen && now - seen.first_seen >= self.lock_expiry_seconds
-        })
+        self.ledgers.is_stale(engine, now)
     }
 
     fn hold_views(&self, holds: Vec<RemoteHold>, now: UnixSeconds) -> Vec<HoldView> {
