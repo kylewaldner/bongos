@@ -1513,16 +1513,86 @@ fn project_land_writes_no_approval_while_approvals_are_deferred() {
 
     // The definitions change of a handoff back to this engine is the one land whose approval is
     // recorded meanwhile.
+    let handoff = handoff_copy(&repo, "calm-heron-0002", &author);
+    let before = main_commit(&repo);
     landed(
         block_on(repo.land_handoff_as_person(
-            &own.change_id,
-            request("own", &author),
+            &handoff.change_id,
+            request("hand over", &author),
             keyboard(),
             start(),
         ))
         .unwrap(),
     );
-    let rows = repo.approvals(&own.change_id).unwrap();
+    assert_ne!(main_commit(&repo), before);
+    let rows = repo.approvals(&handoff.change_id).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
+}
+
+/// A person's working copy holding the definitions change of a handoff from 0 to 1: the
+/// fixture's project file with an `[authority]` table at handoff 1, committed with the trailer.
+pub(crate) fn handoff_copy(
+    repo: &ProjectRepo,
+    name: &str,
+    author: &Author,
+) -> crate::WorkingCopy {
+    let copy = new_copy(repo, name, author);
+    write_definition(
+        &copy,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(repo, &copy, "hand over\n\nBongos-Handoff: 1\n");
+    copy
+}
+
+// `land_handoff_as_person` reads the change itself: a person's ordinary change, a handoff whose
+// copy also adds a task, and one whose trailer names another handoff are refused before anything
+// is written, under any authority.
+#[test]
+fn landing_a_change_that_is_no_handoff_as_one_is_refused() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let ordinary = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&ordinary, "alpha", "a1");
+    commit(&repo, &ordinary, "add alpha");
+    let mixed = handoff_copy(&repo, "calm-heron-0002", &author);
+    add_task(&mixed, "beta", "b1");
+    commit(&repo, &mixed, "add beta\n\nBongos-Handoff: 1\n");
+    let mismatched = new_copy(&repo, "quiet-lynx-0003", &author);
+    write_definition(
+        &mismatched,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(&repo, &mismatched, "hand over\n\nBongos-Handoff: 2\n");
+    let before = main_commit(&repo);
+
+    for (copy, deferred) in [
+        (&ordinary, false),
+        (&mixed, false),
+        (&mismatched, true),
+    ] {
+        if deferred {
+            ApprovalsElsewhere::open(&repo);
+        }
+        let error = block_on(repo.land_handoff_as_person(
+            &copy.change_id,
+            request("hand over", &author),
+            keyboard(),
+            start(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.to_string(), crate::approval::NOT_A_HANDOFF_CHANGE);
+        assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+    }
+    assert_eq!(main_commit(&repo), before);
 }
