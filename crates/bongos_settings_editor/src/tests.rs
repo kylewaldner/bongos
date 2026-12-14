@@ -98,6 +98,23 @@ async fn editor_actions_are_hidden_and_toast_while_off_and_shown_while_on(cx: &m
 }
 
 #[gpui::test]
+async fn default_json_turns_the_settings_editor_on(_cx: &mut TestAppContext) {
+    let defaults: Value =
+        serde_json_lenient::from_str(include_str!("../../../assets/settings/default.json"))
+            .expect("default.json parses");
+    assert_eq!(defaults["settings_editor"]["enabled"], json!(true));
+}
+
+#[gpui::test]
+async fn the_command_palette_shows_the_four_editor_commands_by_default(cx: &mut TestAppContext) {
+    let (_workspace, cx) = workspace_with_actions(cx).await;
+    assert_eq!(ENABLED_ACTIONS.len(), 4);
+    for name in ENABLED_ACTIONS {
+        assert!(!palette_hidden(name, cx), "{name} shows with default.json");
+    }
+}
+
+#[gpui::test]
 async fn open_editor_opens_one_item_per_workspace_and_refocuses_it(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_with_actions(cx).await;
     cx.update(|_, cx| set_enabled(true, cx));

@@ -3053,8 +3053,8 @@
     "enabled": true,
   },
   "settings_editor": {
-    // Whether the settings editor can be opened. Off by default.
-    "enabled": false,
+    // Whether the settings editor can be opened. On by default.
+    "enabled": true,
   },
   "scratch": {
     // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
