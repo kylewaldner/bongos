@@ -20,6 +20,7 @@ mod emacs_keymap_tests;
 mod emacs_prefix_view_tests;
 #[cfg(test)]
 mod graph_keymap_tests;
+mod import_settings;
 #[cfg(test)]
 mod inbox_keymap_tests;
 #[cfg(test)]
