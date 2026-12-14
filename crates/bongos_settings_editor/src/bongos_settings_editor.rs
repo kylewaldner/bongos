@@ -2,14 +2,20 @@
 //! view of every setting with its value controls.
 
 mod actions;
+mod choices;
 mod controls;
 mod editor_file;
+mod pickers;
 mod settings;
 mod view;
 
 pub use actions::{ENABLED_ACTIONS, OFF_MESSAGE, SettingsEditorToast, action_types};
+pub use choices::{ChoiceList, ChoiceProvider, RuntimeChoices, choice_list};
 pub use controls::*;
 pub use editor_file::{EditorFile, EditorFiles};
+pub use pickers::{
+    BROWSE_TEXT, NO_DIALOG_NOTE, PortalState, browse_available, is_portal_missing, prompt_options,
+};
 pub use settings::SettingsEditorSettings;
 pub use view::{
     RowDisplay, SectionDisplay, SettingsEditorView, UnknownKeyDisplay, ViewModel, view_model,
@@ -25,5 +31,7 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod controls_tests;
+#[cfg(test)]
+mod pickers_tests;
 #[cfg(test)]
 mod tests;

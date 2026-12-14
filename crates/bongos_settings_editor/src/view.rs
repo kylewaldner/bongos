@@ -227,6 +227,9 @@ impl SettingsEditorView {
         let fs = workspace.project().read(cx).fs().clone();
         let reload = file.update(cx, |file, cx| file.reload(fs, cx));
         reload.detach();
+        let languages = workspace.project().read(cx).languages().clone();
+        let choices = crate::choices::RuntimeChoices::gather(&languages, cx);
+        cx.set_global(choices);
         let defaults =
             serde_json_lenient::from_str(&settings::default_settings()).unwrap_or(Value::Null);
         Self {

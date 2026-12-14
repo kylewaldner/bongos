@@ -83,6 +83,11 @@ mod seal {
     pub trait Sealed {}
 }
 
+/// The message of the error a Linux file dialog prompt fails with when no xdg-desktop-portal
+/// implementation is installed. Callers compare an error's message to it.
+pub const FILE_PICKER_PORTAL_MISSING: &str =
+    "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
+
 pub use accesskit;
 pub use accesskit::Action as AccessibleAction;
 pub use accesskit::{Orientation, Role, Toggled};
