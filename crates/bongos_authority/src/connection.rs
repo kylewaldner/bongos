@@ -453,6 +453,11 @@ impl ConnectionControl {
         self.inner.settle(&mut state);
     }
 
+    /// Whether the first check for a forged flip has not decided yet.
+    pub fn flip_check_pending(&self) -> bool {
+        self.inner.state.lock().flip_unchecked
+    }
+
     /// Runs the remote write `op`, unless the remote cannot be used now.
     ///
     /// While `Unreachable` it answers [`StateError::RemoteUnreachable`] and while `Stopped`

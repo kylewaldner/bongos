@@ -33,9 +33,9 @@ use crate::repositories::default_kind;
 use crate::task_at_point;
 use crate::{WorkSettings, WorkStore, WriteError};
 use crate::{
-    approval_key_commands, artifacts, backup_commands, convert_commands, detail, filters, focus,
-    landing_commands, links, modes, open, panel, projects, rebase, repositories, restore_commands,
-    structure, verify_commands, working_copy_commands, worktrees,
+    approval_key_commands, artifacts, authority_commands, backup_commands, convert_commands,
+    detail, filters, focus, landing_commands, links, modes, open, panel, projects, rebase,
+    repositories, restore_commands, structure, verify_commands, working_copy_commands, worktrees,
 };
 
 /// The activity a task made with `task: new` goes under: it names no parent, and the Work view
@@ -178,7 +178,15 @@ fn sync_palette(cx: &mut App) {
     let repository_types = repository_action_types();
     let mut key_types = approval_key_commands::action_types();
     key_types.extend(verify_commands::action_types());
+    // The authority actions also wait for project authority to be on.
+    let authority_types = authority_commands::action_types();
+    let authority = repositories && authority_commands::authority_enabled(cx);
     CommandPaletteFilter::update_global(cx, |filter, _| {
+        if authority {
+            filter.show_action_types(&authority_types);
+        } else {
+            filter.hide_action_types(&authority_types);
+        }
         if enabled {
             filter.show_action_types(&types);
         } else {
@@ -231,6 +239,7 @@ pub fn register(workspace: &mut Workspace) {
     approval_key_commands::register(workspace);
     verify_commands::register(workspace);
     backup_commands::register(workspace);
+    authority_commands::register(workspace);
     restore_commands::register(workspace);
     convert_commands::register(workspace);
     master_files::register(workspace);
