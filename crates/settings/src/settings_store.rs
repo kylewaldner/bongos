@@ -1674,6 +1674,24 @@ mod tests {
     use unindent::Unindent;
     use util::rel_path::rel_path;
 
+    #[test]
+    fn settings_editor_enabled_parses_and_defaults_to_false() {
+        let content: SettingsContent =
+            serde_json::from_str(r#"{ "settings_editor": { "enabled": true } }"#).unwrap();
+        assert_eq!(
+            content.settings_editor.and_then(|editor| editor.enabled),
+            Some(true)
+        );
+        let content: SettingsContent = serde_json::from_str("{}").unwrap();
+        assert!(content.settings_editor.is_none());
+
+        let defaults = SettingsStore::parse_default_settings(&default_settings()).unwrap();
+        assert_eq!(
+            defaults.settings_editor.and_then(|editor| editor.enabled),
+            Some(false)
+        );
+    }
+
     #[derive(Debug, PartialEq)]
     struct HelixModeSetting {
         helix_mode: bool,

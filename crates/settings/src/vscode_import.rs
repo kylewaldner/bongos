@@ -250,6 +250,7 @@ impl VsCodeSettings {
             diagram: None,
             confinement: None,
             setup: None,
+            settings_editor: None,
             approval_integrity: None,
             modeline_lines: None,
             feature_flags: None,

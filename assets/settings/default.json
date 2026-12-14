@@ -2983,6 +2983,10 @@
     // actions and General Settings are available. Set to false to turn them all off.
     "enabled": true,
   },
+  "settings_editor": {
+    // Whether the settings editor can be opened. Off by default.
+    "enabled": false,
+  },
   "scratch": {
     // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
     // say "Scratch notes are off (scratch.enabled)".
