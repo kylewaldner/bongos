@@ -565,7 +565,7 @@ async fn a_crash_before_the_close_stops_engines_on_the_higher_number_and_a_rerun
     assert_eq!(project.reopened.load(Ordering::SeqCst), 1);
 }
 
-// Edge (D13 retained marker, step 10): a remote `landing` lock another engine holds delays the
+// Edge (D13 retained marker): a remote `landing` lock another engine holds delays the
 // landing until the queue limit, which then names its holder; github stays in force, and once
 // the lock is gone the rerun hands over.
 #[gpui::test]
@@ -934,7 +934,7 @@ async fn a_hosted_lane_taking_a_task_while_the_landing_waits_for_the_lock_is_ref
     project.assert_work_released();
 }
 
-// Edge (D13 retained marker, step 10): a remote `landing` lock another engine holds delays the
+// Edge (D13 retained marker): a remote `landing` lock another engine holds delays the
 // landing (github stays in force while it waits), and once the lock is let go the landing takes
 // it and the handoff completes.
 #[gpui::test]
@@ -1262,6 +1262,47 @@ impl Project {
             .unwrap()
     }
 
+    /// Before the first push of the remote main, makes a commit on this machine's main outside
+    /// bongos, so main cannot follow the remote main.
+    fn commit_on_main_before_the_push(&self) {
+        let git = self.local.repo.git().clone();
+        let repository = self.local.repo.location().repository.clone();
+        let done = Arc::new(AtomicUsize::new(0));
+        self.system.lock_landing().before_push(Arc::new({
+            move || {
+                if done.fetch_add(1, Ordering::SeqCst) > 0 {
+                    return;
+                }
+                futures::executor::block_on(async {
+                    let outside = git
+                        .run(
+                            &repository,
+                            &[
+                                "-c",
+                                "user.name=outside",
+                                "-c",
+                                "user.email=outside@example.invalid",
+                                "commit-tree",
+                                "main^{tree}",
+                                "-p",
+                                "main",
+                                "-m",
+                                "outside",
+                            ],
+                        )
+                        .await
+                        .unwrap();
+                    git.run(
+                        &repository,
+                        &["update-ref", "refs/heads/main", outside.trim()],
+                    )
+                    .await
+                    .unwrap();
+                });
+            }
+        }));
+    }
+
     /// The answer of the next push of the remote main is lost though the push reached it.
     fn lose_the_landing_answer(&self) {
         self.system
@@ -1361,49 +1402,16 @@ async fn a_main_that_cannot_follow_the_landing_stops_before_the_close_and_a_reru
     cx.executor().allow_parking();
     let project = Project::new(cx).await;
     project.lose_the_landing_answer();
-    let git = project.local.repo.git().clone();
-    let repository = project.local.repo.location().repository.clone();
-    let done = Arc::new(AtomicUsize::new(0));
-    project.system.lock_landing().before_push(Arc::new({
-        let done = done.clone();
-        move || {
-            if done.fetch_add(1, Ordering::SeqCst) > 0 {
-                return;
-            }
-            futures::executor::block_on(async {
-                let outside = git
-                    .run(
-                        &repository,
-                        &[
-                            "-c",
-                            "user.name=outside",
-                            "-c",
-                            "user.email=outside@example.invalid",
-                            "commit-tree",
-                            "main^{tree}",
-                            "-p",
-                            "main",
-                            "-m",
-                            "outside",
-                        ],
-                    )
-                    .await
-                    .unwrap();
-                git.run(
-                    &repository,
-                    &["update-ref", "refs/heads/main", outside.trim()],
-                )
-                .await
-                .unwrap();
-            });
-        }
-    }));
+    project.commit_on_main_before_the_push();
     let (config, seen) = project.recording_config(cx);
 
     let error = project.hand_over(config).await.unwrap_err();
+    let outside = project.local_main().await;
+    let text = format!("{error:#}");
     assert!(
-        format!("{error:#}").contains("run the handoff again"),
-        "{error:#}"
+        text.contains(&format!("this machine's main ({outside}) has commits"))
+            && text.contains("run the handoff again"),
+        "{text}"
     );
     assert_eq!(project.meta(), (1, None), "not closed");
     assert!(seen.lock().is_empty(), "not reopened");
@@ -1457,5 +1465,77 @@ async fn an_unreachable_remote_on_a_half_finished_handoff_asks_for_a_rerun(
     std::fs::rename(&away, &project.remote.bare).unwrap();
 
     let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
+    project.assert_handed_over(&landed);
+}
+
+// Edge (D13 concurrency): engine-a's landing reached the remote main and its handoff stopped
+// before the close (its lock released); engine-b, which never imported the remote state, finds
+// the landing on the remote main, then in its own main once it adopted it, and is refused both
+// times naming engine-a, changing nothing. Engine-a's rerun then finishes the handoff.
+#[gpui::test]
+async fn another_engine_finding_the_landing_is_refused_and_the_landing_engine_finishes(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.lose_the_landing_answer();
+    project.commit_on_main_before_the_push();
+    assert!(project.hand_over(project.config(cx)).await.is_err());
+    let tip = project.remote.main().unwrap();
+    assert_ne!(tip, project.main);
+    assert_eq!(project.remote.lock_holder(), None);
+    assert_eq!(project.meta(), (1, None));
+
+    let other = Local::open(&project.remote, "engine-b").await;
+    let other_system = open_github(
+        &other,
+        &project.remote,
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+    let expected = HandoffRefused::LandedByAnotherEngine {
+        engine: project.local.engine.clone(),
+        target: 2,
+        commit: tip.clone(),
+    };
+    for dry_run in [true, false] {
+        let refused = refusal(
+            hand_over_to_local(other.config(&project.remote, cx), person(dry_run))
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(refused, expected);
+    }
+    other_system.refresh().await.unwrap();
+    other_system.adoption_settled().await;
+    assert_eq!(
+        other.authority().system,
+        LOCAL,
+        "engine-b adopted the landing"
+    );
+    let refused = refusal(
+        hand_over_to_local(other.config(&project.remote, cx), person(false))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(refused, expected);
+    assert_eq!(project.meta(), (1, None), "engine-b closed nothing");
+    assert_eq!(project.remote.lock_holder(), None);
+
+    project
+        .local
+        .repo
+        .git()
+        .run(
+            &project.local.repo.location().repository,
+            &["update-ref", "refs/heads/main", &project.main],
+        )
+        .await
+        .unwrap();
+    let (config, seen) = project.recording_config(cx);
+    let landed = landed(project.hand_over(config).await.unwrap());
+    assert_eq!(landed, tip);
+    assert_eq!(seen.lock().clone(), vec![(LOCAL.to_string(), 2)]);
     project.assert_handed_over(&landed);
 }

@@ -673,7 +673,7 @@ async fn the_auto_refresh_refreshes_on_each_tick_of_its_timer(cx: &mut TestAppCo
     );
 }
 
-// Retained (step 24, the mapping of the cache): under github only the handoff to github writes
+// Retained (the mapping of the cache): under github only the handoff to github writes
 // the remote trigger records, so a refresh never imports them into the app's triggers exporter
 // (namespace `triggers.toml`), whose records stay this machine's own (a `last_slot` and a firing
 // in flight are never rolled back); the lane and task claims are not cached either.

@@ -42,6 +42,8 @@
 //! ref is recorded, this machine adopts the remote main, so its main and definitions hold the
 //! change before the close and the reopen; when they cannot, the handoff stops unclosed, and a
 //! rerun (whose definitions still name github) finds the change on the remote main and resumes.
+//! The change names the engine that made it, and only that engine resumes it (it alone holds the
+//! imported state and the adopted claims); another engine is refused naming it.
 //! Once the change landed, the engines that adopt the remote main read handoff N+1 in the
 //! definitions and stop writing ("this project was handed over (handoff N+1); this machine now
 //! follows it"); a rerun finds the landed change in the history of main (whatever landed after
@@ -65,7 +67,7 @@ use util::rel_path::{RelPath, RelPathBuf};
 use super::Crashed;
 use super::{
     DefinitionsChange, HandoffConfig, HandoffRefused, HandoffRequest, HandoffStep, InFlight,
-    LANES_EXPORTER, TRIGGERS_EXPORTER, land_definitions, push_swaps, remote_main_now,
+    LANES_EXPORTER, TRIGGERS_EXPORTER, land_definitions, landed_by, push_swaps, remote_main_now,
     take_handoff_lock, target_store, writer,
 };
 use crate::cache::{KindRoute, RecordRoute as _};
@@ -130,7 +132,10 @@ pub async fn plan_to_local(config: &HandoffConfig) -> Result<LocalHandoffPlan> {
     if record.system != GITHUB {
         if let Some(landed) = landed_to_local(config, &record, MAIN_BRANCH).await {
             match closed_at(config, record.handoff).await {
-                Ok(false) => return Ok(resume_plan(config, record, landed)),
+                Ok(false) => {
+                    ensure_own_landing(config, record.handoff, &landed).await?;
+                    return Ok(resume_plan(config, record, landed));
+                }
                 Ok(true) => {}
                 // The remote is gone or cannot be reached, and this machine closed (or saw
                 // closed) the github state: the project is local already, nothing left to do.
@@ -189,6 +194,7 @@ pub async fn plan_to_local(config: &HandoffConfig) -> Result<LocalHandoffPlan> {
     // (a lost push answer, a crash) left the remote state open at handoff N (`fetch_state`
     // refuses a closed one): it is resumed, not landed a second time.
     if let Some(landed) = landed_on_remote(config, &authority).await? {
+        ensure_own_landing(config, target, &landed).await?;
         return Ok(resume_plan(config, authority, landed));
     }
     let running = lane_jobs(&remote, &config.engine);
@@ -587,6 +593,7 @@ async fn run(
         Err(error) => {
             match landed_on_remote(config, &plan.authority).await {
                 Ok(Some(landed)) => {
+                    ensure_own_landing(config, plan.target, &landed).await?;
                     log::warn!(
                         "the landing of the handoff of project {} to the local authority \
                          reported a failure, but the remote main has it as commit {landed}: \
@@ -644,6 +651,21 @@ async fn landed_on_remote(
         .await
         .context("fetching the remote main")?;
     Ok(landed_to_local(config, authority, &tip).await)
+}
+
+/// Refuses to finish the handoff to `target` that landed as main commit `landed` unless this
+/// engine made that landing: only it imported the remote state and adopted the claims. A landing
+/// whose message names no engine (made before engines were named there) is taken as this one's.
+async fn ensure_own_landing(config: &HandoffConfig, target: u64, landed: &str) -> Result<()> {
+    match landed_by(config, landed).await {
+        Some(engine) if engine != config.engine => Err(HandoffRefused::LandedByAnotherEngine {
+            engine,
+            target,
+            commit: landed.to_string(),
+        }
+        .into()),
+        _ => Ok(()),
+    }
 }
 
 /// Checks the lane records again, then lands the definitions change of `plan` with a landing
@@ -1097,6 +1119,16 @@ async fn follow_landing(config: &HandoffConfig, landed: &str) -> Result<()> {
     };
     if holds().await? {
         return Ok(());
+    }
+    let main = git.rev_parse(repository, MAIN_BRANCH).await?;
+    if !git.is_ancestor(repository, &main, landed).await {
+        bail!(
+            "the handoff landed as main commit {landed} on {}, but this machine's main ({main}) \
+             has commits the remote main does not, so it cannot follow it ({why}); keep those \
+             commits on another branch, move main back to the last commit it shares with the \
+             remote main, then run the handoff again to finish it",
+            config.remote
+        );
     }
     bail!(
         "the handoff landed as main commit {landed} on {}, but this machine's main could not \

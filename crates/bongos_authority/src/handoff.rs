@@ -407,6 +407,14 @@ pub enum HandoffRefused {
     MainDiverged { local: String, remote: String },
     /// This bongos process is handing the project over to the remote already.
     InProgress,
+    /// The definitions change of the handoff to the local authority at `target` landed as main
+    /// commit `commit` from engine `engine`, which imported the remote state and adopted its
+    /// claims: only that engine finishes it.
+    LandedByAnotherEngine {
+        engine: EngineId,
+        target: u64,
+        commit: String,
+    },
 }
 
 impl fmt::Display for HandoffRefused {
@@ -448,6 +456,19 @@ impl fmt::Display for HandoffRefused {
             HandoffRefused::InProgress => write!(
                 f,
                 "this project is being handed over to that remote already; wait for it to finish"
+            ),
+            HandoffRefused::LandedByAnotherEngine {
+                engine,
+                target,
+                commit,
+            } => write!(
+                f,
+                "engine {engine} handed this project over to the local authority (handoff \
+                 {target}, main commit {commit}) and has not finished it; it holds the imported \
+                 state and the adopted claims, so run the handoff to the local authority again \
+                 on engine {engine}'s machine to finish it. If that engine is lost for good, what \
+                 it imported is lost with it: once this machine's main has that commit, hand the \
+                 project over to github from here (then back to local if wanted)"
             ),
         }
     }
@@ -1233,12 +1254,35 @@ pub(crate) fn with_authority(project: &str, authority: &AuthorityRecord) -> Resu
 /// `protected-changes` check reads.
 #[cfg(test)]
 pub(crate) fn handoff_message(target: u64) -> String {
-    subject_message(HANDOFF_SUBJECT, target)
+    format!("{HANDOFF_SUBJECT}\n\n{HANDOFF_TRAILER}: {target}\n")
 }
 
-/// A commit message of `subject` with the trailer naming handoff `target`.
-fn subject_message(subject: &str, target: u64) -> String {
-    format!("{subject}\n\n{HANDOFF_TRAILER}: {target}\n")
+/// The start of the line of a handoff's definitions change that names the engine that made it,
+/// in the body (not a `Bongos-` trailer, which a squashed landing drops).
+const HANDED_OVER_BY: &str = "Handed over by engine ";
+
+/// The body line naming `engine` as the one that made a handoff's definitions change.
+fn handed_over_by(engine: &EngineId) -> String {
+    format!("{HANDED_OVER_BY}{engine}")
+}
+
+/// The engine that made the handoff's definitions change `commit`, from its message; `None`
+/// when the message names none (a change made before engines were named there) or cannot be
+/// read.
+pub(crate) async fn landed_by(config: &HandoffConfig, commit: &str) -> Option<EngineId> {
+    let message = config
+        .repo
+        .git()
+        .run(
+            &config.repo.location().repository,
+            &["log", "-1", "--format=%B", commit],
+        )
+        .await
+        .ok()?;
+    message.lines().find_map(|line| {
+        let engine = line.trim().strip_prefix(HANDED_OVER_BY)?;
+        EngineId::new(engine.trim()).ok()
+    })
 }
 
 /// The definitions change a handoff lands: `authority` at handoff `target`, under `subject`.
@@ -1270,18 +1314,24 @@ async fn land_definitions(
             .with_context(|| format!("reading {}", project_file.display()))?;
         std::fs::write(&project_file, with_authority(&text, change.authority)?)
             .with_context(|| format!("writing {}", project_file.display()))?;
+        let by = handed_over_by(&config.engine);
         repo.git()
             .commit_all(
                 &copy.path,
-                &subject_message(change.subject, change.target),
+                &format!(
+                    "{}\n\n{by}\n\n{HANDOFF_TRAILER}: {}\n",
+                    change.subject, change.target
+                ),
                 &Identity::default(),
             )
             .await?;
+        let mut meta = ChangeMeta::new(change.subject, author);
+        meta.body = by;
         let result = repo
             .land_as_person(
                 &copy.change_id,
                 LandRequest {
-                    meta: ChangeMeta::new(change.subject, author),
+                    meta,
                     mode: LandMode::Land,
                 },
                 request.ctx,
