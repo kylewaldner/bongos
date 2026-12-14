@@ -162,9 +162,13 @@ pub struct SettingsStore {
 
     _settings_files_watcher: Option<Task<()>>,
     _setting_file_updates: Task<()>,
-    setting_file_updates_tx:
+    pub(crate) setting_file_updates_tx:
         mpsc::UnboundedSender<Box<dyn FnOnce(AsyncApp) -> LocalBoxFuture<'static, Result<()>>>>,
     file_errors: BTreeMap<SettingsFile, SettingsParseResult>,
+    /// The user file text written by a held write and not loaded; the watcher skips it.
+    pub(crate) held_user_text: Option<String>,
+    /// The last user file text the watcher delivered, with its delivery count.
+    pub(crate) observed_user_text: Option<(String, u64)>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -327,6 +331,8 @@ impl SettingsStore {
                 }
             }),
             file_errors: BTreeMap::default(),
+            held_user_text: None,
+            observed_user_text: None,
         };
 
         this.load_settings_types();
@@ -375,6 +381,7 @@ impl SettingsStore {
             .block_on(user_settings_file_rx.next())
             .unwrap();
 
+        self.record_observed_user_text(&user_content);
         let result = self.set_user_settings(&user_content, cx);
         settings_changed(SettingsFile::User, result, cx);
         let result = self.set_global_settings(&global_content, cx);
@@ -391,7 +398,13 @@ impl SettingsStore {
             while let Some((settings_file, content)) = settings_streams.next().await {
                 cx.update_global(|store: &mut SettingsStore, cx| {
                     let result = match settings_file {
-                        SettingsFile::User => store.set_user_settings(&content, cx),
+                        SettingsFile::User => {
+                            store.record_observed_user_text(&content);
+                            if store.held_user_text.as_deref() == Some(content.as_str()) {
+                                return;
+                            }
+                            store.set_user_settings(&content, cx)
+                        }
                         SettingsFile::Global => store.set_global_settings(&content, cx),
                         _ => return,
                     };
@@ -555,6 +568,25 @@ impl SettingsStore {
         }
     }
 
+    /// Writes `text` to the user settings file, through its symlink when it is one.
+    pub(crate) async fn write_user_settings_file(fs: &Arc<dyn Fs>, text: String) -> Result<()> {
+        let settings_path = paths::settings_file().as_path();
+        if fs.is_file(settings_path).await {
+            let resolved_path = fs.canonicalize(settings_path).await.with_context(|| {
+                format!("Failed to canonicalize settings path {:?}", settings_path)
+            })?;
+
+            fs.atomic_write(resolved_path.clone(), text)
+                .await
+                .with_context(|| format!("Failed to write settings to file {:?}", resolved_path))?;
+        } else {
+            fs.atomic_write(settings_path.to_path_buf(), text)
+                .await
+                .with_context(|| format!("Failed to write settings to file {:?}", settings_path))?;
+        }
+        Ok(())
+    }
+
     fn update_settings_file_inner(
         &self,
         fs: Arc<dyn Fs>,
@@ -580,29 +612,7 @@ impl SettingsStore {
                     let res = async move {
                         let old_text = Self::load_settings(&fs).await?;
                         let new_text = update(old_text, cx.clone())?;
-
-                        let settings_path = paths::settings_file().as_path();
-                        if fs.is_file(settings_path).await {
-                            let resolved_path =
-                                fs.canonicalize(settings_path).await.with_context(|| {
-                                    format!(
-                                        "Failed to canonicalize settings path {:?}",
-                                        settings_path
-                                    )
-                                })?;
-
-                            fs.atomic_write(resolved_path.clone(), new_text.clone())
-                                .await
-                                .with_context(|| {
-                                    format!("Failed to write settings to file {:?}", resolved_path)
-                                })?;
-                        } else {
-                            fs.atomic_write(settings_path.to_path_buf(), new_text.clone())
-                                .await
-                                .with_context(|| {
-                                    format!("Failed to write settings to file {:?}", settings_path)
-                                })?;
-                        }
+                        Self::write_user_settings_file(&fs, new_text.clone()).await?;
 
                         cx.update_global(|store: &mut SettingsStore, cx| {
                             let parsed = store.set_user_settings(&new_text, cx);
@@ -962,6 +972,7 @@ impl SettingsStore {
         user_settings_content: &str,
         cx: &mut App,
     ) -> SettingsParseResult {
+        self.held_user_text = None;
         if self.last_user_settings_content.as_deref() == Some(user_settings_content) {
             return SettingsParseResult {
                 parse_status: ParseStatus::Unchanged,
