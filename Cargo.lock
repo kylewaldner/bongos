@@ -3629,6 +3629,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_settings_model"
+version = "0.1.0"
+dependencies = [
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "settings_content",
+ "thiserror 2.0.17",
+]
+
+[[package]]
 name = "bongos_setup"
 version = "0.1.0"
 dependencies = [

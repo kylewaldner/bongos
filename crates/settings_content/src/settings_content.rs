@@ -11,6 +11,7 @@ mod serde_helper;
 mod terminal;
 mod theme;
 mod title_bar;
+pub mod ui_meta;
 mod workspace;
 
 pub use action::{ActionName, ActionWithArguments, CommandAliasTarget};
@@ -336,6 +337,10 @@ pub struct SettingsContent {
     /// Settings for first-run setup: the screen that asks for a keymap, a prompt style and
     /// repositories on the first start.
     pub setup: Option<SetupSettingsContent>,
+
+    /// Settings for the settings editor: the screen that lists every setting and edits the
+    /// settings file.
+    pub settings_editor: Option<SettingsEditorSettingsContent>,
     /// Settings for signed, verifiable person approvals of changes.
     pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
 
@@ -1704,6 +1709,16 @@ pub struct SetupSettingsContent {
     /// Whether the first-run setup screen can show on a first start.
     ///
     /// Default: true
+    pub enabled: Option<bool>,
+}
+
+/// Settings for the settings editor.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SettingsEditorSettingsContent {
+    /// Whether the settings editor can be opened.
+    ///
+    /// Default: false
     pub enabled: Option<bool>,
 }
 
