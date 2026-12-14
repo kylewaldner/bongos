@@ -144,6 +144,18 @@ fn providers_are_plain_data_and_ask_once_without_any_request() {
 }
 
 #[gpui::test]
+async fn gathering_lists_the_models_of_the_language_model_registry(cx: &mut TestAppContext) {
+    let languages = language::LanguageRegistry::test(cx.executor());
+    let unset = cx.update(|cx| RuntimeChoices::gather(&languages, cx));
+    assert!(unset.models.is_empty());
+    cx.update(|cx| {
+        language_model::LanguageModelRegistry::test(cx);
+    });
+    let set = cx.update(|cx| RuntimeChoices::gather(&languages, cx));
+    assert_eq!(set.models, ["fake"]);
+}
+
+#[gpui::test]
 async fn gathering_on_open_fills_themes_from_the_registered_theme_registry(
     cx: &mut TestAppContext,
 ) {

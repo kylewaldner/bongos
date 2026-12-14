@@ -55,7 +55,8 @@ impl RuntimeChoices {
 
     /// Reads the lists from local registries (no request, no refresh): the theme registry, the
     /// font names of the text system, and the language and language server names of `languages`.
-    /// Models are not read here; they stay a plain-data input.
+    /// Models come from the language model registry when one is set (empty otherwise), else from
+    /// the plain-data global.
     pub fn gather(languages: &language::LanguageRegistry, cx: &mut App) -> Self {
         let themes = theme::ThemeRegistry::try_global(cx)
             .map(|registry| registry.list_names())
@@ -90,7 +91,10 @@ impl RuntimeChoices {
             deprecation_messages: &empty,
         };
         let profiles = Self::read(cx).profiles;
-        let models = Self::read(cx).models;
+        let mut models = registry_models(cx);
+        if models.is_empty() {
+            models = Self::read(cx).models;
+        }
         Self::from_params(&params, profiles, models)
     }
 
@@ -124,6 +128,27 @@ impl ChoiceProvider for RuntimeChoices {
             ChoicesFrom::Models => self.models.clone(),
         }
     }
+}
+
+/// The model names of the language model registry, if one is set, read without any request.
+///
+/// The settings that use the Models list (`model` in a language model selection or in the model
+/// parameters) store the bare model id, with the provider in a sibling `provider` field. So each
+/// name is the model id alone, not `provider/model`; the names are sorted and have no repeats.
+fn registry_models(cx: &App) -> Vec<String> {
+    let Some(registry) = language_model::LanguageModelRegistry::try_global(cx) else {
+        return Vec::new();
+    };
+    let registry = registry.read(cx);
+    model_names(registry.available_models(cx).map(|model| model.id().0.to_string()))
+}
+
+/// Sorts model ids and drops repeats (two providers can offer the same id).
+fn model_names(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = ids.into_iter().collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// A list as a dropdown shows it.
