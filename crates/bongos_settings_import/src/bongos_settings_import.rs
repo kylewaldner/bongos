@@ -1,6 +1,7 @@
 //! Import of settings, keymap and theme files into the bongos config directory.
 
 mod apply;
+pub use apply::{ApplyError, apply};
 mod discover;
 pub use discover::discover;
 mod plan;
