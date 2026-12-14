@@ -23,7 +23,7 @@ use futures::FutureExt as _;
 use futures::future::Shared;
 use gpui::{BackgroundExecutor, Task};
 use parking_lot::Mutex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -57,6 +57,9 @@ pub struct RemoteInbox {
     config: Arc<RemoteInboxConfig>,
     /// The run started last; it waits for the one before it.
     last: Mutex<Option<Shared<Task<()>>>>,
+    /// The remote items whose delivery failed (the read of the record, or the write into the
+    /// maildir), tried again at each later refresh whether or not the record changed.
+    undelivered: Arc<Mutex<HashSet<RecordKey>>>,
 }
 
 impl RemoteInbox {
@@ -64,7 +67,13 @@ impl RemoteInbox {
         RemoteInbox {
             config: Arc::new(config),
             last: Mutex::new(None),
+            undelivered: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// The remote items whose delivery failed and waits for the next refresh.
+    pub fn undelivered(&self) -> Vec<RecordKey> {
+        self.undelivered.lock().iter().cloned().collect()
     }
 
     /// The inbox of `repo` in the maildir `root`, under the authority system opened for it;
@@ -129,7 +138,13 @@ impl AfterRefresh for RemoteInbox {
     fn after_refresh(&self, project_id: &str, report: &RefreshReport) {
         let config = self.config.clone();
         let project_id = project_id.to_string();
-        let changed = report.changed.clone();
+        let mut wanted = report.changed.clone();
+        let undelivered = self.undelivered.clone();
+        for key in undelivered.lock().iter() {
+            if !wanted.contains(key) {
+                wanted.push(key.clone());
+            }
+        }
         let mut last = self.last.lock();
         let previous = last.take();
         let task = self.config.executor.spawn(async move {
@@ -146,9 +161,17 @@ impl AfterRefresh for RemoteInbox {
                     log::warn!("project {project_id}: publishing the inbox: {error:#}")
                 }
             }
-            if let Err(error) = deliver(&config, &changed).await {
-                log::warn!("project {project_id}: delivering remote inbox items: {error:#}");
+            let mut failed = Vec::new();
+            if let Err(error) = deliver_tracked(&config, &wanted, &mut failed).await {
+                log::warn!(
+                    "project {project_id}: delivering remote inbox items: {error:#}; retrying at the next refresh"
+                );
             }
+            let mut undelivered = undelivered.lock();
+            for key in &wanted {
+                undelivered.remove(key);
+            }
+            undelivered.extend(failed);
         });
         *last = Some(task.shared());
     }
@@ -245,7 +268,28 @@ async fn publish_one(
 }
 
 async fn deliver(config: &RemoteInboxConfig, keys: &[RecordKey]) -> Result<Vec<PathBuf>> {
-    let known = remote::known_ids(&config.root)?;
+    deliver_tracked(config, keys, &mut Vec::new()).await
+}
+
+/// [`deliver`], adding to `failed` each wanted key whose delivery did not happen because of an
+/// error: all of them when the records cannot be read, the one whose write failed otherwise (the
+/// others are still delivered, and the first error is returned).
+async fn deliver_tracked(
+    config: &RemoteInboxConfig,
+    keys: &[RecordKey],
+    failed: &mut Vec<RecordKey>,
+) -> Result<Vec<PathBuf>> {
+    let known = match remote::known_ids(&config.root) {
+        Ok(known) => known,
+        Err(error) => {
+            failed.extend(
+                keys.iter()
+                    .filter(|key| matches!(key, RecordKey::Inbox(_)))
+                    .cloned(),
+            );
+            return Err(error.into());
+        }
+    };
     let wanted: Vec<RecordKey> = keys
         .iter()
         .filter(|key| matches!(key, RecordKey::Inbox(id) if !known.contains(id)))
@@ -254,8 +298,18 @@ async fn deliver(config: &RemoteInboxConfig, keys: &[RecordKey]) -> Result<Vec<P
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    let fresh = config.state.read_fresh(&wanted).await?;
-    maildir::ensure_layout(&config.root)?;
+    let fresh = match config.state.read_fresh(&wanted).await {
+        Ok(fresh) => fresh,
+        Err(error) => {
+            failed.extend(wanted);
+            return Err(error);
+        }
+    };
+    if let Err(error) = maildir::ensure_layout(&config.root) {
+        failed.extend(wanted);
+        return Err(error.into());
+    }
+    let mut first_error = None;
     let mut delivered = Vec::new();
     for key in &wanted {
         let (RecordKey::Inbox(id), Some(record)) = (key, fresh.get(key)) else {
@@ -271,9 +325,18 @@ async fn deliver(config: &RemoteInboxConfig, keys: &[RecordKey]) -> Result<Vec<P
         if item.origin == config.machine.as_str() {
             continue;
         }
-        delivered.push(remote::deliver_remote(&config.root, id, &item)?);
+        match remote::deliver_remote(&config.root, id, &item) {
+            Ok(path) => delivered.push(path),
+            Err(error) => {
+                failed.push(key.clone());
+                first_error.get_or_insert(anyhow::Error::from(error));
+            }
+        }
     }
-    Ok(delivered)
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(delivered),
+    }
 }
 
 /// The remote inboxes of the projects opened under a remote authority, run by the one global

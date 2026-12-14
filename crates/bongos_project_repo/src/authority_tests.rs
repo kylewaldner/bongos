@@ -477,3 +477,119 @@ async fn read_fresh_refuses_a_remote_authority_that_is_not_open(_cx: &mut TestAp
         "{error}"
     );
 }
+
+/// A remote system that says where its values come from and whether its connection is down.
+struct Noted {
+    inner: RemoteShared,
+    provenance: Provenance,
+    down: Option<Option<u64>>,
+}
+
+impl Noted {
+    fn open(root: &TempDir, provenance: Provenance, down: Option<Option<u64>>) -> ProjectRepo {
+        let repo = project(root);
+        repo.use_authority(Arc::new(Noted {
+            inner: RemoteShared {
+                local: LocalAuthority::new(engine(), Default::default()),
+                state: Arc::new(FakeState::losing(0)),
+            },
+            provenance,
+            down,
+        }));
+        repo
+    }
+}
+
+impl AuthoritySystem for Noted {
+    fn engine_id(&self) -> &EngineId {
+        self.inner.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.inner.record()
+    }
+
+    fn sentence(&self) -> String {
+        self.inner.sentence()
+    }
+
+    fn shared(&self) -> SharedWrites {
+        self.inner.shared()
+    }
+
+    fn landing(&self) -> LandingRoute {
+        self.inner.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, _namespace: &str) -> Provenance {
+        self.provenance
+    }
+
+    fn remote_unreachable(&self) -> Option<Option<u64>> {
+        self.down
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<crate::Missing>> {
+        self.inner.readiness(env)
+    }
+
+    fn refresh(&self) -> Task<Result<crate::RefreshReport>> {
+        self.inner.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
+        self.inner.handoff()
+    }
+}
+
+#[test]
+fn a_project_says_where_its_run_state_comes_from_under_a_remote_authority() {
+    let root = TempDir::new().unwrap();
+    // The clock is the number handed in; nothing reads the wall clock.
+    let now = 1_000_000;
+    let repo = Noted::open(&root, Provenance::Remote { at: now - 4 }, None);
+    assert_eq!(
+        repo.source_note(now),
+        Some(Provenance::Remote { at: now - 4 }.label(now))
+    );
+}
+
+#[test]
+fn a_project_whose_remote_is_down_words_it_with_the_age_of_the_cache() {
+    let root = TempDir::new().unwrap();
+    let now = 1_000_000;
+    let repo = Noted::open(
+        &root,
+        Provenance::Cache {
+            at: Some(now - 180),
+        },
+        Some(Some(now - 180)),
+    );
+    assert_eq!(
+        repo.source_note(now).as_deref(),
+        Some("remote unreachable, showing cache from 3m ago")
+    );
+    let root = TempDir::new().unwrap();
+    let repo = Noted::open(&root, Provenance::Cache { at: None }, Some(None));
+    assert_eq!(
+        repo.source_note(now).as_deref(),
+        Some("remote unreachable, no fetch succeeded yet")
+    );
+}
+
+#[test]
+fn a_project_adds_nothing_under_local_authority_or_before_a_system_is_open() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    assert_eq!(repo.source_note(1_000_000), None);
+    repo.use_authority(Arc::new(LocalAuthority::new(engine(), Default::default())));
+    assert_eq!(repo.source_note(1_000_000), None);
+}

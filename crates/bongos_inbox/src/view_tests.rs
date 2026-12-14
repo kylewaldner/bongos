@@ -607,3 +607,33 @@ async fn a_machine_only_item_says_so_under_a_remote_authority_and_nothing_is_add
         ]
     );
 }
+
+#[gpui::test]
+async fn the_view_reads_its_source_note_from_the_app_at_the_inbox_clock(cx: &mut TestAppContext) {
+    let (_env, mut win) = setup(cx).await;
+    let view = open_view(&mut win);
+    let note = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    win.cx.update(|_, cx| {
+        let note = note.clone();
+        set_source_note_source(
+            move |now, _| {
+                note.borrow()
+                    .as_ref()
+                    .map(|text| format!("{text} at {now}"))
+            },
+            cx,
+        );
+    });
+    let read =
+        |win: &mut Win| view.read_with(&win.cx, |view, _| view.source_note().map(str::to_string));
+
+    // Local authority: the source answers nothing.
+    view.update(&mut win.cx, |view, cx| view.rebuild(cx));
+    assert_eq!(read(&mut win), None);
+
+    // Remote authority: the line carries the unix time of the inbox clock, the fixed one.
+    *note.borrow_mut() = Some("remote".to_string());
+    view.update(&mut win.cx, |view, cx| view.rebuild(cx));
+    let at = fixed_now().timestamp();
+    assert_eq!(read(&mut win), Some(format!("remote at {at}")));
+}

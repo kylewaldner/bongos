@@ -38,6 +38,9 @@ pub fn local_record_key(key: &RecordKey) -> String {
     format!("{LOCAL_RECORD_PREFIX}{}", key.ref_name())
 }
 
+/// The cache namespace whose freshness the run-state views word ([`ProjectRepo::source_note`]).
+pub const RUN_STATE_NAMESPACE: &str = "queues";
+
 /// A system that owns a project's shared state.
 pub trait AuthoritySystem: Send + Sync + 'static {
     /// The engine (this machine's bongos) the system was opened for.
@@ -60,6 +63,13 @@ pub trait AuthoritySystem: Send + Sync + 'static {
 
     /// Where a value of `namespace` shown now comes from.
     fn provenance(&self, namespace: &str) -> Provenance;
+
+    /// `Some` while the connection to the remote is down, holding when the last fetch succeeded
+    /// (`None` inside when none did yet); `None` while it answers, and always for a system with
+    /// no remote.
+    fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {
+        None
+    }
 
     /// Whether approvals are given on this engine (rather than on the remote).
     fn approvals_here(&self) -> bool;
@@ -852,6 +862,19 @@ impl ProjectRepo {
     /// The authority system last opened for this project, `None` before one was.
     pub fn opened_authority(&self) -> Option<Arc<dyn AuthoritySystem>> {
         self.engine.authority.lock().clone()
+    }
+
+    /// The line a run-state view of the project shows about where its values come from, as of
+    /// `now` (unix seconds), by the authority system opened for it: `None` under local authority
+    /// and before a system is opened, so nothing is added there. The freshness is that of the
+    /// cache's `queues` namespace, the one every refresh fetches.
+    pub fn source_note(&self, now: UnixSeconds) -> Option<String> {
+        let system = self.opened_authority()?;
+        bongos_project_repo_model::authority::source_note(
+            &system.provenance(RUN_STATE_NAMESPACE),
+            system.remote_unreachable(),
+            now,
+        )
     }
 
     /// Whether the project's state is backed up by snapshots, as its authority system says.

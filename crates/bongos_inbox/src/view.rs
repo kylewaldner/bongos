@@ -82,6 +82,20 @@ pub fn set_clock(clock: impl Fn() -> DateTime<Utc> + 'static, cx: &mut App) {
     cx.set_global(Clock(Rc::new(clock)));
 }
 
+/// Where the app reads the line about where the items come from, as of a unix time; set by the
+/// app, which knows the project and its authority system.
+pub struct SourceNoteSource(pub Rc<dyn Fn(u64, &App) -> Option<String>>);
+
+impl Global for SourceNoteSource {}
+
+/// Sets where the inbox views read their source note: `Some` only under a remote authority.
+pub fn set_source_note_source(
+    source: impl Fn(u64, &App) -> Option<String> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(SourceNoteSource(Rc::new(source)));
+}
+
 pub struct InboxView {
     inbox: Option<Entity<InboxState>>,
     workspace: WeakEntity<Workspace>,
@@ -308,7 +322,11 @@ impl InboxView {
 
     /// Reads the rows from the inbox's latest snapshot and puts the cursor back on its row, or on
     /// the row that followed it when it went away.
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn rebuild(&mut self, cx: &mut Context<Self>) {
+        if let Some(source) = cx.try_global::<SourceNoteSource>() {
+            let at = u64::try_from(now(cx).timestamp()).unwrap_or(0);
+            self.source_note = (source.0)(at, cx);
+        }
         let (unread, rows) = match self.inbox.as_ref().map(|inbox| inbox.read(cx)) {
             Some(inbox) if inbox.is_enabled() => match inbox.snapshot() {
                 Some(snapshot) => (

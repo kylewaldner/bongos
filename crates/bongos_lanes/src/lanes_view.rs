@@ -236,6 +236,10 @@ pub struct StoreLanes {
 }
 
 impl LanesSource for StoreLanes {
+    fn source_note(&self, now: u64, _cx: &App) -> Option<String> {
+        self.repo.source_note(now)
+    }
+
     fn goal(&self, task: &TaskId, cx: &App) -> Option<String> {
         let tree = bongos_work::WorkStore::global(cx)?.read(cx).snapshot()?;
         let graph = bongos_lanes_model::from_work_tree(
