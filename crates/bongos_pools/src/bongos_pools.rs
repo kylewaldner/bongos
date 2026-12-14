@@ -47,6 +47,7 @@ pub mod queues;
 mod queues_exporter;
 mod read_modes;
 mod references;
+mod remote_ledgers;
 pub mod remote_pools;
 pub mod run_release;
 mod settings;
@@ -601,6 +602,8 @@ mod queues_tests;
 mod references_tests;
 #[cfg(test)]
 mod remote_pools_tests;
+#[cfg(test)]
+mod remote_test_support;
 #[cfg(test)]
 mod store_test_support;
 #[cfg(test)]
