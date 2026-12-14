@@ -127,7 +127,7 @@ jobs:
             exit 1
           fi
           echo "$py/bin" >> "$GITHUB_PATH"
-          # the build workspace on the root disk (cache-warm's path), made now: the setup puts the steps' scratch there
+          # the build workspace on the root disk, made now: the setup puts the steps' scratch there
           sudo mkdir -p /mnt/bongos-workspace
           sudo chown "$USER" /mnt/bongos-workspace
           put() {
@@ -229,7 +229,7 @@ jobs:
         if: steps.notes.outputs.run == 'true'
         run: |
           set -euo pipefail
-          # cache-warm's list, plus mold (the test build's linker, as cache-warm's dev row), the software Vulkan driver
+          # cache-warm's list, plus mold (the test build's linker, as the dev builds of the other jobs), the software Vulkan driver
           # (the GPU tests), zstd, and what smoke runs: Xvfb, xdotool, ImageMagick, bubblewrap, strace, pipewire and the
           # desktop portal. The release environment never uses mold (env.sh skips it for a release build).
           sudo apt-get update -qq
