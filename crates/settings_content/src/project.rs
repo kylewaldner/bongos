@@ -57,12 +57,14 @@ pub struct ProjectSettingsContent {
     /// name to the lsp value.
     /// Default: null
     #[serde(default)]
+    #[schemars(extend("x-label" = "Language servers", "x-section" = "Language servers", "x-choices-from" = "lsp_adapters"))]
     pub lsp: LspSettingsMap,
 
     pub terminal: Option<ProjectTerminalSettingsContent>,
 
     /// Configuration for Debugger-related features
     #[serde(default)]
+    #[schemars(extend("x-label" = "Debug adapters", "x-section" = "Debug adapters"))]
     pub dap: HashMap<Arc<str>, DapSettingsContent>,
 
     /// Settings for context servers used for AI-related features.
@@ -73,6 +75,7 @@ pub struct ProjectSettingsContent {
     /// Can be overridden per-server in context_servers configuration.
     ///
     /// Default: 60
+    #[schemars(range(min = 0, max = 3600))]
     pub context_server_timeout: Option<u64>,
 
     /// Configuration for how direnv configuration should be loaded
@@ -103,12 +106,14 @@ pub struct JavaSettingsContent {
     /// the worktree root.
     ///
     /// Default: null (detected)
+    #[schemars(extend("x-label" = "Server JDK", "x-kind" = "folder"))]
     pub server_jdk: Option<String>,
 
     /// The JDK used for project import and builds. A relative path resolves against the worktree
     /// root.
     ///
     /// Default: null
+    #[schemars(extend("x-label" = "JDK home", "x-kind" = "folder"))]
     pub jdk_home: Option<String>,
 }
 
@@ -118,6 +123,7 @@ pub struct TerraformSettingsContent {
     /// The path or name of the terraform (or OpenTofu) binary passed to terraform-ls.
     ///
     /// Default: null (the `terraform` on the worktree's PATH, else `tofu`)
+    #[schemars(extend("x-kind" = "command"))]
     pub binary: Option<String>,
 }
 
@@ -133,6 +139,7 @@ pub struct KotlinSettingsContent {
     /// The JDK used for the Gradle import. A relative path resolves against the worktree root.
     ///
     /// Default: null (detected from the project's toolchain, JAVA_HOME and common locations)
+    #[schemars(extend("x-label" = "JDK home", "x-kind" = "folder"))]
     pub jdk_home: Option<String>,
 
     /// Where bongos looks for a signed list of Kotlin server builds. Empty means bongos never
@@ -140,6 +147,7 @@ pub struct KotlinSettingsContent {
     /// debug builds). Read from user settings only: a project's settings cannot change it.
     ///
     /// Default: ""
+    #[schemars(extend("x-label" = "Manifest URL"))]
     pub manifest_url: Option<String>,
 
     /// Settings for the IntelliJ language server.
@@ -248,24 +256,28 @@ pub struct WorktreeSettingsContent {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema, MergeFrom, Hash)]
 #[serde(rename_all = "snake_case")]
 pub struct LspSettings {
+    /// How to start the language server, instead of the copy bongos finds or downloads.
     pub binary: Option<BinarySettings>,
     /// Options passed to the language server at startup.
     ///
     /// Ref: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#initialize
     ///
     /// Consult the documentation for the specific language server to see which settings are supported.
+    #[schemars(extend("x-hidden" = "The value is arbitrary JSON that differs for every language server; edit it in the settings file."))]
     pub initialization_options: Option<serde_json::Value>,
     /// Language server settings.
     ///
     /// Ref: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#workspace_configuration
     ///
     /// Consult the documentation for the specific language server to see which settings are supported.
+    #[schemars(extend("x-hidden" = "The value is arbitrary JSON that differs for every language server; edit it in the settings file."))]
     pub settings: Option<serde_json::Value>,
     /// If the server supports sending tasks over LSP extensions,
     /// this setting can be used to enable or disable them in bongos.
     /// Default: true
     #[serde(default = "default_true")]
     pub enable_lsp_tasks: bool,
+    /// How bongos fetches this language server.
     pub fetch: Option<FetchSettings>,
 }
 
@@ -286,9 +298,16 @@ impl Default for LspSettings {
     Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, MergeFrom, Hash,
 )]
 pub struct BinarySettings {
+    /// The path to the language server binary.
+    #[schemars(extend("x-kind" = "file"))]
     pub path: Option<String>,
+    /// Arguments passed to the language server binary.
     pub arguments: Option<Vec<String>>,
+    /// Environment variables set for the language server, as a map of name to value.
     pub env: Option<BTreeMap<String, String>>,
+    /// Whether to ignore a language server installed on the system and use bongos's own copy.
+    ///
+    /// Default: false
     pub ignore_system_version: Option<bool>,
 }
 
@@ -298,6 +317,9 @@ pub struct BinarySettings {
 )]
 pub struct FetchSettings {
     // Whether to consider pre-releases for fetching
+    /// Whether to consider pre-releases when fetching the language server.
+    ///
+    /// Default: false
     pub pre_release: Option<bool>,
 }
 
@@ -313,6 +335,7 @@ pub struct GlobalLspSettingsContent {
     /// A value of `0` will result in no timeout being applied (causing all LSP responses to wait indefinitely until completed).
     ///
     /// Default: `120`
+    #[schemars(range(min = 0, max = 3600))]
     pub request_timeout: Option<u64>,
     /// Settings for language server notifications
     pub notifications: Option<LspNotificationSettingsContent>,
@@ -327,6 +350,7 @@ pub struct LspNotificationSettingsContent {
     /// Set to 0 to disable auto-dismiss.
     ///
     /// Default: 5000
+    #[schemars(range(min = 0, max = 600000))]
     pub dismiss_timeout_ms: Option<u64>,
 }
 
@@ -366,16 +390,25 @@ impl crate::merge_from::MergeFrom for SemanticTokenRules {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct SemanticTokenRule {
+    /// The semantic token type this rule matches, for example `function`. Leave it unset to match every type.
     pub token_type: Option<String>,
+    /// Modifiers a token must have for this rule to match.
     #[serde(default)]
     pub token_modifiers: Vec<String>,
+    /// Theme style names applied to matching tokens.
     #[serde(default)]
     pub style: Vec<String>,
+    /// The text color of matching tokens.
     pub foreground_color: Option<Rgba>,
+    /// The background color of matching tokens.
     pub background_color: Option<Rgba>,
+    /// Whether to underline matching tokens, or the color of the underline.
     pub underline: Option<SemanticTokenColorOverride>,
+    /// Whether to strike through matching tokens, or the color of the line.
     pub strikethrough: Option<SemanticTokenColorOverride>,
+    /// The font weight of matching tokens.
     pub font_weight: Option<SemanticTokenFontWeight>,
+    /// The font style of matching tokens.
     pub font_style: Option<SemanticTokenFontStyle>,
 }
 
@@ -444,8 +477,12 @@ pub enum SemanticTokenFontStyle {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 #[serde(rename_all = "snake_case")]
 pub struct DapSettingsContent {
+    /// The path to the debug adapter binary.
+    #[schemars(extend("x-kind" = "file"))]
     pub binary: Option<String>,
+    /// Arguments passed to the debug adapter.
     pub args: Option<Vec<String>>,
+    /// Environment variables set for the debug adapter, as a map of name to value.
     pub env: Option<HashMap<String, String>>,
 }
 
@@ -491,6 +528,7 @@ pub enum ContextServerSettingsContent {
         #[serde(default = "default_true")]
         enabled: bool,
         /// The URL of the remote context server.
+        #[schemars(extend("x-label" = "URL"))]
         url: String,
         /// Optional headers to send.
         #[serde(skip_serializing_if = "HashMap::is_empty", default)]
@@ -517,6 +555,7 @@ pub enum ContextServerSettingsContent {
         ///
         /// Consult the documentation for the context server to see what settings
         /// are supported.
+        #[schemars(extend("x-hidden" = "The value is arbitrary JSON that differs for every context server; edit it in the settings file."))]
         settings: serde_json::Value,
     },
 }
@@ -559,10 +598,14 @@ pub struct OAuthClientSettings {
 #[with_fallible_options]
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema, MergeFrom)]
 pub struct ContextServerCommand {
+    /// The command that starts the context server.
     #[serde(rename = "command")]
+    #[schemars(extend("x-kind" = "command"))]
     pub path: PathBuf,
+    /// Arguments passed to the command.
     #[serde(default)]
     pub args: Vec<String>,
+    /// Environment variables set for the command, as a map of name to value.
     pub env: Option<HashMap<String, String>>,
     /// Timeout for tool calls in seconds. Defaults to 60 if not specified.
     pub timeout: Option<u64>,
@@ -608,6 +651,7 @@ pub struct GitSettings {
     /// Sets the debounce threshold (in milliseconds) after which changes are reflected in the git gutter.
     ///
     /// Default: 0
+    #[schemars(range(min = 0, max = 10000))]
     pub gutter_debounce: Option<u64>,
     /// Whether or not to show git blame data inline in
     /// the currently focused line.
@@ -652,6 +696,7 @@ pub struct GitSettings {
     /// Trailing slashes are ignored.
     ///
     /// Default: ../worktrees
+    #[schemars(extend("x-kind" = "folder"))]
     pub worktree_directory: Option<String>,
 }
 
@@ -659,8 +704,17 @@ pub struct GitSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 #[serde(rename_all = "snake_case")]
 pub struct GitEnabledSettings {
+    /// Whether to turn off all git integration.
+    ///
+    /// Default: false
     pub disable_git: Option<bool>,
+    /// Whether to show git status in the project panel, tabs and the status bar.
+    ///
+    /// Default: true
     pub enable_status: Option<bool>,
+    /// Whether to compute git diffs for the editor gutter and hunks.
+    ///
+    /// Default: true
     pub enable_diff: Option<bool>,
 }
 
@@ -709,15 +763,18 @@ pub struct InlineBlameSettings {
     /// after a delay once the cursor stops moving.
     ///
     /// Default: 0
+    #[schemars(range(min = 0, max = 10000))]
     pub delay_ms: Option<DelayMs>,
     /// The amount of padding between the end of the source line and the start
     /// of the inline blame in units of columns.
     ///
     /// Default: 7
+    #[schemars(range(min = 0, max = 200))]
     pub padding: Option<u32>,
     /// The minimum column number to show the inline blame information at
     ///
     /// Default: 0
+    #[schemars(range(min = 0, max = 500))]
     pub min_column: Option<u32>,
     /// Whether to show commit summary as part of the inline blame.
     ///
@@ -821,6 +878,7 @@ pub struct LspPullDiagnosticsSettingsContent {
     /// 0 turns the debounce off.
     ///
     /// Default: 50
+    #[schemars(range(min = 0, max = 10000))]
     pub debounce_ms: Option<DelayMs>,
 }
 
@@ -837,19 +895,23 @@ pub struct InlineDiagnosticsSettingsContent {
     /// last editor event.
     ///
     /// Default: 150
+    #[schemars(range(min = 0, max = 10000))]
     pub update_debounce_ms: Option<DelayMs>,
     /// The amount of padding between the end of the source line and the start
     /// of the inline diagnostic in units of columns.
     ///
     /// Default: 4
+    #[schemars(range(min = 0, max = 200))]
     pub padding: Option<u32>,
     /// The minimum column to display inline diagnostics. This setting can be
     /// used to horizontally align inline diagnostics at some position. Lines
     /// longer than this value will still push diagnostics further to the right.
     ///
     /// Default: 0
+    #[schemars(range(min = 0, max = 500))]
     pub min_column: Option<u32>,
 
+    /// Which diagnostics show inline, by severity: `off` shows none and `all` shows every severity.
     pub max_severity: Option<DiagnosticSeverityContent>,
 }
 
@@ -857,8 +919,10 @@ pub struct InlineDiagnosticsSettingsContent {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct NodeBinarySettings {
     /// The path to the Node binary.
+    #[schemars(extend("x-kind" = "file"))]
     pub path: Option<String>,
     /// The path to the npm binary bongos should use (defaults to `.path/../npm`).
+    #[schemars(extend("x-kind" = "file"))]
     pub npm_path: Option<String>,
     /// If enabled, bongos will download its own copy of Node.
     pub ignore_system_version: Option<bool>,

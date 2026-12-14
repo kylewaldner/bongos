@@ -12,6 +12,8 @@ mod draft_tests;
 #[cfg(test)]
 mod migration_editor_tests;
 #[cfg(test)]
+mod migration_project_tests;
+#[cfg(test)]
 mod migration_tests;
 #[cfg(test)]
 mod rows_tests;

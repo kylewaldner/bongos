@@ -16,6 +16,9 @@ pub struct ExtensionSettingsContent {
     /// Default: { "html": true }
     #[serde(default)]
     pub auto_install_extensions: HashMap<Arc<str>, bool>,
+    /// The extensions that bongos updates automatically, as a map of extension id to whether it updates.
+    ///
+    /// Default: {}
     #[serde(default)]
     pub auto_update_extensions: HashMap<Arc<str>, bool>,
     /// The capabilities granted to extensions.
@@ -41,6 +44,7 @@ pub struct LanguageExtensionsSettingsContent {
     /// Languages bongos never offers an extension for.
     ///
     /// Default: []
+    #[schemars(extend("x-choices-from" = "languages"))]
     pub never_offer: Option<Vec<String>>,
 }
 
@@ -51,17 +55,21 @@ pub enum ExtensionCapabilityContent {
     #[serde(rename = "process:exec")]
     ProcessExec {
         /// The command to execute.
+        #[schemars(extend("x-kind" = "command"))]
         command: String,
         /// The arguments to pass to the command. Use `*` for a single wildcard argument.
         /// If the last element is `**`, then any trailing arguments are allowed.
         args: Vec<String>,
     },
     DownloadFile {
+        /// The host the extension may download from.
         host: String,
+        /// The path segments the download URL must match.
         path: Vec<String>,
     },
     #[serde(rename = "npm:install")]
     NpmInstallPackage {
+        /// The npm package the extension may install.
         package: String,
     },
 }

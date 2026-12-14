@@ -215,11 +215,13 @@ pub struct AgentSettingsContent {
     ///
     /// Default: 640
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 5000.0))]
     pub default_width: Option<f32>,
     /// Default height in pixels when the agent panel is docked to the bottom.
     ///
     /// Default: 320
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 5000.0))]
     pub default_height: Option<f32>,
     /// Whether to limit the content width in the agent panel. When enabled,
     /// content will be constrained to `max_content_width` and centered when
@@ -232,6 +234,7 @@ pub struct AgentSettingsContent {
     ///
     /// Default: 850
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 5000.0))]
     pub max_content_width: Option<f32>,
     /// The default model to use when creating new chats and for other features when a specific model is not specified.
     pub default_model: Option<LanguageModelSelection>,
@@ -258,6 +261,7 @@ pub struct AgentSettingsContent {
     /// The default profile to use in the Agent.
     ///
     /// Default: write
+    #[schemars(extend("x-choices-from" = "profiles"))]
     pub default_profile: Option<Arc<str>>,
     /// The available agent profiles.
     pub profiles: Option<IndexMap<Arc<str>, AgentProfileContent>>,
@@ -304,6 +308,7 @@ pub struct AgentSettingsContent {
     /// An empty string disables this behavior.
     ///
     /// Default: ""
+    #[schemars(extend("x-kind" = "command"))]
     pub terminal_init_command: Option<String>,
     /// How thinking blocks should be displayed by default in the agent panel.
     ///
@@ -321,6 +326,7 @@ pub struct AgentSettingsContent {
     /// Minimum number of lines of height the agent message editor should have.
     ///
     /// Default: 4
+    #[schemars(range(min = 1, max = 100))]
     pub message_editor_min_lines: Option<usize>,
     /// Whether to show turn statistics (elapsed time during generation, final turn duration).
     ///
@@ -508,11 +514,14 @@ impl AgentSettingsContent {
 #[with_fallible_options]
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct AgentProfileContent {
+    /// The name of the profile, shown in the profile picker.
     pub name: Arc<str>,
+    /// Which built-in tools the profile turns on (true) or off (false), by tool name.
     #[serde(default)]
     pub tools: IndexMap<Arc<str>, bool>,
     /// Whether all context servers are enabled by default.
     pub enable_all_context_servers: Option<bool>,
+    /// Which tools of each context server the profile turns on, by context server name.
     #[serde(default)]
     pub context_servers: IndexMap<Arc<str>, ContextServerPresetContent>,
     /// The default language model selected when using this profile.
@@ -522,6 +531,7 @@ pub struct AgentProfileContent {
 #[with_fallible_options]
 #[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct ContextServerPresetContent {
+    /// Which tools of this context server the profile turns on (true) or off (false), by tool name.
     pub tools: IndexMap<Arc<str>, bool>,
 }
 
@@ -580,20 +590,33 @@ impl PlaySoundWhenAgentDone {
 #[with_fallible_options]
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 pub struct LanguageModelSelection {
+    /// The language model provider, for example `anthropic` or `openai`.
     pub provider: LanguageModelProviderSetting,
+    /// The name of the model, as the provider knows it.
+    #[schemars(extend("x-choices-from" = "models"))]
     pub model: String,
+    /// Whether the model thinks before it answers, when it supports thinking.
+    ///
+    /// Default: false
     #[serde(default)]
     pub enable_thinking: bool,
+    /// How much reasoning effort the model puts in, when it offers several levels.
     pub effort: Option<String>,
+    /// The speed tier to request from the model, when it offers more than one.
     pub speed: Option<language_model_core::Speed>,
 }
 
 #[with_fallible_options]
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 pub struct LanguageModelParameters {
+    /// The provider these parameters apply to. Leave it unset to match every provider.
     pub provider: Option<LanguageModelProviderSetting>,
+    /// The model these parameters apply to. Leave it unset to match every model.
+    #[schemars(extend("x-choices-from" = "models"))]
     pub model: Option<String>,
+    /// The sampling temperature to send with requests to the model.
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 2.0))]
     pub temperature: Option<f32>,
 }
 
@@ -647,6 +670,7 @@ impl From<&str> for LanguageModelProviderSetting {
     }
 }
 
+/// Custom agent servers, by the name they show under in the agent panel.
 #[with_fallible_options]
 #[derive(Default, PartialEq, Deserialize, Serialize, Clone, JsonSchema, MergeFrom, Debug)]
 #[serde(transparent)]
@@ -671,8 +695,11 @@ impl std::ops::DerefMut for AllAgentServersSettings {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CustomAgentServerSettings {
     Custom {
+        /// The command that starts the agent server.
         #[serde(rename = "command")]
+        #[schemars(extend("x-kind" = "command"))]
         path: PathBuf,
+        /// Arguments passed to the command.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
         /// Default: {}
