@@ -13,15 +13,7 @@
 //! async fn test_remote_editing(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
 //!     let (opts, server_session) = MockConnection::new(cx, server_cx);
 //!
-//!     // Create the headless project (server side)
-//!     server_cx.update(HeadlessProject::init);
-//!     let _headless = server_cx.new(|cx| {
-//!         HeadlessProject::new(
-//!             HeadlessAppState { session: server_session, /* ... */ },
-//!             false,
-//!             cx,
-//!         )
-//!     });
+//!     // Serve the server side of the test over server_session
 //!
 //!     // Create the client using the helper
 //!     let (client, server_client) = RemoteClient::new_mock(cx, server_cx).await;
@@ -133,7 +125,7 @@ impl MockConnection {
     ///
     /// Returns:
     /// - `MockConnectionOptions` to pass to `remote::connect()` or `RemoteClient` creation
-    /// - `AnyProtoClient` to pass to `HeadlessProject::new()` as the session
+    /// - `AnyProtoClient` for the server side of the test to serve requests on
     ///
     /// # Arguments
     /// - `client_cx`: The test context for the client side

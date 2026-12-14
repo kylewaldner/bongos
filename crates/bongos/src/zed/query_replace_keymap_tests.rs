@@ -116,9 +116,9 @@ async fn ctrl_q_in_the_prompt_beats_quit(cx: &mut TestAppContext) {
     let zed = Keymap::new(load_all(&LINUX, false, cx));
     let names = resolve(&zed, "ctrl-q", &PROMPT).0;
     assert_eq!(names.first(), Some(&"query_replace::QuotedInsert"));
-    assert!(names.contains(&"zed::Quit"), "{names:?}");
+    assert!(names.contains(&"bongos::Quit"), "{names:?}");
     // Outside the prompt the key still quits.
-    assert_eq!(first(&zed, "ctrl-q", &EDITOR), Some("zed::Quit"));
+    assert_eq!(first(&zed, "ctrl-q", &EDITOR), Some("bongos::Quit"));
 }
 
 #[gpui::test]

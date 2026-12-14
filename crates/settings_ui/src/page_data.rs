@@ -1,9 +1,6 @@
 use gpui::{Action as _, App, Window};
 use itertools::Itertools as _;
-use settings::{
-    AudioInputDeviceName, AudioOutputDeviceName, LanguageSettingsContent, SemanticTokens,
-    SettingsContent,
-};
+use settings::{AudioOutputDeviceName, LanguageSettingsContent, SemanticTokens, SettingsContent};
 use std::sync::{Arc, OnceLock};
 use strum::{EnumMessage, IntoDiscriminant as _, VariantArray};
 use theme::SystemAppearance;
@@ -14,9 +11,9 @@ use crate::{
     SettingsPage, SettingsPageItem, SettingsWindow, SubPageLink, USER, active_language,
     all_language_names,
     pages::{
-        open_audio_test_window, render_edit_prediction_setup_page, render_external_agents_page,
-        render_llm_providers_page, render_mcp_servers_page, render_sandbox_settings_page,
-        render_skills_setup_page, render_tool_permissions_setup_page,
+        render_edit_prediction_setup_page, render_external_agents_page, render_llm_providers_page,
+        render_mcp_servers_page, render_sandbox_settings_page, render_skills_setup_page,
+        render_tool_permissions_setup_page,
     },
 };
 
@@ -27,8 +24,15 @@ const DEFAULT_EMPTY_STRING: Option<&String> = Some(&DEFAULT_STRING);
 
 const DEFAULT_AUDIO_OUTPUT: AudioOutputDeviceName = AudioOutputDeviceName(None);
 const DEFAULT_EMPTY_AUDIO_OUTPUT: Option<&AudioOutputDeviceName> = Some(&DEFAULT_AUDIO_OUTPUT);
-const DEFAULT_AUDIO_INPUT: AudioInputDeviceName = AudioInputDeviceName(None);
-const DEFAULT_EMPTY_AUDIO_INPUT: Option<&AudioInputDeviceName> = Some(&DEFAULT_AUDIO_INPUT);
+
+/// Removes the setting row titled `title` everywhere except on macOS, where the setting exists.
+fn drop_item_unless_macos(items: &mut Vec<SettingsPageItem>, title: &str) {
+    if !cfg!(target_os = "macos") {
+        items.retain(|item| {
+            !matches!(item, SettingsPageItem::SettingItem(setting) if setting.title == title)
+        });
+    }
+}
 
 macro_rules! concat_sections {
     (@vec, $($arr:expr),+ $(,)?) => {{
@@ -3363,7 +3367,7 @@ fn developer_page(cx: &App) -> SettingsPage {
     items.push(SettingsPageItem::SectionHeader("Instrumentation"));
     items.push(SettingsPageItem::SettingItem(SettingItem {
         title: "Performance Profiler",
-        description: "Collect timing data for foreground and background executor tasks so they can be inspected via `zed: open performance profiler`. May lead to increased memory usage.",
+        description: "Collect timing data for foreground and background executor tasks so they can be inspected via `bongos: open performance profiler`. May lead to increased memory usage.",
         field: Box::new(SettingField {
             organization_override: None,
             json_path: Some("instrumentation.performance_profiler.enabled"),
@@ -3620,24 +3624,9 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn scoped_settings_section() -> [SettingsPageItem; 3] {
+    fn scoped_settings_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Scoped Settings"),
-            SettingsPageItem::SettingItem(SettingItem {
-                files: USER,
-                title: "Preview Channel",
-                description: "Which settings should be activated only in Preview build of bongos.",
-                field: Box::new(
-                    SettingField {
-                        organization_override: None,
-                        json_path: Some("preview_channel_settings"),
-                        pick: |settings_content| Some(settings_content),
-                        write: |_settings_content, _value, _| {},
-                    }
-                    .unimplemented(),
-                ),
-                metadata: None,
-            }),
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: "Settings Profiles",
@@ -3656,34 +3645,6 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn privacy_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Privacy"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Anthropic Data Retention",
-                description: "Allow sending requests to Anthropic models that cannot be offered with Zero Data Retention.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("telemetry.anthropic_retention"),
-                    pick: |settings_content| {
-                        settings_content
-                            .telemetry
-                            .as_ref()
-                            .and_then(|telemetry| telemetry.anthropic_retention.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .telemetry
-                            .get_or_insert_default()
-                            .anthropic_retention = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     SettingsPage {
         title: "General",
         items: concat_sections!(
@@ -3692,14 +3653,13 @@ fn general_page(cx: &App) -> SettingsPage {
             security_section(),
             workspace_restoration_section(),
             scoped_settings_section(),
-            privacy_section(),
         )
         .into(),
     }
 }
 
 fn appearance_page() -> SettingsPage {
-    fn theme_section() -> [SettingsPageItem; 3] {
+    fn theme_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Theme"),
             SettingsPageItem::DynamicItem(DynamicItem {
@@ -3871,187 +3831,6 @@ fn appearance_page() -> SettingsPage {
                                             .theme
                                             .theme.get_or_insert_default() {
                                                 settings::ThemeSelection::Dynamic{ dark, ..} => *dark = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            }
-                        ],
-                    }
-                }).collect(),
-            }),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: SettingItem {
-                    files: USER,
-                    title: "Icon Theme",
-                    description: "The custom set of icons bongos will associate with files and directories.",
-                    field: Box::new(SettingField {
-                        organization_override: None,
-                        json_path: Some("icon_theme$"),
-                        pick: |settings_content| {
-                            Some(&dynamic_variants::<settings::IconThemeSelection>()[
-                                settings_content
-                                    .theme
-                                    .icon_theme
-                                    .as_ref()?
-                                    .discriminant() as usize])
-                        },
-                        write: |settings_content, value, app| {
-                            let Some(value) = value else {
-                                settings_content.theme.icon_theme = None;
-                                return;
-                            };
-                            let settings_value = settings_content.theme.icon_theme.get_or_insert_with(|| {
-                                settings::IconThemeSelection::Static(settings::IconThemeName(theme::default_icon_theme().name.clone().into()))
-                            });
-                            *settings_value = match value {
-                                settings::IconThemeSelectionDiscriminants::Static => {
-                                    let name = match settings_value {
-                                        settings::IconThemeSelection::Static(_) => return,
-                                        settings::IconThemeSelection::Dynamic { mode, light, dark } => {
-                                            match mode {
-                                                theme_settings::ThemeAppearanceMode::Light => light.clone(),
-                                                theme_settings::ThemeAppearanceMode::Dark => dark.clone(),
-                                                theme_settings::ThemeAppearanceMode::System => {
-                                                    if SystemAppearance::global(app).is_light() {
-                                                        light.clone()
-                                                    } else {
-                                                        dark.clone()
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    };
-                                    settings::IconThemeSelection::Static(name)
-                                },
-                                settings::IconThemeSelectionDiscriminants::Dynamic => {
-                                    let static_name = match settings_value {
-                                        settings::IconThemeSelection::Static(theme_name) => theme_name.clone(),
-                                        settings::IconThemeSelection::Dynamic {..} => return,
-                                    };
-
-                                    settings::IconThemeSelection::Dynamic {
-                                        mode: settings::ThemeAppearanceMode::System,
-                                        light: static_name.clone(),
-                                        dark: static_name,
-                                    }
-                                },
-                            };
-                        },
-                    }),
-                    metadata: None,
-                },
-                pick_discriminant: |settings_content| {
-                    Some(settings_content.theme.icon_theme.as_ref()?.discriminant() as usize)
-                },
-                fields: dynamic_variants::<settings::IconThemeSelection>().into_iter().map(|variant| {
-                    match variant {
-                        settings::IconThemeSelectionDiscriminants::Static => vec![
-                            SettingItem {
-                                files: USER,
-                                title: "Icon Theme Name",
-                                description: "The name of your selected icon theme.",
-                                field: Box::new(SettingField {
-                                    organization_override: None,
-                                    json_path: Some("icon_theme$string"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.icon_theme.as_ref() {
-                                            Some(settings::IconThemeSelection::Static(name)) => Some(name),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .icon_theme.as_mut() {
-                                                Some(settings::IconThemeSelection::Static(theme_name)) => *theme_name = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            }
-                        ],
-                        settings::IconThemeSelectionDiscriminants::Dynamic => vec![
-                            SettingItem {
-                                files: USER,
-                                title: "Mode",
-                                description: "Choose whether to use the selected light or dark icon theme or to follow your OS appearance configuration.",
-                                field: Box::new(SettingField {
-                                    organization_override: None,
-                                    json_path: Some("icon_theme"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.icon_theme.as_ref() {
-                                            Some(settings::IconThemeSelection::Dynamic { mode, ..}) => Some(mode),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .icon_theme.as_mut() {
-                                                Some(settings::IconThemeSelection::Dynamic{ mode, ..}) => *mode = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            },
-                            SettingItem {
-                                files: USER,
-                                title: "Light Icon Theme",
-                                description: "The icon theme to use when mode is set to light, or when mode is set to system and it is in light mode.",
-                                field: Box::new(SettingField {
-                                    organization_override: None,
-                                    json_path: Some("icon_theme.light"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.icon_theme.as_ref() {
-                                            Some(settings::IconThemeSelection::Dynamic { light, ..}) => Some(light),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .icon_theme.as_mut() {
-                                                Some(settings::IconThemeSelection::Dynamic{ light, ..}) => *light = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            },
-                            SettingItem {
-                                files: USER,
-                                title: "Dark Icon Theme",
-                                description: "The icon theme to use when mode is set to dark, or when mode is set to system and it is in dark mode.",
-                                field: Box::new(SettingField {
-                                    organization_override: None,
-                                    json_path: Some("icon_theme.dark"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.icon_theme.as_ref() {
-                                            Some(settings::IconThemeSelection::Dynamic { dark, ..}) => Some(dark),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .icon_theme.as_mut() {
-                                                Some(settings::IconThemeSelection::Dynamic{ dark, ..}) => *dark = value,
                                                 _ => return
                                             }
                                     },
@@ -8091,10 +7870,9 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn window_section() -> [SettingsPageItem; 3] {
-        [
+    fn window_section() -> Vec<SettingsPageItem> {
+        let mut items = Vec::from([
             SettingsPageItem::SectionHeader("Window"),
-            // todo(settings_ui): Should we filter by platform.as_ref()?
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use System Window Tabs",
                 description: "(macOS only) whether to allow Windows to tab together.",
@@ -8125,7 +7903,9 @@ fn window_and_layout_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-        ]
+        ]);
+        drop_item_unless_macos(&mut items, "Use System Window Tabs");
+        items
     }
 
     fn pane_modifiers_section() -> [SettingsPageItem; 4] {
@@ -10381,8 +10161,8 @@ fn terminal_page() -> SettingsPage {
         ]
     }
 
-    fn behavior_settings_section() -> [SettingsPageItem; 5] {
-        [
+    fn behavior_settings_section() -> Vec<SettingsPageItem> {
+        let mut items = Vec::from([
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Option As Meta",
@@ -10459,7 +10239,9 @@ fn terminal_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-        ]
+        ]);
+        drop_item_unless_macos(&mut items, "Option As Meta");
+        items
     }
 
     fn layout_settings_section() -> [SettingsPageItem; 3] {
@@ -11061,66 +10843,31 @@ fn version_control_page() -> SettingsPage {
 }
 
 fn collaboration_page() -> SettingsPage {
-    fn audio_settings() -> [SettingsPageItem; 3] {
-        [
-            SettingsPageItem::ActionLink(ActionLink {
-                title: "Test Audio".into(),
-                description: Some("Test your microphone and speaker setup".into()),
-                button_text: "Test Audio".into(),
-                on_click: Arc::new(|_settings_window, window, cx| {
-                    open_audio_test_window(window, cx);
-                }),
-                files: USER,
+    fn audio_settings() -> [SettingsPageItem; 1] {
+        [SettingsPageItem::SettingItem(SettingItem {
+            title: "Output Audio Device",
+            description: "Select output audio device",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("audio.experimental.output_audio_device"),
+                pick: |settings_content| {
+                    settings_content
+                        .audio
+                        .as_ref()?
+                        .output_audio_device
+                        .as_ref()
+                        .or(DEFAULT_EMPTY_AUDIO_OUTPUT)
+                },
+                write: |settings_content, value, _| {
+                    settings_content
+                        .audio
+                        .get_or_insert_default()
+                        .output_audio_device = value;
+                },
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Output Audio Device",
-                description: "Select output audio device",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("audio.experimental.output_audio_device"),
-                    pick: |settings_content| {
-                        settings_content
-                            .audio
-                            .as_ref()?
-                            .output_audio_device
-                            .as_ref()
-                            .or(DEFAULT_EMPTY_AUDIO_OUTPUT)
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .audio
-                            .get_or_insert_default()
-                            .output_audio_device = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Input Audio Device",
-                description: "Select input audio device",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("audio.experimental.input_audio_device"),
-                    pick: |settings_content| {
-                        settings_content
-                            .audio
-                            .as_ref()?
-                            .input_audio_device
-                            .as_ref()
-                            .or(DEFAULT_EMPTY_AUDIO_INPUT)
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .audio
-                            .get_or_insert_default()
-                            .input_audio_device = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
+            metadata: None,
+            files: USER,
+        })]
     }
 
     SettingsPage {
@@ -11665,7 +11412,7 @@ fn ai_page(cx: &App) -> SettingsPage {
 }
 
 fn network_page() -> SettingsPage {
-    fn network_section() -> [SettingsPageItem; 3] {
+    fn network_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Network"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -11681,23 +11428,6 @@ fn network_page() -> SettingsPage {
                 }),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     placeholder: Some("socks5h://localhost:10808"),
-                    ..Default::default()
-                })),
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Server URL",
-                description: "The URL of the bongos server to connect to.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("server_url"),
-                    pick: |settings_content| settings_content.server_url.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.server_url = value;
-                    },
-                }),
-                metadata: Some(Box::new(SettingsFieldMetadata {
-                    placeholder: Some("https://zed.dev"),
                     ..Default::default()
                 })),
                 files: USER,
@@ -12957,7 +12687,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 4] {
+    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Image Viewer",
@@ -13036,30 +12766,6 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                         metadata: None,
                     }],
                 ],
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Auto Replace Emoji Shortcode",
-                description: "Whether to automatically replace emoji shortcodes with emoji characters.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("message_editor.auto_replace_emoji_shortcode"),
-                    pick: |settings_content| {
-                        settings_content
-                            .message_editor
-                            .as_ref()
-                            .and_then(|message_editor| {
-                                message_editor.auto_replace_emoji_shortcode.as_ref()
-                            })
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .message_editor
-                            .get_or_insert_default()
-                            .auto_replace_emoji_shortcode = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Drop Size Target",

@@ -1134,13 +1134,6 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         PREFIX_KEPT,
     ),
     ("linux", "menu::Cancel", "ctrl-c", 3, PREFIX_KEPT),
-    (
-        "linux",
-        "notebook::InterruptKernel",
-        "ctrl-c",
-        2,
-        PREFIX_KEPT,
-    ),
     ("linux", "pane::SplitLeft", "ctrl-h", 4, PREFIX_KEPT),
     ("linux", "project_panel::Copy", "ctrl-c", 3, PREFIX_KEPT),
     (

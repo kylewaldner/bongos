@@ -14,7 +14,8 @@ use crate::panel::WorkPanel;
 use crate::panel_tests::{lines, next_row, open_panel, press};
 use crate::store_tests::write;
 
-const ONE_THEMES: &str = include_str!("../../../assets/themes/one/one.json");
+const LIGHT_THEME: &str = include_str!("../../../assets/themes/inner-light/inner-light.json");
+const DARK_THEME: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
 
 fn leaf_file(id: &str, goal: &str) -> TaskFile {
     let mut file = TaskFile::new(goal, Kind::PrShip);
@@ -131,12 +132,14 @@ fn use_theme(name: &str, cx: &mut VisualTestContext) {
 async fn badge_colors_follow_the_theme_switched_live(cx: &mut TestAppContext) {
     let (harness, cx) = harness(cx, true, true).await;
     cx.update(|_, cx| {
-        theme_settings::load_user_theme(&ThemeRegistry::global(cx), ONE_THEMES.as_bytes())
-            .expect("the themes load");
+        for themes in [LIGHT_THEME, DARK_THEME] {
+            theme_settings::load_user_theme(&ThemeRegistry::global(cx), themes.as_bytes())
+                .expect("the themes load");
+        }
     });
     let _panel = marked_panel(&harness, cx).await;
     let mut colors = Vec::new();
-    for name in ["One Light", "One Dark"] {
+    for name in ["The Inner Light", "True Dark"] {
         use_theme(name, cx);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();

@@ -108,7 +108,7 @@ impl ThemeRegistry {
             assets,
         };
 
-        // We're loading the Zed default theme, as we need a theme to be loaded
+        // We're loading the bongos default theme, as we need a theme to be loaded
         // for tests.
         registry.insert_theme_families([crate::fallback_themes::zed_default_themes()]);
 
@@ -143,17 +143,6 @@ impl ThemeRegistry {
     #[cfg(any(test, feature = "test-support"))]
     pub fn register_test_themes(&self, families: impl IntoIterator<Item = ThemeFamily>) {
         self.insert_theme_families(families);
-    }
-
-    /// Registers icon themes for use in tests.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn register_test_icon_themes(&self, icon_themes: impl IntoIterator<Item = IconTheme>) {
-        let mut state = self.state.write();
-        for icon_theme in icon_themes {
-            state
-                .icon_themes
-                .insert(icon_theme.name.clone(), Arc::new(icon_theme));
-        }
     }
 
     /// Inserts the given themes into the registry.
@@ -327,5 +316,24 @@ impl ThemeRegistry {
 impl Default for ThemeRegistry {
     fn default() -> Self {
         Self::new(Box::new(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_icon_theme_is_named_bongos() {
+        let registry = ThemeRegistry::default();
+        let icon_theme = registry.default_icon_theme().unwrap();
+        assert_eq!(icon_theme.name.as_ref(), "bongos");
+        assert_eq!(DEFAULT_ICON_THEME_NAME, "bongos");
+        assert!(
+            registry
+                .get_icon_theme(&["Z", "ed (Default)"].concat())
+                .is_err()
+        );
+        assert!(!icon_theme.file_suffixes.is_empty());
     }
 }

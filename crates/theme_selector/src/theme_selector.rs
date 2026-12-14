@@ -1,5 +1,3 @@
-mod icon_theme_selector;
-
 use fs::Fs;
 use fuzzy::{StringMatch, StringMatchCandidate, match_strings};
 use gpui::{
@@ -16,9 +14,6 @@ use theme_settings::{
 use ui::{ListItem, ListItemSpacing, prelude::*, v_flex};
 use util::ResultExt;
 use workspace::{ModalView, Workspace, ui::HighlightedLabel, with_active_or_new_workspace};
-use zed_actions::{ExtensionCategoryFilter, Extensions};
-
-use crate::icon_theme_selector::{IconThemeSelector, IconThemeSelectorDelegate};
 
 actions!(
     theme_selector,
@@ -33,12 +28,6 @@ pub fn init(cx: &mut App) {
         let action = action.clone();
         with_active_or_new_workspace(cx, move |workspace, window, cx| {
             toggle_theme_selector(workspace, &action, window, cx);
-        });
-    });
-    cx.on_action(|action: &zed_actions::icon_theme_selector::Toggle, cx| {
-        let action = action.clone();
-        with_active_or_new_workspace(cx, move |workspace, window, cx| {
-            toggle_icon_theme_selector(workspace, &action, window, cx);
         });
     });
 }
@@ -58,24 +47,6 @@ fn toggle_theme_selector(
             cx,
         );
         ThemeSelector::new(delegate, window, cx)
-    });
-}
-
-fn toggle_icon_theme_selector(
-    workspace: &mut Workspace,
-    toggle: &zed_actions::icon_theme_selector::Toggle,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let fs = workspace.app_state().fs.clone();
-    workspace.toggle_modal(window, cx, |window, cx| {
-        let delegate = IconThemeSelectorDelegate::new(
-            cx.entity().downgrade(),
-            fs,
-            toggle.themes_filter.as_ref(),
-            cx,
-        );
-        IconThemeSelector::new(delegate, window, cx)
     });
 }
 
@@ -528,47 +499,6 @@ impl PickerDelegate for ThemeSelectorDelegate {
                 }),
         )
     }
-
-    fn render_footer(
-        &self,
-        _: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<gpui::AnyElement> {
-        Some(
-            h_flex()
-                .p_2()
-                .w_full()
-                .justify_between()
-                .gap_2()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
-                .child(
-                    Button::new("docs", "View Theme Docs")
-                        .end_icon(
-                            Icon::new(IconName::ArrowUpRight)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.open_url("https://zed.dev/docs/themes");
-                        })),
-                )
-                .child(
-                    Button::new("more-themes", "Install Themes").on_click(cx.listener({
-                        move |_, _, window, cx| {
-                            window.dispatch_action(
-                                Box::new(Extensions {
-                                    category_filter: Some(ExtensionCategoryFilter::Themes),
-                                    id: None,
-                                }),
-                                cx,
-                            );
-                        }
-                    })),
-                )
-                .into_any_element(),
-        )
-    }
 }
 
 #[cfg(test)]
@@ -595,7 +525,7 @@ mod tests {
     fn register_test_themes(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let registry = ThemeRegistry::global(cx);
-            let base_theme = registry.get("One Dark").unwrap();
+            let base_theme = registry.get("True Dark").unwrap();
 
             let mut test_light = (*base_theme).clone();
             test_light.id = "test-light".to_string();

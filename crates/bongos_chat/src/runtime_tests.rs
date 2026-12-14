@@ -520,9 +520,11 @@ async fn test_launch_runs_in_cwd_with_argv_and_env(cx: &mut TestAppContext) {
     assert_eq!(env.get("BONGOS_TASK_DIR"), Some(&text(&h.scope)));
     assert_eq!(env.get("BONGOS_WORKTREE"), Some(&text(&h.cwd)));
     assert_eq!(env.get("BONGOS_ROOT"), Some(&text(&h.home.join(".bongos"))));
+    // The terminal the agent runs in marks itself with `BONGOS_TERM`.
+    assert_eq!(env.get("BONGOS_TERM").map(String::as_str), Some("true"));
     // Every other `BONGOS_*` variable is inherited from this test process, not set by the launch.
     for (name, value) in &env {
-        if !bongos_chat_model::ENV_NAMES.contains(&name.as_str()) {
+        if name != "BONGOS_TERM" && !bongos_chat_model::ENV_NAMES.contains(&name.as_str()) {
             assert_eq!(std::env::var(name).ok().as_ref(), Some(value), "{name}");
         }
     }

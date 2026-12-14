@@ -1,6 +1,6 @@
 //! Checks that True Dark and The Inner Light are the default dark and light themes, in the
-//! default settings, in the initial user settings file and in `set_mode`, and that One Light and
-//! One Dark can still be chosen by name. It also checks the default UI font (Inter, 14) and
+//! default settings, in the initial user settings file and in `set_mode`, and that The Inner Light
+//! and True Dark can still be chosen by name. It also checks the default UI font (Inter, 14) and
 //! buffer font (JetBrains Mono, 15) in the default settings and the initial user settings.
 
 use std::borrow::Cow;
@@ -19,11 +19,7 @@ const INITIAL_USER_SETTINGS: &str =
 const TRUE_DARK: &str = "True Dark";
 const INNER_LIGHT: &str = "The Inner Light";
 
-const THEME_FILES: [(&str, &str); 4] = [
-    (
-        "themes/one/one.json",
-        include_str!("../../../assets/themes/one/one.json"),
-    ),
+const THEME_FILES: [(&str, &str); 3] = [
     (
         "themes/true-dark/true-dark.json",
         include_str!("../../../assets/themes/true-dark/true-dark.json"),
@@ -89,21 +85,19 @@ fn set_mode_on_empty_settings_writes_the_new_defaults() {
 }
 
 #[test]
-fn a_user_setting_can_still_select_one_light_and_one_dark() {
+fn a_user_setting_can_still_select_the_inner_light_and_true_dark() {
     let selection: ThemeSelection = settings::ThemeSelection::Dynamic {
         mode: ThemeAppearanceMode::System,
-        light: ThemeName("One Light".into()),
-        dark: ThemeName("One Dark".into()),
+        light: ThemeName(INNER_LIGHT.into()),
+        dark: ThemeName(TRUE_DARK.into()),
     }
     .into();
-    assert_eq!(selection.name(Appearance::Light).0.as_ref(), "One Light");
-    assert_eq!(selection.name(Appearance::Dark).0.as_ref(), "One Dark");
+    assert_eq!(selection.name(Appearance::Light).0.as_ref(), INNER_LIGHT);
+    assert_eq!(selection.name(Appearance::Dark).0.as_ref(), TRUE_DARK);
 
     let registry = ThemeRegistry::new(Box::new(BundledThemes));
     load_bundled_themes(&registry);
     for (name, appearance) in [
-        ("One Light", Appearance::Light),
-        ("One Dark", Appearance::Dark),
         (INNER_LIGHT, Appearance::Light),
         (TRUE_DARK, Appearance::Dark),
         ("Worker Bee Dark", Appearance::Dark),

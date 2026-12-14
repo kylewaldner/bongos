@@ -80,10 +80,6 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                         "Select Theme...",
                         zed_actions::theme_selector::Toggle::default(),
                     ),
-                    MenuItem::action(
-                        "Select Icon Theme...",
-                        zed_actions::icon_theme_selector::Toggle::default(),
-                    ),
                 ])),
                 MenuItem::separator(),
                 #[cfg(target_os = "macos")]
@@ -92,7 +88,6 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Extensions", zed_actions::Extensions::default()),
                 #[cfg(not(target_os = "windows"))]
                 MenuItem::action("Install CLI", bongos_app::InstallCli),
-                MenuItem::action("Import Zed Settings", bongos_app::ImportZedSettings),
                 MenuItem::separator(),
                 #[cfg(target_os = "macos")]
                 MenuItem::action("Hide bongos", super::Hide),
@@ -101,11 +96,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 #[cfg(target_os = "macos")]
                 MenuItem::action("Show All", super::ShowAll),
                 MenuItem::separator(),
-                if server_on {
-                    MenuItem::action("Quit bongos", bongos_server::Quit)
-                } else {
-                    MenuItem::action("Quit bongos", zed_actions::Quit)
-                },
+                MenuItem::action("Quit bongos", zed_actions::Quit),
             ],
         },
         Menu {
@@ -126,7 +117,6 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                     workspace::Open::default(),
                 ),
                 MenuItem::action("Open Recent…", zed_actions::OpenRecent::default()),
-                MenuItem::action("Open Remote…", zed_actions::OpenRemote::default()),
                 MenuItem::separator(),
                 MenuItem::action("Add Folder to Project…", workspace::AddFolderToProject),
                 MenuItem::separator(),
@@ -292,16 +282,10 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         Menu {
             name: "Help".into(),
             disabled: false,
-            items: vec![
-                MenuItem::action("View Dependency Licenses", zed_actions::OpenLicenses),
-                MenuItem::separator(),
-                MenuItem::action(
-                    "Documentation",
-                    super::OpenBrowser {
-                        url: "https://zed.dev/docs".into(),
-                    },
-                ),
-            ],
+            items: vec![MenuItem::action(
+                "View Dependency Licenses",
+                zed_actions::OpenLicenses,
+            )],
         },
     ]
 }
@@ -310,6 +294,32 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    fn item_names(items: &[MenuItem], names: &mut Vec<String>) {
+        for item in items {
+            match item {
+                MenuItem::Action { name, .. } => names.push(name.to_string()),
+                MenuItem::Submenu(menu) => item_names(&menu.items, names),
+                _ => {}
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn no_menu_imports_zed_settings(cx: &mut TestAppContext) {
+        let menus = cx.update(app_menus);
+        let mut names = Vec::new();
+        for menu in &menus {
+            item_names(&menu.items, &mut names);
+        }
+
+        assert!(!names.is_empty());
+        let offenders: Vec<_> = names
+            .iter()
+            .filter(|name| name.contains("Import") && name.contains("Zed"))
+            .collect();
+        assert!(offenders.is_empty(), "{offenders:?}");
+    }
 
     #[gpui::test]
     fn settings_submenu_has_the_setup_items(cx: &mut TestAppContext) {

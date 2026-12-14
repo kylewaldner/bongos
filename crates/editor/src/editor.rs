@@ -2645,10 +2645,6 @@ impl Editor {
             EditorMode::Full { .. } => "full",
         };
 
-        if EditorSettings::jupyter_enabled(cx) {
-            key_context.add("jupyter");
-        }
-
         key_context.set("mode", mode);
         if self.pending_rename.is_some() {
             key_context.add("renaming");
@@ -8612,7 +8608,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Entity<Self> {
         const MINIMAP_FONT_WEIGHT: gpui::FontWeight = gpui::FontWeight::BLACK;
-        const MINIMAP_FONT_FAMILY: SharedString = SharedString::new_static(".ZedMono");
+        const MINIMAP_FONT_FAMILY: SharedString = SharedString::new_static(".BongosMono");
 
         let mut minimap = Editor::new_internal(
             EditorMode::Minimap {

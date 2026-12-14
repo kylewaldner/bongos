@@ -1,6 +1,6 @@
-// documentation: https://zed.dev/docs/key-bindings
+// The Emacs base keymap.
 //
-// To see the default key bindings run `zed: open default keymap`
+// To see the default key bindings run `bongos: open default keymap`
 // from the command palette.
 //
 // Write Option-Shift chords as `alt-shift-<letter>`, matched by key code, never by the character Option produces.
@@ -879,12 +879,6 @@
     "context": "KeymapEditor",
     "bindings": {
       "ctrl-c": "keymap_editor::CopyAction",
-    },
-  },
-  {
-    "context": "NotebookEditor",
-    "bindings": {
-      "ctrl-c": "notebook::InterruptKernel",
     },
   },
   {

@@ -32,7 +32,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full showing_code_actions"],
     &["Workspace", "Pane", "Editor mode=full renaming"],
     &["Workspace", "Pane", "Editor mode=full edit_prediction"],
-    &["Workspace", "Pane", "Editor mode=full jupyter"],
     &[
         "Workspace",
         "Pane",
@@ -48,8 +47,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "MarkdownPreview"],
     &["Workspace", "Pane", "ImageViewer"],
     &["Workspace", "Pane", "InvalidBuffer"],
-    &["Workspace", "Pane", "NotebookEditor notebook_mode=command"],
-    &["Workspace", "Pane", "NotebookEditor", "Editor mode=full"],
     &["Workspace", "Pane", "KeymapEditor"],
     &["Workspace", "Pane", "KeymapEditor", "KeystrokeInput"],
     &["Workspace", "Pane", "Diagnostics"],

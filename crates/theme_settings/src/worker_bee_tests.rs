@@ -10,14 +10,13 @@ use gpui::{AssetSource, Hsla, SharedString};
 use serde_json::Value;
 use theme::{Appearance, Theme, ThemeRegistry};
 
-use crate::true_dark_tests::{contrast_ratio, relative_luminance};
+use crate::true_dark_tests::{NULL_KEYS, contrast_ratio, relative_luminance};
 use crate::{deserialize_user_theme, load_bundled_themes, refine_theme_family};
 
 const WORKER_BEE_NAME: &str = "Worker Bee Dark";
 const WORKER_BEE_PATH: &str = "themes/worker-bee/worker-bee.json";
 const WORKER_BEE_JSON: &str = include_str!("../../../assets/themes/worker-bee/worker-bee.json");
 const TRUE_DARK_JSON: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
-const ONE_JSON: &str = include_str!("../../../assets/themes/one/one.json");
 const LICENSES_MD: &str = include_str!("../../../assets/licenses.md");
 const THEME_LICENSES: &str = include_str!("../../../assets/themes/LICENSES");
 
@@ -92,60 +91,46 @@ fn worker_bee_parses_refines_and_is_named_worker_bee_dark() {
 
 #[test]
 fn worker_bee_keeps_true_dark_key_set() {
-    let one: Value = serde_json::from_str(ONE_JSON).expect("One is valid JSON");
-    let one_dark = one["themes"]
-        .as_array()
-        .expect("themes array")
-        .iter()
-        .find(|theme| theme["name"] == "One Dark")
-        .expect("One Dark exists")["style"]
-        .clone();
     let true_dark: Value = serde_json::from_str(TRUE_DARK_JSON).expect("True Dark is valid JSON");
     let true_dark = true_dark["themes"][0]["style"].clone();
     let style = worker_bee_style();
 
     assert_eq!(sorted_keys(&style), sorted_keys(&true_dark));
-    let one_keys = sorted_keys(&one_dark);
-    let extra = sorted_keys(&style)
-        .into_iter()
-        .filter(|key| !one_keys.contains(key))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        extra,
-        [
-            "editor.indent_guide",
-            "editor.indent_guide_active",
-            "pane_group.border"
-        ]
-    );
+    for key in [
+        "editor.indent_guide",
+        "editor.indent_guide_active",
+        "pane_group.border",
+    ] {
+        assert!(style.get(key).is_some(), "Worker Bee Dark is missing {key}");
+    }
     assert!(style.get("accents").is_none(), "no accents");
 
     assert_eq!(
         sorted_keys(&style["syntax"]),
-        sorted_keys(&one_dark["syntax"])
+        sorted_keys(&true_dark["syntax"])
     );
     assert_eq!(
         style["syntax"].as_object().map(|syntax| syntax.len()),
         Some(45)
     );
     for (key, highlight) in style["syntax"].as_object().expect("syntax object") {
-        let one_highlight = &one_dark["syntax"][key];
+        let reference_highlight = &true_dark["syntax"][key];
         assert_eq!(
-            highlight["font_style"], one_highlight["font_style"],
+            highlight["font_style"], reference_highlight["font_style"],
             "{key}"
         );
         assert_eq!(
-            highlight["font_weight"], one_highlight["font_weight"],
+            highlight["font_weight"], reference_highlight["font_weight"],
             "{key}"
         );
     }
     assert_eq!(style["players"].as_array().map(Vec::len), Some(8));
 
-    for (key, value) in one_dark.as_object().expect("object") {
+    for (key, value) in style.as_object().expect("object") {
         assert_eq!(
             value.is_null(),
-            style[key].is_null(),
-            "{key} must be null exactly where One Dark is"
+            NULL_KEYS.contains(&key.as_str()),
+            "{key} must be null exactly where the pinned null keys say"
         );
     }
     for (key, value) in style.as_object().expect("object") {

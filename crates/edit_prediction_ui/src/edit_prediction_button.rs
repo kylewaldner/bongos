@@ -414,7 +414,7 @@ impl Render for EditPredictionButton {
                     show_editor_predictions,
                 ));
 
-                let icon_button = IconButton::new("zed-predict-pending-button", ep_icon)
+                let icon_button = IconButton::new("bongos-predict-pending-button", ep_icon)
                     .shape(IconButtonShape::Square)
                     .when_some(icon_color, |this, color| this.icon_color(color))
                     .when(!self.popover_menu_handle.is_deployed(), |element| {
@@ -754,7 +754,7 @@ impl EditPredictionButton {
                 .icon_color(Color::Muted)
                 .documentation_aside(DocumentationSide::Left, |_| {
                     Label::new(indoc!{"
-                        Open your settings to add sensitive paths for which Zed will never predict edits."}).into_any_element()
+                        Open your settings to add sensitive paths for which bongos will never predict edits."}).into_any_element()
                 })
                 .handler(move |window, cx| {
                     telemetry::event!(
