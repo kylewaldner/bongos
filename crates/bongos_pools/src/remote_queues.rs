@@ -1,0 +1,345 @@
+//! The queues of a project on a remote authority.
+//!
+//! When the project's authority writes shared state with compare-and-swap, a queue's items live on
+//! the remote, one record per queue (`queue/<name>`, [`RecordKey::Queue`]), so every engine of the
+//! project pushes onto and takes from the same queue. Every change of a queue is one swap of its
+//! record at the version read; a swap lost to another engine reads again and decides again from
+//! that read ([`swap_with_retry`]).
+//!
+//! - A queue without a record has no items. The first change creates the record at sequence 1.
+//! - The record's `sequence` is its commit position: each swap that changes the record carries
+//!   one more than the record it replaced. An item pushed takes the sequence of the swap that
+//!   added it as its `seq`, so the items' order is the order the authority committed them, never
+//!   the order the engines' clocks say.
+//! - When the remote cannot be reached nothing changes and the error says why (a
+//!   [`StateError`](bongos_project_repo::StateError) inside the error).
+//! - An item taken by an engine keeps that engine as its holder. Its engine's ledger ref
+//!   (`ledger/<engine id>`) tells whether that engine still writes: an item whose holder's ledger
+//!   ref has not changed for `lock_expiry_seconds`, counting from when this reader first saw its
+//!   current version by this reader's clock, is shown as stale with its holder. It stays taken;
+//!   only a person releases it ([`RemoteQueueStore::release_by_person`]).
+//!
+//! The items are the local queues' [`Item`]s, kept whole.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context as _, Result, anyhow};
+use bongos_pools_model::{Claim, ClaimBy, Item, ItemState, Stamp};
+use bongos_project_repo::{
+    Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SwapOutcome, swap_with_retry,
+};
+use bongos_project_repo_model::authority::{
+    EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::remote_ledgers::{LedgerWatch, ledger_key};
+use crate::triggers::stamp;
+
+/// The time now in Unix seconds, by the clock of the engine that reads.
+pub type SecondsClock = Arc<dyn Fn() -> UnixSeconds + Send + Sync>;
+
+/// The body of a queue's record: its commit position and its items, oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct QueueRecord {
+    /// The commit position of the record: 1 for the swap that created it, one more for every
+    /// swap since.
+    pub sequence: u64,
+    #[serde(default)]
+    pub items: Vec<RemoteItem>,
+}
+
+/// One item of a queue, with the engine that took it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteItem {
+    /// The engine whose claim the item is under, while it is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<EngineId>,
+    pub item: Item,
+}
+
+/// An item as shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemView {
+    pub item: Item,
+    pub holder: Option<EngineId>,
+    /// The holder's ledger ref has not changed for `lock_expiry_seconds`: the item is shown as
+    /// stale and stays taken; a person decides whether to release it.
+    pub stale: bool,
+}
+
+/// A queue as shown, and where its items were read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteQueueView {
+    pub name: String,
+    /// The commit position of the record read; 0 when the queue has no record.
+    pub sequence: u64,
+    pub items: Vec<ItemView>,
+    pub provenance: Provenance,
+}
+
+/// The record of queue `name`, or why the name cannot be one.
+pub fn queue_key(name: &str) -> Result<RecordKey> {
+    RecordKey::Queue(name.to_string())
+        .validated()
+        .map_err(|error| anyhow!("queue {name} cannot be shared: {error}"))
+}
+
+/// The queue in `fresh` at `key`; a queue without a record has none.
+fn record_in(fresh: &Fresh, key: &RecordKey) -> Result<QueueRecord> {
+    match fresh.get(key) {
+        None => Ok(QueueRecord::default()),
+        Some(record) => toml::from_str(&record.body)
+            .with_context(|| format!("reading the record {}", key.ref_name())),
+    }
+}
+
+/// The queues of one engine on a remote authority.
+pub struct RemoteQueueStore {
+    engine: EngineId,
+    state: Arc<dyn SharedState>,
+    clock: SecondsClock,
+    retry: RetryPolicy,
+    waiter: Arc<dyn RetryWaiter>,
+    lock_expiry_seconds: u64,
+    /// The holders' ledger refs as this reader saw them, by queue.
+    ledgers: Mutex<BTreeMap<String, Arc<LedgerWatch>>>,
+}
+
+impl RemoteQueueStore {
+    /// A store for `engine` over `state`. `clock` is this engine's clock: it stamps the items and
+    /// judges whether another engine's items are stale. `waiter` waits between lost swaps.
+    pub fn new(
+        engine: EngineId,
+        state: Arc<dyn SharedState>,
+        clock: SecondsClock,
+        retry: RetryPolicy,
+        waiter: Arc<dyn RetryWaiter>,
+        lock_expiry_seconds: u64,
+    ) -> RemoteQueueStore {
+        RemoteQueueStore {
+            engine,
+            state,
+            clock,
+            retry,
+            waiter,
+            lock_expiry_seconds,
+            ledgers: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn ledgers_of(&self, queue: &str) -> Arc<LedgerWatch> {
+        self.ledgers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(queue.to_string())
+            .or_insert_with(|| {
+                Arc::new(LedgerWatch::new(
+                    self.engine.clone(),
+                    self.lock_expiry_seconds,
+                ))
+            })
+            .clone()
+    }
+
+    pub fn engine(&self) -> &EngineId {
+        &self.engine
+    }
+
+    fn now_stamp(&self) -> String {
+        let seconds = i64::try_from((self.clock)()).unwrap_or(i64::MAX);
+        stamp(&DateTime::<Utc>::from_timestamp(seconds, 0).unwrap_or_default())
+    }
+
+    /// One change of queue `queue`: `f` gets the record read fresh with its `sequence` already
+    /// moved to this swap's commit position, and answers what the change came to, or `None` to
+    /// write nothing. `f` runs again on a new read after a lost swap.
+    async fn change<T>(
+        &self,
+        queue: &str,
+        what: &str,
+        mut f: impl FnMut(&mut QueueRecord) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let key = queue_key(queue)?;
+        let keys = [key.clone()];
+        let mut last: Option<Result<Option<T>>> = None;
+        let outcome = swap_with_retry(
+            self.state.as_ref(),
+            &keys,
+            |fresh| {
+                let decided = record_in(fresh, &key).and_then(|mut record| {
+                    record.sequence += 1;
+                    let value = f(&mut record)?;
+                    let write = match value {
+                        None => None,
+                        Some(_) => Some(RecordWrite {
+                            key: key.clone(),
+                            expected: fresh.version(&key),
+                            body: Some(toml::to_string(&record).with_context(|| {
+                                format!("writing the record {}", key.ref_name())
+                            })?),
+                        }),
+                    };
+                    Ok((value, write))
+                });
+                match decided {
+                    Ok((value, write)) => {
+                        last = Some(Ok(value));
+                        match write {
+                            Some(write) => Decision::Writes(vec![write]),
+                            None => Decision::GiveUp,
+                        }
+                    }
+                    Err(error) => {
+                        last = Some(Err(error));
+                        Decision::GiveUp
+                    }
+                }
+            },
+            self.retry,
+            self.waiter.as_ref(),
+        )
+        .await
+        .map_err(anyhow::Error::new)
+        .with_context(|| format!("{what} queue {queue}"))?;
+        let value = last.context("the queue was never read")??;
+        debug_assert_eq!(matches!(outcome, SwapOutcome::Written(_)), value.is_some());
+        Ok(value)
+    }
+
+    /// Pushes an item with `id` and `fields` onto `queue`, pushed by `by`, as one swap. The item's
+    /// `seq` is the commit position of that swap. When the remote cannot be reached nothing is
+    /// pushed and the error carries why.
+    pub async fn enqueue(
+        &self,
+        queue: &str,
+        id: &str,
+        fields: BTreeMap<String, String>,
+        by: &str,
+    ) -> Result<Item> {
+        let at = self.now_stamp();
+        self.change(queue, "pushing onto", |record| {
+            let item = Item {
+                id: id.to_string(),
+                queue: queue.to_string(),
+                seq: record.sequence,
+                fields: fields.clone(),
+                state: ItemState::Open,
+                attempts: 0,
+                claim: None,
+                failures: Vec::new(),
+                pushed: Stamp {
+                    by: by.to_string(),
+                    at: at.clone(),
+                },
+                ended: None,
+                unattended: None,
+                refused: None,
+            };
+            record.items.push(RemoteItem {
+                holder: None,
+                item: item.clone(),
+            });
+            Ok(Some(item))
+        })
+        .await?
+        .context("a push always writes")
+    }
+
+    /// Takes the oldest takeable item of `queue` (by commit position) for this engine, claimed by
+    /// `by` with the reserved `run`. `None` when no item is takeable, with nothing written.
+    pub async fn take(&self, queue: &str, by: ClaimBy, run: &str) -> Result<Option<Item>> {
+        let since = self.now_stamp();
+        self.change(queue, "taking from", |record| {
+            let Some(remote) = record
+                .items
+                .iter_mut()
+                .filter(|remote| remote.holder.is_none() && remote.item.is_takeable())
+                .min_by_key(|remote| remote.item.seq)
+            else {
+                return Ok(None);
+            };
+            remote.holder = Some(self.engine.clone());
+            remote.item.state = ItemState::Claimed;
+            remote.item.claim = Some(Claim {
+                by: by.clone(),
+                run: run.to_string(),
+                since: since.clone(),
+            });
+            Ok(Some(remote.item.clone()))
+        })
+        .await
+    }
+
+    /// A person releases item `seq` of `queue`, whoever holds it and stale or not: it is open
+    /// again with no holder. Nothing else ever releases an item another engine took. Answers
+    /// whether the item was taken to release.
+    pub async fn release_by_person(&self, queue: &str, seq: u64) -> Result<bool> {
+        let released = self
+            .change(queue, "releasing an item of", |record| {
+                let Some(remote) = record
+                    .items
+                    .iter_mut()
+                    .find(|remote| remote.item.seq == seq && remote.holder.is_some())
+                else {
+                    return Ok(None);
+                };
+                remote.holder = None;
+                remote.item.state = ItemState::Open;
+                remote.item.claim = None;
+                Ok(Some(()))
+            })
+            .await?;
+        Ok(released.is_some())
+    }
+
+    /// The items of `queue` read fresh, oldest first, each taken item with its holder and marked
+    /// stale when its holder's ledger ref has not changed for `lock_expiry_seconds`.
+    pub async fn view(&self, queue: &str) -> Result<RemoteQueueView> {
+        let key = queue_key(queue)?;
+        let fresh = self
+            .state
+            .read_fresh(std::slice::from_ref(&key))
+            .await
+            .with_context(|| format!("reading queue {queue}"))?;
+        let mut record = record_in(&fresh, &key)?;
+        record.items.sort_by_key(|remote| remote.item.seq);
+        let watch = self.ledgers_of(queue);
+        let engines = watch.others(
+            record
+                .items
+                .iter()
+                .filter_map(|remote| remote.holder.as_ref()),
+        );
+        let ledger_keys: Vec<RecordKey> = engines.iter().map(ledger_key).collect();
+        let ledgers = if ledger_keys.is_empty() {
+            Fresh::default()
+        } else {
+            self.state
+                .read_fresh(&ledger_keys)
+                .await
+                .with_context(|| format!("reading the ledgers of queue {queue}'s holders"))?
+        };
+        let now = (self.clock)();
+        watch.note(&engines, &ledgers, now);
+        Ok(RemoteQueueView {
+            name: queue.to_string(),
+            sequence: record.sequence,
+            items: record
+                .items
+                .into_iter()
+                .map(|remote| ItemView {
+                    stale: remote
+                        .holder
+                        .as_ref()
+                        .is_some_and(|holder| watch.is_stale(holder, now)),
+                    holder: remote.holder,
+                    item: remote.item,
+                })
+                .collect(),
+            provenance: Provenance::Remote { at: now },
+        })
+    }
+}
