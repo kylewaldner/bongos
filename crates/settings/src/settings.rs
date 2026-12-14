@@ -15,6 +15,9 @@ mod keymap_profiles_tests;
 mod meta_keymap;
 #[cfg(test)]
 mod meta_keymap_tests;
+mod schema_defaults;
+#[cfg(test)]
+mod schema_defaults_tests;
 mod settings_file;
 mod settings_store;
 mod vscode_import;
