@@ -83,7 +83,7 @@ pub struct EditorSettingsContent {
     pub scroll_beyond_last_line: Option<ScrollBeyondLastLine>,
     /// The number of lines to keep above/below the cursor when auto-scrolling.
     ///
-    /// Default: 3.
+    /// Default: 3
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     #[schemars(range(min = 0.0, max = 100.0))]
     pub vertical_scroll_margin: Option<f32>,
@@ -93,7 +93,7 @@ pub struct EditorSettingsContent {
     pub autoscroll_on_clicks: Option<bool>,
     /// The number of characters to keep on either side when scrolling with the mouse.
     ///
-    /// Default: 5.
+    /// Default: 5
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     #[schemars(range(min = 0.0, max = 100.0))]
     pub horizontal_scroll_margin: Option<f32>,
@@ -148,7 +148,7 @@ pub struct EditorSettingsContent {
 
     /// How many lines to expand the multibuffer excerpts by default
     ///
-    /// Default: 3
+    /// Default: 5
     #[schemars(range(min = 0, max = 1000))]
     pub expand_excerpt_lines: Option<u32>,
 
@@ -217,7 +217,7 @@ pub struct EditorSettingsContent {
     ///
     /// Shows all diagnostics if not specified.
     ///
-    /// Default: warning
+    /// Default: all
     pub diagnostics_max_severity: Option<DiagnosticSeverityContent>,
 
     /// Whether to show code action button at start of buffer line.
@@ -235,7 +235,7 @@ pub struct EditorSettingsContent {
 
     /// How to render LSP `textDocument/documentColor` colors in the editor.
     ///
-    /// Default: [`DocumentColorsRenderMode::Inlay`]
+    /// Default: inlay
     #[schemars(extend("x-label" = "LSP document colors"))]
     pub lsp_document_colors: Option<DocumentColorsRenderMode>,
     /// Whether to query and display LSP `textDocument/documentLink` links in the editor.
@@ -396,11 +396,15 @@ pub struct ToolbarContent {
 pub struct NavigationHistoryContent {
     /// Whether a cursor move of ten or more rows is recorded in the navigation history.
     ///
-    /// Default: null (false under the Emacs base keymap without vim or helix mode, true otherwise)
+    /// Leave it unset to record them except under the Emacs base keymap without vim or helix mode.
+    ///
+    /// Default: null
     pub record_large_moves: Option<bool>,
     /// Whether switching to another item is recorded in the navigation history.
     ///
-    /// Default: null (false under the Emacs base keymap without vim or helix mode, true otherwise)
+    /// Leave it unset to record them except under the Emacs base keymap without vim or helix mode.
+    ///
+    /// Default: null
     pub record_item_switches: Option<bool>,
 }
 
@@ -461,7 +465,7 @@ pub struct MinimapContent {
 
     /// Where to show the minimap in the editor.
     ///
-    /// Default: [`DisplayIn::ActiveEditor`]
+    /// Default: active_editor
     pub display_in: Option<DisplayIn>,
 
     /// When to show the minimap thumb.
@@ -476,7 +480,9 @@ pub struct MinimapContent {
 
     /// How to highlight the current line in the minimap.
     ///
-    /// Default: inherits editor line highlights setting
+    /// Leave it unset to inherit the editor line highlights setting.
+    ///
+    /// Default: null
     pub current_line_highlight: Option<CurrentLineHighlight>,
 
     /// Maximum number of columns to display in the minimap.

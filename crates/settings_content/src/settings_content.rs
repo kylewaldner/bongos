@@ -189,6 +189,8 @@ pub struct SettingsContent {
     /// Default: on_typing_and_action
     pub hide_mouse: Option<HideMouseMode>,
 
+    /// Settings specific to journaling.
+    #[schemars(extend("x-hidden" = "Nothing in bongos reads the journal settings, so changing them has no effect."))]
     pub journal: Option<JournalSettingsContent>,
 
     /// A map of log scopes to the desired log level.
@@ -197,6 +199,10 @@ pub struct SettingsContent {
     /// Example: {"log": {"client": "warn"}}
     pub log: Option<HashMap<String, String>>,
 
+    /// How the selection count reads in the status bar: `short` ("2 s, 15 l, 32 c") or `long`
+    /// ("2 selections, 15 lines, 32 characters").
+    ///
+    /// Default: long
     pub line_indicator_format: Option<LineIndicatorFormat>,
 
     pub language_models: Option<AllLanguageModelSettingsContent>,
@@ -211,6 +217,11 @@ pub struct SettingsContent {
     /// Configuration for Node-related features
     pub node: Option<NodeBinarySettings>,
 
+    /// The proxy that bongos uses for its network requests, such as `socks5h://localhost:10808`
+    /// or `http://127.0.0.1:10809`. Leave it empty to use the proxy of the system's environment
+    /// variables.
+    ///
+    /// Default: ""
     pub proxy: Option<String>,
 
     /// The URL used as the key for credential storage.
@@ -343,6 +354,7 @@ pub struct SettingsContent {
     /// settings file.
     pub settings_editor: Option<SettingsEditorSettingsContent>,
     /// Settings for signed, verifiable person approvals of changes.
+    #[schemars(extend("x-hidden" = "Signed approvals are always enforced, so the only setting here is removed and ignored."))]
     pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
 
     /// Settings related to Vim mode in bongos.
@@ -514,6 +526,7 @@ pub struct UserSettingsContent {
     #[serde(flatten)]
     pub platform_overrides: PlatformOverrides,
 
+    /// Named settings profiles. A profile overrides settings while it is switched on.
     #[serde(default)]
     pub profiles: IndexMap<String, SettingsProfile>,
 }
@@ -628,7 +641,9 @@ pub struct DebuggerSettingsContent {
     pub button: Option<bool>,
     /// Time in milliseconds until timeout error when connecting to a TCP debug adapter
     ///
-    /// Default: 2000ms
+    /// The timeout is in milliseconds.
+    ///
+    /// Default: 2000
     pub timeout: Option<u64>,
     /// Whether to log messages between active debug adapters and bongos
     ///
@@ -700,7 +715,9 @@ pub struct GitPanelSettingsContent {
     pub button: Option<bool>,
     /// Where to dock the panel.
     ///
-    /// Default: right (Agentic layout), left (Classic layout)
+    /// The agentic layout docks it on the right and the classic layout on the left.
+    ///
+    /// Default: right
     pub dock: Option<DockPosition>,
     /// Default width of the panel in pixels.
     ///
@@ -873,6 +890,9 @@ pub enum StatusStyle {
     Copy, Clone, Default, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq,
 )]
 pub struct ScrollbarSettings {
+    /// When to show the scrollbar. Leave it unset to inherit the editor scrollbar settings.
+    ///
+    /// Default: null
     pub show: Option<ShowScrollbar>,
 }
 
@@ -882,7 +902,7 @@ pub struct MessageEditorSettings {
     /// Whether to automatically replace emoji shortcodes with emoji characters.
     /// For example: typing `:wave:` gets replaced with `👋`.
     ///
-    /// Default: false
+    /// Default: true
     pub auto_replace_emoji_shortcode: Option<bool>,
 }
 
@@ -964,15 +984,34 @@ pub enum FileFinderWidthContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug, JsonSchema, MergeFrom)]
 pub struct VimSettingsContent {
+    /// The mode that Vim mode starts in.
+    ///
+    /// Default: normal
     pub default_mode: Option<ModeContent>,
+    /// Whether line numbers are relative in normal and visual mode and absolute in insert mode.
+    ///
+    /// Default: false
     pub toggle_relative_line_numbers: Option<bool>,
     pub use_system_clipboard: Option<UseSystemClipboard>,
+    /// Whether `f` and `t` ignore case unless the typed character is upper case.
+    ///
+    /// Default: false
     pub use_smartcase_find: Option<bool>,
+    /// Whether `/` and `?` search with regular expressions.
+    ///
+    /// Default: true
     pub use_regex_search: Option<bool>,
     /// When enabled, the `:substitute` command replaces all matches in a line
     /// by default. The 'g' flag then toggles this behavior.,
     pub gdefault: Option<bool>,
+    /// Digraphs to add to the built-in ones, as a map of the two typed characters to the
+    /// character they produce.
+    ///
+    /// Default: {}
     pub custom_digraphs: Option<HashMap<String, Arc<str>>>,
+    /// How long the yanked text stays highlighted, in milliseconds. Zero turns the highlight off.
+    ///
+    /// Default: 200
     pub highlight_on_yank_duration: Option<u64>,
     pub cursor_shape: Option<CursorShapeSettings>,
     /// When enabled, edit predictions are shown in Vim normal mode.
@@ -1107,12 +1146,14 @@ pub struct OutlinePanelSettingsContent {
     pub button: Option<bool>,
     /// Customize default width (in pixels) taken by outline panel
     ///
-    /// Default: 240
+    /// Default: 300
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     pub default_width: Option<f32>,
     /// The position of outline panel
     ///
-    /// Default: right (Agentic layout), left (Classic layout)
+    /// The agentic layout docks it on the right and the classic layout on the left.
+    ///
+    /// Default: right
     pub dock: Option<DockSide>,
     /// Whether to show file icons in the outline panel.
     ///
@@ -1318,7 +1359,7 @@ pub struct WhichKeySettingsContent {
     pub enabled: Option<bool>,
     /// Delay in milliseconds before showing the which-key popup.
     ///
-    /// Default: 700
+    /// Default: 1000
     pub delay_ms: Option<u64>,
 }
 
@@ -1331,7 +1372,7 @@ pub struct MinibufferSettingsContent {
     /// empty there is no minibuffer, nothing is routed to it and its commands are hidden. A name
     /// this version does not know is kept and reported, never dropped.
     ///
-    /// Default: every route name
+    /// Every route name is on unless the settings file says otherwise.
     #[schemars(schema_with = "minibuffer_routes_schema")]
     pub enabled_for: Option<Vec<String>>,
     /// The most candidate rows the minibuffer shows at once.
@@ -1356,7 +1397,7 @@ pub struct MinibufferSettingsContent {
     /// Where routed prompts open: `modal` opens pickers in a centered dialog and keeps inline
     /// questions in the strip; `minibuffer` opens every routed prompt in the strip.
     ///
-    /// Default: minibuffer
+    /// Default: modal
     pub style: Option<MinibufferStyleContent>,
 }
 
@@ -1429,7 +1470,7 @@ pub struct UndoTreeSettingsContent {
     pub node_limit: Option<usize>,
     /// How edits are grouped into undo states: "emacs" or "zed".
     ///
-    /// Default: "zed"
+    /// Default: emacs
     pub grouping: Option<UndoGroupingContent>,
 }
 
@@ -1499,7 +1540,9 @@ pub struct WorkSettingsContent {
     /// when missing), `~` is the home directory, and a relative path is relative to the parent
     /// of the repository's checkout.
     ///
-    /// Default: null, the central directory
+    /// Leave it unset to use the central directory.
+    ///
+    /// Default: null
     #[schemars(extend("x-kind" = "template"))]
     pub default_worktree_root: Option<String>,
     /// Whether dependency edges between tasks that are not siblings are read and written.
@@ -1539,7 +1582,7 @@ pub struct ProjectRepositoryLayoutContent {
 pub struct ProjectRepositorySettingsContent {
     /// Whether projects live in a git repository. While it is off, projects keep the old format.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// The folder new project folders go in; null is `<data dir>/projects`.
     ///
@@ -1586,7 +1629,14 @@ pub struct ProjectRepositorySettingsContent {
     pub image_limit_bytes: Option<u64>,
     /// Regular expressions a landing refuses to let through.
     ///
-    /// Default: []
+    /// Default: [
+    ///   "AKIA[0-9A-Z]{16}",
+    ///   "gh[pousr]_[A-Za-z0-9]{36}",
+    ///   "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    ///   "xox[abprs]-[A-Za-z0-9-]{10,}",
+    ///   "sk-ant-[A-Za-z0-9_-]{20,}",
+    ///   "sk-[A-Za-z0-9]{32,}"
+    /// ]
     pub secret_patterns: Option<Vec<String>>,
     /// Whether a recorded judgment stays valid when the change after it touches unrelated files.
     ///
@@ -1752,11 +1802,12 @@ pub struct SlackSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct NotionSettingsContent {
-    /// Whether the Notion sync is on. It is off by default. While it is off, bongos makes no
+    /// Whether the Notion sync is on. It is on by default, and nothing is requested from Notion
+    /// until you run a notion: command or add a Notion link. While it is off, bongos makes no
     /// request to Notion and every Notion command is hidden and only says "Notion sync is off
     /// (notion.enabled)".
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
 }
 
