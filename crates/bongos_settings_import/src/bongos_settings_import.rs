@@ -151,7 +151,11 @@ pub fn success_message(outcome: &ImportOutcome) -> String {
             .iter()
             .map(|folder| folder.display().to_string())
             .collect();
-        let folder_noun = if names.len() == 1 { "folder" } else { "folders" };
+        let folder_noun = if names.len() == 1 {
+            "folder"
+        } else {
+            "folders"
+        };
         message.push_str(&format!(
             " Backups of the replaced files are in {folder_noun} {}.",
             names.join(", ")
