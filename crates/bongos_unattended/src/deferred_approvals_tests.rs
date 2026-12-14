@@ -3,16 +3,18 @@
 //! a fixed clock. Every run directory is its own temporary folder.
 
 use std::collections::{BTreeSet, HashMap};
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use bongos_project_repo::{
-    AuthoritySystem, EngineEnvironment, Fresh, HandoffSide, LandingRoute, LedgerAppend,
+    AuthoritySystem, ClientKind, EngineEnvironment, Fresh, HandoffSide, LandingRoute, LedgerAppend,
     LocalAuthority, Missing, RecordWrite, RefreshReport, SharedLocks, SharedState, SharedWrites,
-    StateError, Swapped, Versioned,
+    StateError, Swapped, Versioned, peer_identity,
 };
 use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance, RecordKey};
 use bongos_unattended_model::decisions::{Decision, DecisionStatus};
+use bongos_work_model::PersonAtKeyboard;
 use bongos_workflow_model::{Attention, NodeKey, RunState, StopItem};
 use chrono::{DateTime, Utc};
 use futures::channel::oneshot;
@@ -20,8 +22,9 @@ use gpui::{BackgroundExecutor, Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::deferred_approvals::{
-    APPROVALS_DEFERRED, DeferredLog, LogEntry, NOT_HALTED, RELEASED_ELSEWHERE, RunHalts, TaskRef,
-    attention, defer_run, release, restore,
+    APPROVALS_DEFERRED, DeferredLog, LogEntry, NOT_HALTED, RELEASED_ELSEWHERE, RELEASES_KEY,
+    Releaser, Restored, RunHalts, TASK_REF_MISSING, TaskRef, attention, defer_run, deferred,
+    release, restore,
 };
 
 /// The local system, except for whether approvals are given here.
@@ -46,8 +49,8 @@ impl FakeSystem {
         Self::new(false)
     }
 
-    /// A verified window, where approvals are given.
-    fn verified_window() -> Self {
+    /// A project whose approvals are given on this engine.
+    fn approvals_given_here() -> Self {
         Self::new(true)
     }
 }
@@ -123,10 +126,39 @@ impl RunHalts for FakeHalts {
     }
 
     fn resume(&mut self, run: &str) -> Result<()> {
+        if self.crash {
+            anyhow::bail!("the process died before the engine resumed {run}");
+        }
         self.resumes.push(run.to_string());
         self.halted.remove(run);
         Ok(())
     }
+}
+
+/// A person at a window of this process.
+fn window(name: &str) -> Releaser {
+    Releaser::Window {
+        person: PersonAtKeyboard::for_test(),
+        name: name.to_string(),
+    }
+}
+
+/// A peer of a socket that says it is `client`, as the host reads it at accept. Both ends are
+/// this test process, so the peer runs this executable.
+fn peer(client: ClientKind, name: &str) -> Releaser {
+    let (host, _client) = UnixStream::pair().unwrap();
+    Releaser::Peer {
+        identity: peer_identity(&host, client).unwrap(),
+        name: name.to_string(),
+    }
+}
+
+fn count(log: &DeferredLog, wanted: impl Fn(&LogEntry) -> bool) -> usize {
+    log.entries()
+        .unwrap()
+        .iter()
+        .filter(|entry| wanted(entry))
+        .count()
 }
 
 fn at() -> DateTime<Utc> {
@@ -198,7 +230,7 @@ fn a_project_switched_to_github_shows_each_pending_approval_as_needs_you() {
     let decided = DeferredLog::of_run_dir(decided_dir.path());
 
     let mut here = FakeHalts::default();
-    let local = FakeSystem::verified_window();
+    let local = FakeSystem::approvals_given_here();
     for (run, log, state) in [
         ("r1", &blocked, blocked_state()),
         ("r2", &decided, RunState::default()),
@@ -289,60 +321,139 @@ fn a_halt_cut_short_by_a_crash_is_shown_and_restored_from_the_runs_log() {
     let shown = needs_you(attention(&reopened, &RunState::default()).unwrap());
     assert!(shown.contains("stop list, secret"), "{shown}");
     let mut engine = FakeHalts::default();
-    assert!(restore(&reopened, "r1", &mut engine).unwrap());
+    assert_eq!(
+        restore(&reopened, "r1", &mut engine, at()).unwrap(),
+        Restored::Halted
+    );
     assert_eq!(engine.halts, ["r1"]);
-    assert!(!restore(&reopened, "r1", &mut engine).unwrap());
+    assert_eq!(
+        restore(&reopened, "r1", &mut engine, at()).unwrap(),
+        Restored::Nothing
+    );
     assert_eq!(engine.halts, ["r1"]);
 }
 
-// Releasing: this engine, where approvals are deferred, refuses with the deferred message and the
-// task stays halted; a verified window releases it, the release is logged, the run resumes and
-// no longer needs a person. A second release finds nothing to release.
+// Crash between two writes of a release: the release reaches the run's log, then the process dies
+// before the engine resumes the run. After the restart the run no longer needs a person, and
+// restoring it resumes it once and logs the resume; a run the engine already runs is not resumed
+// again.
+#[test]
+fn a_release_cut_short_by_a_crash_is_resumed_from_the_runs_log() {
+    let dir = TempDir::new().unwrap();
+    let mut halts = FakeHalts::default();
+    let log = halted_run(&dir, "r1", &mut halts);
+    halts.crash = true;
+    let error =
+        futures::executor::block_on(release(window("ana"), None, &log, "r1", at(), |run| {
+            halts.resume(run)
+        }))
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("died"), "{error:#}");
+    assert!(halts.is_halted("r1"));
+    assert!(matches!(
+        log.entries().unwrap().last(),
+        Some(LogEntry::Released { .. })
+    ));
+
+    // The restart.
+    halts.crash = false;
+    let reopened = DeferredLog::of_run_dir(dir.path());
+    assert_eq!(attention(&reopened, &RunState::default()).unwrap(), None);
+    assert_eq!(
+        restore(&reopened, "r1", &mut halts, at()).unwrap(),
+        Restored::Resumed
+    );
+    assert_eq!(halts.resumes, ["r1"]);
+    assert!(!halts.is_halted("r1"));
+    assert!(matches!(
+        reopened.entries().unwrap().last(),
+        Some(LogEntry::Resumed { .. })
+    ));
+    assert_eq!(
+        restore(&reopened, "r1", &mut halts, at()).unwrap(),
+        Restored::Nothing
+    );
+    assert_eq!(halts.resumes, ["r1"]);
+    assert_eq!(halts.halts, ["r1"]);
+
+    // The crash came after the engine resumed but before the resume was logged: restoring only
+    // logs it.
+    let dir = TempDir::new().unwrap();
+    let mut engine = FakeHalts::default();
+    let log = halted_run(&dir, "r2", &mut engine);
+    futures::executor::block_on(release(window("ana"), None, &log, "r2", at(), |run| {
+        engine.resume(run)
+    }))
+    .unwrap();
+    let mut entries = log.entries().unwrap();
+    assert!(matches!(entries.pop(), Some(LogEntry::Resumed { .. })));
+    let dir = TempDir::new().unwrap();
+    let cut = DeferredLog::of_run_dir(dir.path());
+    let text: String = entries
+        .iter()
+        .map(|entry| format!("{}\n", serde_json::to_string(entry).unwrap()))
+        .collect();
+    std::fs::write(cut.path(), text).unwrap();
+    assert_eq!(
+        restore(&cut, "r2", &mut engine, at()).unwrap(),
+        Restored::Nothing
+    );
+    assert_eq!(engine.resumes, ["r2"]);
+    assert!(matches!(
+        cut.entries().unwrap().last(),
+        Some(LogEntry::Resumed { .. })
+    ));
+}
+
+// Releasing under github, where this engine never gives approvals: a caller that is not a
+// verified window (the headless host, the command line on the socket, a window with no person's
+// name) is refused with the deferred message and the task stays halted; a person at a verified
+// window releases it, the release and the resume are logged, the run resumes and no longer needs
+// a person. A second release, from a window the host verified on the socket, finds nothing to
+// release.
 #[test]
 fn a_halted_task_is_released_from_a_verified_window_only() {
+    let github = FakeSystem::github();
+    assert!(deferred(&github));
     let dir = TempDir::new().unwrap();
     let mut halts = FakeHalts::default();
     let log = halted_run(&dir, "r1", &mut halts);
 
-    let refused = futures::executor::block_on(release(
-        &FakeSystem::github(),
-        None,
-        &log,
-        "r1",
-        "ana",
-        at(),
-        |run| halts.resume(run),
-    ))
-    .unwrap_err();
-    assert_eq!(refused.to_string(), APPROVALS_DEFERRED);
-    assert!(halts.is_halted("r1"));
-    assert!(log.open_halt().unwrap().is_some());
+    for releaser in [
+        Releaser::Headless,
+        peer(ClientKind::Cli, "ana"),
+        window(" "),
+    ] {
+        let refused =
+            futures::executor::block_on(release(releaser, None, &log, "r1", at(), |run| {
+                halts.resume(run)
+            }))
+            .unwrap_err();
+        assert_eq!(refused.to_string(), APPROVALS_DEFERRED);
+        assert!(halts.is_halted("r1"));
+        assert!(log.open_halt().unwrap().is_some());
+    }
+    assert!(halts.resumes.is_empty());
 
-    futures::executor::block_on(release(
-        &FakeSystem::verified_window(),
-        None,
-        &log,
-        "r1",
-        "ana",
-        at(),
-        |run| halts.resume(run),
-    ))
+    futures::executor::block_on(release(window("ana"), None, &log, "r1", at(), |run| {
+        halts.resume(run)
+    }))
     .unwrap();
     assert_eq!(halts.resumes, ["r1"]);
     assert!(!halts.is_halted("r1"));
     assert_eq!(log.open_halt().unwrap(), None);
+    let entries = log.entries().unwrap();
     assert!(matches!(
-        log.entries().unwrap().last(),
-        Some(LogEntry::Released { by, .. }) if by == "ana"
+        &entries[entries.len() - 2..],
+        [LogEntry::Released { by, .. }, LogEntry::Resumed { .. }] if by == "ana"
     ));
     assert_eq!(attention(&log, &RunState::default()).unwrap(), None);
 
     let again = futures::executor::block_on(release(
-        &FakeSystem::verified_window(),
+        peer(ClientKind::Window, "ben"),
         None,
         &log,
         "r1",
-        "ana",
         at(),
         |run| halts.resume(run),
     ))
@@ -351,8 +462,35 @@ fn a_halted_task_is_released_from_a_verified_window_only() {
     assert_eq!(halts.resumes, ["r1"]);
 }
 
+// A window the host verified on the project's socket releases a halted task like a window of
+// this process.
+#[test]
+fn a_verified_peer_window_releases_a_halted_task() {
+    let dir = TempDir::new().unwrap();
+    let mut halts = FakeHalts::default();
+    let log = halted_run(&dir, "r1", &mut halts);
+    futures::executor::block_on(release(
+        peer(ClientKind::Window, "ben"),
+        None,
+        &log,
+        "r1",
+        at(),
+        |run| halts.resume(run),
+    ))
+    .unwrap();
+    assert_eq!(halts.resumes, ["r1"]);
+    assert_eq!(
+        count(
+            &log,
+            |entry| matches!(entry, LogEntry::Released { by, .. } if by == "ben")
+        ),
+        1
+    );
+}
+
 /// A shared state whose reads all wait until `readers` of them were asked, so concurrent
-/// releases read the same version before either swaps.
+/// releases read the same version before either swaps. Like a store of git refs, a write of the
+/// body a record already holds keeps its version.
 struct FakeRemote {
     executor: BackgroundExecutor,
     records: Mutex<HashMap<RecordKey, Versioned>>,
@@ -375,6 +513,9 @@ impl FakeRemote {
     }
 
     fn put(&self, key: RecordKey, body: &str) {
+        if self.body(&key).as_deref() == Some(body) {
+            return;
+        }
         let mut next = self.next_version.lock().unwrap();
         *next += 1;
         self.records.lock().unwrap().insert(
@@ -392,6 +533,14 @@ impl FakeRemote {
             .unwrap()
             .get(key)
             .map(|record| record.version.clone())
+    }
+
+    fn body(&self, key: &RecordKey) -> Option<String> {
+        self.records
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|record| record.body.clone())
     }
 }
 
@@ -445,8 +594,9 @@ impl SharedState for FakeRemote {
 }
 
 // Concurrent callers: two verified windows release one halted task at once. Both read the task's
-// ref at the same version; the swap lets exactly one through, the other is refused and writes
-// nothing, and the run is resumed once.
+// ref at the same version; the swap, which counts the release in the ref's body so the stored
+// body changes even on a store that keeps an identical write as it was, lets exactly one
+// through; the other is refused and writes nothing, and the run is resumed once.
 #[gpui::test]
 async fn two_releases_of_one_halted_task_let_exactly_one_through(cx: &mut TestAppContext) {
     let dir = TempDir::new().unwrap();
@@ -455,19 +605,17 @@ async fn two_releases_of_one_halted_task_let_exactly_one_through(cx: &mut TestAp
     let remote = FakeRemote::new(cx.executor(), 2);
     let key = RecordKey::Task("t1".to_string());
     remote.put(key.clone(), "engine = \"laptop\"\nlane = \"build-1\"\n");
-    let system = FakeSystem::verified_window();
     let resumes = Mutex::new(Vec::new());
 
     let release_as = |by: &'static str| {
         release(
-            &system,
+            window(by),
             Some(TaskRef {
                 state: &remote,
                 task: "t1",
             }),
             &log,
             "r1",
-            by,
             at(),
             |run: &str| {
                 resumes.lock().unwrap().push(run.to_string());
@@ -487,13 +635,51 @@ async fn two_releases_of_one_halted_task_let_exactly_one_through(cx: &mut TestAp
     assert_eq!(refused.to_string(), RELEASED_ELSEWHERE);
     assert_eq!(*remote.swaps.lock().unwrap(), 2);
     assert_eq!(remote.version(&key).as_deref(), Some("v2"));
+    let body: toml::Table = toml::from_str(&remote.body(&key).unwrap()).unwrap();
+    assert_eq!(body.get(RELEASES_KEY), Some(&toml::Value::Integer(1)));
+    assert_eq!(
+        body.get("lane"),
+        Some(&toml::Value::String("build-1".to_string()))
+    );
     assert_eq!(*resumes.lock().unwrap(), ["r1"]);
-    let released = log
-        .entries()
-        .unwrap()
-        .into_iter()
-        .filter(|entry| matches!(entry, LogEntry::Released { .. }))
-        .count();
-    assert_eq!(released, 1);
+    assert_eq!(
+        count(&log, |entry| matches!(entry, LogEntry::Released { .. })),
+        1
+    );
+    assert_eq!(
+        count(&log, |entry| matches!(entry, LogEntry::Resumed { .. })),
+        1
+    );
     assert_eq!(log.open_halt().unwrap(), None);
+}
+
+// A release that names a task with no ref on the shared state is refused rather than taken on
+// this process's word alone: nothing is swapped or logged and the run stays halted.
+#[gpui::test]
+async fn a_release_of_a_task_with_no_ref_is_refused(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    let mut halts = FakeHalts::default();
+    let log = halted_run(&dir, "r1", &mut halts);
+    let remote = FakeRemote::new(cx.executor(), 1);
+    let entries = log.entries().unwrap();
+
+    let refused = release(
+        window("ana"),
+        Some(TaskRef {
+            state: &remote,
+            task: "t1",
+        }),
+        &log,
+        "r1",
+        at(),
+        |run| halts.resume(run),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.to_string(), TASK_REF_MISSING);
+    assert_eq!(*remote.swaps.lock().unwrap(), 0);
+    assert_eq!(remote.version(&RecordKey::Task("t1".to_string())), None);
+    assert_eq!(log.entries().unwrap(), entries);
+    assert!(halts.is_halted("r1"));
+    assert!(halts.resumes.is_empty());
 }
