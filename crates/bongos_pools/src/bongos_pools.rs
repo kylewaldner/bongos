@@ -9,8 +9,9 @@
 //!
 //! The pool stores ([`ProjectStore`], [`MachineStore`], [`transact_mixed`]) keep the tables the
 //! grant rule works on; under a remote authority the project pools' holds live on the remote
-//! instead ([`RemotePoolStore`]), and so may the queues' items ([`RemoteQueueStore`]) and the
-//! triggers' last-fired marks ([`RemoteTriggerMarks`]), which nothing uses yet. The
+//! instead ([`RemotePoolStore`], which the broker then uses through [`ProjectPools`]), and so may
+//! the queues' items ([`RemoteQueueStore`]) and the triggers' last-fired marks
+//! ([`RemoteTriggerMarks`]), which nothing uses yet. The
 //! [`PoolBroker`] of each project this process is the writer of drives them; it is opened, drained and restarted by the [`PoolsParticipant`] and served to the task
 //! checks as [`PoolsForChecks`], both registered once `pools.enabled` is on. The same brokers
 //! serve the workflow nodes' `needs` ([`PoolsNodes`], set as the engine's node admission, with the
@@ -42,6 +43,7 @@ mod machine_store;
 mod mixed;
 pub mod nodes;
 mod participant;
+mod project_pools;
 mod project_store;
 pub mod queue_view;
 pub mod queues;
@@ -117,11 +119,13 @@ pub use machine_store::{
 };
 pub use mixed::{
     MachineHalfUnwritten, MixedTransacted, transact_mixed, transact_mixed_in_background,
+    transact_mixed_remote,
 };
 pub use nodes::{PoolsNodeAdmission, PoolsNodes, node_needs, validate_node_needs, wait_line};
 pub use participant::{
     Notices, PoolsParticipant, host_notice, keeps_broker_on_start, pool_configs,
 };
+pub use project_pools::ProjectPools;
 pub use project_store::{
     POOL_KEY_PREFIX, POOLS_NAMESPACE, ProjectPoolsReader, ProjectStore, TABLE_KEY,
     read_project_table,
@@ -607,6 +611,8 @@ mod queue_recovery_tests;
 mod queues_tests;
 #[cfg(test)]
 mod references_tests;
+#[cfg(test)]
+mod remote_broker_tests;
 #[cfg(test)]
 mod remote_pools_tests;
 #[cfg(test)]

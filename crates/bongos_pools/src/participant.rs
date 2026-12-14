@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_engine_host::{EngineHostProcess, HostEvent, WriterHosts};
 use bongos_lanes::{
-    JobEngine, LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables, LanesSettings,
+    ExecutorWaiter, JobEngine, LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables,
+    LanesSettings, RemoteAuthority,
 };
 use bongos_lanes_model::{LaneId, LaneState};
 use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
@@ -51,8 +52,9 @@ use crate::triggers::{
     TriggerQueues, Triggers, TriggersParts, system_trigger_clock,
 };
 use crate::{
-    DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
-    StoreContext, TRIGGERS_FILE, TriggersSettings,
+    DEFAULT_LOCK_EXPIRY_SECONDS, DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectPools,
+    ProjectRef, ProjectStore, QUEUES_FILE, RemotePoolStore, StoreContext, TRIGGERS_FILE,
+    TriggersSettings,
 };
 
 /// The projects whose start waits for their repository to be listed as open.
@@ -325,6 +327,9 @@ impl WriterParticipant for PoolsParticipant {
             keep_queue_book(repo.clone(), queues, cx);
         }
         let triggers = self.triggers_of(&project, writer.as_ref(), cx);
+        // Under a remote authority the project pools' holds live there, so every engine of the
+        // project counts against the same sizes.
+        let remote = bongos_lanes::remote_authority(&repo, cx);
         let start_cx = cx.to_async();
         cx.foreground_executor()
             .spawn(async move {
@@ -334,6 +339,7 @@ impl WriterParticipant for PoolsParticipant {
                     repo.clone(),
                     settings.clone(),
                     profile.clone(),
+                    remote,
                     foreground,
                     background,
                 );
@@ -506,10 +512,13 @@ fn title(definitions: &std::path::Path) -> Option<String> {
     table.get("title")?.as_str().map(str::to_string)
 }
 
+/// The broker of `repo`'s pools: its project pools in the project's state store, or on the remote
+/// authority when `remote` is given; its machine pools in the machine store either way.
 async fn open_broker(
     repo: ProjectRepo,
     settings: PoolsSettings,
     profile: Option<Rc<dyn PoolsProfileSource>>,
+    remote: Option<RemoteAuthority>,
     foreground: gpui::ForegroundExecutor,
     background: gpui::BackgroundExecutor,
 ) -> Result<Rc<PoolBroker>> {
@@ -554,20 +563,50 @@ async fn open_broker(
         &location.id,
         profile.as_deref(),
     );
-    let broker = Rc::new(PoolBroker::new(BrokerParts {
-        project,
-        project_store: Arc::new(project_store),
-        machine: Some(machine),
-        readers: Arc::new(SystemGuardReaders),
-        definitions,
-        disk_root: location.folder.clone(),
-        timing: BrokerTiming::from_settings(&settings),
-        foreground,
-        background,
-        keep: pin.map(|pin| Box::new(pin) as Box<dyn std::any::Any>),
-    }));
+    let project_store = Arc::new(project_store);
+    let project_pools = match remote {
+        None => ProjectPools::Local(project_store.clone()),
+        Some(remote) => ProjectPools::Remote(Arc::new(remote_pool_store(
+            remote,
+            project_store.context().clone(),
+            &background,
+        ))),
+    };
+    let broker = Rc::new(PoolBroker::with_project_pools(
+        BrokerParts {
+            project,
+            project_store,
+            machine: Some(machine),
+            readers: Arc::new(SystemGuardReaders),
+            definitions,
+            disk_root: location.folder.clone(),
+            timing: BrokerTiming::from_settings(&settings),
+            foreground,
+            background,
+            keep: pin.map(|pin| Box::new(pin) as Box<dyn std::any::Any>),
+        },
+        project_pools,
+    ));
     broker.declare(project_configs, machine_configs).await?;
     Ok(broker)
+}
+
+/// The project pools of this engine's dispatcher on `remote`, transacting as `context` (this
+/// process and its clock). Another engine's holds show as stale after
+/// [`DEFAULT_LOCK_EXPIRY_SECONDS`] without a change to its ledger ref; no setting changes that yet.
+pub(crate) fn remote_pool_store(
+    remote: RemoteAuthority,
+    context: StoreContext,
+    background: &gpui::BackgroundExecutor,
+) -> RemotePoolStore {
+    RemotePoolStore::new(
+        remote.engine,
+        remote.state,
+        context,
+        remote.retry,
+        Arc::new(ExecutorWaiter::new(background.clone())),
+        DEFAULT_LOCK_EXPIRY_SECONDS,
+    )
 }
 
 /// The texts of a commit's definitions that this feature reads.

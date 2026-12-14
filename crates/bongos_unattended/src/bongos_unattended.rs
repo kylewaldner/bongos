@@ -105,7 +105,9 @@ pub use decisions::{
 pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
-pub use ledger::{Ledger, LedgerExporter, LedgerParticipant, Rebuild, open_jobs, open_waits};
+pub use ledger::{
+    Ledger, LedgerExporter, LedgerParticipant, Rebuild, ledger_for_repo, open_jobs, open_waits,
+};
 pub use ledger_view::{LedgerSource, LedgerView, LedgerViewCommand, StoreLedger, show_ledger_view};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use prereq_waits::{

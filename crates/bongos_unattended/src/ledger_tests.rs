@@ -677,3 +677,159 @@ async fn under_the_transaction_nothing_is_appended(cx: &mut TestAppContext) {
         1
     );
 }
+
+/// An authority system that writes shared state on `state`, and is otherwise the local one.
+struct RemoteSystem {
+    local: bongos_project_repo::LocalAuthority,
+    state: Arc<FakeRemote>,
+}
+
+impl bongos_project_repo::AuthoritySystem for RemoteSystem {
+    fn engine_id(&self) -> &EngineId {
+        self.local.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.local.record()
+    }
+
+    fn sentence(&self) -> String {
+        "a remote in a test".to_string()
+    }
+
+    fn shared(&self) -> SharedWrites {
+        SharedWrites::Remote(self.state.clone())
+    }
+
+    fn landing(&self) -> bongos_project_repo::LandingRoute {
+        self.local.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn bongos_project_repo::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        self.local.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        true
+    }
+
+    fn readiness(
+        &self,
+        env: &bongos_project_repo::EngineEnvironment,
+    ) -> Task<Vec<bongos_project_repo::Missing>> {
+        self.local.readiness(env)
+    }
+
+    fn refresh(&self) -> Task<anyhow::Result<bongos_project_repo::RefreshReport>> {
+        self.local.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn bongos_project_repo::HandoffSide> {
+        self.local.handoff()
+    }
+}
+
+/// A project repository of its own id over a fresh writer, with `system` opened as its authority.
+fn repo_with(
+    temp: &TempDir,
+    id: &str,
+    system: Option<Arc<dyn bongos_project_repo::AuthoritySystem>>,
+) -> (bongos_project_repo::ProjectRepo, Arc<StateWriter>) {
+    let mut location = location(temp);
+    location.id = id.to_string();
+    let writer = writer(&location);
+    let repo = bongos_project_repo::ProjectRepo::new(
+        location,
+        bongos_project_repo::Git::at(std::path::PathBuf::from("git")),
+    )
+    .with_state(bongos_project_repo::StateHandle::Writer(writer.clone()));
+    if let Some(system) = system {
+        repo.use_authority(system);
+    }
+    (repo, writer)
+}
+
+fn laptop() -> EngineId {
+    EngineId::new("laptop").unwrap()
+}
+
+#[gpui::test]
+async fn under_a_remote_authority_the_repos_ledger_appends_to_the_engines_ref(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let system = Arc::new(RemoteSystem {
+        local: bongos_project_repo::LocalAuthority::new(laptop(), Default::default()),
+        state: remote.clone(),
+    });
+    let (repo, writer) = repo_with(&temp, "ledger-remote-repo", Some(system));
+    let ledger = crate::ledger::ledger_for_repo(&repo, writer, &cx.executor());
+    assert!(ledger.appends_remotely());
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    cx.run_until_parked();
+    let appended = remote.appended.lock().unwrap().clone();
+    assert_eq!(appended.len(), 1, "{appended:?}");
+    assert_eq!(appended[0].0, "laptop");
+    assert!(appended[0].1.contains("09:00:00"), "{appended:?}");
+}
+
+#[gpui::test]
+async fn under_a_local_or_no_authority_the_repos_ledger_stays_local(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let local: Arc<dyn bongos_project_repo::AuthoritySystem> = Arc::new(
+        bongos_project_repo::LocalAuthority::new(laptop(), Default::default()),
+    );
+    let (repo, writer) = repo_with(&temp, "ledger-local-repo", Some(local));
+    let ledger = crate::ledger::ledger_for_repo(&repo, writer, &cx.executor());
+    assert!(!ledger.appends_remotely());
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    assert_eq!(
+        ledger
+            .writer()
+            .read(crate::ledger::dispatcher_rows_in)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let temp = TempDir::new().unwrap();
+    let (repo, writer) = repo_with(&temp, "ledger-unopened-repo", None);
+    let ledger = crate::ledger::ledger_for_repo(&repo, writer, &cx.executor());
+    assert!(!ledger.appends_remotely());
+}
+
+#[gpui::test]
+async fn the_ledgers_of_one_project_send_their_rows_through_one_queue_in_order(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let writer = writer(&location(&temp));
+    let side = || {
+        Some(bongos_lanes::RemoteAuthority {
+            engine: laptop(),
+            state: remote.clone(),
+            retry: Default::default(),
+        })
+    };
+    const PROJECT: &str = "ledger-one-queue";
+    *remote.refusals.lock().unwrap() = 1;
+    let first = Ledger::of_project(PROJECT, writer.clone(), side(), &cx.executor());
+    started_at(&first, "2026-12-01T09:00:00Z");
+    cx.run_until_parked();
+    assert!(remote.appended.lock().unwrap().is_empty());
+
+    // Another ledger of the project sends the row the first one left pending, then its own.
+    let second = Ledger::of_project(PROJECT, writer, side(), &cx.executor());
+    started_at(&second, "2026-12-01T09:01:00Z");
+    cx.run_until_parked();
+    let appended = remote.appended.lock().unwrap().clone();
+    assert_eq!(appended.len(), 2, "{appended:?}");
+    assert!(appended[0].1.contains("09:00:00"), "{appended:?}");
+    assert!(appended[1].1.contains("09:01:00"), "{appended:?}");
+}

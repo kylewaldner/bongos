@@ -32,7 +32,9 @@
 //! The store's operations are async (the remote answers through tasks), so it stands in for the
 //! [`ProjectStore`](crate::ProjectStore) with the same shapes rather than through the synchronous
 //! [`PoolStore`](crate::PoolStore) trait. Requests that also name a machine pool (`mixed`) are
-//! never converted here.
+//! never converted by this store's own grant; only
+//! [`transact_mixed_remote`](crate::transact_mixed_remote), which holds the machine store's lock
+//! around one transaction here, converts both halves together.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -1991,3 +1991,84 @@ async fn the_lanes_host_of_a_local_project_opens_nothing(_cx: &mut TestAppContex
         assert!(repo.opened_authority().is_none());
     }
 }
+
+#[gpui::test]
+async fn the_stores_get_the_remote_side_of_a_remote_authority(_cx: &mut TestAppContext) {
+    let root = tempfile::TempDir::new().unwrap();
+    let repo = repo_with_authority(&root, Some(toml::toml! { system = "remote" }));
+    let systems = bongos_project_repo::AuthoritySystems::new();
+    let state = Arc::new(FakeRemote::default());
+    let opened = state.clone();
+    systems.register(
+        "remote",
+        Arc::new(
+            move |open: bongos_project_repo::AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
+                Ok(Arc::new(RemoteSystem {
+                    engine: open.engine,
+                    record: open.record,
+                    state: opened.clone(),
+                }))
+            },
+        ),
+    );
+
+    let remote =
+        crate::host::remote_authority_with(&repo, &authority_settings(), &systems, || Ok(engine()))
+            .unwrap()
+            .expect("the remote side of the authority");
+    assert_eq!(remote.engine, engine());
+    assert_eq!(remote.retry, policy());
+    let expected: Arc<dyn SharedState> = state;
+    assert!(std::ptr::addr_eq(
+        Arc::as_ptr(&remote.state),
+        Arc::as_ptr(&expected)
+    ));
+
+    // The system the project opened is used again, without reading the engine id.
+    let again = crate::host::remote_authority_with(&repo, &authority_settings(), &systems, || {
+        panic!("the opened system is used again")
+    })
+    .unwrap()
+    .expect("the remote side again");
+    assert!(std::ptr::addr_eq(
+        Arc::as_ptr(&again.state),
+        Arc::as_ptr(&expected)
+    ));
+
+    // With project authority off, the stores stay local.
+    let off = bongos_project_repo::AuthoritySettings {
+        enabled: false,
+        ..authority_settings()
+    };
+    assert!(
+        crate::host::remote_authority_with(&repo, &off, &systems, || panic!("off reads no id"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[gpui::test]
+async fn the_stores_of_a_local_project_stay_local(_cx: &mut TestAppContext) {
+    for table in [None, Some(toml::toml! { system = "local" })] {
+        let root = tempfile::TempDir::new().unwrap();
+        let repo = repo_with_authority(&root, table);
+        let remote = crate::host::remote_authority_with(
+            &repo,
+            &authority_settings(),
+            &bongos_project_repo::AuthoritySystems::new(),
+            || panic!("a local project asks for no engine id"),
+        )
+        .unwrap();
+        assert!(remote.is_none());
+        assert!(repo.opened_authority().is_none());
+    }
+}
+
+#[gpui::test]
+async fn a_local_authority_has_no_remote_side(_cx: &mut TestAppContext) {
+    let authority = LanesAuthority {
+        system: Arc::new(LocalAuthority::new(engine(), AuthorityRecord::default())),
+        retry: policy(),
+    };
+    assert!(authority.remote().is_none());
+}

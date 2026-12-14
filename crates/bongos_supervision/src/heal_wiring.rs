@@ -168,6 +168,8 @@ struct Shared {
     inbox_root: Option<PathBuf>,
     /// This process is a window (its own client), not an engine host.
     window: bool,
+    /// The app's background executor, which a ledger's remote rows are sent on.
+    executor: Option<gpui::BackgroundExecutor>,
 }
 
 /// The heal wiring of this process.
@@ -271,6 +273,7 @@ impl HealContext {
 
     /// Reads again what the seams need of the app. Main thread only.
     pub fn refresh(&self, cx: &mut App) {
+        self.shared().executor = Some(cx.background_executor().clone());
         let repos: BTreeMap<String, ProjectRepo> = OpenProjectRepos::listed(cx)
             .into_iter()
             .map(|loaded| loaded.repo().clone())
@@ -328,6 +331,21 @@ impl HealContext {
         shared.engine = engine;
     }
 
+    /// The ledger of `repo` over `writer`: under the remote authority opened for the project, its
+    /// rows also go to this engine's ledger ref. Before the main thread was read once, a ledger
+    /// that writes the project's own rows only.
+    fn ledger(
+        &self,
+        repo: &ProjectRepo,
+        writer: Arc<bongos_project_repo::StateWriter>,
+    ) -> bongos_unattended::Ledger {
+        let executor = self.shared().executor.clone();
+        match executor {
+            Some(executor) => bongos_unattended::ledger_for_repo(repo, writer, &executor),
+            None => bongos_unattended::Ledger::new(writer),
+        }
+    }
+
     fn stalls_of(&self, project: &str) -> Arc<QueuedStallStops> {
         self.shared()
             .stalls
@@ -383,7 +401,7 @@ impl HealContext {
                 context: self.clone(),
             }),
             stalls: self.stalls_of(project),
-            jobs: Arc::new(bongos_unattended::Ledger::new(writer)),
+            jobs: Arc::new(self.ledger(&repo, writer)),
             definitions: Arc::new(NoDefinitionEdit),
             engine,
             copies,
@@ -635,10 +653,10 @@ impl HealContext {
         let Some(record) = engine.lifecycle().record(run).cloned() else {
             return;
         };
-        let Some(writer) = self
-            .repo(project)
-            .and_then(|repo| repo.state()?.writer().cloned())
-        else {
+        let Some((repo, writer)) = self.repo(project).and_then(|repo| {
+            let writer = repo.state()?.writer().cloned()?;
+            Some((repo, writer))
+        }) else {
             return;
         };
         let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
@@ -646,7 +664,11 @@ impl HealContext {
         let enabled = self.clone();
         let estimates = EstimateWriter::new(
             store.clone(),
-            Arc::new(bongos_unattended::Ledger::new(writer)),
+            Arc::new(bongos_unattended::ledger_for_repo(
+                &repo,
+                writer,
+                cx.background_executor(),
+            )),
             Arc::new(move || params.shared().estimate_params.unwrap_or_default()),
             crate::supervision_participant::system_clock(),
             Arc::new(move || enabled.supervision_on()),
