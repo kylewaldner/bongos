@@ -88,6 +88,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Extensions", zed_actions::Extensions::default()),
                 #[cfg(not(target_os = "windows"))]
                 MenuItem::action("Install CLI", bongos_app::InstallCli),
+                #[cfg(not(target_os = "windows"))]
+                MenuItem::action("Import bongos Settings", bongos_app::ImportBongosSettings),
                 MenuItem::separator(),
                 #[cfg(target_os = "macos")]
                 MenuItem::action("Hide bongos", super::Hide),
@@ -319,6 +321,31 @@ mod tests {
             .filter(|name| name.contains("Import") && name.contains("Zed"))
             .collect();
         assert!(offenders.is_empty(), "{offenders:?}");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[gpui::test]
+    fn the_bongos_menu_has_the_import_item(cx: &mut TestAppContext) {
+        let menus = cx.update(app_menus);
+        let holds_import = |menu: &Menu| {
+            let mut names = Vec::new();
+            item_names(&menu.items, &mut names);
+            names.iter().any(|name| name == "Import bongos Settings")
+        };
+        let bongos = menus.iter().find(|menu| menu.name == "bongos").unwrap();
+        assert!(holds_import(bongos));
+        let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+        assert!(!holds_import(file));
+        let names: Vec<_> = bongos
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        let at = names.iter().position(|n| n == "Install CLI").unwrap();
+        assert_eq!(names[at + 1], "Import bongos Settings");
     }
 
     #[gpui::test]

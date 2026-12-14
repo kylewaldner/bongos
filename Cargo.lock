@@ -2024,6 +2024,7 @@ dependencies = [
  "bongos_scratch",
  "bongos_server",
  "bongos_server_model",
+ "bongos_settings_import",
  "bongos_setup",
  "bongos_slack",
  "bongos_suggest",
@@ -3626,6 +3627,16 @@ dependencies = [
  "release_channel",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_settings_import"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "paths",
+ "tempfile",
+ "time",
 ]
 
 [[package]]

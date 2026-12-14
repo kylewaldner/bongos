@@ -20,6 +20,7 @@ mod emacs_keymap_tests;
 mod emacs_prefix_view_tests;
 #[cfg(test)]
 mod graph_keymap_tests;
+mod import_settings;
 #[cfg(test)]
 mod inbox_keymap_tests;
 #[cfg(test)]
@@ -1517,6 +1518,9 @@ fn register_actions(
 
     #[cfg(not(target_os = "windows"))]
     workspace.register_action(install_cli);
+
+    #[cfg(not(target_os = "windows"))]
+    workspace.register_action(import_settings::import_bongos_settings);
 
     if workspace.project().read(cx).is_via_remote_server() {
         workspace.register_action({

@@ -10,6 +10,8 @@ mod bundled_themes_tests;
 #[cfg(test)]
 mod inner_light_tests;
 #[cfg(test)]
+mod is_user_theme_file_tests;
+#[cfg(test)]
 mod look_defaults_tests;
 mod schema;
 mod settings;
@@ -238,6 +240,20 @@ pub fn load_bundled_themes(registry: &ThemeRegistry) {
         let refined = refine_theme_family(theme_family);
         registry.insert_theme_families([refined]);
     }
+}
+
+/// Returns whether `path` names a user theme file: the extension is exactly
+/// `json` and the file name does not start with a dot. This keeps backups
+/// (`name.json.<stamp>.bak`) and import temporaries (`.name.json.bongos-import`)
+/// out of the theme loader.
+pub fn is_user_theme_file(path: &std::path::Path) -> bool {
+    let is_json = path
+        .extension()
+        .is_some_and(|extension| extension == "json");
+    let is_hidden = path
+        .file_name()
+        .is_none_or(|name| name.to_string_lossy().starts_with('.'));
+    is_json && !is_hidden
 }
 
 /// Loads a user theme from the given bytes into the registry.
