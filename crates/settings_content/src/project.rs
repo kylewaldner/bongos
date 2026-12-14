@@ -55,7 +55,7 @@ pub struct ProjectSettingsContent {
     ///
     /// To override settings for a language, add an entry for that language server's
     /// name to the lsp value.
-    /// Default: null
+    /// Default: {}
     #[serde(default)]
     #[schemars(extend("x-label" = "Language servers", "x-section" = "Language servers", "x-choices-from" = "lsp_adapters"))]
     pub lsp: LspSettingsMap,
@@ -105,7 +105,9 @@ pub struct JavaSettingsContent {
     /// The JDK the Java language server (jdtls) itself runs on. A relative path resolves against
     /// the worktree root.
     ///
-    /// Default: null (detected)
+    /// Leave it unset to detect the JDK.
+    ///
+    /// Default: null
     #[schemars(extend("x-label" = "Server JDK", "x-kind" = "folder"))]
     pub server_jdk: Option<String>,
 
@@ -122,7 +124,9 @@ pub struct JavaSettingsContent {
 pub struct TerraformSettingsContent {
     /// The path or name of the terraform (or OpenTofu) binary passed to terraform-ls.
     ///
-    /// Default: null (the `terraform` on the worktree's PATH, else `tofu`)
+    /// Leave it unset to use the `terraform` on the worktree's PATH, else `tofu`.
+    ///
+    /// Default: null
     #[schemars(extend("x-kind" = "command"))]
     pub binary: Option<String>,
 }
@@ -138,7 +142,9 @@ pub struct KotlinSettingsContent {
 
     /// The JDK used for the Gradle import. A relative path resolves against the worktree root.
     ///
-    /// Default: null (detected from the project's toolchain, JAVA_HOME and common locations)
+    /// Leave it unset to detect it from the project's toolchain, JAVA_HOME and common locations.
+    ///
+    /// Default: null
     #[schemars(extend("x-label" = "JDK home", "x-kind" = "folder"))]
     pub jdk_home: Option<String>,
 
@@ -216,6 +222,8 @@ pub struct WorktreeSettingsContent {
     ///   "**/.svn",
     ///   "**/.hg",
     ///   "**/.jj",
+    ///   "**/.sl",
+    ///   "**/.repo",
     ///   "**/CVS",
     ///   "**/.DS_Store",
     ///   "**/Thumbs.db",
@@ -226,10 +234,8 @@ pub struct WorktreeSettingsContent {
 
     /// Always include files that match these globs when scanning for files, even if they're
     /// ignored by git. This setting is overridden by `file_scan_exclusions`.
-    /// Default: [
-    ///  ".env*",
-    ///  "docker-compose.*.yml",
-    /// ]
+    ///
+    /// Default: [".env*"]
     pub file_scan_inclusions: Option<Vec<String>>,
 
     /// When to scan content of linked directories.
@@ -798,7 +804,7 @@ pub struct BlameSettings {
 pub struct BranchPickerSettingsContent {
     /// Whether to show author name as part of the commit information.
     ///
-    /// Default: false
+    /// Default: true
     pub show_author_name: Option<bool>,
 }
 
