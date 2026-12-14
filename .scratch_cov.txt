@@ -1,0 +1,62 @@
+bongos: unified features on (BONGOS_UNIFIED_FEATURES=1); the first build after a change recompiles everything
+Summary [   0.961s] 6 tests run: 1 passed, 5 failed, 376 skipped
+FAIL [   0.407s] (1/6) bongos_settings_model coverage_tests::every_row_has_a_description
+  thread 'coverage_tests::every_row_has_a_description' (420375) panicked at crates/bongos_settings_model/src/coverage_tests.rs:175:5:
+  no description: [
+  "edit_predictions.provider",
+  "edit_predictions.disabled_globs",
+  "edit_predictions.mode",
+  "edit_predictions.copilot.enterprise_uri",
+  "edit_predictions.copilot.proxy",
+  "edit_predictions.copilot.proxy_no_verify",
+  "edit_predictions.copilot.enable_next_edit_suggestions",
+  "edit_predictions.codestral.api_url",
+  "edit_predictions.codestral.model",
+  "edit_predictions.codestral.max_tokens",
+  "edit_predictions.ollama.api_url",
+  "edit_predictions.ollama.model",
+FAIL [   0.408s] (2/6) bongos_settings_model coverage_tests::every_row_has_a_control_unless_it_is_hidden_for_a_reason
+  thread 'coverage_tests::every_row_has_a_control_unless_it_is_hidden_for_a_reason' (420376) panicked at crates/bongos_settings_model/src/coverage_tests.rs:189:5:
+  [
+  "edit_predictions.provider: unsupported (no type)",
+  "edit_predictions.disabled_globs: unsupported (no type)",
+  "edit_predictions.mode: unsupported (no type)",
+  "edit_predictions.copilot.enterprise_uri: unsupported (no type)",
+  "edit_predictions.copilot.proxy: unsupported (no type)",
+  "edit_predictions.copilot.proxy_no_verify: unsupported (no type)",
+  "edit_predictions.copilot.enable_next_edit_suggestions: unsupported (no type)",
+  "edit_predictions.codestral.api_url: unsupported (no type)",
+  "edit_predictions.codestral.model: unsupported (no type)",
+  "edit_predictions.codestral.max_tokens: unsupported (no type)",
+  "edit_predictions.ollama.api_url: unsupported (no type)",
+  "edit_predictions.ollama.model: unsupported (no type)",
+FAIL [   0.409s] (3/6) bongos_settings_model coverage_tests::every_row_has_a_default
+  thread 'coverage_tests::every_row_has_a_default' (420373) panicked at crates/bongos_settings_model/src/coverage_tests.rs:215:5:
+  no default in default.json, the schema or x-follows: [
+  "formatter.external.command",
+  "formatter.external.arguments",
+  "formatter.code_action",
+  "formatter.language_server.name",
+  "buffer_line_height.custom",
+  "markdown_preview_font_family",
+  "markdown_preview_code_font_family",
+  "markdown_preview_theme",
+  "markdown_preview_theme.light",
+  "markdown_preview_theme.dark",
+  "unstable.ui_density",
+  "experimental.theme_overrides.background.appearance",
+FAIL [   0.410s] (4/6) bongos_settings_model coverage_tests::every_default_line_agrees_with_default_json
+  thread 'coverage_tests::every_default_line_agrees_with_default_json' (420374) panicked at crates/bongos_settings_model/src/coverage_tests.rs:271:5:
+  [
+  "code_actions_on_format: says \"{} (or {\\\"source.organizeImports\\\": true} for Go).\", default is {}",
+  "file_scan_exclusions: says \"[\", default is [\"**/.git\",\"**/.svn\",\"**/.hg\",\"**/.jj\",\"**/.sl\",\"**/.repo\",\"**/CVS\",\"**/.DS_Store\",\"**/Thumbs.db\",\"**/.classpath\",\"**/.settings\"]",
+  "file_scan_inclusions: says \"[\", default is [\".env*\"]",
+  "lsp: says \"null\", default is {}",
+  "auto_install_extensions: says \"{ \\\"html\\\": true }\", default is {}",
+  "pane_split_direction_horizontal: says \"\\\"up\\\"\", default is \"down\"",
+  "pane_split_direction_vertical: says \"\\\"left\\\"\", default is \"right\"",
+  "drop_target_size: says \"`0.2` (20% of the smaller dimension of the workspace)\", default is 0.2",
+  "when_closing_with_no_tabs: says \"auto (\\\"on\\\" on macOS, \\\"off\\\" otherwise)\", default is \"platform_default\"",
+  "max_tabs: says \"none\", default is null",
+  "on_last_window_closed: says \"auto (nothing on macOS, \\\"app quit\\\" otherwise)\", default is \"platform_default\"",
+test: FAIL 11s exit=100 passed=1 failed=5 ignored=376 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-20261214-034424.log
