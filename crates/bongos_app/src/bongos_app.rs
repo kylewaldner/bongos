@@ -8,6 +8,8 @@ actions!(
     [
         /// Installs the bongos command line tool so it can be run from a terminal as `bongos`.
         InstallCli,
+        /// Imports settings, keymap and theme files from a folder or file into the bongos config folder, after a confirmation.
+        ImportBongosSettings,
     ]
 );
 
