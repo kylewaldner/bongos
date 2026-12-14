@@ -652,3 +652,52 @@ fn a_bad_runner_label_is_refused_naming_file_and_line() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].to_string().starts_with("profile.toml line 5:"));
 }
+
+/// `DESK` with two install actions and the runner labels `labels`.
+fn desk_with_runner(labels: &str) -> String {
+    format!(
+        "{DESK}\n[runner]\nlabels = [{labels}]\n\
+         [[install]]\nid = \"first\"\nmake_directory = [\"{{home}}/a\"]\n\
+         [[install]]\nid = \"second\"\nmake_directory = [\"{{home}}/b\"]\n"
+    )
+}
+
+#[gpui::test]
+async fn a_participant_whose_label_matches_the_profile_plans_install_then_verify(
+    cx: &mut TestAppContext,
+) {
+    use crate::preflight::RunnerStep;
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"mac\", \"linux-x64\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+
+    // The preflight reads master and plans with the participant's label.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    let plan = m.harness.source.runner_plan(PROJECT);
+    assert!(plan.runs_verify);
+    assert_eq!(
+        plan.steps,
+        [
+            RunnerStep::Install("first".into()),
+            RunnerStep::Install("second".into()),
+            RunnerStep::Verify
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_participant_whose_label_does_not_match_the_profile_plans_nothing(
+    cx: &mut TestAppContext,
+) {
+    use crate::preflight::RunnerPlan;
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"linux-x64\""));
+
+    // No label at all, then a label no runner label equals.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(m.harness.source.runner_plan(PROJECT), RunnerPlan::default());
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    assert_eq!(m.harness.source.runner_plan(PROJECT), RunnerPlan::default());
+}
