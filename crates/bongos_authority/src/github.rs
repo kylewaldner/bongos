@@ -30,7 +30,7 @@ use gpui::{BackgroundExecutor, Task};
 use parking_lot::Mutex;
 
 use crate::cache::{Cache, CacheClock, CacheConfig, ExecutorTimer, RefreshTimer, SystemCacheClock};
-use crate::connection::{BudgetWaiter, ConnectionConfig, ConnectionControl};
+use crate::connection::{BudgetWaiter, Connection, ConnectionConfig, ConnectionControl};
 use crate::flip::{FlipConfig, FlipDetector};
 use crate::landing::{AdoptOnRefresh, LandingConfig, LandingTimer, LockLanding};
 use crate::locks::{LockClock, RemoteLocks, SystemClock};
@@ -501,6 +501,13 @@ impl AuthoritySystem for GithubAuthority {
 
     fn provenance(&self, namespace: &str) -> Provenance {
         self.cache.provenance(namespace, self.clock.now())
+    }
+
+    fn remote_unreachable(&self) -> Option<Option<UnixSeconds>> {
+        match self.connection.state() {
+            Connection::Unreachable { last_good, .. } => Some(last_good),
+            Connection::Reachable | Connection::Stopped { .. } => None,
+        }
     }
 
     fn approvals_here(&self) -> bool {

@@ -418,3 +418,57 @@ fn refusals_read_as_plain_sentences() {
             .contains("says 6")
     );
 }
+
+#[test]
+fn the_source_note_is_empty_under_local_authority() {
+    let now = 10_000;
+    assert_eq!(source_note(&Provenance::Live, None, now), None);
+    assert_eq!(
+        source_note(&Provenance::Live, Some(Some(now - 5)), now),
+        None
+    );
+}
+
+#[test]
+fn the_source_note_labels_remote_and_cache_with_the_injected_now() {
+    let now = 10_000;
+    assert_eq!(
+        source_note(&Provenance::Remote { at: now - 4 }, None, now).as_deref(),
+        Some("remote, 4 s ago")
+    );
+    assert_eq!(
+        source_note(
+            &Provenance::Cache {
+                at: Some(now - 240)
+            },
+            None,
+            now
+        )
+        .as_deref(),
+        Some("cache, 4 min ago")
+    );
+}
+
+#[test]
+fn the_source_note_says_the_remote_is_unreachable_with_the_cache_age() {
+    let now = 10_000;
+    let cache = Provenance::Cache {
+        at: Some(now - 180),
+    };
+    assert_eq!(
+        source_note(&cache, Some(Some(now - 180)), now).as_deref(),
+        Some("remote unreachable, showing cache from 3m ago")
+    );
+    assert_eq!(
+        source_note(&Provenance::Cache { at: None }, Some(None), now).as_deref(),
+        Some("remote unreachable, no fetch succeeded yet")
+    );
+}
+
+#[test]
+fn this_machine_only_is_worded_once_and_only_under_a_remote_authority() {
+    assert_eq!(machine_only_note(true, true), Some(THIS_MACHINE_ONLY));
+    assert_eq!(THIS_MACHINE_ONLY, "this machine only");
+    assert_eq!(machine_only_note(true, false), None);
+    assert_eq!(machine_only_note(false, true), None);
+}

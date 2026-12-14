@@ -116,8 +116,33 @@ pub struct Profile {
     pub requirement: Vec<Requirement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub install: Vec<Install>,
+    #[serde(default, skip_serializing_if = "Runner::is_empty")]
+    pub runner: Runner,
     #[serde(skip)]
     pub lines: Lines,
+}
+
+/// The optional `[runner]` table: the labels of the participants that run the verify step after
+/// the install steps. No table, no labels.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Runner {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+}
+
+impl Runner {
+    pub fn is_empty(&self) -> bool {
+        self.labels.is_empty()
+    }
+}
+
+/// A runner label is 1 to 64 ASCII letters, digits, `-`, `_` or `.`.
+pub fn is_runner_label(label: &str) -> bool {
+    (1..=64).contains(&label.len())
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -551,6 +576,12 @@ fn record_item(
                         out,
                     );
                 }
+            }
+        }
+        toml_edit::Item::Value(toml_edit::Value::Array(array)) => {
+            for (position, value) in array.iter().enumerate() {
+                let line = value.span().map_or(line, |span| index.line(span.start));
+                out.insert(format!("{path}.{position}"), line);
             }
         }
         _ => {}
