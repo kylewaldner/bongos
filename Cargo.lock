@@ -2024,6 +2024,7 @@ dependencies = [
  "bongos_scratch",
  "bongos_server",
  "bongos_server_model",
+ "bongos_settings_editor",
  "bongos_setup",
  "bongos_slack",
  "bongos_suggest",
@@ -3626,6 +3627,28 @@ dependencies = [
  "release_channel",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_settings_editor"
+version = "0.1.0"
+dependencies = [
+ "bongos_settings_model",
+ "command_palette_hooks",
+ "db",
+ "fs",
+ "gpui",
+ "log",
+ "paths",
+ "project",
+ "release_channel",
+ "semver",
+ "serde_json",
+ "serde_json_lenient",
+ "settings",
+ "ui",
+ "workspace",
+ "zed_actions",
 ]
 
 [[package]]
