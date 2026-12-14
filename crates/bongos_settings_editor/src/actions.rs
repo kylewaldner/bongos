@@ -1,7 +1,7 @@
 //! The settings editor actions, hidden from the command palette while `settings_editor.enabled`
 //! is false, and their handlers. While it is false each handler only says that the editor is off.
 //! While it is true `settings: open editor` opens or focuses the editor, and save, apply and revert
-//! act on the editor that is the active item (apply with none open loads the settings file).
+//! act on the editor (apply with none open loads the settings file).
 
 use std::any::TypeId;
 use std::sync::Arc;
@@ -104,7 +104,9 @@ pub(crate) fn register(workspace: &mut Workspace) {
     });
 }
 
-/// The file of the settings editor that is the active item, with the workspace's file system.
+/// The file of the settings editor, with the workspace's file system: the active item when it is
+/// one, else the one open in another tab. The commands run from any tab, and the editor's own page
+/// cannot always take the key that opens the command palette.
 fn focused_editor(
     workspace: &Workspace,
     cx: &App,
@@ -113,7 +115,9 @@ fn focused_editor(
     Arc<dyn Fs>,
     Vec<(bongos_settings_model::SettingPath, String)>,
 )> {
-    let view = workspace.active_item_as::<crate::SettingsEditorView>(cx)?;
+    let view = workspace
+        .active_item_as::<crate::SettingsEditorView>(cx)
+        .or_else(|| workspace.item_of_type::<crate::SettingsEditorView>(cx))?;
     let fs = workspace.project().read(cx).fs().clone();
     let view = view.read(cx);
     Some((view.file().clone(), fs, view.restart_settings()))

@@ -2,6 +2,7 @@
 //! the draft of the shared [`EditorFile`]: nothing here writes the file or touches the settings
 //! store.
 
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use bongos_settings_model::{Choice, Control, Draft, SettingPath, Staged};
@@ -348,7 +349,15 @@ fn render_value(
                 let file = file.clone();
                 let path = path.clone();
                 let variants = variants.clone();
-                ContextMenu::build(window, cx, move |mut menu, _, _| {
+                let shape_id = SharedString::from(format!("{id}-shape"));
+                let version = (
+                    selected,
+                    variants
+                        .iter()
+                        .map(|(choice, _)| choice.label.clone())
+                        .collect::<Vec<_>>(),
+                );
+                cached_menu(&shape_id, version, window, cx, move |mut menu, _, _| {
                     for (index, (choice, sub)) in variants.iter().enumerate() {
                         let file = file.clone();
                         let path = path.clone();
@@ -358,7 +367,10 @@ fn render_value(
                             selected == Some(index),
                             IconPosition::End,
                             None,
-                            move |_, cx| select_variant(&file, &path, &sub, cx),
+                            move |window, cx| {
+                                select_variant(&file, &path, &sub, cx);
+                                give_focus_back(window, cx);
+                            },
                         );
                     }
                     menu
@@ -395,6 +407,39 @@ fn render_value(
     }
 }
 
+/// The focus handle of the page the controls are on, set by the page.
+pub(crate) struct PageFocus(pub gpui::FocusHandle);
+
+impl gpui::Global for PageFocus {}
+
+/// A menu is dropped when a choice is taken, and the focus it held goes with it, which leaves the
+/// window with no focus path: no shortcut or command works until something is clicked. Hand the
+/// focus back to the page once the menu is gone.
+pub(crate) fn give_focus_back(window: &mut Window, cx: &mut App) {
+    let Some(page) = cx.try_global::<PageFocus>().map(|page| page.0.clone()) else {
+        return;
+    };
+    window.defer(cx, move |window, cx| window.focus(&page, cx));
+}
+
+/// The menu of a dropdown, built once for each `version` of what it shows. A [`ContextMenu`]
+/// asks the window to redraw when it is made, so one made while drawing would keep the page
+/// redrawing for ever, and with every setting on it a redraw is slow enough to starve the input.
+pub(crate) fn cached_menu(
+    id: &SharedString,
+    version: impl Hash,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(ContextMenu, &mut Window, &mut Context<ContextMenu>) -> ContextMenu,
+) -> Entity<ContextMenu> {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    version.hash(&mut hasher);
+    let key = SharedString::from(format!("{id}-menu-{:x}", hasher.finish()));
+    window.use_keyed_state((ElementId::from(key), "menu"), cx, move |window, cx| {
+        ContextMenu::new(window, cx, build)
+    })
+}
+
 pub(crate) fn dropdown(
     choices: &[Choice],
     current: Option<&Value>,
@@ -419,7 +464,14 @@ pub(crate) fn dropdown(
         let choices = choices.to_vec();
         let file = file.clone();
         let path = path.clone();
-        ContextMenu::build(window, cx, move |mut menu, _, _| {
+        let version = (
+            selected,
+            choices
+                .iter()
+                .map(|choice| (choice.value.clone(), choice.label.clone()))
+                .collect::<Vec<_>>(),
+        );
+        cached_menu(&id, version, window, cx, move |mut menu, _, _| {
             for (index, choice) in choices.into_iter().enumerate() {
                 let file = file.clone();
                 let path = path.clone();
@@ -428,7 +480,10 @@ pub(crate) fn dropdown(
                     selected == Some(index),
                     IconPosition::End,
                     None,
-                    move |_, cx| select_choice(&file, &path, &choice, cx),
+                    move |window, cx| {
+                        select_choice(&file, &path, &choice, cx);
+                        give_focus_back(window, cx);
+                    },
                 );
             }
             menu
@@ -474,9 +529,19 @@ pub(crate) fn input_editor(
             editor
         }
     });
-    // Follow a change made elsewhere (a reset, a reload) unless the user is typing.
+    // Follow a change made elsewhere (a reset, a reload) unless the user is typing. Only a change
+    // of the shown text is followed: a text the editor cannot hold as given (one with a line
+    // break, say) would otherwise be set again after every draw, and the draws would never stop.
+    let last_shown = window.use_keyed_state((ElementId::from(id.clone()), "shown"), cx, {
+        let shown = shown.clone();
+        move |_, _| shown
+    });
+    let changed = *last_shown.read(cx) != shown;
+    if changed {
+        last_shown.update(cx, |last, _| *last = shown.clone());
+    }
     let focused = editor.read(cx).is_focused(window);
-    if !focused && editor.read(cx).text(cx) != shown {
+    if changed && !focused && editor.read(cx).text(cx) != shown {
         let weak = editor.downgrade();
         window.defer(cx, move |window, cx| {
             weak.update(cx, |editor, cx| editor.set_text(shown, window, cx))

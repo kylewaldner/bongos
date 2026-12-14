@@ -7,7 +7,7 @@ use editor::Editor;
 use gpui::{AnyElement, App, ElementId, Entity, SharedString, Window};
 use serde_json::Value;
 use ui::{
-    Button, Clickable as _, Color, ContextMenu, DropdownMenu, DropdownStyle, IconPosition, Label,
+    Button, Clickable as _, Color, DropdownMenu, DropdownStyle, IconPosition, Label,
     LabelCommon as _, LabelSize, prelude::*,
 };
 
@@ -97,7 +97,15 @@ pub fn render_keyed(
     let menu = {
         let selected_state = selected_state.clone();
         let selected = selected.clone();
-        ContextMenu::build(window, cx, move |mut menu, _, _| {
+        let key_id = SharedString::from(format!("{id}-key"));
+        let version = (
+            selected.clone(),
+            choices
+                .iter()
+                .map(|choice| choice.value.clone())
+                .collect::<Vec<_>>(),
+        );
+        controls::cached_menu(&key_id, version, window, cx, move |mut menu, _, _| {
             for choice in choices {
                 let selected_state = selected_state.clone();
                 let key = choice.value.clone();
@@ -106,7 +114,8 @@ pub fn render_keyed(
                     selected.as_deref() == Some(choice.value.as_str()),
                     IconPosition::End,
                     None,
-                    move |_, cx| {
+                    move |window, cx| {
+                        controls::give_focus_back(window, cx);
                         let key = key.clone();
                         selected_state.update(cx, |state, cx| {
                             *state = Some(key);

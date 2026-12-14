@@ -116,14 +116,20 @@ impl ViewModel {
 pub fn view_model(schema: &Value, defaults: &Value, draft: &Draft) -> ViewModel {
     let specs = rows(schema, defaults);
     let found = problems(&draft.base, schema);
+    view_model_of(&specs, &found, draft)
+}
+
+/// [`view_model`] with the rows of the schema and the problems of the file already worked out.
+/// Both are slow to compute for the real schema, so the view keeps them between draws.
+fn view_model_of(specs: &[RowSpec], found: &[Problem], draft: &Draft) -> ViewModel {
     let labels: BTreeMap<&SettingPath, &str> = specs
         .iter()
         .map(|spec| (&spec.path, spec.label.as_str()))
         .collect();
 
     let mut sections: Vec<SectionDisplay> = Vec::new();
-    for spec in &specs {
-        let row = row_display(spec, draft, &found, &labels);
+    for spec in specs {
+        let row = row_display(spec, draft, found, &labels);
         match sections.iter_mut().find(|s| s.title == spec.section) {
             Some(section) => section.rows.push(row),
             None => sections.push(SectionDisplay {
@@ -257,7 +263,10 @@ pub struct SettingsEditorView {
     fs: Arc<dyn Fs>,
     workspace: WeakEntity<Workspace>,
     schema: Value,
-    defaults: Value,
+    /// The rows of the schema, worked out once.
+    specs: Vec<RowSpec>,
+    /// What the file at the given text does not match in the schema, worked out once per text.
+    found: std::cell::RefCell<Option<(String, Vec<Problem>)>>,
     restart: Vec<(bongos_settings_model::SettingPath, String)>,
     scroll: ScrollHandle,
     /// The section the page was last asked to show.
@@ -284,8 +293,13 @@ impl SettingsEditorView {
             serde_json_lenient::from_str(&settings::default_settings()).unwrap_or(Value::Null);
         let schema = real_schema();
         let restart = header::restart_settings(&schema, &defaults);
+        let specs = rows(&schema, &defaults);
+        let focus_handle = cx.focus_handle();
+        cx.set_global(controls::PageFocus(focus_handle.clone()));
         Self {
-            focus_handle: cx.focus_handle(),
+            specs,
+            found: Default::default(),
+            focus_handle,
             _file_changed: cx.observe(&file, |_, _, cx| cx.notify()),
             _notes_changed: cx.observe_global::<RowNotes>(|_, cx| cx.notify()),
             scroll: ScrollHandle::new(),
@@ -295,7 +309,6 @@ impl SettingsEditorView {
             fs,
             workspace: workspace.weak_handle(),
             schema,
-            defaults,
             restart,
         }
     }
@@ -329,7 +342,13 @@ impl SettingsEditorView {
 
     /// What the view shows now.
     pub fn view_model(&self, cx: &App) -> ViewModel {
-        view_model(&self.schema, &self.defaults, &self.file.read(cx).draft)
+        let draft = &self.file.read(cx).draft;
+        let mut found = self.found.borrow_mut();
+        if found.as_ref().is_none_or(|(base, _)| base != &draft.base) {
+            *found = Some((draft.base.clone(), problems(&draft.base, &self.schema)));
+        }
+        let (_, found) = found.as_ref().expect("filled above");
+        view_model_of(&self.specs, found, draft)
     }
 }
 
@@ -345,7 +364,6 @@ impl Render for SettingsEditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let model = self.view_model(cx);
-
         let mut page = v_flex()
             .id("settings-editor")
             .track_focus(&self.focus_handle)
