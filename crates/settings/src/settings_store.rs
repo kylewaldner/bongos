@@ -1310,6 +1310,7 @@ impl SettingsStore {
                 json_schema!({
                      "type": "string",
                      "enum": params.font_names,
+                     "x-choices-from": "fonts",
                 })
             });
         }
@@ -1319,6 +1320,7 @@ impl SettingsStore {
                 json_schema!({
                     "type": "string",
                     "enum": params.theme_names,
+                    "x-choices-from": "themes",
                 })
             });
         }
