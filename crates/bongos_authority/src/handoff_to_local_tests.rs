@@ -189,6 +189,7 @@ async fn open_github(
             exporters: Some(Vec::new()),
             network_timeout: Duration::from_secs(60),
             landing_timer: timer,
+            pull_requests: None,
         },
     )
     .unwrap();
