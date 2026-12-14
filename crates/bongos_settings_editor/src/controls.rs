@@ -15,6 +15,7 @@ use ui::{
 
 use crate::editor_file::EditorFile;
 use crate::view::RowDisplay;
+use crate::{choices, pickers};
 
 /// The text of the button that stages `Remove` for a row.
 pub const RESET_TEXT: &str = "Reset to default";
@@ -105,7 +106,7 @@ pub fn parse_number(
 /// Stages `staged` for `path`. Staging the file's own value clears the staged entry.
 pub fn stage(file: &Entity<EditorFile>, path: &SettingPath, staged: Staged, cx: &mut App) {
     file.update(cx, |file, cx| {
-        file.draft.stage(path.clone(), staged);
+        crate::nested::stage(&mut file.draft, path.clone(), staged);
         cx.notify();
     });
 }
@@ -331,8 +332,12 @@ fn render_value(
             }
             block.into_any_element()
         }
-        Control::Text { .. } | Control::Path { .. } | Control::RuntimeDropdown(_) => {
+        Control::Text { .. } => {
             input_editor(control, row, file, &id, window, cx).into_any_element()
+        }
+        Control::Path { folder } => pickers::render_path(*folder, row, file, id, window, cx),
+        Control::RuntimeDropdown(from) => {
+            choices::render_runtime_dropdown(*from, row, file, id, window, cx)
         }
         Control::Variant(variants) => {
             let selected = variant_shape(variants, row.current.as_ref());
@@ -375,12 +380,14 @@ fn render_value(
             }
             block.into_any_element()
         }
-        Control::List { .. } | Control::Keyed { .. } | Control::Group(_) => {
-            Label::new("Edit in settings.json")
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-                .into_any_element()
+        Control::List { item } => crate::list_editor::render_list(item, row, file, id, window, cx),
+        Control::Keyed { keys, value } => {
+            crate::keyed_editor::render_keyed(keys, value, row, file, id, window, cx)
         }
+        Control::Group(_) => Label::new("Edit in settings.json")
+            .size(LabelSize::Small)
+            .color(Color::Muted)
+            .into_any_element(),
         Control::Unsupported(reason) => Label::new(format!("Not editable here: {reason}"))
             .size(LabelSize::Small)
             .color(Color::Muted)
@@ -388,7 +395,7 @@ fn render_value(
     }
 }
 
-fn dropdown(
+pub(crate) fn dropdown(
     choices: &[Choice],
     current: Option<&Value>,
     file: &Entity<EditorFile>,
@@ -434,7 +441,7 @@ fn dropdown(
 
 /// A single-line editor that stages what is typed. It starts with the row's current value, which
 /// for a row with a problem is the raw value of the file; nothing is staged until the user edits.
-fn input_editor(
+pub(crate) fn input_editor(
     control: &Control,
     row: &RowDisplay,
     file: &Entity<EditorFile>,
@@ -457,7 +464,7 @@ fn input_editor(
                     return;
                 }
                 let text = editor.text(cx);
-                let current = file.read(cx).draft.effective(&path, None);
+                let current = crate::nested::current_value(&file.read(cx).draft, &path);
                 if text == input_text(current.as_ref()) {
                     return;
                 }
