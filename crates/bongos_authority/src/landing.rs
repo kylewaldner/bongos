@@ -158,6 +158,26 @@ impl LockLanding {
             .await
     }
 
+    /// The commit the branch `branch` of the remote holds now (`None`: no such branch). A read:
+    /// it takes no slot of the write budget.
+    pub(crate) async fn branch_value(&self, branch: &str) -> Result<Option<String>, StateError> {
+        let inner = &self.inner;
+        let reference = format!("refs/heads/{branch}");
+        let listed = inner
+            .git()
+            .list_remote_refs(
+                inner.directory(),
+                inner.remote(),
+                &[reference.as_str()],
+                inner.timeout(),
+            )
+            .await
+            .map_err(remote_error)?;
+        Ok(listed
+            .into_iter()
+            .find_map(|(name, commit)| (name == reference).then_some(commit)))
+    }
+
     /// Runs `hook` before each push from now on.
     #[cfg(test)]
     pub(crate) fn before_push(&self, hook: Arc<dyn Fn() + Send + Sync>) {

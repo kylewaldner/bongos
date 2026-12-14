@@ -224,20 +224,65 @@ async fn a_branch_moved_by_someone_else_is_not_pushed_over(cx: &mut TestAppConte
         .await;
     sent_number(engine.land(&copy).await);
     let reference = format!("refs/heads/{}", copy.branch);
-    remote.run_in_remote(&["update-ref", &reference, &remote.initial]);
+    let foreign = remote.commit(&[("documents/other.md", "other\n")], "someone else's work");
+    remote.run_in_seed(&["push", "-q", "-f", &remote.url(), &format!("{foreign}:{reference}")]);
 
     match engine.land(&copy).await {
         LandingResult::NoVerdict { reason } => assert!(
-            reason.contains("could not be pushed"),
+            reason.contains("holds commits this change does not contain")
+                && reason.contains(&copy.branch),
             "unexpected reason: {reason}"
         ),
         other => panic!("expected no verdict, got {other:?}"),
     }
-    assert_eq!(
-        remote.value(&reference).as_deref(),
-        Some(remote.initial.as_str())
-    );
+    assert_eq!(remote.value(&reference).as_deref(), Some(foreign.as_str()));
     assert_eq!(forge.opened.lock().len(), 1);
+}
+
+#[gpui::test]
+async fn a_branch_that_exists_on_the_remote_below_the_change_is_moved(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let forge = Arc::new(FakePullRequests::default());
+    let engine = open(&remote, &forge, cx).await;
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    // The person pushed the branch earlier, at a commit the change contains.
+    let reference = format!("refs/heads/{}", copy.branch);
+    remote.run_in_remote(&["update-ref", &reference, &remote.initial]);
+
+    sent_number(engine.land(&copy).await);
+    let pushed = remote.value(&reference).expect("the branch is pushed");
+    assert_ne!(pushed, remote.initial);
+    assert_eq!(forge.opened.lock().len(), 1);
+}
+
+#[gpui::test]
+async fn a_landing_whose_record_was_lost_after_the_push_lands_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let forge = Arc::new(FakePullRequests::default());
+    let engine = open(&remote, &forge, cx).await;
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let first = sent_number(engine.land(&copy).await);
+    let reference = format!("refs/heads/{}", copy.branch);
+    let pushed = remote.value(&reference).expect("the branch is pushed");
+    engine.repo.forget_sent_request(&copy.change_id).unwrap();
+
+    let second = sent_number(engine.land(&copy).await);
+    assert_eq!(first, second);
+    // The change is built again (maybe with a new time): the branch holds the same tree.
+    let held = remote.value(&reference).expect("the branch is kept");
+    assert_eq!(
+        remote.run_in_remote(&["rev-parse", &format!("{held}^{{tree}}")]),
+        remote.run_in_remote(&["rev-parse", &format!("{pushed}^{{tree}}")]),
+    );
+    assert_eq!(forge.opened.lock().len(), 1, "the request is reused");
 }
 
 #[test]
