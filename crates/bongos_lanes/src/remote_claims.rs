@@ -31,6 +31,11 @@
 //! A task whose owner names a lane whose ref is gone (or no longer names the task) is a
 //! retained claim: it is reported ([`Skip::Retained`]) and never taken again by a lane; whether
 //! to break it is a person's call.
+//!
+//! A claim held by a lane is shown with when that lane's engine last wrote its ledger ref
+//! (`ledger/<engine id>`, [`SharedState::ledger_writes`]), so a person can judge whether it is
+//! still alive and break it by hand. Nothing here writes on a timer, and no claim is ever
+//! released for its age.
 
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher as _, Hasher as _};
@@ -38,13 +43,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_lanes_model::{
-    Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, TaskId, WaitReason,
+    Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, RunSubject, TaskId, WaitReason,
 };
 use bongos_project_repo::{
     AuthoritySystem, Decision, Fresh, RecordWrite, RetryWaiter, SharedState, StateError,
     SwapOutcome, swap_with_retry,
 };
-use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy};
+use bongos_project_repo_model::authority::{
+    EngineId, RecordKey, RetryPolicy, UnixSeconds, age_ago,
+};
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +99,8 @@ pub struct ClaimRequest {
     /// the one taken) is a leftover: the swap that takes a task also deletes that task's ref,
     /// when it still names this lane at the version read.
     pub replaces_previous: bool,
+    /// When the claim is asked, so the last ledger write of a holder shows as an age.
+    pub at: UnixSeconds,
 }
 
 impl ClaimRequest {
@@ -120,24 +129,30 @@ impl ClaimRequest {
 /// task: an active or halted owner holds it for its lane, and a stopped or ahead owner for its
 /// lane while that lane exists (`lane_exists`; any lane may take it from a lane that does not).
 /// A done owner, a prepared one (it names no lane) and a task without an owner hold nothing.
-/// Under a remote authority the remote claims of this engine are released down to these.
+/// A lane whose job a pick extension assigned on a task also holds that task while the job is
+/// its own. Under a remote authority the remote claims of this engine are released down to
+/// these.
 pub fn held_claims(
     state: &LanesState,
     lane_exists: impl Fn(&LaneId) -> bool,
 ) -> BTreeSet<(TaskId, LaneId)> {
-    state
-        .owners
-        .iter()
-        .filter_map(|(task, owner)| {
-            let lane = owner.lane.as_ref()?;
-            let holds = match owner.state {
-                OwnerState::Active | OwnerState::Halted => true,
-                OwnerState::Stopped | OwnerState::Ahead => lane_exists(lane),
-                OwnerState::Prepared | OwnerState::Done => false,
-            };
-            holds.then(|| (task.clone(), lane.clone()))
-        })
-        .collect()
+    let owned = state.owners.iter().filter_map(|(task, owner)| {
+        let lane = owner.lane.as_ref()?;
+        let holds = match owner.state {
+            OwnerState::Active | OwnerState::Halted => true,
+            OwnerState::Stopped | OwnerState::Ahead => lane_exists(lane),
+            OwnerState::Prepared | OwnerState::Done => false,
+        };
+        holds.then(|| (task.clone(), lane.clone()))
+    });
+    let extension_jobs = state.lanes.iter().filter_map(|(lane, record)| {
+        let job = record.job.as_ref().filter(|job| job.extension.is_some())?;
+        match &job.subject {
+            RunSubject::Task(task) => Some((task.clone(), lane.clone())),
+            RunSubject::Other(_) => None,
+        }
+    });
+    owned.chain(extension_jobs).collect()
 }
 
 /// The ref of `lane` on `engine`.
@@ -173,21 +188,69 @@ pub enum Skip {
 pub struct Skipped {
     pub task: TaskId,
     pub skip: Skip,
+    /// When the holder's engine last wrote its ledger, as a person reads it ("engine desk, wrote
+    /// 40m ago"); [`claim`] fills it for a candidate a lane holds.
+    pub written: Option<String>,
 }
 
 impl Skipped {
+    fn new(task: &TaskId, skip: Skip) -> Self {
+        Self {
+            task: task.clone(),
+            skip,
+            written: None,
+        }
+    }
+
+    /// The engine whose lane holds the candidate, when a lane holds it.
+    pub fn holder(&self) -> Option<&EngineId> {
+        match &self.skip {
+            Skip::Owned { engine, .. } | Skip::Retained { engine, .. } => Some(engine),
+            Skip::Unreadable(_) => None,
+        }
+    }
+
     /// The sentence a lane shows for it.
     pub fn text(&self) -> String {
+        let written = self
+            .written
+            .as_ref()
+            .map(|written| format!(" ({written})"))
+            .unwrap_or_default();
         match &self.skip {
             Skip::Owned { engine, lane } => {
-                format!("{} is claimed by {lane} on {engine}", self.task)
+                format!("{} is claimed by {lane} on {engine}{written}", self.task)
             }
             Skip::Retained { engine, lane } => format!(
-                "{} keeps the claim of {lane} on {engine}, which no longer holds it; breaking it is a person's call",
+                "{} keeps the claim of {lane} on {engine}{written}, which no longer holds it; breaking it is a person's call",
                 self.task
             ),
             Skip::Unreadable(why) => format!("{} cannot be claimed: {why}", self.task),
         }
+    }
+}
+
+/// When `holder` last wrote its ledger ref by `writes` (what [`SharedState::ledger_writes`]
+/// answered), told at `at`: "this PC, wrote 2m ago" for the engine `this`, "engine desk, wrote
+/// 40m ago" for another.
+pub fn holder_written(
+    holder: &EngineId,
+    this: &EngineId,
+    writes: &Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>,
+    at: UnixSeconds,
+) -> String {
+    let who = if holder == this {
+        "this PC".to_string()
+    } else {
+        format!("engine {holder}")
+    };
+    let found = writes
+        .as_ref()
+        .map(|writes| writes.iter().find(|(engine, _)| engine == holder));
+    match found {
+        Ok(Some((_, Some(then)))) => format!("{who}, wrote {}", age_ago(at, *then)),
+        Ok(None) => format!("{who}, no ledger write seen"),
+        Ok(Some((_, None))) | Err(_) => format!("{who}, last write unknown"),
     }
 }
 
@@ -244,6 +307,17 @@ pub fn decide(
     keys: &BTreeSet<String>,
     fresh: &Fresh,
 ) -> (Decision, Decided) {
+    let (decision, decided, _) = decide_passing(request, keys, fresh);
+    (decision, decided)
+}
+
+/// [`decide`], with the candidates passed over before the one taken or adopted (every one when
+/// nothing is taken).
+fn decide_passing(
+    request: &ClaimRequest,
+    keys: &BTreeSet<String>,
+    fresh: &Fresh,
+) -> (Decision, Decided, Vec<Skipped>) {
     let own = request.lane_key();
     let own_holds = |task: &TaskId| {
         fresh
@@ -256,10 +330,7 @@ pub fn decide(
         let key = match task_key(task) {
             Ok(key) => key,
             Err(why) => {
-                skipped.push(Skipped {
-                    task: task.clone(),
-                    skip: Skip::Unreadable(why),
-                });
+                skipped.push(Skipped::new(task, Skip::Unreadable(why)));
                 continue;
             }
         };
@@ -268,36 +339,33 @@ pub fn decide(
         {
             Ok(writes) => Some((Decision::Writes(writes), Decided::Take(task.clone()))),
             Err(why) => {
-                skipped.push(Skipped {
-                    task: task.clone(),
-                    skip: Skip::Unreadable(why),
-                });
+                skipped.push(Skipped::new(task, Skip::Unreadable(why)));
                 None
             }
         };
         let Some(record) = fresh.get(&key) else {
             match take(&mut skipped) {
-                Some(decided) => return decided,
+                Some((decision, decided)) => return (decision, decided, skipped),
                 None => continue,
             }
         };
         let claim = match toml::from_str::<TaskClaim>(&record.body) {
             Ok(claim) => claim,
             Err(error) => {
-                skipped.push(Skipped {
-                    task: task.clone(),
-                    skip: Skip::Unreadable(format!("its owner record cannot be read: {error}")),
-                });
+                skipped.push(Skipped::new(
+                    task,
+                    Skip::Unreadable(format!("its owner record cannot be read: {error}")),
+                ));
                 continue;
             }
         };
         if request.owns(&claim) {
             if own_holds(task) {
-                return (Decision::GiveUp, Decided::Adopt(task.clone()));
+                return (Decision::GiveUp, Decided::Adopt(task.clone()), skipped);
             }
             // The task names this lane but the lane's ref does not: write both again.
             match take(&mut skipped) {
-                Some(decided) => return decided,
+                Some((decision, decided)) => return (decision, decided, skipped),
                 None => continue,
             }
         }
@@ -317,12 +385,10 @@ pub fn decide(
                 lane: claim.lane,
             }
         };
-        skipped.push(Skipped {
-            task: task.clone(),
-            skip,
-        });
+        skipped.push(Skipped::new(task, skip));
     }
-    (Decision::GiveUp, Decided::Nothing(skipped))
+    let passed = skipped.clone();
+    (Decision::GiveUp, Decided::Nothing(skipped), passed)
 }
 
 /// The two writes that give `task` (at `key`) to the request's lane, each at the version read,
@@ -401,11 +467,25 @@ pub async fn claim(
     policy: RetryPolicy,
     waiter: &dyn RetryWaiter,
 ) -> ClaimOutcome {
+    claim_passing(state, request, policy, waiter).await.0
+}
+
+/// [`claim`], with the candidates its last read passed over (another lane holds them, or they
+/// cannot be claimed), each with its holder's last ledger write: those before the task claimed,
+/// or every one when nothing was claimed. A lane that took a later candidate leaves these to
+/// their holders.
+pub async fn claim_passing(
+    state: Arc<dyn SharedState>,
+    request: &ClaimRequest,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> (ClaimOutcome, Vec<Skipped>) {
     if request.candidates.is_empty() {
-        return ClaimOutcome::Idle {
+        let idle = ClaimOutcome::Idle {
             reason: WaitReason::Other(NOTHING_READY.to_string()),
             skipped: Vec::new(),
         };
+        return (idle, Vec::new());
     }
     let mut keys = vec![request.lane_key()];
     keys.extend(
@@ -417,9 +497,8 @@ pub async fn claim(
     let first = match state.read_fresh(&keys).await {
         Ok(first) => first,
         Err(error) => {
-            return ClaimOutcome::Wait {
-                error: state_error(error),
-            };
+            let error = state_error(error);
+            return (ClaimOutcome::Wait { error }, Vec::new());
         }
     };
     // The owners' lanes, so a retained claim can be told from a held one.
@@ -441,19 +520,27 @@ pub async fn claim(
     let names: BTreeSet<String> = keys.iter().map(RecordKey::ref_name).collect();
 
     let mut last = None;
+    let mut passed = Vec::new();
     let swapped = swap_with_retry(
         state.as_ref(),
         &keys,
         |fresh| {
-            let (decision, decided) = decide(request, &names, fresh);
+            let (decision, decided, skipped) = decide_passing(request, &names, fresh);
             last = Some(decided);
+            passed = skipped;
             decision
         },
         policy,
         waiter,
     )
     .await;
-    match (swapped, last) {
+    let passed = match &swapped {
+        Ok(_) | Err(StateError::Contention { .. }) => {
+            with_written(state.as_ref(), request, passed).await
+        }
+        Err(_) => Vec::new(),
+    };
+    let outcome = match (swapped, last) {
         (Ok(SwapOutcome::Written(_)), Some(Decided::Take(task))) => ClaimOutcome::Claimed {
             task,
             adopted: false,
@@ -462,9 +549,9 @@ pub async fn claim(
             task,
             adopted: true,
         },
-        (Ok(_), Some(Decided::Nothing(skipped))) => ClaimOutcome::Idle {
-            reason: idle_reason(&skipped),
-            skipped,
+        (Ok(_), Some(Decided::Nothing(_))) => ClaimOutcome::Idle {
+            reason: idle_reason(&passed),
+            skipped: passed.clone(),
         },
         (Ok(_), _) => ClaimOutcome::Idle {
             reason: WaitReason::Other(NOTHING_READY.to_string()),
@@ -473,16 +560,41 @@ pub async fn claim(
         (Err(error @ StateError::Contention { .. }), last) => ClaimOutcome::Idle {
             reason: WaitReason::Other(error.to_string()),
             skipped: match last {
-                Some(Decided::Nothing(skipped)) => skipped,
+                Some(Decided::Nothing(_)) => passed.clone(),
                 _ => Vec::new(),
             },
         },
         (Err(error), _) => ClaimOutcome::Wait { error },
-    }
+    };
+    (outcome, passed)
 }
 
-/// The reason of a lane that took nothing: a retained claim first (a person must act), then
-/// the first candidate passed over.
+/// `skipped` with when each holder's engine last wrote its ledger ref, read once from `state`
+/// when a lane holds some candidate. A ledger that cannot be read is said so; it never keeps the
+/// lane from going on.
+async fn with_written(
+    state: &dyn SharedState,
+    request: &ClaimRequest,
+    mut skipped: Vec<Skipped>,
+) -> Vec<Skipped> {
+    if skipped.iter().all(|skipped| skipped.holder().is_none()) {
+        return skipped;
+    }
+    let writes = state.ledger_writes().await;
+    for skipped in &mut skipped {
+        if let Some(holder) = skipped.holder() {
+            let written = holder_written(holder, &request.engine, &writes, request.at);
+            skipped.written = Some(written);
+        }
+    }
+    skipped
+}
+
+/// How the reason of a lane begins when each of several candidates was passed over.
+pub const EVERY_CANDIDATE_HELD: &str = "every candidate is claimed elsewhere:";
+
+/// The reason of a lane that took nothing: a retained claim first (a person must act), then the
+/// one candidate passed over, or each of them when there were several.
 fn idle_reason(skipped: &[Skipped]) -> WaitReason {
     if let Some(retained) = skipped
         .iter()
@@ -492,10 +604,19 @@ fn idle_reason(skipped: &[Skipped]) -> WaitReason {
             reason: retained.text(),
         };
     }
-    match skipped.first() {
-        Some(skipped) => WaitReason::Other(skipped.text()),
-        None => WaitReason::Other(NOTHING_READY.to_string()),
+    match skipped {
+        [] => WaitReason::Other(NOTHING_READY.to_string()),
+        [skipped] => WaitReason::Other(skipped.text()),
+        several => {
+            let texts: Vec<String> = several.iter().map(Skipped::text).collect();
+            every_candidate_held(&texts)
+        }
     }
+}
+
+/// The reason of a lane each of whose several candidates was passed over, `texts` saying why.
+pub fn every_candidate_held(texts: &[String]) -> WaitReason {
+    WaitReason::Other(format!("{EVERY_CANDIDATE_HELD} {}", texts.join("; ")))
 }
 
 /// The task the remote says `lane` of `engine` holds: its lane ref names the task and the

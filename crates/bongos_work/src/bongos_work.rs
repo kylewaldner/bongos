@@ -63,6 +63,7 @@ use gpui::{App, AppContext as _, Entity, Global};
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
+pub use authority_commands::this_engine;
 pub use blockers::{
     BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
 };

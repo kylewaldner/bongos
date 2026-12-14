@@ -267,6 +267,13 @@ pub trait SharedState: Send + Sync + 'static {
 
     /// Adds an entry to an engine's ledger.
     fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>>;
+
+    /// Every engine with a ledger ref (`ledger/<engine id>`), with when it last wrote that ref
+    /// (`None` when the time cannot be read), so a claim can be shown with its engine's last
+    /// write. Reads only; a state that keeps no ledgers answers none.
+    fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
+        Task::ready(Ok(Vec::new()))
+    }
 }
 
 /// How a finished change reaches main.

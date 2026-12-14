@@ -24,7 +24,7 @@ use bongos_project_repo::{
     StateExporter, StateWriter, Swapped,
 };
 use bongos_project_repo_model::authority::{
-    AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey,
+    AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey, UnixSeconds,
 };
 use gpui::{BackgroundExecutor, Task};
 use parking_lot::Mutex;
@@ -591,6 +591,10 @@ impl SharedState for ConnectedState {
         let connection = self.connection.clone();
         self.executor
             .spawn(async move { connection.write(|| store.append(append)).await })
+    }
+
+    fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
+        self.store.ledger_writes()
     }
 }
 
