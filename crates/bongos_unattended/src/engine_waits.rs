@@ -101,6 +101,7 @@ impl WaitProbes for EngineWaits {
 
     fn keep(&self, project: &str, cx: &mut App) {
         keep_run_waits(project, cx);
+        crate::deferred_approvals::restore_project(project, cx);
     }
 
     fn watch(&self, project: &str, cx: &mut App) -> Option<Task<()>> {

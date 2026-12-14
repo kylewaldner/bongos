@@ -15,6 +15,7 @@ use bongos_project_repo::{
 use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance, RecordKey};
 use bongos_unattended_model::decisions::{Decision, DecisionStatus};
 use bongos_work_model::PersonAtKeyboard;
+use bongos_workflow::DeferredApprovalHook;
 use bongos_workflow_model::{Attention, NodeKey, RunState, StopItem};
 use chrono::{DateTime, Utc};
 use futures::channel::oneshot;
@@ -24,7 +25,7 @@ use tempfile::TempDir;
 use crate::deferred_approvals::{
     APPROVALS_DEFERRED, DeferredLog, LogEntry, NOT_HALTED, RELEASED_ELSEWHERE, RELEASES_KEY,
     Releaser, Restored, RunHalts, TASK_REF_MISSING, TaskRef, attention, defer_run, deferred,
-    release, restore,
+    halted_for_approval, on_change, refusal, release, restore,
 };
 
 /// The local system, except for whether approvals are given here.
@@ -682,4 +683,170 @@ async fn a_release_of_a_task_with_no_ref_is_refused(cx: &mut TestAppContext) {
     assert_eq!(log.entries().unwrap(), entries);
     assert!(halts.is_halted("r1"));
     assert!(halts.resumes.is_empty());
+}
+
+fn gate_state() -> RunState {
+    let mut state = RunState::default();
+    state
+        .open_gates
+        .insert(NodeKey::new("review", 1), "Ship it?".to_string());
+    state
+}
+
+// A gate opens or a step hits the stop list while the project's authority gives approvals in a
+// verified window elsewhere: the run is halted with its reason and shows as "needs you", the
+// engine's own approval paths are refused with the deferred message, and a later change of the
+// halted run keeps its one halt.
+#[test]
+fn a_gate_or_stop_list_hit_under_deferred_approvals_halts_the_run_and_shows_needs_you() {
+    let github = FakeSystem::github();
+    let (gate_dir, stop_dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let gate = DeferredLog::of_run_dir(gate_dir.path());
+    let stop = DeferredLog::of_run_dir(stop_dir.path());
+    let mut halts = FakeHalts::default();
+
+    let shown =
+        needs_you(on_change(&github, "r1", &gate, &gate_state(), &[], &mut halts, at()).unwrap());
+    assert!(shown.contains("gate at review: Ship it?"), "{shown}");
+    assert!(shown.contains(APPROVALS_DEFERRED), "{shown}");
+    let shown = needs_you(
+        on_change(
+            &github,
+            "r2",
+            &stop,
+            &blocked_state(),
+            &[],
+            &mut halts,
+            at(),
+        )
+        .unwrap(),
+    );
+    assert!(shown.contains("stop list, secret"), "{shown}");
+    assert_eq!(halts.halts, ["r1", "r2"]);
+
+    for (run, log) in [("r1", &gate), ("r2", &stop)] {
+        assert!(halted_for_approval(&github, log));
+        assert_eq!(
+            refusal(&github, log, run, at()).as_deref(),
+            Some(APPROVALS_DEFERRED)
+        );
+    }
+
+    on_change(&github, "r1", &gate, &gate_state(), &[], &mut halts, at()).unwrap();
+    assert_eq!(halts.halts, ["r1", "r2"]);
+    assert_eq!(gate.entries().unwrap().len(), 1);
+
+    // After a restart the engine has lost the halt: the run's next change halts it again.
+    let mut restarted = FakeHalts::default();
+    let shown = needs_you(
+        on_change(
+            &github,
+            "r1",
+            &gate,
+            &gate_state(),
+            &[],
+            &mut restarted,
+            at(),
+        )
+        .unwrap(),
+    );
+    assert!(shown.contains("gate at review"), "{shown}");
+    assert_eq!(restarted.halts, ["r1"]);
+    assert_eq!(gate.entries().unwrap().len(), 1);
+}
+
+// A headless release of a run halted at a gate is refused and it stays halted; a person at a
+// verified window releases it, the run resumes past its gate, and the change that follows does
+// not halt it again.
+#[test]
+fn a_release_from_a_verified_window_lets_the_halted_run_go_on() {
+    let github = FakeSystem::github();
+    let dir = TempDir::new().unwrap();
+    let log = DeferredLog::of_run_dir(dir.path());
+    let mut halts = FakeHalts::default();
+    let mut state = gate_state();
+    on_change(&github, "r1", &log, &state, &[], &mut halts, at()).unwrap();
+    assert!(halts.is_halted("r1"));
+
+    let refused =
+        futures::executor::block_on(release(Releaser::Headless, None, &log, "r1", at(), |run| {
+            halts.resume(run)
+        }))
+        .unwrap_err();
+    assert_eq!(refused.to_string(), APPROVALS_DEFERRED);
+    assert!(halts.is_halted("r1"));
+
+    futures::executor::block_on(release(window("ana"), None, &log, "r1", at(), |run| {
+        halts.resume(run)?;
+        state.open_gates.clear();
+        Ok(())
+    }))
+    .unwrap();
+    assert_eq!(halts.resumes, ["r1"]);
+    assert!(!halts.is_halted("r1"));
+    assert!(!halted_for_approval(&github, &log));
+    assert_eq!(refusal(&github, &log, "r1", at()), None);
+
+    let shown = on_change(&github, "r1", &log, &state, &[], &mut halts, at()).unwrap();
+    assert_eq!(shown, None);
+    assert_eq!(halts.halts, ["r1"]);
+    assert_eq!(halts.resumes, ["r1"]);
+}
+
+// Where approvals are given here, a gate or a stop-list hit halts nothing and writes nothing, and
+// nothing is refused, even for a run whose log still holds a halt from before.
+#[test]
+fn under_local_approvals_a_gate_or_stop_list_hit_changes_nothing() {
+    let local = FakeSystem::approvals_given_here();
+    let dir = TempDir::new().unwrap();
+    let log = DeferredLog::of_run_dir(dir.path());
+    let mut halts = FakeHalts::default();
+    for state in [gate_state(), blocked_state()] {
+        assert_eq!(
+            on_change(&local, "r1", &log, &state, &[], &mut halts, at()).unwrap(),
+            None
+        );
+    }
+    assert!(log.entries().unwrap().is_empty());
+    assert!(halts.halts.is_empty());
+
+    let earlier = TempDir::new().unwrap();
+    let halted = halted_run(&earlier, "r2", &mut FakeHalts::default());
+    let mut here = FakeHalts::default();
+    assert_eq!(
+        on_change(&local, "r2", &halted, &gate_state(), &[], &mut here, at()).unwrap(),
+        None
+    );
+    assert!(here.halts.is_empty());
+    assert!(!halted_for_approval(&local, &halted));
+    assert_eq!(refusal(&local, &halted, "r2", at()), None);
+}
+
+// The engine's hook refuses only what it is told to, and with none set (or the run's directory
+// holding no log) every approval goes through as before.
+#[gpui::test]
+fn the_engine_hook_refuses_only_a_run_halted_for_a_deferred_approval(cx: &mut TestAppContext) {
+    let dir = TempDir::new().unwrap();
+    cx.update(|cx| {
+        assert!(DeferredApprovalHook::refuse("r1", Some(dir.path()), cx).is_ok());
+        crate::deferred_approvals::register(cx);
+        assert!(DeferredApprovalHook::refuse("r1", Some(dir.path()), cx).is_ok());
+        assert!(
+            DeferredApprovalHook::release(&"r1".to_string(), PersonAtKeyboard::for_test(), cx)
+                .is_none()
+        );
+
+        DeferredApprovalHook::set(
+            |run, _, _| (run == "r1").then(|| APPROVALS_DEFERRED.to_string()),
+            |_, _, _| None,
+            cx,
+        );
+        let refused = DeferredApprovalHook::refuse("r1", Some(dir.path()), cx).unwrap_err();
+        assert!(
+            refused.to_string().contains(APPROVALS_DEFERRED),
+            "{refused}"
+        );
+        assert!(DeferredApprovalHook::refuse("r2", Some(dir.path()), cx).is_ok());
+        assert!(DeferredApprovalHook::refuse("r1", None, cx).is_ok());
+    });
 }

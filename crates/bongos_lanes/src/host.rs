@@ -57,7 +57,7 @@ use crate::locations::{LocationInputs, check_lanes};
 use crate::prepare::{PrepareRequest, system_free_space};
 use crate::profile::LaneProfiles;
 use crate::read_modes::{Pick, load, pick_answer, read_pick_state};
-use crate::remote_claims::LanesAuthority;
+use crate::remote_claims::{LanesAuthority, RemoteAuthority};
 use crate::staleness::PinnedTree;
 use crate::store::read_state;
 use crate::task_trees::LaneTaskTrees;
@@ -666,7 +666,76 @@ impl ProjectLanesHost {
     fn table_path() -> String {
         format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}")
     }
+}
 
+/// The remote side of `repo`'s authority for this machine's engine, for the stores that live on
+/// it (the project pools, the ledger's engine ref): `None` under a local authority, while project
+/// authority is off, or when the authority cannot be opened (logged; the local stores are used,
+/// as the lanes do). See [`remote_authority_with`].
+pub fn remote_authority(repo: &ProjectRepo, cx: &App) -> Option<RemoteAuthority> {
+    project_authority(repo, cx)?.remote()
+}
+
+/// `repo`'s authority for this machine's engine, as [`remote_authority`] opens it, whatever side
+/// its shared state writes on: for what asks the system itself (whether approvals are given
+/// here). `None` under a local authority, while project authority is off, or when it cannot be
+/// opened (logged).
+pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Option<LanesAuthority> {
+    let settings = AuthoritySettings::try_get(cx)?;
+    match project_authority_with(
+        repo,
+        settings,
+        AuthoritySystems::global(),
+        bongos_work::this_engine,
+    ) {
+        Ok(authority) => authority,
+        Err(error) => {
+            log::warn!(
+                "the authority of project {} could not be opened; its stores stay local: {error:#}",
+                repo.location().id
+            );
+            None
+        }
+    }
+}
+
+/// [`remote_authority`] from `systems`, with `engine` reading this machine's engine id. A project
+/// whose authority is `local` opens nothing and reads no engine id. The system the project
+/// already opened (the lanes open it the same way) is used while its record is the project's,
+/// without reading the engine id again; otherwise it is opened as
+/// [`ProjectLanesHost::open_project_authority`] does.
+pub fn remote_authority_with(
+    repo: &ProjectRepo,
+    settings: &AuthoritySettings,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<RemoteAuthority>> {
+    Ok(project_authority_with(repo, settings, systems, engine)?
+        .and_then(|authority| authority.remote()))
+}
+
+/// [`project_authority`] from `systems`, opened as [`remote_authority_with`] says.
+pub fn project_authority_with(
+    repo: &ProjectRepo,
+    settings: &AuthoritySettings,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<LanesAuthority>> {
+    let record = repo.authority_record()?;
+    if record.system == LOCAL || !settings.enabled {
+        return Ok(None);
+    }
+    let retry = repo.retry_policy(&settings.retry_default);
+    if let Some(system) = repo.opened_authority()
+        && *system.record() == record
+    {
+        return Ok(Some(LanesAuthority { system, retry }));
+    }
+    let system = repo.authority_with(engine()?, settings, systems)?;
+    Ok(Some(LanesAuthority { system, retry }))
+}
+
+impl ProjectLanesHost {
     /// The task's repository checkout and branch, from the work tree.
     fn task_repository(
         &self,

@@ -17,21 +17,31 @@
 //! resumed by [`restore`]. Every approve and grant path of this engine refuses meanwhile with
 //! [`APPROVALS_DEFERRED`].
 //!
-//! Nothing here turns itself on: the caller asks with the project's opened authority system.
+//! Nothing here turns itself on: the caller asks with the project's opened authority system. In
+//! this process the engine's changes of a run reach [`run_changed`] (also for every live run of a
+//! project as its writer starts and at each tick, which restores the halts after a restart), the
+//! needs-you list asks [`shown_attention`], and the engine asks the hook [`register`] sets before
+//! it lets a run go on: a window's `workflow: approve` releases the halt, any other path is
+//! refused as [`release`] refuses a headless releaser.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use bongos_project_repo::{AuthoritySystem, PeerIdentity, RecordWrite, SharedState, StateError};
+use bongos_project_repo::{
+    AuthoritySystem, PeerIdentity, ProjectRepo, RecordWrite, SharedState, SharedWrites, StateError,
+};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_unattended_model::decisions::{Decision, DecisionStatus};
 use bongos_work_model::PersonAtKeyboard;
-use bongos_workflow::{RunId, WorkflowEngine};
+use bongos_work_model::commands::Context as WorkContext;
+use bongos_workflow::{DeferredApprovalHook, RunId, WorkflowEngine};
 use bongos_workflow_model::{Attention, RunState};
 use chrono::{DateTime, SecondsFormat, Utc};
-use gpui::App;
+use futures::FutureExt as _;
+use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
 pub use bongos_project_repo::APPROVALS_DEFERRED;
@@ -427,4 +437,253 @@ pub async fn release(
     })?;
     resume(run)?;
     log.append(&LogEntry::Resumed { at: rfc3339(at) })
+}
+
+/// What a change of `run` does while `system` defers approvals: a run with an open gate or a step
+/// blocked on the stop list is halted for a person ([`defer_run`]); any other has its log
+/// restored ([`restore`]: a halt the engine lost is halted again, a release it was not resumed
+/// after is resumed). The attention of an open halt; `None` (and nothing done) where approvals
+/// are given here.
+pub fn on_change(
+    system: &dyn AuthoritySystem,
+    run: &str,
+    log: &DeferredLog,
+    state: &RunState,
+    decisions: &[Decision],
+    halts: &mut dyn RunHalts,
+    at: DateTime<Utc>,
+) -> Result<Option<Attention>> {
+    if !deferred(system) {
+        return Ok(None);
+    }
+    if state.open_gates.is_empty() && state.blocked.is_empty() {
+        restore(log, run, halts, at)?;
+        return Ok(log
+            .open_halt()?
+            .map(|reason| Attention::WaitingOnYou(halt_text(&reason))));
+    }
+    defer_run(system, run, log, state, decisions, halts, at)
+}
+
+/// Whether `run` is halted for an approval `system` gives in a verified window: only a window's
+/// release lets it go on.
+pub fn halted_for_approval(system: &dyn AuthoritySystem, log: &DeferredLog) -> bool {
+    deferred(system) && log.open_halt().ok().flatten().is_some()
+}
+
+/// What any path of this engine that is not a verified window's release is told when it would
+/// let the halted `run` go on: what [`release`] answers [`Releaser::Headless`]
+/// ([`APPROVALS_DEFERRED`]). `None` when the run is not halted for an approval.
+pub fn refusal(
+    system: &dyn AuthoritySystem,
+    log: &DeferredLog,
+    run: &str,
+    at: DateTime<Utc>,
+) -> Option<String> {
+    if !halted_for_approval(system, log) {
+        return None;
+    }
+    // A headless release is refused before it reads anything, so it answers at once.
+    let refused = release(Releaser::Headless, None, log, run, at, |_| Ok(()))
+        .now_or_never()
+        .unwrap_or_else(|| Err(anyhow!(APPROVALS_DEFERRED)));
+    Some(match refused {
+        Err(error) => error.to_string(),
+        Ok(()) => APPROVALS_DEFERRED.to_string(),
+    })
+}
+
+/// Sets the engine's hook: its approve, revise, unblock and resume of a run halted here for an
+/// approval are refused ([`refusal`]), and a window's `workflow: approve` releases it.
+pub fn register(cx: &mut App) {
+    DeferredApprovalHook::set(engine_refusal, release_from_window, cx);
+}
+
+/// The authority system of `repo` for this engine, when the project has one other than local.
+fn system_of(repo: &ProjectRepo, cx: &App) -> Option<Arc<dyn AuthoritySystem>> {
+    bongos_lanes::project_authority(repo, cx).map(|authority| authority.system)
+}
+
+/// The open project repository `run` was started in.
+fn repo_of_run(engine: &WorkflowEngine, run: &str, cx: &App) -> Option<ProjectRepo> {
+    crate::engine_waits::repo_of(&engine.run_project_id(run)?, cx)
+}
+
+/// The log of `run`, in its run directory.
+fn log_of(engine: &WorkflowEngine, run: &str) -> Option<DeferredLog> {
+    let lifecycle = engine.lifecycle();
+    lifecycle.run_dir(run).map(DeferredLog::of_run_dir)
+}
+
+fn engine_refusal(run: &str, run_dir: &Path, cx: &App) -> Option<String> {
+    let log = DeferredLog::of_run_dir(run_dir);
+    // Most runs never were halted for an approval: nothing to open then.
+    if !log.path().exists() {
+        return None;
+    }
+    let repo = repo_of_run(cx.try_global::<WorkflowEngine>()?, run, cx)?;
+    let system = system_of(&repo, cx)?;
+    refusal(system.as_ref(), &log, run, Utc::now())
+}
+
+/// The release of `run` for the person at a window, when it is halted here for an approval:
+/// under a remote authority a lane's task ref is swapped once ([`TaskRef`]); then the run is
+/// resumed, its open gates approved and its blocked steps let go on, as the person.
+fn release_from_window(
+    run: &RunId,
+    person: PersonAtKeyboard,
+    cx: &mut App,
+) -> Option<Task<Result<()>>> {
+    let engine = cx.try_global::<WorkflowEngine>()?.clone();
+    let log = log_of(&engine, run)?;
+    if !log.path().exists() {
+        return None;
+    }
+    let system = system_of(&repo_of_run(&engine, run, cx)?, cx)?;
+    if !halted_for_approval(system.as_ref(), &log) {
+        return None;
+    }
+    let (task, lane) = {
+        let lifecycle = engine.lifecycle();
+        let record = lifecycle.record(run)?;
+        (record.task_id.clone(), record.lane.is_some())
+    };
+    // Only a lane's task holds a ref on the shared state (its claim).
+    let shared = match system.shared() {
+        SharedWrites::Remote(state) if lane && !task.is_empty() => Some(state),
+        _ => None,
+    };
+    let mut context = WorkContext::at_keyboard(person);
+    let name = context.by.clone();
+    let person = context.take_attestation()?;
+    let run = run.clone();
+    Some(cx.spawn(async move |cx| {
+        let task_ref = shared
+            .as_deref()
+            .map(|state| TaskRef { state, task: &task });
+        let releaser = Releaser::Window {
+            person,
+            name: name.clone(),
+        };
+        release(releaser, task_ref, &log, &run, Utc::now(), |run| {
+            cx.update(|cx| go_on(&engine, run, &name, cx))
+        })
+        .await
+    }))
+}
+
+/// Lets the released `run` go on in `engine`, as `by`: resumes it when halted, approves its open
+/// gates and lets its blocked steps go on.
+fn go_on(engine: &WorkflowEngine, run: &str, by: &str, cx: &mut App) -> Result<()> {
+    let id: RunId = run.to_string();
+    let halted = engine
+        .lifecycle()
+        .state(run)
+        .is_some_and(|state| state.halted);
+    if halted {
+        engine
+            .resume(&id, cx)
+            .map_err(|refusal| anyhow!("{refusal}"))?;
+    }
+    for key in engine.open_gates(&id) {
+        engine
+            .approve(&id, &key, None, cx)
+            .map_err(|refusal| anyhow!("{refusal}"))?;
+    }
+    for key in engine.blocked_steps(run) {
+        engine
+            .unblock(&id, &key, by, None, cx)
+            .map_err(|refusal| anyhow!("{refusal}"))?;
+    }
+    Ok(())
+}
+
+/// After a change of `run` in this process's engine, where it is the writer of the run's
+/// project: [`on_change`] under the project's authority.
+pub fn run_changed(run: &str, cx: &mut App) {
+    let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+        return;
+    };
+    let Some(repo) = repo_of_run(&engine, run, cx) else {
+        return;
+    };
+    let project = repo.location().id.clone();
+    if !crate::participant(cx).is_some_and(|participant| participant.is_running(&project)) {
+        return;
+    }
+    let Some(system) = system_of(&repo, cx) else {
+        return;
+    };
+    change_run(&engine, &repo, system.as_ref(), run, cx);
+}
+
+/// [`run_changed`] for every live run of `project`: as its writer starts and at each tick, so the
+/// halts in the runs' logs reappear after a restart.
+pub fn restore_project(project: &str, cx: &mut App) {
+    let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
+        return;
+    };
+    let Some(repo) = crate::engine_waits::repo_of(project, cx) else {
+        return;
+    };
+    let Some(system) = system_of(&repo, cx) else {
+        return;
+    };
+    if !deferred(system.as_ref()) {
+        return;
+    }
+    for run in engine.live_runs_under(&repo.location().files) {
+        change_run(&engine, &repo, system.as_ref(), &run, cx);
+    }
+}
+
+fn change_run(
+    engine: &WorkflowEngine,
+    repo: &ProjectRepo,
+    system: &dyn AuthoritySystem,
+    run: &str,
+    cx: &mut App,
+) {
+    if !deferred(system) {
+        return;
+    }
+    let Some(log) = log_of(engine, run) else {
+        return;
+    };
+    let Some(state) = engine.lifecycle().state(run) else {
+        return;
+    };
+    let decisions = crate::DecisionStore::for_repo(repo)
+        .map(|store| store.all())
+        .transpose()
+        .unwrap_or_else(|error| {
+            log::warn!("deferred approvals: reading the decisions of run {run}: {error:#}");
+            None
+        })
+        .unwrap_or_default();
+    let mut halts = EngineHalts { engine, cx };
+    if let Err(error) = on_change(
+        system,
+        run,
+        &log,
+        &state,
+        &decisions,
+        &mut halts,
+        Utc::now(),
+    ) {
+        log::error!("deferred approvals: run {run}: {error:#}");
+    }
+}
+
+/// The attention of `run` while its log holds an open halt for an approval given elsewhere:
+/// "needs you", with the reason; `None` otherwise (the run's own attention stands).
+pub fn shown_attention(run: &str, cx: &App) -> Option<Attention> {
+    let engine = cx.try_global::<WorkflowEngine>()?;
+    let log = log_of(engine, run)?;
+    if !log.path().exists() {
+        return None;
+    }
+    let reason = log.open_halt().ok().flatten()?;
+    let system = system_of(&repo_of_run(engine, run, cx)?, cx)?;
+    deferred(system.as_ref()).then(|| Attention::WaitingOnYou(halt_text(&reason)))
 }

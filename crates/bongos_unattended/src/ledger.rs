@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use bongos_engine_host::{WriterParticipant, WriterParticipants};
-use bongos_lanes::{LANES_NAMESPACE, read_state};
+use bongos_lanes::{LANES_NAMESPACE, LanesAuthority, RemoteAuthority, read_state};
 use bongos_lanes_model::LanesState;
 use bongos_project_repo::{
-    LedgerAppend, SharedState, SharedWrites, StateEvent, StateExporter, StateExporters,
-    StateHandle, StateRead, StateTx, StateWriter,
+    LedgerAppend, ProjectRepo, SharedState, SharedWrites, StateEvent, StateExporter,
+    StateExporters, StateHandle, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::authority::EngineId;
 use bongos_unattended_model::history::{TryStats, try_stats};
@@ -33,6 +33,7 @@ use bongos_unattended_model::ledger::{
 };
 use bongos_unattended_model::secrets::{self, SecretPatterns};
 use bongos_unattended_model::throughput::{self, Report, Window};
+use bongos_work::OpenProjectRepos;
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow_model::NodeKey;
 use bongos_workflow_model::record::{Event, RunState, RunToml, parse_log};
@@ -393,6 +394,49 @@ impl Ledger {
         Self { writer, remote }
     }
 
+    /// The ledger of `project` over `writer`: under a remote authority (`remote`), each row also
+    /// goes to that engine's ref (`ledger/<engine id>`), through one queue per project shared by
+    /// every ledger made here, so rows go out in the order they were written and exactly once.
+    /// Without one it is [`Ledger::new`].
+    pub fn of_project(
+        project: &str,
+        writer: Arc<StateWriter>,
+        remote: Option<RemoteAuthority>,
+        executor: &BackgroundExecutor,
+    ) -> Self {
+        let Some(remote) = remote else {
+            return Self::new(writer);
+        };
+        let mut rows = REMOTE_ROWS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(kept) = rows.get(project)
+            && kept.engine == remote.engine
+            && same_state(&kept.state, &remote.state)
+        {
+            return Self {
+                writer,
+                remote: Some(kept.clone()),
+            };
+        }
+        let ledger = Self::with_shared(
+            writer,
+            SharedWrites::Remote(remote.state),
+            remote.engine,
+            executor.clone(),
+        );
+        if let Some(made) = &ledger.remote {
+            rows.insert(project.to_string(), made.clone());
+        }
+        ledger
+    }
+
+    /// Whether each row also goes to the remote ledger.
+    #[cfg(test)]
+    pub(crate) fn appends_remotely(&self) -> bool {
+        self.remote.is_some()
+    }
+
     /// Appends rows just written to the remote ledger, after the ones still pending.
     fn mirror(&self, rows: Vec<String>) {
         if let Some(remote) = &self.remote {
@@ -665,9 +709,48 @@ impl Ledger {
     }
 }
 
-/// The ledger of `project`, when this process holds its writer.
+/// The remote rows of each project's ledger, by project id: every [`Ledger::of_project`] of one
+/// project appends through the same queue.
+static REMOTE_ROWS: Mutex<BTreeMap<String, RemoteRows>> = Mutex::new(BTreeMap::new());
+
+/// Whether `a` and `b` are the same shared state.
+fn same_state(a: &Arc<dyn SharedState>, b: &Arc<dyn SharedState>) -> bool {
+    std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
+}
+
+/// The ledger of `project`, when this process holds its writer. Under the project's remote
+/// authority ([`bongos_lanes::remote_authority`]) its rows also go to this engine's ledger ref.
 pub fn ledger_of(project: &str, cx: &App) -> Option<Ledger> {
-    crate::env::repo_writer(project, cx).map(Ledger::new)
+    let repo = OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .find(|repo| repo.location().id == project)?;
+    let writer = repo.state().and_then(|state| state.writer()).cloned()?;
+    let remote = bongos_lanes::remote_authority(&repo, cx);
+    Some(Ledger::of_project(
+        project,
+        writer,
+        remote,
+        cx.background_executor(),
+    ))
+}
+
+/// The ledger of `repo` over its `writer` where no app is at hand: under the remote authority
+/// already opened for the project (the lanes and the pools open it when the writer starts), its
+/// rows also go to this engine's ledger ref.
+pub fn ledger_for_repo(
+    repo: &ProjectRepo,
+    writer: Arc<StateWriter>,
+    executor: &BackgroundExecutor,
+) -> Ledger {
+    let remote = repo.opened_authority().and_then(|system| {
+        LanesAuthority {
+            retry: Default::default(),
+            system,
+        }
+        .remote()
+    });
+    Ledger::of_project(&repo.location().id, writer, remote, executor)
 }
 
 impl crate::UnattendedRuns {

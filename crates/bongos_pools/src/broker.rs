@@ -41,6 +41,7 @@ use bongos_pools_model::{
     Refused as ModelRefused, Request as ModelRequest, RequestId, Timestamp,
     WaitStatus as ModelWaitStatus, admit_now, judge, wait_status,
 };
+use bongos_project_repo::StateError;
 use bongos_workflow::process::ProcessRecord;
 use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, ForegroundExecutor, Task};
@@ -50,7 +51,8 @@ use crate::guards::{
     Fresh, GuardInputs, GuardReaders, due_guards, read_guards_now, read_quick, read_script,
 };
 use crate::machine_store::{LockBusy, LockWait, MachineStore};
-use crate::mixed::{MachineHalfUnwritten, transact_mixed};
+use crate::mixed::{MachineHalfUnwritten, MixedTransacted, transact_mixed, transact_mixed_remote};
+use crate::project_pools::ProjectPools;
 use crate::project_store::ProjectStore;
 use crate::store::{PoolStore as _, StoreContext};
 use crate::triggers::InFlightStarts;
@@ -508,6 +510,8 @@ struct State {
 
 struct Shared {
     parts: BrokerParts,
+    /// Where the project pools live: `parts.project_store`, or the remote authority's records.
+    project: ProjectPools,
     context: StoreContext,
     /// Its definitions follow each new verified commit ([`PoolBroker::set_definitions`]).
     guards: RefCell<GuardInputs>,
@@ -542,7 +546,16 @@ impl PoolBroker {
     /// A broker over `parts`. Its host, probe and clock are those of the project store. Declare
     /// the pools ([`PoolBroker::declare`]) before asking for them.
     pub fn new(parts: BrokerParts) -> PoolBroker {
-        let context = parts.project_store.context().clone();
+        let project = ProjectPools::Local(parts.project_store.clone());
+        PoolBroker::with_project_pools(parts, project)
+    }
+
+    /// A broker over `parts` whose project pools live in `project` instead of
+    /// `parts.project_store` (which is then never written): the remote authority's records when
+    /// the project has one ([`ProjectPools::Remote`]). Its host, probe and clock are those of
+    /// `project`; machine pools stay in `parts.machine`.
+    pub fn with_project_pools(parts: BrokerParts, project: ProjectPools) -> PoolBroker {
+        let context = project.context().clone();
         let guards = GuardInputs {
             readers: parts.readers.clone(),
             definitions: parts.definitions.clone(),
@@ -553,6 +566,7 @@ impl PoolBroker {
         };
         let shared = Rc::new(Shared {
             parts,
+            project,
             context,
             guards: RefCell::new(guards),
             state: RefCell::new(State::default()),
@@ -610,12 +624,12 @@ impl PoolBroker {
         machine: Vec<PoolConfig>,
     ) -> Task<Result<DeclareOutcome>> {
         let shared = self.shared.clone();
-        let project_store = shared.parts.project_store.clone();
+        let project_store = shared.project.clone();
         let machine_store = shared.parts.machine.as_ref().map(|m| m.patient.clone());
         let project_ref = shared.parts.project.clone();
         let (project_configs, machine_configs) = (project.clone(), machine.clone());
         let work = shared.parts.background.spawn(async move {
-            let mut outcome = project_store.declare(&project_configs)?.value;
+            let mut outcome = project_store.declare(&project_configs).await?.value;
             if !machine_configs.is_empty() {
                 let Some(machine_store) = machine_store else {
                     anyhow::bail!("machine pools are declared but no machine store is open");
@@ -1177,11 +1191,14 @@ enum Enqueued {
     Refused(Refused),
 }
 
-type Change<T> =
-    Box<dyn FnOnce(Option<&mut PoolTable>, Option<&mut PoolTable>) -> Result<T> + Send>;
+/// A change of a transaction. It may run more than once when the project pools live on a remote
+/// authority (a lost swap decides again on a new read), so it only touches the tables it is handed.
+type Change<T> = Box<dyn FnMut(Option<&mut PoolTable>, Option<&mut PoolTable>) -> Result<T> + Send>;
 
 fn classify(error: anyhow::Error) -> TxError {
-    if error.downcast_ref::<LockBusy>().is_some() {
+    // A remote authority that cannot be reached, or that other engines kept winning against, is
+    // tried again like a busy machine lock: nothing was written.
+    if error.downcast_ref::<LockBusy>().is_some() || error.downcast_ref::<StateError>().is_some() {
         TxError::Busy(format!("{error:#}"))
     } else {
         TxError::Failed(format!("{error:#}"))
@@ -1199,20 +1216,35 @@ fn pruned_of(
         .collect()
 }
 
+/// One transaction over the machine store and the project pools, wherever those live.
+async fn transact_both<T>(
+    machine: &MachineStore,
+    project: &ProjectPools,
+    f: impl FnMut(&mut PoolTable, &mut PoolTable) -> Result<T>,
+) -> Result<MixedTransacted<T>> {
+    match project {
+        ProjectPools::Local(project) => transact_mixed(machine, project, f),
+        ProjectPools::Remote(project) => transact_mixed_remote(machine, project, f).await,
+    }
+}
+
 /// Everything one background transaction needs.
 struct TxInput {
     stores: Stores,
     extra: BTreeSet<String>,
     host: HostRef,
     now: Timestamp,
-    project: Arc<ProjectStore>,
+    project: ProjectPools,
     machine: Option<Arc<MachineStore>>,
     guards: GuardInputs,
     /// The readings of guard scripts that finished outside the queue, recorded by this transaction.
     scripted: Fresh,
 }
 
-async fn run_tx<T: Send + 'static>(input: TxInput, change: Change<T>) -> Result<Done<T>, TxError> {
+async fn run_tx<T: Send + 'static>(
+    input: TxInput,
+    mut change: Change<T>,
+) -> Result<Done<T>, TxError> {
     let project_before = input
         .project
         .read()
@@ -1285,14 +1317,15 @@ async fn run_tx<T: Send + 'static>(input: TxInput, change: Change<T>) -> Result<
     };
     match (input.stores.machine, input.stores.project, &input.machine) {
         (true, true, Some(machine)) => {
-            let first = transact_mixed(machine, &input.project, {
+            let first = transact_both(machine, &input.project, {
                 let readings = readings.clone();
                 move |m, p| {
                     m.record_readings(&readings);
                     p.record_readings(&readings);
                     change(Some(m), Some(p))
                 }
-            });
+            })
+            .await;
             match first {
                 Ok(mixed) => {
                     done.value = Some(mixed.value);
@@ -1309,11 +1342,12 @@ async fn run_tx<T: Send + 'static>(input: TxInput, change: Change<T>) -> Result<
                     };
                     // The project half committed: a second mixed transaction converts the
                     // machine halves whose waiters are written, before anything is released.
-                    let retry = transact_mixed(machine, &input.project, move |m, p| {
+                    let retry = transact_both(machine, &input.project, move |m, p| {
                         m.record_readings(&readings);
                         p.record_readings(&readings);
                         Ok(())
-                    });
+                    })
+                    .await;
                     match retry {
                         Ok(mixed) => {
                             done.project_grants = half.project_grants;
@@ -1351,6 +1385,7 @@ async fn run_tx<T: Send + 'static>(input: TxInput, change: Change<T>) -> Result<
                     p.record_readings(&readings);
                     change(None, Some(p))
                 })
+                .await
                 .map_err(classify)?;
             done.value = Some(transacted.value);
             done.project_grants = transacted.grants;
@@ -1732,7 +1767,7 @@ impl Shared {
             extra,
             host: self.context.host,
             now: self.context.now(),
-            project: self.parts.project_store.clone(),
+            project: self.project.clone(),
             machine: self.parts.machine.as_ref().map(|machine| {
                 if patient {
                     machine.patient.clone()
@@ -2794,7 +2829,7 @@ impl Shared {
         // One transaction per store, never both at once. Each converts only this project's
         // waiters of this host (the stores' context names the project), and the change removed
         // them all, so nothing is converted here, another project's waiters least of all.
-        let project = self.parts.project_store.clone();
+        let project = self.project.clone();
         let machine = self.parts.machine.as_ref().map(|m| m.patient.clone());
         let remove_project = remove(StoreKind::Project);
         let remove_machine = remove(StoreKind::Machine);
@@ -2802,7 +2837,7 @@ impl Shared {
             .parts
             .background
             .spawn(async move {
-                let project_result = project.transact(remove_project).map(|_| ());
+                let project_result = project.transact(remove_project).await.map(|_| ());
                 let machine_result = match &machine {
                     Some(machine) => machine.transact(remove_machine).map(|_| ()),
                     None => Ok(()),
@@ -2915,7 +2950,7 @@ impl Shared {
         let machine_pools = self.machine_pools();
         let stores = self.stores_of(&model.needs);
         let result = admit_in_stores(
-            &self.parts.project_store,
+            &self.project,
             self.parts.machine.as_ref().map(|machine| &machine.once),
             stores,
             &model,
@@ -3088,7 +3123,7 @@ fn admit_half(
 /// request names, the machine lock tried once. A blocked pool or a busy lock is an error and
 /// writes nothing.
 fn admit_in_stores(
-    project: &Arc<ProjectStore>,
+    project: &ProjectPools,
     machine: Option<&Arc<MachineStore>>,
     stores: Stores,
     model: &ModelRequest,
@@ -3111,9 +3146,17 @@ fn admit_in_stores(
         notes: BTreeMap::new(),
         script_due: Vec::new(),
     };
+    let local_project = match project {
+        ProjectPools::Local(store) => Some(store),
+        // The remote answers through tasks, which the foreground never waits for: a request
+        // naming a project pool queues instead.
+        ProjectPools::Remote(_) => None,
+    };
+    let remote_project = || anyhow!("not now: the project pools live on a remote authority");
     let (holds, satisfied) = match (stores.machine, stores.project) {
         (true, true) => {
             let machine = machine.ok_or_else(|| anyhow!("no machine store is open"))?;
+            let project = local_project.ok_or_else(remote_project)?;
             let mixed = transact_mixed(machine, project, |m, p| {
                 let (mut holds, mut satisfied) =
                     admit_half(m, model, machine_needs, readings, now, StoreKind::Machine)?;
@@ -3140,6 +3183,7 @@ fn admit_in_stores(
             transacted.value
         }
         _ => {
+            let project = local_project.ok_or_else(remote_project)?;
             let transacted = project.try_transact_full(|p| {
                 admit_half(p, model, project_needs, readings, now, StoreKind::Project)
             })?;

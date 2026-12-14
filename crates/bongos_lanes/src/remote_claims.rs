@@ -53,8 +53,8 @@ use bongos_lanes_model::{
     Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, RunSubject, TaskId, WaitReason,
 };
 use bongos_project_repo::{
-    AuthoritySystem, Decision, Fresh, RecordWrite, RetryWaiter, SharedState, StateError,
-    SwapOutcome, swap_with_retry,
+    AuthoritySystem, Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SharedWrites,
+    StateError, SwapOutcome, swap_with_retry,
 };
 use bongos_project_repo_model::authority::{
     EngineId, RecordKey, RetryPolicy, UnixSeconds, age_ago,
@@ -70,6 +70,30 @@ use crate::dispatcher::{NOTHING_READY, held_task};
 pub struct LanesAuthority {
     pub system: Arc<dyn AuthoritySystem>,
     pub retry: RetryPolicy,
+}
+
+/// What a store that lives on a project's remote authority needs of it: this engine's id, the
+/// shared state it writes with compare-and-swap, and the retry policy of its swaps.
+#[derive(Clone)]
+pub struct RemoteAuthority {
+    pub engine: EngineId,
+    pub state: Arc<dyn SharedState>,
+    pub retry: RetryPolicy,
+}
+
+impl LanesAuthority {
+    /// The remote side of this authority; `None` when it writes shared state in the project's
+    /// own transaction ([`SharedWrites::InTransaction`]).
+    pub fn remote(&self) -> Option<RemoteAuthority> {
+        match self.system.shared() {
+            SharedWrites::InTransaction => None,
+            SharedWrites::Remote(state) => Some(RemoteAuthority {
+                engine: self.system.engine_id().clone(),
+                state,
+                retry: self.retry,
+            }),
+        }
+    }
 }
 
 /// The body of a task ref: the task's owner record on the remote. The owner is a lane of an

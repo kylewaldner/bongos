@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::broker::PoolBroker;
-use crate::queues::{Queues, QueuesParts, state_name, system_clock};
+use crate::queues::{Queues, QueuesParts, RemoteQueues, state_name, system_clock};
 use crate::triggers::{FireOutcome, Firing, TriggerRecord, Triggers, TriggersCommand, stamp};
 use crate::{PoolsSettings, queue_book, trigger_book};
 
@@ -192,6 +192,13 @@ pub fn check_state(state: Option<&str>) -> Result<()> {
 
 /// Runs one command of the `queue` namespace over `queues`; `may_attest` says whether the sender
 /// may speak for a person.
+/// What a push answers.
+fn pushed_reply(item: &Item) -> Result<Value> {
+    let mut reply = message(format!("pushed item {}#{}", item.queue, item.seq));
+    reply["item"] = item_json(item)?;
+    Ok(reply)
+}
+
 pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> Result<Value> {
     match command {
         QueueCommand::Push {
@@ -204,9 +211,7 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
             let item = queues
                 .push(&queue, fields, unattended, &by)
                 .map_err(|refused| anyhow!("{refused}"))?;
-            let mut reply = message(format!("pushed item {}#{}", item.queue, item.seq));
-            reply["item"] = item_json(&item)?;
-            Ok(reply)
+            pushed_reply(&item)
         }
         QueueCommand::List { queue, state } => {
             check_state(state.as_deref())?;
@@ -518,7 +523,7 @@ fn handle_pool(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task
     pool_reply(&broker, command, peer.may_attest_person())
 }
 
-fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Value> {
+fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
     pools_enabled(cx)?;
     let command: QueueCommand = parse(payload, "queue")?;
     let project = serving_project(cx)?;
@@ -532,14 +537,37 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Val
     let secret_patterns = ProjectRepositorySettings::try_get(cx)
         .map(|settings| settings.secret_patterns.clone())
         .unwrap_or_default();
+    // Under a remote authority a push goes to the remote queue, which takes a swap to wait for.
+    let remote = cx
+        .try_global::<RemoteQueues>()
+        .and_then(|remotes| remotes.get(&project));
     let queues = Queues::new(QueuesParts {
         project,
         writer,
         book,
         secret_patterns,
         now: system_clock(),
-    });
-    queue_reply(&queues, command, peer.may_attest_person())
+    })
+    .with_remote(remote.clone());
+    let may_attest = peer.may_attest_person();
+    match command {
+        QueueCommand::Push {
+            queue,
+            fields,
+            unattended,
+            person,
+        } if remote.is_some() => {
+            let by = by_of(person.as_deref(), may_attest);
+            Ok(cx.foreground_executor().spawn(async move {
+                let item = queues
+                    .push_shared(&queue, fields, unattended, &by)
+                    .await
+                    .map_err(|refused| anyhow!("{refused}"))?;
+                pushed_reply(&item)
+            }))
+        }
+        command => Ok(ready(queue_reply(&queues, command, may_attest))),
+    }
 }
 
 fn handle_trigger(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Value> {
@@ -569,7 +597,10 @@ pub fn register(cx: &mut App) {
     );
     HostCommands::register(
         QUEUE_NAMESPACE,
-        Rc::new(|payload, peer, cx| ready(handle_queue(payload, peer, cx))),
+        Rc::new(|payload, peer, cx| match handle_queue(payload, peer, cx) {
+            Ok(task) => task,
+            Err(error) => ready(Err(error)),
+        }),
         cx,
     );
     HostCommands::register(
