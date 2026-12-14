@@ -3632,11 +3632,13 @@ dependencies = [
 name = "bongos_settings_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_work",
  "jsonschema",
  "schemars 1.0.4",
  "serde",
  "serde_json",
  "serde_json_lenient",
+ "settings",
  "settings_content",
  "settings_json",
  "thiserror 2.0.17",
