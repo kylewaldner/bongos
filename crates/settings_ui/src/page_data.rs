@@ -11477,6 +11477,40 @@ fn language_settings_field_mut<T>(
 }
 
 fn language_settings_data() -> Box<[SettingsPageItem]> {
+    language_settings_items(active_language().is_some())
+}
+
+/// Titles of rows in `language_settings_items` that write global (non-per-language) settings
+/// or duplicate another row, so a per-language page omits them.
+const GLOBAL_ONLY_LANGUAGE_ROWS: &[&str] = &[
+    "Completion Menu Scrollbar",
+    "Completion Detail Alignment",
+    "Completion Menu Item Kind",
+    "Middle Click Paste",
+    "Vim/Emacs Modeline Support",
+    "Code Lens",
+    // The language page shows the one in the debugger section.
+    "Debuggers",
+];
+
+/// Titles of rows in `non_editor_language_settings_items` that are global-only.
+const GLOBAL_ONLY_NON_EDITOR_LANGUAGE_ROWS: &[&str] = &[
+    "Go To Definition Fallback",
+    "Go To Definition Scroll Strategy",
+];
+
+fn without_titles(items: Box<[SettingsPageItem]>, titles: &[&str]) -> Box<[SettingsPageItem]> {
+    items
+        .into_vec()
+        .into_iter()
+        .filter(|item| match item {
+            SettingsPageItem::SettingItem(item) => !titles.contains(&item.title),
+            _ => true,
+        })
+        .collect()
+}
+
+fn language_settings_items(is_language_page: bool) -> Box<[SettingsPageItem]> {
     fn indentation_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Indentation"),
@@ -12621,7 +12655,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                 description: "Enable middle-click paste on Linux.",
                 field: Box::new(SettingField {
                     organization_override: None,
-                    json_path: Some("languages.$(language).editor.middle_click_paste"),
+                    json_path: Some("editor.middle_click_paste"),
                     pick: |settings_content| settings_content.editor.middle_click_paste.as_ref(),
                     write: |settings_content, value, _| {
                         settings_content.editor.middle_click_paste = value;
@@ -12784,7 +12818,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    let is_global = active_language().is_none();
+    let is_global = !is_language_page;
 
     let code_lens_item = [SettingsPageItem::SettingItem(SettingItem {
         title: "Code Lens",
@@ -12816,7 +12850,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         files: USER,
     })];
 
-    if is_global {
+    let items = if is_global {
         concat_sections!(
             indentation_section(),
             wrapping_section(),
@@ -12846,12 +12880,21 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
             tasks_section(),
             miscellaneous_section(),
         )
+    };
+    if is_language_page {
+        without_titles(items, GLOBAL_ONLY_LANGUAGE_ROWS)
+    } else {
+        items
     }
 }
 
 /// LanguageSettings items that should be included in the "Languages & Tools" page
 /// not the "Editor" page
 fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
+    non_editor_language_settings_items(active_language().is_some())
+}
+
+fn non_editor_language_settings_items(is_language_page: bool) -> Box<[SettingsPageItem]> {
     fn lsp_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("LSP"),
@@ -12975,19 +13018,14 @@ fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
                     organization_override: None,
                     json_path: Some("languages.$(language).semantic_tokens"),
                     pick: |settings_content| {
-                        settings_content
-                            .project
-                            .all_languages
-                            .defaults
-                            .semantic_tokens
-                            .as_ref()
+                        language_settings_field(settings_content, |language| {
+                            language.semantic_tokens.as_ref()
+                        })
                     },
                     write: |settings_content, value, _| {
-                        settings_content
-                            .project
-                            .all_languages
-                            .defaults
-                            .semantic_tokens = value;
+                        language_settings_field_mut(settings_content, value, |language, value| {
+                            language.semantic_tokens = value;
+                        })
                     },
                 }),
                 metadata: None,
@@ -13238,12 +13276,17 @@ fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    concat_sections!(
+    let items = concat_sections!(
         lsp_section(),
         lsp_completions_section(),
         debugger_section(),
         prettier_section(),
-    )
+    );
+    if is_language_page {
+        without_titles(items, GLOBAL_ONLY_NON_EDITOR_LANGUAGE_ROWS)
+    } else {
+        items
+    }
 }
 
 fn edit_prediction_language_settings_section() -> [SettingsPageItem; 4] {
@@ -13452,6 +13495,80 @@ mod tests {
         assert!(
             !platform_statement(bongos_confine::Platform::Linux, true, false).is_empty(),
             "the approval statement is not empty"
+        );
+    }
+
+    fn language_page_items(is_language_page: bool) -> Vec<SettingsPageItem> {
+        concat_sections!(
+            language_settings_items(is_language_page),
+            non_editor_language_settings_items(is_language_page),
+            edit_prediction_language_settings_section()
+        )
+        .into_vec()
+    }
+
+    fn setting_titles(items: &[SettingsPageItem]) -> Vec<&'static str> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => Some(item.title),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A per-language page only holds per-language rows, each once, with one Debuggers row.
+    #[test]
+    fn test_language_page_rows_are_per_language_and_unique() {
+        let items = language_page_items(true);
+        let titles = setting_titles(&items);
+        for item in &items {
+            if let SettingsPageItem::SettingItem(item) = item {
+                let path = item.field.json_path().unwrap_or_default();
+                assert!(
+                    path.starts_with("languages.$(language)."),
+                    "{} writes {path}, not a per-language setting",
+                    item.title
+                );
+            }
+        }
+        // Titles such as "Enabled" repeat across sections, so a row is identified by its section.
+        let mut seen = std::collections::HashSet::new();
+        let mut section = "";
+        for item in &items {
+            match item {
+                SettingsPageItem::SectionHeader(header) => section = header,
+                SettingsPageItem::SettingItem(item) => assert!(
+                    seen.insert((section, item.title)),
+                    "{} appears twice in {section}",
+                    item.title
+                ),
+                _ => {}
+            }
+        }
+        for title in ["Debuggers", "Semantic Tokens", "Tab Size"] {
+            assert_eq!(titles.iter().filter(|t| **t == title).count(), 1, "{title}");
+        }
+        assert_eq!(titles.iter().filter(|t| **t == "Debuggers").count(), 1);
+    }
+
+    /// The global pages keep the rows that a language page drops.
+    #[test]
+    fn test_global_pages_keep_the_rows_a_language_page_drops() {
+        let editor = language_settings_items(false);
+        let editor_titles = setting_titles(&editor);
+        for title in GLOBAL_ONLY_LANGUAGE_ROWS {
+            assert!(editor_titles.contains(title), "global page lost {title}");
+        }
+        let tools = non_editor_language_settings_items(false);
+        let tools_titles = setting_titles(&tools);
+        for title in GLOBAL_ONLY_NON_EDITOR_LANGUAGE_ROWS {
+            assert!(tools_titles.contains(title), "global page lost {title}");
+        }
+        assert!(tools_titles.contains(&"Semantic Tokens"));
+        assert_eq!(
+            tools_titles.iter().filter(|t| **t == "Debuggers").count(),
+            1
         );
     }
 
