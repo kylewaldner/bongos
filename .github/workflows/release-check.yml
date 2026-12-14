@@ -229,7 +229,7 @@ jobs:
         if: steps.notes.outputs.run == 'true'
         run: |
           set -euo pipefail
-          # cache-warm's list, plus mold (the test build's linker, as the dev builds of the other jobs), the software Vulkan driver
+          # cache-warm's list (mold included: the test build's linker), plus the software Vulkan driver
           # (the GPU tests), zstd, and what smoke runs: Xvfb, xdotool, ImageMagick, bubblewrap, strace, pipewire and the
           # desktop portal. The release environment never uses mold (env.sh skips it for a release build).
           sudo apt-get update -qq
