@@ -90,6 +90,9 @@ struct Recording {
     inner: StoreLedger,
     sent: SentLog,
     on_wait: Option<WaitHook>,
+    /// When the remote's cache was last fetched, for a source under a remote authority that is
+    /// unreachable; `None` for a local one.
+    cache_from: std::cell::Cell<Option<u64>>,
 }
 
 impl Recording {
@@ -103,6 +106,7 @@ impl Recording {
             inner: StoreLedger::new(repo),
             sent: sent.clone(),
             on_wait,
+            cache_from: std::cell::Cell::new(None),
         });
         (source, sent)
     }
@@ -111,6 +115,14 @@ impl Recording {
 impl LedgerSource for Recording {
     fn project(&self) -> String {
         self.inner.project()
+    }
+    fn source_note(&self, now: u64, _cx: &gpui::App) -> Option<String> {
+        let at = self.cache_from.get()?;
+        bongos_project_repo_model::authority::source_note(
+            &bongos_project_repo_model::authority::Provenance::Cache { at: Some(at) },
+            Some(Some(at)),
+            now,
+        )
     }
     fn jobs(&self, cx: &gpui::App) -> Result<Vec<JobRow>> {
         self.inner.jobs(cx)
@@ -793,4 +805,26 @@ async fn enter_on_a_wait_with_a_run_opens_it(cx: &mut TestAppContext) {
             run: JOB_B.to_string()
         }]
     );
+}
+
+#[gpui::test]
+async fn an_unreachable_remote_is_worded_on_the_ledger_and_local_adds_nothing(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let (workspace, cx) = workspace_window(cx).await;
+
+    let (local, _) = Recording::new(client_repo(&fixture.location));
+    let view = open(local, None, &workspace, cx);
+    view.read_with(cx, |view, _| assert_eq!(view.source_note(), None));
+
+    let (remote, _) = Recording::new(client_repo(&fixture.location));
+    remote.cache_from.set(Some(now().timestamp() as u64 - 180));
+    let view = open(remote, None, &workspace, cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.source_note(),
+            Some("remote unreachable, showing cache from 3m ago")
+        );
+    });
 }

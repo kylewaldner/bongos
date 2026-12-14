@@ -184,6 +184,7 @@ fn an_environment_wait_stays_a_text_reason_in_the_status_document() {
             asked: None,
             job: None,
             jobs_done: 0,
+            runs_on: None,
         }],
     };
     let facts = StatusFacts {

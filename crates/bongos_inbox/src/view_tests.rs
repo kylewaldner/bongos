@@ -562,3 +562,48 @@ async fn open_file_opens_a_read_only_editor_tab(cx: &mut TestAppContext) {
         "the file is unchanged"
     );
 }
+
+#[gpui::test]
+async fn a_machine_only_item_says_so_under_a_remote_authority_and_nothing_is_added_under_local(
+    cx: &mut TestAppContext,
+) {
+    let (env, mut win) = setup(cx).await;
+    let mut local = item("log of this machine");
+    local.source = "agent/log".to_string();
+    local.created = fixed_now() - Duration::minutes(1);
+    local.target = Some("/home/me/build.log".to_string());
+    maildir::deliver(&env.root, &local).unwrap();
+    deliver(&env, "shared", 2);
+    env.wait_unread(cx, 2).await;
+    let view = open_view(&mut win);
+
+    let notes = |win: &Win, view: &Entity<InboxView>| {
+        view.read_with(&win.cx, |view, _| {
+            let rows = view.rows();
+            (
+                view.source_note().map(str::to_string),
+                (0..rows.len())
+                    .map(|index| (rows[index].summary.clone(), view.row_note(index)))
+                    .collect::<Vec<_>>(),
+            )
+        })
+    };
+    // Local authority: no line and no note on any row.
+    let (line, rows) = notes(&win, &view);
+    assert_eq!(line, None);
+    assert!(rows.iter().all(|(_, note)| note.is_none()), "{rows:?}");
+
+    // Remote authority: the machine-only item says so, the shared one does not.
+    view.update(&mut win.cx, |view, cx| {
+        view.set_source_note(Some("remote, 3m ago".to_string()), cx)
+    });
+    let (line, rows) = notes(&win, &view);
+    assert_eq!(line.as_deref(), Some("remote, 3m ago"));
+    assert_eq!(
+        rows,
+        [
+            ("log of this machine".to_string(), Some("this machine only")),
+            ("shared".to_string(), None)
+        ]
+    );
+}

@@ -95,6 +95,9 @@ pub struct ViewFacts {
     pub effective: BTreeMap<String, EffectiveSchedule>,
     /// The commit's definitions; `None` until they are read.
     pub texts: Option<Arc<DefinitionTexts>>,
+    /// Where the rows come from and how old they are, under a remote authority; `None` under
+    /// local authority, where nothing is added to a row.
+    pub source_note: Option<String>,
 }
 
 impl ViewFacts {
@@ -384,6 +387,9 @@ pub fn pool_rows_with(facts: &ViewFacts, arrival: &dyn Fn(&Waiter) -> Option<Str
     let now = u64::try_from(facts.now.timestamp_millis()).unwrap_or(0);
     let since = |at: u64| Duration::from_millis(now.saturating_sub(at));
     let mut rows = Vec::new();
+    if let Some(note) = &facts.source_note {
+        rows.push(Row::new(note.clone(), Target::None));
+    }
     for pool in shown_pools(facts) {
         let state = &pool.state;
         let limit = pool
@@ -407,6 +413,12 @@ pub fn pool_rows_with(facts: &ViewFacts, arrival: &dyn Fn(&Waiter) -> Option<Str
             state.holds.len(),
             state.waiters.len()
         ));
+        if let Some(note) = bongos_project_repo_model::authority::machine_only_note(
+            pool.scope == PoolScope::Machine,
+            facts.source_note.is_some(),
+        ) {
+            head.push_str(&format!("  {note}"));
+        }
         let first_run = state
             .holds
             .first()
@@ -1053,6 +1065,7 @@ impl PoolsViewSource for StoreViewSource {
             records: records.into_iter().collect(),
             effective,
             texts: self.texts(&repo, cx),
+            source_note: None,
         })
     }
 }

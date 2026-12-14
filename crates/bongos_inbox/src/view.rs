@@ -106,6 +106,9 @@ pub struct InboxView {
     selected: Option<RowKey>,
     /// What the list shows: all items, or those of one kind or source.
     filter: view_model::Filter,
+    /// Where the items come from and how old they are, under a remote authority; `None` under
+    /// local authority, which adds nothing to the view.
+    source_note: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,10 +140,31 @@ impl InboxView {
             expanded: HashSet::new(),
             selected: None,
             filter: view_model::Filter::All,
+            source_note: None,
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
         this
+    }
+
+    /// Sets the line about where the items come from (`None` under local authority).
+    pub fn set_source_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        if self.source_note != note {
+            self.source_note = note;
+            cx.notify();
+        }
+    }
+
+    pub fn source_note(&self) -> Option<&str> {
+        self.source_note.as_deref()
+    }
+
+    /// The words added to row `index`: "this machine only" on a `machine_only` item under a
+    /// remote authority.
+    pub fn row_note(&self, index: usize) -> Option<&'static str> {
+        self.rows
+            .get(index)?
+            .machine_only_note(self.source_note.is_some())
     }
 
     pub fn layout(&self) -> Layout {
@@ -699,7 +723,12 @@ impl InboxView {
                     .flex_1()
                     .min_w_0()
                     .child(first)
-                    .child(render_second_line(row, cx)),
+                    .child(render_second_line(row, cx))
+                    .children(self.row_note(index).map(|note| {
+                        Label::new(note)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                    })),
             )
             .into_any_element()
     }
@@ -793,7 +822,12 @@ impl InboxView {
                     .size(LabelSize::Small)
                     .weight(FontWeight::SEMIBOLD),
             )
-            .child(Label::new(count).size(LabelSize::Small).color(Color::Muted));
+            .child(Label::new(count).size(LabelSize::Small).color(Color::Muted))
+            .children(
+                self.source_note
+                    .clone()
+                    .map(|note| Label::new(note).size(LabelSize::Small).color(Color::Muted)),
+            );
         let body = if self.rows.is_empty() {
             let text = if self.unread.is_some() {
                 "Inbox zero."

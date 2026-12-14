@@ -215,6 +215,11 @@ pub trait LanesSource {
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
         None
     }
+    /// Where the rows come from and how old they are, as of `now` (unix seconds): `Some` only
+    /// under a remote authority, `None` under local authority, which adds nothing to the view.
+    fn source_note(&self, _now: u64, _cx: &App) -> Option<String> {
+        None
+    }
     /// The lanes' status, from the run state and records.
     fn status(&self, cx: &App) -> Result<LanesStatus>;
     /// A dry run of the same moment, for the ready and waiting counts and the reason of an idle
@@ -449,6 +454,7 @@ impl LanesView {
                 &|task| source.arrival(task, cx),
             );
             let now = (self.clock)();
+            rows.source_note = source.source_note(now.timestamp().max(0) as u64, cx);
             for row in &mut rows.rows {
                 row.in_job = row
                     .job_started
@@ -646,6 +652,11 @@ impl Render for LanesView {
                     .border_b_1()
                     .border_color(colors.border)
                     .child(Label::new(rows.header.clone()).size(LabelSize::Large))
+                    .children(
+                        rows.source_note
+                            .iter()
+                            .map(|note| Label::new(note.clone()).color(Color::Muted)),
+                    )
                     .child(
                         Label::new(format!(
                             "dispatcher {}{}",
@@ -673,6 +684,9 @@ impl Render for LanesView {
                 }
                 if let Some(in_job) = &lane.in_job {
                     text.push_str(&format!("  {in_job} in job"));
+                }
+                if let Some(runs_on) = crate::lanes_rows::runs_on_text(lane.runs_on.as_deref()) {
+                    text.push_str(&format!("  {runs_on}"));
                 }
                 if let Some(reason) = &lane.reason {
                     text.push_str(&format!("  {reason}"));

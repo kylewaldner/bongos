@@ -94,6 +94,11 @@ pub mod ledger_view {
 pub trait LedgerSource {
     /// The project the view shows.
     fn project(&self) -> String;
+    /// Where the rows come from and how old they are, as of `now` (unix seconds): `Some` only
+    /// under a remote authority, `None` under local authority, which adds nothing to the view.
+    fn source_note(&self, _now: u64, _cx: &App) -> Option<String> {
+        None
+    }
     /// The job rows, newest first.
     fn jobs(&self, cx: &App) -> Result<Vec<JobRow>>;
     /// The step rows of `run`.
@@ -496,6 +501,8 @@ pub struct LedgerView {
     /// The jobs and decisions expanded, by run and by id.
     expanded: BTreeSet<String>,
     error: Option<String>,
+    /// Where the rows come from, under a remote authority.
+    source_note: Option<String>,
     /// What the last key said.
     message: Option<String>,
     focus_handle: FocusHandle,
@@ -525,6 +532,7 @@ impl LedgerView {
             point: 0,
             expanded: BTreeSet::new(),
             error: None,
+            source_note: None,
             message: None,
             focus_handle: cx.focus_handle(),
             clock,
@@ -557,6 +565,12 @@ impl LedgerView {
     /// What the last key said.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    /// Where the rows come from and how old they are, under a remote authority; `None` under
+    /// local authority.
+    pub fn source_note(&self) -> Option<&str> {
+        self.source_note.as_deref()
     }
 
     /// The error that kept the ledger from being read, if any.
@@ -632,6 +646,7 @@ impl LedgerView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let now = (self.clock)();
         let kept = self.point_line().and_then(|line| line.target.clone());
+        self.source_note = self.source.source_note(now.timestamp().max(0) as u64, cx);
         match self.build(now, cx) {
             Ok(lines) => {
                 self.lines = lines;
@@ -1023,6 +1038,11 @@ impl Render for LedgerView {
             .size_full()
             .overflow_y_scroll()
             .child(tabs)
+            .children(
+                self.source_note
+                    .clone()
+                    .map(|note| div().px_2().child(Label::new(note).color(Color::Muted))),
+            )
             .children(
                 self.error
                     .clone()
