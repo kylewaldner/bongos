@@ -1326,3 +1326,44 @@ fn a_revert_from_a_peer_that_fails_leaves_no_working_copy() {
     assert_eq!(crate::test_support::refs(&repo), refs_before);
     assert_eq!(copies(), copies_before);
 }
+
+// Under an authority that gives approvals elsewhere, a person's quick edit, which carries its
+// `PersonEdit` approval, is refused with the deferred message before a branch, a row or an
+// approval is written. An edit with no person's marker still starts and carries no approval,
+// and the approval a signed line would add to it is refused the same way.
+#[test]
+fn a_person_quick_edit_writes_no_approval_while_approvals_are_deferred() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let loaded = loaded(&repo);
+    crate::approval_tests::ApprovalsElsewhere::open(&repo);
+    let rows_before = repo.read_state(|read| read.changes()).unwrap().len();
+    let refs_before = crate::test_support::refs(&repo);
+
+    let mut ctx = keyboard();
+    let marker = ctx.take_attestation();
+    assert!(marker.is_some());
+    let tree = loaded.work_tree().unwrap();
+    let change = rename("l1", "Backfill events")(&tree, &ctx).unwrap();
+    let edit = quick_edit_of(&loaded, &tree, &change, &ctx.author);
+    let error = block_on(repo.quick_edit(edit.clone(), marker, start())).unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert_eq!(
+        repo.read_state(|read| read.changes()).unwrap().len(),
+        rows_before
+    );
+    assert_eq!(crate::test_support::refs(&repo), refs_before);
+
+    let started = block_on(repo.quick_edit(edit, None, start())).unwrap();
+    assert!(repo.approvals(&started.change_id).unwrap().is_empty());
+    let row = repo.change(&started.change_id).unwrap().unwrap();
+    let error = block_on(repo.person_approval(
+        &row,
+        ApprovalBasis::PersonEdit,
+        crate::approval::PersonGrant::for_test(&ctx.author.name),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert!(repo.approvals(&started.change_id).unwrap().is_empty());
+}

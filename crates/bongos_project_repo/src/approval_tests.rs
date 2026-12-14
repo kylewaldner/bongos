@@ -1469,3 +1469,60 @@ fn approving_here_is_refused_while_approvals_are_deferred() {
     );
     assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
 }
+
+// Under an authority that gives approvals elsewhere, a person's `project: land` of their own
+// change is refused with the deferred message before anything is written: no `PersonLand` row,
+// master and the change's state untouched. The land approval a landing already running would
+// record for the person is refused the same way. Only a handoff's definitions change lands with
+// its person's approval.
+#[test]
+fn project_land_writes_no_approval_while_approvals_are_deferred() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let own = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&own, "alpha", "a1");
+    commit(&repo, &own, "add alpha");
+    ApprovalsElsewhere::open(&repo);
+    let before = main_commit(&repo);
+    let state = repo.change(&own.change_id).unwrap().unwrap().state;
+
+    let error = block_on(land_as(
+        &repo,
+        &own.change_id,
+        request("own", &author),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert!(repo.approvals(&own.change_id).unwrap().is_empty());
+    assert_eq!(main_commit(&repo), before);
+    assert_eq!(repo.change(&own.change_id).unwrap().unwrap().state, state);
+
+    let writer = repo.writer_or_error().unwrap();
+    let row = repo.change(&own.change_id).unwrap().unwrap();
+    let error = block_on(repo.record_land_approval(
+        &writer,
+        &row,
+        PersonGrant::for_test(&author.name),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert!(repo.approvals(&own.change_id).unwrap().is_empty());
+
+    // The definitions change of a handoff back to this engine is the one land whose approval is
+    // recorded meanwhile.
+    landed(
+        block_on(repo.land_handoff_as_person(
+            &own.change_id,
+            request("own", &author),
+            keyboard(),
+            start(),
+        ))
+        .unwrap(),
+    );
+    let rows = repo.approvals(&own.change_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
+}

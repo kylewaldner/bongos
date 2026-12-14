@@ -729,6 +729,36 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        self.land_person_grant(change_id, request, grant, now).await
+    }
+
+    /// [`Self::land_as_person`] of the definitions change of an authority handoff, the one land
+    /// of a person whose approval is recorded while the project's authority gives approvals
+    /// elsewhere: handing the project back to this engine is how they come back here.
+    pub async fn land_handoff_as_person(
+        &self,
+        change_id: &str,
+        request: LandRequest,
+        mut ctx: WorkContext,
+        now: DateTime<Utc>,
+    ) -> Result<LandingResult> {
+        let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
+        self.land_person_grant(change_id, request, grant.for_handoff(), now)
+            .await
+    }
+
+    async fn land_person_grant(
+        &self,
+        change_id: &str,
+        request: LandRequest,
+        grant: PersonGrant,
+        now: DateTime<Utc>,
+    ) -> Result<LandingResult> {
+        // A person's land approves their own change: refused, before anything is sent or
+        // written, while approvals are given elsewhere.
+        if request.mode == LandMode::Land {
+            self.refuse_deferred_grant(&grant)?;
+        }
         if self.works_through_host() {
             // Another process holds the writer: it lands, and the person's approval follows
             // signed from here.
@@ -745,6 +775,11 @@ impl ProjectRepo {
         grant: Option<PersonGrant>,
         now: DateTime<Utc>,
     ) -> Result<LandingResult> {
+        if let Some(grant) = &grant
+            && request.mode == LandMode::Land
+        {
+            self.refuse_deferred_grant(grant)?;
+        }
         let mut running_elsewhere = false;
         let result = self
             .land_steps(change_id, &request, grant, now, &mut running_elsewhere)

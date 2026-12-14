@@ -204,6 +204,10 @@ impl ApprovalHook for OwnSubtreeHook {
 pub(crate) struct PersonGrant {
     name: String,
     origin: GrantOrigin,
+    /// The grant lands the definitions change of an authority handoff
+    /// ([`ProjectRepo::land_handoff_as_person`]), the one land whose approval is recorded while
+    /// approvals are given elsewhere: it is how they come back here.
+    handoff: bool,
 }
 
 #[cfg(test)]
@@ -234,6 +238,7 @@ impl PersonGrant {
         Some(Self {
             name: ctx.author.name.clone(),
             origin: GrantOrigin::Attested,
+            handoff: false,
         })
     }
 
@@ -242,6 +247,7 @@ impl PersonGrant {
         Self {
             name,
             origin: GrantOrigin::Attested,
+            handoff: false,
         }
     }
 
@@ -252,6 +258,7 @@ impl PersonGrant {
         Self {
             name,
             origin: GrantOrigin::Peer { signed: None },
+            handoff: false,
         }
     }
 
@@ -262,6 +269,7 @@ impl PersonGrant {
             origin: GrantOrigin::Peer {
                 signed: Some(signed),
             },
+            handoff: false,
         }
     }
 
@@ -279,6 +287,12 @@ impl PersonGrant {
     /// Where the grant came from, which decides how its approval is signed.
     pub(crate) fn origin(&self) -> &GrantOrigin {
         &self.origin
+    }
+
+    /// The grant, as the one of the definitions change of an authority handoff.
+    pub(crate) fn for_handoff(mut self) -> Self {
+        self.handoff = true;
+        self
     }
 
     #[cfg(test)]
@@ -448,6 +462,8 @@ impl ProjectRepo {
 
     /// The approval row of `grant` on `row`'s branch tip, and its stored text, without writing
     /// it: a caller adds it in its own transaction, then calls [`Self::approval_recorded`].
+    /// Refused with [`APPROVALS_DEFERRED`] while approvals are given elsewhere, unless `grant` is
+    /// the one of an authority handoff's definitions change.
     pub(crate) async fn person_approval(
         &self,
         row: &ChangeRow,
@@ -455,6 +471,7 @@ impl ProjectRepo {
         grant: PersonGrant,
         now: DateTime<Utc>,
     ) -> Result<(String, ApprovalRow)> {
+        self.refuse_deferred_grant(&grant)?;
         let (statement, part) = self
             .approval_statement(row, basis, &grant.name, now)
             .await?;
@@ -626,6 +643,16 @@ impl ProjectRepo {
             Ok(())
         } else {
             bail!(APPROVALS_DEFERRED)
+        }
+    }
+
+    /// [`Self::refuse_deferred_approval`] for the approval `grant` would write, except the one of
+    /// an authority handoff's definitions change.
+    pub(crate) fn refuse_deferred_grant(&self, grant: &PersonGrant) -> Result<()> {
+        if grant.handoff {
+            Ok(())
+        } else {
+            self.refuse_deferred_approval()
         }
     }
 
@@ -1062,6 +1089,8 @@ impl ProjectRepo {
 
     /// The person approval of `project: land` (a `PersonLand` row), written only when the change
     /// is the person's own; a person landing someone else's change still needs `project: approve`.
+    /// Refused with [`APPROVALS_DEFERRED`] while approvals are given elsewhere, unless `grant` is
+    /// the one of an authority handoff's definitions change.
     pub(crate) async fn record_land_approval(
         &self,
         writer: &StateWriter,
@@ -1069,6 +1098,7 @@ impl ProjectRepo {
         grant: PersonGrant,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        self.refuse_deferred_grant(&grant)?;
         let own = matches!(
             row.author.kind(),
             AuthorKind::Person | AuthorKind::PersonClaimed
