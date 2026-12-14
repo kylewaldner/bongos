@@ -1320,9 +1320,20 @@ impl SettingsStore {
             });
         }
 
-        generator
+        let mut schema = generator
             .root_schema_for::<UserSettingsContent>()
-            .to_value()
+            .to_value();
+        Self::apply_default_values(&mut schema);
+        schema
+    }
+
+    /// Writes the values of `default.json` into `schema` as `default` keywords.
+    fn apply_default_values(schema: &mut Value) {
+        if let Ok(defaults) =
+            crate::parse_json_with_comments::<Value>(crate::default_settings().as_ref())
+        {
+            crate::schema_defaults::apply_defaults(schema, &defaults);
+        }
     }
 
     /// Generate JSON schema for project settings, including only settings valid
@@ -1336,9 +1347,11 @@ impl SettingsStore {
         ProjectSettingsContent::json_schema(&mut generator);
         Self::configure_schema_generator(&mut generator, params);
 
-        generator
+        let mut schema = generator
             .root_schema_for::<ProjectSettingsContent>()
-            .to_value()
+            .to_value();
+        Self::apply_default_values(&mut schema);
+        schema
     }
 
     fn recompute_values(
