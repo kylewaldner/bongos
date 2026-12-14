@@ -140,7 +140,11 @@ fn registry_models(cx: &App) -> Vec<String> {
         return Vec::new();
     };
     let registry = registry.read(cx);
-    model_names(registry.available_models(cx).map(|model| model.id().0.to_string()))
+    model_names(
+        registry
+            .available_models(cx)
+            .map(|model| model.id().0.to_string()),
+    )
 }
 
 /// Sorts model ids and drops repeats (two providers can offer the same id).
