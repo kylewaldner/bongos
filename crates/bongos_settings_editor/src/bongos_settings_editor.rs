@@ -40,10 +40,10 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod controls_tests;
 #[cfg(test)]
-mod save_tests;
-#[cfg(test)]
 mod list_tests;
 #[cfg(test)]
 mod pickers_tests;
+#[cfg(test)]
+mod save_tests;
 #[cfg(test)]
 mod tests;
