@@ -1229,3 +1229,232 @@ async fn a_gone_remote_after_the_handoff_is_refused_as_not_github(cx: &mut TestA
         );
     }
 }
+
+impl Project {
+    /// A config whose reopen records the `[authority]` (system, handoff) this machine's
+    /// definitions name at that moment, and the list it records into.
+    fn recording_config(
+        &self,
+        cx: &TestAppContext,
+    ) -> (HandoffConfig, Arc<Mutex<Vec<(String, u64)>>>) {
+        let mut config = self.config(cx);
+        let seen: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
+        let reopened = self.reopened.clone();
+        config.reopen = Arc::new({
+            let seen = seen.clone();
+            move |repo| {
+                reopened.fetch_add(1, Ordering::SeqCst);
+                let record = repo.authority_record()?;
+                seen.lock().push((record.system, record.handoff));
+                Ok(())
+            }
+        });
+        (config, seen)
+    }
+
+    /// This machine's main.
+    async fn local_main(&self) -> String {
+        let repo = &self.local.repo;
+        repo.git()
+            .rev_parse(&repo.location().repository, "main")
+            .await
+            .unwrap()
+    }
+
+    /// The answer of the next push of the remote main is lost though the push reached it.
+    fn lose_the_landing_answer(&self) {
+        self.system
+            .lock_landing()
+            .lose_next_push_answer(StateError::RemoteUnreachable(
+                "the push timed out".to_string(),
+            ));
+    }
+}
+
+// Edge (D13 failure semantics): the landing's push reaches the remote main but its answer is
+// lost, so this machine's main never moves to it; the handoff finds the change on the remote
+// main and moves this machine's main to it before the close, so the reopen reads the local
+// authority at handoff 2.
+#[gpui::test]
+async fn a_landing_whose_answer_is_lost_moves_this_machines_main_before_the_reopen(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.put(
+        &RecordKey::Task("l1".to_string()),
+        1,
+        "engine = \"engine-b\"\nlane = \"build-1\"\n",
+    );
+    project.lose_the_landing_answer();
+    let (config, seen) = project.recording_config(cx);
+
+    let landed = landed(project.hand_over(config).await.unwrap());
+    assert_ne!(landed, project.main);
+    assert_eq!(project.local_main().await, landed);
+    assert_eq!(seen.lock().clone(), vec![(LOCAL.to_string(), 2)]);
+    project.assert_handed_over(&landed);
+    assert_eq!(project.adopted_lane("l1").as_deref(), Some("build-1"));
+    assert_eq!(project.lanes.imports.lock().len(), 1);
+    project.assert_work_released();
+}
+
+// Edge (D13 crash between two writes): the landing reached the remote main with its answer lost
+// and the process died before the close, this machine's main still short of it (its definitions
+// name github at handoff 1). The rerun finds the change on the remote main, resumes without
+// importing or landing again, and moves this machine's main to it before the close and reopen.
+#[gpui::test]
+async fn a_rerun_after_a_lost_landing_answer_and_a_crash_resumes_from_the_remote_main(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.lose_the_landing_answer();
+    let mut config = project.config(cx);
+    config.faults.crash_before_close = true;
+
+    assert!(project.hand_over(config).await.is_err());
+    let tip = project.remote.main().unwrap();
+    assert_ne!(tip, project.main);
+    assert_eq!(project.local_main().await, project.main);
+    let authority = project.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (GITHUB, 1));
+    assert!(
+        project
+            .remote
+            .value(&RecordKey::Handoff(2).ref_name())
+            .is_some()
+    );
+    assert_eq!(project.meta(), (1, None), "not closed yet");
+
+    let imports = project.queues.imports.lock().len();
+    let (config, seen) = project.recording_config(cx);
+    let outcome = project.hand_over(config).await.unwrap();
+    let LocalHandoffOutcome::HandedOver { plan, landed } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+    assert_eq!(landed, tip);
+    assert_eq!(plan.resume.as_deref(), Some(tip.as_str()));
+    assert_eq!(
+        project.queues.imports.lock().len(),
+        imports,
+        "no import again"
+    );
+    assert_eq!(
+        project.remote.main(),
+        Some(tip.clone()),
+        "nothing landed again"
+    );
+    assert_eq!(project.local_main().await, tip);
+    assert_eq!(seen.lock().clone(), vec![(LOCAL.to_string(), 2)]);
+    project.assert_handed_over(&landed);
+}
+
+// Edge (D13 failure semantics): the landing reached the remote main with its answer lost, and
+// this machine's main cannot follow it (a commit made on it outside bongos); the handoff stops
+// before the close and the reopen, asking for a rerun, which finishes once main can follow.
+#[gpui::test]
+async fn a_main_that_cannot_follow_the_landing_stops_before_the_close_and_a_rerun_finishes(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.lose_the_landing_answer();
+    let git = project.local.repo.git().clone();
+    let repository = project.local.repo.location().repository.clone();
+    let done = Arc::new(AtomicUsize::new(0));
+    project.system.lock_landing().before_push(Arc::new({
+        let done = done.clone();
+        move || {
+            if done.fetch_add(1, Ordering::SeqCst) > 0 {
+                return;
+            }
+            futures::executor::block_on(async {
+                let outside = git
+                    .run(
+                        &repository,
+                        &[
+                            "-c",
+                            "user.name=outside",
+                            "-c",
+                            "user.email=outside@example.invalid",
+                            "commit-tree",
+                            "main^{tree}",
+                            "-p",
+                            "main",
+                            "-m",
+                            "outside",
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                git.run(
+                    &repository,
+                    &["update-ref", "refs/heads/main", outside.trim()],
+                )
+                .await
+                .unwrap();
+            });
+        }
+    }));
+    let (config, seen) = project.recording_config(cx);
+
+    let error = project.hand_over(config).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("run the handoff again"),
+        "{error:#}"
+    );
+    assert_eq!(project.meta(), (1, None), "not closed");
+    assert!(seen.lock().is_empty(), "not reopened");
+    assert_eq!(project.remote.lock_holder(), None);
+    let tip = project.remote.main().unwrap();
+    assert_ne!(tip, project.main);
+
+    project
+        .local
+        .repo
+        .git()
+        .run(
+            &project.local.repo.location().repository,
+            &["update-ref", "refs/heads/main", &project.main],
+        )
+        .await
+        .unwrap();
+    let (config, seen) = project.recording_config(cx);
+    let landed = landed(project.hand_over(config).await.unwrap());
+    assert_eq!(landed, tip);
+    assert_eq!(project.local_main().await, tip);
+    assert_eq!(seen.lock().clone(), vec![(LOCAL.to_string(), 2)]);
+    project.assert_handed_over(&landed);
+}
+
+// Edge (D13 plan): a handoff that landed and stopped before the close is not reported as done
+// while the remote cannot be reached: the error asks for a rerun, which closes it once the remote
+// is back.
+#[gpui::test]
+async fn an_unreachable_remote_on_a_half_finished_handoff_asks_for_a_rerun(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    let mut config = project.config(cx);
+    config.faults.crash_before_close = true;
+    assert!(project.hand_over(config).await.is_err());
+    assert_eq!(project.local.authority().system, LOCAL);
+
+    let away = project.remote.bare.with_extension("away");
+    std::fs::rename(&project.remote.bare, &away).unwrap();
+    let error = project.hand_over(project.config(cx)).await.unwrap_err();
+    assert!(
+        error.downcast_ref::<HandoffRefused>().is_none(),
+        "not a refusal: {error:#}"
+    );
+    assert!(
+        format!("{error:#}").contains("run the handoff again once the remote can be reached"),
+        "{error:#}"
+    );
+    std::fs::rename(&away, &project.remote.bare).unwrap();
+
+    let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
+    project.assert_handed_over(&landed);
+}

@@ -38,7 +38,11 @@
 //! included. A failure after the import takes the adopted owner records back out of the lanes
 //! state, and a rerun replaces (or, with no claim left, removes) the ones a crash left behind,
 //! so none outlives the claim it stood for. A landing that reports a failure though its push
-//! reached the remote main is found there and confirmed, the adoption kept. Once the change landed, the engines that adopt the remote main read handoff N+1 in the
+//! reached the remote main is found there and confirmed, the adoption kept: once the handoff
+//! ref is recorded, this machine adopts the remote main, so its main and definitions hold the
+//! change before the close and the reopen; when they cannot, the handoff stops unclosed, and a
+//! rerun (whose definitions still name github) finds the change on the remote main and resumes.
+//! Once the change landed, the engines that adopt the remote main read handoff N+1 in the
 //! definitions and stop writing ("this project was handed over (handoff N+1); this machine now
 //! follows it"); a rerun finds the landed change in the history of main (whatever landed after
 //! it) while the remote state is not closed yet, and resumes: it records the handoff ref and
@@ -50,7 +54,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_project_repo::{LandingRoute, MAIN_BRANCH, RefSwap, StateError, StateExporter};
 use bongos_project_repo_model::authority::{
-    AuthorityRecord, EngineId, GITHUB, LOCAL, LandingPath, RecordKey,
+    AuthorityRecord, EngineId, GITHUB, LOCAL, LandingPath, RecordKey, refs,
 };
 use chrono::{DateTime, Utc};
 use futures::FutureExt as _;
@@ -115,8 +119,9 @@ pub enum LocalHandoffOutcome {
 
 /// The plan of a handoff of `config`'s project to the local authority. It reads the local
 /// definitions and fetches the remote state (refusing while a lane record holds a job), and
-/// changes nothing. A project whose main ends with the landed definitions change of such a
-/// handoff from `config.remote` gets the plan of resuming it.
+/// changes nothing. A project whose main, or whose remote main while the github state is still
+/// open, ends with the landed definitions change of such a handoff from `config.remote` gets the
+/// plan of resuming it.
 pub async fn plan_to_local(config: &HandoffConfig) -> Result<LocalHandoffPlan> {
     if config.remote.trim().is_empty() {
         return Err(HandoffRefused::NoRemote.into());
@@ -127,15 +132,22 @@ pub async fn plan_to_local(config: &HandoffConfig) -> Result<LocalHandoffPlan> {
             match closed_at(config, record.handoff).await {
                 Ok(false) => return Ok(resume_plan(config, record, landed)),
                 Ok(true) => {}
-                // The remote is gone or cannot be reached: the project is local already, and
-                // nothing can be finished there.
-                Err(error) => log::warn!(
+                // The remote is gone or cannot be reached, and this machine closed (or saw
+                // closed) the github state: the project is local already, nothing left to do.
+                Err(error) if closed_here(config, record.handoff).await => log::warn!(
                     "project {}: the handoff to the local authority landed as main commit \
-                     {landed}, but whether it was finished on {} cannot be checked (run it again \
-                     once the remote can be reached if it was not): {error:#}",
+                     {landed} and was finished; {} cannot be reached: {error:#}",
                     config.repo.location().id,
                     config.remote
                 ),
+                Err(error) => {
+                    return Err(error.context(format!(
+                        "the handoff to the local authority landed as main commit {landed}, but \
+                         whether it was finished on {} cannot be checked; run the handoff again \
+                         once the remote can be reached",
+                        config.remote
+                    )));
+                }
             }
         }
         return Err(HandoffRefused::NotGithub {
@@ -165,12 +177,6 @@ pub async fn plan_to_local(config: &HandoffConfig) -> Result<LocalHandoffPlan> {
         .handoff
         .checked_add(1)
         .ok_or_else(|| anyhow!("the handoff number cannot grow past {}", record.handoff))?;
-    let remote = fetch_state(config, record.handoff).await?;
-    let running = lane_jobs(&remote, &config.engine);
-    if !running.is_empty() {
-        return Err(HandoffRefused::WorkRunning { activity: running }.into());
-    }
-    let (records, claims, not_imported) = split_remote(config, remote, record.handoff);
     let authority = AuthorityRecord {
         system: LOCAL.to_string(),
         handoff: target,
@@ -178,6 +184,18 @@ pub async fn plan_to_local(config: &HandoffConfig) -> Result<LocalHandoffPlan> {
         landing: LandingPath::default(),
         extra: record.extra.clone(),
     };
+    let remote = fetch_state(config, record.handoff).await?;
+    // A run whose landing reached the remote main though this machine's main never followed it
+    // (a lost push answer, a crash) left the remote state open at handoff N (`fetch_state`
+    // refuses a closed one): it is resumed, not landed a second time.
+    if let Some(landed) = landed_on_remote(config, &authority).await? {
+        return Ok(resume_plan(config, authority, landed));
+    }
+    let running = lane_jobs(&remote, &config.engine);
+    if !running.is_empty() {
+        return Err(HandoffRefused::WorkRunning { activity: running }.into());
+    }
+    let (records, claims, not_imported) = split_remote(config, remote, record.handoff);
     let steps = vec![
         HandoffStep::RefuseWhileWorkRuns,
         HandoffStep::HoldNewWork,
@@ -525,9 +543,10 @@ async fn under_lock(
 /// The steps under the lock: import, check the lanes again, land (with the last check under the
 /// `landing` lock), confirm. Answers the landed commit. A landing that failed is looked for on
 /// the remote main: one whose push reached it though it reported a failure is a landing, and the
-/// handoff goes on to confirm it with the adoption kept. A failure before the landing takes the
-/// adopted owner records back out of the lanes state (kept when the remote main cannot be read,
-/// a rerun replacing them or resuming with them).
+/// handoff goes on to confirm it with the adoption kept. A failure before the landing (a refusal
+/// at once, any other failure once the remote main shows no landing) takes the adopted owner
+/// records back out of the lanes state (kept when the remote main cannot be read, a rerun
+/// replacing them or resuming with them).
 async fn run(
     config: &HandoffConfig,
     store: &RemoteStore,
@@ -553,8 +572,20 @@ async fn run(
     };
     let landed = match landed {
         Ok(landed) => landed,
+        // Refused before its push: nothing reached the remote main.
+        Err(error) if error.is::<HandoffRefused>() => {
+            if let Err(undo) = undo_adoption(config, plan) {
+                log::error!(
+                    "the handoff of project {} to the local authority was refused before the \
+                     landing, and taking the adopted claims back out of the lanes state failed \
+                     (a rerun replaces them): {undo:#}",
+                    config.repo.location().id
+                );
+            }
+            return Err(error);
+        }
         Err(error) => {
-            match landed_on_remote(config, plan).await {
+            match landed_on_remote(config, &plan.authority).await {
                 Ok(Some(landed)) => {
                     log::warn!(
                         "the landing of the handoff of project {} to the local authority \
@@ -591,12 +622,12 @@ async fn run(
     Ok(landed)
 }
 
-/// The main commit that landed the definitions change of `plan` on the remote main (its push
-/// reached the remote), found in the first-parent history of the remote main as
+/// The main commit that landed the definitions change naming `authority` on the remote main
+/// (its push reached the remote), found in the first-parent history of the remote main as
 /// [`landed_to_local`] finds it; `None` when the remote main has no such landing.
 async fn landed_on_remote(
     config: &HandoffConfig,
-    plan: &LocalHandoffPlan,
+    authority: &AuthorityRecord,
 ) -> Result<Option<String>> {
     let Some(tip) = remote_main_now(config).await? else {
         return Ok(None);
@@ -612,7 +643,7 @@ async fn landed_on_remote(
         )
         .await
         .context("fetching the remote main")?;
-    Ok(landed_to_local(config, &plan.authority, &tip).await)
+    Ok(landed_to_local(config, authority, &tip).await)
 }
 
 /// Checks the lane records again, then lands the definitions change of `plan` with a landing
@@ -998,9 +1029,9 @@ fn close_body(plan: &LocalHandoffPlan) -> String {
     toml::to_string(&table).unwrap_or_default()
 }
 
-/// Records the handoff ref of the plan's target at main commit `landed`, closes the remote state
-/// at the target and reopens the project. A failure leaves the landing in place; running the
-/// handoff again resumes here.
+/// Records the handoff ref of the plan's target at main commit `landed`, brings this machine's
+/// main up to `landed` ([`follow_landing`]), closes the remote state at the target and reopens
+/// the project. A failure leaves the landing in place; running the handoff again resumes here.
 async fn confirm(
     config: &HandoffConfig,
     store: &RemoteStore,
@@ -1025,6 +1056,9 @@ async fn confirm(
     if config.faults.crash_before_close {
         return Err(Crashed.into());
     }
+    // The reopen reads this machine's definitions, so they must name the local authority
+    // before the github state is closed.
+    follow_landing(config, landed).await?;
     close(config, store, plan).await.with_context(|| {
         format!(
             "the handoff landed as main commit {landed} but closing the remote state failed; \
@@ -1040,9 +1074,77 @@ async fn confirm(
     Ok(())
 }
 
+/// Brings this machine's main and verified commit up to `landed`, the landed definitions change,
+/// by adopting the remote main (its handoff ref is recorded, so the adoption goes past it), unless
+/// they hold it already. Fails, asking for a rerun, when they still do not hold it.
+async fn follow_landing(config: &HandoffConfig, landed: &str) -> Result<()> {
+    let repository = &config.repo.location().repository;
+    let git = config.repo.git();
+    let holds = || async {
+        let verified = config.repo.shown_commit().await?.0;
+        anyhow::Ok(
+            git.is_ancestor(repository, landed, &verified).await
+                && git.is_ancestor(repository, landed, MAIN_BRANCH).await,
+        )
+    };
+    if holds().await? {
+        return Ok(());
+    }
+    let why = match config.repo.adopt_fetched_remote_main().await {
+        Ok(Some(adoption)) => format!("{adoption:?}"),
+        Ok(None) => "the project does not land on the remote here".to_string(),
+        Err(error) => format!("{error:#}"),
+    };
+    if holds().await? {
+        return Ok(());
+    }
+    bail!(
+        "the handoff landed as main commit {landed} on {}, but this machine's main could not \
+         follow it ({why}); run the handoff again to finish it",
+        config.remote
+    )
+}
+
+/// The ref of this repository that mirrors the remote's ref `reference`.
+fn mirror_ref(reference: &str) -> String {
+    format!(
+        "{}{}",
+        refs::MIRROR_PREFIX,
+        reference.strip_prefix(refs::PREFIX).unwrap_or(reference)
+    )
+}
+
+/// Whether this repository's copy of the remote meta record (as last fetched, or as this
+/// machine's close wrote it) is closed at `target` or later: the handoff was finished.
+async fn closed_here(config: &HandoffConfig, target: u64) -> bool {
+    let store = target_store(config, target.saturating_sub(1));
+    let inner = &store.inner;
+    let Ok(commit) = inner
+        .config
+        .git
+        .rev_parse(
+            &inner.config.directory,
+            &mirror_ref(&RecordKey::Meta.ref_name()),
+        )
+        .await
+    else {
+        return false;
+    };
+    match inner.load(&[commit]).await {
+        Ok(mut records) => records.pop().flatten().is_some_and(|record| {
+            closed_marker(&record.body).is_some_and(|closed| closed >= target)
+        }),
+        Err(error) => {
+            log::warn!("reading this repository's copy of the remote meta record: {error}");
+            false
+        }
+    }
+}
+
 /// Writes the meta record closed at the plan's target (unless it is closed there already),
 /// leased at what the remote holds, so every write leasing the old meta record fails and every
-/// later read of it refuses the old handoff.
+/// later read of it refuses the old handoff. This repository's copy of the meta record follows,
+/// so a later run knows the handoff was finished while the remote cannot be reached.
 async fn close(config: &HandoffConfig, store: &RemoteStore, plan: &LocalHandoffPlan) -> Result<()> {
     let inner = &store.inner;
     let remote = inner.fetch().await?;
@@ -1066,10 +1168,22 @@ async fn close(config: &HandoffConfig, store: &RemoteStore, plan: &LocalHandoffP
         config,
         store,
         &[RefSwap {
-            reference,
-            new: Some(commit),
+            reference: reference.clone(),
+            new: Some(commit.clone()),
             expected,
         }],
     )
-    .await
+    .await?;
+    if let Err(error) = inner
+        .config
+        .git
+        .run(
+            &inner.config.directory,
+            &["update-ref", &mirror_ref(&reference), &commit],
+        )
+        .await
+    {
+        log::warn!("recording the closed meta record in this repository: {error:#}");
+    }
+    Ok(())
 }

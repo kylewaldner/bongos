@@ -160,6 +160,8 @@ struct TestHooks {
     before_push: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The answers of the next pushes, made instead of pushing.
     failures: Vec<StateError>,
+    /// The answers of the next pushes that reach the remote, made instead of their success.
+    lost_answers: Vec<StateError>,
     /// The answers of the next releases of the lock, made instead of releasing.
     release_failures: Vec<StateError>,
     /// Told each time a release of the lock has ended, released or not.
@@ -188,6 +190,12 @@ impl LockLanding {
     #[cfg(test)]
     pub(crate) fn fail_next_push(&self, error: StateError) {
         self.inner.hooks.lock().failures.push(error);
+    }
+
+    /// Answers `error` to the next push that reaches the remote, as when its answer is lost.
+    #[cfg(test)]
+    pub(crate) fn lose_next_push_answer(&self, error: StateError) {
+        self.inner.hooks.lock().lost_answers.push(error);
     }
 
     /// Answers `error` to the next release of the lock instead of releasing it.
@@ -428,7 +436,19 @@ impl Inner {
             )
             .await;
         match pushed {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                #[cfg(test)]
+                {
+                    let lost = {
+                        let mut hooks = self.hooks.lock();
+                        (!hooks.lost_answers.is_empty()).then(|| hooks.lost_answers.remove(0))
+                    };
+                    if let Some(lost) = lost {
+                        return Err(lost);
+                    }
+                }
+                Ok(())
+            }
             Err(PushFailure::Other(text)) => {
                 // A failure git did not name as a lost lease still is one when the main no
                 // longer holds what the push expected.
