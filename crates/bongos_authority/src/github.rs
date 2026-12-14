@@ -315,6 +315,11 @@ impl GithubAuthority {
         &self.store
     }
 
+    /// The shared locks of the remote, for listing and breaking them.
+    pub fn remote_locks(&self) -> &RemoteLocks {
+        &self.locks
+    }
+
     /// The name of the remote the project's state lives on, if one is named.
     pub fn remote_name(&self) -> Option<&str> {
         self.remote()

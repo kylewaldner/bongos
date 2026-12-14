@@ -1,18 +1,28 @@
-//! The handlers of `project: authority` and `project: refresh from remote`, and the stubs of
+//! The handlers of `project: authority`, `project: refresh from remote`,
 //! `project: hand over authority` and `project: break lock`. The four actions are hidden from
-//! the command palette and refuse while `project_authority.enabled` is off.
+//! the command palette and refuse while `project_authority.enabled` is off. The text and the
+//! decisions of the last two are in `bongos_authority::commands`; a prefix argument makes
+//! `hand over authority` a dry run and makes `break lock` offer every lock, not only the
+//! expired ones.
 
 use std::any::TypeId;
 use std::sync::Arc;
 
+use bongos_authority::commands::{
+    self, Broke, Executed, Handoffs, LockSource, Prepared, RealHandoffs,
+};
 use bongos_authority::engine_id;
+use bongos_authority::github::GithubAuthority;
+use bongos_authority::handoff::HandoffConfig;
+use bongos_authority::locks::{LockView, RemoteLocks};
 use bongos_authority::view::{
     self, AttentionSink, Facts, LOCAL, OpenedView, ViewSystem as _, post_needs_you,
 };
+use bongos_emacs::prefix_arg::{self, Meaning};
 use bongos_project_repo::{AuthoritySettings, AuthoritySystem, ProjectRepo};
 use bongos_work_model::PersonAtKeyboard;
 use bongos_workflow_model::Attention;
-use gpui::{AppContext as _, Context, Window};
+use gpui::{Action as _, App, AppContext as _, Context, Window};
 use parking_lot::Mutex;
 use settings::Settings as _;
 use util::ResultExt as _;
@@ -54,16 +64,29 @@ pub fn register(workspace: &mut Workspace) {
                 refresh_from_remote(w, window, cx)
             }
         })
-        .register_action(|w, _: &project::HandOverAuthority, _, cx| {
+        .register_action(|w, _: &project::HandOverAuthority, window, cx| {
+            let dry_run = prefix_arg::take(window, cx).is_some();
             if guarded(w, cx) {
-                not_yet(w, "Hand over authority", cx)
+                hand_over_authority(dry_run, w, window, cx)
             }
         })
-        .register_action(|w, _: &project::BreakLock, _, cx| {
+        .register_action(|w, _: &project::BreakLock, window, cx| {
+            let all = prefix_arg::take(window, cx).is_some();
             if guarded(w, cx) {
-                not_yet(w, "Break lock", cx)
+                break_lock(all, w, window, cx)
             }
         });
+}
+
+/// Declares that the handlers of `project: hand over authority` and `project: break lock` read
+/// the prefix argument.
+pub fn init(cx: &mut App) {
+    for name in [
+        project::HandOverAuthority::name_for_type(),
+        project::BreakLock::name_for_type(),
+    ] {
+        prefix_arg::declare(cx, name, Meaning::Reads);
+    }
 }
 
 /// Whether the action may go on; otherwise a toast says why.
@@ -73,14 +96,6 @@ fn guarded(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
     }
     show_toast(workspace, OFF.to_string(), cx);
     false
-}
-
-fn not_yet(workspace: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
-    show_toast(
-        workspace,
-        format!("{name} is not available in this build yet"),
-        cx,
-    );
 }
 
 /// The authority system of `repo`, opened now when it is not yet.
@@ -226,4 +241,255 @@ fn refresh_from_remote(
         })
         .detach();
     });
+}
+
+/// Opens `text` in a read-only buffer and says its first line in a toast.
+fn show_text(
+    workspace: &mut Workspace,
+    title: &'static str,
+    text: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let first = text.lines().next().unwrap_or_default().to_string();
+    open_read_only(workspace, title, text, window, cx);
+    show_toast(workspace, first, cx);
+}
+
+/// What a background step says in the workspace when it is done.
+fn say(
+    workspace: &gpui::WeakEntity<Workspace>,
+    message: String,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    workspace
+        .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+        .log_err();
+}
+
+fn hand_over_authority(
+    dry_run: bool,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    with_repo(workspace, window, cx, move |repo, _, window, cx| {
+        let settings = AuthoritySettings::get_global(cx).clone();
+        let executor = cx.background_executor().clone();
+        let opening = {
+            let repo = repo.clone();
+            let settings = settings.clone();
+            cx.background_spawn(async move {
+                let system = open_system(&repo, &settings)?;
+                let record = system.record();
+                anyhow::Ok((record.system.clone(), record.remote.clone()))
+            })
+        };
+        cx.spawn_in(window, async move |workspace, cx| {
+            let (system, remote) = match opening.await {
+                Ok(opened) => opened,
+                Err(error) => {
+                    say(&workspace, format!("Hand over authority: {error:#}"), cx);
+                    return;
+                }
+            };
+            let Some(direction) = commands::Direction::from_system(&system) else {
+                say(
+                    &workspace,
+                    format!("Hand over authority: the authority `{system}` has no handoff"),
+                    cx,
+                );
+                return;
+            };
+            let remote = remote
+                .filter(|remote| !remote.trim().is_empty())
+                .or_else(|| repo.location().remote.clone())
+                .unwrap_or_else(|| "origin".to_string());
+            let engine = match this_engine() {
+                Ok(engine) => engine,
+                Err(error) => {
+                    say(&workspace, format!("Hand over authority: {error:#}"), cx);
+                    return;
+                }
+            };
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    let label = format!("Hand over authority to {}", direction.target_system());
+                    modals::pick(
+                        workspace,
+                        "Hand over authority to",
+                        vec![direction.target_system().to_string()],
+                        0,
+                        Box::new(move |_, _, window, cx| {
+                            let config =
+                                HandoffConfig::new(repo, engine, remote, executor, settings);
+                            let person = PersonAtKeyboard::from_action(window, cx);
+                            let handoffs: Arc<dyn Handoffs> =
+                                Arc::new(RealHandoffs::new(config, system, now(), Some(person)));
+                            plan_hand_over(handoffs, dry_run, label, window, cx);
+                        }),
+                        window,
+                        cx,
+                    );
+                })
+                .log_err();
+        })
+        .detach();
+    });
+}
+
+/// Plans the handoff, shows the plan or the refusal, and for a real run asks to confirm.
+fn plan_hand_over(
+    handoffs: Arc<dyn Handoffs>,
+    dry_run: bool,
+    label: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let planning = {
+        let handoffs = handoffs.clone();
+        cx.background_spawn(async move { commands::prepare(handoffs.as_ref(), dry_run).await })
+    };
+    cx.spawn_in(window, async move |workspace, cx| {
+        let prepared = planning.await;
+        workspace
+            .update_in(cx, |workspace, window, cx| match prepared {
+                Prepared::Stopped(text) | Prepared::DryRun(text) => {
+                    show_text(workspace, "Hand over authority", text, window, cx)
+                }
+                Prepared::Confirm { plan, .. } => {
+                    open_read_only(workspace, "Hand over authority", plan, window, cx);
+                    modals::pick(
+                        workspace,
+                        format!("{label}?"),
+                        vec!["Confirm".to_string(), "Cancel".to_string()],
+                        1,
+                        Box::new(move |choice, _, window, cx| {
+                            run_hand_over(handoffs, choice == 0, window, cx)
+                        }),
+                        window,
+                        cx,
+                    );
+                }
+            })
+            .log_err();
+    })
+    .detach();
+}
+
+/// Runs the handoff once confirmed and shows the progress list or why it stopped.
+fn run_hand_over(
+    handoffs: Arc<dyn Handoffs>,
+    confirmed: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !confirmed {
+        return;
+    }
+    let running =
+        cx.background_spawn(async move { commands::execute(handoffs.as_ref(), confirmed).await });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let text = match running.await {
+            Executed::Declined => return,
+            Executed::Stopped(text) | Executed::Done(text) => text,
+        };
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                show_text(workspace, "Hand over authority", text, window, cx)
+            })
+            .log_err();
+    })
+    .detach();
+}
+
+fn break_lock(
+    all: bool,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    with_repo(workspace, window, cx, move |repo, _, window, cx| {
+        let settings = AuthoritySettings::get_global(cx).clone();
+        let listing = cx.background_spawn(async move {
+            let system = open_system(&repo, &settings)?;
+            let Some(github) = system
+                .as_any()
+                .and_then(|any| any.downcast_ref::<GithubAuthority>())
+            else {
+                anyhow::bail!(
+                    "there are no locks under the {} authority",
+                    system.record().system
+                );
+            };
+            let locks = github.remote_locks().clone();
+            let views = LockSource::views(&locks).await?;
+            anyhow::Ok((locks, views))
+        });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let (locks, views) = match listing.await {
+                Ok(listed) => listed,
+                Err(error) => {
+                    say(&workspace, format!("Break lock: {error:#}"), cx);
+                    return;
+                }
+            };
+            let held = views.len();
+            let offered = commands::offered(views, all);
+            if offered.is_empty() {
+                say(&workspace, commands::no_locks_text(all, held), cx);
+                return;
+            }
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    choose_lock(locks, offered, workspace, window, cx)
+                })
+                .log_err();
+        })
+        .detach();
+    });
+}
+
+fn choose_lock(
+    locks: RemoteLocks,
+    offered: Vec<LockView>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let labels = offered.iter().map(commands::lock_label).collect();
+    modals::pick(
+        workspace,
+        "Break lock",
+        labels,
+        0,
+        Box::new(move |index, workspace, window, cx| {
+            let Some(view) = offered.into_iter().nth(index) else {
+                return;
+            };
+            let question = format!("Break lock? {}", commands::lock_label(&view));
+            modals::pick(
+                workspace,
+                question,
+                vec!["Break it".to_string(), "Cancel".to_string()],
+                1,
+                Box::new(move |choice, _, window, cx| {
+                    let broken = cx.background_spawn(async move {
+                        commands::break_confirmed(&locks, &view, choice == 0).await
+                    });
+                    cx.spawn_in(window, async move |workspace, cx| match broken.await {
+                        Broke::Declined => {}
+                        Broke::Broken(text) | Broke::Contention(text) | Broke::Failed(text) => {
+                            say(&workspace, text, cx)
+                        }
+                    })
+                    .detach();
+                }),
+                window,
+                cx,
+            );
+        }),
+        window,
+        cx,
+    );
 }
