@@ -80,10 +80,8 @@ pub fn save_will_change(count: usize) -> String {
 }
 
 /// The settings whose change takes effect after a restart, with their labels.
-pub(crate) fn restart_settings() -> Vec<(SettingPath, String)> {
-    let defaults =
-        serde_json_lenient::from_str(&settings::default_settings()).unwrap_or(Value::Null);
-    rows(&crate::view::real_schema(), &defaults)
+pub(crate) fn restart_settings(schema: &Value, defaults: &Value) -> Vec<(SettingPath, String)> {
+    rows(schema, defaults)
         .into_iter()
         .filter(|spec| spec.meta.restart)
         .map(|spec| (spec.path, spec.label))
@@ -91,13 +89,22 @@ pub(crate) fn restart_settings() -> Vec<(SettingPath, String)> {
 }
 
 /// Saves the staged edits of `file`.
-pub(crate) fn save(file: &Entity<EditorFile>, fs: Arc<dyn Fs>, cx: &mut App) {
-    file.update(cx, |file, cx| file.save(fs, cx).detach());
+pub(crate) fn save(
+    file: &Entity<EditorFile>,
+    fs: Arc<dyn Fs>,
+    restart: Vec<(SettingPath, String)>,
+    cx: &mut App,
+) {
+    file.update(cx, |file, cx| file.save(fs, restart, cx).detach());
 }
 
 /// Applies the staged edits of `file`, or loads the file when none are staged.
-pub(crate) fn apply(file: &Entity<EditorFile>, fs: Arc<dyn Fs>, cx: &mut App) {
-    let restart = restart_settings();
+pub(crate) fn apply(
+    file: &Entity<EditorFile>,
+    fs: Arc<dyn Fs>,
+    restart: Vec<(SettingPath, String)>,
+    cx: &mut App,
+) {
     file.update(cx, |file, cx| file.apply(fs, restart, cx).detach());
 }
 
@@ -122,28 +129,32 @@ pub(crate) fn render_header(
     file: &Entity<EditorFile>,
     fs: &Arc<dyn Fs>,
     workspace: &WeakEntity<Workspace>,
+    restart: &[(SettingPath, String)],
     cx: &mut App,
 ) -> AnyElement {
     let colors = cx.theme().colors().clone();
     let model = HeaderModel::of(file.read(cx), cx);
     let has_staged = !file.read(cx).draft.staged.is_empty();
+    let busy = file.read(cx).is_busy();
+    let read_only = model.read_only.is_some();
+    let restart = restart.to_vec();
 
     let buttons = h_flex()
         .gap_2()
         .child(
             Button::new("settings-save", SAVE_TEXT)
-                .disabled(!has_staged || model.read_only.is_some())
+                .disabled(!has_staged || read_only || busy)
                 .on_click({
-                    let (file, fs) = (file.clone(), fs.clone());
-                    move |_, _, cx| save(&file, fs.clone(), cx)
+                    let (file, fs, restart) = (file.clone(), fs.clone(), restart.clone());
+                    move |_, _, cx| save(&file, fs.clone(), restart.clone(), cx)
                 }),
         )
         .child(
             Button::new("settings-apply", APPLY_TEXT)
-                .disabled(model.read_only.is_some() && has_staged)
+                .disabled(read_only || busy)
                 .on_click({
                     let (file, fs) = (file.clone(), fs.clone());
-                    move |_, _, cx| apply(&file, fs.clone(), cx)
+                    move |_, _, cx| apply(&file, fs.clone(), restart.clone(), cx)
                 }),
         )
         .child(

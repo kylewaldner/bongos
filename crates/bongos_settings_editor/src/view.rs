@@ -241,6 +241,7 @@ pub struct SettingsEditorView {
     workspace: WeakEntity<Workspace>,
     schema: Value,
     defaults: Value,
+    restart: Vec<(bongos_settings_model::SettingPath, String)>,
     _file_changed: Subscription,
 }
 
@@ -255,20 +256,28 @@ impl SettingsEditorView {
         reload.detach();
         let defaults =
             serde_json_lenient::from_str(&settings::default_settings()).unwrap_or(Value::Null);
+        let schema = real_schema();
+        let restart = header::restart_settings(&schema, &defaults);
         Self {
             focus_handle: cx.focus_handle(),
             _file_changed: cx.observe(&file, |_, _, cx| cx.notify()),
             file,
             fs,
             workspace: workspace.weak_handle(),
-            schema: real_schema(),
+            schema,
             defaults,
+            restart,
         }
     }
 
     /// The file this editor shows, shared with every editor of it.
     pub fn file(&self) -> &Entity<EditorFile> {
         &self.file
+    }
+
+    /// The settings whose change takes effect after a restart.
+    pub(crate) fn restart_settings(&self) -> Vec<(bongos_settings_model::SettingPath, String)> {
+        self.restart.clone()
     }
 
     /// What the header shows now.
@@ -308,6 +317,7 @@ impl Render for SettingsEditorView {
                 &self.file,
                 &self.fs,
                 &self.workspace,
+                &self.restart,
                 cx,
             ));
         for section in model.sections {

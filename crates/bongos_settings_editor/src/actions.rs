@@ -80,8 +80,8 @@ pub(crate) fn register(workspace: &mut Workspace) {
         if say_off(workspace, cx) {
             return;
         }
-        if let Some((file, fs)) = focused_editor(workspace, cx) {
-            crate::header::save(&file, fs, cx);
+        if let Some((file, fs, restart)) = focused_editor(workspace, cx) {
+            crate::header::save(&file, fs, restart, cx);
         }
     });
     workspace.register_action(|workspace, _: &zed_actions::settings::Apply, _, cx| {
@@ -90,7 +90,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
         }
         let fs = workspace.project().read(cx).fs().clone();
         match focused_editor(workspace, cx) {
-            Some((file, fs)) => crate::header::apply(&file, fs, cx),
+            Some((file, fs, restart)) => crate::header::apply(&file, fs, restart, cx),
             None => crate::header::load_file(fs, cx),
         }
     });
@@ -98,7 +98,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
         if say_off(workspace, cx) {
             return;
         }
-        if let Some((file, _)) = focused_editor(workspace, cx) {
+        if let Some((file, _, _)) = focused_editor(workspace, cx) {
             crate::header::revert(&file, cx);
         }
     });
@@ -108,10 +108,15 @@ pub(crate) fn register(workspace: &mut Workspace) {
 fn focused_editor(
     workspace: &Workspace,
     cx: &App,
-) -> Option<(Entity<crate::EditorFile>, Arc<dyn Fs>)> {
+) -> Option<(
+    Entity<crate::EditorFile>,
+    Arc<dyn Fs>,
+    Vec<(bongos_settings_model::SettingPath, String)>,
+)> {
     let view = workspace.active_item_as::<crate::SettingsEditorView>(cx)?;
     let fs = workspace.project().read(cx).fs().clone();
-    Some((view.read(cx).file().clone(), fs))
+    let view = view.read(cx);
+    Some((view.file().clone(), fs, view.restart_settings()))
 }
 
 /// Shows the off toast and returns true while `settings_editor.enabled` is false.

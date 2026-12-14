@@ -145,6 +145,13 @@ fn held(cx: &mut VisualTestContext) -> bool {
     cx.update(|_, cx| cx.global::<SettingsStore>().held_user_text().is_some())
 }
 
+fn restart_of(
+    view: &Entity<SettingsEditorView>,
+    cx: &mut VisualTestContext,
+) -> Vec<(SettingPath, String)> {
+    view.read_with(cx, |view, _| view.restart_settings())
+}
+
 fn stage_right(file: &Entity<EditorFile>, cx: &mut VisualTestContext) {
     stage(file, &["tabs", "close_position"], json!("right"), cx);
 }
@@ -236,8 +243,8 @@ async fn apply_after_save_loads_the_saved_text(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn apply_names_the_settings_that_need_a_restart(cx: &mut TestAppContext) {
     let (fs, workspace, cx) = harness(Some(BASE), cx).await;
-    let (_view, file) = open_editor(&workspace, cx);
-    let restart = crate::header::restart_settings();
+    let (view, file) = open_editor(&workspace, cx);
+    let restart = restart_of(&view, cx);
     let (restart_path, label) = restart
         .iter()
         .find(|(path, _)| path == &path_of("window_decorations"))
@@ -374,17 +381,141 @@ async fn an_edit_equal_to_the_base_or_the_last_written_text_is_ignored(cx: &mut 
     assert_eq!(staged_count(&file, cx), 1);
     assert_eq!(base_of(&file, cx), BASE);
 
-    // Equal to the last written text, after the base moved on.
+    // The echo of our own write changes nothing.
     dispatch("settings::Save", cx);
     let saved = disk(&fs);
-    file.update(cx, |file, cx| file.revert(cx));
+    assert_eq!(base_of(&file, cx), saved);
+    assert_eq!(header(&file, cx).outside_notice, None);
+    assert_eq!(staged_count(&file, cx), 0);
+}
+
+#[gpui::test]
+async fn a_later_edit_back_to_the_saved_text_is_an_outside_edit(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    stage_right(&file, cx);
+    dispatch("settings::Save", cx);
+    let saved = disk(&fs);
+
     write_outside(&fs, OUTSIDE, cx).await;
     assert_eq!(base_of(&file, cx), OUTSIDE);
+    write_outside(&fs, &saved, cx).await;
+    assert_eq!(base_of(&file, cx), saved);
+
+    // With an edit staged it asks instead.
     stage(&file, &["tabs", "git_status"], json!(false), cx);
+    write_outside(&fs, OUTSIDE, cx).await;
+    assert_eq!(
+        header(&file, cx).outside_notice.as_deref(),
+        Some(OUTSIDE_NOTICE)
+    );
+    // The file going back to the base makes the pending choice moot.
     write_outside(&fs, &saved, cx).await;
     assert_eq!(header(&file, cx).outside_notice, None);
-    assert_eq!(base_of(&file, cx), OUTSIDE);
+    file.update(cx, |file, cx| file.reload_outside(cx));
+    assert_eq!(base_of(&file, cx), saved);
     assert_eq!(staged_count(&file, cx), 1);
+}
+
+#[gpui::test]
+async fn edits_staged_while_a_write_is_in_flight_are_kept(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    stage_right(&file, cx);
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
+    assert!(file.read_with(cx, |file, _| file.is_busy()));
+    stage(&file, &["tabs", "git_status"], json!(true), cx);
+    // A second Save while busy does nothing.
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
+    settle(cx);
+
+    assert!(!file.read_with(cx, |file, _| file.is_busy()));
+    assert_eq!(staged_count(&file, cx), 1);
+    assert!(disk(&fs).contains(r#""close_position": "right""#));
+    assert!(!disk(&fs).contains("git_status"));
+    assert_eq!(base_of(&file, cx), disk(&fs));
+    assert_eq!(header(&file, cx).status[0], "1 unsaved change");
+
+    dispatch("settings::Save", cx);
+    let written: Value = serde_json_lenient::from_str(&disk(&fs)).unwrap();
+    assert_eq!(written["tabs"]["git_status"], json!(true));
+    assert_eq!(staged_count(&file, cx), 0);
+}
+
+/// Starts a Save and, before it reports back, notes an outside edit to `text`.
+fn save_with_outside(
+    file: &Entity<EditorFile>,
+    fs: &Arc<FakeFs>,
+    text: &str,
+    cx: &mut VisualTestContext,
+) {
+    let fs: Arc<dyn fs::Fs> = fs.clone();
+    file.update(cx, |file, cx| {
+        file.save(fs, Vec::new(), cx).detach();
+        file.outside = Some(crate::OutsideChange {
+            text: text.to_string(),
+        });
+    });
+}
+
+#[gpui::test]
+async fn an_outside_edit_seen_during_a_write_is_not_lost(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    stage_right(&file, cx);
+    save_with_outside(&file, &fs, OUTSIDE, cx);
+    settle(cx);
+
+    // Nothing staged: the file's text is the base.
+    assert_eq!(base_of(&file, cx), OUTSIDE);
+    assert_eq!(header(&file, cx).outside_notice, None);
+
+    // With an edit staged during the write the choice stays pending.
+    write_outside(&fs, OUTSIDE, cx).await;
+    stage(&file, &["tabs", "git_status"], json!(false), cx);
+    save_with_outside(&file, &fs, BASE, cx);
+    stage(&file, &["ui_font_size"], json!(15), cx);
+    settle(cx);
+    assert_eq!(
+        header(&file, cx).outside_notice.as_deref(),
+        Some(OUTSIDE_NOTICE)
+    );
+    assert_eq!(base_of(&file, cx), disk(&fs));
+    assert_eq!(staged_count(&file, cx), 1);
+}
+
+#[gpui::test]
+async fn apply_after_a_save_still_names_the_restart_settings(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (view, file) = open_editor(&workspace, cx);
+    let restart = restart_of(&view, cx);
+    stage(&file, &["window_decorations"], json!("server"), cx);
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), restart.clone(), cx));
+    settle(cx);
+    assert!(held(cx));
+    assert!(
+        !header(&file, cx)
+            .status
+            .iter()
+            .any(|line| line.contains("restart"))
+    );
+
+    cx.update(|_, cx| crate::header::apply(&file, fs.clone(), restart, cx));
+    settle(cx);
+
+    assert!(!held(cx));
+    let status = header(&file, cx).status;
+    assert!(
+        status
+            .iter()
+            .any(|line| line.contains("Window decorations") && line.contains("restart")),
+        "{status:?}"
+    );
+
+    // Once named, a later Apply says plain "Applied".
+    cx.update(|_, cx| crate::header::apply(&file, fs.clone(), Vec::new(), cx));
+    settle(cx);
+    assert_eq!(header(&file, cx).status, [crate::editor_file::APPLIED]);
 }
 
 #[gpui::test]
@@ -406,7 +537,7 @@ async fn a_write_error_keeps_the_staged_edits_and_the_base(cx: &mut TestAppConte
     .unwrap();
     fs.insert_file(&config_dir, b"blocker".to_vec()).await;
 
-    cx.update(|_, cx| crate::header::save(&file, fs.clone(), cx));
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
     settle(cx);
 
     let shown = header(&file, cx);
@@ -430,13 +561,23 @@ async fn a_file_that_does_not_parse_is_read_only_and_never_written(cx: &mut Test
     assert_eq!(base_of(&file, cx), broken);
     assert!(header(&file, cx).read_only.is_some());
     stage_right(&file, cx);
-    cx.update(|_, cx| crate::header::save(&file, fs.clone(), cx));
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
     settle(cx);
-    cx.update(|_, cx| crate::header::apply(&file, fs.clone(), cx));
+    cx.update(|_, cx| crate::header::apply(&file, fs.clone(), Vec::new(), cx));
     settle(cx);
     assert_eq!(disk(&fs), broken, "neither Save nor Apply wrote the file");
     assert_eq!(staged_count(&file, cx), 1);
     assert!(!held(cx));
+    file.update(cx, |file, cx| file.revert(cx));
+    cx.update(|_, cx| crate::header::apply(&file, fs.clone(), Vec::new(), cx));
+    settle(cx);
+    assert!(
+        !header(&file, cx)
+            .status
+            .contains(&crate::editor_file::APPLIED.to_string()),
+        "Apply on an unreadable file says nothing"
+    );
+    stage_right(&file, cx);
     assert_eq!(crate::OPEN_FILE_TEXT, "Open settings file");
 
     // Fixing the file by hand with edits staged asks what to do with them.
@@ -454,7 +595,7 @@ async fn save_with_no_file_creates_it_with_only_the_staged_keys(cx: &mut TestApp
     assert!(fs.read_file_sync(settings_path()).is_err());
     stage_right(&file, cx);
 
-    cx.update(|_, cx| crate::header::save(&file, fs.clone(), cx));
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
     settle(cx);
 
     let written: Value = serde_json_lenient::from_str(&disk(&fs)).unwrap();

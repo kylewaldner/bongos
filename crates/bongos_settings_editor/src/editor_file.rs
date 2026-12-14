@@ -40,6 +40,9 @@ pub struct EditorFile {
     /// What the last Apply did, for the header.
     pub(crate) note: Option<String>,
     busy: bool,
+    /// Labels of the restart settings written under the hold, which a later Apply that only
+    /// loads still has to name.
+    held_restart: Vec<String>,
     _store_changed: Subscription,
 }
 
@@ -60,6 +63,7 @@ impl EditorFile {
             write_error: None,
             note: None,
             busy: false,
+            held_restart: Vec::new(),
             _store_changed: cx.observe_global::<SettingsStore>(|file: &mut EditorFile, cx| {
                 file.store_changed(cx)
             }),
@@ -127,11 +131,22 @@ impl EditorFile {
             .map(|error| format!("The settings file does not parse: {error}"))
     }
 
+    /// Whether a write is in flight.
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     /// Looks at the text the store last observed in the settings file.
     fn store_changed(&mut self, cx: &mut Context<Self>) {
         if !self.loaded || self.path.as_path() != paths::settings_file().as_path() {
             cx.notify();
             return;
+        }
+        if cx
+            .try_global::<SettingsStore>()
+            .is_some_and(|store| store.held_user_text().is_none())
+        {
+            self.held_restart.clear();
         }
         let observed = cx
             .try_global::<SettingsStore>()
@@ -148,7 +163,13 @@ impl EditorFile {
 
     /// A text the file holds that the editor did not write.
     fn see_text(&mut self, text: String) {
-        if text == self.draft.base || self.last_written.as_deref() == Some(text.as_str()) {
+        if self.last_written.as_deref() == Some(text.as_str()) {
+            // The echo of our own write, seen once.
+            self.last_written = None;
+            return;
+        }
+        if text == self.draft.base {
+            self.outside = None;
             return;
         }
         if self.draft.staged.is_empty() {
@@ -197,8 +218,13 @@ impl EditorFile {
     }
 
     /// Writes the staged edits to the file and leaves the store as it is.
-    pub fn save(&mut self, fs: Arc<dyn Fs>, cx: &mut Context<Self>) -> Task<()> {
-        self.write(fs, WriteMode::Hold, Vec::new(), cx)
+    pub fn save(
+        &mut self,
+        fs: Arc<dyn Fs>,
+        restart: Vec<(SettingPath, String)>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        self.write(fs, WriteMode::Hold, restart, cx)
     }
 
     /// Writes the staged edits to the file and loads it, or only loads it when nothing is
@@ -212,6 +238,10 @@ impl EditorFile {
         if !self.draft.staged.is_empty() {
             return self.write(fs, WriteMode::Load, restart, cx);
         }
+        if self.busy || self.read_only_problem().is_some() {
+            return Task::ready(());
+        }
+        let held_labels = self.held_restart.clone();
         let rx = cx.global::<SettingsStore>().apply_user_file(fs);
         cx.spawn(async move |this, cx| {
             let result = rx.await;
@@ -219,7 +249,12 @@ impl EditorFile {
                 match result {
                     Ok(Ok(())) => {
                         file.write_error = None;
-                        file.note = Some(APPLIED.to_string());
+                        file.held_restart.clear();
+                        file.note = Some(if held_labels.is_empty() {
+                            APPLIED.to_string()
+                        } else {
+                            restart_note(&held_labels)
+                        });
                     }
                     Ok(Err(error)) => file.write_error = Some(format!("{error:#}")),
                     Err(_) => file.write_error = Some("the settings were not applied".into()),
@@ -253,9 +288,10 @@ impl EditorFile {
                 return Task::ready(());
             }
         };
-        let restart_labels: Vec<String> = restart
+        let snapshot = self.draft.staged.clone();
+        let mut restart_labels: Vec<String> = restart
             .into_iter()
-            .filter(|(path, _)| self.draft.staged.contains_key(path))
+            .filter(|(path, _)| snapshot.contains_key(path))
             .map(|(_, label)| label)
             .collect();
         let rx = cx.global::<SettingsStore>().write_user_text(
@@ -276,10 +312,29 @@ impl EditorFile {
                 file.busy = false;
                 match result {
                     Ok(Ok(WriteOutcome::Written)) => {
+                        let outside = file.outside.take();
                         file.draft.base = rendered;
-                        file.draft.staged.clear();
+                        // Edits staged while the write was in flight stay staged.
+                        file.draft
+                            .staged
+                            .retain(|path, staged| snapshot.get(path) != Some(staged));
                         file.kept_mine = false;
-                        file.outside = None;
+                        if let Some(change) = outside {
+                            file.see_text(change.text);
+                        }
+                        if mode == WriteMode::Hold {
+                            for label in restart_labels.drain(..) {
+                                if !file.held_restart.contains(&label) {
+                                    file.held_restart.push(label);
+                                }
+                            }
+                        } else {
+                            for label in std::mem::take(&mut file.held_restart) {
+                                if !restart_labels.contains(&label) {
+                                    restart_labels.push(label);
+                                }
+                            }
+                        }
                         if mode == WriteMode::Load {
                             file.note = Some(if restart_labels.is_empty() {
                                 APPLIED.to_string()
