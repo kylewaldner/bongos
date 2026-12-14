@@ -1,22 +1,24 @@
-//! The settings editor view: every setting as a row, read-only. The text of each row comes from
+//! The settings editor view: every setting as a row with its control. The text of each row comes from
 //! [`view_model`], a pure function of the schema, the defaults and the staged file, so tests can
 //! assert it without drawing anything.
 
 use std::collections::BTreeMap;
 
 use bongos_settings_model::{
-    DefaultShown, Draft, Problem, ProblemKind, RowSpec, SettingPath, problems, rows,
+    Control, DefaultShown, Draft, Problem, ProblemKind, RowSpec, SettingPath, Staged, problems,
+    rows,
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
 use serde_json::Value;
 use settings::{SettingsJsonSchemaParams, SettingsStore};
-use ui::{Color, Label, LabelCommon as _, LabelSize, prelude::*};
+use ui::{Button, Clickable as _, Color, Label, LabelCommon as _, LabelSize, prelude::*};
 use workspace::Workspace;
 use workspace::item::Item;
 
+use crate::controls;
 use crate::editor_file::EditorFile;
 
 /// The tab title.
@@ -29,8 +31,19 @@ pub const DEFAULT_TEXT: &str = "default";
 pub const UNKNOWN_KEYS_TITLE: &str = "Unknown keys";
 
 /// What one row shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RowDisplay {
+    pub path: SettingPath,
+    pub control: Control,
+    /// The value the control shows: staged, else the file's, else none. A row with a problem
+    /// holds the file's raw value here until the user changes it.
+    pub current: Option<Value>,
+    /// Whether an edit is staged for the row.
+    pub modified: bool,
+    /// Whether "Reset to default" is offered.
+    pub can_reset: bool,
+    /// Whether a change needs a restart to take effect.
+    pub restart: bool,
     pub label: String,
     pub description: String,
     /// The value in the file as JSON text, or none when the file does not set the row.
@@ -61,18 +74,28 @@ impl RowDisplay {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SectionDisplay {
     pub title: String,
     pub rows: Vec<RowDisplay>,
 }
 
 /// Everything the view shows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ViewModel {
     pub sections: Vec<SectionDisplay>,
     /// Keys of the file the schema does not know, as `path: raw value`.
     pub unknown_keys: Vec<String>,
+    /// The same keys with their paths, and whether a removal is staged.
+    pub unknown_entries: Vec<UnknownKeyDisplay>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownKeyDisplay {
+    pub path: SettingPath,
+    pub text: String,
+    /// Whether the user clicked Remove and the removal waits to be written.
+    pub removed: bool,
 }
 
 impl ViewModel {
@@ -104,14 +127,20 @@ pub fn view_model(schema: &Value, defaults: &Value, draft: &Draft) -> ViewModel 
             }),
         }
     }
-    let unknown_keys = found
+    let unknown_entries: Vec<UnknownKeyDisplay> = found
         .iter()
         .filter(|problem| problem.kind == ProblemKind::UnknownKey)
-        .map(|problem| format!("{}: {}", problem.path, problem.raw))
+        .map(|problem| UnknownKeyDisplay {
+            path: problem.path.clone(),
+            text: format!("{}: {}", problem.path, problem.raw),
+            removed: draft.staged.get(&problem.path) == Some(&Staged::Remove),
+        })
         .collect();
+    let unknown_keys = unknown_entries.iter().map(|e| e.text.clone()).collect();
     ViewModel {
         sections,
         unknown_keys,
+        unknown_entries,
     }
 }
 
@@ -140,6 +169,12 @@ fn row_display(
         })
         .map(|problem| format!("{}: {}", problem_name(problem.kind), problem.raw));
     RowDisplay {
+        path: spec.path.clone(),
+        control: spec.control.clone(),
+        modified: controls::is_modified(draft, &spec.path),
+        can_reset: controls::can_reset(draft, &spec.path),
+        restart: spec.meta.restart,
+        current: value.clone(),
         label: spec.label.clone(),
         description: spec.description.clone(),
         default_text: value.is_none().then(|| DEFAULT_TEXT.to_string()),
@@ -218,7 +253,7 @@ impl Focusable for SettingsEditorView {
 }
 
 impl Render for SettingsEditorView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let model = self.view_model(cx);
 
@@ -236,7 +271,7 @@ impl Render for SettingsEditorView {
                 .gap_2()
                 .child(Label::new(section.title).size(LabelSize::Large));
             for row in section.rows {
-                block = block.child(render_row(row));
+                block = block.child(render_row(row, &self.file, window, cx));
             }
             page = page.child(block);
         }
@@ -244,8 +279,8 @@ impl Render for SettingsEditorView {
             let mut block = v_flex()
                 .gap_2()
                 .child(Label::new(UNKNOWN_KEYS_TITLE).size(LabelSize::Large));
-            for key in model.unknown_keys {
-                block = block.child(Label::new(key).color(Color::Error));
+            for entry in model.unknown_entries {
+                block = block.child(render_unknown_key(entry, &self.file));
             }
             page = page.child(block);
         }
@@ -253,31 +288,83 @@ impl Render for SettingsEditorView {
     }
 }
 
-fn render_row(row: RowDisplay) -> impl IntoElement {
-    let mut line = h_flex().gap_2().child(Label::new(row.label));
-    match &row.value {
-        Some(value) => line = line.child(Label::new(value.clone())),
-        None => {
-            if let Some(text) = &row.default_text {
-                line = line.child(Label::new(text.clone()).color(Color::Muted));
-            }
-            if let Some(value) = &row.default_value {
-                line = line.child(Label::new(value.clone()).color(Color::Muted));
-            }
+fn render_unknown_key(entry: UnknownKeyDisplay, file: &Entity<EditorFile>) -> AnyElement {
+    let file = file.clone();
+    let path = entry.path.clone();
+    let line = h_flex()
+        .gap_2()
+        .child(Label::new(entry.text).color(Color::Error));
+    if entry.removed {
+        line.child(
+            Label::new("Removed when saved")
+                .size(LabelSize::Small)
+                .color(Color::Modified),
+        )
+        .child(
+            Button::new(format!("undo-{}", entry.path), "Undo")
+                .label_size(LabelSize::Small)
+                .on_click(move |_, _, cx| controls::undo(&file, &path, cx)),
+        )
+        .into_any_element()
+    } else {
+        line.child(
+            Button::new(format!("remove-{}", entry.path), controls::REMOVE_TEXT)
+                .label_size(LabelSize::Small)
+                .on_click(move |_, _, cx| controls::remove_unknown(&file, &path, cx)),
+        )
+        .into_any_element()
+    }
+}
+
+fn render_row(
+    row: RowDisplay,
+    file: &Entity<EditorFile>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut line = h_flex().gap_2().child(Label::new(row.label.clone()));
+    if row.modified {
+        line = line.child(
+            Label::new(controls::MODIFIED_TEXT)
+                .size(LabelSize::Small)
+                .color(Color::Modified),
+        );
+    }
+    if row.value.is_none() {
+        if let Some(text) = &row.default_text {
+            line = line.child(Label::new(text.clone()).color(Color::Muted));
+        }
+        if let Some(value) = &row.default_value {
+            line = line.child(Label::new(value.clone()).color(Color::Muted));
         }
     }
-    if let Some(text) = row.follows_text {
+    if let Some(text) = row.follows_text.clone() {
         line = line.child(Label::new(text).color(Color::Muted));
     }
-    let mut block = v_flex().gap_0p5().child(line);
-    if !row.description.is_empty() {
-        block = block.child(
-            Label::new(row.description)
+    if row.restart {
+        line = line.child(
+            Label::new("Needs a restart")
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         );
     }
-    if let Some(problem) = row.problem {
+    let mut block = v_flex().gap_0p5().child(line);
+    if !row.description.is_empty() {
+        block = block.child(
+            Label::new(row.description.clone())
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        );
+    }
+    block = block.child(
+        h_flex()
+            .gap_2()
+            .child(controls::render_control(&row, file, window, cx))
+            .when(row.can_reset, |this| {
+                this.child(controls::reset_button(&row, file))
+            }),
+    );
+    if let Some(problem) = row.problem.clone() {
         block = block.child(
             Label::new(problem)
                 .size(LabelSize::Small)
