@@ -120,6 +120,51 @@ impl LockLanding {
         }
     }
 
+    /// The executor the landing works on.
+    pub(crate) fn executor(&self) -> &BackgroundExecutor {
+        &self.inner.config.executor
+    }
+
+    /// Pushes `commit` as the branch `branch` of the remote, through the connection (so it is
+    /// refused at once while the remote is unreachable and takes a slot of the write budget). The
+    /// branch is moved only while it still is what the remote shows now, so a branch someone
+    /// else moved meanwhile is a lost lease.
+    pub(crate) async fn push_branch(&self, branch: &str, commit: &str) -> Result<(), StateError> {
+        let inner = self.inner.clone();
+        let connection = inner.config.connection.clone();
+        let (branch, commit) = (branch.to_string(), commit.to_string());
+        connection
+            .write(|| async move {
+                let reference = format!("refs/heads/{branch}");
+                let current = inner
+                    .git()
+                    .list_remote_refs(
+                        inner.directory(),
+                        inner.remote(),
+                        &[reference.as_str()],
+                        inner.timeout(),
+                    )
+                    .await
+                    .map_err(remote_error)?
+                    .into_iter()
+                    .find(|(name, _)| *name == reference)
+                    .map(|(_, oid)| oid);
+                inner
+                    .git()
+                    .push_branch_cas(
+                        inner.directory(),
+                        inner.remote(),
+                        &branch,
+                        &commit,
+                        current.as_deref(),
+                        inner.timeout(),
+                    )
+                    .await
+                    .map_err(remote_error)
+            })
+            .await
+    }
+
     /// Runs `hook` before each push from now on.
     #[cfg(test)]
     pub(crate) fn before_push(&self, hook: Arc<dyn Fn() + Send + Sync>) {
@@ -520,6 +565,18 @@ impl AfterRefresh for AdoptOnRefresh {
                 Ok(Some(adoption)) => flips.observe(adoption),
                 Ok(None) => flips.no_remote_main(),
                 Err(_) => {}
+            }
+            // What was sent as a pull request and the remote main now holds is landed.
+            if matches!(adopted, Ok(Some(_))) {
+                match repo.mark_requests_landed().await {
+                    Ok(marked) if !marked.is_empty() => {
+                        log::info!("project {project_id}: landed by pull request: {marked:?}")
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::warn!("project {project_id}: marking merged requests: {error:#}")
+                    }
+                }
             }
             match adopted {
                 Ok(Some(Adoption::Held { at, commit })) => log::warn!(

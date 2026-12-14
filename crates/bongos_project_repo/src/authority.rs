@@ -336,6 +336,46 @@ pub trait RemoteLanding: Send + Sync + 'static {
 
     /// Resolves once the pause before try `retries + 1` has passed.
     fn pause(&self, retries: u32) -> Task<()>;
+
+    /// Whether this landing sends a change as a pull request ([`Self::send_request`]) instead of
+    /// pushing the remote main. The change then lands once the remote main holds its commit
+    /// ([`Self::on_main`]).
+    fn sends_requests(&self) -> bool {
+        false
+    }
+
+    /// Pushes the request's branch and opens a pull request for it, or answers the one already
+    /// open for that branch.
+    fn send_request(
+        &self,
+        _main: &RemoteMain,
+        _request: RequestToSend,
+    ) -> Task<Result<SentRequest, StateError>> {
+        Task::ready(Err(StateError::Denied(
+            "this landing sends no pull requests".to_string(),
+        )))
+    }
+
+    /// Whether the remote main holds `commit`.
+    fn on_main(&self, _main: &RemoteMain, _commit: &str) -> Task<Result<bool, StateError>> {
+        Task::ready(Ok(false))
+    }
+}
+
+/// A change to send as a pull request: `commit` is what the branch `branch` is to hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestToSend {
+    pub change_id: String,
+    pub branch: String,
+    pub commit: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// The pull request a change was sent as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SentRequest {
+    pub number: u64,
 }
 
 /// What taking the shared `landing` lock came to.

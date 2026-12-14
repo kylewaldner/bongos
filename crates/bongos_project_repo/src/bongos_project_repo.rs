@@ -69,9 +69,9 @@ pub use authority::{
     AuthoritySystem, AuthoritySystems, BackupMode, Decision, EngineEnvironment, FetchedMain, Fresh,
     HandoffBundle, HandoffSide, LOCAL_RECORD_PREFIX, LandingRoute, LedgerAppend, LocalAuthority,
     Missing, REMOTE_REFS_BACKUP_OFF, RecordWrite, RefreshReport, RemoteLanding, RemoteLock,
-    RemoteLockGuard, RemoteMain, RemoteRestore, RetryWaiter, SharedLocks, SharedState,
-    SharedWrites, StateError, SwapOutcome, Swapped, Versioned, WeakProjectRepo, local_record_key,
-    swap_with_retry,
+    RemoteLockGuard, RemoteMain, RemoteRestore, RequestToSend, RetryWaiter, SentRequest,
+    SharedLocks, SharedState, SharedWrites, StateError, SwapOutcome, Swapped, Versioned,
+    WeakProjectRepo, local_record_key, swap_with_retry,
 };
 pub use authority_settings::{
     AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,
@@ -119,7 +119,8 @@ pub use landing::{
     ALREADY_LANDING, COMPATIBILITY_SAFE_LINE, COMPATIBILITY_STOP_LINE, DEFAULT_SECRET_PATTERNS,
     LANDED_ON_REMOTE, LANDING_ABANDONED, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest,
     LandingEvent, LandingResult, MAIN_DIVERGED, MAIN_REF, MASTER_IS_SPLIT, RepoEvent,
-    UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line, take_compatibility_line,
+    SENT_AS_PULL_REQUEST, UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line,
+    take_compatibility_line,
 };
 pub use landing_checks::{
     AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,

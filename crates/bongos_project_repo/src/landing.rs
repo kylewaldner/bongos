@@ -52,7 +52,8 @@ use serde::{Deserialize, Serialize};
 use crate::amending::Amended;
 use crate::approval::{ApprovalRow, NEEDS_A_WINDOW, PersonGrant, approved_line};
 use crate::authority::{
-    FetchedMain, LandingRoute, RemoteLanding, RemoteLock, RemoteMain, StateError,
+    FetchedMain, LandingRoute, RemoteLanding, RemoteLock, RemoteMain, RequestToSend, SentRequest,
+    StateError,
 };
 use crate::builtin_checks::{schema_check, tree_facts};
 use crate::changes::{ChangeRow, ChangeState};
@@ -84,6 +85,11 @@ pub const LANDING_LOCK_HELD_BY: &str = "landing lock held by";
 /// How a landing begins its answer when the remote main holds the change but this machine's
 /// state or main did not follow; the commit follows.
 pub const LANDED_ON_REMOTE: &str = "landed on the remote main as";
+/// How a landing by pull request begins its answer once the request is open; `#` and the
+/// request's number follow.
+pub const SENT_AS_PULL_REQUEST: &str = "sent as pull request";
+/// The prefix of the `meta` key that records the request a change was sent as (`number commit`).
+const PULL_REQUEST_KEY_PREFIX: &str = "pull-request/";
 /// How a landing on a remote main begins its refusal when the remote main does not descend from
 /// this machine's main.
 pub const MAIN_DIVERGED: &str = "the remote main does not hold this machine's main";
@@ -1419,6 +1425,22 @@ impl ProjectRepo {
                 }));
             }
 
+            // A landing by pull request ends here: the checks ran, and the remote main is
+            // moved by whoever merges the request.
+            if remote.sends_requests() {
+                let request = RequestToSend {
+                    change_id: change_id.to_string(),
+                    branch: row.branch.clone(),
+                    commit: new.clone(),
+                    title: strip_trailers(&meta.subject),
+                    body: meta.body.clone(),
+                };
+                return self
+                    .send_as_request(remote, token, writer, request)
+                    .await
+                    .map(RemoteStep::Ended);
+            }
+
             // The remote main first: it is the main. The local one follows.
             match remote.push(token, &new, fetched.main.as_deref()).await {
                 Ok(()) => {}
@@ -1496,6 +1518,89 @@ impl ProjectRepo {
             };
             return Ok(RemoteStep::Ended(LandingResult::NoVerdict { reason }));
         }
+    }
+
+    /// Sends the checked change as a pull request and records the request under the change, which
+    /// stays requested until [`Self::mark_requests_landed`] finds its commit on the remote main.
+    async fn send_as_request(
+        &self,
+        remote: &dyn RemoteLanding,
+        token: &RemoteMain,
+        writer: &Arc<StateWriter>,
+        request: RequestToSend,
+    ) -> Result<LandingResult> {
+        let key = format!("{PULL_REQUEST_KEY_PREFIX}{}", request.change_id);
+        let value = |number: u64| format!("{number} {}", request.commit);
+        match remote.send_request(token, request.clone()).await {
+            Ok(SentRequest { number }) => {
+                let text = value(number);
+                writer.transact(|tx| tx.set_meta(&key, &text))?;
+                Ok(LandingResult::NoVerdict {
+                    reason: format!("{SENT_AS_PULL_REQUEST} #{number}"),
+                })
+            }
+            Err(error) => Ok(LandingResult::NoVerdict {
+                reason: format!("the pull request could not be sent: {error}; land again"),
+            }),
+        }
+    }
+
+    /// Marks landed every requested change sent as a pull request whose commit the remote main
+    /// now holds, and answers their ids. Run after the remote main was adopted, so the local main
+    /// holds the commit too. A landing that sends no requests marks nothing.
+    pub async fn mark_requests_landed(&self) -> Result<Vec<String>> {
+        let Some((remote, token)) = self.remote_landing() else {
+            return Ok(Vec::new());
+        };
+        if !remote.sends_requests() {
+            return Ok(Vec::new());
+        }
+        let writer = self.writer_or_error()?;
+        let sent = self.read_state(|read| {
+            let mut sent = Vec::new();
+            for row in read.changes()? {
+                if row.state != ChangeState::Requested {
+                    continue;
+                }
+                let key = format!("{PULL_REQUEST_KEY_PREFIX}{}", row.change_id);
+                if let Some(text) = read.meta(&key)?
+                    && let Some((_, commit)) = text.split_once(' ')
+                {
+                    sent.push((row, key, commit.to_string()));
+                }
+            }
+            Ok(sent)
+        })?;
+        let mut marked = Vec::new();
+        for (row, key, commit) in sent {
+            match remote.on_main(&token, &commit).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    log::warn!("{}: is its pull request merged: {error}", row.change_id);
+                    continue;
+                }
+            }
+            let mut landed = row.clone();
+            landed.state = ChangeState::Landed;
+            landed.commit = Some(commit);
+            landed.updated = Utc::now();
+            let done = writer.transact(|tx| {
+                let current = tx.change(&landed.change_id)?;
+                if current.as_ref().map(|row| row.state) != Some(ChangeState::Requested) {
+                    return Ok(false);
+                }
+                tx.set_change(&landed)?;
+                tx.queue_remove(&landed.change_id)?;
+                tx.delete_meta(&key)?;
+                Ok(true)
+            })?;
+            if done {
+                self.remove_working_copy(&landed).await;
+                marked.push(landed.change_id);
+            }
+        }
+        Ok(marked)
     }
 
     /// The commit of a squashed landing: the change's tree on `based_on`, with the message of

@@ -228,11 +228,11 @@ impl Remote {
         self.bare.to_string_lossy().to_string()
     }
 
-    fn run_in_seed(&self, args: &[&str]) -> String {
+    pub(crate) fn run_in_seed(&self, args: &[&str]) -> String {
         futures::executor::block_on(self.git.run(&self.seed, args)).unwrap()
     }
 
-    fn run_in_remote(&self, args: &[&str]) -> String {
+    pub(crate) fn run_in_remote(&self, args: &[&str]) -> String {
         futures::executor::block_on(self.git.run(&self.bare, args)).unwrap()
     }
 
@@ -257,7 +257,7 @@ impl Remote {
         self.run_in_remote(&["rev-parse", &format!("{commit}^")])
     }
 
-    fn landing_lock(&self) -> Option<String> {
+    pub(crate) fn landing_lock(&self) -> Option<String> {
         self.value(&RecordKey::Lock(LANDING_LOCK.to_string()).ref_name())
     }
 
@@ -317,6 +317,18 @@ impl Engine {
         timer: Arc<dyn LandingTimer>,
         cx: &TestAppContext,
     ) -> Self {
+        Self::open_unsettled_with(remote, name, timer, cx, LandingPath::Lock, None).await
+    }
+
+    /// [`Self::open_unsettled`] with the landing path and the forge's pull requests given.
+    pub(crate) async fn open_unsettled_with(
+        remote: &Remote,
+        name: &str,
+        timer: Arc<dyn LandingTimer>,
+        cx: &TestAppContext,
+        landing: LandingPath,
+        pull_requests: Option<Arc<dyn crate::pull_request::PullRequests>>,
+    ) -> Self {
         let folder = remote.root.path().join(name);
         let state = folder.join("state");
         std::fs::create_dir_all(&state).unwrap();
@@ -368,7 +380,7 @@ impl Engine {
                     system: GITHUB.to_string(),
                     handoff: HANDOFF,
                     remote: Some(remote.url()),
-                    landing: LandingPath::Lock,
+                    landing,
                     extra: toml::Table::new(),
                 },
                 settings: AuthoritySettings {
@@ -389,6 +401,7 @@ impl Engine {
                 exporters: Some(Vec::new()),
                 network_timeout: Duration::from_secs(60),
                 landing_timer: timer,
+                pull_requests,
             },
         )
         .unwrap();
@@ -455,7 +468,7 @@ impl Engine {
         self.repo.verified_commit().unwrap().map(|commit| commit.0)
     }
 
-    fn state_of(&self, copy: &WorkingCopy) -> ChangeState {
+    pub(crate) fn state_of(&self, copy: &WorkingCopy) -> ChangeState {
         self.repo.change(&copy.change_id).unwrap().unwrap().state
     }
 }
