@@ -189,6 +189,7 @@ pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
     let store = cx.new(|cx| WorkStore::new(fs, dirs, cx));
     cx.set_global(GlobalWorkStore(store));
     focus::init(cx);
+    authority_commands::init(cx);
     rebase::observe_focus(cx);
     if let Some(locations) = locations {
         cx.spawn(async move |cx| oneoffs::open_known_projects(locations, cx).await)
