@@ -1372,3 +1372,100 @@ fn whitespace_changed_inside_a_line_after_approval_needs_a_person_again() {
         "{reason}"
     );
 }
+
+/// The local system of the test's engine, except that approvals are given elsewhere (as under a
+/// github authority): what every deferred-approval test opens for its project.
+pub(crate) struct ApprovalsElsewhere(crate::LocalAuthority);
+
+impl ApprovalsElsewhere {
+    pub(crate) fn open(repo: &ProjectRepo) {
+        let engine = bongos_project_repo_model::authority::EngineId::new("laptop").unwrap();
+        let record = bongos_project_repo_model::authority::AuthorityRecord::default();
+        repo.use_authority(Arc::new(Self(crate::LocalAuthority::new(engine, record))));
+    }
+}
+
+impl crate::AuthoritySystem for ApprovalsElsewhere {
+    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
+        self.0.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.0.record()
+    }
+
+    fn sentence(&self) -> String {
+        "approvals are given in a verified window elsewhere".to_string()
+    }
+
+    fn shared(&self) -> crate::SharedWrites {
+        self.0.shared()
+    }
+
+    fn landing(&self) -> crate::LandingRoute {
+        self.0.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        self.0.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(&self, env: &crate::EngineEnvironment) -> gpui::Task<Vec<crate::Missing>> {
+        self.0.readiness(env)
+    }
+
+    fn refresh(&self) -> gpui::Task<Result<crate::RefreshReport>> {
+        self.0.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
+        self.0.handoff()
+    }
+}
+
+// Under an authority that gives approvals elsewhere, `project: approve` and a verified window's
+// `Approve` over the host socket are refused with the deferred message, and neither writes a
+// row (not even the unverified claim a window's unsigned approval leaves otherwise).
+#[test]
+fn approving_here_is_refused_while_approvals_are_deferred() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let agent = Author::agent("chat 1");
+    let copy = new_copy(&repo, "amber-otter-0001", &agent);
+    add_task(&copy, "alpha", "a1");
+    commit(&repo, &copy, "add alpha");
+    ApprovalsElsewhere::open(&repo);
+    assert!(!repo.approvals_here());
+
+    let error = block_on(repo.approve(&copy.change_id, keyboard(), start())).unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+
+    let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
+    assert!(window.may_attest_person());
+    let error = block_on(HostBoundary::new(repo.clone()).accept_now(
+        RepoCommand::Approve {
+            change_id: copy.change_id.clone(),
+            person: PersonClaim {
+                name: person().name,
+            },
+            basis: ApprovalBasis::PersonApprove,
+            signed: None,
+        },
+        &window,
+        start(),
+    ))
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+        "{error:#}"
+    );
+    assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+}

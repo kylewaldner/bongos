@@ -56,6 +56,12 @@ pub const NEEDS_A_WINDOW: &str = "approving needs a person at a bongos window";
 pub const NEEDS_A_SIGNED_APPROVAL: &str =
     "approving over the host socket needs a person's signed approval (approval integrity)";
 
+/// Why every approve and grant path refuses while the project's authority gives approvals
+/// elsewhere ([`crate::AuthoritySystem::approvals_here`] is false): a step that would wait for an
+/// approval halts its task for a person, who releases it at a window.
+pub const APPROVALS_DEFERRED: &str =
+    "approvals are deferred under github authority; release the task by hand at a window";
+
 /// How far past the host's clock a window's signed approval may be dated: the window and the
 /// host run on one machine, so this only absorbs the seconds between their two reads of the
 /// clock. A line dated later is refused.
@@ -606,15 +612,34 @@ impl ProjectRepo {
         self.engine.signal.notify();
     }
 
+    /// Whether approvals are given on this engine, as the project's opened authority system says
+    /// ([`crate::AuthoritySystem::approvals_here`]). Before a system is opened the project is
+    /// under its own store, where they are.
+    pub fn approvals_here(&self) -> bool {
+        self.opened_authority()
+            .is_none_or(|system| system.approvals_here())
+    }
+
+    /// Refused with [`APPROVALS_DEFERRED`] while approvals are given elsewhere.
+    pub fn refuse_deferred_approval(&self) -> Result<()> {
+        if self.approvals_here() {
+            Ok(())
+        } else {
+            bail!(APPROVALS_DEFERRED)
+        }
+    }
+
     /// `project: approve` of `change_id` by the person whose context `ctx` is: refused unless the
     /// context still holds the attestation of a person at a window (a clone holds none). The
-    /// approval is of the change as its branch is now; a landing waiting for it goes on.
+    /// approval is of the change as its branch is now; a landing waiting for it goes on. Refused
+    /// with [`APPROVALS_DEFERRED`] while approvals are given elsewhere.
     pub async fn approve(
         &self,
         change_id: &str,
         mut ctx: WorkContext,
         now: DateTime<Utc>,
     ) -> Result<ApprovalRow> {
+        self.refuse_deferred_approval()?;
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
         if self.writer_or_error().is_ok() || self.sink().is_none() {
             return self.approve_with(change_id, grant, now).await;
@@ -648,6 +673,7 @@ impl ProjectRepo {
         signed: SignedApproval,
         now: DateTime<Utc>,
     ) -> Result<ApprovalRow> {
+        self.refuse_deferred_approval()?;
         let grant = PersonGrant::from_context(&mut ctx).ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?;
         let name = grant.into_name();
         if signed.statement.approver != name {
@@ -714,7 +740,8 @@ impl ProjectRepo {
     /// change, author part, amendments, branch tip, basis and approver), verifies against the
     /// trusted approvers, and is dated near `now` ([`Self::peer_line`]); the row then carries it.
     /// Anything else is refused with [`NEEDS_A_SIGNED_APPROVAL`], and the claim is kept as an
-    /// unsigned row, which counts for nothing.
+    /// unsigned row, which counts for nothing. While approvals are given elsewhere every claim is
+    /// refused with [`APPROVALS_DEFERRED`] and nothing is written.
     pub(crate) async fn approve_for_peer(
         &self,
         change_id: &str,
@@ -723,6 +750,7 @@ impl ProjectRepo {
         line: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        self.refuse_deferred_approval()?;
         let writer = self.writer_or_error()?;
         let row = self
             .change(change_id)?
@@ -1243,8 +1271,17 @@ impl ProjectRepo {
                     rollback,
                 });
                 // With no person's row that counts, a person's earlier grant may stand in for
-                // one.
+                // one, but only while approvals are given here: a grant recorded before the
+                // authority moved them elsewhere is not honored.
                 match verdict {
+                    ApprovalVerdict::NeedsPerson { reasons } if !held && !self.approvals_here() => {
+                        ApprovalVerdict::NeedsPerson {
+                            reasons: reasons
+                                .into_iter()
+                                .chain([APPROVALS_DEFERRED.to_string()])
+                                .collect(),
+                        }
+                    }
                     ApprovalVerdict::NeedsPerson { reasons } if !held => {
                         match self.covering_grant(
                             &row.change_id,
