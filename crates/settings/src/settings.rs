@@ -14,6 +14,7 @@ mod meta_keymap;
 mod meta_keymap_tests;
 mod settings_file;
 mod settings_store;
+mod settings_validation;
 mod vscode_import;
 
 pub use settings_macros::RegisterSetting;
@@ -63,6 +64,7 @@ pub use settings_store::{
     LocalSettingsKind, LocalSettingsPath, MigrationStatus, Settings, SettingsFile,
     SettingsJsonSchemaParams, SettingsKey, SettingsLocation, SettingsParseResult, SettingsStore,
 };
+pub use settings_validation::{SettingsTextProblem, validate_user_settings_text};
 
 pub use vscode_import::{VsCodeSettings, VsCodeSettingsSource};
 
