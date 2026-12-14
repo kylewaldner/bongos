@@ -3633,6 +3633,7 @@ dependencies = [
 name = "bongos_settings_editor"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_settings_model",
  "command_palette_hooks",
  "db",
@@ -3647,6 +3648,7 @@ dependencies = [
  "serde_json",
  "serde_json_lenient",
  "settings",
+ "settings_content",
  "ui",
  "workspace",
  "zed_actions",

@@ -21,6 +21,8 @@ use gpui_util::{ResultExt as _, new_std_command};
 use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
 use crate::linux::{LinuxDispatcher, PriorityQueueCalloopReceiver};
+#[cfg(any(feature = "wayland", feature = "x11"))]
+use gpui::FILE_PICKER_PORTAL_MISSING;
 use gpui::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, DisplayId,
     ForegroundExecutor, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions, Platform,
@@ -44,10 +46,6 @@ pub(crate) const KEYRING_LABEL: &str = "bongos-credentials";
 /// The label older versions stored their keyring credentials under. It is a stored id, kept so
 /// credentials saved by those versions still unlock; writes move them to `KEYRING_LABEL`.
 pub(crate) const LEGACY_KEYRING_LABEL: &str = "zed-github-account";
-
-#[cfg(any(feature = "wayland", feature = "x11"))]
-const FILE_PICKER_PORTAL_MISSING: &str =
-    "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
 
 pub(crate) trait LinuxClient {
     fn compositor_name(&self) -> &'static str;
