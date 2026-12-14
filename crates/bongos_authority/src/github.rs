@@ -97,8 +97,8 @@ pub struct GithubOptions {
     pub network_timeout: Duration,
     /// The waits of a landing for the shared `landing` lock.
     pub landing_timer: Arc<dyn LandingTimer>,
-    /// The forge's pull requests for `landing = "pull-request"`; `None` runs `gh` in the
-    /// project's repository.
+    /// The forge's pull requests for `landing = "pull-request"`; `None` runs `gh` against the
+    /// repository of the authority's remote.
     pub pull_requests: Option<Arc<dyn PullRequests>>,
 }
 
@@ -216,10 +216,12 @@ impl GithubAuthority {
             retry,
             network_timeout: options.network_timeout,
         });
-        let pull_requests = options
-            .pull_requests
-            .clone()
-            .unwrap_or_else(|| Arc::new(GhPullRequests::new(repo.location().repository.clone())));
+        let pull_requests = options.pull_requests.clone().unwrap_or_else(|| {
+            Arc::new(GhPullRequests::new(
+                repo.location().repository.clone(),
+                record.remote.clone().unwrap_or_default(),
+            ))
+        });
         let flips = FlipDetector::new(FlipConfig {
             project_id: project_id.clone(),
             repo: repo.downgrade(),

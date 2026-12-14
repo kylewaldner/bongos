@@ -253,6 +253,10 @@ impl ProjectRepo {
                 if tx.staged(change_id)?.is_some() {
                     tx.drop_staged(change_id)?;
                 }
+                let sent = crate::landing::pull_request_key(change_id);
+                if tx.meta(&sent)?.is_some() {
+                    tx.delete_meta(&sent)?;
+                }
                 tx.set_change(&row)?;
                 Ok(Ok(row))
             })

@@ -4,9 +4,10 @@
 //! the remote main, the rebase and every check), but ends by pushing the change's branch (never
 //! the main) and opening a pull request for it through [`PullRequests`]. The change ends as "sent
 //! as pull request #N" and stays requested. The pull request is merged by someone else, and a
-//! later refresh that finds the change's commit on the remote main marks the change landed (the
-//! project's `mark_requests_landed`). A merge that rewrites the commit (a squash merge on the
-//! forge) does not put the sent commit on the main, so such a change is not marked landed.
+//! later refresh that adopts a remote main holding the change's commit marks the change landed
+//! (the project's `mark_requests_landed`, a local check against the adopted main). A merge that
+//! rewrites the commit (a squash merge on the forge) does not put the sent commit on the main, so
+//! such a change is not marked landed.
 //!
 //! Under a hosted job, `landing = "pull-request"` needs a personal-access token or an App
 //! credential: a push made with the job's `GITHUB_TOKEN` starts no workflow runs, so the checks
@@ -44,29 +45,64 @@ pub trait PullRequests: Send + Sync + 'static {
 
     /// The number of the open pull request whose head is `branch`.
     fn find_open(&self, branch: &str) -> BoxFuture<'static, Result<Option<u64>, StateError>>;
-
-    /// Whether the remote main holds `commit`.
-    fn on_main(&self, commit: &str) -> BoxFuture<'static, Result<bool, StateError>>;
 }
 
-/// The pull requests of the repository in `directory`, through the `gh` command line. Every
-/// command is an argument array run without a shell, and each value is joined to its flag
-/// (`--title=...`), so user text is never read as a flag of its own.
+/// The pull requests of the GitHub repository the authority's remote is, through the `gh`
+/// command line. Every command names that repository (`--repo`), so the request is made where
+/// the branch was pushed, whatever repository `gh` would pick in the checkout. Every command is
+/// an argument array run without a shell, and each value is joined to its flag (`--title=...`),
+/// so user text is never read as a flag of its own.
 pub struct GhPullRequests {
     directory: PathBuf,
+    /// The authority's remote: a URL, or the name of a remote of the repository at `directory`.
+    remote: String,
 }
 
 impl GhPullRequests {
-    pub fn new(directory: PathBuf) -> Self {
-        GhPullRequests { directory }
+    pub fn new(directory: PathBuf, remote: String) -> Self {
+        GhPullRequests { directory, remote }
     }
 
-    fn run(&self, args: Vec<String>) -> BoxFuture<'static, Result<String, StateError>> {
+    /// The `HOST/OWNER/NAME` of the remote's repository, read from its URL.
+    async fn repository(directory: PathBuf, remote: String) -> Result<String, StateError> {
+        if let Some(repository) = repository_of(&remote) {
+            return Ok(repository);
+        }
+        let url = if plain(&remote).is_ok() && !remote.contains(':') {
+            let output = util::command::new_command("git")
+                .current_dir(&directory)
+                .args(["remote", "get-url", remote.as_str()])
+                .stdin(util::command::Stdio::null())
+                .kill_on_drop(true)
+                .output()
+                .await
+                .map_err(|error| StateError::Denied(format!("running git: {error}")))?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        } else {
+            None
+        };
+        url.as_deref().and_then(repository_of).ok_or_else(|| {
+            StateError::Denied(format!(
+                "the remote `{remote}` is not a GitHub repository's address, so no pull request \
+                 can be made for it; name the remote by its https or ssh URL"
+            ))
+        })
+    }
+
+    fn run(
+        &self,
+        arguments: impl FnOnce(&str) -> Vec<String> + Send + 'static,
+    ) -> BoxFuture<'static, Result<String, StateError>> {
         let directory = self.directory.clone();
+        let remote = self.remote.clone();
         Box::pin(async move {
+            let repository = Self::repository(directory.clone(), remote).await?;
             let output = util::command::new_command("gh")
                 .current_dir(directory)
-                .args(args)
+                .args(arguments(&repository))
                 .stdin(util::command::Stdio::null())
                 .kill_on_drop(true)
                 .output()
@@ -75,23 +111,102 @@ impl GhPullRequests {
             if output.status.success() {
                 Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
             } else {
-                Err(StateError::Denied(
-                    String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                ))
+                Err(gh_failure(String::from_utf8_lossy(&output.stderr).trim()))
             }
         })
     }
 }
 
-/// The arguments of `gh pr create` for `request`.
-pub fn create_arguments(request: &NewPullRequest) -> Vec<String> {
+/// The error of a `gh` command that failed with `stderr`: the network's failures are an
+/// unreachable remote, anything else a refusal.
+pub fn gh_failure(stderr: &str) -> StateError {
+    const NETWORK: [&str; 9] = [
+        "could not resolve host",
+        "no such host",
+        "timeout",
+        "timed out",
+        "connection refused",
+        "connection reset",
+        "network is unreachable",
+        "dial tcp",
+        "tls handshake",
+    ];
+    let lower = stderr.to_lowercase();
+    if NETWORK.iter().any(|words| lower.contains(words)) {
+        StateError::RemoteUnreachable(stderr.to_string())
+    } else {
+        StateError::Denied(stderr.to_string())
+    }
+}
+
+/// The `HOST/OWNER/NAME` of the repository at `url` (`https://host/owner/name.git`,
+/// `ssh://git@host/owner/name`, `git@host:owner/name.git`), or `None` for anything else (a
+/// remote's name, a local path).
+pub fn repository_of(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (host, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            if !matches!(scheme, "https" | "http" | "ssh" | "git") {
+                return None;
+            }
+            let (authority, path) = rest.split_once('/')?;
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            (host.split_once(':').map_or(host, |(host, _)| host), path)
+        }
+        None => {
+            let (authority, path) = url.split_once(':')?;
+            if authority.contains('/') {
+                return None;
+            }
+            (
+                authority
+                    .rsplit_once('@')
+                    .map_or(authority, |(_, host)| host),
+                path,
+            )
+        }
+    };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    for part in [host, owner, name] {
+        plain(part).ok()?;
+        if part.contains(['/', ':', '@']) {
+            return None;
+        }
+    }
+    Some(format!("{host}/{owner}/{name}"))
+}
+
+/// The arguments of `gh pr create` for `request` in `repository` (`HOST/OWNER/NAME`).
+pub fn create_arguments(repository: &str, request: &NewPullRequest) -> Vec<String> {
     vec![
         "pr".to_string(),
         "create".to_string(),
+        format!("--repo={repository}"),
         format!("--base={}", request.base),
         format!("--head={}", request.head),
         format!("--title={}", request.title),
         format!("--body={}", request.body),
+    ]
+}
+
+/// The arguments of `gh pr list` for the open request whose head is `branch` in `repository`.
+pub fn list_arguments(repository: &str, branch: &str) -> Vec<String> {
+    vec![
+        "pr".to_string(),
+        "list".to_string(),
+        format!("--repo={repository}"),
+        "--state=open".to_string(),
+        "--json=number".to_string(),
+        "--jq=.[0].number".to_string(),
+        format!("--head={branch}"),
     ]
 }
 
@@ -105,10 +220,15 @@ fn plain(value: &str) -> Result<(), StateError> {
 
 impl PullRequests for GhPullRequests {
     fn open(&self, request: NewPullRequest) -> BoxFuture<'static, Result<u64, StateError>> {
+        if request.title.trim().is_empty() {
+            return Box::pin(futures::future::ready(Err(StateError::Denied(
+                "a pull request needs a subject".to_string(),
+            ))));
+        }
         if let Err(error) = plain(&request.head).and(plain(&request.base)) {
             return Box::pin(futures::future::ready(Err(error)));
         }
-        let output = self.run(create_arguments(&request));
+        let output = self.run(move |repository| create_arguments(repository, &request));
         Box::pin(async move {
             // `gh pr create` prints the address of the new request: `.../pull/<number>`.
             let output = output.await?;
@@ -125,32 +245,9 @@ impl PullRequests for GhPullRequests {
         if let Err(error) = plain(branch) {
             return Box::pin(futures::future::ready(Err(error)));
         }
-        let output = self.run(
-            [
-                "pr",
-                "list",
-                "--state=open",
-                "--json=number",
-                "--jq=.[0].number",
-            ]
-            .map(str::to_string)
-            .into_iter()
-            .chain([format!("--head={branch}")])
-            .collect(),
-        );
+        let branch = branch.to_string();
+        let output = self.run(move |repository| list_arguments(repository, &branch));
         Box::pin(async move { Ok(output.await?.parse().ok()) })
-    }
-
-    fn on_main(&self, commit: &str) -> BoxFuture<'static, Result<bool, StateError>> {
-        if let Err(error) = plain(commit) {
-            return Box::pin(futures::future::ready(Err(error)));
-        }
-        let output = self.run(vec![
-            "api".to_string(),
-            format!("repos/{{owner}}/{{repo}}/compare/{BASE_BRANCH}...{commit}"),
-            "--jq=.status".to_string(),
-        ]);
-        Box::pin(async move { Ok(matches!(output.await?.as_str(), "behind" | "identical")) })
     }
 }
 
@@ -200,16 +297,30 @@ impl RemoteLanding for PullRequestLanding {
         true
     }
 
-    /// Pushes the branch, then reuses the pull request open for it or opens one.
+    fn push_request_branch(
+        &self,
+        _main: &RemoteMain,
+        branch: &str,
+        commit: &str,
+        expected: Option<&str>,
+    ) -> Task<Result<(), StateError>> {
+        let lock = self.lock.clone();
+        let (branch, commit) = (branch.to_string(), commit.to_string());
+        let expected = expected.map(str::to_string);
+        self.lock.executor().spawn(async move {
+            lock.push_branch(&branch, &commit, expected.as_deref())
+                .await
+        })
+    }
+
+    /// Reuses the pull request open for the branch, or opens one.
     fn send_request(
         &self,
         _main: &RemoteMain,
         request: RequestToSend,
     ) -> Task<Result<SentRequest, StateError>> {
-        let lock = self.lock.clone();
         let requests = self.requests.clone();
         self.lock.executor().spawn(async move {
-            lock.push_branch(&request.branch, &request.commit).await?;
             let number = match requests.find_open(&request.branch).await? {
                 Some(number) => number,
                 None => {
@@ -225,13 +336,5 @@ impl RemoteLanding for PullRequestLanding {
             };
             Ok(SentRequest { number })
         })
-    }
-
-    fn on_main(&self, _main: &RemoteMain, commit: &str) -> Task<Result<bool, StateError>> {
-        let requests = self.requests.clone();
-        let commit = commit.to_string();
-        self.lock
-            .executor()
-            .spawn(async move { requests.on_main(&commit).await })
     }
 }

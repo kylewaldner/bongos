@@ -127,28 +127,21 @@ impl LockLanding {
 
     /// Pushes `commit` as the branch `branch` of the remote, through the connection (so it is
     /// refused at once while the remote is unreachable and takes a slot of the write budget). The
-    /// branch is moved only while it still is what the remote shows now, so a branch someone
-    /// else moved meanwhile is a lost lease.
-    pub(crate) async fn push_branch(&self, branch: &str, commit: &str) -> Result<(), StateError> {
+    /// branch is moved only while it still is `expected`, what the caller last pushed it as
+    /// (`None`: while the remote has no such branch), so a branch anyone else moved or made is a
+    /// lost lease.
+    pub(crate) async fn push_branch(
+        &self,
+        branch: &str,
+        commit: &str,
+        expected: Option<&str>,
+    ) -> Result<(), StateError> {
         let inner = self.inner.clone();
         let connection = inner.config.connection.clone();
         let (branch, commit) = (branch.to_string(), commit.to_string());
+        let expected = expected.map(str::to_string);
         connection
             .write(|| async move {
-                let reference = format!("refs/heads/{branch}");
-                let current = inner
-                    .git()
-                    .list_remote_refs(
-                        inner.directory(),
-                        inner.remote(),
-                        &[reference.as_str()],
-                        inner.timeout(),
-                    )
-                    .await
-                    .map_err(remote_error)?
-                    .into_iter()
-                    .find(|(name, _)| *name == reference)
-                    .map(|(_, oid)| oid);
                 inner
                     .git()
                     .push_branch_cas(
@@ -156,7 +149,7 @@ impl LockLanding {
                         inner.remote(),
                         &branch,
                         &commit,
-                        current.as_deref(),
+                        expected.as_deref(),
                         inner.timeout(),
                     )
                     .await
@@ -566,8 +559,14 @@ impl AfterRefresh for AdoptOnRefresh {
                 Ok(None) => flips.no_remote_main(),
                 Err(_) => {}
             }
-            // What was sent as a pull request and the remote main now holds is landed.
-            if matches!(adopted, Ok(Some(_))) {
+            // What was sent as a pull request and the adopted main now holds is landed. Only
+            // after an adoption that went through: one held, deferred or refused as a rewrite
+            // leaves the requests for a later refresh. The commit must also be on the verified
+            // commit, which `mark_requests_landed` checks.
+            if matches!(
+                adopted,
+                Ok(Some(Adoption::Adopted { .. } | Adoption::Unchanged))
+            ) {
                 match repo.mark_requests_landed().await {
                     Ok(marked) if !marked.is_empty() => {
                         log::info!("project {project_id}: landed by pull request: {marked:?}")

@@ -337,15 +337,30 @@ pub trait RemoteLanding: Send + Sync + 'static {
     /// Resolves once the pause before try `retries + 1` has passed.
     fn pause(&self, retries: u32) -> Task<()>;
 
-    /// Whether this landing sends a change as a pull request ([`Self::send_request`]) instead of
-    /// pushing the remote main. The change then lands once the remote main holds its commit
-    /// ([`Self::on_main`]).
+    /// Whether this landing sends a change as a pull request ([`Self::push_request_branch`], then
+    /// [`Self::send_request`]) instead of pushing the remote main. The change then lands once the
+    /// fetched remote main, adopted here, holds its commit.
     fn sends_requests(&self) -> bool {
         false
     }
 
-    /// Pushes the request's branch and opens a pull request for it, or answers the one already
-    /// open for that branch.
+    /// Moves the remote branch `branch` to `commit`, leased on `expected`: what this engine last
+    /// pushed it as (`None`: the remote has no such branch yet). A branch moved by anyone else
+    /// since is a lost lease.
+    fn push_request_branch(
+        &self,
+        _main: &RemoteMain,
+        _branch: &str,
+        _commit: &str,
+        _expected: Option<&str>,
+    ) -> Task<Result<(), StateError>> {
+        Task::ready(Err(StateError::Denied(
+            "this landing sends no pull requests".to_string(),
+        )))
+    }
+
+    /// Opens a pull request for the pushed branch of `request`, or answers the one already open
+    /// for that branch.
     fn send_request(
         &self,
         _main: &RemoteMain,
@@ -355,19 +370,13 @@ pub trait RemoteLanding: Send + Sync + 'static {
             "this landing sends no pull requests".to_string(),
         )))
     }
-
-    /// Whether the remote main holds `commit`.
-    fn on_main(&self, _main: &RemoteMain, _commit: &str) -> Task<Result<bool, StateError>> {
-        Task::ready(Ok(false))
-    }
 }
 
-/// A change to send as a pull request: `commit` is what the branch `branch` is to hold.
+/// A change to send as a pull request from its pushed branch `branch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestToSend {
     pub change_id: String,
     pub branch: String,
-    pub commit: String,
     pub title: String,
     pub body: String,
 }
