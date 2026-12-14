@@ -1816,6 +1816,7 @@ impl WorkflowEngine {
 
     fn resume_by(&self, run: &RunId, person: Option<&str>, cx: &mut App) -> Result<(), Refusal> {
         self.refuse_held_run(run)?;
+        self.refuse_deferred(run, cx)?;
         // A resume may let a start that waited on the environment go on.
         self.act_on_start(run, cx, |engine, cx| {
             engine.act(cx, |lifecycle, _| lifecycle.resume_as(run, person))
@@ -2000,7 +2001,15 @@ impl WorkflowEngine {
         edit: Option<(String, Value)>,
         cx: &mut App,
     ) -> Result<(), Refusal> {
+        self.refuse_deferred(run, cx)?;
         self.act(cx, |lifecycle, _| lifecycle.approve(run, key, edit))
+    }
+
+    /// Refuses a path that would let `run` go on while it is halted for an approval given in a
+    /// verified window elsewhere ([`crate::DeferredApprovalHook`]).
+    pub(crate) fn refuse_deferred(&self, run: &str, cx: &App) -> Result<(), Refusal> {
+        let run_dir = self.lifecycle().run_dir(run).map(Path::to_path_buf);
+        crate::DeferredApprovalHook::refuse(run, run_dir.as_deref(), cx)
     }
 
     pub fn revise(
@@ -2010,6 +2019,7 @@ impl WorkflowEngine {
         comment: String,
         cx: &mut App,
     ) -> Result<(), Refusal> {
+        self.refuse_deferred(run, cx)?;
         self.act(cx, |lifecycle, _| lifecycle.revise(run, key, comment))
     }
 

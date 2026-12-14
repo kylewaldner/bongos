@@ -300,6 +300,7 @@ impl crate::WorkflowEngine {
         answer: Option<&str>,
         cx: &mut gpui::App,
     ) -> Result<(), crate::lifecycle::Refusal> {
+        self.refuse_deferred(run, cx)?;
         self.act(cx, |lifecycle, _| lifecycle.unblock(run, key, by, answer))
     }
 }

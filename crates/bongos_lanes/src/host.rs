@@ -673,14 +673,22 @@ impl ProjectLanesHost {
 /// authority is off, or when the authority cannot be opened (logged; the local stores are used,
 /// as the lanes do). See [`remote_authority_with`].
 pub fn remote_authority(repo: &ProjectRepo, cx: &App) -> Option<RemoteAuthority> {
+    project_authority(repo, cx)?.remote()
+}
+
+/// `repo`'s authority for this machine's engine, as [`remote_authority`] opens it, whatever side
+/// its shared state writes on: for what asks the system itself (whether approvals are given
+/// here). `None` under a local authority, while project authority is off, or when it cannot be
+/// opened (logged).
+pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Option<LanesAuthority> {
     let settings = AuthoritySettings::try_get(cx)?;
-    match remote_authority_with(
+    match project_authority_with(
         repo,
         settings,
         AuthoritySystems::global(),
         bongos_work::this_engine,
     ) {
-        Ok(remote) => remote,
+        Ok(authority) => authority,
         Err(error) => {
             log::warn!(
                 "the authority of project {} could not be opened; its stores stay local: {error:#}",
@@ -702,6 +710,17 @@ pub fn remote_authority_with(
     systems: &AuthoritySystems,
     engine: impl FnOnce() -> Result<EngineId>,
 ) -> Result<Option<RemoteAuthority>> {
+    Ok(project_authority_with(repo, settings, systems, engine)?
+        .and_then(|authority| authority.remote()))
+}
+
+/// [`project_authority`] from `systems`, opened as [`remote_authority_with`] says.
+pub fn project_authority_with(
+    repo: &ProjectRepo,
+    settings: &AuthoritySettings,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<LanesAuthority>> {
     let record = repo.authority_record()?;
     if record.system == LOCAL || !settings.enabled {
         return Ok(None);
@@ -710,10 +729,10 @@ pub fn remote_authority_with(
     if let Some(system) = repo.opened_authority()
         && *system.record() == record
     {
-        return Ok(LanesAuthority { system, retry }.remote());
+        return Ok(Some(LanesAuthority { system, retry }));
     }
     let system = repo.authority_with(engine()?, settings, systems)?;
-    Ok(LanesAuthority { system, retry }.remote())
+    Ok(Some(LanesAuthority { system, retry }))
 }
 
 impl ProjectLanesHost {

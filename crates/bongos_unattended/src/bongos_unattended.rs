@@ -167,6 +167,7 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
     StartRefusalPolicy::set(start_refusal, cx);
+    deferred_approvals::register(cx);
     project_default::register(cx);
     routing::register(cx);
     summary_choice::register(cx);
@@ -275,6 +276,7 @@ fn observe_run_waits(cx: &mut App) {
                 ledger::run_changed(&run, cx);
                 engine_waits::keep_run(&run, cx);
                 prereq_waits::run_changed(&run, cx);
+                deferred_approvals::run_changed(&run, cx);
             }
         });
     });

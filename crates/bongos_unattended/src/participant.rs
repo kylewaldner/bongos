@@ -337,6 +337,8 @@ impl UnattendedParticipant {
 impl WriterParticipant for UnattendedParticipant {
     fn started(&self, project: &str, cx: &mut App) {
         self.start_timers(project, cx);
+        // The runs' halts for an approval given elsewhere reappear as the project opens here.
+        crate::deferred_approvals::restore_project(project, cx);
     }
 
     fn drain(&self, project: &str, cx: &mut App) -> Task<()> {

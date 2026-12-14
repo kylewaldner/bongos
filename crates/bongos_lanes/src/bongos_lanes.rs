@@ -110,7 +110,8 @@ pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobH
 pub use host::{
     HOST_PREFIX, HostDispatcher, LanesPayload, ParkedJobs, ParkedSource, ProjectLanesHost,
     WINDOW_PREFIX, dispatcher_running, drain_dispatcher, ensure_window_lanes, live_facts,
-    live_facts_on_disk, pick_now_in, register_host, remote_authority, remote_authority_with,
+    live_facts_on_disk, pick_now_in, project_authority, project_authority_with, register_host,
+    remote_authority, remote_authority_with,
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,

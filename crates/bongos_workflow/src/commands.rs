@@ -232,6 +232,21 @@ fn register_run_commands(workspace: &mut Workspace) {
         answer_consent(workspace, run, false, window, cx);
     });
     on_run::<workflow::Approve>(workspace, |engine, run, workspace, window, cx| {
+        // A run halted for an approval given in a verified window: this window releases it.
+        let person = PersonAtKeyboard::from_action(window, cx);
+        if let Some(released) = crate::DeferredApprovalHook::release(&run, person, cx) {
+            cx.spawn_in(window, async move |workspace, cx| {
+                let message = match released.await {
+                    Ok(()) => "Approved; the run goes on".to_string(),
+                    Err(error) => format!("{error:#}"),
+                };
+                workspace
+                    .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                    .ok();
+            })
+            .detach();
+            return;
+        }
         let Some(key) = engine.open_gates(&run).into_iter().next() else {
             show_toast(
                 workspace,
