@@ -1626,12 +1626,33 @@ impl ProjectRepo {
         }
     }
 
+    /// Whether `held` is this change sent earlier: a commit with the same tree and the same
+    /// parents as `commit`, which a landing whose record was lost builds again (with a new time).
+    async fn same_change(&self, held: &str, commit: &str) -> bool {
+        let repository = &self.location.repository;
+        let (Ok(held_tree), Ok(tree)) = (
+            self.git.tree_of(repository, held).await,
+            self.git.tree_of(repository, commit).await,
+        ) else {
+            return false;
+        };
+        let (Ok(held_parents), Ok(parents)) = (
+            self.git.parents_of(repository, held).await,
+            self.git.parents_of(repository, commit).await,
+        ) else {
+            return false;
+        };
+        held_tree == tree && held_parents == parents
+    }
+
     /// Sends the checked change as a pull request and records the request under the change, which
     /// stays requested until [`Self::mark_requests_landed`] finds its commit on the remote main.
     ///
-    /// The branch is pushed leased on the commit this engine last pushed it as, and that commit is
-    /// recorded as soon as the push is made, so a request that fails to open is retried by the
-    /// next landing on the same lease.
+    /// The branch is pushed leased on the commit the remote holds it as (read just before): a
+    /// branch that holds the commit already is not pushed again, one that holds an ancestor of the
+    /// commit or the commit this engine recorded is moved, and one that holds anything else is
+    /// left alone. The commit is recorded as soon as the push is made, so a request that fails to
+    /// open is retried by the next landing.
     async fn send_as_request(
         &self,
         remote: &dyn RemoteLanding,
@@ -1647,13 +1668,58 @@ impl ProjectRepo {
             });
         }
         let key = pull_request_key(&request.change_id);
-        let earlier = self
-            .read_state(|read| read.meta(&key))?
-            .and_then(|text| toml::from_str::<SentAsRequest>(&text).ok());
-        let expected = earlier.map(|earlier| earlier.commit);
-        if let Err(error) = remote
-            .push_request_branch(token, &request.branch, &sent.commit, expected.as_deref())
-            .await
+        let recorded =
+            self.read_state(|read| read.meta(&key))?.and_then(|text| {
+                match toml::from_str::<SentAsRequest>(&text) {
+                    Ok(earlier) => Some(earlier.commit),
+                    Err(error) => {
+                        log::warn!(
+                            "the record of the pull request of {} is unreadable ({error}); \
+                         the branch is judged by what the remote holds",
+                            request.change_id
+                        );
+                        None
+                    }
+                }
+            });
+        // The lease follows what the remote holds, which a record here may not say (a branch
+        // pushed by hand, a push whose record was lost, a branch the forge deleted).
+        let observed = match remote.request_branch_value(token, &request.branch).await {
+            Ok(observed) => observed,
+            Err(error) => {
+                return Ok(LandingResult::NoVerdict {
+                    reason: format!(
+                        "the branch {} could not be read on the remote: {error}; land again",
+                        request.branch
+                    ),
+                });
+            }
+        };
+        let lease: Option<Option<String>> = match observed {
+            Some(held) if held == sent.commit => None,
+            Some(held) => {
+                let repository = &self.location.repository;
+                let ours = recorded.as_deref() == Some(held.as_str())
+                    || self.git.is_ancestor(repository, &held, &sent.commit).await
+                    || self.same_change(&held, &sent.commit).await;
+                if !ours {
+                    return Ok(LandingResult::NoVerdict {
+                        reason: format!(
+                            "the branch {} on the remote holds commits this change does not \
+                             contain; rebase the change onto it or remove the branch, then land \
+                             again",
+                            request.branch
+                        ),
+                    });
+                }
+                Some(Some(held))
+            }
+            None => Some(None),
+        };
+        if let Some(expected) = lease
+            && let Err(error) = remote
+                .push_request_branch(token, &request.branch, &sent.commit, expected.as_deref())
+                .await
         {
             return Ok(LandingResult::NoVerdict {
                 reason: format!(
@@ -1687,6 +1753,15 @@ impl ProjectRepo {
                 reason: format!("the pull request could not be sent: {error}; land again"),
             }),
         }
+    }
+
+    /// Forgets that `change_id` was sent as a pull request, as a crash between the push of its
+    /// branch and the record of it would.
+    #[cfg(feature = "test-support")]
+    pub fn forget_sent_request(&self, change_id: &str) -> Result<()> {
+        let writer = self.writer_or_error()?;
+        let key = pull_request_key(change_id);
+        writer.transact(|tx| tx.delete_meta(&key))
     }
 
     /// Marks landed every requested change sent as a pull request whose sent commit the verified

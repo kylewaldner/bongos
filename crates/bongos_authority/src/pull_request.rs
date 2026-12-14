@@ -297,6 +297,18 @@ impl RemoteLanding for PullRequestLanding {
         true
     }
 
+    fn request_branch_value(
+        &self,
+        _main: &RemoteMain,
+        branch: &str,
+    ) -> Task<Result<Option<String>, StateError>> {
+        let lock = self.lock.clone();
+        let branch = branch.to_string();
+        self.lock
+            .executor()
+            .spawn(async move { lock.branch_value(&branch).await })
+    }
+
     fn push_request_branch(
         &self,
         _main: &RemoteMain,

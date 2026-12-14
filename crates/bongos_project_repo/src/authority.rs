@@ -344,9 +344,20 @@ pub trait RemoteLanding: Send + Sync + 'static {
         false
     }
 
-    /// Moves the remote branch `branch` to `commit`, leased on `expected`: what this engine last
-    /// pushed it as (`None`: the remote has no such branch yet). A branch moved by anyone else
-    /// since is a lost lease.
+    /// The commit the remote branch `branch` holds now (`None`: the remote has no such branch).
+    fn request_branch_value(
+        &self,
+        _main: &RemoteMain,
+        _branch: &str,
+    ) -> Task<Result<Option<String>, StateError>> {
+        Task::ready(Err(StateError::Denied(
+            "this landing sends no pull requests".to_string(),
+        )))
+    }
+
+    /// Moves the remote branch `branch` to `commit`, leased on `expected`: what the remote holds
+    /// it as (`None`: the remote has no such branch yet). A branch moved by anyone else since is
+    /// a lost lease.
     fn push_request_branch(
         &self,
         _main: &RemoteMain,
