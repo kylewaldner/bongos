@@ -267,6 +267,13 @@ pub trait SharedState: Send + Sync + 'static {
 
     /// Adds an entry to an engine's ledger.
     fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>>;
+
+    /// Every engine with a ledger ref (`ledger/<engine id>`), with when it last wrote that ref
+    /// (`None` when the time cannot be read), so a claim can be shown with its engine's last
+    /// write. Reads only; a state that keeps no ledgers answers none.
+    fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
+        Task::ready(Ok(Vec::new()))
+    }
 }
 
 /// How a finished change reaches main.
@@ -329,6 +336,66 @@ pub trait RemoteLanding: Send + Sync + 'static {
 
     /// Resolves once the pause before try `retries + 1` has passed.
     fn pause(&self, retries: u32) -> Task<()>;
+
+    /// Whether this landing sends a change as a pull request ([`Self::push_request_branch`], then
+    /// [`Self::send_request`]) instead of pushing the remote main. The change then lands once the
+    /// fetched remote main, adopted here, holds its commit.
+    fn sends_requests(&self) -> bool {
+        false
+    }
+
+    /// The commit the remote branch `branch` holds now (`None`: the remote has no such branch).
+    fn request_branch_value(
+        &self,
+        _main: &RemoteMain,
+        _branch: &str,
+    ) -> Task<Result<Option<String>, StateError>> {
+        Task::ready(Err(StateError::Denied(
+            "this landing sends no pull requests".to_string(),
+        )))
+    }
+
+    /// Moves the remote branch `branch` to `commit`, leased on `expected`: what the remote holds
+    /// it as (`None`: the remote has no such branch yet). A branch moved by anyone else since is
+    /// a lost lease.
+    fn push_request_branch(
+        &self,
+        _main: &RemoteMain,
+        _branch: &str,
+        _commit: &str,
+        _expected: Option<&str>,
+    ) -> Task<Result<(), StateError>> {
+        Task::ready(Err(StateError::Denied(
+            "this landing sends no pull requests".to_string(),
+        )))
+    }
+
+    /// Opens a pull request for the pushed branch of `request`, or answers the one already open
+    /// for that branch.
+    fn send_request(
+        &self,
+        _main: &RemoteMain,
+        _request: RequestToSend,
+    ) -> Task<Result<SentRequest, StateError>> {
+        Task::ready(Err(StateError::Denied(
+            "this landing sends no pull requests".to_string(),
+        )))
+    }
+}
+
+/// A change to send as a pull request from its pushed branch `branch`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestToSend {
+    pub change_id: String,
+    pub branch: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// The pull request a change was sent as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SentRequest {
+    pub number: u64,
 }
 
 /// What taking the shared `landing` lock came to.

@@ -24,7 +24,7 @@ use bongos_project_repo::{
     StateExporter, StateWriter, Swapped,
 };
 use bongos_project_repo_model::authority::{
-    AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey,
+    AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey, UnixSeconds,
 };
 use gpui::{BackgroundExecutor, Task};
 use parking_lot::Mutex;
@@ -34,6 +34,7 @@ use crate::connection::{BudgetWaiter, ConnectionConfig, ConnectionControl};
 use crate::flip::{FlipConfig, FlipDetector};
 use crate::landing::{AdoptOnRefresh, LandingConfig, LandingTimer, LockLanding};
 use crate::locks::{LockClock, RemoteLocks, SystemClock};
+use crate::pull_request::{GhPullRequests, PullRequestLanding, PullRequests};
 use crate::store::{DEFAULT_NETWORK_TIMEOUT, RemoteConfig, RemoteStore};
 
 /// The name of the system in `[authority] system`.
@@ -96,6 +97,9 @@ pub struct GithubOptions {
     pub network_timeout: Duration,
     /// The waits of a landing for the shared `landing` lock.
     pub landing_timer: Arc<dyn LandingTimer>,
+    /// The forge's pull requests for `landing = "pull-request"`; `None` runs `gh` against the
+    /// repository of the authority's remote.
+    pub pull_requests: Option<Arc<dyn PullRequests>>,
 }
 
 impl GithubOptions {
@@ -107,6 +111,7 @@ impl GithubOptions {
             retry_waiter: Arc::new(ExecutorRetryWaiter(executor.clone())),
             budget_waiter: Arc::new(ExecutorTimer(executor.clone())),
             landing_timer: Arc::new(ExecutorTimer(executor.clone())),
+            pull_requests: None,
             exporters: None,
             network_timeout: DEFAULT_NETWORK_TIMEOUT,
             executor,
@@ -126,6 +131,7 @@ pub struct GithubAuthority {
     connection: ConnectionControl,
     locks: RemoteLocks,
     landing: LockLanding,
+    pull_requests: Arc<dyn PullRequests>,
     adoption: Arc<AdoptOnRefresh>,
     flips: FlipDetector,
     clock: Arc<dyn CacheClock>,
@@ -210,6 +216,12 @@ impl GithubAuthority {
             retry,
             network_timeout: options.network_timeout,
         });
+        let pull_requests = options.pull_requests.clone().unwrap_or_else(|| {
+            Arc::new(GhPullRequests::new(
+                repo.location().repository.clone(),
+                record.remote.clone().unwrap_or_default(),
+            ))
+        });
         let flips = FlipDetector::new(FlipConfig {
             project_id: project_id.clone(),
             repo: repo.downgrade(),
@@ -238,6 +250,7 @@ impl GithubAuthority {
             connection,
             locks,
             landing,
+            pull_requests,
             adoption,
             flips,
             clock: options.clock,
@@ -466,12 +479,15 @@ impl AuthoritySystem for GithubAuthority {
         }))
     }
 
-    /// `landing = "lock"` lands on the remote main under the shared lock. A pull-request landing
-    /// is not made by this bongos yet, so it still goes through the local queue.
+    /// `landing = "lock"` lands on the remote main under the shared lock; `landing =
+    /// "pull-request"` sends the change as a pull request (see [`PullRequestLanding`]).
     fn landing(&self) -> LandingRoute {
         match self.record.landing {
             LandingPath::Lock => LandingRoute::Remote(Arc::new(self.landing.clone())),
-            LandingPath::PullRequest => LandingRoute::LocalQueue,
+            LandingPath::PullRequest => LandingRoute::Remote(Arc::new(PullRequestLanding::new(
+                self.landing.clone(),
+                self.pull_requests.clone(),
+            ))),
         }
     }
 
@@ -591,6 +607,10 @@ impl SharedState for ConnectedState {
         let connection = self.connection.clone();
         self.executor
             .spawn(async move { connection.write(|| store.append(append)).await })
+    }
+
+    fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
+        self.store.ledger_writes()
     }
 }
 

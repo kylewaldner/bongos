@@ -13,7 +13,7 @@ use bongos_project_repo::{
     SharedState, SharedWrites, StateError, Swapped, Versioned,
 };
 use bongos_project_repo_model::authority::{
-    AuthorityRecord, EngineId, Provenance, RecordKey, RetryPolicy,
+    AuthorityRecord, EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
 };
 use bongos_workflow::RunStatus;
 use futures::channel::oneshot;
@@ -51,6 +51,15 @@ pub(crate) struct FakeRemote {
     gate: Mutex<Option<(BackgroundExecutor, oneshot::Receiver<()>)>>,
     /// Every swap that only deletes (a release) fails as if the remote could not be reached.
     refuse_releases: Mutex<bool>,
+    /// The engines with a ledger ref and when each last wrote it.
+    ledgers: Mutex<Vec<(EngineId, Option<UnixSeconds>)>>,
+    /// How many ledger appends were asked for.
+    appends: Mutex<usize>,
+    /// How many fresh reads were asked for.
+    reads: Mutex<usize>,
+    /// How many times the ledger writes were read (once by each claim that passed over a task a
+    /// lane holds).
+    ledger_reads: Mutex<usize>,
 }
 
 impl FakeRemote {
@@ -126,6 +135,7 @@ impl FakeRemote {
 
 impl SharedState for FakeRemote {
     fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        *self.reads.lock() += 1;
         if *self.unreadable.lock() {
             return Task::ready(Err(StateError::RemoteUnreachable(
                 "the remote did not answer".to_string(),
@@ -167,7 +177,13 @@ impl SharedState for FakeRemote {
     }
 
     fn append(&self, _append: LedgerAppend) -> Task<Result<(), StateError>> {
+        *self.appends.lock() += 1;
         Task::ready(Ok(()))
+    }
+
+    fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
+        *self.ledger_reads.lock() += 1;
+        Task::ready(Ok(self.ledgers.lock().clone()))
     }
 }
 
@@ -284,6 +300,7 @@ fn request(lane: u32, candidates: &[&str]) -> ClaimRequest {
         candidates: candidates.iter().map(|id| task(id)).collect(),
         runs_on: Some("laptop".to_string()),
         replaces_previous: false,
+        at: Some(0),
     }
 }
 
@@ -1454,4 +1471,523 @@ async fn a_lane_that_resumes_its_released_stopped_task_claims_it_before_its_job(
     cx.run_until_parked();
     assert_eq!(harness.engine.job_tasks(), ["a", "b", "b"]);
     assert_eq!(lane_of("b"), build(2));
+}
+
+// Losing a task to another engine, and the claims shown to a person.
+
+/// `SINCE` in Unix seconds, the time the test host answers.
+fn since() -> UnixSeconds {
+    chrono::DateTime::parse_from_rfc3339(crate::test_support::SINCE)
+        .unwrap()
+        .timestamp() as u64
+}
+
+/// Puts on `remote` the claim of `lane` on `engine` on `id`: both its refs, as that engine's
+/// swap would have.
+fn held_by(remote: &FakeRemote, engine: &EngineId, lane: &LaneId, id: &str) {
+    let claim = TaskClaim {
+        engine: engine.clone(),
+        lane: lane.clone(),
+        runs_on: None,
+    };
+    remote.put(tkey(id), toml::to_string(&claim).unwrap());
+    let held = LaneClaim {
+        task: task(id),
+        runs_on: None,
+    };
+    remote.put(lane_key(engine, lane), toml::to_string(&held).unwrap());
+}
+
+fn two_leaves() -> PickGraph {
+    PickGraph::new(vec![task("a"), task("b")], vec![leaf("a"), leaf("b")])
+}
+
+/// The text of a lane's reason, held or not.
+fn reason_text(reason: &Option<WaitReason>) -> String {
+    match reason {
+        Some(WaitReason::Held { reason } | WaitReason::Other(reason)) => reason.clone(),
+        other => panic!("expected a reason with text, got {other:?}"),
+    }
+}
+
+#[gpui::test]
+async fn a_lane_whose_first_candidate_another_engine_holds_starts_the_next(
+    cx: &mut TestAppContext,
+) {
+    // Without a remote, the lane's first pick is `a`.
+    let plain = harness(&builds(1), two_leaves(), &[]);
+    start(&plain, start_request(), cx).await;
+    assert_eq!(plain.engine.job_tasks(), ["a"]);
+
+    let remote = Arc::new(FakeRemote::default());
+    held_by(&remote, &other_engine(), &build(1), "a");
+    let harness = remote_harness_with(&remote, two_leaves());
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+    let swaps = remote.swaps.lock().clone();
+    assert_eq!(swaps.len(), 1, "one claim, of b: {swaps:?}");
+    assert_eq!(swaps[0][0].key, tkey("b"));
+    assert_eq!(task_claim(&remote, "b").unwrap().engine, engine());
+    assert_eq!(task_claim(&remote, "a").unwrap().engine, other_engine());
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Running);
+    assert_eq!(harness.state().owners[&task("b")].lane, Some(build(1)));
+    assert!(!harness.state().owners.contains_key(&task("a")));
+
+    // A later pass does not ask for `a` again.
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().evaluate(false, cx));
+    cx.run_until_parked();
+    assert_eq!(remote.swap_count(), 1);
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+}
+
+#[gpui::test]
+async fn a_lane_with_every_candidate_held_stays_idle_with_the_reason(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    held_by(&remote, &other_engine(), &build(1), "a");
+    held_by(&remote, &other_engine(), &build(2), "b");
+    *remote.ledgers.lock() = vec![(other_engine(), Some(since() - 40 * 60))];
+    let harness = remote_harness_with(&remote, two_leaves());
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(remote.swap_count(), 0, "nothing is written");
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle);
+    assert!(lane.job.is_none());
+    let text = reason_text(&lane.reason);
+    assert!(
+        text.starts_with(crate::remote_claims::EVERY_CANDIDATE_HELD),
+        "{text}"
+    );
+    assert!(
+        text.contains("a is claimed by build-1 on desk (engine desk, wrote 40m ago)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("b is claimed by build-2 on desk (engine desk, wrote 40m ago)"),
+        "{text}"
+    );
+
+    // Evaluated again, the lane still takes nothing and names the holder.
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    cx.update(|cx| dispatcher.evaluate(false, cx));
+    cx.run_until_parked();
+    assert!(harness.engine.job_tasks().is_empty());
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle);
+    assert!(
+        reason_text(&lane.reason).contains("on desk"),
+        "{:?}",
+        lane.reason
+    );
+
+    // Once the holder released `b`, the next full pass takes it.
+    remote.records.lock().remove(&tkey("b"));
+    cx.update(|cx| dispatcher.pick_now(cx));
+    cx.run_until_parked();
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+}
+
+#[gpui::test]
+async fn a_lane_that_passed_over_its_own_engines_retained_claim_settles_on_the_next(
+    cx: &mut TestAppContext,
+) {
+    // A lane of this engine that no longer exists keeps the claim of `a`, the first pick.
+    let remote = Arc::new(FakeRemote::default());
+    let retained = TaskClaim {
+        engine: engine(),
+        lane: build(4),
+        runs_on: None,
+    };
+    remote.put(tkey("a"), toml::to_string(&retained).unwrap());
+    let harness = remote_harness_with(&remote, two_leaves());
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+    assert_eq!(remote.swap_count(), 1, "one claim, of b");
+    assert_eq!(*remote.ledger_reads.lock(), 1, "one claim passed over a");
+    assert_eq!(task_claim(&remote, "a").unwrap(), retained);
+    assert_eq!(task_claim(&remote, "b").unwrap().lane, build(1));
+    assert_eq!(harness.lane("build", 1).state, LaneState::Running);
+
+    // A later pass that is not full claims nothing more.
+    let reads = *remote.reads.lock();
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().evaluate(false, cx));
+    cx.run_until_parked();
+    assert_eq!(remote.swap_count(), 1);
+    assert_eq!(*remote.ledger_reads.lock(), 1);
+    assert_eq!(*remote.reads.lock(), reads);
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+}
+
+#[gpui::test]
+async fn a_lane_whose_full_batch_of_candidates_is_held_tries_the_next_batch_then_stops(
+    cx: &mut TestAppContext,
+) {
+    // Twenty tasks, every one held by another engine: a first claim of sixteen, then one of the
+    // last four, and no more.
+    let ids: Vec<String> = (0..20).map(|index| format!("t{index:02}")).collect();
+    let graph = PickGraph::new(
+        ids.iter().map(|id| task(id)).collect(),
+        ids.iter().map(|id| leaf(id)),
+    );
+    let remote = Arc::new(FakeRemote::default());
+    for (index, id) in ids.iter().enumerate() {
+        held_by(&remote, &other_engine(), &build(index as u32 + 1), id);
+    }
+    let harness = remote_harness_with(&remote, graph);
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(remote.swap_count(), 0, "nothing is written");
+    assert_eq!(
+        *remote.ledger_reads.lock(),
+        2,
+        "two claims, the batch and the rest"
+    );
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle);
+    let text = reason_text(&lane.reason);
+    assert!(
+        text.starts_with(crate::remote_claims::EVERY_CANDIDATE_HELD),
+        "{text}"
+    );
+    for id in &ids {
+        assert!(
+            text.contains(&format!("{id} is claimed by")),
+            "{id}: {text}"
+        );
+    }
+
+    // A later pass that is not full claims nothing more.
+    let reads = *remote.reads.lock();
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().evaluate(false, cx));
+    cx.run_until_parked();
+    assert_eq!(*remote.ledger_reads.lock(), 2);
+    assert_eq!(*remote.reads.lock(), reads);
+    assert!(harness.engine.job_tasks().is_empty());
+}
+
+#[gpui::test]
+async fn a_candidate_that_cannot_be_claimed_is_not_shown_as_held(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    remote.put(tkey("a"), "not a claim".to_string());
+    let harness = remote_harness(&remote);
+
+    let started = start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    // The lane's next pick leaves `a` without saying anybody holds it.
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().evaluate(false, cx));
+    cx.run_until_parked();
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle);
+    assert!(
+        matches!(&lane.reason, Some(WaitReason::Other(text)) if text.contains("a cannot be claimed")),
+        "{:?}",
+        lane.reason
+    );
+}
+
+/// A pick extension that assigns `build-1` a job on task `a` whenever it is free, writing its
+/// own record of the job in the same transaction.
+#[derive(Default)]
+struct TaskExtension {
+    asked: Mutex<usize>,
+}
+
+/// The namespace the task extension keeps its records in.
+const TASK_EXTENSION: &str = "task-extension";
+
+impl crate::pick_extension::PickExtension for TaskExtension {
+    fn before_pick(
+        &self,
+        tx: &mut bongos_project_repo::StateTx,
+        lane: &LaneId,
+    ) -> crate::pick_extension::ExtensionPick {
+        *self.asked.lock() += 1;
+        if lane != &build(1) {
+            return crate::pick_extension::ExtensionPick::Pass;
+        }
+        tx.kv(TASK_EXTENSION)
+            .put(&lane.to_string(), toml::Value::String("a".to_string()))
+            .unwrap();
+        crate::pick_extension::ExtensionPick::Assign(bongos_lanes_model::Assignment {
+            work: bongos_lanes_model::AssignedWork::Extension {
+                kind: "queue".to_string(),
+                task: Some(task("a")),
+                payload: Default::default(),
+                tree: None,
+            },
+            workflow: "w".to_string(),
+            inputs: Vec::new(),
+            rank: bongos_lanes_model::RankKey { levels: Vec::new() },
+            reason: "queue item".to_string(),
+            owner_change: Vec::new(),
+            refresh_first: false,
+            refresh: None,
+            run_id: None,
+            unattended: None,
+            exemptions: Vec::new(),
+        })
+    }
+}
+
+fn extension_record(harness: &Harness) -> Option<toml::Value> {
+    harness
+        .writer
+        .read(|read| read.kv(TASK_EXTENSION).get("build-1"))
+        .unwrap()
+}
+
+#[gpui::test]
+async fn a_pick_extension_assignment_claims_before_it_starts(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness(&remote);
+    let extension = Arc::new(TaskExtension::default());
+    cx.update(|cx| crate::pick_extension::PickExtensions::register(extension.clone(), cx));
+    let open = gate_next_swap(&remote, cx);
+
+    let started = start(&harness, start_request(), cx).await;
+
+    // The claim landed but its answer waits: no job, and the extension's write was rolled back.
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert!(
+        harness.engine.job_tasks().is_empty(),
+        "no job before the win"
+    );
+    assert!(harness.lane("build", 1).job.is_none());
+    assert_eq!(extension_record(&harness), None);
+
+    open.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Running);
+    assert_eq!(lane.runs_on.as_deref(), Some("laptop"));
+    assert_eq!(lane.job.unwrap().extension.as_deref(), Some("queue"));
+    assert_eq!(
+        extension_record(&harness),
+        Some(toml::Value::String("a".to_string()))
+    );
+    assert_eq!(remote.swap_count(), 1);
+
+    // The claim is kept while the job runs.
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, build(1));
+    assert_eq!(
+        lane_claim(&remote, &engine(), &build(1)).unwrap().task,
+        task("a")
+    );
+    assert_eq!(remote.swap_count(), 1);
+}
+
+#[gpui::test]
+async fn a_pick_extension_assignment_on_a_task_another_engine_holds_starts_nothing(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    held_by(&remote, &other_engine(), &build(1), "a");
+    let harness = remote_harness(&remote);
+    let extension = Arc::new(TaskExtension::default());
+    cx.update(|cx| crate::pick_extension::PickExtensions::register(extension.clone(), cx));
+
+    start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(remote.swap_count(), 0);
+    assert_eq!(extension_record(&harness), None);
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle);
+    assert!(
+        reason_text(&lane.reason).contains("a is claimed by build-1 on desk"),
+        "{:?}",
+        lane.reason
+    );
+}
+
+#[gpui::test]
+async fn a_claim_shows_its_engines_last_ledger_write_and_is_never_released_by_age(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    held_by(&remote, &other_engine(), &build(1), "a");
+    *remote.ledgers.lock() = vec![
+        (other_engine(), Some(since() - 40 * 60)),
+        (engine(), Some(since() - 2 * 60)),
+    ];
+    let harness = remote_harness_of(&remote, PickGraph::new(vec![task("a")], vec![leaf("a")]), 1);
+
+    let started = start(&harness, start_request(), cx).await;
+
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Idle);
+    assert!(
+        reason_text(&lane.reason)
+            .contains("a is claimed by build-1 on desk (engine desk, wrote 40m ago)"),
+        "{:?}",
+        lane.reason
+    );
+    // A claim of this machine's engine says so.
+    let mine = crate::remote_claims::holder_written(
+        &engine(),
+        &engine(),
+        &Ok(remote.ledgers.lock().clone()),
+        Some(since()),
+    );
+    assert_eq!(mine, "this PC, wrote 2m ago");
+    // With no time now, no age is made up.
+    let unknown = crate::remote_claims::holder_written(
+        &other_engine(),
+        &engine(),
+        &Ok(remote.ledgers.lock().clone()),
+        None,
+    );
+    assert_eq!(unknown, "engine desk, last write unknown");
+
+    // Thirty days on, with full passes between, the claim is still held and nothing was written.
+    let swaps = remote.swap_count();
+    let later = chrono::DateTime::parse_from_rfc3339(crate::test_support::SINCE).unwrap()
+        + chrono::Duration::days(30);
+    *harness.host.now.borrow_mut() = Some(later.to_rfc3339());
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    for _ in 0..3 {
+        cx.update(|cx| dispatcher.pick_now(cx));
+        cx.run_until_parked();
+    }
+
+    assert_eq!(
+        remote.swap_count(),
+        swaps,
+        "no claim is released or written"
+    );
+    assert_eq!(*remote.appends.lock(), 0, "no ledger write");
+    assert_eq!(task_claim(&remote, "a").unwrap().engine, other_engine());
+    assert_eq!(
+        lane_claim(&remote, &other_engine(), &build(1))
+            .unwrap()
+            .task,
+        task("a")
+    );
+    assert!(harness.engine.job_tasks().is_empty());
+    let lane = harness.lane("build", 1);
+    assert!(
+        reason_text(&lane.reason).contains("(engine desk, wrote 30d ago)"),
+        "{:?}",
+        lane.reason
+    );
+}
+
+// Opening the project's authority for its lanes.
+
+/// A project repository in `root` whose project file has the `[authority]` table `table`, read
+/// from its store; nothing runs git.
+fn repo_with_authority(
+    root: &tempfile::TempDir,
+    table: Option<toml::Table>,
+) -> bongos_project_repo::ProjectRepo {
+    let folder = root.path().join("project");
+    let state = folder.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let location = bongos_project_repo::Location {
+        id: "project-1".to_string(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        files: folder.join("files"),
+        state,
+        folder,
+        remote: None,
+        converted_from: None,
+    };
+    let writer = Arc::new(
+        bongos_project_repo::StateStore::open_writer_with_hooks(
+            &location,
+            &bongos_project_repo::StateApplyHooks::new(),
+        )
+        .unwrap(),
+    );
+    let mut project = bongos_work_model::ProjectFile::new("Invoicing");
+    if let Some(table) = table {
+        project.extra.insert(
+            bongos_project_repo::AUTHORITY_NAMESPACE.to_string(),
+            toml::Value::Table(table),
+        );
+    }
+    writer.set_definitions(Arc::new(bongos_project_repo_model::DefinitionTree {
+        project: Some(project),
+        ..Default::default()
+    }));
+    let git = bongos_project_repo::Git::at(std::path::PathBuf::from("git"));
+    bongos_project_repo::ProjectRepo::new(location, git)
+        .with_state(bongos_project_repo::StateHandle::Writer(writer))
+}
+
+fn authority_settings() -> bongos_project_repo::AuthoritySettings {
+    bongos_project_repo::AuthoritySettings {
+        enabled: true,
+        retry_default: policy(),
+        fresh_seconds: 10,
+        refresh_interval_seconds: 60,
+        max_writes_per_minute: 6,
+    }
+}
+
+#[gpui::test]
+async fn the_lanes_host_opens_a_remote_authority_of_its_project(_cx: &mut TestAppContext) {
+    use crate::dispatcher::LanesHost as _;
+
+    let root = tempfile::TempDir::new().unwrap();
+    let repo = repo_with_authority(&root, Some(toml::toml! { system = "remote" }));
+    let systems = bongos_project_repo::AuthoritySystems::new();
+    let state = Arc::new(FakeRemote::default());
+    systems.register(
+        "remote",
+        Arc::new(
+            move |open: bongos_project_repo::AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
+                Ok(Arc::new(RemoteSystem {
+                    engine: open.engine,
+                    record: open.record,
+                    state: state.clone(),
+                }))
+            },
+        ),
+    );
+    let mut host = crate::host::ProjectLanesHost::new(repo);
+    assert!(host.authority().is_none());
+
+    host.open_project_authority(&authority_settings(), &systems, || Ok(engine()))
+        .unwrap();
+
+    let authority = host.authority().expect("the remote authority is open");
+    assert_eq!(authority.system.engine_id(), &engine());
+    assert!(matches!(authority.system.shared(), SharedWrites::Remote(_)));
+}
+
+#[gpui::test]
+async fn the_lanes_host_of_a_local_project_opens_nothing(_cx: &mut TestAppContext) {
+    use crate::dispatcher::LanesHost as _;
+
+    for table in [None, Some(toml::toml! { system = "local" })] {
+        let root = tempfile::TempDir::new().unwrap();
+        let repo = repo_with_authority(&root, table);
+        let mut host = crate::host::ProjectLanesHost::new(repo.clone());
+
+        host.open_project_authority(
+            &authority_settings(),
+            &bongos_project_repo::AuthoritySystems::new(),
+            || panic!("a local project asks for no engine id"),
+        )
+        .unwrap();
+
+        assert!(host.authority().is_none());
+        assert!(repo.opened_authority().is_none());
+    }
 }

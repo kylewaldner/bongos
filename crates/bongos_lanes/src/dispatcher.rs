@@ -33,7 +33,7 @@ use bongos_lanes_model::{
     AssignedWork, Assignment, Author, JobRecord, LaneId, LaneRecord, LaneState, LaneTable,
     LanesState, OwnerChange, OwnerRecord, OwnerState, PickBound, PickGraph, PickOptions,
     PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, WaitReason,
-    owner_after_stop, pick, reconcile_counts, stop_at_job_boundary,
+    claim_candidates, owner_after_stop, pick, reconcile_counts, stop_at_job_boundary,
 };
 use bongos_project_repo::{
     CommitId, RepoEvent, RetryWaiter, SharedState, SharedWrites, StateRead, StateTx, StateWriter,
@@ -62,7 +62,7 @@ use crate::pick_extension::{
     with_pick_context,
 };
 use crate::profile::LaneProfiles;
-use crate::remote_claims::{ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority};
+use crate::remote_claims::{ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, Skipped};
 use crate::runs::LaneRuns;
 use crate::staleness::{PinnedTree, Staleness, StalenessCheck};
 use crate::store::{LANES_NAMESPACE, delete_lane, put_lane, put_owner, read_state, read_state_in};
@@ -928,6 +928,7 @@ pub(crate) fn pick_options_with(
         bound,
         waiting_limit: None,
         stamp,
+        claimed_elsewhere: BTreeMap::new(),
     }
 }
 
@@ -1156,6 +1157,16 @@ pub(crate) struct Inner {
     claimed: RefCell<BTreeMap<LaneId, TaskId>>,
     /// The task each lane last failed to claim; a pass that is not full does not try it again.
     declined: RefCell<BTreeMap<LaneId, TaskId>>,
+    /// The tasks a claim found held on the remote by another engine's lane (or that cannot be
+    /// claimed), with what a lane waiting on it shows. The picker leaves them to their holders,
+    /// so a lane that lost a task takes the next one; a full pass forgets them, so a claim
+    /// released meanwhile is seen at the next claim.
+    claimed_elsewhere: RefCell<BTreeMap<TaskId, WaitReason>>,
+    /// Every candidate each lane's claim passed over, held by whichever engine (a claim retained
+    /// by a lane of this engine too), with what the lane waiting on it shows. The lane's picks
+    /// leave them until a full pass forgets them, so a lane that won a later candidate does not
+    /// pick the one passed over again and claim once more.
+    passed_over: RefCell<BTreeMap<LaneId, BTreeMap<TaskId, WaitReason>>>,
     /// Lanes whose remote claim was looked for since this dispatcher started (a lane of the
     /// store as it is first evaluated, a lane only an owner record still names at the first
     /// pass).
@@ -1181,8 +1192,48 @@ enum LaneStep {
     Restart,
     Nothing,
     Start(PendingJob),
-    /// The pick takes this task, which must first be claimed on the remote; nothing was written.
-    Claim(TaskId),
+    /// The pick takes the first of these tasks (its candidates, best first), which must first be
+    /// claimed on the remote; nothing was written.
+    Claim(Vec<TaskId>),
+}
+
+/// How many tasks one remote claim asks for at most, best first.
+const CLAIM_CANDIDATES: usize = 16;
+
+/// Rolls back the transaction of a lane whose pick extension assigned a job whose task the lane
+/// must first claim on the remote: the claim's candidates, or none when the lane waits (the
+/// claim of the task was declined, or its release is in flight). The extension's own writes go
+/// with the rollback; it is asked again once the claim won.
+#[derive(Debug)]
+struct ClaimFirst(Vec<TaskId>);
+
+impl std::fmt::Display for ClaimFirst {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the task of the extension's job is claimed first")
+    }
+}
+
+impl std::error::Error for ClaimFirst {}
+
+/// The task a pick extension's `assignment` gives `lane` to claim: the one its owner change
+/// gives the lane, else the task of its work; `None` for a job with no task.
+fn extension_task(assignment: &Assignment, lane: &LaneId) -> Option<TaskId> {
+    assignment
+        .owner_change
+        .iter()
+        .find(|change| change.lane.as_ref() == Some(lane) && change.to != OwnerState::Done)
+        .map(|change| change.task.clone())
+        .or_else(|| match &assignment.work {
+            AssignedWork::Extension { task, .. } => task.clone(),
+            AssignedWork::Leaf { task, .. } => Some(task.clone()),
+        })
+}
+
+/// `host`'s time now in Unix seconds, `None` when its text cannot be read.
+fn unix_now(host: &dyn LanesHost) -> Option<bongos_project_repo_model::authority::UnixSeconds> {
+    chrono::DateTime::parse_from_rfc3339(&host.now())
+        .ok()
+        .map(|now| now.timestamp().max(0) as u64)
 }
 
 /// How a pass writes lane claims when the project's shared state is on a remote.
@@ -1254,6 +1305,8 @@ impl Dispatcher {
             claims: RefCell::new(BTreeSet::new()),
             claimed: RefCell::new(BTreeMap::new()),
             declined: RefCell::new(BTreeMap::new()),
+            claimed_elsewhere: RefCell::new(BTreeMap::new()),
+            passed_over: RefCell::new(BTreeMap::new()),
             recovered: RefCell::new(BTreeSet::new()),
             releasing: RefCell::new(BTreeSet::new()),
             held: RefCell::new(BTreeSet::new()),
@@ -1600,6 +1653,11 @@ impl Dispatcher {
         self.0.passes.set(self.0.passes.get() + 1);
         // The reasons are rebuilt from the lanes this pass evaluates.
         self.0.pick_reasons.borrow_mut().clear();
+        // A full pass asks the remote again who holds a task.
+        if full {
+            self.0.claimed_elsewhere.borrow_mut().clear();
+            self.0.passed_over.borrow_mut().clear();
+        }
         let writer = &self.parts().writer;
         if let Err(error) = writer.transact(|tx| self.forget_stopped_above_count(tx)) {
             log::error!("lanes: removing the stopped lanes above their count: {error:#}");
@@ -1688,7 +1746,15 @@ impl Dispatcher {
                     },
                 };
                 with_pick_context(context, transact)
-            }?;
+            };
+            let step = match step {
+                Ok(step) => step,
+                Err(error) => match error.downcast::<ClaimFirst>() {
+                    Ok(ClaimFirst(candidates)) if candidates.is_empty() => LaneStep::Nothing,
+                    Ok(ClaimFirst(candidates)) => LaneStep::Claim(candidates),
+                    Err(error) => return Err(error),
+                },
+            };
             match step {
                 LaneStep::Restart => self.0.restarts.set(self.0.restarts.get() + 1),
                 LaneStep::Nothing => {
@@ -1701,10 +1767,10 @@ impl Dispatcher {
                     self.start_job(job, cx);
                     return Ok(());
                 }
-                LaneStep::Claim(task) => {
+                LaneStep::Claim(candidates) => {
                     self.drop_unused_claim(lane, cx);
                     if let Some(remote) = remote {
-                        self.claim_on_remote(lane.clone(), task, remote, cx);
+                        self.claim_on_remote(lane.clone(), candidates, remote, cx);
                     }
                     return Ok(());
                 }
@@ -1798,14 +1864,25 @@ impl Dispatcher {
         } else {
             match extension_pick(extensions, PickPoint::Before, tx, lane) {
                 ExtensionPick::Pass => {}
-                decided => return self.extension_decided(tx, lane, updated, decided, commit, now),
+                decided => {
+                    return self
+                        .extension_decided(tx, lane, updated, decided, commit, now, full, runs_on);
+                }
             }
             // An extension may have written in this transaction; the picker reads after it.
             after_extensions = read_state_in(tx)?;
             &after_extensions
         };
         let table = self.0.table.borrow();
-        let options = self.pick_options(state, graph, &table);
+        let mut options = self.pick_options(state, graph, &table);
+        if let Some(passed) = self.0.passed_over.borrow().get(lane) {
+            for (task, reason) in passed {
+                options
+                    .claimed_elsewhere
+                    .entry(task.clone())
+                    .or_insert_with(|| reason.clone());
+            }
+        }
         let outcome = pick(graph, state, &table, lane, &options);
         match &outcome {
             PickOutcome::Nothing { reasons, .. } => {
@@ -1842,17 +1919,19 @@ impl Dispatcher {
                         // A task this lane failed to claim waits for a full pass, and one whose
                         // release is in flight waits for it to land (the lane is evaluated again
                         // then).
-                        if (!full && self.0.declined.borrow().get(lane) == Some(&task))
-                            || self
-                                .0
-                                .releasing
-                                .borrow()
-                                .iter()
-                                .any(|(releasing, _)| releasing == &task)
-                        {
+                        if self.claim_waits(&task, lane, full) {
                             return Ok(LaneStep::Nothing);
                         }
-                        return Ok(LaneStep::Claim(task));
+                        // The other tasks the lane could take follow, so a task another engine
+                        // holds gives way to the next.
+                        let mut candidates = vec![task.clone()];
+                        candidates.extend(
+                            claim_candidates(graph, state, &table, lane, &options)
+                                .into_iter()
+                                .filter(|candidate| candidate != &task),
+                        );
+                        candidates.truncate(CLAIM_CANDIDATES);
+                        return Ok(LaneStep::Claim(candidates));
                     }
                     updated.runs_on = Some(runs_on.to_string());
                 }
@@ -1867,7 +1946,9 @@ impl Dispatcher {
                     match extension_pick(extensions, PickPoint::After, tx, lane) {
                         ExtensionPick::Pass => {}
                         decided => {
-                            return self.extension_decided(tx, lane, updated, decided, commit, now);
+                            return self.extension_decided(
+                                tx, lane, updated, decided, commit, now, full, runs_on,
+                            );
                         }
                     }
                 }
@@ -1876,7 +1957,7 @@ impl Dispatcher {
                     return Ok(LaneStep::Nothing);
                 }
                 updated.state = LaneState::Idle;
-                updated.reason = Some(idle_reason(reasons));
+                updated.reason = Some(lane_idle_reason(reasons, &options.claimed_elsewhere));
                 write_lane_if_changed(tx, record, &updated)?;
                 Ok(LaneStep::Nothing)
             }
@@ -1891,7 +1972,31 @@ impl Dispatcher {
         }
     }
 
-    /// Applies an extension's answer other than `Pass` to the free lane `updated`.
+    /// Whether a lane's claim of `task` waits: a task this lane failed to claim, or one its claim
+    /// passed over, waits for a full pass, and one whose release is in flight waits for it to
+    /// land (the lane is evaluated again then).
+    fn claim_waits(&self, task: &TaskId, lane: &LaneId, full: bool) -> bool {
+        (!full
+            && (self.0.declined.borrow().get(lane) == Some(task)
+                || self
+                    .0
+                    .passed_over
+                    .borrow()
+                    .get(lane)
+                    .is_some_and(|passed| passed.contains_key(task))))
+            || self
+                .0
+                .releasing
+                .borrow()
+                .iter()
+                .any(|(releasing, _)| releasing == task)
+    }
+
+    /// Applies an extension's answer other than `Pass` to the free lane `updated`. Under a remote
+    /// authority (`runs_on` set) an assignment whose task the lane does not hold on the remote
+    /// rolls the transaction back ([`ClaimFirst`]): the lane claims the task first, as for a
+    /// pick of its own.
+    #[allow(clippy::too_many_arguments)]
     fn extension_decided(
         &self,
         tx: &mut StateTx,
@@ -1900,11 +2005,27 @@ impl Dispatcher {
         decided: ExtensionPick,
         commit: String,
         now: &str,
+        full: bool,
+        runs_on: Option<&str>,
     ) -> Result<LaneStep> {
         // The extension may have written in this transaction.
         let state = read_state_in(tx)?;
         match decided {
             ExtensionPick::Assign(assignment) => {
+                if let Some(runs_on) = runs_on {
+                    if let Some(task) = extension_task(&assignment, lane)
+                        && self.0.claimed.borrow().get(lane) != Some(&task)
+                        && !self.holds_claim(&task, lane)
+                    {
+                        let candidates = if self.claim_waits(&task, lane, full) {
+                            Vec::new()
+                        } else {
+                            vec![task]
+                        };
+                        return Err(ClaimFirst(candidates).into());
+                    }
+                    updated.runs_on = Some(runs_on.to_string());
+                }
                 assign_job(tx, &state, lane, updated, assignment, commit, now)
             }
             ExtensionPick::StopLane(text) => {
@@ -1976,7 +2097,7 @@ impl Dispatcher {
         graph: &PickGraph,
         table: &LaneTable,
     ) -> PickOptions {
-        pick_options_with(
+        let mut options = pick_options_with(
             Some(&*self.parts().engine),
             state,
             graph,
@@ -1984,7 +2105,9 @@ impl Dispatcher {
             self.0.counts.borrow().clone(),
             self.0.config.bound.clone(),
             self.0.stamp.borrow().clone(),
-        )
+        );
+        options.claimed_elsewhere = self.0.claimed_elsewhere.borrow().clone();
+        options
     }
 
     /// The unattended choice of a job on `lane`: the start's, else the lane kind's, else the
@@ -2144,8 +2267,15 @@ impl Dispatcher {
         })
     }
 
-    /// Claims `task` for `lane` on the remote; the lane is evaluated again once it won.
-    fn claim_on_remote(&self, lane: LaneId, task: TaskId, remote: RemoteClaims, cx: &mut App) {
+    /// Claims the first of `candidates` it can for `lane` on the remote; the lane is evaluated
+    /// again once it won.
+    fn claim_on_remote(
+        &self,
+        lane: LaneId,
+        candidates: Vec<TaskId>,
+        remote: RemoteClaims,
+        cx: &mut App,
+    ) {
         // A lane that holds no task in the store may drop the claim its lane ref still names; a
         // store that cannot be read drops nothing (the passes release it later).
         let replaces_previous = self
@@ -2158,13 +2288,14 @@ impl Dispatcher {
         let request = ClaimRequest {
             engine: remote.engine.clone(),
             lane,
-            candidates: vec![task],
+            candidates,
             runs_on: Some(remote.engine.to_string()),
             replaces_previous,
+            at: unix_now(self.parts().host.as_ref()),
         };
         let weak = self.downgrade();
         cx.spawn(async move |cx| {
-            let outcome = crate::remote_claims::claim(
+            let (outcome, passed) = crate::remote_claims::claim_passing(
                 remote.state.clone(),
                 &request,
                 remote.retry,
@@ -2174,7 +2305,7 @@ impl Dispatcher {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            cx.update(|cx| Dispatcher(inner).claim_done(&request, outcome, cx));
+            cx.update(|cx| Dispatcher(inner).claim_done(&request, outcome, &passed, cx));
         })
         .detach();
     }
@@ -2183,12 +2314,21 @@ impl Dispatcher {
     /// evaluation; otherwise the lane rests, idle or waiting, with the reason, and nothing starts.
     /// A lane removed while its claim is in flight is never evaluated again, so both refs stay
     /// and others see the task as claimed by that lane until a person breaks it.
-    fn claim_done(&self, request: &ClaimRequest, outcome: ClaimOutcome, cx: &mut App) {
+    fn claim_done(
+        &self,
+        request: &ClaimRequest,
+        outcome: ClaimOutcome,
+        passed: &[Skipped],
+        cx: &mut App,
+    ) {
         let lane = &request.lane;
         self.0.claims.borrow_mut().remove(lane);
         if self.has_ended() {
             return;
         }
+        // The picker leaves the candidates passed over to their holders, so the lane's next
+        // pick is the task it claimed, or the next one when it claimed nothing.
+        self.learn_passed_over(request, passed);
         if let ClaimOutcome::Claimed { task, .. } = &outcome {
             self.0.declined.borrow_mut().remove(lane);
             // Held from now on; no pass releases it while `claimed` names it, and once the
@@ -2212,6 +2352,33 @@ impl Dispatcher {
         }
         if let Some((state, reason)) = outcome.lane_rest() {
             self.rest_lane(lane, state, reason);
+        }
+        // Every one of a full batch of candidates is held: the next ones may not be.
+        if matches!(outcome, ClaimOutcome::Idle { .. })
+            && request.candidates.len() == CLAIM_CANDIDATES
+            && passed.len() == request.candidates.len()
+        {
+            self.reevaluate(lane, cx);
+        }
+    }
+
+    /// Keeps, for the picker, the candidates `request`'s claim passed over: every one for the
+    /// claiming lane, and for every lane those another engine's lane holds or that cannot be
+    /// claimed. A task a lane of this engine holds is kept from the other lanes by the store
+    /// already, and that lane must keep picking it.
+    fn learn_passed_over(&self, request: &ClaimRequest, skipped: &[Skipped]) {
+        if skipped.is_empty() {
+            return;
+        }
+        let mut elsewhere = self.0.claimed_elsewhere.borrow_mut();
+        let mut passed_over = self.0.passed_over.borrow_mut();
+        let lane_passed = passed_over.entry(request.lane.clone()).or_default();
+        for skipped in skipped {
+            let reason = skipped.wait_reason();
+            if skipped.holder() != Some(&request.engine) {
+                elsewhere.insert(skipped.task.clone(), reason.clone());
+            }
+            lane_passed.insert(skipped.task.clone(), reason);
         }
     }
 
@@ -2377,6 +2544,31 @@ fn idle_reason(mut reasons: Vec<bongos_lanes_model::Waiting>) -> WaitReason {
         .position(|waiting| !matches!(waiting.reason, WaitReason::Owner { .. }))
         .unwrap_or(0);
     reasons.swap_remove(index).reason
+}
+
+/// What an idle lane shows ([`idle_reason`]), except that a lane whose candidates are all held
+/// on the remote (`passed`, what its claims passed over), several of them, names each holder as
+/// its claim did.
+fn lane_idle_reason(
+    reasons: Vec<bongos_lanes_model::Waiting>,
+    passed: &BTreeMap<TaskId, WaitReason>,
+) -> WaitReason {
+    let mut texts: Vec<String> = Vec::new();
+    for waiting in &reasons {
+        match &waiting.reason {
+            WaitReason::Owner { .. } => {}
+            WaitReason::Held { reason } if passed.values().any(|held| held == &waiting.reason) => {
+                if !texts.contains(reason) {
+                    texts.push(reason.clone());
+                }
+            }
+            _ => return idle_reason(reasons),
+        }
+    }
+    if texts.len() < 2 {
+        return idle_reason(reasons);
+    }
+    crate::remote_claims::every_candidate_held(&texts)
 }
 
 /// The task `lane` holds, with its owner record: active, stopped, halted or ahead on it.

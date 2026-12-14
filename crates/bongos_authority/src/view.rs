@@ -12,6 +12,7 @@ use anyhow::Result;
 use bongos_project_repo::{Adoption, AuthoritySystem, RefreshReport};
 use bongos_project_repo_model::PersonAtKeyboard;
 use bongos_project_repo_model::authority::UnixSeconds;
+pub use bongos_project_repo_model::authority::age_ago as age;
 use bongos_workflow_model::Attention;
 use futures::future::BoxFuture;
 
@@ -186,17 +187,6 @@ impl AuthorityRows {
         let mut text = lines.join("\n");
         text.push('\n');
         text
-    }
-}
-
-/// How long before `now` `then` was, as "5m ago".
-pub fn age(now: UnixSeconds, then: UnixSeconds) -> String {
-    let seconds = now.saturating_sub(then);
-    match seconds {
-        0..=59 => format!("{seconds}s ago"),
-        60..=3599 => format!("{}m ago", seconds / 60),
-        3600..=86_399 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86_400),
     }
 }
 

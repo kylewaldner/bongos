@@ -52,7 +52,8 @@ use serde::{Deserialize, Serialize};
 use crate::amending::Amended;
 use crate::approval::{ApprovalRow, NEEDS_A_WINDOW, PersonGrant, approved_line};
 use crate::authority::{
-    FetchedMain, LandingRoute, RemoteLanding, RemoteLock, RemoteMain, StateError,
+    FetchedMain, LandingRoute, RemoteLanding, RemoteLock, RemoteMain, RequestToSend, SentRequest,
+    StateError,
 };
 use crate::builtin_checks::{schema_check, tree_facts};
 use crate::changes::{ChangeRow, ChangeState};
@@ -84,6 +85,12 @@ pub const LANDING_LOCK_HELD_BY: &str = "landing lock held by";
 /// How a landing begins its answer when the remote main holds the change but this machine's
 /// state or main did not follow; the commit follows.
 pub const LANDED_ON_REMOTE: &str = "landed on the remote main as";
+/// How a landing by pull request begins its answer once the request is open; `#` and the
+/// request's number follow.
+pub const SENT_AS_PULL_REQUEST: &str = "sent as pull request";
+/// The prefix of the `meta` key that records the request a change was sent as
+/// ([`SentAsRequest`]).
+const PULL_REQUEST_KEY_PREFIX: &str = "pull-request/";
 /// How a landing on a remote main begins its refusal when the remote main does not descend from
 /// this machine's main.
 pub const MAIN_DIVERGED: &str = "the remote main does not hold this machine's main";
@@ -353,6 +360,101 @@ impl LandingRecord {
         let text = self.evidence.as_deref()?;
         bongos_approvals_model::from_trailer(&bongos_approvals_model::parse_trailer_text(text)).ok()
     }
+}
+
+/// What the state transaction of a landing records for the landed change: `commit` is what the
+/// main holds now and `old` what the change was based on.
+struct Landed<'a> {
+    change_id: &'a str,
+    staged: &'a [crate::state_ops::StateOp],
+    moves: &'a [crate::router::FileOp],
+    commit: &'a str,
+    old: &'a str,
+    subject: String,
+    author: &'a Author,
+    approval: &'a str,
+    evidence: &'a str,
+    root_key_id: &'a str,
+    squash: bool,
+    now: DateTime<Utc>,
+}
+
+/// The part of a landing's state transaction shared by a landing that moves main itself and one
+/// whose pull request the remote main took: applies the change's staged state and drops it, runs
+/// the move's step 8, writes the `landings` record, sets when approval evidence started (the
+/// first landing against trusted approvers with a root) and pins that root, keeps the file moves
+/// for after the transaction, and takes the change off the queue.
+fn record_landed(tx: &mut crate::state::StateTx, landed: &Landed) -> Result<()> {
+    let change_id = landed.change_id;
+    let notes = if landed.staged.is_empty() {
+        Vec::new()
+    } else {
+        let notes = tx.apply_ops_for(change_id, landed.staged)?;
+        tx.drop_staged(change_id)?;
+        notes
+    };
+    crate::moves::landing_step8(tx, change_id)?;
+    let record = LandingRecord {
+        commit: landed.commit.to_string(),
+        old: landed.old.to_string(),
+        subject: landed.subject.clone(),
+        author: landed.author.clone(),
+        notes,
+        approval: Some(landed.approval.to_string()),
+        evidence: Some(landed.evidence.to_string()),
+        squash: Some(landed.squash),
+        generation: tx.generation()?,
+    };
+    tx.add_landing(
+        change_id,
+        &toml::to_string(&record).context("serializing a landing")?,
+    )?;
+    if !landed.root_key_id.is_empty() && tx.meta(APPROVAL_INTEGRITY_SINCE_KEY)?.is_none() {
+        tx.set_meta(
+            APPROVAL_INTEGRITY_SINCE_KEY,
+            &landed
+                .now
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        )?;
+        tx.set_meta(APPROVAL_ROOT_KEY_ID_KEY, landed.root_key_id)?;
+    }
+    if !landed.moves.is_empty() {
+        // After those an earlier landing could not make, which are tried again.
+        let mut kept = tx
+            .meta(LANDING_FILE_MOVES_KEY)?
+            .and_then(|text| toml::from_str::<LandingFiles>(&text).ok())
+            .unwrap_or_default();
+        kept.ops.extend(landed.moves.iter().cloned());
+        let text = toml::to_string(&kept).context("serializing the file moves of the landing")?;
+        tx.set_meta(LANDING_FILE_MOVES_KEY, &text)?;
+    }
+    tx.queue_remove(change_id)?;
+    Ok(())
+}
+
+/// The pull request a change was sent as, kept in `meta` under [`pull_request_key`] while the
+/// change stays requested: what its landing record says once the remote main holds `commit`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SentAsRequest {
+    /// `None` while the branch is pushed but no request is open for it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) number: Option<u64>,
+    /// What the request's branch was pushed as; its next push is leased on it.
+    pub(crate) commit: String,
+    /// The remote main the commit is based on.
+    pub(crate) old: String,
+    pub(crate) subject: String,
+    pub(crate) author: Author,
+    pub(crate) approval: String,
+    /// The approval evidence, as trailer text.
+    pub(crate) evidence: String,
+    pub(crate) root_key_id: String,
+    pub(crate) squash: bool,
+}
+
+/// The `meta` key of the request `change_id` was sent as.
+pub(crate) fn pull_request_key(change_id: &str) -> String {
+    format!("{PULL_REQUEST_KEY_PREFIX}{change_id}")
 }
 
 /// Where a test stops or interferes with a landing.
@@ -1419,6 +1521,32 @@ impl ProjectRepo {
                 }));
             }
 
+            // A landing by pull request ends here: the checks ran, and the remote main is
+            // moved by whoever merges the request.
+            if remote.sends_requests() {
+                let sent = SentAsRequest {
+                    number: None,
+                    commit: new.clone(),
+                    old: based_on.clone(),
+                    subject: strip_trailers(&meta.subject),
+                    author: meta.author.clone(),
+                    approval: approval_line,
+                    evidence: trailer_text(&evidence),
+                    root_key_id: evidence.root_key_id.clone(),
+                    squash: options.squash,
+                };
+                let request = RequestToSend {
+                    change_id: change_id.to_string(),
+                    branch: row.branch.clone(),
+                    title: sent.subject.clone(),
+                    body: meta.body.clone(),
+                };
+                return self
+                    .send_as_request(remote, token, writer, request, sent)
+                    .await
+                    .map(RemoteStep::Ended);
+            }
+
             // The remote main first: it is the main. The local one follows.
             match remote.push(token, &new, fetched.main.as_deref()).await {
                 Ok(()) => {}
@@ -1496,6 +1624,268 @@ impl ProjectRepo {
             };
             return Ok(RemoteStep::Ended(LandingResult::NoVerdict { reason }));
         }
+    }
+
+    /// Whether `held` is this change sent earlier: a commit with the same tree and the same
+    /// parents as `commit`, which a landing whose record was lost builds again (with a new time).
+    async fn same_change(&self, held: &str, commit: &str) -> bool {
+        let repository = &self.location.repository;
+        let (Ok(held_tree), Ok(tree)) = (
+            self.git.tree_of(repository, held).await,
+            self.git.tree_of(repository, commit).await,
+        ) else {
+            return false;
+        };
+        let (Ok(held_parents), Ok(parents)) = (
+            self.git.parents_of(repository, held).await,
+            self.git.parents_of(repository, commit).await,
+        ) else {
+            return false;
+        };
+        held_tree == tree && held_parents == parents
+    }
+
+    /// Sends the checked change as a pull request and records the request under the change, which
+    /// stays requested until [`Self::mark_requests_landed`] finds its commit on the remote main.
+    ///
+    /// The branch is pushed leased on the commit the remote holds it as (read just before): a
+    /// branch that holds the commit already is not pushed again, one that holds an ancestor of the
+    /// commit or the commit this engine recorded is moved, and one that holds anything else is
+    /// left alone. The commit is recorded as soon as the push is made, so a request that fails to
+    /// open is retried by the next landing.
+    async fn send_as_request(
+        &self,
+        remote: &dyn RemoteLanding,
+        token: &RemoteMain,
+        writer: &Arc<StateWriter>,
+        request: RequestToSend,
+        mut sent: SentAsRequest,
+    ) -> Result<LandingResult> {
+        if request.title.trim().is_empty() {
+            return Ok(LandingResult::NoVerdict {
+                reason: "a pull request needs a subject; give the change one and land again"
+                    .to_string(),
+            });
+        }
+        let key = pull_request_key(&request.change_id);
+        let recorded =
+            self.read_state(|read| read.meta(&key))?.and_then(|text| {
+                match toml::from_str::<SentAsRequest>(&text) {
+                    Ok(earlier) => Some(earlier.commit),
+                    Err(error) => {
+                        log::warn!(
+                            "the record of the pull request of {} is unreadable ({error}); \
+                         the branch is judged by what the remote holds",
+                            request.change_id
+                        );
+                        None
+                    }
+                }
+            });
+        // The lease follows what the remote holds, which a record here may not say (a branch
+        // pushed by hand, a push whose record was lost, a branch the forge deleted).
+        let observed = match remote.request_branch_value(token, &request.branch).await {
+            Ok(observed) => observed,
+            Err(error) => {
+                return Ok(LandingResult::NoVerdict {
+                    reason: format!(
+                        "the branch {} could not be read on the remote: {error}; land again",
+                        request.branch
+                    ),
+                });
+            }
+        };
+        let lease: Option<Option<String>> = match observed {
+            Some(held) if held == sent.commit => None,
+            Some(held) => {
+                let repository = &self.location.repository;
+                let ours = recorded.as_deref() == Some(held.as_str())
+                    || self.git.is_ancestor(repository, &held, &sent.commit).await
+                    || self.same_change(&held, &sent.commit).await;
+                if !ours {
+                    return Ok(LandingResult::NoVerdict {
+                        reason: format!(
+                            "the branch {} on the remote holds commits this change does not \
+                             contain; rebase the change onto it or remove the branch, then land \
+                             again",
+                            request.branch
+                        ),
+                    });
+                }
+                Some(Some(held))
+            }
+            None => Some(None),
+        };
+        if let Some(expected) = lease
+            && let Err(error) = remote
+                .push_request_branch(token, &request.branch, &sent.commit, expected.as_deref())
+                .await
+        {
+            return Ok(LandingResult::NoVerdict {
+                reason: format!(
+                    "the branch {} could not be pushed: {error}; land again",
+                    request.branch
+                ),
+            });
+        }
+        let record = |sent: &SentAsRequest| -> Result<()> {
+            let text = toml::to_string(sent).context("serializing a sent pull request")?;
+            writer.transact(|tx| {
+                // An abandon that committed first wins: nothing is recorded for it.
+                if tx.change(&request.change_id)?.map(|row| row.state)
+                    == Some(ChangeState::Requested)
+                {
+                    tx.set_meta(&key, &text)?;
+                }
+                Ok(())
+            })
+        };
+        record(&sent)?;
+        match remote.send_request(token, request.clone()).await {
+            Ok(SentRequest { number }) => {
+                sent.number = Some(number);
+                record(&sent)?;
+                Ok(LandingResult::NoVerdict {
+                    reason: format!("{SENT_AS_PULL_REQUEST} #{number}"),
+                })
+            }
+            Err(error) => Ok(LandingResult::NoVerdict {
+                reason: format!("the pull request could not be sent: {error}; land again"),
+            }),
+        }
+    }
+
+    /// Forgets that `change_id` was sent as a pull request, as a crash between the push of its
+    /// branch and the record of it would.
+    #[cfg(feature = "test-support")]
+    pub fn forget_sent_request(&self, change_id: &str) -> Result<()> {
+        let writer = self.writer_or_error()?;
+        let key = pull_request_key(change_id);
+        writer.transact(|tx| tx.delete_meta(&key))
+    }
+
+    /// Marks landed every requested change sent as a pull request whose sent commit the verified
+    /// commit holds, and answers their ids. Run after the remote main was adopted, so this is a
+    /// local check: the change lands once this machine's verified main holds it. Each is recorded
+    /// as a landing made here is ([`record_landed`]): its staged state applied, its move's step 8,
+    /// and its `landings` record with the approval the landing judged when it sent the request.
+    /// A landing that sends no requests marks nothing.
+    pub async fn mark_requests_landed(&self) -> Result<Vec<String>> {
+        let Some((remote, _)) = self.remote_landing() else {
+            return Ok(Vec::new());
+        };
+        if !remote.sends_requests() {
+            return Ok(Vec::new());
+        }
+        let writer = self.writer_or_error()?;
+        let Some(verified) = writer.read(|read| read.verified_commit())? else {
+            return Ok(Vec::new());
+        };
+        let sent = self.read_state(|read| {
+            let mut sent = Vec::new();
+            for row in read.changes()? {
+                if row.state != ChangeState::Requested {
+                    continue;
+                }
+                let key = pull_request_key(&row.change_id);
+                if let Some(text) = read.meta(&key)?
+                    && let Ok(request) = toml::from_str::<SentAsRequest>(&text)
+                {
+                    sent.push((row, key, request));
+                }
+            }
+            Ok(sent)
+        })?;
+        let repository = &self.location.repository;
+        let mut marked = Vec::new();
+        for (row, key, sent) in sent {
+            if !self
+                .git
+                .is_ancestor(repository, &sent.commit, &verified)
+                .await
+            {
+                continue;
+            }
+            let change_id = row.change_id.clone();
+            match self.record_request_landed(&writer, row, &key, &sent).await {
+                Ok(true) => marked.push(change_id),
+                Ok(false) => {}
+                Err(error) => {
+                    log::error!(
+                        "{change_id} is on main as {}, but here: {error:#}",
+                        sent.commit
+                    )
+                }
+            }
+        }
+        Ok(marked)
+    }
+
+    /// Records `row`, sent as the request `sent`, landed: the state transaction a landing made
+    /// here runs, without moving main or the verified commit (the adoption did). `false` when
+    /// the row is no longer requested.
+    async fn record_request_landed(
+        &self,
+        writer: &Arc<StateWriter>,
+        row: ChangeRow,
+        key: &str,
+        sent: &SentAsRequest,
+    ) -> Result<bool> {
+        let change_id = row.change_id.clone();
+        let staged = writer
+            .read(|read| read.staged(&change_id))?
+            .unwrap_or_default();
+        let mut moves = staged_file_ops(&staged);
+        moves.extend(writer.read(|read| crate::moves::landing_files(read, &change_id))?);
+        // The commit is on main already: a file move refused here is left out, not the landing.
+        moves.retain(|op| match check_file_op(&self.location.files, op) {
+            Ok(()) => true,
+            Err(error) => {
+                log::error!("{change_id} landed, but a file move is refused: {error:#}");
+                false
+            }
+        });
+        let now = Utc::now();
+        let mut landed = row;
+        landed.state = ChangeState::Landed;
+        landed.commit = Some(sent.commit.clone());
+        landed.updated = now;
+        let done = writer.transact_with(&sent.author, &staged, |tx| {
+            let current = tx.change(&change_id)?;
+            if current.as_ref().map(|row| row.state) != Some(ChangeState::Requested) {
+                return Ok(false);
+            }
+            record_landed(
+                tx,
+                &Landed {
+                    change_id: &change_id,
+                    staged: &staged,
+                    moves: &moves,
+                    commit: &sent.commit,
+                    old: &sent.old,
+                    subject: sent.subject.clone(),
+                    author: &sent.author,
+                    approval: &sent.approval,
+                    evidence: &sent.evidence,
+                    root_key_id: &sent.root_key_id,
+                    squash: sent.squash,
+                    now,
+                },
+            )?;
+            tx.set_change(&landed)?;
+            tx.delete_meta(key)?;
+            Ok(true)
+        })?;
+        if !done {
+            return Ok(false);
+        }
+        if !moves.is_empty()
+            && let Err(error) = self.run_landing_file_ops(writer)
+        {
+            log::error!("{change_id} landed, but {error:#}");
+        }
+        self.remove_working_copy(&landed).await;
+        Ok(true)
     }
 
     /// The commit of a squashed landing: the change's tree on `based_on`, with the message of
@@ -1845,52 +2235,26 @@ impl ProjectRepo {
             {
                 return Ok(Some(None));
             }
-            let notes = if staged.is_empty() {
-                Vec::new()
-            } else {
-                let notes = tx.apply_ops_for(&change_id, &staged)?;
-                tx.drop_staged(&change_id)?;
-                notes
-            };
-            crate::moves::landing_step8(tx, &change_id)?;
-            let record = LandingRecord {
-                commit: new.to_string(),
-                old: old.to_string(),
-                subject: strip_trailers(&meta.subject),
-                author: meta.author.clone(),
-                notes,
-                approval: Some(approval.clone()),
-                evidence: Some(evidence_text.clone()),
-                squash: Some(squash),
-                generation: tx.generation()?,
-            };
-            tx.add_landing(
-                &change_id,
-                &toml::to_string(&record).context("serializing a landing")?,
+            record_landed(
+                tx,
+                &Landed {
+                    change_id: &change_id,
+                    staged: &staged,
+                    moves: &moves,
+                    commit: new,
+                    old,
+                    subject: strip_trailers(&meta.subject),
+                    author: &meta.author,
+                    approval: &approval,
+                    evidence: &evidence_text,
+                    root_key_id: &evidence.root_key_id,
+                    squash,
+                    now,
+                },
             )?;
-            if !evidence.root_key_id.is_empty() && tx.meta(APPROVAL_INTEGRITY_SINCE_KEY)?.is_none()
-            {
-                tx.set_meta(
-                    APPROVAL_INTEGRITY_SINCE_KEY,
-                    &now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                )?;
-                tx.set_meta(APPROVAL_ROOT_KEY_ID_KEY, &evidence.root_key_id)?;
-            }
             tx.set_verified_commit(new, definitions.clone())?;
             tx.set_change(&landed)?;
             tx.set_meta(LANDING_IN_FLIGHT_KEY, &in_flight_text)?;
-            if !moves.is_empty() {
-                // After those an earlier landing could not make, which are tried again.
-                let mut kept = tx
-                    .meta(LANDING_FILE_MOVES_KEY)?
-                    .and_then(|text| toml::from_str::<LandingFiles>(&text).ok())
-                    .unwrap_or_default();
-                kept.ops.extend(moves.iter().cloned());
-                let text =
-                    toml::to_string(&kept).context("serializing the file moves of the landing")?;
-                tx.set_meta(LANDING_FILE_MOVES_KEY, &text)?;
-            }
-            tx.queue_remove(&change_id)?;
             Ok(None)
         });
         match transaction {
