@@ -332,3 +332,11 @@ async fn minibuffer_style_profile_overrides_user_and_switching_flips_it(cx: &mut
     cx.update(|cx| cx.remove_global::<ActiveSettingsProfileName>());
     assert_eq!(style_setting(cx), MinibufferStyle::Minibuffer);
 }
+
+#[test]
+fn route_names_are_the_ones_the_settings_schema_offers() {
+    assert_eq!(
+        DEFAULT_ROUTES.as_slice(),
+        settings::settings_content::ui_meta::MINIBUFFER_ROUTES
+    );
+}

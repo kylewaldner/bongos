@@ -10,6 +10,8 @@ mod types;
 #[cfg(test)]
 mod draft_tests;
 #[cfg(test)]
+mod migration_tests;
+#[cfg(test)]
 mod rows_tests;
 #[cfg(test)]
 mod tests;
