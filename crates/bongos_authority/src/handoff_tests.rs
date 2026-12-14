@@ -37,14 +37,14 @@ use crate::store::{RecordFile, write_record_commit};
 const START: u64 = 1_000_000;
 
 /// A bare remote, empty until a test pushes to it, in a fresh temporary folder.
-struct Remote {
-    root: TempDir,
-    git: Git,
-    bare: PathBuf,
+pub(crate) struct Remote {
+    pub(crate) root: TempDir,
+    pub(crate) git: Git,
+    pub(crate) bare: PathBuf,
 }
 
 impl Remote {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = TempDir::new().unwrap();
         let git = Git::locate().expect("git is installed").isolated();
         let bare = root.path().join("remote.git");
@@ -53,16 +53,16 @@ impl Remote {
         Remote { root, git, bare }
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         self.bare.to_string_lossy().to_string()
     }
 
-    fn run(&self, args: &[&str]) -> String {
+    pub(crate) fn run(&self, args: &[&str]) -> String {
         futures::executor::block_on(self.git.run(&self.bare, args)).unwrap()
     }
 
     /// Every ref of the remote with its commit.
-    fn refs(&self) -> Vec<(String, String)> {
+    pub(crate) fn refs(&self) -> Vec<(String, String)> {
         self.run(&["for-each-ref", "--format=%(refname) %(objectname)"])
             .lines()
             .filter_map(|line| {
@@ -72,7 +72,7 @@ impl Remote {
             .collect()
     }
 
-    fn value(&self, reference: &str) -> Option<String> {
+    pub(crate) fn value(&self, reference: &str) -> Option<String> {
         self.refs()
             .into_iter()
             .find(|(name, _)| name == reference)
@@ -80,13 +80,13 @@ impl Remote {
     }
 
     /// The record `key` holds on the remote.
-    fn record(&self, key: &RecordKey) -> Option<RecordFile> {
+    pub(crate) fn record(&self, key: &RecordKey) -> Option<RecordFile> {
         let commit = self.value(&key.ref_name())?;
         let text = self.run(&["show", &format!("{commit}:record.toml")]);
         Some(RecordFile::parse(&text).unwrap())
     }
 
-    fn bongos_refs(&self) -> Vec<String> {
+    pub(crate) fn bongos_refs(&self) -> Vec<String> {
         self.refs()
             .into_iter()
             .map(|(name, _)| name)
@@ -94,15 +94,20 @@ impl Remote {
             .collect()
     }
 
-    fn main(&self) -> Option<String> {
+    pub(crate) fn main(&self) -> Option<String> {
         self.value("refs/heads/main")
     }
 
     /// Sets the `handoff` lock to a record held by `holder` at handoff `handoff`.
-    fn put_lock(&self, holder: &str, handoff: u64) {
+    pub(crate) fn put_lock(&self, holder: &str, handoff: u64) {
+        self.put_named_lock(HANDOFF_LOCK, holder, handoff);
+    }
+
+    /// Sets the lock `name` to a record held by `holder` at handoff `handoff`.
+    pub(crate) fn put_named_lock(&self, name: &str, holder: &str, handoff: u64) {
         let lock = LockRecord {
             holder: EngineId::new(holder).unwrap(),
-            purpose: "hand the authority over to github".to_string(),
+            purpose: format!("the {name} lock"),
             taken_at: START,
             expiry_seconds: 300,
         };
@@ -112,14 +117,14 @@ impl Remote {
             &Identity::default(),
             &RecordFile::new(handoff, lock.to_toml_string()),
             &[],
-            "seed the handoff lock",
+            "seed a lock",
         ))
         .unwrap();
-        let reference = RecordKey::Lock(HANDOFF_LOCK.to_string()).ref_name();
+        let reference = RecordKey::Lock(name.to_string()).ref_name();
         self.run(&["update-ref", &reference, &commit]);
     }
 
-    fn lock_holder(&self) -> Option<EngineId> {
+    pub(crate) fn lock_holder(&self) -> Option<EngineId> {
         let record = self.record(&RecordKey::Lock(HANDOFF_LOCK.to_string()))?;
         Some(LockRecord::parse(&record.body).unwrap().holder)
     }
@@ -160,13 +165,13 @@ fn trust_the_person(repo: &ProjectRepo) {
 
 /// An activity source that counts the holds and releases it is told of.
 #[derive(Default)]
-struct CountingSource {
+pub(crate) struct CountingSource {
     holds: AtomicUsize,
     releases: AtomicUsize,
 }
 
 impl CountingSource {
-    fn counts(&self) -> (usize, usize) {
+    pub(crate) fn counts(&self) -> (usize, usize) {
         (
             self.holds.load(Ordering::SeqCst),
             self.releases.load(Ordering::SeqCst),
@@ -193,7 +198,7 @@ impl ActivitySource for CountingSource {
 }
 
 #[derive(Default)]
-struct FakeActivity(Mutex<Vec<String>>);
+pub(crate) struct FakeActivity(pub(crate) Mutex<Vec<String>>);
 
 impl ActivityProbe for FakeActivity {
     fn running(&self) -> Vec<String> {
@@ -291,20 +296,20 @@ fn real_exporters() -> Vec<Arc<dyn StateExporter>> {
 
 /// One engine's local project: a repository under the local authority, its state store, and the
 /// fakes its handoff reads.
-struct Local {
-    repo: ProjectRepo,
-    engine: EngineId,
-    activity: Arc<FakeActivity>,
+pub(crate) struct Local {
+    pub(crate) repo: ProjectRepo,
+    pub(crate) engine: EngineId,
+    pub(crate) activity: Arc<FakeActivity>,
     state: Arc<FakeState>,
     source: Arc<CountingSource>,
     reopened: Arc<AtomicUsize>,
-    clock: Arc<FixedClock>,
+    pub(crate) clock: Arc<FixedClock>,
 }
 
 impl Local {
     /// The engine `name`'s project: a clone of the remote's main when it has one, otherwise a
     /// new repository of the fixture definitions.
-    async fn open(remote: &Remote, name: &str) -> Local {
+    pub(crate) async fn open(remote: &Remote, name: &str) -> Local {
         let folder = remote.root.path().join(name);
         let state = folder.join("state");
         std::fs::create_dir_all(&state).unwrap();
@@ -356,7 +361,7 @@ impl Local {
         }
     }
 
-    fn config(&self, remote: &Remote, cx: &TestAppContext) -> HandoffConfig {
+    pub(crate) fn config(&self, remote: &Remote, cx: &TestAppContext) -> HandoffConfig {
         let reopened = self.reopened.clone();
         HandoffConfig {
             repo: self.repo.clone(),
@@ -379,11 +384,11 @@ impl Local {
         }
     }
 
-    async fn hand_over(&self, config: HandoffConfig) -> anyhow::Result<HandoffOutcome> {
+    pub(crate) async fn hand_over(&self, config: HandoffConfig) -> anyhow::Result<HandoffOutcome> {
         hand_over_to_github(config, person(false)).await
     }
 
-    fn authority(&self) -> AuthorityRecord {
+    pub(crate) fn authority(&self) -> AuthorityRecord {
         self.repo.authority_record().unwrap()
     }
 
@@ -413,7 +418,7 @@ async fn create_repository(git: &Git, repository: &Path) {
 }
 
 /// Pushes a project's first main to the remote, as an engine sharing it would have.
-async fn seed_main(remote: &Remote) {
+pub(crate) async fn seed_main(remote: &Remote) {
     let seed = remote.root.path().join("seed");
     create_repository(&remote.git, &seed).await;
     remote
@@ -426,7 +431,7 @@ async fn seed_main(remote: &Remote) {
         .unwrap();
 }
 
-fn person(dry_run: bool) -> HandoffRequest {
+pub(crate) fn person(dry_run: bool) -> HandoffRequest {
     HandoffRequest {
         ctx: WorkContext::at_keyboard(PersonAtKeyboard::for_test()),
         now: now(),
@@ -434,14 +439,14 @@ fn person(dry_run: bool) -> HandoffRequest {
     }
 }
 
-fn handed_over(outcome: HandoffOutcome) -> String {
+pub(crate) fn handed_over(outcome: HandoffOutcome) -> String {
     match outcome {
         HandoffOutcome::HandedOver { landed, .. } => landed,
         other => panic!("expected a handoff, got {other:?}"),
     }
 }
 
-fn refusal(error: anyhow::Error) -> HandoffRefused {
+pub(crate) fn refusal(error: anyhow::Error) -> HandoffRefused {
     match error.downcast::<HandoffRefused>() {
         Ok(refused) => refused,
         Err(error) => panic!("expected a refusal, got {error:#}"),

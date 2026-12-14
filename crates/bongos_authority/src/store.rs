@@ -114,6 +114,17 @@ pub async fn write_record_commit(
         .await?)
 }
 
+/// The key of the meta record's body that closes the state at a handoff number.
+pub const CLOSED_KEY: &str = "closed";
+
+/// The handoff number the meta record `body` closes the state at (its `closed` key); `None` for
+/// a body that closes nothing (or is not a table).
+pub fn closed_marker(body: &str) -> Option<u64> {
+    let table: toml::Table = body.parse().ok()?;
+    let closed = table.get(CLOSED_KEY)?.as_integer()?;
+    u64::try_from(closed).ok()
+}
+
 /// What a [`RemoteStore`] works on.
 #[derive(Clone, Debug)]
 pub struct RemoteConfig {
@@ -367,6 +378,16 @@ impl Inner {
         else {
             return Err(StateError::NoRemoteState);
         };
+        // A state closed at a higher handoff (the handoff to the local authority closes the
+        // state it leaves) takes no more writes from this engine.
+        if let Some(closed) = closed_marker(&record.body)
+            && closed > self.config.handoff
+        {
+            return Err(StateError::HandedOver {
+                ours: self.config.handoff,
+                theirs: closed,
+            });
+        }
         if record.handoff != self.config.handoff {
             return Err(StateError::HandedOver {
                 ours: self.config.handoff,

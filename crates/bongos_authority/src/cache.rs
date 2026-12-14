@@ -83,14 +83,29 @@ pub trait RecordRoute: Send + Sync + 'static {
     fn route(&self, key: &RecordKey) -> Option<(String, RelPathBuf)>;
 }
 
-/// The default route: a record of kind `queue`, `pool`, `trigger`, `inbox` or `lane` goes to
-/// the namespace of that kind's plural (`queues`, ...) as the file `<namespace>/<name>.toml`
-/// (`lanes/<engine>/<lane>.toml` for a lane). The meta, handoff and lock records are the
-/// engine's own, tasks live in the task table rather than in a `kv` namespace, and a ledger is
-/// a chain read with [`RemoteStore::read_ledger`], so none of those is cached.
+/// The default route, by the namespaces of the app's state exporters:
+///
+/// - a `queue` record is the file `queues/<name>.toml` of the `queues` exporter, its body as is;
+/// - a `trigger` record goes to the namespace `triggers` as `triggers/<name>.toml`, which no
+///   exporter of the app keeps, so a refresh never touches the triggers state. Under github only
+///   the handoff to github writes the remote trigger records (a snapshot of this machine's), and
+///   this machine's own records stay the live ones: importing the snapshot on every refresh
+///   would roll back `last_slot` and drop a firing in flight. The handoff back to the local
+///   authority merges them instead ([`crate::handoff::hand_over_to_local`]);
+/// - a `pool` or `inbox` record goes to the namespace of that kind's plural (`pools/<name>.toml`,
+///   `inbox/<name>.toml`), kept only where an exporter of that namespace is registered.
+///
+/// Lane and task records are claims, which lanes read fresh from the remote and never from the
+/// cache: the `lanes.toml` exporter keeps this machine's own owner and lane records, which a
+/// claim cannot stand for, so neither is cached (a handoff to the local authority adopts the
+/// claims). The meta, handoff and lock records are the engine's own, and a ledger is a chain
+/// read with [`RemoteStore::read_ledger`], so none of those is cached either.
 pub struct KindRoute;
 
-const KIND_NAMESPACES: &[&str] = &["queues", "pools", "triggers", "inbox", "lanes"];
+/// The namespace of the queues exporter.
+pub const QUEUES_NAMESPACE: &str = "queues";
+
+const KIND_NAMESPACES: &[&str] = &[QUEUES_NAMESPACE, "pools", "triggers", "inbox"];
 
 impl RecordRoute for KindRoute {
     fn namespaces(&self) -> Vec<String> {
@@ -101,21 +116,19 @@ impl RecordRoute for KindRoute {
     }
 
     fn route(&self, key: &RecordKey) -> Option<(String, RelPathBuf)> {
-        let (namespace, name) = match key {
-            RecordKey::Queue(name) => ("queues", name.clone()),
-            RecordKey::Pool(name) => ("pools", name.clone()),
-            RecordKey::Trigger(name) => ("triggers", name.clone()),
-            RecordKey::Inbox(name) => ("inbox", name.clone()),
-            RecordKey::Lane { engine, lane } => ("lanes", format!("{engine}/{lane}")),
+        let (namespace, path) = match key {
+            RecordKey::Queue(name) => (QUEUES_NAMESPACE, format!("{QUEUES_NAMESPACE}/{name}.toml")),
+            RecordKey::Pool(name) => ("pools", format!("pools/{name}.toml")),
+            RecordKey::Trigger(name) => ("triggers", format!("triggers/{name}.toml")),
+            RecordKey::Inbox(name) => ("inbox", format!("inbox/{name}.toml")),
             RecordKey::Meta
             | RecordKey::Task(_)
+            | RecordKey::Lane { .. }
             | RecordKey::Ledger(_)
             | RecordKey::Handoff(_)
             | RecordKey::Lock(_) => return None,
         };
-        let path = RelPath::unix(&format!("{namespace}/{name}.toml"))
-            .ok()?
-            .to_rel_path_buf();
+        let path = RelPath::unix(&path).ok()?.to_rel_path_buf();
         Some((namespace.to_string(), path))
     }
 }

@@ -672,3 +672,64 @@ async fn the_auto_refresh_refreshes_on_each_tick_of_its_timer(cx: &mut TestAppCo
             .all(|interval| *interval == Duration::from_secs(60))
     );
 }
+
+// Retained (the mapping of the cache): under github only the handoff to github writes
+// the remote trigger records, so a refresh never imports them into the app's triggers exporter
+// (namespace `triggers.toml`), whose records stay this machine's own (a `last_slot` and a firing
+// in flight are never rolled back); the lane and task claims are not cached either.
+#[gpui::test]
+async fn trigger_records_never_reach_the_triggers_exporter_and_claims_are_not_cached(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, "meta");
+    fixture.put(&queue("q1"), "first");
+    fixture.put(&trigger("nightly"), "last_slot = \"slot-1\"\n");
+    let lane = RecordKey::Lane {
+        engine: EngineId::new("engine-b").unwrap(),
+        lane: "build-1".to_string(),
+    };
+    fixture.put(&lane, "task = \"l1\"\n");
+    fixture.put(
+        &RecordKey::Task("l1".to_string()),
+        "engine = \"engine-b\"\n",
+    );
+    let triggers = RecordingExporter::new("triggers.toml", false);
+    let lanes = RecordingExporter::new("lanes.toml", false);
+    fixture
+        .writer
+        .transact(|tx| {
+            tx.kv("triggers.toml")
+                .put("nightly", toml::Value::String("slot-7, firing".into()))
+        })
+        .unwrap();
+    let exporters: Vec<Arc<dyn StateExporter>> =
+        vec![fixture.queues.clone(), triggers.clone(), lanes.clone()];
+    let cache = Cache::open(fixture.config(cx, 1).with_exporters(exporters)).unwrap();
+
+    for _ in 0..2 {
+        let refreshed = cache.refresh().await.unwrap();
+        assert!(
+            !refreshed
+                .namespaces
+                .iter()
+                .any(|namespace| namespace == "triggers.toml"
+                    || namespace == "lanes.toml"
+                    || namespace == "lanes"),
+            "{:?}",
+            refreshed.namespaces
+        );
+    }
+    assert!(triggers.imports.lock().is_empty());
+    assert!(lanes.imports.lock().is_empty());
+    assert_eq!(
+        fixture.kv("triggers.toml", "nightly"),
+        text("slot-7, firing"),
+        "this machine's trigger record is kept"
+    );
+    assert_eq!(fixture.kv("queues", "queues/q1.toml"), text("first"));
+    assert_eq!(cache.fetched("triggers.toml"), None);
+    assert_eq!(cache.fetched("lanes.toml"), None);
+    assert_eq!(cache.fetched("lanes"), None);
+}

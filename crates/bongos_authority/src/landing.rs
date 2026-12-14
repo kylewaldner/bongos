@@ -12,14 +12,18 @@
 //!   task refs say which tasks are started on the remote ([`RemoteTasks`]);
 //! - a push of the remote main under a lease on the commit fetched; a remote main that moved
 //!   meanwhile is a lost lease (`StateError::Contention`), and the landing runs again from the
-//!   fetch within the authority's retry policy.
+//!   fetch within the authority's retry policy. Before each push, still under the lock, the
+//!   project's landing gate (if one is set, [`gate_landings`]) may refuse it: the handoff to the
+//!   local authority makes its last check of the lanes there.
 //!
 //! [`AdoptOnRefresh`] adopts the remote main after each successful refresh of the cache, so what
 //! other engines landed becomes this engine's main and verified commit, and hands each adoption
 //! that decided to the [`FlipDetector`], which stops the connection on a forged flip.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bongos_project_repo::{
@@ -29,7 +33,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy};
 use futures::FutureExt as _;
-use futures::future::{Either, Shared};
+use futures::future::{BoxFuture, Either, Shared};
 use gpui::{BackgroundExecutor, Task};
 
 use crate::cache::ExecutorTimer;
@@ -62,6 +66,60 @@ impl LandingTimer for ExecutorTimer {
 
     fn poll(&self) -> Task<()> {
         self.0.timer(LOCK_POLL)
+    }
+}
+
+/// A check a landing of a project makes under the shared `landing` lock, right before it pushes
+/// the remote main to the commit it is given; an error refuses that push, and the landing fails
+/// with it. See [`gate_landings`].
+pub(crate) type LandingGate =
+    Arc<dyn Fn(String) -> BoxFuture<'static, Result<(), StateError>> + Send + Sync>;
+
+/// The gate of each project's landings by the project's repository, with the number of the
+/// [`GateGuard`] that set it.
+static GATES: parking_lot::Mutex<Option<HashMap<PathBuf, (u64, LandingGate)>>> =
+    parking_lot::Mutex::new(None);
+static NEXT_GATE: AtomicU64 = AtomicU64::new(0);
+
+/// Makes every landing of the project whose repository is `repository` in this process pass
+/// `gate` under the shared lock before each push, until the guard answered is dropped. A later
+/// gate of the project replaces an earlier one.
+pub(crate) fn gate_landings(repository: &Path, gate: LandingGate) -> GateGuard {
+    let number = NEXT_GATE.fetch_add(1, Ordering::SeqCst);
+    GATES
+        .lock()
+        .get_or_insert_with(HashMap::new)
+        .insert(repository.to_path_buf(), (number, gate));
+    GateGuard {
+        repository: repository.to_path_buf(),
+        number,
+    }
+}
+
+fn gate_of(repository: &Path) -> Option<LandingGate> {
+    GATES
+        .lock()
+        .as_ref()?
+        .get(repository)
+        .map(|(_, gate)| gate.clone())
+}
+
+/// Removes the gate it set when dropped (unless a later gate replaced it).
+pub(crate) struct GateGuard {
+    repository: PathBuf,
+    number: u64,
+}
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        let mut gates = GATES.lock();
+        if let Some(gates) = gates.as_mut()
+            && gates
+                .get(&self.repository)
+                .is_some_and(|(number, _)| *number == self.number)
+        {
+            gates.remove(&self.repository);
+        }
     }
 }
 
@@ -102,6 +160,8 @@ struct TestHooks {
     before_push: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The answers of the next pushes, made instead of pushing.
     failures: Vec<StateError>,
+    /// The answers of the next pushes that reach the remote, made instead of their success.
+    lost_answers: Vec<StateError>,
     /// The answers of the next releases of the lock, made instead of releasing.
     release_failures: Vec<StateError>,
     /// Told each time a release of the lock has ended, released or not.
@@ -188,6 +248,12 @@ impl LockLanding {
     #[cfg(test)]
     pub(crate) fn fail_next_push(&self, error: StateError) {
         self.inner.hooks.lock().failures.push(error);
+    }
+
+    /// Answers `error` to the next push that reaches the remote, as when its answer is lost.
+    #[cfg(test)]
+    pub(crate) fn lose_next_push_answer(&self, error: StateError) {
+        self.inner.hooks.lock().lost_answers.push(error);
     }
 
     /// Answers `error` to the next release of the lock instead of releasing it.
@@ -428,7 +494,19 @@ impl Inner {
             )
             .await;
         match pushed {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                #[cfg(test)]
+                {
+                    let lost = {
+                        let mut hooks = self.hooks.lock();
+                        (!hooks.lost_answers.is_empty()).then(|| hooks.lost_answers.remove(0))
+                    };
+                    if let Some(lost) = lost {
+                        return Err(lost);
+                    }
+                }
+                Ok(())
+            }
             Err(PushFailure::Other(text)) => {
                 // A failure git did not name as a lost lease still is one when the main no
                 // longer holds what the push expected.
@@ -492,6 +570,11 @@ impl RemoteLanding for LockLanding {
         let commit = commit.to_string();
         let expected = expected.map(str::to_string);
         self.inner.config.executor.spawn(async move {
+            // Under the lock, before the push: a gate set meanwhile (while the landing waited
+            // for the lock) is passed too.
+            if let Some(gate) = gate_of(inner.directory()) {
+                gate(commit.clone()).await?;
+            }
             let connection = inner.config.connection.clone();
             connection.write(|| inner.push(commit, expected)).await
         })

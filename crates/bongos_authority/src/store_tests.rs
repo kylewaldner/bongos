@@ -398,6 +398,37 @@ async fn a_write_after_the_meta_moved_is_handed_over(cx: &mut TestAppContext) {
     assert_eq!(fixture.remote_value(&task("t1")), Some(version));
 }
 
+// Edge (D13 close marker alone): a meta record still at this engine's handoff 1 but closed at
+// handoff 2 (`closed = 2`) refuses every write of the engine as handed over to 2, though the
+// meta record's own handoff number never moved; a marker at or below 1 closes nothing.
+#[gpui::test]
+async fn a_meta_record_closed_at_a_higher_handoff_refuses_writes_at_its_own_number(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put(&RecordKey::Meta, RecordFile::new(1, "closed = 1\n"));
+    let store = fixture.store(cx, "engine-a", 1);
+    store.swap(vec![create(task("t1"), "one")]).await.unwrap();
+    let version = fixture.remote_value(&task("t1")).unwrap();
+
+    fixture.put(&RecordKey::Meta, RecordFile::new(1, "closed = 2\n"));
+    let error = store
+        .swap(vec![replace(task("t1"), &version, "two")])
+        .await
+        .unwrap_err();
+    assert_eq!(error, StateError::HandedOver { ours: 1, theirs: 2 });
+    let error = store
+        .append(LedgerAppend {
+            engine: EngineId::new("engine-a").unwrap(),
+            entry: "late".to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error, StateError::HandedOver { ours: 1, theirs: 2 });
+    assert_eq!(fixture.remote_value(&task("t1")), Some(version));
+}
+
 #[gpui::test]
 async fn a_record_of_a_newer_schema_is_never_written_over(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

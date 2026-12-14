@@ -34,7 +34,7 @@ use crate::store::{RecordFile, write_record_commit};
 
 const PROJECT: &str = "project-1";
 const START: UnixSeconds = 1_000_000;
-const NAMESPACES: [&str; 5] = ["queues", "pools", "triggers", "inbox", "lanes"];
+const NAMESPACES: [&str; 4] = ["queues", "pools", "triggers", "inbox"];
 
 struct NoWait;
 
@@ -707,17 +707,18 @@ async fn restore_into_an_empty_state_db_imports_every_record(cx: &mut TestAppCon
         (RecordKey::Pool("gpu".to_string()), "two holds"),
         (RecordKey::Trigger("nightly".to_string()), "fired"),
         (RecordKey::Inbox("i1".to_string()), "an item"),
-        (
-            RecordKey::Lane {
-                engine: EngineId::new("engine-b").unwrap(),
-                lane: "l1".to_string(),
-            },
-            "a lane",
-        ),
     ];
     for (key, body) in &cached {
         fixture.put(key, body);
     }
+    // A lane's claim is read fresh by the lanes, never cached.
+    fixture.put(
+        &RecordKey::Lane {
+            engine: EngineId::new("engine-b").unwrap(),
+            lane: "l1".to_string(),
+        },
+        "task = \"l1\"\n",
+    );
     // A record of another handoff is not this state.
     fixture.put_record(
         &RecordKey::Queue("old".to_string()),
@@ -765,10 +766,6 @@ async fn restore_into_an_empty_state_db_imports_every_record(cx: &mut TestAppCon
     assert_eq!(
         fixture.kv("inbox"),
         [("inbox/i1.toml".to_string(), "an item".to_string())]
-    );
-    assert_eq!(
-        fixture.kv("lanes"),
-        [("lanes/engine-b/l1.toml".to_string(), "a lane".to_string())]
     );
 
     // A second restore imports every record again, not only the changed ones.
