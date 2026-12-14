@@ -2307,6 +2307,7 @@ dependencies = [
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_work_model",
+ "bongos_workflow_model",
  "chrono",
  "futures 0.3.32",
  "gpui",
@@ -2785,8 +2786,11 @@ name = "bongos_inbox"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_authority",
  "bongos_inbox_model",
  "bongos_minibuffer",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
  "bongos_work_model",
  "chrono",
  "command_palette_hooks",
@@ -2803,6 +2807,7 @@ dependencies = [
  "project",
  "settings",
  "tempfile",
+ "toml 0.8.23",
  "ui",
  "util",
  "workspace",
@@ -2816,7 +2821,9 @@ dependencies = [
  "chrono",
  "libc",
  "log",
+ "serde",
  "tempfile",
+ "toml 0.8.23",
  "uuid",
 ]
 
@@ -3951,6 +3958,7 @@ dependencies = [
  "bongos_wait_graph",
  "bongos_wait_graph_model",
  "bongos_work_model",
+ "bongos_workflow_model",
  "chrono",
  "command_palette_hooks",
  "db",

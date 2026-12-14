@@ -18,6 +18,7 @@ pub mod handoff;
 pub mod landing;
 pub mod locks;
 pub mod store;
+pub mod view;
 
 use bongos_project_repo::{AuthoritySettings, AuthoritySystems};
 use settings::{Settings as _, SettingsStore};
@@ -62,3 +63,5 @@ mod landing_tests;
 mod locks_tests;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod view_tests;

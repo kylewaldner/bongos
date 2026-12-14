@@ -3134,6 +3134,9 @@ const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
 pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
 
+/// The name of the `project: authority` action, run by name like `work::AddRepository`.
+pub(crate) const PROJECT_SHOW_AUTHORITY: &str = "project::ShowAuthority";
+
 /// The names of the Linear token actions, run by name like `work::AddRepository`.
 const LINEAR_SET_TOKEN: &str = "linear::SetToken";
 const LINEAR_CLEAR_TOKEN: &str = "linear::ClearToken";

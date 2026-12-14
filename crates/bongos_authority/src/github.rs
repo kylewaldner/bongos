@@ -297,6 +297,16 @@ impl GithubAuthority {
         *self.auto_refresh.lock() = Some(task);
     }
 
+    /// The remote store, for the authority view's engine list.
+    pub fn store(&self) -> &RemoteStore {
+        &self.store
+    }
+
+    /// The name of the remote the project's state lives on, if one is named.
+    pub fn remote_name(&self) -> Option<&str> {
+        self.remote()
+    }
+
     fn remote(&self) -> Option<&str> {
         self.record
             .remote
@@ -544,6 +554,10 @@ impl AuthoritySystem for GithubAuthority {
             adoption.settled().await;
             Ok(RemoteRestore::Imported(refreshed.report()))
         }))
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 
     /// The write budget follows the settings; the rest keeps its value from the open.
