@@ -1519,6 +1519,9 @@ fn register_actions(
     #[cfg(not(target_os = "windows"))]
     workspace.register_action(install_cli);
 
+    #[cfg(not(target_os = "windows"))]
+    workspace.register_action(import_settings::import_bongos_settings);
+
     if workspace.project().read(cx).is_via_remote_server() {
         workspace.register_action({
             move |workspace, _: &OpenServerSettings, window, cx| {

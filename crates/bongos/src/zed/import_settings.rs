@@ -55,7 +55,6 @@ fn toast_later(
 }
 
 /// The action entry: asks for a folder or file, then runs the import on it.
-#[allow(dead_code)]
 pub(crate) fn import_bongos_settings(
     workspace: &mut Workspace,
     _: &bongos_app::ImportBongosSettings,
@@ -102,7 +101,6 @@ pub(crate) fn import_bongos_settings(
 
 /// Imports from `source` into `config_dir`; `None` means the picker was cancelled. Only one
 /// import runs at a time.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn run_import(
     workspace: &mut Workspace,
     source: Option<PathBuf>,
@@ -176,13 +174,11 @@ pub(crate) fn run_import(
 }
 
 /// Validates source files with the loaders of the running app.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct AppValidator<'a> {
     cx: &'a App,
 }
 
 impl<'a> AppValidator<'a> {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(cx: &'a App) -> Self {
         Self { cx }
     }
@@ -430,13 +426,17 @@ mod tests {
             GOOD_SETTINGS
         );
         assert!(!IMPORT_RUNNING.load(Ordering::Acquire));
+        assert_eq!(harness.config_names(), vec!["settings.json".to_string()]);
     }
 
     #[gpui::test]
-    async fn the_import_action_has_no_handler_yet(cx: &mut TestAppContext) {
-        let harness = Harness::new(cx).await;
-        let available = harness
-            .window
+    async fn the_import_action_is_available_once_registered(cx: &mut TestAppContext) {
+        let app_state = crate::zed::tests::init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        cx.run_until_parked();
+        let available = window
             .update(cx, |_, window, cx| {
                 let action = cx
                     .build_action("bongos::ImportBongosSettings", None)
@@ -444,7 +444,54 @@ mod tests {
                 window.is_action_available(action.as_ref(), cx)
             })
             .unwrap();
-        assert!(!available);
+        assert!(available);
+    }
+
+    #[gpui::test]
+    async fn the_palette_finds_the_import_command(cx: &mut TestAppContext) {
+        use picker::PickerDelegate as _;
+        let app_state = crate::zed::tests::init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            command_palette::CommandPalette::toggle(workspace, "import bongos", window, cx);
+        });
+        cx.run_until_parked();
+        let picker = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<command_palette::CommandPalette>(cx)
+                .expect("the palette is open")
+                .read(cx)
+                .picker()
+                .clone()
+        });
+        let count = picker.read_with(cx, |picker, _| picker.delegate.match_count());
+        assert!(count >= 1, "the palette found {count} commands");
+    }
+
+    #[gpui::test]
+    fn no_keymap_profile_binds_the_import_action(cx: &mut TestAppContext) {
+        use settings::BaseKeymap;
+        cx.update(|cx| {
+            for (_, base) in BaseKeymap::OPTIONS {
+                for vim in [false, true] {
+                    for macos in [false, true] {
+                        for meta in [settings::MetaModifier::Alt, settings::MetaModifier::Command] {
+                            let bindings =
+                                crate::zed::profile_key_bindings(base, vim, macos, meta, cx);
+                            assert!(
+                                bindings.iter().all(|binding| binding.action().name()
+                                    != "bongos::ImportBongosSettings"),
+                                "{base:?} vim={vim} macos={macos} binds the import action"
+                            );
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn check(kind: ImportKind, text: &str, cx: &mut TestAppContext) -> Result<(), String> {
