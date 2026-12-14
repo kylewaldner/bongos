@@ -172,6 +172,7 @@ fn test_options(executor: BackgroundExecutor) -> GithubOptions {
     let clock = Arc::new(FixedClock(AtomicU64::new(START)));
     GithubOptions {
         landing_timer: Arc::new(crate::cache::ExecutorTimer(executor.clone())),
+        pull_requests: None,
         executor,
         clock: clock.clone(),
         lock_clock: clock,

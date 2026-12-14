@@ -31,6 +31,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 bongos_approvals_model.workspace = true
+bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

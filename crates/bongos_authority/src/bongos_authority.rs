@@ -17,6 +17,7 @@ pub mod github;
 pub mod handoff;
 pub mod landing;
 pub mod locks;
+pub mod pull_request;
 pub mod store;
 pub mod view;
 
@@ -59,6 +60,8 @@ mod handoff_tests;
 mod landing_tests;
 #[cfg(test)]
 mod locks_tests;
+#[cfg(test)]
+mod pull_request_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
