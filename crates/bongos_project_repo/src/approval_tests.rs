@@ -1588,3 +1588,57 @@ fn landing_a_change_that_is_no_handoff_as_one_is_refused() {
     }
     assert_eq!(main_commit(&repo), before);
 }
+
+/// Asserts that landing `copy` as a handoff is refused as no handoff, writing nothing.
+fn assert_refused_as_no_handoff(repo: &ProjectRepo, copy: &crate::WorkingCopy, author: &Author) {
+    let before = main_commit(repo);
+    let error = block_on(repo.land_handoff_as_person(
+        &copy.change_id,
+        request("hand over", author),
+        keyboard(),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::approval::NOT_A_HANDOFF_CHANGE);
+    assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+    assert_eq!(main_commit(repo), before);
+}
+
+// A handoff number raised by two, even with a trailer naming that number, is no handoff.
+#[test]
+fn a_handoff_number_raised_by_two_is_no_handoff() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let skipping = new_copy(&repo, "brisk-finch-0004", &author);
+    write_definition(
+        &skipping,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 2\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(&repo, &skipping, "hand over\n\nBongos-Handoff: 2\n");
+    assert_refused_as_no_handoff(&repo, &skipping, &author);
+}
+
+// A handoff that also edits a project key outside `[authority]` is no handoff, though its number
+// and trailer are right.
+#[test]
+fn a_handoff_that_also_edits_a_key_outside_authority_is_no_handoff() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let retitled = new_copy(&repo, "still-crane-0005", &author);
+    write_definition(
+        &retitled,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML.replace("Invoicing", "Billing")
+        ),
+    );
+    commit(&repo, &retitled, "hand over\n\nBongos-Handoff: 1\n");
+    assert_refused_as_no_handoff(&repo, &retitled, &author);
+}
