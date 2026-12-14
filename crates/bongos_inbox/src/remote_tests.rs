@@ -40,6 +40,8 @@ struct FakeState {
     records: Mutex<Records>,
     versions: AtomicU32,
     unreachable: AtomicU32,
+    /// How many reads fail before they answer.
+    read_failures: AtomicU32,
     before_swap: Mutex<Option<Interleave>>,
     swaps: AtomicU32,
 }
@@ -58,6 +60,13 @@ impl FakeState {
 
 impl SharedState for FakeState {
     fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        if self
+            .read_failures
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Task::ready(Err(anyhow!("offline")));
+        }
         let records = self.records.lock();
         let records = keys
             .iter()
@@ -473,4 +482,112 @@ async fn a_cache_refresh_publishes_on_its_first_success_only(cx: &mut TestAppCon
     inbox.settled().await;
     assert_eq!(state.swaps.load(Ordering::SeqCst), 1);
     assert_eq!(state.records.lock().len(), 1);
+}
+
+fn report(changed: &[RecordKey]) -> RefreshReport {
+    RefreshReport {
+        changed: changed.to_vec(),
+        at: Some(1),
+    }
+}
+
+#[gpui::test]
+async fn a_failed_read_of_a_remote_item_is_tried_again_at_the_next_refresh(
+    cx: &mut TestAppContext,
+) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let text = format::render(&item(None));
+    state.put(inbox_key("r-1"), RemoteItem::new("pc-b", &text).render());
+    state.read_failures.store(1, Ordering::SeqCst);
+    let inbox = machine.inbox("pc-a", 1, &state, cx);
+
+    inbox.after_refresh("project-1", &report(&[inbox_key("r-1")]));
+    inbox.settled().await;
+    assert!(machine.remote_ids().is_empty());
+    assert_eq!(inbox.undelivered(), [inbox_key("r-1")]);
+
+    // The next refresh changed nothing, yet the item is delivered and no longer waits.
+    inbox.after_refresh("project-1", &report(&[]));
+    inbox.settled().await;
+    assert_eq!(machine.remote_ids(), ["r-1"]);
+    assert!(inbox.undelivered().is_empty());
+
+    inbox.after_refresh("project-1", &report(&[]));
+    inbox.settled().await;
+    assert_eq!(machine.remote_ids(), ["r-1"]);
+}
+
+#[gpui::test]
+async fn a_failed_write_of_a_remote_item_is_tried_again_and_the_others_still_arrive(
+    cx: &mut TestAppContext,
+) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let text = format::render(&item(None));
+    // An item with no maildir text cannot be written; it stays undelivered, the other arrives.
+    state.put(inbox_key("r-1"), RemoteItem::new("pc-b", &text).render());
+    state.put(inbox_key("r-2"), RemoteItem::new("pc-b", &text).render());
+    let inbox = machine.inbox("pc-a", 1, &state, cx);
+    let new_dir = machine.root().join("new");
+    std::fs::remove_dir_all(&new_dir).unwrap();
+    std::fs::write(&new_dir, b"in the way").unwrap();
+
+    inbox.after_refresh(
+        "project-1",
+        &report(&[inbox_key("r-1"), inbox_key("r-2")]),
+    );
+    inbox.settled().await;
+    let mut waiting = inbox.undelivered();
+    waiting.sort_by_key(|key| key.ref_name());
+    assert_eq!(waiting, [inbox_key("r-1"), inbox_key("r-2")]);
+
+    std::fs::remove_file(&new_dir).unwrap();
+    inbox.after_refresh("project-1", &report(&[]));
+    inbox.settled().await;
+    assert_eq!(machine.remote_ids(), ["r-1", "r-2"]);
+    assert!(inbox.undelivered().is_empty());
+}
+
+#[gpui::test]
+async fn the_inbox_exporter_keeps_the_fetched_records_and_replaces_them(
+    _cx: &mut TestAppContext,
+) {
+    use crate::exporter::InboxExporter;
+    use bongos_project_repo::StateExporter as _;
+    let machine = Machine::new();
+    let path = |name: &str| {
+        util::rel_path::RelPath::unix(&format!("inbox/{name}.toml"))
+            .unwrap()
+            .to_rel_path_buf()
+    };
+    let files = vec![(path("a"), "one".to_string()), (path("b"), "two".to_string())];
+    machine
+        .writer
+        .transact(|tx| InboxExporter.import(tx, &files))
+        .unwrap();
+    let mut exported = machine.writer.read(|read| InboxExporter.export(read)).unwrap();
+    exported.sort();
+    assert_eq!(exported, files);
+
+    let rest = vec![(path("b"), "three".to_string())];
+    machine
+        .writer
+        .transact(|tx| InboxExporter.import(tx, &rest))
+        .unwrap();
+    let exported = machine.writer.read(|read| InboxExporter.export(read)).unwrap();
+    assert_eq!(exported, rest);
+
+    let stray = vec![(
+        util::rel_path::RelPath::unix("queues/a.toml")
+            .unwrap()
+            .to_rel_path_buf(),
+        String::new(),
+    )];
+    assert!(
+        machine
+            .writer
+            .transact(|tx| InboxExporter.import(tx, &stray))
+            .is_err()
+    );
 }

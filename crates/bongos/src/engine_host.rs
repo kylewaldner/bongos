@@ -191,6 +191,9 @@ fn init_engine(
     bongos_approvals::watch(cx);
     let mut dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
     dirs.locations = locations;
+    // The headless engine runs the refreshes of a remote authority's cache, which deliver the
+    // remote inbox items into this maildir.
+    bongos_inbox::init_engine(bongos_inbox::InboxDirs::new(&dirs.root));
     bongos_work::init(fs, dirs, cx);
     bongos_workflow::init(cx);
     // The nodes this host launches reach its own MCP server (`mcp-<host pid>.sock`), so
@@ -537,8 +540,17 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
     let settings = AuthoritySettings::get_global(cx).clone();
     let opened = match repo.authority(engine, &settings) {
         Ok(opened) => opened,
-        Err(error) => not_ready(checkout::open_refused(&id, system, &error)),
+        Err(error) => {
+            bongos_inbox::remote::RemoteInboxes::global().close(&id);
+            not_ready(checkout::open_refused(&id, system, &error))
+        }
     };
+    // Under a remote authority the inbox publishes and delivers after each cache refresh.
+    if let Err(error) =
+        bongos_inbox::remote::RemoteInboxes::global().open(&repo, cx.background_executor().clone())
+    {
+        log::warn!("{id}: the remote inbox is not open: {error:#}");
+    }
     let env = checkout::process_environment();
     cx.spawn(async move |cx| {
         let deadline = cx.background_executor().timer(checkout::READINESS_TIMEOUT);

@@ -1055,8 +1055,10 @@ impl PoolsViewSource for StoreViewSource {
                 }
             }
         }
+        let now = Utc::now();
         Ok(ViewFacts {
-            now: Utc::now(),
+            source_note: repo.source_note(u64::try_from(now.timestamp()).unwrap_or(0)),
+            now,
             zone: Zone::Local,
             project_pools,
             machine: machine_file(cx),
@@ -1065,7 +1067,6 @@ impl PoolsViewSource for StoreViewSource {
             records: records.into_iter().collect(),
             effective,
             texts: self.texts(&repo, cx),
-            source_note: None,
         })
     }
 }

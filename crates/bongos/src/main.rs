@@ -678,6 +678,13 @@ fn main() {
             |cx| bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()),
             cx,
         );
+        bongos_inbox::set_source_note_source(
+            |now, cx| match bongos_work::OpenProjectRepos::listed(cx).as_slice() {
+                [loaded] => loaded.repo().source_note(now),
+                _ => None,
+            },
+            cx,
+        );
         bongos_inbox::InboxActions::set_task_focus(
             |id, workspace, window, cx| {
                 workspace

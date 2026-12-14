@@ -150,6 +150,10 @@ impl LedgerSource for StoreLedger {
         self.repo.location().id.clone()
     }
 
+    fn source_note(&self, now: u64, _cx: &App) -> Option<String> {
+        self.repo.source_note(now)
+    }
+
     fn jobs(&self, _cx: &App) -> Result<Vec<JobRow>> {
         self.state()?.read(|read| jobs_in(read, None))
     }
