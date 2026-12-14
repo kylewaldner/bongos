@@ -219,6 +219,18 @@ impl RemoteQueueStore {
         fields: BTreeMap<String, String>,
         by: &str,
     ) -> Result<Item> {
+        self.enqueue_with(queue, id, fields, None, by).await
+    }
+
+    /// [`RemoteQueueStore::enqueue`] with the item's own `unattended` choice, when given.
+    pub async fn enqueue_with(
+        &self,
+        queue: &str,
+        id: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        by: &str,
+    ) -> Result<Item> {
         let at = self.now_stamp();
         self.change(queue, "pushing onto", |record| {
             let item = Item {
@@ -235,7 +247,7 @@ impl RemoteQueueStore {
                     at: at.clone(),
                 },
                 ended: None,
-                unattended: None,
+                unattended,
                 refused: None,
             };
             record.items.push(RemoteItem {
@@ -251,12 +263,25 @@ impl RemoteQueueStore {
     /// Takes the oldest takeable item of `queue` (by commit position) for this engine, claimed by
     /// `by` with the reserved `run`. `None` when no item is takeable, with nothing written.
     pub async fn take(&self, queue: &str, by: ClaimBy, run: &str) -> Result<Option<Item>> {
+        self.take_where(queue, by, run, |_| true).await
+    }
+
+    /// [`RemoteQueueStore::take`] of the oldest takeable item that `eligible` accepts.
+    pub async fn take_where(
+        &self,
+        queue: &str,
+        by: ClaimBy,
+        run: &str,
+        mut eligible: impl FnMut(&Item) -> bool,
+    ) -> Result<Option<Item>> {
         let since = self.now_stamp();
         self.change(queue, "taking from", |record| {
             let Some(remote) = record
                 .items
                 .iter_mut()
-                .filter(|remote| remote.holder.is_none() && remote.item.is_takeable())
+                .filter(|remote| {
+                    remote.holder.is_none() && remote.item.is_takeable() && eligible(&remote.item)
+                })
                 .min_by_key(|remote| remote.item.seq)
             else {
                 return Ok(None);

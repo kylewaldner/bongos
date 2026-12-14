@@ -133,8 +133,9 @@ pub use project_store::{
 pub use queues::{
     CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, PushRefused, QUEUE_WORK, QueueBook, QueueClaims,
     QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls, Queues, QueuesParts,
-    RECONCILE_KEY, Reconciled, clear_refused, clear_refused_in, exhausted_text, item_unattended,
-    read_all_items, read_items, system_clock, take_exhausted_notices, unattended_source,
+    RECONCILE_KEY, Reconciled, RemoteQueues, clear_refused, clear_refused_in, exhausted_text,
+    item_unattended, read_all_items, read_items, system_clock, take_exhausted_notices,
+    unattended_source,
 };
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{
@@ -258,7 +259,13 @@ fn sync_registration(cx: &mut App) {
     });
     let book = QueueBook::default();
     let claims = QueueClaims::default();
-    let pulls = Arc::new(QueuePulls::new(book.clone(), system_clock()).with_claims(claims.clone()));
+    let remote_queues = RemoteQueues::default();
+    cx.set_global(remote_queues.clone());
+    let pulls = Arc::new(
+        QueuePulls::new(book.clone(), system_clock())
+            .with_claims(claims.clone())
+            .with_remotes(remote_queues),
+    );
     let queue_events = QueueEvents::default();
     cx.set_global(queue_events.clone());
     let trigger_book = TriggerBook::default();
@@ -611,6 +618,8 @@ mod queue_recovery_tests;
 mod queues_tests;
 #[cfg(test)]
 mod references_tests;
+#[cfg(test)]
+mod remote_authority_tests;
 #[cfg(test)]
 mod remote_broker_tests;
 #[cfg(test)]

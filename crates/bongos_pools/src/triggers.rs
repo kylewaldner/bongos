@@ -782,6 +782,9 @@ pub(crate) struct Inner {
     limits: Cell<TriggerLimits>,
     /// The project's queues, which `push` actions and queue triggers use; none: no queue.
     queues: RefCell<Option<TriggerQueues>>,
+    /// The marks of the scheduled firings on the remote authority; none: this engine's own record
+    /// alone decides which slot is due.
+    remote_marks: RefCell<Option<Arc<crate::remote_triggers::RemoteTriggerMarks>>>,
     /// Where the condition triggers are kept for the state apply hooks; none: not kept.
     pub(crate) conditions: RefCell<Option<crate::trigger_conditions::ConditionDecls>>,
     /// A drain moves the writer away: no firing claims anything until a take-back.
@@ -1339,6 +1342,7 @@ impl Triggers {
             decls: RefCell::new(Rc::new(Vec::new())),
             limits: Cell::new(limits),
             queues: RefCell::new(None),
+            remote_marks: RefCell::new(None),
             conditions: RefCell::new(None),
             drained: Cell::new(false),
         }))
@@ -1347,6 +1351,16 @@ impl Triggers {
     /// Pushes and takes items of `queues` from now on.
     pub fn set_queues(&self, queues: TriggerQueues) {
         *self.0.queues.borrow_mut() = Some(queues);
+    }
+
+    /// Marks every scheduled firing on the remote authority first, so two engines never fire one
+    /// due time.
+    pub fn set_remote_marks(&self, marks: Arc<crate::remote_triggers::RemoteTriggerMarks>) {
+        *self.0.remote_marks.borrow_mut() = Some(marks);
+    }
+
+    pub(crate) fn remote_marks(&self) -> Option<Arc<crate::remote_triggers::RemoteTriggerMarks>> {
+        self.0.remote_marks.borrow().clone()
     }
 
     pub(crate) fn queues(&self) -> Option<TriggerQueues> {

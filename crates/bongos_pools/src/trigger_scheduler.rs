@@ -270,17 +270,46 @@ impl Triggers {
             self.record_missed(name, through, &noted);
         }
         if let Some(slot) = decision.fire {
-            match self.fire(name, Firing::Scheduled { slot }, cx) {
-                FireOutcome::Refused { why } | FireOutcome::Failed { why } => {
-                    log::warn!(
-                        "triggers: {project}: firing {name} at {}: {why}",
-                        stamp(&slot)
-                    )
+            match self.remote_marks() {
+                None => self.fire_scheduled(name, slot, cx),
+                // The mark is swapped first; this engine fires only when its swap won.
+                Some(marks) => {
+                    let triggers = self.clone();
+                    let name = name.to_string();
+                    let async_cx = cx.to_async();
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            let fired = marks
+                                .fire_due(&name, slot, || async {
+                                    async_cx.update(|cx| triggers.fire_scheduled(&name, slot, cx))
+                                })
+                                .await;
+                            if let Err(error) = fired {
+                                log::warn!(
+                                    "triggers: {project}: marking {name} at {}: {error:#}",
+                                    stamp(&slot)
+                                );
+                            }
+                        })
+                        .detach();
                 }
-                _ => {}
             }
         }
         slot_after(&schedule.schedule, &now, &anchor, zone)
+    }
+
+    /// Fires trigger `name` for `slot` and logs a refusal or failure.
+    fn fire_scheduled(&self, name: &str, slot: DateTime<Utc>, cx: &mut App) {
+        match self.fire(name, Firing::Scheduled { slot }, cx) {
+            FireOutcome::Refused { why } | FireOutcome::Failed { why } => {
+                log::warn!(
+                    "triggers: {}: firing {name} at {}: {why}",
+                    self.project(),
+                    stamp(&slot)
+                )
+            }
+            _ => {}
+        }
     }
 
     /// Records the first evaluation of trigger `name` at `now`, unless one is recorded.

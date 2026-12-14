@@ -53,8 +53,8 @@ use crate::triggers::{
 };
 use crate::{
     DEFAULT_LOCK_EXPIRY_SECONDS, DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectPools,
-    ProjectRef, ProjectStore, QUEUES_FILE, RemotePoolStore, StoreContext, TRIGGERS_FILE,
-    TriggersSettings,
+    ProjectRef, ProjectStore, QUEUES_FILE, RemotePoolStore, RemoteQueueStore, RemoteTriggerMarks,
+    SecondsClock, StoreContext, TRIGGERS_FILE, TriggersSettings,
 };
 
 /// The projects whose start waits for their repository to be listed as open.
@@ -326,10 +326,19 @@ impl WriterParticipant for PoolsParticipant {
             watch_cancelled_claims(queues.clone(), cx);
             keep_queue_book(repo.clone(), queues, cx);
         }
-        let triggers = self.triggers_of(&project, writer.as_ref(), cx);
-        // Under a remote authority the project pools' holds live there, so every engine of the
-        // project counts against the same sizes.
+        // Under a remote authority the project pools' holds, its queues and its triggers' marks
+        // live there, so every engine of the project counts against the same sizes, takes from
+        // the same queues and fires a due time once.
         let remote = bongos_lanes::remote_authority(&repo, cx);
+        if let Some(remotes) = cx.try_global::<crate::queues::RemoteQueues>().cloned() {
+            remotes.set(
+                &project,
+                remote
+                    .clone()
+                    .map(|remote| Arc::new(remote_queue_store(remote, &background))),
+            );
+        }
+        let triggers = self.triggers_of(&project, writer.as_ref(), remote.clone(), cx);
         let start_cx = cx.to_async();
         cx.foreground_executor()
             .spawn(async move {
@@ -438,6 +447,7 @@ impl PoolsParticipant {
         &self,
         project: &str,
         writer: Option<&Arc<StateWriter>>,
+        remote: Option<RemoteAuthority>,
         cx: &App,
     ) -> Option<(TriggerBook, MakeTriggers)> {
         let wiring = self.triggers.clone()?;
@@ -466,6 +476,7 @@ impl PoolsParticipant {
         let project = project.to_string();
         let foreground = cx.foreground_executor().clone();
         let background = cx.background_executor().clone();
+        let background_for_marks = background.clone();
         let book = wiring.book.clone();
         let queues = self.queues.as_ref().map(|(queue_book, _)| {
             let pulls = self.pulls.clone();
@@ -497,6 +508,15 @@ impl PoolsParticipant {
             });
             if let Some(queues) = queues {
                 triggers.set_queues(queues);
+            }
+            if let Some(remote) = remote {
+                triggers.set_remote_marks(Arc::new(RemoteTriggerMarks::new(
+                    remote.engine,
+                    remote.state,
+                    system_seconds(),
+                    remote.retry,
+                    Arc::new(ExecutorWaiter::new(background_for_marks)),
+                )));
             }
             triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
             triggers
@@ -607,6 +627,31 @@ pub(crate) fn remote_pool_store(
         Arc::new(ExecutorWaiter::new(background.clone())),
         DEFAULT_LOCK_EXPIRY_SECONDS,
     )
+}
+
+/// The queues of this engine on `remote`. Another engine's items show as stale after
+/// [`DEFAULT_LOCK_EXPIRY_SECONDS`], as its pool holds do.
+pub(crate) fn remote_queue_store(
+    remote: RemoteAuthority,
+    background: &gpui::BackgroundExecutor,
+) -> RemoteQueueStore {
+    RemoteQueueStore::new(
+        remote.engine,
+        remote.state,
+        system_seconds(),
+        remote.retry,
+        Arc::new(ExecutorWaiter::new(background.clone())),
+        DEFAULT_LOCK_EXPIRY_SECONDS,
+    )
+}
+
+/// The wall clock in Unix seconds.
+fn system_seconds() -> SecondsClock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
+    })
 }
 
 /// The texts of a commit's definitions that this feature reads.
