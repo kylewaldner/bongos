@@ -2329,7 +2329,13 @@ impl Dispatcher {
         // The picker leaves the candidates passed over to their holders, so the lane's next
         // pick is the task it claimed, or the next one when it claimed nothing.
         self.learn_passed_over(request, passed);
-        if let ClaimOutcome::Claimed { task, .. } = &outcome {
+        if let ClaimOutcome::Claimed {
+            task, taken_over, ..
+        } = &outcome
+        {
+            if let Some(kept) = taken_over {
+                self.take_over(lane, task, kept);
+            }
             self.0.declined.borrow_mut().remove(lane);
             // Held from now on; no pass releases it while `claimed` names it, and once the
             // lane's evaluation settled it, a pass releases it only if the lane did not take it.
@@ -2359,6 +2365,26 @@ impl Dispatcher {
             && passed.len() == request.candidates.len()
         {
             self.reevaluate(lane, cx);
+        }
+    }
+
+    /// Writes to the store the work `lane` took over on `task` from a released claim (its state
+    /// and prepared commit), so the lane's evaluation goes on from it instead of doing it again.
+    /// A task the store already has an owner for keeps it: this engine knows the task better.
+    fn take_over(&self, lane: &LaneId, task: &TaskId, kept: &crate::remote_claims::KeptState) {
+        let now = self.parts().host.now();
+        let written = self.parts().writer.transact(|tx| {
+            let state = read_state_in(tx)?;
+            if state.owners.contains_key(task) {
+                return Ok(());
+            }
+            put_owner(tx, task, &kept.owner_record(lane, &now))
+        });
+        if let Err(error) = written {
+            log::error!(
+                "lanes: taking over the {} work of {task} on {lane}: {error:#}",
+                kept.state
+            );
         }
     }
 
@@ -2447,13 +2473,22 @@ impl Dispatcher {
             .cloned()
             .collect();
         for (task, lane) in due {
-            self.release_on_remote(lane, task, remote.clone(), cx);
+            // Prepared, stopped or halted work stays on the remote for whoever takes it next.
+            let kept = crate::remote_claims::KeptState::of_owner(state.owners.get(&task));
+            self.release_on_remote(lane, task, kept, remote.clone(), cx);
         }
     }
 
-    /// Releases `lane`'s claim on `task` on the remote, unless a release of that claim is in
-    /// flight.
-    fn release_on_remote(&self, lane: LaneId, task: TaskId, remote: RemoteClaims, cx: &mut App) {
+    /// Releases `lane`'s claim on `task` on the remote, keeping `kept` on the task's record,
+    /// unless a release of that claim is in flight.
+    fn release_on_remote(
+        &self,
+        lane: LaneId,
+        task: TaskId,
+        kept: Option<crate::remote_claims::KeptState>,
+        remote: RemoteClaims,
+        cx: &mut App,
+    ) {
         let key = (task.clone(), lane.clone());
         if !self.0.releasing.borrow_mut().insert(key.clone()) {
             return;
@@ -2466,6 +2501,7 @@ impl Dispatcher {
                 &remote.engine,
                 &lane,
                 &task,
+                kept.as_ref(),
                 remote.retry,
                 waiter.as_ref(),
             )
