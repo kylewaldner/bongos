@@ -1,0 +1,469 @@
+//! Coverage of the real settings schema: every setting the editor could show has a description,
+//! a control and a default, the `Default:` lines of the descriptions agree with `default.json`,
+//! and the schema the JSON language server gets reads the same as the one the rows come from.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use collections::HashMap;
+use gpui::App;
+use serde_json::Value;
+use settings::{SettingsJsonSchemaParams, SettingsStore};
+use settings_content::ui_meta::ALL_KEYWORDS;
+
+use crate::{Control, DefaultShown, PathSegment, RowSpec, SettingPath, rows};
+
+/// The settings that carry `x-hidden`, as dotted paths (`*` stands for a list item or a map
+/// value), each with its reason. Adding a hidden setting means adding it here.
+const HIDDEN: &[(&str, &str)] = &[
+    (
+        "command_aliases",
+        "Each value names a command, and the editor has no list of commands to pick from; edit the aliases in the settings file.",
+    ),
+    (
+        "approval_integrity",
+        "Signed approvals are always enforced, so the only setting here is removed and ignored.",
+    ),
+    (
+        "context_servers.*.settings",
+        "The value is arbitrary JSON that differs for every context server; edit it in the settings file.",
+    ),
+    (
+        "journal",
+        "Nothing in bongos reads the journal settings, so changing them has no effect.",
+    ),
+    (
+        "lsp.*.initialization_options",
+        "The value is arbitrary JSON that differs for every language server; edit it in the settings file.",
+    ),
+    (
+        "lsp.*.settings",
+        "The value is arbitrary JSON that differs for every language server; edit it in the settings file.",
+    ),
+];
+
+fn defaults() -> Value {
+    serde_json_lenient::from_str(include_str!("../../../assets/settings/default.json")).unwrap()
+}
+
+/// The schema `SettingsStore::json_schema` builds, with no run-time names.
+fn real_schema(cx: &mut App) -> Value {
+    SettingsStore::test(cx);
+    SettingsStore::json_schema(&SettingsJsonSchemaParams {
+        language_names: &[],
+        font_names: &[],
+        theme_names: &[],
+        lsp_adapter_names: &[],
+        action_names: &[],
+        action_documentation: &HashMap::default(),
+        deprecations: &HashMap::default(),
+        deprecation_messages: &HashMap::default(),
+    })
+}
+
+/// Every row, nested ones too, and the paths of the rows that sit inside one alternative of a
+/// variant.
+struct Flat {
+    rows: Vec<RowSpec>,
+    in_alternative: HashSet<String>,
+}
+
+fn flatten(rows: &[RowSpec], in_alternative: bool, out: &mut Flat) {
+    for row in rows {
+        out.rows.push(row.clone());
+        if in_alternative {
+            out.in_alternative.insert(row.path.to_string());
+        }
+        match &row.control {
+            Control::List { item } => flatten(item, in_alternative, out),
+            Control::Keyed { value, .. } => flatten(value, in_alternative, out),
+            Control::Variant(alternatives) => {
+                for (_, alternative) in alternatives {
+                    flatten_alternative(alternative, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn flatten_alternative(control: &Control, out: &mut Flat) {
+    match control {
+        Control::Group(group) => flatten(group, true, out),
+        Control::Variant(alternatives) => {
+            for (_, alternative) in alternatives {
+                flatten_alternative(alternative, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn flat_rows(schema: &Value) -> Flat {
+    let top = rows(schema, &defaults());
+    let mut flat = Flat {
+        rows: Vec::new(),
+        in_alternative: HashSet::new(),
+    };
+    flatten(&top, false, &mut flat);
+    flat
+}
+
+fn all_rows(schema: &Value) -> Vec<RowSpec> {
+    flat_rows(schema).rows
+}
+
+/// The path without the copy of the settings it sits in: the release channel and platform
+/// overrides and the profiles repeat every setting.
+fn canonical(path: &str) -> String {
+    let mut path = path;
+    if let Some(rest) = path.strip_prefix("profiles.*.settings.") {
+        path = rest;
+    }
+    for copy in [
+        "dev.", "nightly.", "preview.", "stable.", "macos.", "linux.", "windows.",
+    ] {
+        if let Some(rest) = path.strip_prefix(copy) {
+            path = rest;
+        }
+    }
+    path.to_string()
+}
+
+/// Whether the row sits under a list item or a map value, where `default.json` has no value.
+fn is_nested(row: &RowSpec) -> bool {
+    row.path
+        .0
+        .iter()
+        .any(|segment| matches!(segment, PathSegment::Item | PathSegment::AnyKey))
+}
+
+/// A list's item row and a map's value row share the description of the list or map itself.
+fn shares_description(row: &RowSpec) -> bool {
+    matches!(
+        row.path.0.last(),
+        Some(PathSegment::Item | PathSegment::AnyKey)
+    )
+}
+
+/// The reasons of every unsupported control inside `control`, looking through variants. The
+/// rows of a group are checked on their own.
+fn unsupported(control: &Control, out: &mut Vec<String>) {
+    match control {
+        Control::Unsupported(reason) => out.push(reason.clone()),
+        Control::Variant(alternatives) => {
+            for (_, alternative) in alternatives {
+                unsupported(alternative, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every setting marked `x-hidden`, by dotted path, with its reason.
+fn hidden_settings(schema: &Value) -> BTreeMap<String, String> {
+    fn visit(
+        root: &Value,
+        node: &Value,
+        path: &str,
+        refs: &mut Vec<String>,
+        out: &mut BTreeMap<String, String>,
+    ) {
+        let Some(object) = node.as_object() else {
+            return;
+        };
+        if let Some(reason) = object.get("x-hidden").and_then(Value::as_str) {
+            out.insert(canonical(path), reason.to_string());
+            return;
+        }
+        if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+            if refs.iter().any(|seen| seen == reference) {
+                return;
+            }
+            let target = reference
+                .strip_prefix('#')
+                .and_then(|pointer| root.pointer(pointer));
+            if let Some(target) = target {
+                refs.push(reference.to_string());
+                visit(root, target, path, refs, out);
+                refs.pop();
+            }
+        }
+        let join = |key: &str| {
+            if path.is_empty() {
+                key.to_string()
+            } else {
+                format!("{path}.{key}")
+            }
+        };
+        if let Some(properties) = object.get("properties").and_then(Value::as_object) {
+            for (key, property) in properties {
+                visit(root, property, &join(key), refs, out);
+            }
+        }
+        for key in ["items", "additionalProperties"] {
+            if let Some(child) = object.get(key) {
+                visit(root, child, &join("*"), refs, out);
+            }
+        }
+        for key in ["anyOf", "oneOf", "allOf"] {
+            if let Some(Value::Array(alternatives)) = object.get(key) {
+                for alternative in alternatives {
+                    visit(root, alternative, path, refs, out);
+                }
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    visit(schema, schema, "", &mut Vec::new(), &mut out);
+    out
+}
+
+/// The tag of a variant (`type`, `kind`) holds one fixed value and has no field to document it
+/// on, and `mode` is a type of the language model crates, which the settings content only
+/// refers to.
+fn describes_itself_elsewhere(row: &RowSpec) -> bool {
+    let tag = matches!(row.path.0.last(), Some(PathSegment::Key(key)) if key == "type" || key == "kind")
+        && row.path.0.len() > 1;
+    tag || row.path.to_string().contains(".mode.")
+}
+
+#[gpui::test]
+fn every_row_has_a_description(cx: &mut App) {
+    let schema = real_schema(cx);
+    let flat = all_rows(&schema);
+    assert!(flat.len() > 500, "only {} rows seen", flat.len());
+    let missing: BTreeSet<String> = flat
+        .iter()
+        .filter(|row| {
+            !shares_description(row)
+                && !describes_itself_elsewhere(row)
+                && row.description.trim().is_empty()
+        })
+        .map(|row| canonical(&row.path.to_string()))
+        .collect();
+    assert!(missing.is_empty(), "no description: {missing:#?}");
+}
+
+#[gpui::test]
+fn every_row_has_a_control_unless_it_is_hidden_for_a_reason(cx: &mut App) {
+    let schema = real_schema(cx);
+    let mut bad = BTreeSet::new();
+    for row in all_rows(&schema) {
+        let mut reasons = Vec::new();
+        unsupported(&row.control, &mut reasons);
+        for reason in reasons {
+            bad.insert(format!(
+                "{}: unsupported ({reason})",
+                canonical(&row.path.to_string())
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    let hidden = hidden_settings(&schema);
+    let pinned: BTreeMap<String, String> = HIDDEN
+        .iter()
+        .map(|(path, reason)| (path.to_string(), reason.to_string()))
+        .collect();
+    assert!(
+        pinned.values().all(|reason| !reason.trim().is_empty()),
+        "a pinned hidden setting has no reason"
+    );
+    assert_eq!(
+        hidden, pinned,
+        "the settings marked x-hidden, or their reasons, differ from the pinned list"
+    );
+}
+
+#[gpui::test]
+fn every_row_has_a_default(cx: &mut App) {
+    let schema = real_schema(cx);
+    let flat = flat_rows(&schema);
+    // A list item, a map value and a field of one alternative of a variant have no value of their
+    // own in `default.json`: the default belongs to the list, the map or the variant.
+    let missing: BTreeSet<String> = flat
+        .rows
+        .iter()
+        .filter(|row| {
+            let path = row.path.to_string();
+            // The copies of the settings under the release channels, platforms and profiles
+            // override the settings themselves and have no default of their own.
+            canonical(&path) == path && !is_nested(row) && !flat.in_alternative.contains(&path)
+        })
+        .filter(|row| row.default == DefaultShown::Missing)
+        .map(|row| canonical(&row.path.to_string()))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no default in default.json, the schema or x-follows: {missing:#?}"
+    );
+}
+
+/// Lowercase, without quotes, digit separators or a trailing `.0`.
+fn normalize(text: &str) -> String {
+    let text: String = text
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\'' | '`' | '_'))
+        .collect::<String>()
+        .to_lowercase();
+    text.strip_suffix(".0").unwrap_or(&text).to_string()
+}
+
+/// Whether `default.json` leaves a group above the setting unset (null).
+fn under_unset_group(path: &SettingPath) -> bool {
+    let mut current = &defaults();
+    for segment in &path.0 {
+        let PathSegment::Key(key) = segment else {
+            return false;
+        };
+        if current.is_null() {
+            return true;
+        }
+        match current.get(key) {
+            Some(next) => current = next,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// The text after `Default:` on the last such line of a description: the rest of that line, and
+/// the whole rest of the description for a default that spans several lines.
+fn default_line(description: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = description.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| line.trim().starts_with("Default:"))?;
+    let first = lines[start]
+        .trim()
+        .strip_prefix("Default:")?
+        .trim()
+        .to_string();
+    let mut whole = first.clone();
+    for line in &lines[start + 1..] {
+        whole.push('\n');
+        whole.push_str(line);
+    }
+    Some((first, whole))
+}
+
+/// Whether the text of a `Default:` line reads as `value`.
+fn agrees(first: &str, whole: &str, value: &Value) -> bool {
+    match value {
+        Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null => {
+            let shown = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            normalize(first) == normalize(&shown)
+        }
+        // A list or a map reads as JSON, which may span several lines.
+        _ => serde_json_lenient::from_str::<Value>(whole).is_ok_and(|parsed| parsed == *value),
+    }
+}
+
+#[gpui::test]
+fn every_default_line_agrees_with_default_json(cx: &mut App) {
+    let schema = real_schema(cx);
+    let mut bad = BTreeSet::new();
+    for row in all_rows(&schema) {
+        // The copies under the release channels, platforms and profiles are overrides, with
+        // defaults of their own in `default.json`.
+        if canonical(&row.path.to_string()) != row.path.to_string() {
+            continue;
+        }
+        let Some((first, whole)) = default_line(&row.description) else {
+            continue;
+        };
+        let DefaultShown::Value(value) = &row.default else {
+            continue;
+        };
+        // A group that is unset has no values, and what its fields say applies once it is set.
+        if value.is_null() && under_unset_group(&row.path) {
+            continue;
+        }
+        if !agrees(&first, &whole, value) {
+            bad.insert(format!(
+                "{}: says {first:?}, default is {value}",
+                canonical(&row.path.to_string())
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[gpui::test]
+fn every_x_keyword_is_known(cx: &mut App) {
+    fn visit(node: &Value, path: &str, bad: &mut Vec<String>) {
+        match node {
+            Value::Object(object) => {
+                for (key, value) in object {
+                    if key.starts_with("x-") && !ALL_KEYWORDS.contains(&key.as_str()) {
+                        bad.push(format!("{path}: {key}"));
+                    }
+                    visit(value, &format!("{path}/{key}"), bad);
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    visit(item, &format!("{path}/{index}"), bad);
+                }
+            }
+            _ => {}
+        }
+    }
+    let schema = real_schema(cx);
+    let mut bad = Vec::new();
+    visit(&schema, "", &mut bad);
+    assert!(bad.is_empty(), "unknown x- keywords: {bad:#?}");
+}
+
+/// The description and the choices of every row, by path.
+fn descriptions_and_choices(schema: &Value) -> BTreeMap<String, (String, Vec<String>)> {
+    all_rows(schema)
+        .into_iter()
+        .map(|row| {
+            let choices = match &row.control {
+                Control::Dropdown(choices) | Control::MultiSelect(choices) => {
+                    choices.iter().map(|choice| choice.value.clone()).collect()
+                }
+                _ => Vec::new(),
+            };
+            (row.path.to_string(), (row.description, choices))
+        })
+        .collect()
+}
+
+/// The feature flags are listed one by one in the served schema, as many as the build knows.
+fn is_feature_flag(path: &str) -> bool {
+    let path = canonical(path);
+    path == "feature_flags" || path.starts_with("feature_flags.")
+}
+
+#[gpui::test]
+fn the_served_schema_reads_the_same_as_the_rows(cx: &mut App) {
+    let schema = real_schema(cx);
+    // What the JSON language server is served: the same schema with the feature flags filled in.
+    let mut served = schema.clone();
+    json_schema_store::inject_feature_flags_schema(&mut served);
+    let rows = descriptions_and_choices(&schema);
+    let served = descriptions_and_choices(&served);
+    assert!(rows.len() > 500, "only {} rows seen", rows.len());
+    let differing: BTreeSet<String> = rows
+        .keys()
+        .chain(served.keys())
+        .filter(|path| !is_feature_flag(path) && rows.get(*path) != served.get(*path))
+        .map(|path| canonical(path))
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "descriptions or choices differ: {differing:#?}"
+    );
+    // Every flag the served schema lists reads as a description and a list of choices.
+    for (path, (description, choices)) in &served {
+        if is_feature_flag(path) && canonical(path) != "feature_flags" && !path.ends_with(".*") {
+            assert!(!description.trim().is_empty(), "{path} has no description");
+            assert!(!choices.is_empty(), "{path} has no choices");
+        }
+    }
+}

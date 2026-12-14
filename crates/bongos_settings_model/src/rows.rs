@@ -154,13 +154,16 @@ impl Walk<'_> {
         }
     }
 
-    /// The value at `path` in the default file. Paths through lists and maps have none.
+    /// The value at `path` in the default file. Paths through lists and maps have none. A null
+    /// where the path goes on, such as an unset group of settings, is the default of everything
+    /// below it.
     fn default_file_value(&self, path: &SettingPath) -> Option<Value> {
         let mut current = self.defaults;
         for segment in &path.0 {
             match segment {
-                PathSegment::Key(key) => current = current.get(key)?,
                 PathSegment::Item | PathSegment::AnyKey => return None,
+                PathSegment::Key(_) if current.is_null() => return Some(Value::Null),
+                PathSegment::Key(key) => current = current.get(key)?,
             }
         }
         Some(current.clone())
@@ -346,10 +349,29 @@ impl Walk<'_> {
     }
 }
 
-/// `base` with every key of `top` written over it.
+/// `base` with every key of `top` written over it. The `properties` of both are merged field by
+/// field, because the settings schema writes the defaults of a field's own fields next to a
+/// `$ref`, as `properties` that hold nothing but `default`.
 fn overlay(mut base: Object, top: Object) -> Object {
     for (key, value) in top {
-        base.insert(key, value);
+        match (key.as_str(), base.remove(&key), value) {
+            ("properties", Some(Value::Object(below)), Value::Object(above)) => {
+                let mut merged = below;
+                for (name, property) in above {
+                    let property = match (merged.remove(&name), property) {
+                        (Some(Value::Object(below)), Value::Object(above)) => {
+                            Value::Object(overlay(below, above))
+                        }
+                        (_, property) => property,
+                    };
+                    merged.insert(name, property);
+                }
+                base.insert(key, Value::Object(merged));
+            }
+            (_, _, value) => {
+                base.insert(key, value);
+            }
+        }
     }
     base
 }
@@ -405,6 +427,23 @@ fn fields(object: &Object) -> Option<&Object> {
         .get("properties")
         .and_then(Value::as_object)
         .filter(|properties| !properties.is_empty())
+        .filter(|properties| !properties.values().all(only_defaults))
+}
+
+/// Whether a property holds nothing but a `default` and properties that do the same. The
+/// settings schema writes the defaults of a field's fields like that next to the alternatives
+/// of a field, which has no fields of its own to show.
+fn only_defaults(property: &Value) -> bool {
+    let Some(object) = property.as_object() else {
+        return false;
+    };
+    object.iter().all(|(key, value)| match key.as_str() {
+        "default" => true,
+        "properties" => value
+            .as_object()
+            .is_some_and(|properties| properties.values().all(only_defaults)),
+        _ => false,
+    })
 }
 
 fn type_name(object: &Object) -> Option<&str> {

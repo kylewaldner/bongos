@@ -3633,6 +3633,9 @@ name = "bongos_settings_model"
 version = "0.1.0"
 dependencies = [
  "bongos_work",
+ "collections",
+ "gpui",
+ "json_schema_store",
  "jsonschema",
  "schemars 1.0.4",
  "serde",
