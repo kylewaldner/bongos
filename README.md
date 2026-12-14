@@ -130,6 +130,34 @@ never shows, and the setup commands and General Settings say that setup is off.
 { "setup": { "enabled": false } }
 ```
 
+## Importing settings
+
+To move your setup to another machine or restore it, import it from a folder or a single file. Run
+`bongos: import bongos settings` from M-x (the command palette), or choose Import bongos Settings in
+the bongos menu. No key is bound to it. Pick a folder or a file in the path prompt.
+
+What it imports, from the folder you pick:
+
+- `settings.json`
+- `keymap.json`
+- every theme file in the folder's `themes/` folder
+
+Each file is checked before anything is written, with the same loaders the app uses (an unknown
+setting, an unknown action in the keymap or a missing comma is refused). If any file fails, nothing
+is imported and the message names the file and the problem. Otherwise bongos lists the files it will
+replace and add and asks you to confirm.
+
+What it skips: every other file in the folder, so `credentials.json` and anything else that holds
+secrets is never read or copied.
+
+Backups: each file the import replaces is first copied beside it as `<name>.<date>-<time>.bak`, for
+example `settings.json.20261214-103005.bak`, and the message after the import names the folder. An
+import that adds a file makes no backup of it. Settings, keymap and themes take effect without a
+restart. Only one import runs at a time.
+
+If the path prompt in your build is the system file chooser, which can pick folders or files but not
+both, set `use_system_path_prompts` to `false` to use bongos's own prompt, which does both.
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of
