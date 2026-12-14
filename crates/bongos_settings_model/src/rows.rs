@@ -266,6 +266,14 @@ impl Walk<'_> {
                             let child = inner.child(PathSegment::Key(key.clone()), humanize(key));
                             self.node(property, &child, &mut group);
                         }
+                        // The only field of an alternative, such as `{ "program": "..." }` for a
+                        // newtype variant, is described by the alternative itself.
+                        if let [only] = group.as_mut_slice()
+                            && only.description.trim().is_empty()
+                            && let Some(text) = object.get("description").and_then(Value::as_str)
+                        {
+                            only.description = text.to_string();
+                        }
                         Control::Group(group)
                     } else {
                         self.control(&object, &meta_of(&object), &inner)
