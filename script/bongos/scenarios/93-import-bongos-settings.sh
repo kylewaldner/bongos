@@ -131,7 +131,6 @@ after=$(top_color import-after)
 say "smoke: import: editor color $before -> $after"
 
 # 2. A second run makes a second backup.
-sleep 1.2
 import_from "$SRC" confirm
 poll 30 "the second settings backup" backups_at_least settings.json 2
 [ "$(backup_count settings.json)" -eq 2 ] || fail "settings.json has $(backup_count settings.json) backups after the second run, not 2"
@@ -140,12 +139,22 @@ cmp -s "$SRC/settings.json" "$SETTINGS_FILE" || fail "settings.json differs from
 
 # 3. A source that misses a comma changes nothing.
 sums_before=$(config_sums)
+# The refusal is a toast at the bottom right, which a script cannot read; it shows as a change there.
+corner() { convert "$RUN/$1.png" -gravity SouthEast -crop 40%x30%+0+0 +repage "$RUN/$2.png"; }
+shot import-refused-pre
+corner import-refused-pre import-refused-pre-corner
 import_from "$BAD"
-shot import-refused
+shows_refusal_toast() {
+  shot import-refused && corner import-refused import-refused-corner || return 1
+  [ "$(compare -metric AE "$RUN/import-refused-pre-corner.png" "$RUN/import-refused-corner.png" null: 2>&1 || true)" != 0 ]
+}
+poll 30 "the refusal toast" shows_refusal_toast
 frame_has_ui import-refused || fail "import-refused shows no UI"
 sums_after=$(config_sums)
 [ "$sums_before" = "$sums_after" ] || fail "a refused import changed the config folder: $(diff <(echo "$sums_before") <(echo "$sums_after"))"
 
 quit_app
+sums_final=$(config_sums)
+[ "$sums_before" = "$sums_final" ] || fail "a refused import changed the config folder by the time the app quit: $(diff <(echo "$sums_before") <(echo "$sums_final"))"
 find "$CONFIG_DIR" -mindepth 1 -delete
 cp -a "$SNAPSHOT/." "$CONFIG_DIR/"

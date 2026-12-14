@@ -118,7 +118,7 @@ pub fn confirm_detail(plan: &ImportPlan) -> String {
             .destination
             .strip_prefix(&plan.config_dir)
             .unwrap_or(&file.destination);
-        let line = format!("  {}", relative.display());
+        let line = format!("- `{}`", relative.display());
         if file.replaces {
             replaced.push(line);
         } else {
@@ -127,12 +127,12 @@ pub fn confirm_detail(plan: &ImportPlan) -> String {
     }
     let mut sections = Vec::new();
     if !replaced.is_empty() {
-        sections.push(format!("Replaced:\n{}", replaced.join("\n")));
+        sections.push(format!("Replaced:\n\n{}", replaced.join("\n")));
     }
     if !added.is_empty() {
-        sections.push(format!("Added:\n{}", added.join("\n")));
+        sections.push(format!("Added:\n\n{}", added.join("\n")));
     }
-    sections.join("\n")
+    sections.join("\n\n")
 }
 
 /// The message shown after a successful import.
@@ -237,7 +237,7 @@ mod tests {
         let detail = confirm_detail(&sample_plan());
         assert_eq!(
             detail,
-            "Replaced:\n  settings.json\n  keymap.json\nAdded:\n  themes/new.json"
+            "Replaced:\n\n- `settings.json`\n- `keymap.json`\n\nAdded:\n\n- `themes/new.json`"
         );
     }
 

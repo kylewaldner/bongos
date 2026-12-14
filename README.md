@@ -155,8 +155,8 @@ example `settings.json.20261214-103005.bak`, and the message after the import na
 import that adds a file makes no backup of it. Settings, keymap and themes take effect without a
 restart. Only one import runs at a time.
 
-If the path prompt in your build is the system file chooser, which can pick folders or files but not
-both, set `use_system_path_prompts` to `false` to use bongos's own prompt, which does both.
+If the path prompt in your build is the system chooser, it picks only folders. To import from a file
+path, set `use_system_path_prompts` to `false` and type the path in bongos's own prompt.
 
 ## Project repositories
 
