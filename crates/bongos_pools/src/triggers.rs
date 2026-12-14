@@ -785,6 +785,9 @@ pub(crate) struct Inner {
     /// The marks of the scheduled firings on the remote authority; none: this engine's own record
     /// alone decides which slot is due.
     remote_marks: RefCell<Option<Arc<crate::remote_triggers::RemoteTriggerMarks>>>,
+    /// The project's queues on the remote authority, which `push` actions push onto and copying
+    /// queue triggers read; none: the queues are this engine's store's.
+    remote_queues: RefCell<Option<Arc<crate::remote_queues::RemoteQueueStore>>>,
     /// Where the condition triggers are kept for the state apply hooks; none: not kept.
     pub(crate) conditions: RefCell<Option<crate::trigger_conditions::ConditionDecls>>,
     /// A drain moves the writer away: no firing claims anything until a take-back.
@@ -1343,6 +1346,7 @@ impl Triggers {
             limits: Cell::new(limits),
             queues: RefCell::new(None),
             remote_marks: RefCell::new(None),
+            remote_queues: RefCell::new(None),
             conditions: RefCell::new(None),
             drained: Cell::new(false),
         }))
@@ -1361,6 +1365,16 @@ impl Triggers {
 
     pub(crate) fn remote_marks(&self) -> Option<Arc<crate::remote_triggers::RemoteTriggerMarks>> {
         self.0.remote_marks.borrow().clone()
+    }
+
+    /// Pushes the `push` actions' items onto `store`'s queues, and reads the items a copying
+    /// queue trigger copies there.
+    pub fn set_remote_queues(&self, store: Arc<crate::remote_queues::RemoteQueueStore>) {
+        *self.0.remote_queues.borrow_mut() = Some(store);
+    }
+
+    fn remote_queues(&self) -> Option<Arc<crate::remote_queues::RemoteQueueStore>> {
+        self.0.remote_queues.borrow().clone()
     }
 
     pub(crate) fn queues(&self) -> Option<TriggerQueues> {
@@ -1890,17 +1904,29 @@ impl Triggers {
         };
         let fired = match take {
             Take::Copy(queue) => {
+                // Under a remote authority the items are read there, fresh; the pick is one
+                // synchronous transaction, so the read is awaited here.
+                let remote = self
+                    .remote_queues()
+                    .map(|store| futures::executor::block_on(store.view(&queue.name)))
+                    .transpose()?;
                 let Some(through) = record.copied_through else {
-                    record.copied_through =
-                        Some(crate::queues::last_seq(&tx.as_read(), &queue.name)?);
+                    record.copied_through = Some(match &remote {
+                        Some(view) => view.sequence,
+                        None => crate::queues::last_seq(&tx.as_read(), &queue.name)?,
+                    });
                     put_record(tx, name, &record)?;
                     return Ok(Claim::Nothing);
                 };
                 if busy {
                     return Ok(Claim::Nothing);
                 }
-                let items =
-                    crate::queues::read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &queue.name)?;
+                let items = match remote {
+                    Some(view) => view.items.into_iter().map(|shown| shown.item).collect(),
+                    None => {
+                        crate::queues::read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &queue.name)?
+                    }
+                };
                 let Some(item) = items.into_iter().find(|item| item.seq > through) else {
                     return Ok(Claim::Nothing);
                 };
@@ -1975,6 +2001,7 @@ impl Triggers {
         let profile = parts.profile.clone();
         let background = parts.background.clone();
         let queues = self.queues();
+        let remote_queues = self.remote_queues();
         let timeout = self.limits().preflight_timeout;
         let starts: Weak<RefCell<InFlight>> = Rc::downgrade(&parts.starts.0);
         let id = parts.starts.next_id();
@@ -2095,9 +2122,29 @@ impl Triggers {
                             Ok(failed)
                         });
                     };
-                    match checked {
-                        Err(why) => fail(why),
-                        Ok((fields, at)) => {
+                    match (checked, &remote_queues) {
+                        (Err(why), _) => fail(why),
+                        // Under a remote authority the item is pushed onto the remote queue, and
+                        // the firing recorded once that push is written.
+                        (Ok((fields, _)), Some(store)) => {
+                            let id = bongos_work_model::new_id();
+                            match store.enqueue_with(queue, &id, fields, None, &by).await {
+                                Err(error) => {
+                                    fail(format!("pushing onto {queue} failed: {error:#}"))
+                                }
+                                Ok(item) => {
+                                    let pushed = FiringResult::Pushed {
+                                        queue: queue.clone(),
+                                        item: item.seq,
+                                    };
+                                    settler.settle_with(&decl.name, &reserved, |tx| {
+                                        reopen(tx, &pushed)?;
+                                        Ok(pushed)
+                                    });
+                                }
+                            }
+                        }
+                        (Ok((fields, at)), None) => {
                             let pushed = settler.settle_with(&decl.name, &reserved, |tx| {
                                 let item =
                                     crate::queues::push_in(tx, queue, fields, None, &by, at)?;

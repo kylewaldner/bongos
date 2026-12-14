@@ -17,7 +17,8 @@
 //!   (`ledger/<engine id>`) tells whether that engine still writes: an item whose holder's ledger
 //!   ref has not changed for `lock_expiry_seconds`, counting from when this reader first saw its
 //!   current version by this reader's clock, is shown as stale with its holder. It stays taken;
-//!   only a person releases it ([`RemoteQueueStore::release_by_person`]).
+//!   only a person releases it ([`RemoteQueueStore::release_by_person`]) or the engine that took
+//!   it settles it ([`RemoteQueueStore::settle`]).
 //!
 //! The items are the local queues' [`Item`]s, kept whole.
 
@@ -296,6 +297,36 @@ impl RemoteQueueStore {
             Ok(Some(remote.item.clone()))
         })
         .await
+    }
+
+    /// Settles the item this engine took, as this engine settled its own copy `item`: the item
+    /// takes the copy's state, attempts, failures and end, and is held by nobody, so a reopened
+    /// item is taken again and an ended one is never shown as taken. A refused start stays on the
+    /// copy alone (this engine skips the item while its copy is refused), so the item reopens
+    /// without it. Nothing is written while the copy is still claimed or when this engine does not
+    /// hold the item. Answers whether it was settled.
+    pub async fn settle(&self, item: &Item) -> Result<bool> {
+        if item.is_claimed() {
+            return Ok(false);
+        }
+        let settled = self
+            .change(&item.queue, "settling an item of", |record| {
+                let Some(remote) = record.items.iter_mut().find(|remote| {
+                    remote.item.seq == item.seq
+                        && remote.item.id == item.id
+                        && remote.holder.as_ref() == Some(&self.engine)
+                }) else {
+                    return Ok(None);
+                };
+                remote.holder = None;
+                remote.item = Item {
+                    refused: None,
+                    ..item.clone()
+                };
+                Ok(Some(()))
+            })
+            .await?;
+        Ok(settled.is_some())
     }
 
     /// A person releases item `seq` of `queue`, whoever holds it and stale or not: it is open
