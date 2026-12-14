@@ -2,6 +2,7 @@
 
 mod apply;
 mod discover;
+pub use discover::discover;
 mod plan;
 
 use std::fmt;
