@@ -10,6 +10,7 @@
 //! ([`handoff::hand_over_to_github`]) and back ([`handoff::hand_over_to_local`]).
 
 pub mod cache;
+pub mod commands;
 pub mod connection;
 pub mod engine_id;
 pub mod flip;
@@ -46,6 +47,8 @@ pub fn init(cx: &mut gpui::App) {
 
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod commands_tests;
 #[cfg(test)]
 mod connection_tests;
 #[cfg(test)]
