@@ -9,8 +9,9 @@
 //!
 //! The pool stores ([`ProjectStore`], [`MachineStore`], [`transact_mixed`]) keep the tables the
 //! grant rule works on; under a remote authority the project pools' holds live on the remote
-//! instead ([`RemotePoolStore`]). The [`PoolBroker`] of each project this process is the writer of drives
-//! them; it is opened, drained and restarted by the [`PoolsParticipant`] and served to the task
+//! instead ([`RemotePoolStore`]), and so may the queues' items ([`RemoteQueueStore`]) and the
+//! triggers' last-fired marks ([`RemoteTriggerMarks`]), which nothing uses yet. The
+//! [`PoolBroker`] of each project this process is the writer of drives them; it is opened, drained and restarted by the [`PoolsParticipant`] and served to the task
 //! checks as [`PoolsForChecks`], both registered once `pools.enabled` is on. The same brokers
 //! serve the workflow nodes' `needs` ([`PoolsNodes`], set as the engine's node admission, with the
 //! validator of a node's `needs` and the status source of its waiting keys), and the lane jobs'
@@ -49,6 +50,8 @@ mod read_modes;
 mod references;
 mod remote_ledgers;
 pub mod remote_pools;
+pub mod remote_queues;
+pub mod remote_triggers;
 pub mod run_release;
 mod settings;
 mod shows;
@@ -139,6 +142,10 @@ pub use remote_pools::{
     DEFAULT_LOCK_EXPIRY_SECONDS, HoldView, PoolRecord, PoolView, RemoteHold, RemotePoolStore,
     RemotePoolsView,
 };
+pub use remote_queues::{
+    ItemView, QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, SecondsClock, queue_key,
+};
+pub use remote_triggers::{MarkOutcome, RemoteFire, RemoteTriggerMarks, TriggerMark, trigger_key};
 pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use shows::{
@@ -603,7 +610,11 @@ mod references_tests;
 #[cfg(test)]
 mod remote_pools_tests;
 #[cfg(test)]
+mod remote_queues_tests;
+#[cfg(test)]
 mod remote_test_support;
+#[cfg(test)]
+mod remote_triggers_tests;
 #[cfg(test)]
 mod store_test_support;
 #[cfg(test)]
