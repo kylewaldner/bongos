@@ -5,6 +5,9 @@ mod actions;
 mod choices;
 mod controls;
 mod editor_file;
+mod keyed_editor;
+mod list_editor;
+mod nested;
 mod pickers;
 mod settings;
 mod view;
@@ -31,6 +34,8 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod controls_tests;
+#[cfg(test)]
+mod list_tests;
 #[cfg(test)]
 mod pickers_tests;
 #[cfg(test)]

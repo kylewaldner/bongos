@@ -106,7 +106,7 @@ pub fn parse_number(
 /// Stages `staged` for `path`. Staging the file's own value clears the staged entry.
 pub fn stage(file: &Entity<EditorFile>, path: &SettingPath, staged: Staged, cx: &mut App) {
     file.update(cx, |file, cx| {
-        file.draft.stage(path.clone(), staged);
+        crate::nested::stage(&mut file.draft, path.clone(), staged);
         cx.notify();
     });
 }
@@ -380,7 +380,11 @@ fn render_value(
             }
             block.into_any_element()
         }
-        Control::List { .. } | Control::Keyed { .. } | Control::Group(_) => {
+        Control::List { item } => crate::list_editor::render_list(item, row, file, id, window, cx),
+        Control::Keyed { keys, value } => {
+            crate::keyed_editor::render_keyed(keys, value, row, file, id, window, cx)
+        }
+        Control::Group(_) => {
             Label::new("Edit in settings.json")
                 .size(LabelSize::Small)
                 .color(Color::Muted)
@@ -462,7 +466,7 @@ pub(crate) fn input_editor(
                     return;
                 }
                 let text = editor.text(cx);
-                let current = file.read(cx).draft.effective(&path, None);
+                let current = crate::nested::current_value(&file.read(cx).draft, &path);
                 if text == input_text(current.as_ref()) {
                     return;
                 }
