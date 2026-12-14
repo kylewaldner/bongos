@@ -8,13 +8,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LOCAL, LockRecord, Provenance, RecordKey, RetryPolicy, UnixSeconds,
 };
 use bongos_project_repo_model::checks::LiveSource;
 use gpui::Task;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 
 use crate::authority_settings::AuthoritySettings;
 use crate::create::ProjectRepo;
@@ -40,6 +41,82 @@ pub fn local_record_key(key: &RecordKey) -> String {
 
 /// The cache namespace whose freshness the run-state views word ([`ProjectRepo::source_note`]).
 pub const RUN_STATE_NAMESPACE: &str = "queues";
+
+/// The key in the [`AUTHORITY_NAMESPACE`] under which the engine host publishes where the run
+/// state comes from and whether the remote answers, for the windows that hold no writer.
+pub const SOURCE_FACTS_KEY: &str = "source-facts";
+
+/// Where the run state comes from and how the connection to the remote is, as the engine host
+/// publishes them. Present only under a remote authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SourceFacts {
+    /// `remote` or `cache`.
+    from: String,
+    /// When the remote was read, or the cache last fetched.
+    at: Option<UnixSeconds>,
+    /// Whether the connection to the remote is down.
+    down: bool,
+    /// When the last fetch succeeded while the connection is down.
+    last_good: Option<UnixSeconds>,
+}
+
+impl SourceFacts {
+    fn of(provenance: &Provenance, unreachable: Option<Option<UnixSeconds>>) -> Option<Self> {
+        let (from, at) = match provenance {
+            Provenance::Live => return None,
+            Provenance::Remote { at } => ("remote", Some(*at)),
+            Provenance::Cache { at } => ("cache", *at),
+        };
+        Some(Self {
+            from: from.to_string(),
+            at,
+            down: unreachable.is_some(),
+            last_good: unreachable.flatten(),
+        })
+    }
+
+    fn provenance(&self) -> Provenance {
+        match (self.from.as_str(), self.at) {
+            ("remote", Some(at)) => Provenance::Remote { at },
+            _ => Provenance::Cache { at: self.at },
+        }
+    }
+
+    fn unreachable(&self) -> Option<Option<UnixSeconds>> {
+        self.down.then_some(self.last_good)
+    }
+}
+
+/// Runs when a project's opened authority system is let go, so what ran for it can stop.
+pub trait AuthorityDropped: Send + Sync + 'static {
+    fn authority_dropped(&self, project_id: &str);
+}
+
+/// The hooks run when an authority system is dropped.
+pub struct AuthorityDroppedHooks {
+    hooks: Mutex<Vec<Arc<dyn AuthorityDropped>>>,
+}
+
+static GLOBAL_AUTHORITY_DROPPED: AuthorityDroppedHooks = AuthorityDroppedHooks {
+    hooks: Mutex::new(Vec::new()),
+};
+
+impl AuthorityDroppedHooks {
+    pub fn global() -> &'static Self {
+        &GLOBAL_AUTHORITY_DROPPED
+    }
+
+    pub fn register(&self, hook: Arc<dyn AuthorityDropped>) {
+        self.hooks.lock().push(hook);
+    }
+
+    fn run(&self, project_id: &str) {
+        let hooks = self.hooks.lock().clone();
+        for hook in hooks {
+            hook.authority_dropped(project_id);
+        }
+    }
+}
 
 /// A system that owns a project's shared state.
 pub trait AuthoritySystem: Send + Sync + 'static {
@@ -131,6 +208,9 @@ pub enum RemoteRestore {
 pub struct EngineEnvironment {
     pub programs: Vec<String>,
     pub variables: Vec<String>,
+    /// The label of this participant among the runners of the project's profile (its `[runner]
+    /// labels`), `None` when it has none.
+    pub runner_label: Option<String>,
 }
 
 /// Something an engine lacks to use a system, and how to get it.
@@ -813,7 +893,10 @@ impl ProjectRepo {
                 };
                 drop(opened);
                 // Dropped outside the lock: a system may tell its activity sources to release.
-                drop(let_go);
+                if let_go.is_some() {
+                    drop(let_go);
+                    AuthorityDroppedHooks::global().run(&self.location.id);
+                }
                 if known.is_some() {
                     bail!(
                         "project authority is off (`project_authority.enabled`), so this \
@@ -856,7 +939,11 @@ impl ProjectRepo {
     pub fn use_authority(&self, system: Arc<dyn AuthoritySystem>) {
         let replaced = self.engine.authority.lock().replace(system);
         // Dropped outside the lock: a system may tell its activity sources to release.
+        let replaced_one = replaced.is_some();
         drop(replaced);
+        if replaced_one {
+            AuthorityDroppedHooks::global().run(&self.location.id);
+        }
     }
 
     /// The authority system last opened for this project, `None` before one was.
@@ -868,13 +955,76 @@ impl ProjectRepo {
     /// `now` (unix seconds), by the authority system opened for it: `None` under local authority
     /// and before a system is opened, so nothing is added there. The freshness is that of the
     /// cache's `queues` namespace, the one every refresh fetches.
+    ///
+    /// A project handle that does not hold the writer (a client window) opens no system; it says
+    /// what the engine host published ([`Self::publish_source_facts`]).
     pub fn source_note(&self, now: UnixSeconds) -> Option<String> {
-        let system = self.opened_authority()?;
+        let Some(system) = self.opened_authority() else {
+            let facts = self.published_source_facts()?;
+            return bongos_project_repo_model::authority::source_note(
+                &facts.provenance(),
+                facts.unreachable(),
+                now,
+            );
+        };
         bongos_project_repo_model::authority::source_note(
             &system.provenance(RUN_STATE_NAMESPACE),
             system.remote_unreachable(),
             now,
         )
+    }
+
+    /// The provenance and connection facts of the opened system as they are now, `None` under
+    /// local authority and before a system is opened.
+    fn current_source_facts(&self) -> Option<SourceFacts> {
+        let system = self.opened_authority()?;
+        SourceFacts::of(
+            &system.provenance(RUN_STATE_NAMESPACE),
+            system.remote_unreachable(),
+        )
+    }
+
+    /// Writes the facts a client window words its source note from (see [`Self::source_note`]) to
+    /// the shared state when they changed since the last publish, and removes them when the
+    /// system is local or none is open. The engine host calls this as its cache refreshes and its
+    /// connection changes. Answers whether anything was written.
+    pub fn publish_source_facts(&self) -> Result<bool> {
+        let writer = self.writer_or_error()?;
+        let facts = self.current_source_facts();
+        let stored = self.read_source_facts_record()?;
+        let wanted = facts
+            .as_ref()
+            .map(toml::Value::try_from)
+            .transpose()
+            .context("serializing the source facts")?;
+        if stored == wanted {
+            return Ok(false);
+        }
+        writer.transact(|tx| {
+            let mut kv = tx.authority_kv();
+            match wanted {
+                Some(value) => kv.put(SOURCE_FACTS_KEY, value),
+                None => kv.delete(SOURCE_FACTS_KEY),
+            }
+        })?;
+        Ok(true)
+    }
+
+    fn read_source_facts_record(&self) -> Result<Option<toml::Value>> {
+        let Some(state) = self.state.as_ref() else {
+            return Ok(None);
+        };
+        state.read(|read| read.kv(AUTHORITY_NAMESPACE).get(SOURCE_FACTS_KEY))
+    }
+
+    /// The facts the engine host published, for a handle that holds no writer; `None` for one
+    /// that does (it has the system itself) and when nothing was published.
+    fn published_source_facts(&self) -> Option<SourceFacts> {
+        if self.state.as_ref()?.writer().is_some() {
+            return None;
+        }
+        let value = self.read_source_facts_record().ok()??;
+        value.try_into::<SourceFacts>().ok()
     }
 
     /// Whether the project's state is backed up by snapshots, as its authority system says.

@@ -4,8 +4,8 @@ use bongos_authority::store::{RecordFile, RemoteConfig, RemoteStore, write_recor
 use bongos_inbox_model::format::{self, Item};
 use bongos_inbox_model::remote::{REMOTE_ID, note_file};
 use bongos_project_repo::{
-    AuthoritySettings, Fresh, Git, Identity, LedgerAppend, Location, RefSwap, StateApplyHooks,
-    StateError, StateStore, Swapped, Versioned,
+    AuthoritySettings, Fresh, Git, Identity, LedgerAppend, LocalAuthority, Location, ProjectRepo,
+    RefSwap, StateApplyHooks, StateError, StateStore, Swapped, Versioned,
 };
 use chrono::{TimeZone as _, Utc};
 use futures::executor::block_on;
@@ -128,6 +128,7 @@ impl SharedState for FakeState {
 struct Machine {
     dir: TempDir,
     writer: Arc<StateWriter>,
+    location: Location,
 }
 
 impl Machine {
@@ -150,7 +151,11 @@ impl Machine {
         let writer = Arc::new(
             StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap(),
         );
-        Machine { dir, writer }
+        Machine {
+            dir,
+            writer,
+            location,
+        }
     }
 
     fn root(&self) -> PathBuf {
@@ -594,4 +599,33 @@ async fn the_inbox_exporter_keeps_the_fetched_records_and_replaces_them(_cx: &mu
             .transact(|tx| InboxExporter.import(tx, &stray))
             .is_err()
     );
+}
+
+#[gpui::test]
+async fn dropping_the_authority_of_a_project_closes_its_remote_inbox(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    init(machine.root());
+    let git = Git::locate().expect("git is installed").isolated();
+    let repo = ProjectRepo::new(machine.location.clone(), git);
+    let id = machine.location.id.clone();
+    let inboxes = RemoteInboxes::global();
+
+    // An authority is open and its inbox runs.
+    repo.use_authority(Arc::new(LocalAuthority::new(
+        EngineId::new("pc-a").unwrap(),
+        Default::default(),
+    )));
+    inboxes
+        .inboxes
+        .lock()
+        .insert(id.clone(), Arc::new(machine.inbox("pc-a", 1, &state, cx)));
+    assert!(inboxes.is_open(&id));
+
+    // Opening the next system lets the first go, and the inbox with it.
+    repo.use_authority(Arc::new(LocalAuthority::new(
+        EngineId::new("pc-b").unwrap(),
+        Default::default(),
+    )));
+    assert!(!inboxes.is_open(&id));
 }

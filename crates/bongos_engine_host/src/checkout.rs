@@ -335,15 +335,30 @@ fn make_cache(cache_dir: &Path, location: &Location) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The environment variable that names this participant's runner label.
+pub const RUNNER_LABEL_VARIABLE: &str = "BONGOS_RUNNER_LABEL";
+
 /// The names (never the values) of the environment variables set in this process, for
-/// [`check_readiness`].
+/// [`check_readiness`], and the participant's runner label from [`RUNNER_LABEL_VARIABLE`].
 pub fn process_environment() -> EngineEnvironment {
-    EngineEnvironment {
-        programs: Vec::new(),
-        variables: std::env::vars_os()
-            .map(|(name, _)| name.to_string_lossy().into_owned())
-            .collect(),
+    environment_from(std::env::vars_os().map(|(name, value)| {
+        (
+            name.to_string_lossy().into_owned(),
+            value.to_string_lossy().into_owned(),
+        )
+    }))
+}
+
+/// [`process_environment`] of the variables `vars` (name and value).
+pub fn environment_from(vars: impl IntoIterator<Item = (String, String)>) -> EngineEnvironment {
+    let mut environment = EngineEnvironment::default();
+    for (name, value) in vars {
+        if name == RUNNER_LABEL_VARIABLE && !value.trim().is_empty() {
+            environment.runner_label = Some(value.trim().to_string());
+        }
+        environment.variables.push(name);
     }
+    environment
 }
 
 /// Asks `system` what this engine lacks to run project `project_id`; `Err` with one line per

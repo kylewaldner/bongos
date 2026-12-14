@@ -56,7 +56,7 @@ use crate::applied::{self, AppliedLane, AppliedProject, AppliedRows, Master};
 use crate::commits::{At, CommitProfiles, OpenRepos, ProfileCommits, ProfileRepos, RepoMaster};
 use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::machine_facts::{MachineFacts, RealFacts};
-use crate::preflight::PreflightScope;
+use crate::preflight::{PreflightScope, RunnerPlan};
 use crate::profiles::{ActiveProfile, ProjectProfiles};
 use crate::secrets::{Resolved, SecretCache, SecretReader, SecretValue};
 use crate::timers::{RealRunner, SchedulerRunner};
@@ -167,6 +167,8 @@ struct Shared {
     credentials: RwLock<Option<Arc<dyn CredentialsProvider>>>,
     /// What verify asks of the scheduler that holds the installed timers.
     scheduler: RwLock<Arc<dyn SchedulerRunner>>,
+    /// The label of this participant among the profile's `[runner]` labels; `None` has none.
+    runner_label: RwLock<Option<String>>,
 }
 
 /// What a verify of one project runs over: the active profile at master and the lane
@@ -194,6 +196,7 @@ impl ProfileLaneSource {
             facts: RwLock::new(Arc::new(RealFacts)),
             credentials: RwLock::new(None),
             scheduler: RwLock::new(Arc::new(RealRunner)),
+            runner_label: RwLock::new(None),
         }));
         // The profiles answer the environment facts from this source; a weak reference, as
         // this source holds the profiles.
@@ -222,6 +225,36 @@ impl ProfileLaneSource {
     /// Makes verify ask `runner` about installed timers in place of the real scheduler.
     pub fn set_scheduler(&self, runner: Arc<dyn SchedulerRunner>) {
         *self.0.scheduler.write().unwrap_or_else(|e| e.into_inner()) = runner;
+    }
+
+    /// Sets the label of this participant among the runners of the active profile.
+    pub fn set_runner_label(&self, label: Option<String>) {
+        *self
+            .0
+            .runner_label
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = label;
+    }
+
+    /// What this participant runs for the active profile of `project`: its install actions, then
+    /// verify, when its runner label is one of the profile's `[runner]` labels; nothing otherwise
+    /// and with no active profile read.
+    pub fn runner_plan(&self, project: &str) -> RunnerPlan {
+        match self.verify_inputs(project) {
+            Some(inputs) => self.plan_for(&inputs.profile),
+            None => RunnerPlan::default(),
+        }
+    }
+
+    /// The plan of this participant for `profile`.
+    pub(crate) fn plan_for(&self, profile: &Profile) -> RunnerPlan {
+        let label = self
+            .0
+            .runner_label
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        RunnerPlan::for_participant(profile, label.as_deref())
     }
 
     /// What this source asks of the machine.

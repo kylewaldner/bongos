@@ -816,6 +816,39 @@ async fn the_remote_state_is_imported_and_its_claims_adopted_by_this_machines_la
     project.assert_handed_over(&landed);
 }
 
+#[gpui::test]
+async fn released_claims_keep_their_prepared_work_and_adopt_no_lane(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    // Claims their engines released: no owner, the task's state kept.
+    project.put(
+        &RecordKey::Task("l1".to_string()),
+        1,
+        "state = \"prepared\"\nprepared_commit = \"c9\"\n",
+    );
+    project.put(
+        &RecordKey::Task("l2".to_string()),
+        1,
+        "state = \"stopped\"\n",
+    );
+    *project.lanes.export.lock() = vec![("lanes.toml".to_string(), String::new())];
+
+    let outcome = project.hand_over(project.config(cx)).await.unwrap();
+    let LocalHandoffOutcome::HandedOver { landed, .. } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+
+    let lanes = project.lanes.last().unwrap();
+    let file: toml::Table = lanes[0].1.parse().unwrap();
+    let owners = file["owners"].as_table().unwrap();
+    let prepared = owners["l1"].as_table().unwrap();
+    assert_eq!(prepared["state"].as_str(), Some("prepared"));
+    assert_eq!(prepared["prepared_commit"].as_str(), Some("c9"));
+    assert!(!prepared.contains_key("lane"), "{prepared:?}");
+    assert!(!owners.contains_key("l2"), "{owners:?}");
+    project.assert_handed_over(&landed);
+}
+
 // Retained (D13 plan): a dry run answers the plan, reads the remote and writes nothing, takes
 // no lock and holds nothing.
 #[gpui::test]
