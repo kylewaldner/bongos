@@ -400,6 +400,9 @@ impl SettingsStore {
                     let result = match settings_file {
                         SettingsFile::User => {
                             store.record_observed_user_text(&content);
+                            // A held write sets the hold before writing, so its own text is
+                            // skipped. Any other text, including a stale one delivered
+                            // late, clears the hold and loads (accepted by design).
                             if store.held_user_text.as_deref() == Some(content.as_str()) {
                                 return;
                             }

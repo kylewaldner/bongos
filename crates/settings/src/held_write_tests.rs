@@ -323,6 +323,61 @@ async fn test_failed_write_returns_the_error_and_keeps_the_hold(cx: &mut TestApp
     assert_eq!(close_position(cx), Some(ClosePosition::Left));
 }
 
+#[gpui::test(iterations = 10)]
+async fn test_hold_is_set_before_the_file_changes(cx: &mut TestAppContext) {
+    let (fs, user_loads) = start(cx, Some(LEFT)).await;
+
+    let mut rx = cx.update(|cx| {
+        cx.global::<SettingsStore>().write_user_text(
+            fs.clone(),
+            LEFT.into(),
+            RIGHT.into(),
+            WriteMode::Hold,
+        )
+    });
+    // Step the write one task at a time: whenever the file holds the new text, the hold
+    // must already be there, so a watcher delivery at that point is skipped.
+    let outcome = loop {
+        if file_text(&fs) == RIGHT {
+            assert_eq!(held(cx).as_deref(), Some(RIGHT));
+        }
+        if let Some(result) = rx.try_recv().unwrap() {
+            break result.unwrap();
+        }
+        assert!(cx.executor().tick(), "the write stalled");
+    };
+    assert_eq!(outcome, WriteOutcome::Written);
+
+    settle(cx);
+    assert_eq!(held(cx).as_deref(), Some(RIGHT));
+    assert_eq!(close_position(cx), Some(ClosePosition::Left));
+    assert_eq!(user_loads.get(), 1);
+}
+
+#[gpui::test]
+async fn test_failed_write_without_a_hold_leaves_none(cx: &mut TestAppContext) {
+    let (fs, _) = start(cx, Some(LEFT)).await;
+
+    fs.pause_events();
+    let config_dir = settings_path().parent().unwrap().to_path_buf();
+    fs.remove_dir(
+        &config_dir,
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    fs.insert_file(&config_dir, b"blocker".to_vec()).await;
+
+    let result = write(cx, &fs, "", RIGHT, WriteMode::Hold).await;
+
+    assert!(result.is_err());
+    assert_eq!(held(cx), None);
+    assert_eq!(close_position(cx), Some(ClosePosition::Left));
+}
+
 #[gpui::test]
 async fn test_stale_expected_from_a_second_caller_conflicts(cx: &mut TestAppContext) {
     let (fs, _) = start(cx, Some(LEFT)).await;

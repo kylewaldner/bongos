@@ -49,11 +49,29 @@ impl SettingsStore {
                         if current != expected {
                             return Ok(WriteOutcome::Conflict { current });
                         }
-                        Self::write_user_settings_file(&fs, new.clone()).await?;
-                        cx.update_global(|store: &mut SettingsStore, cx| match mode {
-                            WriteMode::Hold => store.held_user_text = Some(new),
-                            WriteMode::Load => store.load_written_user_text(&new, cx),
-                        });
+                        match mode {
+                            WriteMode::Hold => {
+                                // Hold before writing: the watcher may deliver the written
+                                // text before this task resumes after the write.
+                                let previous = cx.update_global(|store: &mut SettingsStore, _| {
+                                    store.held_user_text.replace(new.clone())
+                                });
+                                if let Err(error) = Self::write_user_settings_file(&fs, new).await {
+                                    cx.update_global(|store: &mut SettingsStore, _| {
+                                        store.held_user_text = previous;
+                                    });
+                                    return Err(error);
+                                }
+                            }
+                            WriteMode::Load => {
+                                // The watcher may also deliver this text and load it again,
+                                // which loads the same text and is harmless.
+                                Self::write_user_settings_file(&fs, new.clone()).await?;
+                                cx.update_global(|store: &mut SettingsStore, cx| {
+                                    store.load_written_user_text(&new, cx)
+                                });
+                            }
+                        }
                         Ok(WriteOutcome::Written)
                     }
                     .await;
