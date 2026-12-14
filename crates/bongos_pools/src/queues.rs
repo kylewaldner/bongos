@@ -1281,7 +1281,20 @@ impl QueuePulls {
             })
             .collect();
         let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
+        // Under a remote authority a refused start stays on this engine's copy of the item
+        // ([`RemoteQueueStore::settle`]): the item is skipped here while its copy is refused.
+        let refused: BTreeSet<String> = match remote {
+            Some(_) => read_items(&kv, &queue.name)?
+                .into_iter()
+                .filter(|item| item.refused.is_some())
+                .map(|item| item.id)
+                .collect(),
+            None => BTreeSet::new(),
+        };
         let mut eligible = |item: &Item| -> bool {
+            if refused.contains(&item.id) {
+                return false;
+            }
             let Some(task) = item.task(queue) else {
                 return true;
             };
@@ -1469,6 +1482,7 @@ impl QueuePulls {
             }
         };
         put_item(tx, &item)?;
+        self.settle_remote(transaction_project().as_deref(), &item);
         log::info!(
             "queues: item {} of {} is {:?} after run {short} ({change:?})",
             item.seq,
@@ -1476,6 +1490,22 @@ impl QueuePulls {
             item.state
         );
         Ok(after)
+    }
+
+    /// Under a remote authority, settles on the remote the item whose copy `item` this engine has
+    /// just settled ([`RemoteQueueStore::settle`]). A remote that cannot be written is logged:
+    /// the copy is settled all the same.
+    fn settle_remote(&self, project: Option<&str>, item: &Item) {
+        let Some(store) = project.and_then(|project| self.remotes.get(project)) else {
+            return;
+        };
+        if let Err(error) = futures::executor::block_on(store.settle(item)) {
+            log::error!(
+                "queues: settling item {} of {} on the remote: {error:#}",
+                item.seq,
+                item.queue
+            );
+        }
     }
 }
 
@@ -1628,7 +1658,7 @@ impl QueuePulls {
     ) -> Result<Option<Item>> {
         let now = (self.now)();
         let end = TriggerRunEnd::Cancelled { failure };
-        writer.transact(|tx| {
+        let settled = writer.transact(|tx| {
             settle_unheld_lane_claim(
                 tx,
                 run,
@@ -1637,7 +1667,11 @@ impl QueuePulls {
                 |queue| self.max_attempts(Some(project), queue),
                 &now,
             )
-        })
+        })?;
+        if let Some(item) = &settled {
+            self.settle_remote(Some(project), item);
+        }
+        Ok(settled)
     }
 
     /// How the claim of `item` on `run` settles, from the run's record; a failed run is closed

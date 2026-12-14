@@ -330,15 +330,14 @@ impl WriterParticipant for PoolsParticipant {
         // live there, so every engine of the project counts against the same sizes, takes from
         // the same queues and fires a due time once.
         let remote = bongos_lanes::remote_authority(&repo, cx);
+        let remote_queues = remote
+            .clone()
+            .map(|remote| Arc::new(remote_queue_store(remote, &background)));
         if let Some(remotes) = cx.try_global::<crate::queues::RemoteQueues>().cloned() {
-            remotes.set(
-                &project,
-                remote
-                    .clone()
-                    .map(|remote| Arc::new(remote_queue_store(remote, &background))),
-            );
+            remotes.set(&project, remote_queues.clone());
         }
-        let triggers = self.triggers_of(&project, writer.as_ref(), remote.clone(), cx);
+        let triggers =
+            self.triggers_of(&project, writer.as_ref(), remote.clone(), remote_queues, cx);
         let start_cx = cx.to_async();
         cx.foreground_executor()
             .spawn(async move {
@@ -448,6 +447,7 @@ impl PoolsParticipant {
         project: &str,
         writer: Option<&Arc<StateWriter>>,
         remote: Option<RemoteAuthority>,
+        remote_queues: Option<Arc<RemoteQueueStore>>,
         cx: &App,
     ) -> Option<(TriggerBook, MakeTriggers)> {
         let wiring = self.triggers.clone()?;
@@ -508,6 +508,9 @@ impl PoolsParticipant {
             });
             if let Some(queues) = queues {
                 triggers.set_queues(queues);
+            }
+            if let Some(store) = remote_queues {
+                triggers.set_remote_queues(store);
             }
             if let Some(remote) = remote {
                 triggers.set_remote_marks(Arc::new(RemoteTriggerMarks::new(
