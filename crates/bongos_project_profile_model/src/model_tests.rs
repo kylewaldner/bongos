@@ -521,3 +521,30 @@ fn suggest_puts_the_host_name_match_first() {
     assert!(ranked[0].1.host);
     assert_eq!(ranked[1].1.drive_labels, 2);
 }
+
+#[test]
+fn a_runner_table_lists_labels_and_no_table_means_none() {
+    assert!(parsed(EXAMPLE).runner.labels.is_empty());
+    assert!(problems(EXAMPLE).iter().all(|p| p.warning));
+    let text = with("[runner]\nlabels = [\"linux-x64\", \"ci_1.a\"]");
+    assert_eq!(parsed(&text).runner.labels, ["linux-x64", "ci_1.a"]);
+    assert!(problems(&text).iter().all(|p| p.warning));
+}
+
+#[test]
+fn a_bad_runner_label_names_file_and_line() {
+    let text = with("[runner]\nlabels = [\n  \"ok\",\n  \"has space\",\n]");
+    assert_one_error(
+        &problems(&text),
+        line_of(&text, "\"has space\""),
+        "runner label `has space`",
+    );
+    let text = with("[runner]\nlabels = [\"\"]");
+    assert_one_error(
+        &problems(&text),
+        line_of(&text, "labels = [\"\"]"),
+        "runner label ``",
+    );
+    let text = with("[runner]\nlabels = [\"a\",\n \"a\"]");
+    assert_one_error(&problems(&text), line_of(&text, "\"a\"]"), "listed twice");
+}

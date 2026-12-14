@@ -134,6 +134,28 @@ impl Check<'_> {
         self.timers();
         self.settings();
         self.install();
+        self.runner();
+    }
+
+    /// Each runner label is one to 64 ASCII alphanumerics, `-`, `_` or `.`; a repeat is refused.
+    fn runner(&mut self) {
+        let profile = self.profile;
+        let mut seen: Vec<&str> = Vec::new();
+        for (position, label) in profile.runner.labels.iter().enumerate() {
+            let at = format!("runner.labels.{position}");
+            if !crate::format::is_runner_label(label) {
+                self.error(
+                    &at,
+                    format!(
+                        "runner label `{label}` is not 1 to 64 ASCII letters, digits, `-`, `_` or `.`"
+                    ),
+                );
+            } else if seen.contains(&label.as_str()) {
+                self.error(&at, format!("runner label `{label}` is listed twice"));
+            } else {
+                seen.push(label);
+            }
+        }
     }
 
     fn base_scope(&self) -> TokenScope {
