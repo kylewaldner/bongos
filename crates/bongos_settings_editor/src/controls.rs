@@ -15,6 +15,7 @@ use ui::{
 
 use crate::editor_file::EditorFile;
 use crate::view::RowDisplay;
+use crate::{choices, pickers};
 
 /// The text of the button that stages `Remove` for a row.
 pub const RESET_TEXT: &str = "Reset to default";
@@ -331,8 +332,12 @@ fn render_value(
             }
             block.into_any_element()
         }
-        Control::Text { .. } | Control::Path { .. } | Control::RuntimeDropdown(_) => {
+        Control::Text { .. } => {
             input_editor(control, row, file, &id, window, cx).into_any_element()
+        }
+        Control::Path { folder } => pickers::render_path(*folder, row, file, id, window, cx),
+        Control::RuntimeDropdown(from) => {
+            choices::render_runtime_dropdown(*from, row, file, id, window, cx)
         }
         Control::Variant(variants) => {
             let selected = variant_shape(variants, row.current.as_ref());
@@ -388,7 +393,7 @@ fn render_value(
     }
 }
 
-fn dropdown(
+pub(crate) fn dropdown(
     choices: &[Choice],
     current: Option<&Value>,
     file: &Entity<EditorFile>,
@@ -434,7 +439,7 @@ fn dropdown(
 
 /// A single-line editor that stages what is typed. It starts with the row's current value, which
 /// for a row with a problem is the raw value of the file; nothing is staged until the user edits.
-fn input_editor(
+pub(crate) fn input_editor(
     control: &Control,
     row: &RowDisplay,
     file: &Entity<EditorFile>,
