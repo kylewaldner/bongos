@@ -1,3 +1,4 @@
+use bongos_settings_editor::{RowNotes, SettingsEditorView};
 use bongos_setup_model::{KeymapChoice, PromptStyleChoice};
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext};
@@ -11,9 +12,7 @@ use crate::controls::{
     EMACS_LINE, PROMPT_LINE, keymap_choices, keymap_from_content, keymap_to_content,
     prompt_style_choices, style_from_content, style_to_content,
 };
-use crate::{
-    ENABLED_ACTIONS, GeneralSettingsView, OFF_MESSAGE, SetupFlowView, SetupToast, action_types,
-};
+use crate::{ENABLED_ACTIONS, OFF_MESSAGE, SetupFlowView, SetupToast, action_types};
 
 fn use_default_settings(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -118,7 +117,7 @@ async fn setup_dispatch_by_name_toasts_while_off_and_opens_its_view_while_on(
     };
     let general_pages = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |workspace, cx| {
-            workspace.items_of_type::<GeneralSettingsView>(cx).count()
+            workspace.items_of_type::<SettingsEditorView>(cx).count()
         })
     };
     set_enabled_in(cx, false);
@@ -139,14 +138,95 @@ async fn setup_dispatch_by_name_toasts_while_off_and_opens_its_view_while_on(
     assert_eq!(general_pages(cx), 0);
     dispatch("setup::RunFirstRunSetup", cx);
     assert_eq!(flows(cx), 1, "the flow already open is not opened twice");
+}
+
+fn set_editor_enabled(cx: &mut VisualTestContext, enabled: bool) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.settings_editor.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+    });
+}
+
+fn requested_section(
+    workspace: &gpui::Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.item_of_type::<SettingsEditorView>(cx)?;
+        view.read(cx).requested_section().map(str::to_string)
+    })
+}
+
+#[gpui::test]
+async fn open_general_opens_the_editor_at_general_whatever_the_editor_setting_says(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_with_actions(cx).await;
+    let editors = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<SettingsEditorView>(cx).count()
+        })
+    };
+    set_enabled_in(cx, true);
+    set_editor_enabled(cx, false);
     dispatch("settings::OpenGeneral", cx);
-    assert_eq!(general_pages(cx), 1);
-    assert_eq!(flows(cx), 1);
+    assert_eq!(editors(cx), 1);
+    assert_eq!(
+        requested_section(&workspace, cx).as_deref(),
+        Some("General")
+    );
     dispatch("settings::OpenGeneral", cx);
     assert_eq!(
-        general_pages(cx),
+        editors(cx),
         1,
-        "the open page is focused, not opened again"
+        "the open editor is focused, not opened again"
+    );
+}
+
+#[gpui::test]
+async fn a_missing_checkout_shows_folder_not_found_on_its_card(cx: &mut TestAppContext) {
+    let (_workspace, cx) = workspace_with_actions(cx).await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let present = root.join("present");
+    std::fs::create_dir_all(present.join(".git")).unwrap();
+    let missing = root.join("moved-away");
+    let text = serde_json::json!({
+        "work": { "repositories": [
+            { "name": "gone", "path": missing },
+            { "name": "here", "path": present },
+        ] }
+    })
+    .to_string();
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.set_user_settings(&text, cx).result().unwrap();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            RowNotes::get("work.repositories.#0", cx).as_deref(),
+            Some("Folder not found")
+        );
+        assert_eq!(RowNotes::get("work.repositories.#1", cx), None);
+    });
+}
+
+#[gpui::test]
+async fn the_general_settings_menu_item_still_dispatches(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_with_actions(cx).await;
+    set_enabled_in(cx, true);
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(zed_actions::settings::OpenGeneral), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        requested_section(&workspace, cx).as_deref(),
+        Some("General")
     );
 }
 

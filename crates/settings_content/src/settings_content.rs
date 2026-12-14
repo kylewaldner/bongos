@@ -152,6 +152,7 @@ pub struct SettingsContent {
     /// setting gives a keymap that closely follows VSCode's, with minor adjustments.
     ///
     /// Default: Emacs
+    #[schemars(extend("x-section" = "General"))]
     pub base_keymap: Option<BaseKeymapContent>,
 
     /// Settings of the Emacs mode.
@@ -1398,6 +1399,7 @@ pub struct MinibufferSettingsContent {
     /// questions in the strip; `minibuffer` opens every routed prompt in the strip.
     ///
     /// Default: modal
+    #[schemars(extend("x-section" = "General"))]
     pub style: Option<MinibufferStyleContent>,
 }
 
@@ -1534,6 +1536,7 @@ pub struct WorkSettingsContent {
     /// field, then its ancestors', then its project's.
     ///
     /// Default: []
+    #[schemars(extend("x-section" = "General"))]
     pub repositories: Option<Vec<WorkRepositoryContent>>,
     /// Where the worktrees of tasks go when a repository names no `worktree_root` of its own. A
     /// path template: `{repo}` is the repository's name and `{slug}` the task's slug (appended

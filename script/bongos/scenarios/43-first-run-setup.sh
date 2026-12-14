@@ -14,9 +14,10 @@
 #   3. settings.json names the fixture repository by its canonical path.
 #   4. A second start with the seeded settings logs that no flow opened (and the first start's one
 #      "flow opened" line is the only one); `settings: open general` opens the
-#      General settings page; with the minibuffer style chosen there, ctrl-shift-p (the seed's VS Code
-#      pin) opens the strip at the bottom of the window.
-#   5. With the fixture moved away, the General settings page says "Folder not found".
+#      settings editor at its General section; with the minibuffer style chosen there and applied with
+#      `settings: apply`, ctrl-shift-p (the seed's VS Code pin) opens the strip at the bottom of the
+#      window.
+#   5. With the fixture moved away, the repository card in the General section says "Folder not found".
 # The scenario leaves the app quit.
 
 if [ -n "${stock:-}" ]; then
@@ -31,10 +32,29 @@ SETTINGS_FILE="$CONFIG_DIR/settings.json"
 LOG_FILE="$HOME/$BONGOS_LOG_PATH"
 FIXTURE="$RUN/setup-repo"
 STRIP_ROWS=40
+# Where the Minibuffer style dropdown stands in the editor opened at the General section.
+STYLE_DROPDOWN_X=367
+STYLE_DROPDOWN_Y=265
+# The first tab of the pane, which is not the editor's.
+OTHER_TAB_X=425
+OTHER_TAB_Y=48
+# The editor's tab, which opens second.
+SETTINGS_TAB_X=523
+SETTINGS_TAB_Y=48
+# Its second choice, "Minibuffer", in the menu that opens below it.
+STYLE_CHOICE_X=430
+STYLE_CHOICE_Y=321
 
 fail() {
   echo "bongos: $*" >&2
   exit 1
+}
+
+# The editor's own commands stay gated by settings_editor.enabled; the scenario turns the gate on
+# in the settings file the first run wrote.
+enable_settings_editor() {
+  sed -i '0,/{/s//{\n  "settings_editor": { "enabled": true },/' "$SETTINGS_FILE"
+  grep -qF '"settings_editor"' "$SETTINGS_FILE" || fail "could not enable the settings editor in $SETTINGS_FILE"
 }
 
 proxy_lines() { wc -l <"$RUN/proxy.log"; }
@@ -51,6 +71,16 @@ bottom_hash() {
 
 # click_window <x> <y>: a click at a point of the app window.
 click_window() { xdo mousemove --window "$WIN" "$1" "$2" click 1; }
+
+# slow_act <command...>: act for the settings editor page. Drawing all its rows takes several
+# seconds a frame in a debug build, and the first frame after it opens takes half a minute, so an
+# input shows on the screen late; the screen looks settled while that frame is still being drawn.
+slow_act() {
+  LAST_SCREEN=$(screen_hash)
+  "$@"
+  poll 120 "the screen to change after: $*" screen_changed
+  wait_for_settled
+}
 
 # The first-run flow's own page is up when the screen has stopped changing and shows UI.
 settle() {
@@ -166,6 +196,8 @@ quit_app
 # ---------------------------------------------------------------------------------------------
 step "Second start: no flow; General settings; the minibuffer style"
 seed_settings
+# `settings: open general` works with the gate off; `settings: apply` needs it on.
+enable_settings_editor
 launch
 wait_for_window
 poll 60 "a rendered frame" ui_rendered
@@ -177,11 +209,15 @@ assert_file "$LOG_FILE" 'first-run setup: no flow on this start'
 open_general() {
   act keys ctrl+shift+p
   act type_text "settings: open general"
-  act keys Return
+  LAST_SCREEN=$(screen_hash)
+  keys Return
+  # The first open builds the schema of every setting, which takes almost a minute in a debug build.
+  poll 150 "the settings editor to open" screen_changed
   settle
+  sleep 45
 }
 
-# The repository rows of the General settings page: where "Folder not found" shows.
+# The repository cards of the General section of the editor: where "Folder not found" shows.
 repos_hash() {
   local WINDOW X Y WIDTH HEIGHT SCREEN
   eval "$(xdo getwindowgeometry --shell "$WIN")"
@@ -192,33 +228,48 @@ open_general
 shot general-settings
 frame_has_ui general-settings || fail "general-settings.png is blank"
 
-# Choose the minibuffer prompt style (the second row of Prompt style) with a click.
-act click_window 800 560
+# Choose the minibuffer prompt style in the editor: open the Minibuffer style dropdown of the
+# General section with a click, click its second choice, then run `settings: apply` (the command
+# the header's Apply button runs). Nothing is written before it.
+slow_act click_window "$STYLE_DROPDOWN_X" "$STYLE_DROPDOWN_Y"
 settle
-assert_file "$SETTINGS_FILE" '"style": "minibuffer"'
+slow_act click_window "$STYLE_CHOICE_X" "$STYLE_CHOICE_Y"
+settle
+! grep -qF '"style": "minibuffer"' "$SETTINGS_FILE" || fail "the style was written before Apply"
+# The editor's page does not take the key that opens the palette, so the command runs from the
+# other tab.
+slow_act click_window "$OTHER_TAB_X" "$OTHER_TAB_Y"
+act keys ctrl+shift+p
+act type_text "settings: apply"
+act keys Return
+settle
+poll 120 "$SETTINGS_FILE to match style minibuffer" file_has "$SETTINGS_FILE" '"style": "minibuffer"'
 
 # The seed pins VS Code, so ctrl-shift-p now opens the strip at the bottom, not the palette.
 strip_before=$(bottom_hash)
-act keys ctrl+shift+p
+slow_act keys ctrl+shift+p
 [ "$(bottom_hash)" != "$strip_before" ] || fail "ctrl-shift-p did not open the minibuffer strip"
 shot strip-open
 keys Escape
 settle
+# The repository cards, as the editor's page shows them while the folder is there.
+slow_act click_window "$SETTINGS_TAB_X" "$SETTINGS_TAB_Y"
+sleep 45
 repos_ok=$(repos_hash)
 shot repositories-ok
+slow_act click_window "$OTHER_TAB_X" "$OTHER_TAB_Y"
 quit_app
 
 # ---------------------------------------------------------------------------------------------
-step "A moved repository: the General settings page says Folder not found"
+step "A moved repository: the General section of the editor says Folder not found"
 mv "$FIXTURE" "$FIXTURE.moved"
 launch
 wait_for_window
 poll 60 "a rendered frame" ui_rendered
 settle
-act keys ctrl+shift+p
-act type_text "settings: open general"
-act keys Return
-settle
+open_general
 shot repositories-missing
 [ "$(repos_hash)" != "$repos_ok" ] || fail "the repository row did not change after the folder moved (no Folder not found)"
+# The editor's page does not take the quit key either: leave it for the other tab.
+slow_act click_window "$OTHER_TAB_X" "$OTHER_TAB_Y"
 quit_app

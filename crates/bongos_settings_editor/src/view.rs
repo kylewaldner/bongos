@@ -13,8 +13,8 @@ use std::sync::Arc;
 use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity,
-    Window,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use serde_json::Value;
 use ui::{Button, Clickable as _, Color, Label, LabelCommon as _, LabelSize, prelude::*};
@@ -24,6 +24,7 @@ use workspace::item::Item;
 use crate::controls;
 use crate::editor_file::EditorFile;
 use crate::header;
+use crate::row_notes::RowNotes;
 
 /// The tab title.
 pub const TITLE: &str = "Settings";
@@ -115,14 +116,20 @@ impl ViewModel {
 pub fn view_model(schema: &Value, defaults: &Value, draft: &Draft) -> ViewModel {
     let specs = rows(schema, defaults);
     let found = problems(&draft.base, schema);
+    view_model_of(&specs, &found, draft)
+}
+
+/// [`view_model`] with the rows of the schema and the problems of the file already worked out.
+/// Both are slow to compute for the real schema, so the view keeps them between draws.
+fn view_model_of(specs: &[RowSpec], found: &[Problem], draft: &Draft) -> ViewModel {
     let labels: BTreeMap<&SettingPath, &str> = specs
         .iter()
         .map(|spec| (&spec.path, spec.label.as_str()))
         .collect();
 
     let mut sections: Vec<SectionDisplay> = Vec::new();
-    for spec in &specs {
-        let row = row_display(spec, draft, &found, &labels);
+    for spec in specs {
+        let row = row_display(spec, draft, found, &labels);
         match sections.iter_mut().find(|s| s.title == spec.section) {
             Some(section) => section.rows.push(row),
             None => sections.push(SectionDisplay {
@@ -207,7 +214,7 @@ fn json_text(value: &Value) -> String {
 pub(crate) fn real_schema() -> Value {
     // Building the schema of every setting takes tens of seconds in a debug build, so tests
     // use a small one.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     return serde_json::json!({
         "type": "object",
         "properties": {
@@ -217,10 +224,26 @@ pub(crate) fn real_schema() -> Value {
             "window_decorations": {
                 "type": "string", "enum": ["client", "server"],
                 "x-label": "Window decorations", "x-section": "Appearance", "x-restart": true
+            },
+            "work": {
+                "type": "object",
+                "properties": {
+                    "repositories": {
+                        "type": "array",
+                        "x-label": "Repositories", "x-section": "General",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "x-label": "Name" },
+                                "path": { "type": "string", "x-label": "Path" }
+                            }
+                        }
+                    }
+                }
             }
         }
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     settings::SettingsStore::json_schema(&settings::SettingsJsonSchemaParams {
         language_names: &[],
         font_names: &[],
@@ -240,9 +263,18 @@ pub struct SettingsEditorView {
     fs: Arc<dyn Fs>,
     workspace: WeakEntity<Workspace>,
     schema: Value,
-    defaults: Value,
+    /// The rows of the schema, worked out once.
+    specs: Vec<RowSpec>,
+    /// What the file at the given text does not match in the schema, worked out once per text.
+    found: std::cell::RefCell<Option<(String, Vec<Problem>)>>,
     restart: Vec<(bongos_settings_model::SettingPath, String)>,
+    scroll: ScrollHandle,
+    /// The section the page was last asked to show.
+    section: Option<String>,
+    /// Whether that section still has to be scrolled to.
+    scroll_pending: bool,
     _file_changed: Subscription,
+    _notes_changed: Subscription,
 }
 
 impl SettingsEditorView {
@@ -261,16 +293,36 @@ impl SettingsEditorView {
             serde_json_lenient::from_str(&settings::default_settings()).unwrap_or(Value::Null);
         let schema = real_schema();
         let restart = header::restart_settings(&schema, &defaults);
+        let specs = rows(&schema, &defaults);
+        let focus_handle = cx.focus_handle();
+        cx.set_global(controls::PageFocus(focus_handle.clone()));
         Self {
-            focus_handle: cx.focus_handle(),
+            specs,
+            found: Default::default(),
+            focus_handle,
             _file_changed: cx.observe(&file, |_, _, cx| cx.notify()),
+            _notes_changed: cx.observe_global::<RowNotes>(|_, cx| cx.notify()),
+            scroll: ScrollHandle::new(),
+            section: None,
+            scroll_pending: false,
             file,
             fs,
             workspace: workspace.weak_handle(),
             schema,
-            defaults,
             restart,
         }
+    }
+
+    /// Scrolls the page to the section titled `title` the next time it draws.
+    pub fn show_section(&mut self, title: &str, cx: &mut Context<Self>) {
+        self.section = Some(title.to_string());
+        self.scroll_pending = true;
+        cx.notify();
+    }
+
+    /// The section the page was last asked to show.
+    pub fn requested_section(&self) -> Option<&str> {
+        self.section.as_deref()
     }
 
     /// The file this editor shows, shared with every editor of it.
@@ -290,7 +342,13 @@ impl SettingsEditorView {
 
     /// What the view shows now.
     pub fn view_model(&self, cx: &App) -> ViewModel {
-        view_model(&self.schema, &self.defaults, &self.file.read(cx).draft)
+        let draft = &self.file.read(cx).draft;
+        let mut found = self.found.borrow_mut();
+        if found.as_ref().is_none_or(|(base, _)| base != &draft.base) {
+            *found = Some((draft.base.clone(), problems(&draft.base, &self.schema)));
+        }
+        let (_, found) = found.as_ref().expect("filled above");
+        view_model_of(&self.specs, found, draft)
     }
 }
 
@@ -306,12 +364,12 @@ impl Render for SettingsEditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let model = self.view_model(cx);
-
         let mut page = v_flex()
             .id("settings-editor")
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .p_4()
             .gap_6()
             .bg(colors.editor_background)
@@ -323,6 +381,14 @@ impl Render for SettingsEditorView {
                 &self.restart,
                 cx,
             ));
+        if self.scroll_pending
+            && let Some(title) = &self.section
+            && let Some(index) = model.sections.iter().position(|s| &s.title == title)
+        {
+            // The title and the header come before the sections.
+            self.scroll.scroll_to_top_of_item(index + 2);
+            self.scroll_pending = false;
+        }
         for section in model.sections {
             let mut block = v_flex()
                 .gap_2()
@@ -436,6 +502,20 @@ impl Item for SettingsEditorView {
 
     fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
         TITLE.into()
+    }
+}
+
+/// Opens the editor in the active pane, or focuses it where it is open, and scrolls it to the
+/// section titled `title`. This does not look at `settings_editor.enabled`.
+pub fn open_section(
+    workspace: &mut Workspace,
+    title: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    open_or_focus(workspace, window, cx);
+    if let Some(view) = workspace.item_of_type::<SettingsEditorView>(cx) {
+        view.update(cx, |view, cx| view.show_section(title, cx));
     }
 }
 

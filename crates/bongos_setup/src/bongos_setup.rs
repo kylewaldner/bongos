@@ -5,7 +5,7 @@ mod actions;
 pub mod apply;
 mod controls;
 mod flow;
-mod general;
+mod repository_notes;
 mod settings;
 pub mod startup;
 
@@ -23,7 +23,6 @@ pub use flow::{
     EMPTY_PATH_MESSAGE, FlowState, ListedRepository, PATH_PROMPT, PATH_PROMPT_HOST, Page,
     SetupFlowView, Summary, TITLE, show, show_with_env,
 };
-pub use general::{GeneralSettingsSections, GeneralSettingsView, SectionBuilder};
 pub use settings::SetupSettings;
 
 use gpui::App;
@@ -32,14 +31,13 @@ use gpui::App;
 /// `setup.enabled`.
 pub fn init(cx: &mut App) {
     actions::init(cx);
+    repository_notes::init(cx);
 }
 
 #[cfg(test)]
 mod apply_tests;
 #[cfg(test)]
 mod flow_tests;
-#[cfg(test)]
-mod general_tests;
 #[cfg(test)]
 mod startup_tests;
 #[cfg(test)]
