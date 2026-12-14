@@ -500,6 +500,9 @@ pub(crate) struct HandoffFaults {
     /// The process dies right after the import into `state.db` of a handoff to the local
     /// authority: nothing more runs and nothing is released.
     pub(crate) crash_after_import: bool,
+    /// Runs once a handoff to the local authority imported the remote state, before its last
+    /// checks of the lanes.
+    pub(crate) after_import: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The process dies right before a handoff to the local authority closes the remote state.
     pub(crate) crash_before_close: bool,
 }

@@ -12,48 +12,60 @@
 //!    again, another engine's is refused naming it and its age;
 //! 3. plans again under the hold and the lock (so a hosted lane that started a job meanwhile is
 //!    caught), fetches every record of the remote state at handoff N and imports it into
-//!    `state.db` in one transaction through the project's state exporters ([`KindRoute`]'s
-//!    layouts): the queues and triggers replace this machine's, and each task claim is adopted by
-//!    this machine's lanes (an owner record of the same lane, unless this machine's lanes state
-//!    already has one). What has no place here is listed in the plan
-//!    ([`LocalHandoffPlan::not_imported`]);
+//!    `state.db` in one transaction through the project's state exporters: the queues replace
+//!    this machine's ([`KindRoute`]'s layout); the trigger records are merged into this machine's
+//!    triggers state, which keeps its own record of each trigger it has (its `last_slot` and a
+//!    firing in flight are newer than the snapshot the handoff to github left on the remote) and
+//!    gains only the triggers it lacks; and each task claim is adopted by this machine's lanes
+//!    (a stopped owner record of the same lane, unless this machine's lanes state already has
+//!    one). What has no place here is listed in the plan ([`LocalHandoffPlan::not_imported`]);
 //! 4. checks the lane records once more, then lands the definitions change `[authority] system =
 //!    "local", handoff = N+1` through the remote landing path (the shared `landing` lock, which
 //!    a landing of another engine holding it delays up to the queue limit), from a working copy
-//!    whose own commit carries `Bongos-Handoff: N+1`; records the handoff ref
-//!    `state/v1/handoff/<N+1>` at the landed commit; then writes the meta record closed at N+1
-//!    (`closed = N+1`), so any engine still writing at handoff N is refused
-//!    (`StateError::HandedOver`), and reopens this machine under the local authority;
+//!    whose own commit carries `Bongos-Handoff: N+1`. The landing checks the lane records a last
+//!    time under the `landing` lock, right before its push (a landing gate,
+//!    [`crate::landing::gate_landings`]), so a hosted lane that took a task while the landing
+//!    waited for the lock refuses it. Then it records the handoff ref `state/v1/handoff/<N+1>`
+//!    at the landed commit, writes the meta record closed at N+1 (`closed = N+1`), so any engine
+//!    still writing at handoff N is refused (`StateError::HandedOver`), and reopens this machine
+//!    under the local authority;
 //! 5. releases the lock and the hold on every path, an error included.
 //!
 //! Until the definitions change lands, github stays in force: a failure or a crash before it
-//! (an unreachable remote, a held `landing` lock) leaves the definitions naming github at N, no
-//! handoff ref and no close, and a rerun redoes every step, the import included. Once it landed,
-//! the engines that adopt the remote main read handoff N+1 in the definitions and stop writing
-//! ("this project was handed over (handoff N+1); this machine now follows it"); a rerun sees the
-//! landed change at the tip of main and resumes: it records the handoff ref and writes the close
-//! marker.
+//! (an unreachable remote, a held `landing` lock, a lane that took a task) leaves the definitions
+//! naming github at N, no handoff ref and no close, and a rerun redoes every step, the import
+//! included. A failure after the import takes the adopted owner records back out of the lanes
+//! state, and a rerun replaces the ones a crash left behind, so none outlives the claim it stood
+//! for. Once the change landed, the engines that adopt the remote main read handoff N+1 in the
+//! definitions and stop writing ("this project was handed over (handoff N+1); this machine now
+//! follows it"); a rerun finds the landed change in the history of main (whatever landed after
+//! it) while the remote state is not closed yet, and resumes: it records the handoff ref and
+//! writes the close marker.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use bongos_project_repo::{LandingRoute, MAIN_BRANCH, RefSwap, StateExporter};
+use bongos_project_repo::{LandingRoute, MAIN_BRANCH, RefSwap, StateError, StateExporter};
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, GITHUB, LOCAL, LandingPath, RecordKey,
 };
 use chrono::{DateTime, Utc};
+use futures::FutureExt as _;
+use parking_lot::Mutex;
 use util::rel_path::{RelPath, RelPathBuf};
 
 #[cfg(test)]
 use super::Crashed;
 use super::{
     DefinitionsChange, HandoffConfig, HandoffRefused, HandoffRequest, HandoffStep, InFlight,
-    LANES_EXPORTER, land_definitions, push_swaps, take_handoff_lock, target_store, writer,
+    LANES_EXPORTER, TRIGGERS_EXPORTER, land_definitions, push_swaps, take_handoff_lock,
+    target_store, writer,
 };
 use crate::cache::{KindRoute, RecordRoute as _};
 use crate::connection::hold_new_work;
 use crate::flip::record_handoff_ref;
+use crate::landing::{LandingGate, gate_landings};
 use crate::locks::RemoteLocks;
 use crate::store::{CLOSED_KEY, RemoteStore, closed_marker};
 
@@ -109,7 +121,9 @@ pub async fn plan_to_local(config: &HandoffConfig) -> Result<LocalHandoffPlan> {
     }
     let record = config.repo.authority_record()?;
     if record.system != GITHUB {
-        if let Some(landed) = landed_to_local(config, &record).await {
+        if let Some(landed) = landed_to_local(config, &record).await
+            && !closed_at(config, record.handoff).await?
+        {
             return Ok(resume_plan(config, record, landed));
         }
         return Err(HandoffRefused::NotGithub {
@@ -196,30 +210,68 @@ async fn authority_at(config: &HandoffConfig, commit: &str) -> Option<AuthorityR
 }
 
 /// The main commit that landed the definitions change of a handoff from `config.remote` to the
-/// local authority at `record`'s handoff, when it is the tip of local main: its subject is the
-/// handoff's, it names `record` (local), and its parent named github at that remote one handoff
-/// before. `None` otherwise.
+/// local authority at `record`'s handoff, found in the first-parent history of local main
+/// whatever landed after it: the newest commit whose definitions name `record` (local) while its
+/// parent's did not; its subject is the handoff's, and its parent named github at that remote
+/// one handoff before. `None` otherwise.
 async fn landed_to_local(config: &HandoffConfig, record: &AuthorityRecord) -> Option<String> {
     if record.system != LOCAL || record.handoff == 0 {
         return None;
     }
     let git = config.repo.git();
     let repository = &config.repo.location().repository;
-    let tip = git.rev_parse(repository, MAIN_BRANCH).await.ok()?;
-    let subject = git
-        .run(repository, &["log", "-1", "--format=%s", &tip])
+    let history = git
+        .run(
+            repository,
+            &[
+                "log",
+                "--first-parent",
+                "--format=%H",
+                MAIN_BRANCH,
+                "--",
+                "definitions/project.toml",
+            ],
+        )
         .await
         .ok()?;
-    if subject.trim() != TO_LOCAL_SUBJECT {
-        return None;
+    for commit in history
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if authority_at(config, commit).await.as_ref() != Some(record) {
+            return None;
+        }
+        let before = authority_at(config, &format!("{commit}^1")).await?;
+        if before == *record {
+            continue;
+        }
+        let subject = git
+            .run(repository, &["log", "-1", "--format=%s", commit])
+            .await
+            .ok()?;
+        return (subject.trim() == TO_LOCAL_SUBJECT
+            && before.system == GITHUB
+            && before.handoff + 1 == record.handoff
+            && before.remote.as_deref() == Some(config.remote.as_str()))
+        .then(|| commit.to_string());
     }
-    let landed = authority_at(config, &tip).await?;
-    let before = authority_at(config, &format!("{tip}^1")).await?;
-    (landed == *record
-        && before.system == GITHUB
-        && before.handoff + 1 == record.handoff
-        && before.remote.as_deref() == Some(config.remote.as_str()))
-    .then_some(tip)
+    None
+}
+
+/// Whether the github state on `config.remote` is closed at `target` (or later) already: the
+/// handoff to the local authority that landed was finished.
+async fn closed_at(config: &HandoffConfig, target: u64) -> Result<bool> {
+    let store = target_store(config, target.saturating_sub(1));
+    let inner = &store.inner;
+    let remote = inner.fetch().await?;
+    let Some(meta) = remote.get(&RecordKey::Meta.ref_name()) else {
+        return Ok(false);
+    };
+    let Some(Some(record)) = inner.load(std::slice::from_ref(meta)).await?.pop() else {
+        return Ok(false);
+    };
+    Ok(closed_marker(&record.body).is_some_and(|closed| closed >= target))
 }
 
 /// The plan of resuming the handoff that landed as main commit `landed`: record the handoff
@@ -345,6 +397,15 @@ fn split_remote(
                 claims.push(key.clone());
                 records.push((key, body));
             }
+            // Merged into this machine's triggers state by its exporter, not through the cache's
+            // route (which keeps them out of the app's triggers).
+            RecordKey::Trigger(_) => {
+                if kept(TRIGGERS_EXPORTER) {
+                    records.push((key, body));
+                } else {
+                    *unkept.entry(TRIGGERS_EXPORTER.to_string()).or_default() += 1;
+                }
+            }
             _ => {
                 let Some((namespace, _)) = route.route(&key) else {
                     continue;
@@ -445,8 +506,9 @@ async fn under_lock(
     }
 }
 
-/// The steps under the lock: import, check the lanes again, land, confirm. Answers the landed
-/// commit.
+/// The steps under the lock: import, check the lanes again, land (with the last check under the
+/// `landing` lock), confirm. Answers the landed commit. A failure before the landing takes the
+/// adopted owner records back out of the lanes state.
 async fn run(
     config: &HandoffConfig,
     store: &RemoteStore,
@@ -458,24 +520,101 @@ async fn run(
     if config.faults.crash_after_import {
         return Err(Crashed.into());
     }
-    // The last look before the authority moves: a lane that took a task since the import.
+    #[cfg(test)]
+    if let Some(after_import) = config.faults.after_import.clone() {
+        after_import();
+    }
+    let landed = match land_checked(config, plan, request).await {
+        Ok(landed) => landed,
+        Err(error) => {
+            if let Err(undo) = undo_adoption(config, plan) {
+                log::error!(
+                    "the handoff of project {} to the local authority stopped before the \
+                     landing, and taking the adopted claims back out of the lanes state failed \
+                     (a rerun replaces them): {undo:#}",
+                    config.repo.location().id
+                );
+            }
+            return Err(error);
+        }
+    };
+    confirm(config, store, plan, &landed).await?;
+    Ok(landed)
+}
+
+/// Checks the lane records again, then lands the definitions change of `plan` with a landing
+/// gate that checks them a last time under the shared `landing` lock, right before the push: a
+/// hosted lane may take a task while the landing waits for the lock. Answers the landed commit.
+async fn land_checked(
+    config: &HandoffConfig,
+    plan: &LocalHandoffPlan,
+    request: HandoffRequest,
+) -> Result<String> {
+    // A lane that took a task since the import is refused here, before the landing waits.
     let running = lane_jobs(&fetch_state(config, plan.current).await?, &config.engine);
     if !running.is_empty() {
         return Err(HandoffRefused::WorkRunning { activity: running }.into());
     }
+    let refused = Arc::new(Mutex::new(None));
+    let _gate = gate_landings(
+        &config.repo.location().repository,
+        lane_gate(config, plan, refused.clone()),
+    );
     let change = DefinitionsChange {
         authority: &plan.authority,
         target: plan.target,
         subject: TO_LOCAL_SUBJECT,
     };
-    let landed = land_definitions(config, change, request).await?;
-    confirm(config, store, plan, &landed).await?;
-    Ok(landed)
+    let landed = land_definitions(config, change, request).await;
+    if let Some(activity) = refused.lock().take() {
+        return Err(HandoffRefused::WorkRunning { activity }.into());
+    }
+    landed
+}
+
+/// The landing gate of the handoff of `plan`: a push of a commit whose definitions name the
+/// plan's authority (the handoff's own landing; any other landing passes) is refused while a
+/// lane record of another engine holds a task or a job, the lines naming them kept in `refused`.
+fn lane_gate(
+    config: &HandoffConfig,
+    plan: &LocalHandoffPlan,
+    refused: Arc<Mutex<Option<Vec<String>>>>,
+) -> LandingGate {
+    let config = config.clone();
+    let authority = plan.authority.clone();
+    let current = plan.current;
+    Arc::new(move |commit: String| {
+        let config = config.clone();
+        let authority = authority.clone();
+        let refused = refused.clone();
+        async move {
+            if authority_at(&config, &commit).await.as_ref() != Some(&authority) {
+                return Ok(());
+            }
+            let remote = fetch_state(&config, current).await.map_err(|error| {
+                match error.downcast::<StateError>() {
+                    Ok(error) => error,
+                    Err(error) => StateError::Denied(format!("{error:#}")),
+                }
+            })?;
+            let running = lane_jobs(&remote, &config.engine);
+            if running.is_empty() {
+                return Ok(());
+            }
+            let refusal = HandoffRefused::WorkRunning {
+                activity: running.clone(),
+            };
+            *refused.lock() = Some(running);
+            Err(StateError::Denied(refusal.to_string()))
+        }
+        .boxed()
+    })
 }
 
 /// Imports the records of `plan` into `state.db` in one transaction through the project's state
 /// exporters: each namespace of [`KindRoute`] with an exporter is replaced by the remote's
-/// records (none clears it), and the task claims are adopted into the lanes state.
+/// records (none clears it), the trigger records are merged into this machine's triggers state
+/// ([`merged_triggers`]), and the task claims are adopted into the lanes state.
 fn import(config: &HandoffConfig, plan: &LocalHandoffPlan, now: DateTime<Utc>) -> Result<()> {
     let exporters = config.repo.exporters();
     let find = |namespace: &str| {
@@ -494,23 +633,33 @@ fn import(config: &HandoffConfig, plan: &LocalHandoffPlan, now: DateTime<Utc>) -
         })
         .collect();
     let mut adopted = Vec::new();
+    let mut triggers = Vec::new();
     for (key, body) in &plan.records {
-        if let RecordKey::Task(task) = key {
-            adopted.push((task.clone(), body.clone()));
-            continue;
+        match key {
+            RecordKey::Task(task) => {
+                adopted.push((task.clone(), body.clone()));
+                continue;
+            }
+            RecordKey::Trigger(name) => {
+                triggers.push((name.clone(), body.clone()));
+                continue;
+            }
+            _ => {}
         }
         let Some((namespace, path)) = route.route(key) else {
             continue;
         };
         if let Some((_, entry)) = files.get_mut(&namespace) {
-            let text = route
-                .file_text(key, body)
-                .with_context(|| format!("importing {}", key.ref_name()))?;
-            entry.push((path, text));
+            entry.push((path, body.clone()));
         }
     }
     let mut imports: Vec<(Arc<dyn StateExporter>, Vec<(RelPathBuf, String)>)> =
         files.into_values().collect();
+    if let Some(exporter) = find(TRIGGERS_EXPORTER)
+        && let Some(file) = merged_triggers(config, &exporter, &triggers)?
+    {
+        imports.push((exporter, vec![file]));
+    }
     if !adopted.is_empty() {
         let exporter = find(LANES_EXPORTER).ok_or_else(|| {
             anyhow!(
@@ -519,11 +668,19 @@ fn import(config: &HandoffConfig, plan: &LocalHandoffPlan, now: DateTime<Utc>) -
                 adopted.len()
             )
         })?;
-        let file = lanes_file(config, &exporter, &adopted, plan.target, now)?;
+        let (file, _) = lanes_file(config, &exporter, &adopted, plan.target, now)?;
         imports.push((exporter, vec![file]));
     }
+    import_files(config, &imports)
+}
+
+/// Imports each exporter's files in one transaction.
+fn import_files(
+    config: &HandoffConfig,
+    imports: &[(Arc<dyn StateExporter>, Vec<(RelPathBuf, String)>)],
+) -> Result<()> {
     writer(&config.repo)?.transact(|tx| {
-        for (exporter, files) in &imports {
+        for (exporter, files) in imports {
             exporter.import(tx, files).with_context(|| {
                 format!(
                     "importing the remote {} into this machine's state",
@@ -536,36 +693,102 @@ fn import(config: &HandoffConfig, plan: &LocalHandoffPlan, now: DateTime<Utc>) -
     Ok(())
 }
 
-/// The lanes file of this machine's lanes state with the claims `adopted` (task id, task record)
-/// added: an owner record of the claim's lane for each task this machine's lanes do not own yet.
-fn lanes_file(
+/// The one file of this machine's state that `exporter` (of namespace `file`) exports, as a
+/// table; an empty table when it exports none.
+fn exported_table(
     config: &HandoffConfig,
     exporter: &Arc<dyn StateExporter>,
-    adopted: &[(String, String)],
-    target: u64,
-    now: DateTime<Utc>,
-) -> Result<(RelPathBuf, String)> {
+    file: &str,
+) -> Result<toml::Table> {
     let state = config
         .repo
         .state()
         .ok_or_else(|| anyhow!("the project has no state store"))?;
     let exported = state
         .read(|read| exporter.export(read))
-        .context("reading this machine's lanes state")?;
+        .with_context(|| format!("reading this machine's {file}"))?;
     let mut table = toml::Table::new();
     for (path, text) in exported {
-        if path.as_unix_str() != LANES_EXPORTER {
-            bail!("{} is not a file of the lanes state", path.as_unix_str());
+        if path.as_unix_str() != file {
+            bail!("{} is not the file {file}", path.as_unix_str());
         }
-        table = text.parse().context("reading this machine's lanes state")?;
+        table = text
+            .parse()
+            .with_context(|| format!("reading this machine's {file}"))?;
     }
-    let owners = match table
-        .entry("owners")
+    Ok(table)
+}
+
+/// The table `name` of `table`, made empty when missing.
+fn table_entry<'a>(
+    table: &'a mut toml::Table,
+    name: &str,
+    file: &str,
+) -> Result<&'a mut toml::Table> {
+    match table
+        .entry(name)
         .or_insert_with(|| toml::Value::Table(toml::Table::new()))
     {
-        toml::Value::Table(owners) => owners,
-        _ => bail!("the `owners` of this machine's lanes state is not a table"),
-    };
+        toml::Value::Table(entry) => Ok(entry),
+        _ => bail!("the `{name}` of this machine's {file} is not a table"),
+    }
+}
+
+/// The table of the triggers file that holds each trigger's record by name.
+const TRIGGER_TABLE: &str = "trigger";
+
+/// The triggers file of this machine's triggers state with the remote trigger records `remote`
+/// (name, record) merged in: this machine's record of a trigger stays as it is (its `last_slot`
+/// and a firing in flight are its own, newer than the snapshot the handoff to github left on the
+/// remote, which nothing writes under github), and a trigger only the remote has is added
+/// without the marker of a firing in flight. `None` when the remote adds no trigger, so the
+/// triggers state is not imported at all and keeps every marker and pending condition.
+fn merged_triggers(
+    config: &HandoffConfig,
+    exporter: &Arc<dyn StateExporter>,
+    remote: &[(String, String)],
+) -> Result<Option<(RelPathBuf, String)>> {
+    let mut file = exported_table(config, exporter, TRIGGERS_EXPORTER)?;
+    let triggers = table_entry(&mut file, TRIGGER_TABLE, TRIGGERS_EXPORTER)?;
+    let mut added = false;
+    for (name, body) in remote {
+        if triggers.contains_key(name) {
+            continue;
+        }
+        let mut record: toml::Table = body
+            .parse()
+            .with_context(|| format!("the record of trigger {name} cannot be read"))?;
+        record.remove("firing");
+        triggers.insert(name.clone(), toml::Value::Table(record));
+        added = true;
+    }
+    if !added {
+        return Ok(None);
+    }
+    let text = toml::to_string(&file).context("writing the triggers state")?;
+    Ok(Some((
+        RelPath::unix(TRIGGERS_EXPORTER)?.to_rel_path_buf(),
+        text,
+    )))
+}
+
+/// The lanes file of this machine's lanes state with the claims `adopted` (task id, task record)
+/// adopted at handoff `target`: the owner records an earlier run of this handoff adopted are
+/// taken out first (a claim may have moved or ended since), then an owner record of the claim's
+/// lane is added for each task this machine's lanes do not own. Says whether the file differs
+/// from this machine's lanes state.
+fn lanes_file(
+    config: &HandoffConfig,
+    exporter: &Arc<dyn StateExporter>,
+    adopted: &[(String, String)],
+    target: u64,
+    now: DateTime<Utc>,
+) -> Result<((RelPathBuf, String), bool)> {
+    let mut table = exported_table(config, exporter, LANES_EXPORTER)?;
+    let owners = table_entry(&mut table, "owners", LANES_EXPORTER)?;
+    let before = owners.len();
+    owners.retain(|_, owner| !is_adoption(owner, target));
+    let mut changed = owners.len() != before;
     for (task, body) in adopted {
         if owners.contains_key(task) {
             continue;
@@ -574,9 +797,49 @@ fn lanes_file(
             task.clone(),
             toml::Value::Table(adopted_owner(task, body, target, now)?),
         );
+        changed = true;
     }
     let text = toml::to_string(&table).context("writing the lanes state")?;
-    Ok((RelPath::unix(LANES_EXPORTER)?.to_rel_path_buf(), text))
+    Ok((
+        (RelPath::unix(LANES_EXPORTER)?.to_rel_path_buf(), text),
+        changed,
+    ))
+}
+
+/// Takes the owner records the import of `plan` adopted back out of this machine's lanes state,
+/// after the handoff stopped before its landing: github stays in force, and the claims stay the
+/// remote's.
+fn undo_adoption(config: &HandoffConfig, plan: &LocalHandoffPlan) -> Result<()> {
+    if plan.claims.is_empty() {
+        return Ok(());
+    }
+    let Some(exporter) = config
+        .repo
+        .exporters()
+        .into_iter()
+        .find(|exporter| exporter.namespace() == LANES_EXPORTER)
+    else {
+        return Ok(());
+    };
+    let (file, changed) = lanes_file(config, &exporter, &[], plan.target, Utc::now())?;
+    if changed {
+        import_files(config, &[(exporter, vec![file])])?;
+    }
+    Ok(())
+}
+
+/// The end of the reason of an owner record adopted at handoff `target`.
+fn adoption_mark(target: u64) -> String {
+    format!("adopted by this machine at handoff {target}")
+}
+
+/// Whether `owner` is an owner record a handoff to the local authority at `target` adopted.
+fn is_adoption(owner: &toml::Value, target: u64) -> bool {
+    owner.get("by").and_then(toml::Value::as_str) == Some("system")
+        && owner
+            .get("reason")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|reason| reason.ends_with(&adoption_mark(target)))
 }
 
 /// The owner record of this machine's lanes for the claim `body` of task `task`: the claim's
@@ -602,8 +865,8 @@ fn adopted_owner(task: &str, body: &str, target: u64, now: DateTime<Utc>) -> Res
         (
             "reason".to_string(),
             toml::Value::from(format!(
-                "claimed under github by engine {engine}; adopted by this machine at handoff \
-                 {target}"
+                "claimed under github by engine {engine}; {}",
+                adoption_mark(target)
             )),
         ),
     ]))

@@ -34,7 +34,7 @@ use crate::store::{RecordFile, write_record_commit};
 
 const PROJECT: &str = "project-1";
 const START: UnixSeconds = 1_000_000;
-const NAMESPACES: [&str; 4] = ["queues", "pools", "triggers.toml", "inbox"];
+const NAMESPACES: [&str; 4] = ["queues", "pools", "triggers", "inbox"];
 
 struct NoWait;
 
@@ -704,10 +704,7 @@ async fn restore_into_an_empty_state_db_imports_every_record(cx: &mut TestAppCon
         (RecordKey::Queue("q1".to_string()), "queue one"),
         (RecordKey::Queue("q2".to_string()), "queue two"),
         (RecordKey::Pool("gpu".to_string()), "two holds"),
-        (
-            RecordKey::Trigger("nightly".to_string()),
-            "last_slot = \"fired\"\n",
-        ),
+        (RecordKey::Trigger("nightly".to_string()), "fired"),
         (RecordKey::Inbox("i1".to_string()), "an item"),
     ];
     for (key, body) in &cached {
@@ -762,11 +759,8 @@ async fn restore_into_an_empty_state_db_imports_every_record(cx: &mut TestAppCon
         [("pools/gpu.toml".to_string(), "two holds".to_string())]
     );
     assert_eq!(
-        fixture.kv("triggers.toml"),
-        [(
-            "triggers.toml".to_string(),
-            "[trigger.nightly]\nlast_slot = \"fired\"\n".to_string()
-        )]
+        fixture.kv("triggers"),
+        [("triggers/nightly.toml".to_string(), "fired".to_string())]
     );
     assert_eq!(
         fixture.kv("inbox"),

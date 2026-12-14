@@ -10,7 +10,10 @@ use bongos_project_repo::{
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, GITHUB, LOCAL, LandingPath, RecordKey, RetryPolicy,
 };
-use gpui::TestAppContext;
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use futures::future::pending;
+use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 use util::rel_path::{RelPath, RelPathBuf};
 
@@ -22,11 +25,12 @@ use crate::handoff::{
 use crate::handoff_tests::{
     CountingSource, Local, Remote, handed_over, person, refusal, seed_main,
 };
-use crate::landing::LANDING_LOCK;
+use crate::landing::{LANDING_LOCK, LandingTimer};
 use crate::landing_tests::{NoWait, TestTimer};
 use crate::store::{RecordFile, closed_marker, write_record_commit};
 
-/// A state exporter that answers `export` and records the files of each import.
+/// A state exporter that answers `export` and records the files of each import; an import
+/// replaces what `export` answers, as a real exporter's state would.
 struct Recorder {
     namespace: &'static str,
     export: Mutex<Vec<(String, String)>>,
@@ -61,13 +65,57 @@ impl StateExporter for Recorder {
     }
 
     fn import(&self, _tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> anyhow::Result<()> {
-        self.imports.lock().push(
-            files
-                .iter()
-                .map(|(path, text)| (path.as_unix_str().to_string(), text.clone()))
-                .collect(),
-        );
+        let files: Vec<(String, String)> = files
+            .iter()
+            .map(|(path, text)| (path.as_unix_str().to_string(), text.clone()))
+            .collect();
+        *self.export.lock() = files.clone();
+        self.imports.lock().push(files);
         Ok(())
+    }
+}
+
+/// The waits of a landing for the shared lock, driven by the test: the queue limit never runs
+/// out, and each look again at a held lock first tells `waiting`, then waits for a `go`.
+struct SignalTimer {
+    executor: BackgroundExecutor,
+    waiting: mpsc::UnboundedSender<()>,
+    go: Arc<futures::lock::Mutex<mpsc::UnboundedReceiver<()>>>,
+}
+
+impl SignalTimer {
+    /// The timer, the receiver told each time a landing waits, and the sender that ends a wait.
+    fn new(
+        executor: BackgroundExecutor,
+    ) -> (
+        Arc<Self>,
+        mpsc::UnboundedReceiver<()>,
+        mpsc::UnboundedSender<()>,
+    ) {
+        let (waiting, waits) = mpsc::unbounded();
+        let (go, gos) = mpsc::unbounded();
+        let timer = Arc::new(SignalTimer {
+            executor,
+            waiting,
+            go: Arc::new(futures::lock::Mutex::new(gos)),
+        });
+        (timer, waits, go)
+    }
+}
+
+impl LandingTimer for SignalTimer {
+    fn deadline(&self, _limit: Duration) -> Task<()> {
+        self.executor.spawn(pending())
+    }
+
+    fn poll(&self) -> Task<()> {
+        self.waiting.unbounded_send(()).ok();
+        let go = self.go.clone();
+        self.executor.spawn(async move {
+            if go.lock().await.next().await.is_none() {
+                pending::<()>().await;
+            }
+        })
     }
 }
 
@@ -87,12 +135,11 @@ struct Project {
 }
 
 /// Opens the github authority of `local`'s project on `remote`, its landings waiting for the
-/// shared lock until the queue limit (`expired`: the limit runs out at once), refreshed once and
-/// its adoption settled.
+/// shared lock through `timer`, refreshed once and its adoption settled.
 async fn open_github(
     local: &Local,
     remote: &Remote,
-    expired: bool,
+    timer: Arc<dyn LandingTimer>,
     cx: &TestAppContext,
 ) -> Arc<GithubAuthority> {
     let system = GithubAuthority::open(
@@ -124,7 +171,7 @@ async fn open_github(
             budget_waiter: Arc::new(NoWait),
             exporters: Some(Vec::new()),
             network_timeout: Duration::from_secs(60),
-            landing_timer: TestTimer::new(cx.executor(), expired),
+            landing_timer: timer,
         },
     )
     .unwrap();
@@ -140,7 +187,13 @@ impl Project {
         Self::with_landing_limit_expired(false, cx).await
     }
 
+    /// A project whose landings wait for the shared lock until the queue limit (`expired`: the
+    /// limit runs out at once).
     async fn with_landing_limit_expired(expired: bool, cx: &TestAppContext) -> Project {
+        Self::with_timer(TestTimer::new(cx.executor(), expired), cx).await
+    }
+
+    async fn with_timer(timer: Arc<dyn LandingTimer>, cx: &TestAppContext) -> Project {
         let remote = Remote::new();
         seed_main(&remote).await;
         let local = Local::open(&remote, "engine-a").await;
@@ -152,7 +205,7 @@ impl Project {
         local
             .repo
             .use_exporters(vec![queues.clone(), triggers.clone(), lanes.clone()]);
-        let system = open_github(&local, &remote, expired, cx).await;
+        let system = open_github(&local, &remote, timer, cx).await;
         let main = remote.main().unwrap();
         Project {
             remote,
@@ -224,6 +277,17 @@ impl Project {
     fn assert_work_released(&self) {
         assert_eq!(self.source.counts(), (1, 1));
     }
+
+    /// The lane of the owner record of `task` in this machine's lanes state as last imported,
+    /// when it is an adopted claim (stopped, by the system).
+    fn adopted_lane(&self, task: &str) -> Option<String> {
+        let lanes = self.lanes.last()?;
+        let file: toml::Table = lanes.first()?.1.parse().unwrap();
+        let owner = file.get("owners")?.get(task)?;
+        assert_eq!(owner["state"].as_str(), Some("stopped"), "{owner:?}");
+        assert_eq!(owner["by"].as_str(), Some("system"), "{owner:?}");
+        owner["lane"].as_str().map(str::to_string)
+    }
 }
 
 fn put_record(remote: &Remote, key: &RecordKey, handoff: u64, body: &str) {
@@ -280,7 +344,13 @@ async fn an_engine_writing_at_the_old_number_is_refused_after_the_close(cx: &mut
     cx.executor().allow_parking();
     let project = Project::new(cx).await;
     let other = Local::open(&project.remote, "engine-b").await;
-    let other_system = open_github(&other, &project.remote, false, cx).await;
+    let other_system = open_github(
+        &other,
+        &project.remote,
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
     write_a_queue(&other_system)
         .await
         .expect("writes go through before the handoff");
@@ -313,7 +383,10 @@ async fn first_use_an_empty_remote_state_imports_an_empty_state(cx: &mut TestApp
         claims: 0
     }));
     assert_eq!(project.queues.imports.lock().clone(), vec![Vec::new()]);
-    assert_eq!(project.triggers.imports.lock().clone(), vec![Vec::new()]);
+    assert!(
+        project.triggers.imports.lock().is_empty(),
+        "no remote trigger to add: this machine's triggers are left alone"
+    );
     assert!(project.lanes.imports.lock().is_empty());
     let subject = project
         .local
@@ -361,7 +434,8 @@ async fn transient_failure_before_the_landing_keeps_github_in_force(cx: &mut Tes
 
 // Edge (D13 crash between two writes): a crash after the import and before the landing leaves
 // github in force with this engine's handoff lock behind; the rerun takes it again, imports the
-// remote state again (as it reads now) and hands over.
+// remote state again (as it reads now), replaces the owner record the crashed run adopted (the
+// claim moved to another lane meanwhile) and hands over.
 #[gpui::test]
 async fn a_crash_after_the_import_keeps_github_in_force_and_a_rerun_imports_again(
     cx: &mut TestAppContext,
@@ -369,6 +443,8 @@ async fn a_crash_after_the_import_keeps_github_in_force_and_a_rerun_imports_agai
     cx.executor().allow_parking();
     let project = Project::new(cx).await;
     project.put(&RecordKey::Queue("q1".to_string()), 1, "seq = 1\n");
+    let claim = RecordKey::Task("l1".to_string());
+    project.put(&claim, 1, "engine = \"engine-b\"\nlane = \"build-1\"\n");
     let mut config = project.config(cx);
     config.faults.crash_after_import = true;
 
@@ -386,8 +462,16 @@ async fn a_crash_after_the_import_keeps_github_in_force_and_a_rerun_imports_agai
         )])
     );
 
+    assert_eq!(project.adopted_lane("l1").as_deref(), Some("build-1"));
+
     project.put(&RecordKey::Queue("q1".to_string()), 1, "seq = 2\n");
+    project.put(&claim, 1, "engine = \"engine-b\"\nlane = \"build-5\"\n");
     let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
+    assert_eq!(
+        project.adopted_lane("l1").as_deref(),
+        Some("build-5"),
+        "the crashed run's adoption is replaced"
+    );
 
     assert_eq!(project.queues.imports.lock().len(), 2);
     assert_eq!(
@@ -410,7 +494,13 @@ async fn a_crash_before_the_close_stops_engines_on_the_higher_number_and_a_rerun
     cx.executor().allow_parking();
     let project = Project::new(cx).await;
     let other = Local::open(&project.remote, "engine-b").await;
-    let other_system = open_github(&other, &project.remote, false, cx).await;
+    let other_system = open_github(
+        &other,
+        &project.remote,
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
     let mut config = project.config(cx);
     config.faults.crash_before_close = true;
 
@@ -598,10 +688,11 @@ async fn a_hosted_lane_starting_a_job_during_the_plan_is_caught_before_the_landi
     project.assert_work_released();
 }
 
-// Retained (D13 import): the remote queues and triggers are imported in their exporters' file
-// layouts, and each task claim is adopted by this machine's lanes: a claim another engine's lane
-// left behind becomes an owner record of that lane here, and one this machine's lanes state owns
-// already stays as it is.
+// Retained (D13 import): the remote queues are imported in their exporter's file layout, the
+// remote triggers are merged into this machine's (its own record of a trigger is kept, one only
+// the remote has is added without a firing in flight), and each task claim is adopted by this
+// machine's lanes: a claim another engine's lane left behind becomes an owner record of that
+// lane here, and one this machine's lanes state owns already stays as it is.
 #[gpui::test]
 async fn the_remote_state_is_imported_and_its_claims_adopted_by_this_machines_lanes(
     cx: &mut TestAppContext,
@@ -612,8 +703,17 @@ async fn the_remote_state_is_imported_and_its_claims_adopted_by_this_machines_la
     project.put(
         &RecordKey::Trigger("nightly".to_string()),
         1,
-        "last_slot = \"slot-4\"\n\n[firing]\nrun = \"run-2\"\n",
+        "last_slot = \"slot-4\"\n",
     );
+    project.put(
+        &RecordKey::Trigger("weekly".to_string()),
+        1,
+        "last_slot = \"slot-1\"\n\n[firing]\nrun = \"run-2\"\n",
+    );
+    *project.triggers.export.lock() = vec![(
+        "triggers.toml".to_string(),
+        "[trigger.nightly]\nlast_slot = \"slot-9\"\n".to_string(),
+    )];
     project.put(
         &RecordKey::Task("l1".to_string()),
         1,
@@ -663,8 +763,14 @@ async fn the_remote_state_is_imported_and_its_claims_adopted_by_this_machines_la
     assert_eq!(triggers[0].0, "triggers.toml");
     let file: toml::Table = triggers[0].1.parse().unwrap();
     let nightly = file["trigger"]["nightly"].as_table().unwrap();
-    assert_eq!(nightly["last_slot"].as_str(), Some("slot-4"));
-    assert!(!nightly.contains_key("firing"));
+    assert_eq!(
+        nightly["last_slot"].as_str(),
+        Some("slot-9"),
+        "this machine's record is kept"
+    );
+    let weekly = file["trigger"]["weekly"].as_table().unwrap();
+    assert_eq!(weekly["last_slot"].as_str(), Some("slot-1"));
+    assert!(!weekly.contains_key("firing"));
 
     let lanes = project.lanes.last().unwrap();
     assert_eq!(lanes.len(), 1);
@@ -736,4 +842,234 @@ async fn a_project_under_the_local_authority_is_refused(cx: &mut TestAppContext)
     // The handoff to github still works from there.
     let outcome = local.hand_over(local.config(&remote, cx)).await.unwrap();
     assert!(matches!(outcome, HandoffOutcome::HandedOver { .. }));
+}
+
+/// Removes the shared `landing` lock from `remote`.
+fn remove_landing_lock(remote: &Remote) {
+    remote.run(&[
+        "update-ref",
+        "-d",
+        &RecordKey::Lock(LANDING_LOCK.to_string()).ref_name(),
+    ]);
+}
+
+// Edge (D13 concurrency, the landing lock): a hosted lane that takes a task while the landing
+// waits for the shared `landing` lock is caught by the last lane check, made under that lock
+// right before the push; nothing lands, github stays in force and the adopted claim is taken
+// back out of this machine's lanes state.
+#[gpui::test]
+async fn a_hosted_lane_taking_a_task_while_the_landing_waits_for_the_lock_is_refused_under_it(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (timer, mut waits, go) = SignalTimer::new(cx.executor());
+    let project = Project::with_timer(timer, cx).await;
+    project.put(
+        &RecordKey::Task("l1".to_string()),
+        1,
+        "engine = \"engine-b\"\nlane = \"build-1\"\n",
+    );
+    project.remote.put_named_lock(LANDING_LOCK, "engine-b", 1);
+    let mut released = project.system.lock_landing().releases();
+    let handoff = cx
+        .executor()
+        .spawn(hand_over_to_local(project.config(cx), person(false)));
+
+    waits.next().await.unwrap();
+    // The landing waits for the lock: imported, nothing landed.
+    project.assert_github_in_force();
+    assert_eq!(project.adopted_lane("l1").as_deref(), Some("build-1"));
+    project.put(
+        &lane("engine-c", "build-3"),
+        1,
+        "task = \"l3\"\nruns_on = \"hosted-runner\"\n",
+    );
+    remove_landing_lock(&project.remote);
+    go.unbounded_send(()).unwrap();
+
+    let refused = refusal(handoff.await.unwrap_err());
+    assert_eq!(
+        refused,
+        HandoffRefused::WorkRunning {
+            activity: vec![
+                "lane build-3 of engine engine-c holds task l3, running on hosted-runner"
+                    .to_string()
+            ]
+        }
+    );
+    released.next().await.unwrap();
+    project.assert_github_in_force();
+    assert_eq!(project.remote.lock_holder(), None);
+    assert_eq!(
+        project
+            .remote
+            .value(&RecordKey::Lock(LANDING_LOCK.to_string()).ref_name()),
+        None
+    );
+    assert_eq!(project.lanes.imports.lock().len(), 2);
+    assert_eq!(project.adopted_lane("l1"), None, "the adoption is undone");
+    project.assert_work_released();
+}
+
+// Edge (D13 retained marker, step 10): a remote `landing` lock another engine holds delays the
+// landing (github stays in force while it waits), and once the lock is let go the landing takes
+// it and the handoff completes.
+#[gpui::test]
+async fn a_landing_lock_let_go_during_the_wait_lets_the_handoff_land(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (timer, mut waits, go) = SignalTimer::new(cx.executor());
+    let project = Project::with_timer(timer, cx).await;
+    project.remote.put_named_lock(LANDING_LOCK, "engine-b", 1);
+    let handoff = cx
+        .executor()
+        .spawn(hand_over_to_local(project.config(cx), person(false)));
+
+    waits.next().await.unwrap();
+    project.assert_github_in_force();
+    // Looked at again while still held: still waiting.
+    go.unbounded_send(()).unwrap();
+    waits.next().await.unwrap();
+    project.assert_github_in_force();
+    remove_landing_lock(&project.remote);
+    go.unbounded_send(()).unwrap();
+
+    let landed = landed(handoff.await.unwrap());
+    project.assert_handed_over(&landed);
+    assert_eq!(project.reopened.load(Ordering::SeqCst), 1);
+    project.assert_work_released();
+}
+
+// Edge (D13 crash between two writes): the landing and the handoff ref are done but not the
+// close, and another change lands on main after the flip; the rerun still finds the landed
+// handoff in main's history, resumes and writes the close marker. Once closed, a further run is
+// refused, the project being under the local authority.
+#[gpui::test]
+async fn a_rerun_after_another_change_landed_still_resumes_and_closes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    let mut config = project.config(cx);
+    config.faults.crash_before_close = true;
+    assert!(project.hand_over(config).await.is_err());
+    let flipped = project.remote.main().unwrap();
+    assert_eq!(project.meta(), (1, None), "not closed yet");
+
+    let git = project.local.repo.git().clone();
+    let repository = project.local.repo.location().repository.clone();
+    let tip = git.rev_parse(&repository, "main").await.unwrap();
+    assert_eq!(tip, flipped);
+    let next = git
+        .run(
+            &repository,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit-tree",
+                &format!("{tip}^{{tree}}"),
+                "-p",
+                &tip,
+                "-m",
+                "another change",
+            ],
+        )
+        .await
+        .unwrap();
+    git.run(&repository, &["update-ref", "refs/heads/main", &next])
+        .await
+        .unwrap();
+    assert_ne!(git.rev_parse(&repository, "main").await.unwrap(), flipped);
+
+    let outcome = project.hand_over(project.config(cx)).await.unwrap();
+    let LocalHandoffOutcome::HandedOver { plan, landed } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+    assert_eq!(landed, flipped);
+    assert_eq!(plan.resume.as_deref(), Some(flipped.as_str()));
+    assert_eq!(project.meta(), (2, Some(2)));
+    let handoff = project.remote.record(&RecordKey::Handoff(2)).unwrap();
+    assert_eq!(handoff.body, format!("confirms main commit {flipped}"));
+    assert_eq!(project.remote.lock_holder(), None);
+    assert_eq!(project.reopened.load(Ordering::SeqCst), 1);
+
+    let refused = refusal(project.hand_over(project.config(cx)).await.unwrap_err());
+    assert_eq!(
+        refused,
+        HandoffRefused::NotGithub {
+            system: LOCAL.to_string()
+        }
+    );
+}
+
+// Edge (D13 concurrency): a lane of another engine that runs a job by the time the import is
+// done is caught by the lane check made after the import; nothing lands, the claim the import
+// adopted is taken back out of the lanes state, and once the lane is idle the rerun adopts it
+// again and hands over.
+#[gpui::test]
+async fn a_lane_running_a_job_after_the_import_refuses_and_the_adoption_is_undone(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.put(
+        &RecordKey::Task("l1".to_string()),
+        1,
+        "engine = \"engine-b\"\nlane = \"build-1\"\n",
+    );
+    let mut config = project.config(cx);
+    let (git, bare) = (project.remote.git.clone(), project.remote.bare.clone());
+    config.faults.after_import = Some(Arc::new(move || {
+        put_at(
+            &git,
+            &bare,
+            &lane("engine-c", "build-3"),
+            1,
+            "kind = \"build\"\n\n[job]\nrun_id = \"run-8\"\n",
+        );
+    }));
+
+    let refused = refusal(project.hand_over(config).await.unwrap_err());
+    assert_eq!(
+        refused,
+        HandoffRefused::WorkRunning {
+            activity: vec![
+                "lane build-3 of engine engine-c runs job run-8, running on engine engine-c"
+                    .to_string()
+            ]
+        }
+    );
+    project.assert_github_in_force();
+    assert_eq!(project.remote.lock_holder(), None);
+    project.assert_work_released();
+    let imports = project.lanes.imports.lock().clone();
+    assert_eq!(imports.len(), 2, "adopted, then taken back: {imports:?}");
+    assert!(imports[0][0].1.contains("l1"), "{imports:?}");
+    assert_eq!(project.adopted_lane("l1"), None);
+
+    project.put(&lane("engine-c", "build-3"), 1, "kind = \"build\"\n");
+    let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
+    assert_eq!(project.adopted_lane("l1").as_deref(), Some("build-1"));
+    project.assert_handed_over(&landed);
+}
+
+// Retained (D13 import, triggers): remote trigger records of triggers this machine already has
+// leave its triggers state alone (no import, so its own records, a firing in flight and any
+// pending condition stay), whatever the snapshot on the remote says.
+#[gpui::test]
+async fn triggers_this_machine_has_are_not_imported_over(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.put(
+        &RecordKey::Trigger("nightly".to_string()),
+        1,
+        "last_slot = \"slot-1\"\n",
+    );
+    *project.triggers.export.lock() = vec![(
+        "triggers.toml".to_string(),
+        "[trigger.nightly]\nlast_slot = \"slot-9\"\n".to_string(),
+    )];
+
+    let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
+    assert!(project.triggers.imports.lock().is_empty());
+    project.assert_handed_over(&landed);
 }
