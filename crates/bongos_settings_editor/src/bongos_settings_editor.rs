@@ -10,6 +10,7 @@ mod keyed_editor;
 mod list_editor;
 mod nested;
 mod pickers;
+mod row_notes;
 mod settings;
 mod view;
 
@@ -24,9 +25,11 @@ pub use header::{
 pub use pickers::{
     BROWSE_TEXT, NO_DIALOG_NOTE, PortalState, browse_available, is_portal_missing, prompt_options,
 };
+pub use row_notes::RowNotes;
 pub use settings::SettingsEditorSettings;
 pub use view::{
-    RowDisplay, SectionDisplay, SettingsEditorView, UnknownKeyDisplay, ViewModel, view_model,
+    RowDisplay, SectionDisplay, SettingsEditorView, UnknownKeyDisplay, ViewModel, open_section,
+    view_model,
 };
 
 use gpui::App;

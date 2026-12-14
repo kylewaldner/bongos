@@ -14,9 +14,10 @@
 #   3. settings.json names the fixture repository by its canonical path.
 #   4. A second start with the seeded settings logs that no flow opened (and the first start's one
 #      "flow opened" line is the only one); `settings: open general` opens the
-#      General settings page; with the minibuffer style chosen there, ctrl-shift-p (the seed's VS Code
-#      pin) opens the strip at the bottom of the window.
-#   5. With the fixture moved away, the General settings page says "Folder not found".
+#      settings editor at its General section; with the minibuffer style chosen there and applied with
+#      `settings: apply`, ctrl-shift-p (the seed's VS Code pin) opens the strip at the bottom of the
+#      window.
+#   5. With the fixture moved away, the repository card in the General section says "Folder not found".
 # The scenario leaves the app quit.
 
 if [ -n "${stock:-}" ]; then
@@ -31,10 +32,20 @@ SETTINGS_FILE="$CONFIG_DIR/settings.json"
 LOG_FILE="$HOME/$BONGOS_LOG_PATH"
 FIXTURE="$RUN/setup-repo"
 STRIP_ROWS=40
+# Where the Minibuffer style dropdown stands in the editor opened at the General section.
+STYLE_DROPDOWN_X=500
+STYLE_DROPDOWN_Y=300
 
 fail() {
   echo "bongos: $*" >&2
   exit 1
+}
+
+# The editor's own commands stay gated by settings_editor.enabled; the scenario turns the gate on
+# in the settings file the first run wrote.
+enable_settings_editor() {
+  sed -i '0,/{/s//{\n  "settings_editor": { "enabled": true },/' "$SETTINGS_FILE"
+  grep -qF '"settings_editor"' "$SETTINGS_FILE" || fail "could not enable the settings editor in $SETTINGS_FILE"
 }
 
 proxy_lines() { wc -l <"$RUN/proxy.log"; }
@@ -166,6 +177,8 @@ quit_app
 # ---------------------------------------------------------------------------------------------
 step "Second start: no flow; General settings; the minibuffer style"
 seed_settings
+# `settings: open general` works with the gate off; `settings: apply` needs it on.
+enable_settings_editor
 launch
 wait_for_window
 poll 60 "a rendered frame" ui_rendered
@@ -181,7 +194,7 @@ open_general() {
   settle
 }
 
-# The repository rows of the General settings page: where "Folder not found" shows.
+# The repository cards of the General section of the editor: where "Folder not found" shows.
 repos_hash() {
   local WINDOW X Y WIDTH HEIGHT SCREEN
   eval "$(xdo getwindowgeometry --shell "$WIN")"
@@ -192,8 +205,17 @@ open_general
 shot general-settings
 frame_has_ui general-settings || fail "general-settings.png is blank"
 
-# Choose the minibuffer prompt style (the second row of Prompt style) with a click.
-act click_window 800 560
+# Choose the minibuffer prompt style in the editor: open the Minibuffer style dropdown of the
+# General section with a click, take its second choice with the keys, then click Apply (the
+# `settings: apply` command, which the header's Apply button runs). Nothing is written before it.
+act click_window "$STYLE_DROPDOWN_X" "$STYLE_DROPDOWN_Y"
+settle
+act keys Down Down Return
+settle
+! grep -qF '"style": "minibuffer"' "$SETTINGS_FILE" || fail "the style was written before Apply"
+act keys ctrl+shift+p
+act type_text "settings: apply"
+act keys Return
 settle
 assert_file "$SETTINGS_FILE" '"style": "minibuffer"'
 
@@ -209,7 +231,7 @@ shot repositories-ok
 quit_app
 
 # ---------------------------------------------------------------------------------------------
-step "A moved repository: the General settings page says Folder not found"
+step "A moved repository: the General section of the editor says Folder not found"
 mv "$FIXTURE" "$FIXTURE.moved"
 launch
 wait_for_window

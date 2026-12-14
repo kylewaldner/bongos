@@ -6,12 +6,13 @@ use bongos_settings_model::{RowSpec, SettingPath};
 use gpui::{AnyElement, App, Entity, SharedString, Window};
 use serde_json::Value;
 use ui::{
-    Button, Clickable as _, Disableable as _, Label, LabelCommon as _, LabelSize, prelude::*,
+    Button, Clickable as _, Color, Disableable as _, Label, LabelCommon as _, LabelSize, prelude::*,
 };
 
 use crate::controls;
 use crate::editor_file::EditorFile;
 use crate::nested::{child_row, current_value, index_segment};
+use crate::row_notes::RowNotes;
 use crate::view::RowDisplay;
 
 pub const ADD_TEXT: &str = "Add";
@@ -145,6 +146,9 @@ pub fn render_list(
                     },
                 )),
         );
+        if let Some(note) = RowNotes::get(&format!("{}.#{index}", row.path), cx) {
+            card = card.child(Label::new(note).size(LabelSize::Small).color(Color::Error));
+        }
         block = block.child(card);
     }
     let add = {

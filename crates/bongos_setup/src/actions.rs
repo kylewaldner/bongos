@@ -1,7 +1,7 @@
 //! The setup actions, hidden from the command palette while `setup.enabled` is false, and their
 //! handlers. While it is false each handler only says that setup is off. While it is true
 //! `setup: run first run setup` opens the setup flow and `settings: open general` opens or
-//! focuses the General settings page.
+//! focuses the settings editor at its General section, whatever `settings_editor.enabled` says.
 
 use std::any::TypeId;
 
@@ -27,6 +27,9 @@ pub mod setup {
         ]
     );
 }
+
+/// The section of the settings editor `settings: open general` scrolls to.
+pub const GENERAL_SECTION: &str = "General";
 
 /// The toast a handler shows while `setup.enabled` is false.
 pub const OFF_MESSAGE: &str = "First-run setup is off (setup.enabled)";
@@ -83,7 +86,8 @@ pub(crate) fn register(workspace: &mut Workspace) {
             if say_off(workspace, cx) {
                 return;
             }
-            crate::general::open_or_focus(workspace, window, cx);
+            crate::repository_notes::refresh(cx);
+            bongos_settings_editor::open_section(workspace, GENERAL_SECTION, window, cx);
         },
     );
 }
