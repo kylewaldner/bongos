@@ -1006,7 +1006,7 @@
       //
       // Choices: always, auto, never, system
       // Default: inherits editor scrollbar settings
-      // "show": null
+      "show": null,
     },
     // Whether to show the addition/deletion change count next to each file in the Git panel.
     //
@@ -1062,7 +1062,20 @@
       "model": "claude-sonnet-5-5",
       // Whether thinking is enabled.
       "enable_thinking": false,
+      // The reasoning effort and the speed tier. Unset: the model's own.
+      "effort": null,
+      "speed": null,
     },
+    // Models and settings that are unset by default: each falls back to the default model or to
+    // the built-in behavior.
+    "commit_message_model": null,
+    "commit_message_instructions": null,
+    "inline_assistant_model": null,
+    "subagent_model": null,
+    "thread_summary_model": null,
+    "inline_alternatives": null,
+    // Grants saved from "Allow always" in a sandbox escalation prompt.
+    "sandbox_permissions": null,
     // Additional parameters for language model requests. When making a request to a model, parameters will be taken
     // from the last entry in this list that matches the model's provider and name. In each entry, both provider
     // and model are optional, so that you can specify parameters for either one.
@@ -1809,6 +1822,11 @@
   },
   // Settings specific to the terminal
   "terminal": {
+    // Font settings of the terminal. Unset: they match the buffer's font settings.
+    "font_size": null,
+    "font_family": null,
+    "font_fallbacks": null,
+    "font_features": null,
     // What shell to use when opening a terminal. May take 3 values:
     // 1. Use the system's default terminal configuration in /etc/passwd
     //      "shell": "system"
@@ -2451,41 +2469,92 @@
   "language_models": {
     "anthropic": {
       "api_url": "https://api.anthropic.com",
+      "custom_headers": null,
+      "available_models": null,
     },
     "anthropic_compatible": {},
-    "bedrock": {},
+    "bedrock": {
+      "custom_headers": null,
+      "available_models": null,
+      "endpoint_url": null,
+      "region": null,
+      "profile": null,
+      "authentication_method": null,
+      "allow_global": null,
+      "guardrail_identifier": null,
+      "guardrail_version": null,
+    },
     "google": {
       "api_url": "https://generativelanguage.googleapis.com",
+      "custom_headers": null,
+      "available_models": null,
     },
     "ollama": {
       "api_url": "http://localhost:11434",
+      "auto_discover": true,
+      "context_window": null,
+      "custom_headers": null,
+      "available_models": null,
     },
     "openai": {
       "api_url": "https://api.openai.com/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "openai_compatible": {},
     "opencode": {
       "api_url": "https://opencode.ai/zen",
+      "show_zen_models": true,
+      "show_go_models": true,
+      "show_free_models": true,
+      "custom_headers": null,
+      "available_models": null,
     },
     "open_router": {
       "api_url": "https://openrouter.ai/api/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "lmstudio": {
       "api_url": "http://localhost:1234/api/v0",
+      "api_key": null,
+      "custom_headers": null,
+      "available_models": null,
     },
     "deepseek": {
       "api_url": "https://api.deepseek.com/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "mistral": {
       "api_url": "https://api.mistral.ai/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "vercel_ai_gateway": {
       "api_url": "https://ai-gateway.vercel.sh/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "x_ai": {
       "api_url": "https://api.x.ai/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
   },
+  // The font and theme of the markdown preview. Unset: the UI font, the buffer font and the
+  // editor theme.
+  "markdown_preview_font_family": null,
+  "markdown_preview_code_font_family": null,
+  "markdown_preview_theme": null,
+  // UNSTABLE: the density of the UI. Can be "compact", "default" or "comfortable".
+  "unstable.ui_density": "default",
+  // EXPERIMENTAL: overrides for the current theme. Unset by default.
+  "experimental.theme_overrides": null,
+  // The URL used as the key for credential storage. Unset: the server URL.
+  "credentials_url": null,
+  // Local overrides for feature flags, keyed by flag name. None by default.
+  "feature_flags": null,
   "session": {
     // Whether or not to restore unsaved buffers on restart.
     //

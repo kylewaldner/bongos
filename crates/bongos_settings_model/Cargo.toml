@@ -22,6 +22,9 @@ thiserror.workspace = true
 
 [dev-dependencies]
 bongos_work.workspace = true
+collections.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+json_schema_store.workspace = true
 schemars.workspace = true
 serde.workspace = true
-settings.workspace = true
+settings = { workspace = true, features = ["test-support"] }

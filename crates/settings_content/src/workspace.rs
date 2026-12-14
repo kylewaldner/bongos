@@ -25,11 +25,11 @@ pub struct WorkspaceSettingsContent {
     pub bottom_dock_layout: Option<BottomDockLayout>,
     /// Direction to split horizontally.
     ///
-    /// Default: "up"
+    /// Default: down
     pub pane_split_direction_horizontal: Option<PaneSplitDirectionHorizontal>,
     /// Direction to split vertically.
     ///
-    /// Default: "left"
+    /// Default: right
     pub pane_split_direction_vertical: Option<PaneSplitDirectionVertical>,
     /// Centered layout related settings.
     pub centered_layout: Option<CenteredLayoutSettings>,
@@ -72,13 +72,15 @@ pub struct WorkspaceSettingsContent {
     /// The size of the workspace split drop targets on the outer edges.
     /// Given as a fraction that will be multiplied by the smaller dimension of the workspace.
     ///
-    /// Default: `0.2` (20% of the smaller dimension of the workspace)
+    /// Default: 0.2
     #[serde(serialize_with = "serialize_optional_f32_with_two_decimal_places")]
     #[schemars(range(min = 0.0, max = 1.0))]
     pub drop_target_size: Option<f32>,
     /// Whether to close the window when using 'close active item' on a workspace with no tabs
     ///
-    /// Default: auto ("on" on macOS, "off" otherwise)
+    /// Leave it unset to follow the platform: the window stays open on macOS and closes elsewhere.
+    ///
+    /// Default: platform_default
     pub when_closing_with_no_tabs: Option<CloseWindowWhenNoItems>,
     /// Whether to use the system provided dialogs for Open and Save As.
     /// When set to false, bongos will use the built-in keyboard-first pickers.
@@ -102,11 +104,13 @@ pub struct WorkspaceSettingsContent {
     /// Maximum open tabs in a pane. Will not close an unsaved
     /// tab. Set to `None` for unlimited tabs.
     ///
-    /// Default: none
+    /// Default: null
     pub max_tabs: Option<NonZeroUsize>,
     /// What to do when the last window is closed
     ///
-    /// Default: auto (nothing on macOS, "app quit" otherwise)
+    /// Leave it unset to follow the platform: the app keeps running on macOS and quits elsewhere.
+    ///
+    /// Default: platform_default
     pub on_last_window_closed: Option<OnLastWindowClosed>,
     /// Whether to resize all the panels in a dock when resizing the dock.
     ///
@@ -167,7 +171,7 @@ pub struct ItemSettingsContent {
     pub show_diagnostics: Option<ShowDiagnostics>,
     /// Whether to always show the close button on tabs.
     ///
-    /// Default: false
+    /// Default: hover
     pub show_close_button: Option<ShowCloseButton>,
 }
 
@@ -742,7 +746,9 @@ pub struct ProjectPanelSettingsContent {
     pub default_width: Option<f32>,
     /// The position of project panel
     ///
-    /// Default: right (Agentic layout), left (Classic layout)
+    /// The agentic layout docks it on the right and the classic layout on the left.
+    ///
+    /// Default: right
     pub dock: Option<DockSide>,
     /// Spacing between worktree entries in the project panel.
     ///
@@ -938,7 +944,9 @@ impl From<ProjectPanelSortOrder> for util::paths::SortOrder {
 pub struct ProjectPanelScrollbarSettingsContent {
     /// When to show the scrollbar in the project panel.
     ///
-    /// Default: inherits editor scrollbar settings
+    /// Leave it unset to inherit the editor scrollbar settings.
+    ///
+    /// Default: null
     pub show: Option<ShowScrollbar>,
     /// Whether to allow horizontal scrolling in the project panel.
     /// When false, the view is locked to the leftmost position and

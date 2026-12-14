@@ -8,6 +8,8 @@ mod rows;
 mod types;
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
 mod draft_tests;
 #[cfg(test)]
 mod migration_editor_tests;

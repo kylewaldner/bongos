@@ -139,7 +139,7 @@ pub struct CustomEditPredictionProviderSettingsContent {
     pub api_url: Option<String>,
     /// The prompt format to use for completions. Set to `""` to have the format be derived from the model name.
     ///
-    /// Default: ""
+    /// Default: infer
     pub prompt_format: Option<EditPredictionPromptFormatContent>,
     /// The name of the model.
     ///
@@ -148,7 +148,7 @@ pub struct CustomEditPredictionProviderSettingsContent {
     pub model: Option<String>,
     /// Maximum tokens to generate.
     ///
-    /// Default: 256
+    /// Default: 64
     #[schemars(range(min = 1, max = 100000))]
     pub max_output_tokens: Option<u32>,
 }
@@ -188,15 +188,17 @@ pub enum EditPredictionPromptFormatContent {
 pub struct CopilotSettingsContent {
     /// HTTP/HTTPS proxy to use for Copilot.
     ///
-    /// Default: none
+    /// Default: null
     pub proxy: Option<String>,
     /// Disable certificate verification for the proxy (not recommended).
     ///
-    /// Default: false
+    /// Leave it unset to verify certificates.
+    ///
+    /// Default: null
     pub proxy_no_verify: Option<bool>,
     /// Enterprise URI for Copilot.
     ///
-    /// Default: none
+    /// Default: null
     #[schemars(extend("x-label" = "Enterprise URI"))]
     pub enterprise_uri: Option<String>,
     /// Whether the Copilot Next Edit Suggestions feature is enabled.
@@ -254,11 +256,11 @@ impl From<OllamaModelName> for String {
 pub struct OllamaEditPredictionSettingsContent {
     /// Model to use for completions.
     ///
-    /// Default: none
+    /// Default: qwen2.5-coder:7b-base
     pub model: Option<OllamaModelName>,
     /// Maximum tokens to generate for FIM models.
     ///
-    /// Default: 256
+    /// Default: 64
     #[schemars(range(min = 1, max = 100000))]
     pub max_output_tokens: Option<u32>,
     /// Api URL to use for completions.
@@ -269,7 +271,7 @@ pub struct OllamaEditPredictionSettingsContent {
 
     /// The prompt format to use for completions. Set to `""` to have the format be derived from the model name.
     ///
-    /// Default: ""
+    /// Default: infer
     pub prompt_format: Option<EditPredictionPromptFormatContent>,
 }
 
@@ -539,7 +541,9 @@ pub struct LanguageSettingsContent {
     /// Which code actions to run on save before the formatter.
     /// These are not run if formatting is off.
     ///
-    /// Default: {} (or {"source.organizeImports": true} for Go).
+    /// Go projects usually set it to `{"source.organizeImports": true}`.
+    ///
+    /// Default: {}
     pub code_actions_on_format: Option<HashMap<String, bool>>,
     /// Whether to perform linked edits of associated ranges, if the language server supports it.
     /// For example, when editing opening <html> tag, the contents of the closing </html> tag will be edited as well.
