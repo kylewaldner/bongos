@@ -2,8 +2,8 @@
 //! copied (the loaders the app uses decide whether the text is acceptable), and the command
 //! flow of picking a source, confirming and applying.
 
+use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bongos_settings_import::{
     BackupStamp, ImportKind, SourceValidator, apply, confirm_detail, discover,
@@ -15,24 +15,31 @@ use settings::{KeymapFile, KeymapFileLoadResult};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-/// Set while an import runs, so a second one cannot start beside it.
-static IMPORT_RUNNING: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Set while an import runs, so a second one cannot start beside it. Import work runs on
+    /// the foreground thread, so the flag is per thread, which also keeps parallel tests apart.
+    static IMPORT_RUNNING: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Holds the right to run an import; the right returns on every exit path.
 struct ImportGuard;
 
 impl ImportGuard {
     fn acquire() -> Option<Self> {
-        IMPORT_RUNNING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Self)
+        IMPORT_RUNNING.with(|running| {
+            if running.get() {
+                None
+            } else {
+                running.set(true);
+                Some(Self)
+            }
+        })
     }
 }
 
 impl Drop for ImportGuard {
     fn drop(&mut self) {
-        IMPORT_RUNNING.store(false, Ordering::Release);
+        IMPORT_RUNNING.with(|running| running.set(false));
     }
 }
 
@@ -242,7 +249,7 @@ mod tests {
     impl Harness {
         async fn new(cx: &mut TestAppContext) -> Self {
             assert!(
-                !IMPORT_RUNNING.load(Ordering::Acquire),
+                !IMPORT_RUNNING.with(|f| f.get()),
                 "the import guard is free at the start of a test"
             );
             let app_state: Arc<AppState> = init_keymap_test(cx);
@@ -399,7 +406,7 @@ mod tests {
         let first = harness.start(Some(harness.source.path().to_path_buf()), cx);
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
-        assert!(IMPORT_RUNNING.load(Ordering::Acquire));
+        assert!(IMPORT_RUNNING.with(|f| f.get()));
 
         let second = harness.start(Some(harness.source.path().to_path_buf()), cx);
         cx.run_until_parked();
@@ -408,12 +415,12 @@ mod tests {
             harness.toasts(),
             vec!["An import is already running".to_string()]
         );
-        assert!(IMPORT_RUNNING.load(Ordering::Acquire));
+        assert!(IMPORT_RUNNING.with(|f| f.get()));
 
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         first.await;
-        assert!(!IMPORT_RUNNING.load(Ordering::Acquire));
+        assert!(!IMPORT_RUNNING.with(|f| f.get()));
         // The empty config folder takes the file as an addition.
         let third = harness.start(Some(harness.source.path().to_path_buf()), cx);
         cx.run_until_parked();
@@ -425,7 +432,7 @@ mod tests {
             std::fs::read_to_string(harness.config_file("settings.json")).unwrap(),
             GOOD_SETTINGS
         );
-        assert!(!IMPORT_RUNNING.load(Ordering::Acquire));
+        assert!(!IMPORT_RUNNING.with(|f| f.get()));
         assert_eq!(harness.config_names(), vec!["settings.json".to_string()]);
     }
 
