@@ -21,5 +21,7 @@ settings_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+bongos_work.workspace = true
 schemars.workspace = true
 serde.workspace = true
+settings.workspace = true

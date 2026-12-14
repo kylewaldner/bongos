@@ -260,8 +260,13 @@ impl Walk<'_> {
                         refs,
                         ..place.clone()
                     };
-                    let control = if fields(&object).is_some() {
-                        Control::Unsupported("fields inside a variant".into())
+                    let control = if let Some(properties) = fields(&object) {
+                        let mut group = Vec::new();
+                        for (key, property) in properties {
+                            let child = inner.child(PathSegment::Key(key.clone()), humanize(key));
+                            self.node(property, &child, &mut group);
+                        }
+                        Control::Group(group)
                     } else {
                         self.control(&object, &meta_of(&object), &inner)
                     };
@@ -447,10 +452,18 @@ fn fold_choices(names: Vec<&str>) -> Vec<Choice> {
     choices
 }
 
+/// The name of a variant's alternative: its title, else the constant it holds, else the only
+/// key of its object, else its type.
 fn alternative_name(object: &Object, index: usize) -> String {
+    let only_key = fields(object)
+        .filter(|properties| properties.len() == 1)
+        .and_then(|properties| properties.keys().next())
+        .map(String::as_str);
     object
         .get("title")
         .and_then(Value::as_str)
+        .or_else(|| object.get("const").and_then(Value::as_str))
+        .or(only_key)
         .or_else(|| type_name(object))
         .map(str::to_string)
         .unwrap_or_else(|| format!("option {}", index + 1))

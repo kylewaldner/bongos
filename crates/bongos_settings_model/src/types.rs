@@ -88,6 +88,8 @@ pub enum Control {
         value: Vec<RowSpec>,
     },
     Variant(Vec<(Choice, Control)>),
+    /// The fields of one object alternative of a [`Control::Variant`].
+    Group(Vec<RowSpec>),
     Unsupported(String),
 }
 

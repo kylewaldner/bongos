@@ -290,6 +290,7 @@ pub struct SettingsContent {
     pub notes: Option<NotesSettingsContent>,
 
     /// Settings for the IDE MCP server: lets agent sessions call back into the IDE.
+    #[schemars(extend("x-section" = "MCP"))]
     pub mcp: Option<McpSettingsContent>,
 
     /// Settings for graph edits: workflow steps that change the task graph.
@@ -1326,15 +1327,17 @@ pub struct WhichKeySettingsContent {
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct MinibufferSettingsContent {
     /// The prompts that open in the minibuffer at the bottom of the window instead of a centered
-    /// modal. Names: `command_palette`, `file_finder`, `tab_switcher`, `work`, `messages`,
-    /// `key_hint`. Remove a name to bring that prompt back as a centered modal. While the list
-    /// is empty there is no minibuffer, nothing is routed to it and its commands are hidden.
+    /// modal. Remove a name to bring that prompt back as a centered modal. While the list is
+    /// empty there is no minibuffer, nothing is routed to it and its commands are hidden. A name
+    /// this version does not know is kept and reported, never dropped.
     ///
-    /// Default: ["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint"]
+    /// Default: every route name
+    #[schemars(schema_with = "minibuffer_routes_schema")]
     pub enabled_for: Option<Vec<String>>,
     /// The most candidate rows the minibuffer shows at once.
     ///
     /// Default: 15
+    #[schemars(range(min = 1, max = 100))]
     pub max_rows: Option<usize>,
     /// Whether the minibuffer shows the number of matches in front of the prompt.
     ///
@@ -1355,6 +1358,14 @@ pub struct MinibufferSettingsContent {
     ///
     /// Default: minibuffer
     pub style: Option<MinibufferStyleContent>,
+}
+
+/// The schema of `minibuffer.enabled_for`: a list whose items are the known route names.
+fn minibuffer_routes_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["array", "null"],
+        "items": { "type": "string", "enum": crate::ui_meta::MINIBUFFER_ROUTES },
+    })
 }
 
 /// Where routed prompts open.
@@ -1434,6 +1445,7 @@ pub struct ScratchBuffersSettingsContent {
     /// between 1 and 1024.
     ///
     /// Default: 64
+    #[schemars(range(min = 1, max = 1024))]
     pub append_limit_mb: Option<u64>,
     /// A scratch buffer with more characters than this is named in the quit notice.
     ///
@@ -1475,6 +1487,7 @@ pub struct WorkSettingsContent {
     /// Default width of the Work panel, in pixels.
     ///
     /// Default: 320
+    #[schemars(range(min = 100.0, max = 2000.0))]
     pub default_width: Option<f32>,
     /// The repositories tasks can name. A task finds its repository from its own `repository`
     /// field, then its ancestors', then its project's.
@@ -1487,6 +1500,7 @@ pub struct WorkSettingsContent {
     /// of the repository's checkout.
     ///
     /// Default: null, the central directory
+    #[schemars(extend("x-kind" = "template"))]
     pub default_worktree_root: Option<String>,
     /// Whether dependency edges between tasks that are not siblings are read and written.
     ///
@@ -1498,13 +1512,25 @@ pub struct WorkSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct ProjectRepositoryLayoutContent {
+    /// The folder of the project's git repository. A path template.
+    ///
     /// Default: "{folder}/repository"
+    #[schemars(extend("x-kind" = "template"))]
     pub repository: Option<String>,
+    /// The folder of the project's working copies. A path template.
+    ///
     /// Default: "{folder}/working-copies"
+    #[schemars(extend("x-kind" = "template"))]
     pub working_copies: Option<String>,
+    /// The folder of the project's saved state. A path template.
+    ///
     /// Default: "{folder}/state"
+    #[schemars(extend("x-kind" = "template"))]
     pub state: Option<String>,
+    /// The folder of the project's own files. A path template.
+    ///
     /// Default: "{folder}/files"
+    #[schemars(extend("x-kind" = "template"))]
     pub files: Option<String>,
 }
 
@@ -1518,47 +1544,95 @@ pub struct ProjectRepositorySettingsContent {
     /// The folder new project folders go in; null is `<data dir>/projects`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub projects_dir: Option<String>,
     /// Where each part of a project folder goes, resolved once when the project is created.
     pub layout: Option<ProjectRepositoryLayoutContent>,
     /// Default: "work/"
+    #[schemars(extend("x-kind" = "name"))]
+    /// The prefix of the branches that hold a task's work.
+    ///
+    /// Default: "work/"
     pub branch_prefix: Option<String>,
     /// Default: "bongos/state"
+    #[schemars(extend("x-kind" = "name"))]
+    /// The branch that holds the project's saved state.
+    ///
+    /// Default: "bongos/state"
     pub state_branch: Option<String>,
+    /// Whether landing a task squashes its commits into one.
+    ///
     /// Default: true
     pub squash: Option<bool>,
+    /// Whether the branch of a landed task is kept.
+    ///
     /// Default: false
     pub keep_landed: Option<bool>,
+    /// Days without activity after which a working copy is stale.
+    ///
     /// Default: 14
     pub stale_after_days: Option<u32>,
+    /// Seconds a landing may wait in the queue before it gives up.
+    ///
     /// Default: 120
     pub queue_limit_seconds: Option<u32>,
+    /// The largest text file, in bytes, a landing accepts.
+    ///
     /// Default: 1048576
     pub text_file_limit_bytes: Option<u64>,
+    /// The largest image file, in bytes, a landing accepts.
+    ///
     /// Default: 5242880
     pub image_limit_bytes: Option<u64>,
     /// Regular expressions a landing refuses to let through.
+    ///
+    /// Default: []
     pub secret_patterns: Option<Vec<String>>,
+    /// Whether a recorded judgment stays valid when the change after it touches unrelated files.
+    ///
     /// Default: true
     pub judgment_survives_unrelated: Option<bool>,
+    /// The fewest seconds between two snapshots of a working copy.
+    ///
     /// Default: 60
     pub min_snapshot_gap_seconds: Option<u32>,
+    /// Minutes before the first retry of a failed push.
+    ///
     /// Default: 5
     pub push_retry_min_minutes: Option<u32>,
+    /// The most minutes between two retries of a failed push.
+    ///
     /// Default: 60
     pub push_retry_max_minutes: Option<u32>,
+    /// Days after which old snapshots are thinned out.
+    ///
     /// Default: 30
     pub thinning_after_days: Option<u32>,
+    /// Days a replaced version is kept.
+    ///
     /// Default: 30
     pub replaced_keep_days: Option<u32>,
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
+    /// A folder that gets a copy of the run records. Null means no copy.
+    ///
+    /// Default: null
     pub run_record_copy_dir: Option<String>,
+    /// Minutes between two copies of the run records.
+    ///
     /// Default: 60
     pub run_record_copy_interval_minutes: Option<u32>,
+    /// The name of the project that holds one-off tasks.
+    ///
     /// Default: "One-offs"
+    #[schemars(extend("x-kind" = "name"))]
     pub oneoffs_project: Option<String>,
+    /// Whether creating a task asks for its work kind.
+    ///
     /// Default: false
     pub ask_work_kind: Option<bool>,
+    /// Minutes between automatic snapshots of a working copy.
+    ///
     /// Default: 15
     pub default_snapshot_interval_minutes: Option<u32>,
 }
@@ -1699,6 +1773,7 @@ pub struct ScratchSettingsContent {
     /// 10000 are clamped.
     ///
     /// Default: 1000
+    #[schemars(range(min = 200, max = 10000))]
     pub autosave_delay: Option<u64>,
 }
 
@@ -1774,6 +1849,7 @@ pub struct LanesSettingsContent {
     /// Seconds between two looks at the project for work a lane could take.
     ///
     /// Default: 60
+    #[schemars(range(min = 1, max = 86400))]
     pub reevaluate_interval: Option<u64>,
     /// Whether the engine host exits once every lane is idle and nothing is left to take.
     ///
@@ -1861,6 +1937,7 @@ pub struct LanesHostSettingsContent {
     /// Seconds an engine host with no lane running and no client waits before it exits.
     ///
     /// Default: 300
+    #[schemars(extend("x-restart" = true))]
     pub idle_exit_seconds: Option<u64>,
     /// Seconds a window waits for a starting engine host to answer.
     ///
@@ -1873,6 +1950,7 @@ pub struct LanesHostSettingsContent {
     /// The largest the engine host's log grows, in bytes, before it is rotated.
     ///
     /// Default: 1048576
+    #[schemars(extend("x-restart" = true))]
     pub log_max_bytes: Option<u64>,
 }
 
@@ -1889,10 +1967,12 @@ pub struct PoolsSettingsContent {
     /// The directory of the machine-wide pool store. Null means `pools` in the state directory.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub machine_store_dir: Option<String>,
     /// Milliseconds between two looks at a pool a request waits on.
     ///
     /// Default: 1000
+    #[schemars(extend("x-restart" = true))]
     pub poll_interval_ms: Option<u64>,
     /// Seconds to wait for the lock of the machine-wide pool store.
     ///
@@ -2097,6 +2177,7 @@ pub struct UnattendedRoutingSettingsContent {
     /// The routing table, relative to the project.
     ///
     /// Default: "routing/routing.toml"
+    #[schemars(extend("x-kind" = "file"))]
     pub table: Option<String>,
     /// The heaviest tier a step may use. Null means the heaviest declared tier.
     ///
@@ -2212,8 +2293,10 @@ pub struct UnattendedLedgerSettingsContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct UnattendedSamplerContent {
     /// The name the value is kept under.
+    #[schemars(extend("x-kind" = "name"))]
     pub name: String,
     /// The shell command to run.
+    #[schemars(extend("x-kind" = "command"))]
     pub run: String,
 }
 
@@ -2275,10 +2358,12 @@ pub struct SupervisionHealSettingsContent {
     /// Percent of the context window a heal may fill.
     ///
     /// Default: 60
+    #[schemars(range(min = 0, max = 100))]
     pub context_limit_percent: Option<u32>,
     /// The notes file of a workflow, relative to the project; `{workflow}` is the workflow's name.
     ///
     /// Default: "healing/{workflow}.md"
+    #[schemars(extend("x-kind" = "template"))]
     pub notes_path: Option<String>,
     /// Most lines of a notes file.
     ///
@@ -2330,6 +2415,7 @@ pub struct SupervisionWatchSettingsContent {
     /// Seconds between looks at the lanes.
     ///
     /// Default: 60
+    #[schemars(extend("x-restart" = true))]
     pub interval_seconds: Option<u64>,
     /// Minutes without progress before a job counts as stalled.
     ///
@@ -2344,6 +2430,7 @@ pub struct SupervisionWatchSettingsContent {
     /// Percent of free space a disk must regain before its alert is raised again.
     ///
     /// Default: 10
+    #[schemars(range(min = 0, max = 100))]
     pub disk_rearm_percent: Option<u32>,
     /// Minutes before an unanswered alert is repeated.
     ///
@@ -2352,6 +2439,7 @@ pub struct SupervisionWatchSettingsContent {
     /// Which alerts wake a person: "alerts", "jobs" (once per finished job) or "never".
     ///
     /// Default: "alerts"
+    #[schemars(extend("enum" = ["alerts", "jobs", "never", null]))]
     pub wake: Option<String>,
     /// Seconds an alert waits for more to join it.
     ///
@@ -2435,6 +2523,7 @@ pub struct SupervisionDiskFloorSettingsContent {
     /// Percent of the disk free.
     ///
     /// Default: 5
+    #[schemars(range(min = 0, max = 100))]
     pub min_percent: Option<u32>,
 }
 
@@ -2467,6 +2556,7 @@ pub struct WorkflowsSettingsContent {
     /// `<repo>/.bongos-worktrees/.runs/`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub worktrees_dir: Option<String>,
     /// The least free space, in MB, on the disk holding the run worktrees for a run to start.
     ///
@@ -2511,6 +2601,7 @@ pub struct WorkflowsSettingsContent {
     /// also means no cap.
     ///
     /// Default: null
+    #[schemars(extend("x-label" = "Run cost cap (USD)"))]
     pub run_max_cost_usd: Option<f64>,
     /// Passes of a loop whose route sets no `max_passes`.
     ///
@@ -2519,6 +2610,7 @@ pub struct WorkflowsSettingsContent {
     /// The directory that holds workflow definitions. Null means `~/.bongos/workflows`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub definitions_dir: Option<String>,
     /// MCP servers that agent nodes never get, by name.
     ///
@@ -2543,6 +2635,7 @@ pub struct WorkflowAgentsSettingsContent {
     /// Dollars an agent node may spend when it sets no `max_cost_usd`.
     ///
     /// Default: 5.0
+    #[schemars(extend("x-label" = "Max cost (USD)"))]
     pub max_cost_usd: Option<f64>,
     /// Minutes an agent node may run when it sets no `max_minutes`.
     ///
@@ -2573,6 +2666,7 @@ pub struct WorkflowCeilingsSettingsContent {
     /// The most dollars a node may declare.
     ///
     /// Default: 25.0
+    #[schemars(extend("x-label" = "Max cost (USD)"))]
     pub max_cost_usd: Option<f64>,
     /// The most minutes a node may declare.
     ///
@@ -2603,6 +2697,7 @@ pub struct WorkflowProgramsSettingsContent {
     /// The Python interpreter, 3.8 or newer. Null looks up `python3`, then `python`, on `PATH`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "command"))]
     pub python: Option<String>,
     /// Minutes a program node may run when it sets no `max_minutes`.
     ///
@@ -2679,6 +2774,7 @@ pub struct TaskChecksSettingsContent {
     /// folder, `checks/`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub output_dir: Option<String>,
     /// Days a run's output file is kept; the record stays after the file is deleted.
     ///
@@ -2720,6 +2816,7 @@ pub struct TaskChecksSettingsContent {
     /// `<data dir>/checks-scratch`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub scratch_dir: Option<String>,
     /// Milliseconds the tree key waits for edits to settle before it is computed again.
     ///
@@ -2791,6 +2888,8 @@ pub struct ReviewSettingsContent {
     /// The GitHub command line program.
     ///
     /// Default: "gh"
+    #[schemars(extend("x-kind" = "command"))]
+    #[schemars(extend("x-label" = "GitHub command"))]
     pub gh_command: Option<String>,
     /// Seconds a `gh` call may run.
     ///
@@ -2836,6 +2935,7 @@ pub struct ReviewSettingsContent {
     /// folder under the data directory.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub mirror_dir: Option<String>,
 }
 
@@ -3069,6 +3169,7 @@ pub struct ChatsSettingsContent {
     /// Default width of the chat panel, in pixels.
     ///
     /// Default: 720
+    #[schemars(range(min = 100.0, max = 2000.0))]
     pub default_width: Option<f32>,
     /// Whether a dual-layout chat shows the prompts pane beside its terminal.
     ///
@@ -3087,6 +3188,7 @@ pub struct ChatsSettingsContent {
     /// The directory of session types. Null means `~/.bongos/chat-types`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub types_dir: Option<String>,
     /// Whether running chats report their state to bongos over a private local socket (agent
     /// hooks). Set to false to fall back to estimating it from terminal output.
@@ -3112,6 +3214,7 @@ pub struct ChatAgentsContent {
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct ChatAgentContent {
     /// The program to run, looked up on `PATH` unless it is a path.
+    #[schemars(extend("x-kind" = "command"))]
     pub command: Option<String>,
     /// Arguments added to every launch of the agent.
     ///
@@ -3124,31 +3227,39 @@ pub struct ChatAgentContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct WorkRepositoryContent {
     /// The name tasks and projects use to refer to the repository.
+    #[schemars(extend("x-kind" = "name"))]
     pub name: String,
     /// The path of the repository's primary checkout, such as `~/src/invoicing`.
+    #[schemars(extend("x-kind" = "folder"))]
     pub path: String,
     /// A command that prepares a fresh worktree of the repository (installing dependencies, for
     /// example).
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "command"))]
     pub setup_command: Option<String>,
     /// Whether merging a task's PR completes its ships todo.
     ///
     /// Default: true
+    #[schemars(extend("default" = true))]
     pub merge_is_ship: Option<bool>,
     /// Whether the repository has deployments. When false, a new task defaults to the `pr-merge`
     /// kind instead of `pr-ship`.
     ///
     /// Default: true
+    #[schemars(extend("default" = true))]
     pub deployments: Option<bool>,
     /// The template of branch names. `{slug}` stands for the task's slug.
     ///
     /// Default: "{slug}"
+    #[schemars(extend("x-kind" = "template"))]
+    #[schemars(extend("default" = "{slug}"))]
     pub branch_template: Option<String>,
     /// Where the worktrees of this repository's tasks go, as a path template like
     /// `work.default_worktree_root`.
     ///
     /// Default: null, which uses `work.default_worktree_root`
+    #[schemars(extend("x-kind" = "template"))]
     pub worktree_root: Option<String>,
 }
 

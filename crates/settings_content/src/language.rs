@@ -41,6 +41,7 @@ pub struct AllLanguageSettingsContent {
     pub defaults: LanguageSettingsContent,
     /// The settings for individual languages.
     #[serde(default)]
+    #[schemars(extend("x-choices-from" = "languages"))]
     pub languages: LanguageToSettingsMap,
     /// Settings for associating file extensions and filenames
     /// with languages.
@@ -124,6 +125,7 @@ pub struct EditPredictionSettingsContent {
     /// Settings specific to Ollama.
     pub ollama: Option<OllamaEditPredictionSettingsContent>,
     /// Settings specific to using custom OpenAI-compatible servers for edit prediction.
+    #[schemars(extend("x-label" = "OpenAI-compatible API"))]
     pub open_ai_compatible_api: Option<CustomEditPredictionProviderSettingsContent>,
 }
 
@@ -133,6 +135,7 @@ pub struct CustomEditPredictionProviderSettingsContent {
     /// Api URL to use for completions.
     ///
     /// Default: ""
+    #[schemars(extend("x-label" = "API URL"))]
     pub api_url: Option<String>,
     /// The prompt format to use for completions. Set to `""` to have the format be derived from the model name.
     ///
@@ -141,10 +144,12 @@ pub struct CustomEditPredictionProviderSettingsContent {
     /// The name of the model.
     ///
     /// Default: ""
+    #[schemars(extend("x-kind" = "name"))]
     pub model: Option<String>,
     /// Maximum tokens to generate.
     ///
     /// Default: 256
+    #[schemars(range(min = 1, max = 100000))]
     pub max_output_tokens: Option<u32>,
 }
 
@@ -192,6 +197,7 @@ pub struct CopilotSettingsContent {
     /// Enterprise URI for Copilot.
     ///
     /// Default: none
+    #[schemars(extend("x-label" = "Enterprise URI"))]
     pub enterprise_uri: Option<String>,
     /// Whether the Copilot Next Edit Suggestions feature is enabled.
     ///
@@ -205,14 +211,17 @@ pub struct CodestralSettingsContent {
     /// Model to use for completions.
     ///
     /// Default: "codestral-latest"
+    #[schemars(extend("x-kind" = "name"))]
     pub model: Option<String>,
     /// Maximum tokens to generate.
     ///
     /// Default: 150
+    #[schemars(range(min = 1, max = 100000))]
     pub max_tokens: Option<u32>,
     /// Api URL to use for completions.
     ///
     /// Default: "https://codestral.mistral.ai"
+    #[schemars(extend("x-label" = "API URL"))]
     pub api_url: Option<String>,
 }
 
@@ -250,10 +259,12 @@ pub struct OllamaEditPredictionSettingsContent {
     /// Maximum tokens to generate for FIM models.
     ///
     /// Default: 256
+    #[schemars(range(min = 1, max = 100000))]
     pub max_output_tokens: Option<u32>,
     /// Api URL to use for completions.
     ///
     /// Default: "http://localhost:11434"
+    #[schemars(extend("x-label" = "API URL"))]
     pub api_url: Option<String>,
 
     /// The prompt format to use for completions. Set to `""` to have the format be derived from the model name.
@@ -365,6 +376,7 @@ pub struct LanguageSettingsContent {
     /// is enabled.
     ///
     /// Default: 80
+    #[schemars(range(min = 1, max = 1000))]
     pub preferred_line_length: Option<u32>,
     /// Whether to show wrap guides in the editor. Setting this to true will
     /// show a guide at the 'preferred_line_length' value if softwrap is set to
@@ -421,6 +433,7 @@ pub struct LanguageSettingsContent {
     /// Default: off
     pub prettier: Option<PrettierSettingsContent>,
     /// Whether to automatically close JSX tags.
+    #[schemars(extend("x-label" = "JSX tag auto close"))]
     pub jsx_tag_auto_close: Option<JsxTagAutoCloseSettingsContent>,
     /// Whether to use language servers to provide code intelligence.
     ///
@@ -614,7 +627,9 @@ pub enum ShowWhitespaceSetting {
 #[with_fallible_options]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 pub struct WhitespaceMapContent {
+    /// The character shown in place of a space when whitespace is visible.
     pub space: Option<char>,
+    /// The character shown in place of a tab when whitespace is visible.
     pub tab: Option<char>,
 }
 
@@ -686,12 +701,14 @@ pub struct InlayHintSettingsContent {
     /// Set to 0 to disable debouncing.
     ///
     /// Default: 700
+    #[schemars(range(min = 0, max = 10000))]
     pub edit_debounce_ms: Option<u64>,
     /// Whether or not to debounce inlay hints updates after buffer scrolls.
     ///
     /// Set to 0 to disable debouncing.
     ///
     /// Default: 50
+    #[schemars(range(min = 0, max = 10000))]
     pub scroll_debounce_ms: Option<u64>,
     /// Toggles inlay hints (hides or shows) when the user presses the modifiers specified.
     /// If only a subset of the modifiers specified is pressed, hints are not toggled.
@@ -746,6 +763,7 @@ pub struct CompletionSettingsContent {
     /// Before that value, it's still possible to trigger the words-based completion manually with the corresponding editor command.
     ///
     /// Default: 3
+    #[schemars(range(min = 0, max = 100))]
     pub words_min_length: Option<u32>,
     /// Whether to fetch LSP completions or not.
     ///
@@ -755,10 +773,13 @@ pub struct CompletionSettingsContent {
     /// When set to 0, waits indefinitely.
     ///
     /// Default: 0
+    #[schemars(extend("x-label" = "LSP fetch timeout (ms)"))]
+    #[schemars(range(min = 0, max = 600000))]
     pub lsp_fetch_timeout_ms: Option<u64>,
     /// Controls how LSP completions are inserted.
     ///
     /// Default: "replace_suffix"
+    #[schemars(extend("x-label" = "LSP insert mode"))]
     pub lsp_insert_mode: Option<LspInsertMode>,
 }
 
@@ -825,6 +846,7 @@ pub struct PrettierSettingsContent {
     pub allowed: Option<bool>,
 
     /// Forces Prettier integration to use a specific parser name when formatting files with the language.
+    #[schemars(extend("x-kind" = "name"))]
     pub parser: Option<String>,
 
     /// Forces Prettier integration to use specific plugins when formatting files with the language.
@@ -934,6 +956,7 @@ pub enum Formatter {
     /// Format code using an external command.
     External {
         /// The external program to run.
+        #[schemars(extend("x-kind" = "command"))]
         command: String,
         /// The arguments to pass to the program.
         arguments: Option<Vec<String>>,
@@ -1020,10 +1043,12 @@ pub struct IndentGuideSettingsContent {
     /// The width of the indent guides in pixels, between 1 and 10.
     ///
     /// Default: 1
+    #[schemars(range(min = 1, max = 10))]
     pub line_width: Option<u32>,
     /// The width of the active indent guide in pixels, between 1 and 10.
     ///
     /// Default: 1
+    #[schemars(range(min = 1, max = 10))]
     pub active_line_width: Option<u32>,
     /// Determines how indent guides are colored.
     ///
@@ -1041,6 +1066,7 @@ pub struct IndentGuideSettingsContent {
 pub struct LanguageTaskSettingsContent {
     /// Extra task variables to set for a particular language.
     pub variables: Option<HashMap<String, String>>,
+    /// Whether tasks are enabled for the language.
     pub enabled: Option<bool>,
     /// Use LSP tasks over bongos language extension ones.
     /// If no LSP tasks are returned due to error/timeout or regular execution,
