@@ -159,7 +159,7 @@ pub(crate) fn render_header(
         )
         .child(
             Button::new("settings-revert", REVERT_TEXT)
-                .disabled(!has_staged)
+                .disabled(!has_staged || busy)
                 .on_click({
                     let file = file.clone();
                     move |_, _, cx| revert(&file, cx)
@@ -202,18 +202,26 @@ pub(crate) fn render_header(
             h_flex()
                 .gap_2()
                 .child(Label::new(notice).color(Color::Warning))
-                .child(Button::new("settings-reload", RELOAD_TEXT).on_click({
-                    let file = file.clone();
-                    move |_, _, cx| file.update(cx, |file, cx| file.reload_outside(cx))
-                }))
-                .child(Button::new("settings-keep-mine", KEEP_MINE_TEXT).on_click({
-                    let file = file.clone();
-                    move |_, _, cx| {
-                        file.update(cx, |file, cx| {
-                            file.keep_mine(cx);
-                        })
-                    }
-                })),
+                .child(
+                    Button::new("settings-reload", RELOAD_TEXT)
+                        .disabled(busy)
+                        .on_click({
+                            let file = file.clone();
+                            move |_, _, cx| file.update(cx, |file, cx| file.reload_outside(cx))
+                        }),
+                )
+                .child(
+                    Button::new("settings-keep-mine", KEEP_MINE_TEXT)
+                        .disabled(busy)
+                        .on_click({
+                            let file = file.clone();
+                            move |_, _, cx| {
+                                file.update(cx, |file, cx| {
+                                    file.keep_mine(cx);
+                                })
+                            }
+                        }),
+                ),
         );
     }
     header.into_any_element()
