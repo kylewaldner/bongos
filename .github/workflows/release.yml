@@ -58,11 +58,13 @@ jobs:
     env:
       VERSION: ${{ needs.verify.outputs.version }}
       # The root disk has too little room for a release build; /mnt has about 60 GB more. env.sh
-      # keeps these values, and setting them here lets the cache action see the same directories.
+      # keeps these values.
       BONGOS_WORKSPACE: /mnt/bongos-workspace
       RUSTUP_HOME: /mnt/bongos-workspace/rustup
       CARGO_HOME: /mnt/bongos-workspace/cargo
       CARGO_TARGET_DIR: /mnt/bongos-workspace/target
+      # The release build is cold on purpose (no dependency cache, so none of the repository's cache budget goes to it).
+      CARGO_INCREMENTAL: '0'
       BONGOS_BUNDLE_BIN_DIR: ${{ inputs.package_only && '/tmp/bongos-stub' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,20 +89,6 @@ jobs:
           sudo chown "$USER" /mnt/bongos-workspace
           mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR"
           rustup toolchain install
-      - name: Find the target directory relative to the checkout
-        id: target
-        run: echo "rel=$(realpath -m --relative-to="$GITHUB_WORKSPACE" "$CARGO_TARGET_DIR")" >> "$GITHUB_OUTPUT"
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          # The target directory is outside the checkout; rust-cache joins it onto the workspace
-          # path, so it is given relative to the checkout.
-          workspaces: ". -> ${{ steps.target.outputs.rel }}"
-          shared-key: release
-          # Save even when a later step fails, so a packaging retry reuses the compile.
-          cache-on-failure: true
-          # A packaging-only run builds nothing, so it must not save a cache that a real build would then hit.
-          save-if: ${{ !inputs.package_only }}
       - name: Make the stand-in binaries
         if: ${{ inputs.package_only }}
         run: script/bongos/make-stub-binaries "$BONGOS_BUNDLE_BIN_DIR"
@@ -124,6 +112,8 @@ jobs:
       VERSION: ${{ needs.verify.outputs.version }}
       # The secrets context is not available in step conditions, so the switch is made here.
       SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      # The release build is cold on purpose (no dependency cache, so none of the repository's cache budget goes to it).
+      CARGO_INCREMENTAL: '0'
       BONGOS_BUNDLE_BIN_DIR: ${{ inputs.package_only && '/tmp/bongos-stub' || '' }}
     outputs:
       signed: ${{ env.SIGNED }}
@@ -143,13 +133,6 @@ jobs:
           test -x "$tools/node_modules/.bin/dmg-license"
           rustup toolchain install
           rustup target add aarch64-apple-darwin
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          shared-key: release-aarch64-apple-darwin
-          cache-on-failure: true
-          # A packaging-only run builds nothing, so it must not save a cache that a real build would then hit.
-          save-if: ${{ !inputs.package_only }}
       - name: Make the stand-in binaries
         if: ${{ inputs.package_only }}
         run: script/bongos/make-stub-binaries "$BONGOS_BUNDLE_BIN_DIR"
