@@ -847,6 +847,8 @@ fn register_with_width(cx: &mut App) {
                 Some(cx.new(|cx| ChatListView::new(workspace, cx)))
             }),
             on_active: None,
+            // One list per workspace: showing it in a second window moves it.
+            show_rule: bongos_buffers_model::ShowRule::Moves,
         },
         cx,
     );

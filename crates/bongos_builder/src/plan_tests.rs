@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bongos_chat::model::{read_scope_chats, seed};
-use bongos_chat::{CONTEXT_FILE, ChatDirs, ChatPanel};
+use bongos_chat::{CONTEXT_FILE, ChatDirs};
 use bongos_work::model::store::{Task, WorkTree};
 use bongos_work::model::{Kind, TodoRole};
 use bongos_work::{WorkDirs, WorkStore};
@@ -514,11 +514,7 @@ async fn task_plan_starts_a_plan_chat_on_the_task_at_point_and_shows_it_the_seco
     cx.run_until_parked();
     assert!(!has_modal(&workspace, cx), "nothing is asked");
     assert_eq!(h.chats_in(&h.scope), chats);
-    let shown = workspace.read_with(cx, |workspace, cx| {
-        workspace
-            .panel::<ChatPanel>(cx)
-            .and_then(|panel| panel.read(cx).shown_chat().map(str::to_string))
-    });
+    let shown = workspace.read_with(cx, |workspace, cx| bongos_chat::shown_chat(workspace, cx));
     assert_eq!(shown.as_deref(), Some(id.as_str()));
     assert_eq!(
         h.log_lines("claude")

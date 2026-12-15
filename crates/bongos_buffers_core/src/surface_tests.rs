@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use bongos_buffers_model::{BufferId, ModeName};
+use bongos_buffers_model::{BufferId, ModeName, ShowRule};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Context, Entity, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, Render, Styled as _, Task, TestAppContext,
@@ -109,6 +109,11 @@ fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
 
 /// Registers `Panel` and returns the count of panels made.
 fn register_panel(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
+    register_panel_with(ShowRule::Moves, cx)
+}
+
+/// Registers `Panel` with `show_rule` and returns the count of panels made.
+fn register_panel_with(show_rule: ShowRule, cx: &mut TestAppContext) -> Rc<Cell<usize>> {
     let made = Rc::new(Cell::new(0));
     cx.update({
         let made = made.clone();
@@ -124,6 +129,7 @@ fn register_panel(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
                         Some(cx.new(|cx| Panel::new(Rc::new(Cell::new(0)), cx)))
                     }),
                     on_active: Some(Rc::new(|panel, active, _, _| panel.active.push(active))),
+                    show_rule,
                 },
                 cx,
             )
@@ -150,6 +156,7 @@ fn register_other(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
                         }))
                     }),
                     on_active: None,
+                    show_rule: ShowRule::Moves,
                 },
                 cx,
             )
@@ -600,4 +607,44 @@ async fn a_released_workspace_drops_its_surface_buffers(cx: &mut TestAppContext)
     assert_eq!(surface_rows(cx), vec![("Panel".to_string(), 0)]);
     assert!(view.upgrade().is_none());
     assert!(find_panel(&workspace_2, cx).is_some());
+}
+
+#[gpui::test]
+async fn a_twice_surface_gets_a_view_per_pane(cx: &mut TestAppContext) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let made = register_panel_with(ShowRule::Twice, cx);
+    let (window, workspace) = open_window(cx).await;
+    let first_pane = active_pane(&workspace, cx);
+    create_hidden(&workspace, window, cx);
+    let id = panel_buffer(&workspace, cx).expect("the panel has a buffer");
+    let rule = cx.update(|cx| {
+        LiveBuffers::global(cx).and_then(|registry| registry.read(cx).kind(id).map(|k| k.show_rule()))
+    });
+    assert_eq!(rule, Some(ShowRule::Twice));
+    let second_pane = in_window(cx, window, |window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.split_pane(first_pane.clone(), workspace::SplitDirection::Right, window, cx)
+        })
+    });
+    for pane in [&first_pane, &second_pane] {
+        in_window(cx, window, |window, cx| {
+            live::show(id, &workspace, pane, window, cx)
+        });
+    }
+    assert_eq!(pane_items(&first_pane, cx).len(), 1);
+    assert_eq!(pane_items(&second_pane, cx).len(), 1);
+    assert_eq!(made.get(), 2);
+    let views: Vec<_> = cx.update(|cx| {
+        [&first_pane, &second_pane]
+            .iter()
+            .map(|pane| {
+                let item = pane.read(cx).items().next().expect("the panel is shown");
+                item.act_as::<SurfaceItem<Panel>>(cx)
+                    .map(|item| item.read(cx).view().clone())
+            })
+            .collect()
+    });
+    assert!(views.iter().all(Option::is_some));
+    assert_ne!(views[0], views[1]);
 }
