@@ -731,12 +731,7 @@ impl WatchPaths {
     /// Adds a spelling to the group for `canonical`, creating the group (whose OS
     /// watch uses this spelling) if there is none. Returns true if it joined an
     /// existing group, meaning no OS watch call is needed.
-    fn join_os_watch(
-        &mut self,
-        canonical: &Path,
-        key: WatchKey,
-        path: Arc<SanitizedPath>,
-    ) -> bool {
+    fn join_os_watch(&mut self, canonical: &Path, key: WatchKey, path: Arc<SanitizedPath>) -> bool {
         if let Some(group) = self.1.by_canonical.get_mut(canonical) {
             group.spellings.push((key, path));
             return true;
@@ -936,7 +931,10 @@ impl GlobalWatcher {
             let joins = !covered
                 && !registered
                 && canonical.as_ref().is_some_and(|canonical| {
-                    registrations_for_mode.1.by_canonical.contains_key(canonical)
+                    registrations_for_mode
+                        .1
+                        .by_canonical
+                        .contains_key(canonical)
                 });
             (covered, registered, joins)
         };
@@ -1466,9 +1464,17 @@ mod tests {
     #[test]
     fn native_two_spellings_both_notified_and_survive_remove() {
         let temp = tempfile::TempDir::new().expect("create temp dir");
-        let real = temp.path().canonicalize().expect("canonicalize").join("real");
+        let real = temp
+            .path()
+            .canonicalize()
+            .expect("canonicalize")
+            .join("real");
         std::fs::create_dir_all(real.join("inner")).expect("create real dir");
-        let link = temp.path().canonicalize().expect("canonicalize").join("link");
+        let link = temp
+            .path()
+            .canonicalize()
+            .expect("canonicalize")
+            .join("link");
         std::os::unix::fs::symlink(&real, &link).expect("create symlink");
         let real_dir = real.join("inner");
         let link_dir = link.join("inner");
