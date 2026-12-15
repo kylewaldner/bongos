@@ -956,6 +956,7 @@ fn main() {
         miniprofiler_ui::init(*STARTUP_TIME.get().unwrap(), cx);
         which_key::init(cx);
         bongos_minibuffer::init(cx);
+        bongos_settings_editor::init(cx);
         bongos_setup::init(cx);
         bongos_setup::startup::init(cx);
         bongos_emacs::init(cx);

@@ -1167,3 +1167,113 @@ async fn test_realfs_watch_stress_reports_missed_paths(
         missed_paths.len()
     );
 }
+
+/// An atomic write replaces the file with a new one by rename. A watch on the file must keep
+/// reporting changes after that, and must not report the other files of its folder.
+#[gpui::test]
+async fn test_realfs_watch_of_a_file_survives_atomic_writes(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+
+    let fs = RealFs::new(None, executor.clone());
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let file = temp_dir.path().join("settings.json");
+    let sibling = temp_dir.path().join("keymap.json");
+    std::fs::write(&file, "{}").expect("write the watched file");
+    std::fs::write(&sibling, "[]").expect("write the sibling");
+    let (mut events, _watcher) = fs.watch(&file, Duration::from_millis(10)).await;
+    let is_file = |path: &Path| path == file.as_path();
+
+    for (round, text) in ["{ \"a\": 1 }", "{ \"a\": 2 }"].into_iter().enumerate() {
+        fs.atomic_write(file.clone(), text.to_string())
+            .await
+            .expect("atomic write");
+        assert!(
+            watcher_delivered_event(&mut events, &executor, Duration::from_secs(5), &is_file).await,
+            "no event for atomic write {}",
+            round + 1
+        );
+    }
+    // A write by `std::fs` in place, after the atomic ones.
+    std::fs::write(&file, "{ \"a\": 3 }").expect("write in place");
+    assert!(
+        watcher_delivered_event(&mut events, &executor, Duration::from_secs(5), &is_file).await,
+        "no event for a write in place after the atomic writes"
+    );
+
+    std::fs::write(&sibling, "[1]").expect("change the sibling");
+    let is_sibling = |path: &Path| path == sibling.as_path();
+    let timeout = executor.timer(Duration::from_millis(500)).fuse();
+    futures::pin_mut!(timeout);
+    loop {
+        futures::select_biased! {
+            batch = events.next().fuse() => {
+                let batch = batch.expect("the stream stays open");
+                assert!(
+                    !batch.iter().any(|event| is_sibling(&event.path)),
+                    "the watch of a file reported another file: {batch:?}"
+                );
+            }
+            _ = timeout => break,
+        }
+    }
+}
+
+/// A path a caller adds to the watcher of a file (a worktree of one file adds the folders of its
+/// git repository) still reports its events.
+#[gpui::test]
+async fn test_realfs_watch_of_a_file_reports_paths_added_later(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+
+    let fs = RealFs::new(None, executor.clone());
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let file = temp_dir.path().join("only.txt");
+    let other = temp_dir.path().join("elsewhere");
+    std::fs::write(&file, "a").expect("write the watched file");
+    std::fs::create_dir_all(&other).expect("create the other folder");
+    let (mut events, watcher) = fs.watch(&file, Duration::from_millis(10)).await;
+    watcher.add(&other).expect("add the other folder");
+
+    let inside = other.join("HEAD");
+    std::fs::write(&inside, "ref").expect("write in the other folder");
+    let is_inside = |path: &Path| path == inside.as_path();
+    assert!(
+        watcher_delivered_event(&mut events, &executor, Duration::from_secs(5), &is_inside).await,
+        "no event from the folder added to the watcher"
+    );
+}
+
+/// A watch set while the file is missing sees the file once it is created, and keeps seeing it
+/// across atomic writes.
+#[gpui::test]
+async fn test_realfs_watch_of_a_missing_file_survives_atomic_writes(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+
+    let fs = RealFs::new(None, executor.clone());
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let file = temp_dir.path().join("settings.json");
+    let (mut events, _watcher) = fs.watch(&file, Duration::from_millis(10)).await;
+    let is_file = |path: &Path| path == file.as_path();
+
+    for (round, text) in ["{}", "{ \"a\": 1 }", "{ \"a\": 2 }"]
+        .into_iter()
+        .enumerate()
+    {
+        fs.atomic_write(file.clone(), text.to_string())
+            .await
+            .expect("atomic write");
+        assert!(
+            watcher_delivered_event(&mut events, &executor, Duration::from_secs(5), &is_file).await,
+            "no event for atomic write {}",
+            round + 1
+        );
+    }
+}

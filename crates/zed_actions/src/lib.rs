@@ -493,7 +493,15 @@ pub mod settings {
             /// Opens the base keymap picker.
             SetKeybindings,
             /// Opens the general settings page.
-            OpenGeneral
+            OpenGeneral,
+            /// Opens the settings editor.
+            OpenEditor,
+            /// Saves the staged changes of the settings editor.
+            Save,
+            /// Applies the staged changes of the settings editor.
+            Apply,
+            /// Reverts the staged changes of the settings editor.
+            Revert
         ]
     );
 }
