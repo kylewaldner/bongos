@@ -1,15 +1,24 @@
 use anyhow::{Context as _, bail};
-use futures::{FutureExt, StreamExt as _, channel::mpsc, future::Shared};
+use bongos_shell_env::{EnvStatus, ShellEnvSettings, ShellEnvironment, StartEnv};
+use futures::{
+    FutureExt, StreamExt as _,
+    channel::mpsc,
+    future::{BoxFuture, Shared},
+};
 use language::Buffer;
 use remote::RemoteClient;
 use rpc::proto::{self, REMOTE_SERVER_PROJECT_ID};
-use std::{collections::VecDeque, path::Path, sync::Arc};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use task::{Shell, shell_to_proto};
 use util::{ResultExt, command::new_command};
 use worktree::Worktree;
 
 use collections::HashMap;
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task, WeakEntity};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
 use settings::Settings as _;
 
 use crate::{
@@ -26,7 +35,34 @@ pub struct ProjectEnvironment {
     worktree_store: WeakEntity<WorktreeStore>,
     remote_client: Option<WeakEntity<RemoteClient>>,
     is_remote_project: bool,
+    /// Replaces the shell and direnv runs of a directory capture; set by tests only.
+    probes: Option<EnvironmentProbes>,
+    _shell_environment: Option<Subscription>,
     _tasks: Vec<Task<()>>,
+}
+
+/// Runs a shell in a directory and returns the environment it prints.
+pub type CaptureFn = Arc<
+    dyn Fn(Shell, Arc<Path>) -> BoxFuture<'static, anyhow::Result<HashMap<String, String>>>
+        + Send
+        + Sync,
+>;
+
+/// Runs `direnv export json` with an environment in a directory and returns its changes.
+pub type DirenvFn = Arc<
+    dyn Fn(
+            HashMap<String, String>,
+            Arc<Path>,
+        ) -> BoxFuture<'static, anyhow::Result<HashMap<String, Option<String>>>>
+        + Send
+        + Sync,
+>;
+
+/// The processes a directory capture runs, so that a test can stand in for them.
+#[derive(Clone)]
+pub struct EnvironmentProbes {
+    pub capture: CaptureFn,
+    pub direnv: DirenvFn,
 }
 
 pub enum ProjectEnvironmentEvent {
@@ -53,6 +89,11 @@ impl ProjectEnvironment {
                 .ok();
             }
         });
+        // The directory environments start from the shell environment's base, so a new base
+        // makes them stale. Remote environments come from the remote host and stay.
+        let shell_environment = ShellEnvironment::global(cx).map(|global| {
+            cx.subscribe(&global, |this, _, _, _| this.local_environments.clear())
+        });
         Self {
             cli_environment,
             local_environments: Default::default(),
@@ -62,21 +103,33 @@ impl ProjectEnvironment {
             worktree_store,
             remote_client,
             is_remote_project,
+            probes: None,
+            _shell_environment: shell_environment,
             _tasks: vec![task],
         }
     }
 
     /// Returns the inherited CLI environment, if this project was opened from the Zed CLI.
-    pub(crate) fn get_cli_environment(&self) -> Option<HashMap<String, String>> {
-        if cfg!(any(test, feature = "test-support")) {
+    pub(crate) fn get_cli_environment(&self, cx: &App) -> Option<HashMap<String, String>> {
+        if cfg!(any(test, feature = "test-support")) && self.probes.is_none() {
             return Some(HashMap::default());
         }
         if let Some(mut env) = self.cli_environment.clone() {
+            if let Some(global) = ShellEnvironment::global(cx) {
+                env = lead_path_with(env, &extra_folders(&global, cx));
+            }
             set_origin_marker(&mut env, EnvironmentOrigin::Cli);
             Some(env)
         } else {
             None
         }
+    }
+
+    /// Makes directory captures run `probes` instead of a shell and direnv, and stops the
+    /// test-only empty CLI environment from answering first.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_probes_for_test(&mut self, probes: EnvironmentProbes) {
+        self.probes = Some(probes);
     }
 
     pub fn buffer_environment(
@@ -85,7 +138,7 @@ impl ProjectEnvironment {
         worktree_store: &Entity<WorktreeStore>,
         cx: &mut Context<Self>,
     ) -> Shared<Task<Option<HashMap<String, String>>>> {
-        if let Some(cli_environment) = self.get_cli_environment() {
+        if let Some(cli_environment) = self.get_cli_environment(cx) {
             log::debug!("using project environment variables from CLI");
             return Task::ready(Some(cli_environment)).shared();
         }
@@ -106,7 +159,7 @@ impl ProjectEnvironment {
         worktree: Entity<Worktree>,
         cx: &mut App,
     ) -> Shared<Task<Option<HashMap<String, String>>>> {
-        if let Some(cli_environment) = self.get_cli_environment() {
+        if let Some(cli_environment) = self.get_cli_environment(cx) {
             log::debug!("using project environment variables from CLI");
             return Task::ready(Some(cli_environment)).shared();
         }
@@ -198,7 +251,7 @@ impl ProjectEnvironment {
         abs_path: Arc<Path>,
         cx: &mut App,
     ) -> Shared<Task<Option<HashMap<String, String>>>> {
-        if let Some(cli_environment) = self.get_cli_environment() {
+        if let Some(cli_environment) = self.get_cli_environment(cx) {
             log::debug!("using project environment variables from CLI");
             return Task::ready(Some(cli_environment)).shared();
         }
@@ -209,12 +262,32 @@ impl ProjectEnvironment {
                 let load_direnv = ProjectSettings::get_global(cx).load_direnv.clone();
                 let shell = shell.clone();
                 let tx = self.environment_error_messages_tx.clone();
+                let probes = self.probes.clone();
+                let global = ShellEnvironment::global(cx);
+                let settled = global.as_ref().map(|global| global.read(cx).settled());
                 cx.spawn(async move |cx| {
+                    // Wait for the shell environment, so the directory's shell starts from its
+                    // base. Without one, the directory capture runs as it always did.
+                    // With inheriting off the shell never runs: the base is the start.
+                    let mut off_base: Option<HashMap<String, String>> = None;
+                    let mut extras: Vec<PathBuf> = Vec::new();
+                    if let Some((global, settled)) = global.zip(settled) {
+                        settled.await;
+                        global.read_with(cx, |environment, cx| {
+                            let state = environment.state();
+                            if state.status == EnvStatus::Off {
+                                off_base = Some((*state.vars).clone());
+                            }
+                            extras = extra_folders(&global, cx);
+                        });
+                    }
                     let mut shell_env = match cx
                         .background_spawn(load_directory_shell_environment(
                             shell,
                             abs_path.clone(),
                             load_direnv,
+                            off_base,
+                            probes,
                             tx,
                         ))
                         .await
@@ -227,6 +300,8 @@ impl ProjectEnvironment {
                             None
                         }
                     };
+
+                    shell_env = shell_env.map(|env| lead_path_with(env, &extras));
 
                     if let Some(shell_env) = shell_env.as_mut() {
                         let path = shell_env
@@ -290,6 +365,27 @@ impl ProjectEnvironment {
     }
 }
 
+/// The extra folders of the settings that the shell environment put on its PATH (the ones
+/// that exist), in order.
+fn extra_folders(global: &Entity<ShellEnvironment>, cx: &App) -> Vec<PathBuf> {
+    let path = &global.read(cx).state().path;
+    ShellEnvSettings::get_global(cx)
+        .extra_paths
+        .iter()
+        .filter(|folder| path.contains(folder))
+        .cloned()
+        .collect()
+}
+
+/// `env` with `extras` first on its PATH, each folder once; a profile may rebuild PATH without
+/// them. An environment without PATH stays as it is.
+fn lead_path_with(env: HashMap<String, String>, extras: &[PathBuf]) -> HashMap<String, String> {
+    if extras.is_empty() || !env.contains_key("PATH") {
+        return env;
+    }
+    bongos_shell_env::merge(&StartEnv::from_map(env), None, extras, &|_| true)
+}
+
 fn set_origin_marker(env: &mut HashMap<String, String>, origin: EnvironmentOrigin) {
     env.insert(ZED_ENVIRONMENT_ORIGIN_MARKER.to_string(), origin.into());
 }
@@ -314,6 +410,9 @@ async fn load_directory_shell_environment(
     shell: Shell,
     abs_path: Arc<Path>,
     load_direnv: DirenvSettings,
+    // The base to start from instead of running the shell, when inheriting is off.
+    base: Option<HashMap<String, String>>,
+    probes: Option<EnvironmentProbes>,
     tx: mpsc::UnboundedSender<String>,
 ) -> anyhow::Result<HashMap<String, String>> {
     if let DirenvSettings::Disabled = load_direnv {
@@ -339,14 +438,23 @@ async fn load_directory_shell_environment(
             .into()
     };
 
-    let (shell, args) = shell.program_and_args();
-    let mut envs = util::shell_env::capture(shell.clone(), args, abs_path)
-        .await
-        .with_context(|| {
-            tx.unbounded_send("Failed to load environment variables".into())
-                .ok();
-            format!("capturing shell environment with {shell:?}")
-        })?;
+    let mut envs = match base {
+        Some(base) => base,
+        None => {
+            let captured = match &probes {
+                Some(probes) => (probes.capture)(shell.clone(), abs_path.clone()).await,
+                None => {
+                    let (program, args) = shell.program_and_args();
+                    util::shell_env::capture(program, args, abs_path.clone()).await
+                }
+            };
+            captured.with_context(|| {
+                tx.unbounded_send("Failed to load environment variables".into())
+                    .ok();
+                format!("capturing shell environment with {shell:?}")
+            })?
+        }
+    };
 
     if cfg!(target_os = "windows")
         && let Some(path) = envs.remove("Path")
@@ -365,8 +473,10 @@ async fn load_directory_shell_environment(
         // Note: direnv is not available on Windows, so we skip direnv processing
         // and just return the shell environment
         DirenvSettings::Direct if cfg!(target_os = "windows") => None,
-        DirenvSettings::Direct => load_direnv_environment(&envs, &dir)
-            .await
+        DirenvSettings::Direct => match &probes {
+            Some(probes) => (probes.direnv)(envs.clone(), dir.clone()).await,
+            None => load_direnv_environment(&envs, &dir).await,
+        }
             .with_context(|| {
                 tx.unbounded_send("Failed to load direnv environment".into())
                     .ok();
