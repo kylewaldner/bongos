@@ -300,6 +300,19 @@ mod hidden_buffers {
             editor
         }
 
+        /// Opens `name` and types at its start with `buffers.enabled` off, so the buffer layer
+        /// does not list it and closing its window asks about it.
+        async fn open_unlisted_edited(&mut self, name: &str) -> Entity<Editor> {
+            set_enabled(false, &mut self.cx);
+            let editor = self.open_edited(name).await;
+            set_enabled(true, &mut self.cx);
+            assert!(
+                self.rows().iter().all(|row| row.name.as_ref() != name),
+                "{name} is not listed"
+            );
+            editor
+        }
+
         /// Closes the tab of `editor`, asking as a tab close does.
         fn close_tab(&mut self, editor: &Entity<Editor>) -> Task<anyhow::Result<()>> {
             let pane = self
@@ -386,7 +399,217 @@ mod hidden_buffers {
         win.cx.run_until_parked();
         assert!(!win.cx.has_pending_prompt());
         assert_eq!(on_disk(&app_state, "a.kt").await, A);
+        assert!(
+            is_dirty(&editor, &mut win.cx),
+            "the exit drops the edits, not the answer"
+        );
+
+        // The same quit does not ask about it again.
+        let quit = win.close(CloseIntent::Quit);
+        assert!(!win.cx.has_pending_prompt(), "asked once per quit");
+        assert!(quit.await.expect("the quit runs"));
+    }
+
+    #[gpui::test]
+    async fn discarding_a_hidden_buffer_then_cancelling_the_quit_keeps_its_edits(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = setup(true, cx).await;
+        let mut first = open_window(&app_state, cx).await;
+        let mut second = open_window(&app_state, cx).await;
+        let hidden = first.open_edited("a.kt").await;
+        first.hide(&hidden).await;
+        second.open_unlisted_edited("b.kt").await;
+
+        // The quit asks each workspace in turn: the first discards a.kt, the second cancels.
+        let quit = first.close(CloseIntent::Quit);
+        assert_eq!(first.prompt().as_deref(), Some(HIDDEN_A));
+        first.cx.simulate_prompt_answer("Don't Save");
+        assert!(quit.await.expect("the quit runs"));
+        let quit = second.close(CloseIntent::Quit);
+        assert_eq!(
+            second.prompt().as_deref(),
+            Some("b.kt contains unsaved edits. Do you want to save it?"),
+            "a.kt is not asked about twice"
+        );
+        second.cx.simulate_prompt_answer("Cancel");
+        assert!(!quit.await.expect("the quit runs"), "cancel stops the quit");
+        first.cx.run_until_parked();
+
+        assert!(is_dirty(&hidden, &mut first.cx), "a.kt keeps its edits");
+        assert_eq!(on_disk(&app_state, "a.kt").await, A);
+        let row = first
+            .rows()
+            .into_iter()
+            .find(|row| row.name.as_ref() == "a.kt");
+        assert!(row.expect("a.kt stays listed").dirty);
+
+        // The next quit asks about it again.
+        let quit = first.close(CloseIntent::Quit);
+        assert_eq!(first.prompt().as_deref(), Some(HIDDEN_A));
+        first.cx.simulate_prompt_answer("Cancel");
+        assert!(!quit.await.expect("the quit runs"));
+        assert!(is_dirty(&hidden, &mut first.cx));
+    }
+
+    #[gpui::test]
+    async fn closing_the_last_window_discards_a_hidden_buffer_once_it_goes(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = setup(true, cx).await;
+        let mut win = open_window(&app_state, cx).await;
+        let editor = win.open_edited("a.kt").await;
+        win.hide(&editor).await;
+
+        let close = win.close(CloseIntent::CloseWindow);
+        assert_eq!(win.prompt().as_deref(), Some(HIDDEN_A));
+        win.cx.simulate_prompt_answer("Don't Save");
+        assert!(close.await.expect("the close runs"));
+        assert!(is_dirty(&editor, &mut win.cx), "not before the window goes");
+
+        let discards = win
+            .cx
+            .update(|window, cx| workspace::apply_hidden_discards(window, cx));
+        discards.await;
+        win.cx.run_until_parked();
         assert!(!is_dirty(&editor, &mut win.cx), "the edits are discarded");
+        assert_eq!(on_disk(&app_state, "a.kt").await, A);
+    }
+
+    #[gpui::test]
+    async fn a_hidden_buffer_that_fails_to_save_cancels_the_quit_and_says_why(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = setup(true, cx).await;
+        let mut win = open_window(&app_state, cx).await;
+        let editor = win.open_edited("a.kt").await;
+        win.hide(&editor).await;
+        // The file changes on disk under the unsaved edits.
+        let theirs = "fun theirs() {}\n";
+        app_state
+            .fs
+            .as_fake()
+            .insert_file("/root/a.kt", theirs.as_bytes().to_vec())
+            .await;
+        win.cx.run_until_parked();
+        assert!(editor.read_with(&win.cx, |editor, cx| {
+            editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("a singleton")
+                .read(cx)
+                .has_conflict()
+        }));
+
+        let quit = win.close(CloseIntent::Quit);
+        assert_eq!(win.prompt().as_deref(), Some(HIDDEN_A));
+        win.cx.simulate_prompt_answer("Save");
+        assert!(
+            !quit.await.expect("the quit runs"),
+            "a failed save cancels the quit"
+        );
+        win.cx.run_until_parked();
+        assert!(!win.cx.has_pending_prompt());
+        assert!(is_dirty(&editor, &mut win.cx), "the edits stay");
+        assert_eq!(on_disk(&app_state, "a.kt").await, theirs);
+        assert_eq!(
+            win.workspace
+                .read_with(&win.cx, |workspace, _| workspace.notification_ids().len()),
+            1,
+            "the failure is shown"
+        );
+        assert!(win.handle.read_with(&win.cx, |_, _| ()).is_ok());
+    }
+
+    #[gpui::test]
+    async fn closing_a_window_while_the_other_waits_on_its_close_asks_about_hidden_buffers(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = setup(true, cx).await;
+        let mut first = open_window(&app_state, cx).await;
+        let mut second = open_window(&app_state, cx).await;
+        let hidden = first.open_edited("a.kt").await;
+        first.hide(&hidden).await;
+        second.open_unlisted_edited("b.kt").await;
+
+        // The second window's close waits on its prompt.
+        let second_close = second.close(CloseIntent::CloseWindow);
+        assert_eq!(
+            second.prompt().as_deref(),
+            Some("b.kt contains unsaved edits. Do you want to save it?")
+        );
+
+        // The first window's close cannot count on the closing one to keep a.kt: its prompt
+        // waits behind the second window's (the test platform answers prompts in order). The
+        // second close is cancelled here, so that window does not ask about a.kt as well.
+        let first_close = first.close(CloseIntent::CloseWindow);
+        second.cx.simulate_prompt_answer("Cancel");
+        assert!(!second_close.await.expect("the close runs"));
+        first.cx.run_until_parked();
+
+        assert_eq!(first.prompt().as_deref(), Some(HIDDEN_A));
+        first.cx.simulate_prompt_answer("Save");
+        assert!(first_close.await.expect("the close runs"));
+        first.cx.run_until_parked();
+        assert!(!first.cx.has_pending_prompt());
+        assert_eq!(on_disk(&app_state, "a.kt").await, format!("// x\n{A}"));
+        assert!(!is_dirty(&hidden, &mut first.cx));
+    }
+
+    #[gpui::test]
+    async fn a_window_keeping_its_buffers_asks_when_the_other_window_closed_meanwhile(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = setup(true, cx).await;
+        let mut first = open_window(&app_state, cx).await;
+        let mut second = open_window(&app_state, cx).await;
+        let shown = first.open_edited("a.kt").await;
+        first.open_unlisted_edited("b.kt").await;
+
+        // The first window keeps a.kt for the second and asks only about b.kt.
+        let first_close = first.close(CloseIntent::CloseWindow);
+        assert_eq!(
+            first.prompt().as_deref(),
+            Some("b.kt contains unsaved edits. Do you want to save it?")
+        );
+
+        // Meanwhile the second window closes, asking nothing: the one prompt is still b.kt's.
+        let second_close = second.close(CloseIntent::CloseWindow);
+        assert_eq!(
+            second.prompt().as_deref(),
+            Some("b.kt contains unsaved edits. Do you want to save it?")
+        );
+        assert!(second_close.await.expect("the close runs"));
+        second.cx.update(|window, _| window.remove_window());
+        first.cx.run_until_parked();
+
+        // No window is left to keep a.kt: the first window asks about it after all.
+        first.cx.simulate_prompt_answer("Don't Save");
+        first.cx.run_until_parked();
+        assert_eq!(
+            first.prompt().as_deref(),
+            Some("a.kt contains unsaved edits. Do you want to save it?")
+        );
+        first.cx.simulate_prompt_answer("Save");
+        assert!(first_close.await.expect("the close runs"));
+        assert_eq!(on_disk(&app_state, "a.kt").await, format!("// x\n{A}"));
+        assert!(!is_dirty(&shown, &mut first.cx));
+    }
+
+    #[gpui::test]
+    async fn turning_buffers_off_still_asks_about_a_hidden_buffer_at_quit(cx: &mut TestAppContext) {
+        let app_state = setup(true, cx).await;
+        let mut win = open_window(&app_state, cx).await;
+        let editor = win.open_edited("a.kt").await;
+        win.hide(&editor).await;
+        set_enabled(false, &mut win.cx);
+
+        let quit = win.close(CloseIntent::Quit);
+        assert_eq!(win.prompt().as_deref(), Some(HIDDEN_A));
+        win.cx.simulate_prompt_answer("Save");
+        assert!(quit.await.expect("the quit runs"));
+        assert_eq!(on_disk(&app_state, "a.kt").await, format!("// x\n{A}"));
     }
 
     #[gpui::test]
@@ -528,7 +751,7 @@ mod hidden_buffers {
             1
         );
 
-        // Turning buffers on then off leaves no hook behind.
+        // Turning buffers on then off leaves nothing hidden to ask about.
         set_enabled(true, &mut win.cx);
         set_enabled(false, &mut win.cx);
         assert!(
