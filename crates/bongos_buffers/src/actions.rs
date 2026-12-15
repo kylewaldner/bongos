@@ -1,5 +1,6 @@
-//! The scratch `buffer` actions. They are hidden from the command palette while
+//! The `buffer` actions. The scratch ones are hidden from the command palette while
 //! `scratch_buffers.enabled` is false, and each handler (see [`crate::commands`]) then only echoes.
+//! [`KillBuffer`] (see [`crate::kill`]) is always shown.
 
 use std::any::TypeId;
 
@@ -9,7 +10,7 @@ use gpui::{App, actions};
 use settings::{Settings as _, SettingsStore};
 use workspace::Workspace;
 
-use crate::{ScratchBuffersSettings, commands};
+use crate::{ScratchBuffersSettings, commands, kill};
 
 actions!(
     buffer,
@@ -24,6 +25,9 @@ actions!(
         KillScratch,
         /// Switches the buffer between read-only and editable.
         ToggleReadOnly,
+        /// Kills the active buffer: closes it in every window, after asking when that would lose
+        /// unsaved changes or a running process.
+        KillBuffer,
     ]
 );
 
@@ -40,6 +44,9 @@ pub const IGNORED: [&str; 4] = [
     "buffer::KillScratch",
     "buffer::ToggleReadOnly",
 ];
+
+/// The name of the kill action, which has no use for a prefix argument and is never hidden.
+pub const KILL_BUFFER: &str = "buffer::KillBuffer";
 
 /// Every scratch action, for hiding them from the command palette.
 pub fn action_types() -> Vec<TypeId> {
@@ -61,6 +68,7 @@ pub fn init(cx: &mut App) {
     for name in IGNORED {
         declare(cx, name, Meaning::Ignored);
     }
+    declare(cx, KILL_BUFFER, Meaning::Ignored);
     cx.observe_new(|workspace: &mut Workspace, _, _| register(workspace))
         .detach();
     sync_palette(cx);
@@ -81,6 +89,7 @@ fn sync_palette(cx: &mut App) {
 
 fn register(workspace: &mut Workspace) {
     commands::register(workspace);
+    kill::register(workspace);
 }
 
 #[cfg(test)]

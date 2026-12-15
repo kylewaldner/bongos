@@ -3,6 +3,8 @@
 
 use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 
+use bongos_buffers_core::live::{self, BufferKind};
+use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use bongos_minibuffer::{Candidate, ReadKeyView, Session, SessionHandle, Source};
 use bongos_window::test_support::split_center;
 use editor::Editor;
@@ -911,4 +913,141 @@ async fn closing_the_window_after_the_switcher_closed_releases_its_preview(
 ) {
     let (preview, _) = released_after_window_closes(true, true, cx).await;
     assert!(preview, "the preview is released");
+}
+
+/// The one clean view of a [`DocKind`] buffer.
+struct DocItem {
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<ItemEvent> for DocItem {}
+
+impl Focusable for DocItem {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DocItem {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl Item for DocItem {
+    type Event = ItemEvent;
+
+    fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
+        f(*event)
+    }
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        "Doc.kt".into()
+    }
+}
+
+/// A clean buffer of the live buffer registry.
+struct DocKind;
+
+impl BufferKind for DocKind {
+    fn kind_name(&self) -> &'static str {
+        "doc"
+    }
+
+    fn name(&self, _: &App) -> SharedString {
+        "Doc.kt".into()
+    }
+
+    fn major_mode(&self, _: &App) -> ModeName {
+        ModeName::new("doc-mode")
+    }
+
+    fn show_rule(&self) -> ShowRule {
+        ShowRule::Twice
+    }
+
+    fn new_view(
+        &self,
+        _: &Entity<Workspace>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<Box<dyn workspace::ItemHandle>> {
+        Some(Box::new(cx.new(|cx| DocItem {
+            focus_handle: cx.focus_handle(),
+        })))
+    }
+
+    fn kill_check(&self, _: &App) -> KillCheck {
+        KillCheck::Clean
+    }
+
+    fn kill(&self, _: &mut Window, _: &mut App) -> Task<anyhow::Result<()>> {
+        Task::ready(Ok(()))
+    }
+
+    fn has_live_process(&self, _: &App) -> bool {
+        false
+    }
+
+    fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
+        None
+    }
+}
+
+fn set_buffers_enabled(enabled: bool, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn ctrl_k_kills_a_live_buffer_through_the_registry_only_while_buffers_are_enabled(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx, _) = setup(cx).await;
+    let cx = &mut cx;
+    let asked = Rc::new(RefCell::new(Vec::<Vec<BufferId>>::new()));
+    cx.update(|_, cx| {
+        bongos_buffers_core::init(cx);
+        let asked = asked.clone();
+        live::set_kill_handler(
+            move |ids, _, _, _| {
+                asked.borrow_mut().push(ids);
+                Task::ready(Ok(()))
+            },
+            cx,
+        );
+    });
+    let kind: Rc<dyn BufferKind> = Rc::new(DocKind);
+    let id = cx
+        .update(|_, cx| live::register(kind, None, cx))
+        .expect("the registry is installed");
+    let pane = active_pane(&workspace, cx);
+    cx.update(|window, cx| live::show(id, &workspace, &pane, window, cx));
+    cx.run_until_parked();
+    assert_eq!(items(&pane, cx).len(), 1);
+
+    // Off: unchanged, the item closes and the registry's kill is never asked.
+    open_switcher(&workspace, cx);
+    answer("ctrl-k", cx);
+    assert_eq!(items(&pane, cx), []);
+    assert!(asked.borrow().is_empty());
+    assert!(cx.read(|cx| live::list(cx)).iter().any(|row| row.id == id));
+
+    // On: the registry kills it.
+    set_buffers_enabled(true, cx);
+    cx.update(|window, cx| live::show(id, &workspace, &pane, window, cx));
+    cx.run_until_parked();
+    let handle = open_switcher(&workspace, cx);
+    answer("ctrl-k", cx);
+    assert_eq!(*asked.borrow(), [vec![id]]);
+    assert!(
+        handle.is_open(),
+        "a buffer that asks nothing keeps the switcher"
+    );
 }

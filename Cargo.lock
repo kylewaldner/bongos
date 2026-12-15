@@ -3195,6 +3195,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "bongos_emacs",
  "bongos_isearch_model",
  "bongos_minibuffer",
@@ -3683,6 +3685,8 @@ name = "bongos_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers",
+ "bongos_buffers_core",
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_server_model",
