@@ -12,14 +12,18 @@ use parking_lot::Mutex;
 
 use crate::landing_tests::{Engine, Remote, TestTimer, new_task};
 use crate::pull_request::{
-    NewPullRequest, PullRequests, create_arguments, gh_failure, list_arguments, repository_of,
+    GhPullRequests, NewPullRequest, PullRequests, RequestState, create_arguments, gh_failure,
+    list_arguments, parse_request_state, repository_of, view_arguments,
 };
 
-/// The forge, in memory: it numbers the requests it opens.
+/// The forge, in memory: it numbers the requests it opens, and answers each request's state
+/// from `states` (open when not set).
 #[derive(Default)]
 struct FakePullRequests {
     opened: Mutex<Vec<NewPullRequest>>,
     next: AtomicU64,
+    states: Mutex<std::collections::BTreeMap<u64, RequestState>>,
+    asked: Mutex<Vec<u64>>,
 }
 
 impl PullRequests for FakePullRequests {
@@ -37,6 +41,17 @@ impl PullRequests for FakePullRequests {
             .position(|request| request.head == branch)
             .map(|index| 7 + index as u64);
         Box::pin(futures::future::ready(Ok(found)))
+    }
+
+    fn state(&self, number: u64) -> BoxFuture<'static, Result<RequestState, StateError>> {
+        self.asked.lock().push(number);
+        let state = self
+            .states
+            .lock()
+            .get(&number)
+            .cloned()
+            .unwrap_or(RequestState::Open);
+        Box::pin(futures::future::ready(Ok(state)))
     }
 }
 
@@ -210,6 +225,60 @@ async fn a_sent_change_stays_requested_while_the_adopted_main_lacks_its_commit(
     assert_eq!(engine.main().await, other, "the remote main is adopted");
     assert_eq!(engine.state_of(&copy), ChangeState::Requested);
     assert_eq!(landing_record(&engine.repo, &copy.change_id), None);
+    assert!(
+        forge.asked.lock().contains(&7),
+        "the forge is asked about the request"
+    );
+}
+
+#[gpui::test]
+async fn a_squash_merged_request_is_landed_when_the_forge_says_it_merged(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let forge = Arc::new(FakePullRequests::default());
+    let engine = open(&remote, &forge, cx).await;
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let number = sent_number(engine.land(&copy).await);
+
+    // The request is squash merged: the main gets a new commit, never the sent one.
+    let squashed = remote.commit(&[("documents/squashed.md", "squashed\n")], "squashed");
+    remote.push_main(&squashed);
+    forge.states.lock().insert(
+        number,
+        RequestState::Merged {
+            commit: Some(squashed.clone()),
+        },
+    );
+    engine.system.refresh().await.unwrap();
+    engine.system.adoption_settled().await;
+
+    assert_eq!(engine.main().await, squashed);
+    assert_eq!(engine.state_of(&copy), ChangeState::Landed);
+    assert!(landing_record(&engine.repo, &copy.change_id).is_some());
+}
+
+#[gpui::test]
+async fn a_request_closed_unmerged_stays_requested(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let forge = Arc::new(FakePullRequests::default());
+    let engine = open(&remote, &forge, cx).await;
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let number = sent_number(engine.land(&copy).await);
+    forge.states.lock().insert(number, RequestState::Closed);
+    engine.system.refresh().await.unwrap();
+    engine.system.adoption_settled().await;
+
+    assert_eq!(engine.state_of(&copy), ChangeState::Requested);
+    assert_eq!(landing_record(&engine.repo, &copy.change_id), None);
 }
 
 #[gpui::test]
@@ -374,5 +443,133 @@ fn a_network_failure_of_gh_is_an_unreachable_remote() {
     assert!(matches!(
         gh_failure("GraphQL: Resource not accessible by integration"),
         StateError::Denied(_)
+    ));
+}
+
+#[test]
+fn the_view_command_reads_the_merged_state() {
+    assert_eq!(
+        view_arguments("github.com/owner/name", 12),
+        [
+            "pr",
+            "view",
+            "12",
+            "--repo=github.com/owner/name",
+            "--json=state,mergedAt,mergeCommit"
+        ]
+    );
+}
+
+#[test]
+fn a_request_merged_by_any_method_reads_as_merged() {
+    // A merge commit, a squash and a rebase all answer `MERGED` with the commit on the base.
+    assert_eq!(
+        parse_request_state(
+            r#"{"mergeCommit":{"oid":"abc123"},"mergedAt":"2026-01-01T00:00:00Z","state":"MERGED"}"#
+        )
+        .unwrap(),
+        RequestState::Merged {
+            commit: Some("abc123".to_string())
+        }
+    );
+    // A merge time alone is a merge.
+    assert_eq!(
+        parse_request_state(r#"{"mergeCommit":null,"mergedAt":"2026-01-01T00:00:00Z"}"#).unwrap(),
+        RequestState::Merged { commit: None }
+    );
+    assert_eq!(
+        parse_request_state(r#"{"mergeCommit":null,"mergedAt":null,"state":"OPEN"}"#).unwrap(),
+        RequestState::Open
+    );
+    assert_eq!(
+        parse_request_state(r#"{"mergeCommit":null,"mergedAt":null,"state":"CLOSED"}"#).unwrap(),
+        RequestState::Closed
+    );
+    assert!(matches!(
+        parse_request_state("not json"),
+        Err(StateError::Denied(_))
+    ));
+}
+
+/// A fake `gh` in its own temporary directory: it writes its arguments, one per line, to
+/// `args` beside it, and prints `reply` (or prints `reply` on stderr and fails when `fails`).
+#[cfg(unix)]
+fn fake_gh(reply: &str, fails: bool) -> (tempfile::TempDir, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let reply_path = directory.path().join("reply");
+    std::fs::write(&reply_path, reply).unwrap();
+    let program = directory.path().join("gh");
+    let (stream, status) = if fails { (" >&2", 1) } else { ("", 0) };
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nhere=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$here/args\"\ncat \"$here/reply\"{stream}\nexit {status}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (directory, program)
+}
+
+#[cfg(unix)]
+fn gh_requests(directory: &tempfile::TempDir, program: std::path::PathBuf) -> GhPullRequests {
+    GhPullRequests::new(
+        directory.path().to_path_buf(),
+        "https://github.com/owner/name.git".to_string(),
+    )
+    .with_program(program)
+}
+
+#[cfg(unix)]
+fn recorded_arguments(directory: &tempfile::TempDir) -> Vec<String> {
+    std::fs::read_to_string(directory.path().join("args"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+// A squash-merged request: the real `gh` path builds the view command and reads it as merged.
+#[cfg(unix)]
+#[test]
+fn gh_reads_a_squash_merged_request_as_merged() {
+    let (directory, program) = fake_gh(
+        r#"{"mergeCommit":{"oid":"5a5a5a"},"mergedAt":"2026-01-01T00:00:00Z","state":"MERGED"}"#,
+        false,
+    );
+    let requests = gh_requests(&directory, program);
+    let state = futures::executor::block_on(requests.state(42)).unwrap();
+    assert_eq!(
+        state,
+        RequestState::Merged {
+            commit: Some("5a5a5a".to_string())
+        }
+    );
+    assert_eq!(
+        recorded_arguments(&directory),
+        view_arguments("github.com/owner/name", 42)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn gh_reads_an_open_request_and_a_failure() {
+    let (directory, program) = fake_gh(
+        r#"{"mergeCommit":null,"mergedAt":null,"state":"OPEN"}"#,
+        false,
+    );
+    let requests = gh_requests(&directory, program);
+    assert_eq!(
+        futures::executor::block_on(requests.state(3)).unwrap(),
+        RequestState::Open
+    );
+
+    let (directory, program) = fake_gh("could not resolve host: api.github.com", true);
+    let requests = gh_requests(&directory, program);
+    assert!(matches!(
+        futures::executor::block_on(requests.state(3)),
+        Err(StateError::RemoteUnreachable(_))
     ));
 }

@@ -446,6 +446,50 @@ fn a_lane_landing_during_the_split_waits_and_resumes_after_the_resolve() {
 }
 
 #[test]
+fn a_checkout_naming_a_remote_authority_records_its_main_as_verified_once() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project_with_hooks(&root, &StateApplyHooks::new());
+    assert_eq!(verified(&repo), None);
+
+    // Under the local authority a commit made outside landing stays an outside change.
+    outside_document(&repo, "note.md", "an edit made with git");
+    assert_eq!(block_on(repo.verify_main_when_unverified()).unwrap(), None);
+    assert_eq!(verified(&repo), None);
+
+    // A main that names a remote authority (a checkout of a handed-over project) is recorded.
+    let project = run_git(&repo, &["show", "main:definitions/project.toml"]);
+    let remote = block_on(outside_commit(
+        repo.git().clone(),
+        repo.location().repository.clone(),
+        vec![(
+            "definitions/project.toml".to_string(),
+            format!(
+                "{project}\n[authority]\nsystem = \"github\"\nhandoff = 1\n\
+                 remote = \"https://example.invalid/project.git\"\n"
+            ),
+        )],
+        "hand over to github".to_string(),
+    ));
+    assert!(matches!(
+        block_on(repo.check_master()).unwrap(),
+        MasterStatus::Outside(_)
+    ));
+    assert_eq!(
+        block_on(repo.verify_main_when_unverified()).unwrap(),
+        Some(remote.clone())
+    );
+    assert_eq!(verified(&repo).as_deref(), Some(remote.as_str()));
+    assert_eq!(repo.authority_record().unwrap().system, "github");
+    assert!(repo.outside_change().unwrap().is_none());
+    assert_eq!(block_on(repo.check_master()).unwrap(), MasterStatus::Clean);
+
+    // Recorded once: a later call leaves the verified commit alone.
+    outside_document(&repo, "later.md", "a later edit");
+    assert_eq!(block_on(repo.verify_main_when_unverified()).unwrap(), None);
+    assert_eq!(verified(&repo).as_deref(), Some(remote.as_str()));
+}
+
+#[test]
 fn an_outside_commit_before_the_first_landing_is_outside_not_adopted() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project_with_hooks(&root, &StateApplyHooks::new());

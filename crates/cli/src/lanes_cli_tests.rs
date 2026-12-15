@@ -1790,3 +1790,56 @@ fn wait_explain_prints_the_text_or_the_json() {
     let sent = json!({ "extension": { "namespace": "wait", "payload": { "verb": "explain", "item": "task:t1" } } });
     assert_eq!(fake.sent(), [sent.clone(), sent]);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_projects_include_the_engines_started_from_a_checkout() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path();
+    let location = |id: &str, folder: &str, project_state: &str| {
+        format!(
+            "[[project]]\nid = \"{id}\"\nfolder = \"{folder}\"\nrepository = \"{folder}\"\n\
+             working_copies = \"/w\"\nstate = \"{project_state}\"\nfiles = \"/f\"\n"
+        )
+    };
+    std::fs::write(
+        state.join("project-repositories.toml"),
+        location("p1", "/projects/one", "/state/one"),
+    )
+    .unwrap();
+    for (hex, id, folder) in [
+        ("aaaaaaaaaaaa", "p2", "/runner/checkout"),
+        ("bbbbbbbbbbbb", "p1", "/runner/again"),
+    ] {
+        let cache = state.join("engine-checkouts").join(hex);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join("project-repositories.toml"),
+            location(id, folder, &format!("/cache/{hex}/state")),
+        )
+        .unwrap();
+    }
+    let unreadable = state.join("engine-checkouts").join("cccccccccccc");
+    std::fs::create_dir_all(&unreadable).unwrap();
+    std::fs::write(unreadable.join("project-repositories.toml"), "not toml [").unwrap();
+
+    let projects = crate::lanes_cli::real::machine_projects(state).unwrap();
+
+    assert_eq!(
+        projects,
+        [
+            ProjectRef {
+                id: "p1".into(),
+                name: "one".into(),
+                folder: "/projects/one".into(),
+                state: "/state/one".into(),
+            },
+            ProjectRef {
+                id: "p2".into(),
+                name: "checkout".into(),
+                folder: "/runner/checkout".into(),
+                state: "/cache/aaaaaaaaaaaa/state".into(),
+            },
+        ]
+    );
+}

@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 /// The header of a delivered remote item, naming its record.
 pub const REMOTE_ID: &str = "remote-id";
+/// The header naming the project an item belongs to. Only items naming the project that
+/// publishes are published; an item with no project stays local.
+pub const PROJECT: &str = "project";
 /// The file of a published item that holds the item itself.
 pub const ITEM_FILE: &str = "item.md";
 /// The key of the publish marker in the authority's `kv` namespace.
@@ -53,6 +56,14 @@ fn remote_id(item: &Item) -> Option<&str> {
         .map(|(_, value)| value.as_str())
 }
 
+fn header<'a>(item: &'a Item, name: &str) -> Option<&'a str> {
+    item.extra
+        .iter()
+        .rev()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
 fn parsed(root: &Path, options: ScanOptions) -> io::Result<Vec<(String, Item)>> {
     let entries = maildir::scan_with(root, options)?;
     let results = ParseCache::new().parse(&entries);
@@ -63,11 +74,16 @@ fn parsed(root: &Path, options: ScanOptions) -> io::Result<Vec<(String, Item)>> 
         .collect())
 }
 
-/// The readable items of `new/` and `cur/` made on this machine (no `remote-id`), sorted by id.
-pub fn local_items(root: &Path) -> io::Result<Vec<LocalItem>> {
+/// The readable items of `new/` and `cur/` made on this machine (no `remote-id`) that belong to
+/// `project` (a `project` header naming it), sorted by id.
+pub fn local_items(root: &Path, project: &str) -> io::Result<Vec<LocalItem>> {
     Ok(parsed(root, ScanOptions::default())?
         .into_iter()
-        .filter(|(_, item)| remote_id(item).is_none() && item.body_loaded)
+        .filter(|(_, item)| {
+            remote_id(item).is_none()
+                && item.body_loaded
+                && header(item, PROJECT) == Some(project)
+        })
         .map(|(id, item)| LocalItem {
             machine_only: machine_only(&item),
             text: format::render(&item),

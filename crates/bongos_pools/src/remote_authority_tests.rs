@@ -20,6 +20,8 @@ use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
 use crate::remote_triggers::{RemoteTriggerMarks, TriggerMark, trigger_key};
 use crate::trigger_actions_tests::with_fixes;
 use crate::triggers_tests::{Bench, entry, file, hours, manual, nightly};
+use bongos_workflow::Refusal;
+use bongos_workflow::lifecycle::RefusalKind;
 
 fn store(remote: &Arc<FakeRemote>, name: &str) -> Arc<RemoteQueueStore> {
     let clock = Clock::new();
@@ -395,4 +397,203 @@ fn local_authority_due_trigger_fires_with_no_remote_mark(cx: &mut TestAppContext
     assert_eq!(bench.engine.requests().len(), 1);
     assert!(remote.body(&trigger_key("nightly").unwrap()).is_none());
     assert_eq!((remote.swaps(), remote.reads()), (0, 0));
+}
+
+fn consumer(action: &str) -> String {
+    file(&[entry(
+        "fixer",
+        "{ queue = \"fixes\", consume = true }",
+        action,
+        "",
+    )])
+}
+
+const FIX: &str = "{ workflow = \"fix\", inputs = { failing = \"item.test\" } }";
+
+/// A consumer of `fixes` on engine `desk`, its writer started, over the remote `remote`.
+fn consumer_bench(
+    action: &str,
+    remote: &Arc<FakeRemote>,
+    cx: &mut TestAppContext,
+) -> (Bench, crate::TriggerBook) {
+    let bench = Bench::new("p", &consumer(action), cx);
+    with_fixes(&bench);
+    bench.triggers.set_remote_queues(store(remote, "desk"));
+    let book = crate::trigger_settle_tests::start_writer(&bench.triggers, cx);
+    (bench, book)
+}
+
+fn evaluate(bench: &Bench, cx: &mut TestAppContext) {
+    cx.update(|cx| bench.triggers.evaluate_queues(cx));
+    cx.run_until_parked();
+}
+
+fn local_items(bench: &Bench) -> Vec<bongos_pools_model::Item> {
+    bench
+        .writer
+        .read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE)))
+        .unwrap()
+}
+
+fn started_run(bench: &Bench, index: usize) -> String {
+    bench.engine.requests()[index].run_id.clone().unwrap()
+}
+
+#[gpui::test]
+fn remote_authority_consumer_takes_each_remote_item_once_and_settles_it(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let laptop = store(&remote, "laptop");
+    let (bench, _book) = consumer_bench(FIX, &remote, cx);
+    futures::executor::block_on(laptop.enqueue("fixes", "id-1", text("older"), "kim")).unwrap();
+    // Another engine's consumer took the first item: this engine never takes it too.
+    futures::executor::block_on(laptop.take("fixes", ClaimBy::Trigger("fixer".into()), "far"))
+        .unwrap()
+        .unwrap();
+    futures::executor::block_on(laptop.enqueue("fixes", "id-2", text("parser::nested"), "kim"))
+        .unwrap();
+
+    evaluate(&bench, cx);
+
+    assert_eq!(bench.engine.requests().len(), 1);
+    let run = started_run(&bench, 0);
+    let record = remote_items(&remote).unwrap();
+    assert_eq!(record.items[0].holder, Some(engine("laptop")));
+    assert_eq!(record.items[1].holder, Some(engine("desk")));
+    assert_eq!(record.items[1].item.state, ItemState::Claimed);
+    assert_eq!(record.items[1].item.claim.as_ref().unwrap().run, run);
+    let local = local_items(&bench);
+    assert_eq!(local.len(), 1, "the claimed copy is kept to settle it");
+    assert_eq!(local[0].claim.as_ref().unwrap().run, run);
+
+    // A second evaluation takes nothing more: the run is live and the first item is held.
+    evaluate(&bench, cx);
+    assert_eq!(bench.engine.requests().len(), 1);
+
+    cx.update(|cx| bench.engine.change(&run, RunStatus::Succeeded, cx));
+    cx.run_until_parked();
+
+    let record = remote_items(&remote).unwrap();
+    assert_eq!(record.items[1].holder, None);
+    assert_eq!(record.items[1].item.state, ItemState::Done);
+    assert!(record.items[1].item.claim.is_none());
+    assert_eq!(record.items[0].holder, Some(engine("laptop")));
+    assert_eq!(local_items(&bench)[0].state, ItemState::Done);
+    assert_eq!(bench.engine.requests().len(), 1, "consumed exactly once");
+}
+
+#[gpui::test]
+fn remote_authority_consumer_cancelled_run_reopens_the_remote_item_and_takes_it_again(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let (bench, _book) = consumer_bench(FIX, &remote, cx);
+    futures::executor::block_on(store(&remote, "laptop").enqueue(
+        "fixes",
+        "id-1",
+        text("parser::nested"),
+        "kim",
+    ))
+    .unwrap();
+    evaluate(&bench, cx);
+    let run = started_run(&bench, 0);
+
+    cx.update(|cx| bench.engine.change(&run, RunStatus::Cancelled, cx));
+    cx.run_until_parked();
+
+    // Reopened on the remote with no attempt, and taken again by this engine for a new run.
+    assert_eq!(bench.engine.requests().len(), 2);
+    let next = started_run(&bench, 1);
+    assert_ne!(next, run);
+    let record = remote_items(&remote).unwrap();
+    assert_eq!(record.items[0].holder, Some(engine("desk")));
+    assert_eq!(record.items[0].item.attempts, 0);
+    assert_eq!(record.items[0].item.claim.as_ref().unwrap().run, next);
+}
+
+#[gpui::test]
+fn remote_authority_refused_consumer_start_reopens_the_remote_item(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let (bench, _book) = consumer_bench(FIX, &remote, cx);
+    *bench.engine.refuse.borrow_mut() = Some(Refusal::new(
+        RefusalKind::MissingInput,
+        "Input `target` is missing.",
+        "",
+    ));
+    futures::executor::block_on(store(&remote, "laptop").enqueue(
+        "fixes",
+        "id-1",
+        text("parser::nested"),
+        "kim",
+    ))
+    .unwrap();
+
+    evaluate(&bench, cx);
+
+    // Open on the remote for any engine; the refusal stays on this engine's copy, which skips it.
+    let record = remote_items(&remote).unwrap();
+    assert_eq!(record.items[0].holder, None);
+    assert_eq!(record.items[0].item.state, ItemState::Open);
+    assert!(record.items[0].item.refused.is_none());
+    assert!(local_items(&bench)[0].refused.is_some());
+    evaluate(&bench, cx);
+    assert_eq!(bench.engine.requests().len(), 1);
+}
+
+#[gpui::test]
+fn remote_authority_dispatcher_consumer_ends_the_remote_item_done(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let (bench, _book) = consumer_bench("{ dispatcher = {} }", &remote, cx);
+    futures::executor::block_on(store(&remote, "laptop").enqueue(
+        "fixes",
+        "id-1",
+        text("parser::nested"),
+        "kim",
+    ))
+    .unwrap();
+
+    evaluate(&bench, cx);
+
+    assert_eq!(bench.host.lanes_started.borrow().len(), 1);
+    let record = remote_items(&remote).unwrap();
+    assert_eq!(record.items[0].holder, None);
+    assert_eq!(record.items[0].item.state, ItemState::Done);
+    evaluate(&bench, cx);
+    assert_eq!(bench.host.lanes_started.borrow().len(), 1, "consumed once");
+}
+
+#[gpui::test]
+async fn remote_authority_reconcile_settles_the_remote_item(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let remote = Arc::new(FakeRemote::default());
+    let remotes = RemoteQueues::default();
+    let desk = store(&remote, "desk");
+    remotes.set("p", Some(desk.clone()));
+    desk.enqueue("fixes", "id-1", text("crates/a::b"), "kim")
+        .await
+        .unwrap();
+    // A take whose run never started: the writer died between the pick and the start.
+    let taken = desk
+        .take("fixes", ClaimBy::Lane("build-1".into()), "never-started")
+        .await
+        .unwrap()
+        .unwrap();
+    bench
+        .writer
+        .transact(|tx| {
+            tx.kv(QUEUES_NAMESPACE)
+                .put(&taken.key(), toml::Value::try_from(&taken)?)
+        })
+        .unwrap();
+    let pulls = QueuePulls::new(book, clock()).with_remotes(remotes);
+
+    let reconciled = cx
+        .update(|cx| pulls.reconcile_claims("p", &bench.writer, bench.engine.as_ref(), cx))
+        .unwrap();
+
+    assert_eq!(reconciled.reopened, [taken.seq]);
+    let record = remote_items(&remote).unwrap();
+    assert_eq!(record.items[0].holder, None);
+    assert_eq!(record.items[0].item.state, ItemState::Open);
+    assert!(record.items[0].item.claim.is_none());
 }

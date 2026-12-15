@@ -212,6 +212,8 @@ impl Dispatcher {
                     // No pass runs any more, so nothing would withdraw the published asks.
                     publish_asks(&self.0.config.project, Vec::new(), cx);
                     self.forget_pick_reasons(cx);
+                    // Nor release a claim: a clean stop gives every remote claim up now.
+                    self.release_every_claim(cx);
                 }
                 ended
             }

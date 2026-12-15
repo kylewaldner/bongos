@@ -1809,13 +1809,15 @@ impl ProjectRepo {
     }
 
     /// Marks landed every requested change sent as a pull request whose sent commit the verified
-    /// commit holds, and answers their ids. Run after the remote main was adopted, so this is a
-    /// local check: the change lands once this machine's verified main holds it. Each is recorded
+    /// commit holds, or whose request the forge reports merged (a squash or rebase merge puts
+    /// other commits on main), and answers their ids. Run after the remote main was adopted, so
+    /// the ancestry is a local check: the change lands once this machine's verified main holds
+    /// it, and the forge is asked only about the requests it does not hold. Each is recorded
     /// as a landing made here is ([`record_landed`]): its staged state applied, its move's step 8,
     /// and its `landings` record with the approval the landing judged when it sent the request.
     /// A landing that sends no requests marks nothing.
     pub async fn mark_requests_landed(&self) -> Result<Vec<String>> {
-        let Some((remote, _)) = self.remote_landing() else {
+        let Some((remote, token)) = self.remote_landing() else {
             return Ok(Vec::new());
         };
         if !remote.sends_requests() {
@@ -1847,6 +1849,7 @@ impl ProjectRepo {
                 .git
                 .is_ancestor(repository, &sent.commit, &verified)
                 .await
+                && !self.forge_reports_merged(&*remote, &token, &row.change_id, sent.number).await
             {
                 continue;
             }
@@ -1863,6 +1866,28 @@ impl ProjectRepo {
             }
         }
         Ok(marked)
+    }
+
+    /// Whether the forge reports the request `number` of `change_id` merged: a squash or
+    /// rebase merge leaves the sent commit off main, so its ancestry cannot tell. A request not
+    /// opened yet, or a forge that cannot answer now (logged), is not merged.
+    async fn forge_reports_merged(
+        &self,
+        remote: &dyn RemoteLanding,
+        token: &RemoteMain,
+        change_id: &str,
+        number: Option<u64>,
+    ) -> bool {
+        let Some(number) = number else {
+            return false;
+        };
+        match remote.request_merged(token, number).await {
+            Ok(merged) => merged,
+            Err(error) => {
+                log::warn!("{change_id}: asking whether pull request #{number} merged: {error}");
+                false
+            }
+        }
     }
 
     /// Records `row`, sent as the request `sent`, landed: the state transaction a landing made

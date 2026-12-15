@@ -264,7 +264,7 @@ pub(crate) struct FakeEngine {
     pub(crate) unloaded: RefCell<BTreeSet<String>>,
     limits: BTreeMap<String, u32>,
     /// The next job start is refused with this.
-    refuse: RefCell<Option<Refusal>>,
+    pub(crate) refuse: RefCell<Option<Refusal>>,
     observers: RefCell<Vec<Rc<Observer>>>,
     /// Every end of the dispatcher's run.
     ends: RefCell<Vec<(String, RunEnd, String)>>,
@@ -1181,6 +1181,27 @@ async fn an_environment_refusal_leaves_the_lane_waiting(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert_eq!(harness.engine.job_tasks(), ["a", "a"]);
     assert_eq!(harness.lane("build", 1).state, LaneState::Running);
+}
+
+// A project held back (restored, or its remote out of reach) leaves the lane waiting, not halted.
+#[gpui::test]
+async fn a_held_project_leaves_the_lane_waiting(cx: &mut TestAppContext) {
+    let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+    *harness.engine.refuse.borrow_mut() = Some(Refusal::new(
+        RefusalKind::Held,
+        "This project is being restored, so no workflow work starts in it.",
+        "Try again when the restore is over.",
+    ));
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Waiting);
+    assert!(matches!(lane.reason, Some(WaitReason::Environment(_))));
+    assert_eq!(
+        harness.state().owners[&TaskId::new("a")].state,
+        OwnerState::Active
+    );
 }
 
 // Any other refusal halts the lane and its task with the refusal's text.

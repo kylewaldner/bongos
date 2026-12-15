@@ -2,7 +2,7 @@ use super::*;
 use bongos_authority::cache::{Cache, CacheConfig};
 use bongos_authority::store::{RecordFile, RemoteConfig, RemoteStore, write_record_commit};
 use bongos_inbox_model::format::{self, Item};
-use bongos_inbox_model::remote::{REMOTE_ID, note_file};
+use bongos_inbox_model::remote::{PROJECT, REMOTE_ID, note_file};
 use bongos_project_repo::{
     AuthoritySettings, Fresh, Git, Identity, LedgerAppend, LocalAuthority, Location, ProjectRepo,
     RefSwap, StateApplyHooks, StateError, StateStore, Swapped, Versioned,
@@ -171,6 +171,7 @@ impl Machine {
     ) -> RemoteInbox {
         RemoteInbox::new(RemoteInboxConfig {
             root: self.root(),
+            project: self.location.id.clone(),
             state: state.clone(),
             writer: self.writer.clone(),
             machine: EngineId::new(name).unwrap(),
@@ -183,7 +184,14 @@ impl Machine {
 
     /// Delivers an item with `target` and answers its id.
     fn add(&self, target: Option<&str>) -> String {
-        let path = maildir::deliver(&self.root(), &item(target)).unwrap();
+        self.add_for(&self.location.id, target)
+    }
+
+    /// Delivers an item of `project` with `target` and answers its id.
+    fn add_for(&self, project: &str, target: Option<&str>) -> String {
+        let mut item = item(target);
+        item.extra.push((PROJECT.to_string(), project.to_string()));
+        let path = maildir::deliver(&self.root(), &item).unwrap();
         path.file_name().unwrap().to_str().unwrap().to_string()
     }
 
@@ -248,6 +256,21 @@ async fn an_empty_maildir_publishes_nothing_and_marks_completion(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn another_projects_item_is_not_published(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let own = machine.add(None);
+    let other = machine.add_for("project-2", None);
+    let inbox = machine.inbox("pc-a", 1, &state, cx);
+
+    let published = inbox.publish().await.unwrap();
+    assert_eq!(published.published, [own.as_str()]);
+    assert!(published.complete);
+    assert!(state.body(&inbox_key(&other)).is_none());
+    assert!(!inbox.marker().unwrap().items.contains(&other));
+}
+
+#[gpui::test]
 async fn a_failed_publish_stays_local_and_unmarked_until_the_next_try(cx: &mut TestAppContext) {
     let state = Arc::new(FakeState::default());
     let machine = Machine::new();
@@ -261,7 +284,7 @@ async fn a_failed_publish_stays_local_and_unmarked_until_the_next_try(cx: &mut T
     let marker = inbox.marker().unwrap();
     assert!(marker.items.is_empty() && !marker.complete);
     assert_eq!(state.body(&inbox_key(&id)), None);
-    assert_eq!(remote::local_items(&machine.root()).unwrap().len(), 1);
+    assert_eq!(remote::local_items(&machine.root(), &machine.location.id).unwrap().len(), 1);
 
     let second = inbox.publish().await.unwrap();
     assert_eq!(second.published, [id.as_str()]);
@@ -359,7 +382,7 @@ async fn machine_only_items_stay_local_and_are_never_published(cx: &mut TestAppC
     let process_item = machine.add(Some("pid:4242"));
     let inbox = machine.inbox("pc-a", 1, &state, cx);
 
-    let local = remote::local_items(&machine.root()).unwrap();
+    let local = remote::local_items(&machine.root(), &machine.location.id).unwrap();
     assert!(local.iter().all(|item| item.machine_only));
     let published = inbox.publish().await.unwrap();
     assert!(published.published.is_empty() && published.complete);

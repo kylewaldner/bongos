@@ -526,50 +526,173 @@ fn engine_refusal(run: &str, run_dir: &Path, cx: &App) -> Option<String> {
     refusal(system.as_ref(), &log, run, Utc::now())
 }
 
-/// The release of `run` for the person at a window, when it is halted here for an approval:
-/// under a remote authority a lane's task ref is swapped once ([`TaskRef`]); then the run is
-/// resumed, its open gates approved and its blocked steps let go on, as the person.
+/// The release of `run` for the person at a window, when it is halted for an approval. The
+/// engine that holds the run releases it: this process's when it writes the run's project
+/// ([`Releaser::Window`]), else the peer engine host of the project, sent the person's name as
+/// `wait` `ReleaseDeferred` and believed there only from a verified window ([`Releaser::Peer`]).
 fn release_from_window(
     run: &RunId,
     person: PersonAtKeyboard,
     cx: &mut App,
 ) -> Option<Task<Result<()>>> {
-    let engine = cx.try_global::<WorkflowEngine>()?.clone();
-    let log = log_of(&engine, run)?;
-    if !log.path().exists() {
-        return None;
-    }
-    let system = system_of(&repo_of_run(&engine, run, cx)?, cx)?;
-    if !halted_for_approval(system.as_ref(), &log) {
-        return None;
-    }
-    let (task, lane) = {
-        let lifecycle = engine.lifecycle();
-        let record = lifecycle.record(run)?;
-        (record.task_id.clone(), record.lane.is_some())
-    };
-    // Only a lane's task holds a ref on the shared state (its claim).
-    let shared = match system.shared() {
-        SharedWrites::Remote(state) if lane && !task.is_empty() => Some(state),
-        _ => None,
-    };
     let mut context = WorkContext::at_keyboard(person);
     let name = context.by.clone();
+    if let Some(access) = peer_access_of(run, cx) {
+        return Some(release_at_peer(&access, run, &name, cx));
+    }
+    let prepared = PreparedRelease::here(run, cx)?;
     let person = context.take_attestation()?;
-    let run = run.clone();
-    Some(cx.spawn(async move |cx| {
-        let task_ref = shared
-            .as_deref()
-            .map(|state| TaskRef { state, task: &task });
-        let releaser = Releaser::Window {
-            person,
-            name: name.clone(),
+    let releaser = Releaser::Window {
+        person,
+        name: name.clone(),
+    };
+    Some(prepared.release(releaser, name, cx))
+}
+
+/// The access of the engine host that holds `run`'s project when it is another process's (this
+/// window does not write the project), so a release made here would never reach the run.
+fn peer_access_of(run: &str, cx: &App) -> Option<bongos_engine_host::EngineAccess> {
+    let project = cx
+        .try_global::<WorkflowEngine>()
+        .and_then(|engine| engine.run_project_id(run));
+    let access = match project {
+        Some(project) => bongos_engine_host::EngineAccesses::get(&project, cx),
+        None => bongos_engine_host::EngineAccesses::only(cx),
+    }?;
+    (!access.is_local()).then_some(access)
+}
+
+/// Sends the release of `run` for the person `name` at this window to the engine host of
+/// `access`, which releases it as a [`Releaser::Peer`] ([`release_for_peer`]).
+fn release_at_peer(
+    access: &bongos_engine_host::EngineAccess,
+    run: &str,
+    name: &str,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let command = crate::wait_command::WaitCommand::ReleaseDeferred {
+        run: run.to_string(),
+        person: Some(name.to_string()),
+    };
+    let sending = crate::wait_command::send(access, &command, cx);
+    cx.spawn(async move |_| sending.await.map(|_| ()))
+}
+
+/// The releaser of a release a peer of the project's socket sent for the person it names: a
+/// [`Releaser::Peer`] with the identity the host read at accept (so [`release`] believes it only
+/// from a verified window), or [`Releaser::Headless`] when it names nobody.
+pub fn peer_releaser(peer: &PeerIdentity, person: Option<&str>) -> (Releaser, String) {
+    match person.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => (
+            Releaser::Peer {
+                identity: peer.clone(),
+                name: name.to_string(),
+            },
+            name.to_string(),
+        ),
+        None => (Releaser::Headless, String::new()),
+    }
+}
+
+/// What the host answers a release a peer sent once the run goes on.
+pub const RELEASED_TEXT: &str = "Approved; the run goes on";
+
+/// The host's side of `wait` `ReleaseDeferred`: releases `run`, halted in this process's engine
+/// for an approval, for the person `peer` names ([`peer_releaser`]). A run not so halted is
+/// approved as the workflow command's `approve` would, with the peer's attestation.
+pub fn release_for_peer(
+    run: &str,
+    person: Option<&str>,
+    peer: &PeerIdentity,
+    cx: &mut App,
+) -> Task<Result<String>> {
+    let Some(prepared) = PreparedRelease::here(&run.to_string(), cx) else {
+        let payload = bongos_workflow::WorkflowPayload {
+            run: Some(run.to_string()),
+            ..Default::default()
         };
-        release(releaser, task_ref, &log, &run, Utc::now(), |run| {
-            cx.update(|cx| go_on(&engine, run, &name, cx))
+        return Task::ready(
+            bongos_workflow::execute(
+                bongos_workflow::WorkflowVerb::Approve,
+                payload,
+                peer.may_attest_person(),
+                cx,
+            )
+            .map_err(|message| anyhow!(message)),
+        );
+    };
+    let (releaser, name) = peer_releaser(peer, person);
+    let released = prepared.release(releaser, name, cx);
+    cx.spawn(async move |_| {
+        released.await?;
+        Ok(RELEASED_TEXT.to_string())
+    })
+}
+
+/// A release of a run halted in this process's engine for an approval, before its releaser is
+/// known.
+struct PreparedRelease {
+    engine: WorkflowEngine,
+    log: DeferredLog,
+    run: RunId,
+    task: String,
+    /// The shared state of a lane's task, whose ref the release swaps once.
+    shared: Option<Arc<dyn SharedState>>,
+}
+
+impl PreparedRelease {
+    /// The release of `run` in this process's engine: `None` when the run is not halted here for
+    /// an approval.
+    fn here(run: &RunId, cx: &App) -> Option<PreparedRelease> {
+        let engine = cx.try_global::<WorkflowEngine>()?.clone();
+        let log = log_of(&engine, run)?;
+        if !log.path().exists() {
+            return None;
+        }
+        let system = system_of(&repo_of_run(&engine, run, cx)?, cx)?;
+        if !halted_for_approval(system.as_ref(), &log) {
+            return None;
+        }
+        let (task, lane) = {
+            let lifecycle = engine.lifecycle();
+            let record = lifecycle.record(run)?;
+            (record.task_id.clone(), record.lane.is_some())
+        };
+        // Only a lane's task holds a ref on the shared state (its claim).
+        let shared = match system.shared() {
+            SharedWrites::Remote(state) if lane && !task.is_empty() => Some(state),
+            _ => None,
+        };
+        Some(PreparedRelease {
+            engine,
+            log,
+            run: run.clone(),
+            task,
+            shared,
         })
-        .await
-    }))
+    }
+
+    /// Releases the run for `releaser` (the person `name`): under a remote authority a lane's
+    /// task ref is swapped once ([`TaskRef`]); then the run is resumed, its open gates approved
+    /// and its blocked steps let go on, as the person.
+    fn release(self, releaser: Releaser, name: String, cx: &mut App) -> Task<Result<()>> {
+        let PreparedRelease {
+            engine,
+            log,
+            run,
+            task,
+            shared,
+        } = self;
+        cx.spawn(async move |cx| {
+            let task_ref = shared
+                .as_deref()
+                .map(|state| TaskRef { state, task: &task });
+            release(releaser, task_ref, &log, &run, Utc::now(), |run| {
+                cx.update(|cx| go_on(&engine, run, &name, cx))
+            })
+            .await
+        })
+    }
 }
 
 /// Lets the released `run` go on in `engine`, as `by`: resumes it when halted, approves its open

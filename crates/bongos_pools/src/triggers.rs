@@ -1373,7 +1373,7 @@ impl Triggers {
         *self.0.remote_queues.borrow_mut() = Some(store);
     }
 
-    fn remote_queues(&self) -> Option<Arc<crate::remote_queues::RemoteQueueStore>> {
+    pub(crate) fn remote_queues(&self) -> Option<Arc<crate::remote_queues::RemoteQueueStore>> {
         self.0.remote_queues.borrow().clone()
     }
 
@@ -1607,7 +1607,7 @@ impl Triggers {
                 .then_some(MarkerEnd::Started));
         }
         let zone = self.0.parts.zone;
-        writer.transact(|tx| {
+        let handed_back = writer.transact(|tx| {
             let Some(mut record) = get_record(tx, name)? else {
                 return Ok(None);
             };
@@ -1617,8 +1617,17 @@ impl Triggers {
             let what = hand_back(&mut record, &marker, zone);
             let reopened = crate::queues::reopen_trigger_claims(tx, name, run)?;
             put_record(tx, name, &record)?;
-            Ok(Some(MarkerEnd::HandedBack { what, reopened }))
-        })
+            Ok(Some((what, reopened)))
+        })?;
+        let Some((what, reopened)) = handed_back else {
+            return Ok(None);
+        };
+        // Under a remote authority the items reopen there too, for any engine to take.
+        crate::queues::settle_remote_copies(self.remote_queues().as_deref(), &reopened);
+        Ok(Some(MarkerEnd::HandedBack {
+            what,
+            reopened: reopened.iter().map(|item| item.seq).collect(),
+        }))
     }
 
     /// The firings' part of a handover drain (D13 "Release"), called once the trigger and timer
@@ -1867,7 +1876,8 @@ impl Triggers {
     /// only once that run is over and a copying trigger copies one item at a time; else the item
     /// `take` names, the run id reserved and the marker set, as any claim. A consumer's item is
     /// claimed for the reserved run in this transaction (no duplicate check: the item's own claim
-    /// keeps it from being taken twice, and a reopened item is taken again). A copying trigger's
+    /// keeps it from being taken twice, and a reopened item is taken again); under a remote
+    /// authority it is taken on the remote first, and its claimed copy kept here. A copying trigger's
     /// key is the item id, and it moves `copied_through` to the item; its first evaluation only
     /// records the queue's last item, so it copies the items pushed from then on.
     #[allow(clippy::too_many_arguments)]
@@ -1949,9 +1959,17 @@ impl Triggers {
                     .map(|queues| queues.book.queues(self.project()))
                     .unwrap_or_default();
                 let master = writer.definitions();
-                let Some(item) =
-                    crate::queues::claim_for_trigger(tx, queue, &queues, &master, name, &run, now)?
-                else {
+                // Under a remote authority the item is taken there, so it is consumed once
+                // whichever engine fires; its claimed copy here settles it back.
+                let claimed = match self.remote_queues() {
+                    Some(store) => crate::queues::claim_remote_for_trigger(
+                        tx, &store, queue, &queues, &master, name, &run,
+                    )?,
+                    None => crate::queues::claim_for_trigger(
+                        tx, queue, &queues, &master, name, &run, now,
+                    )?,
+                };
+                let Some(item) = claimed else {
                     return Ok(Claim::Nothing);
                 };
                 FiredItem {
@@ -2029,11 +2047,14 @@ impl Triggers {
                 .filter(|fired| fired.consumed)
                 .map(|fired| fired.item.id.clone());
             let now = queues.as_ref().map(|queues| (queues.now)());
+            // The consumer's item `reopen` settled locally, for the remote's settle.
+            let settled: RefCell<Option<bongos_pools_model::Item>> = RefCell::new(None);
             // A consumer's item, in the transaction that records the firing: it stays with a
             // started run (whose end settles it), is consumed by an action done with no run
             // (`push`, `dispatcher`), and goes back to the queue, with the refusal, when the
             // firing ends with nothing done.
             let reopen = |tx: &mut StateTx, result: &FiringResult| -> Result<()> {
+                settled.replace(None);
                 let (Some(item), Some(now)) = (&consumed, &now) else {
                     return Ok(());
                 };
@@ -2041,22 +2062,37 @@ impl Triggers {
                     FiringResult::Started { .. } => return Ok(()),
                     FiringResult::Skipped { why } | FiringResult::Failed { why } => why.clone(),
                     FiringResult::Pushed { .. } | FiringResult::StartedDispatcher => {
-                        return crate::queues::consume_trigger_claim(tx, item, &reserved, now)
-                            .map(|_| ());
+                        let ended = crate::queues::consume_trigger_claim(tx, item, &reserved, now)?;
+                        settled.replace(ended);
+                        return Ok(());
                     }
                 };
                 let workflow = match &decl.action {
                     Action::Workflow { workflow, .. } => Some(workflow.clone()),
                     _ => None,
                 };
-                crate::queues::refuse_trigger_claim(tx, item, &reserved, &why, workflow, now)
-                    .map(|_| ())
+                let reopened =
+                    crate::queues::refuse_trigger_claim(tx, item, &reserved, &why, workflow, now)?;
+                settled.replace(reopened);
+                Ok(())
+            };
+            // Under a remote authority, the item `reopen` settled in a firing just recorded
+            // (`recorded`) is settled on the remote too: consumed there once, or open again.
+            let settle_remote = |recorded: bool| {
+                let item = settled.take().filter(|_| recorded);
+                let store = remote_queues.clone();
+                async move {
+                    crate::queues::settle_remote_copy(store.as_deref(), item.as_ref()).await;
+                }
             };
             if let Some(failed) = refused {
-                settler.settle_with(&decl.name, &reserved, |tx| {
-                    reopen(tx, &failed)?;
-                    Ok(failed)
-                });
+                let recorded = settler
+                    .settle_with(&decl.name, &reserved, |tx| {
+                        reopen(tx, &failed)?;
+                        Ok(failed)
+                    })
+                    .is_some();
+                settle_remote(recorded).await;
                 finish();
                 return;
             }
@@ -2088,10 +2124,13 @@ impl Triggers {
                             Err(refusal) => refusal_result(&refusal, engine.as_ref(), &workflow),
                         },
                     };
-                    settler.settle_with(&decl.name, &reserved, |tx| {
-                        reopen(tx, &result)?;
-                        Ok(result)
-                    });
+                    let recorded = settler
+                        .settle_with(&decl.name, &reserved, |tx| {
+                            reopen(tx, &result)?;
+                            Ok(result)
+                        })
+                        .is_some();
+                    settle_remote(recorded).await;
                 }
                 Action::Push { queue, fields } => {
                     let by = format!("trigger {}", decl.name);
@@ -2117,30 +2156,36 @@ impl Triggers {
                     });
                     let fail = |why: String| {
                         let failed = FiringResult::Failed { why };
-                        settler.settle_with(&decl.name, &reserved, |tx| {
-                            reopen(tx, &failed)?;
-                            Ok(failed)
-                        });
+                        let recorded = settler
+                            .settle_with(&decl.name, &reserved, |tx| {
+                                reopen(tx, &failed)?;
+                                Ok(failed)
+                            })
+                            .is_some();
+                        settle_remote(recorded)
                     };
                     match (checked, &remote_queues) {
-                        (Err(why), _) => fail(why),
+                        (Err(why), _) => fail(why).await,
                         // Under a remote authority the item is pushed onto the remote queue, and
                         // the firing recorded once that push is written.
                         (Ok((fields, _)), Some(store)) => {
                             let id = bongos_work_model::new_id();
                             match store.enqueue_with(queue, &id, fields, None, &by).await {
                                 Err(error) => {
-                                    fail(format!("pushing onto {queue} failed: {error:#}"))
+                                    fail(format!("pushing onto {queue} failed: {error:#}")).await
                                 }
                                 Ok(item) => {
                                     let pushed = FiringResult::Pushed {
                                         queue: queue.clone(),
                                         item: item.seq,
                                     };
-                                    settler.settle_with(&decl.name, &reserved, |tx| {
-                                        reopen(tx, &pushed)?;
-                                        Ok(pushed)
-                                    });
+                                    let recorded = settler
+                                        .settle_with(&decl.name, &reserved, |tx| {
+                                            reopen(tx, &pushed)?;
+                                            Ok(pushed)
+                                        })
+                                        .is_some();
+                                    settle_remote(recorded).await;
                                 }
                             }
                         }
@@ -2158,7 +2203,7 @@ impl Triggers {
                             if pushed.is_none() {
                                 // The push's transaction failed: nothing was written; the
                                 // firing is recorded failed, once.
-                                fail(format!("pushing onto {queue} failed"));
+                                fail(format!("pushing onto {queue} failed")).await;
                             }
                         }
                     }
@@ -2174,6 +2219,7 @@ impl Triggers {
                     // Off the starts in flight before the start, which may hand the writer
                     // over: the drain neither waits for this task nor finds its marker.
                     finish();
+                    settle_remote(recorded).await;
                     if !recorded {
                         return;
                     }

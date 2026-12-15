@@ -1005,8 +1005,9 @@ fn is_adoption(owner: &toml::Value, target: u64) -> bool {
 
 /// The owner record of this machine's lanes for the claim `body` of task `task`: the claim's
 /// lane holds it, stopped, so no other lane takes it and a person or the dispatcher goes on with
-/// it on this machine. A record with no lane was released by its engine: prepared work is kept
-/// as a prepared owner (with its commit) any lane may take, and anything else adopts nothing.
+/// it on this machine. A record with no lane was released by its engine: prepared work, and
+/// stopped or halted work with a prepared commit, is kept with no lane (and its commit) for a
+/// lane to take over, and anything else adopts nothing.
 fn adopted_owner(
     task: &str,
     body: &str,
@@ -1040,24 +1041,33 @@ fn adopted_owner(
 }
 
 /// The owner record for a released claim `claim` (one with no lane): a prepared owner with its
-/// commit when the work was prepared, otherwise `None`.
+/// commit when the work was prepared, a stopped or halted owner with no lane when the work was
+/// stopped or halted at a prepared commit (the lane that takes it over goes on from that commit),
+/// otherwise `None`.
 fn released_owner(claim: &toml::Table, target: u64, now: DateTime<Utc>) -> Option<toml::Table> {
-    if claim.get("state").and_then(toml::Value::as_str) != Some("prepared") {
+    let state = claim.get("state").and_then(toml::Value::as_str)?;
+    let commit = claim.get("prepared_commit");
+    let kept = match state {
+        "prepared" => true,
+        "stopped" | "halted" => commit.is_some(),
+        _ => false,
+    };
+    if !kept {
         return None;
     }
     let mut owner = toml::Table::from_iter([
-        ("state".to_string(), toml::Value::from("prepared")),
+        ("state".to_string(), toml::Value::from(state)),
         ("since".to_string(), toml::Value::from(now.to_rfc3339())),
         ("by".to_string(), toml::Value::from("system")),
         (
             "reason".to_string(),
             toml::Value::from(format!(
-                "prepared under github and released; {}",
+                "{state} under github and released; {}",
                 adoption_mark(target)
             )),
         ),
     ]);
-    if let Some(commit) = claim.get("prepared_commit") {
+    if let Some(commit) = commit {
         owner.insert("prepared_commit".to_string(), commit.clone());
     }
     Some(owner)

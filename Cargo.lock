@@ -2236,6 +2236,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_approvals_model",
+ "bongos_lanes_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_work_model",
@@ -2246,6 +2247,7 @@ dependencies = [
  "log",
  "parking_lot",
  "serde",
+ "serde_json",
  "settings",
  "tempfile",
  "toml 0.8.23",

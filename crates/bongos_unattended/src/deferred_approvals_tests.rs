@@ -25,7 +25,7 @@ use tempfile::TempDir;
 use crate::deferred_approvals::{
     APPROVALS_DEFERRED, DeferredLog, LogEntry, NOT_HALTED, RELEASED_ELSEWHERE, RELEASES_KEY,
     Releaser, Restored, RunHalts, TASK_REF_MISSING, TaskRef, attention, defer_run, deferred,
-    halted_for_approval, on_change, refusal, release, restore,
+    halted_for_approval, on_change, peer_releaser, refusal, release, restore,
 };
 
 /// The local system, except for whether approvals are given here.
@@ -486,6 +486,72 @@ fn a_verified_peer_window_releases_a_halted_task() {
             |entry| matches!(entry, LogEntry::Released { by, .. } if by == "ben")
         ),
         1
+    );
+}
+
+/// The identity the host reads at accept for a peer that says it is `client`. Both ends are this
+/// test process, so the peer runs this executable.
+fn identity(client: ClientKind) -> bongos_project_repo::PeerIdentity {
+    let (host, _client) = UnixStream::pair().unwrap();
+    peer_identity(&host, client).unwrap()
+}
+
+// The host's `wait` `ReleaseDeferred` builds its releaser from the peer it accepted: a verified
+// window naming a person releases the halted task as that person; the command line, or a window
+// naming nobody, is refused and the run stays halted.
+#[test]
+fn a_release_sent_by_a_peer_window_releases_through_the_hosts_releaser() {
+    let dir = TempDir::new().unwrap();
+    let mut halts = FakeHalts::default();
+    let log = halted_run(&dir, "r1", &mut halts);
+
+    for (client, person) in [
+        (ClientKind::Cli, Some("ana")),
+        (ClientKind::Window, None),
+        (ClientKind::Window, Some("  ")),
+    ] {
+        let (releaser, _) = peer_releaser(&identity(client), person);
+        let refused =
+            futures::executor::block_on(release(releaser, None, &log, "r1", at(), |run| {
+                halts.resume(run)
+            }))
+            .unwrap_err();
+        assert_eq!(refused.to_string(), APPROVALS_DEFERRED);
+        assert!(halts.is_halted("r1"));
+    }
+
+    let (releaser, name) = peer_releaser(&identity(ClientKind::Window), Some(" ben "));
+    assert!(matches!(releaser, Releaser::Peer { .. }));
+    assert_eq!(name, "ben");
+    futures::executor::block_on(release(releaser, None, &log, "r1", at(), |run| {
+        halts.resume(run)
+    }))
+    .unwrap();
+    assert_eq!(halts.resumes, ["r1"]);
+    assert_eq!(
+        count(
+            &log,
+            |entry| matches!(entry, LogEntry::Released { by, .. } if by == "ben")
+        ),
+        1
+    );
+}
+
+// A client window's release travels to the writer as `wait` `ReleaseDeferred` with the person.
+#[test]
+fn a_release_deferred_command_carries_the_run_and_the_person() {
+    let command = crate::wait_command::WaitCommand::ReleaseDeferred {
+        run: "r1".to_string(),
+        person: Some("ben".to_string()),
+    };
+    let payload = command.payload();
+    assert_eq!(
+        payload,
+        serde_json::json!({ "verb": "release_deferred", "run": "r1", "person": "ben" })
+    );
+    assert_eq!(
+        serde_json::from_value::<crate::wait_command::WaitCommand>(payload).unwrap(),
+        command
     );
 }
 

@@ -17,6 +17,12 @@ fn item(target: Option<&str>) -> Item {
     }
 }
 
+fn of(project: &str, target: Option<&str>) -> Item {
+    let mut item = item(target);
+    item.extra.push((PROJECT.to_string(), project.to_string()));
+    item
+}
+
 fn maildir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     maildir::ensure_layout(dir.path()).unwrap();
@@ -45,12 +51,14 @@ fn paths_and_processes_of_this_machine_are_machine_only() {
 #[test]
 fn local_items_skip_delivered_remote_items_and_flag_machine_only() {
     let dir = maildir();
-    let shared = maildir::deliver(dir.path(), &item(Some("task:t1"))).unwrap();
-    maildir::deliver(dir.path(), &item(Some("/etc/hosts"))).unwrap();
+    let shared = maildir::deliver(dir.path(), &of("p1", Some("task:t1"))).unwrap();
+    maildir::deliver(dir.path(), &of("p1", Some("/etc/hosts"))).unwrap();
+    maildir::deliver(dir.path(), &of("p2", None)).unwrap();
+    maildir::deliver(dir.path(), &item(None)).unwrap();
     let remote = RemoteItem::new("other", &format::render(&item(None)));
     deliver_remote(dir.path(), "r-1", &remote).unwrap();
 
-    let items = local_items(dir.path()).unwrap();
+    let items = local_items(dir.path(), "p1").unwrap();
     assert_eq!(items.len(), 2);
     let shared_id = shared.file_name().unwrap().to_str().unwrap();
     let flags: Vec<(bool, bool)> = items
