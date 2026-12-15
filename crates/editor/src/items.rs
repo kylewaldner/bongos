@@ -8,6 +8,8 @@ use crate::{
     scroll::{ScrollAnchor, ScrollOffset},
 };
 use anyhow::{Context as _, Result, anyhow};
+use bongos_buffers_core::modes::{ModeQuery, resolve_editor_mode};
+use bongos_buffers_model::ModeName;
 use collections::{HashMap, HashSet};
 use file_icons::FileIcons;
 use fs::MTime;
@@ -622,6 +624,17 @@ fn deserialize_anchor(anchor: proto::EditorAnchor, buffer: &MultiBufferSnapshot)
     }
 }
 
+/// The major mode of an editor over `buffer`: `<language>-mode`, or `fundamental-mode` without a
+/// language.
+pub fn buffer_major_mode(buffer: &Buffer, cx: &App) -> ModeName {
+    let query = ModeQuery {
+        language: buffer.language().map(|language| language.name().0),
+        path: buffer.file().map(|file| file.path().as_std_path().into()),
+        tags: Vec::new(),
+    };
+    resolve_editor_mode(&query, cx)
+}
+
 impl Item for Editor {
     type Event = EditorEvent;
 
@@ -826,6 +839,11 @@ impl Item for Editor {
         self.buffer
             .read(cx)
             .for_each_buffer(&mut |buffer| f(buffer.entity_id(), buffer.read(cx)));
+    }
+
+    fn major_mode(&self, cx: &App) -> Option<ModeName> {
+        let buffer = self.buffer.read(cx).as_singleton()?;
+        Some(buffer_major_mode(buffer.read(cx), cx))
     }
 
     fn buffer_kind(&self, cx: &App) -> ItemBufferKind {
