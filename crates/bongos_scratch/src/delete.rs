@@ -20,7 +20,7 @@ pub fn delete_prompt(title: &str) -> String {
 }
 
 /// The note `scratch: delete` acts on.
-enum Target {
+pub(crate) enum Target {
     /// A row of the list. Its id is the note's own, even when this process moved a note away
     /// from it after a refused write: the row's file is the other process's text.
     Row(NoteId),
@@ -28,8 +28,18 @@ enum Target {
     Tab(NoteId),
 }
 
+impl Target {
+    /// The note's id now, when the answer arrives.
+    pub(crate) fn resolve(&self, notes: &ScratchNotes) -> NoteId {
+        match self {
+            Target::Row(id) => id.clone(),
+            Target::Tab(id) => notes.current_id(id),
+        }
+    }
+}
+
 /// The note on the active list's current row or in the active tab, with its title.
-fn target(workspace: &Workspace, cx: &App) -> Option<(Target, SharedString)> {
+pub(crate) fn target(workspace: &Workspace, cx: &App) -> Option<(Target, SharedString)> {
     let item = workspace.active_item(cx)?;
     if let Some(list) = item.downcast::<ScratchListView>() {
         let list = list.read(cx);
@@ -63,10 +73,7 @@ pub(crate) fn delete(
             }
             notes.update(cx, |notes, cx| {
                 // The id is resolved now, when the answer arrives.
-                let id = match target {
-                    Target::Row(id) => id,
-                    Target::Tab(id) => notes.current_id(&id),
-                };
+                let id = target.resolve(notes);
                 notes.delete_note(id, cx).detach();
             });
         },

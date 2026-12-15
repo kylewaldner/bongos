@@ -7,6 +7,7 @@ mod delete;
 mod list_view;
 mod note_view;
 mod notes;
+mod rename;
 mod settings;
 
 use gpui::App;
@@ -23,6 +24,7 @@ pub use notes::{
     NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, NoteList, RELOADED_MESSAGE, ScratchNotes,
     ScratchNotesEvent, init_notes,
 };
+pub use rename::{RENAME_HOST, rename_prompt};
 pub use settings::{MAX_AUTOSAVE_DELAY, MIN_AUTOSAVE_DELAY, ScratchSettings, clamp_autosave_delay};
 
 /// Registers the settings and declares the prefix argument meaning of each action.
@@ -46,5 +48,7 @@ mod note_view_tests;
 mod notes_tests;
 #[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+mod rename_tests;
 #[cfg(test)]
 mod scratch_tests;
