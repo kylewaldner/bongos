@@ -20,7 +20,7 @@ use crate::notes::Saved;
 use crate::{
     BEING_DELETED_MESSAGE, CONFLICT_COPY_MESSAGE, DELETE_HOST, DELETED_MESSAGE, NO_NOTE_MESSAGE,
     NOT_DELETED_PREFIX, NoteId, NoteView, ScratchClock, ScratchListView, ScratchNotesEvent,
-    UNTITLED_NOTE, delete_prompt, note_tab, scratch, scratch_list,
+    delete_prompt, note_tab, scratch, scratch_list,
 };
 
 /// The note tab setup, with the delete question routed to the minibuffer strip.
@@ -208,7 +208,7 @@ async fn yes_removes_the_file_entry_row_and_the_tab_in_every_window(cx: &mut Tes
 
     let list = list(&mut env);
     assert_eq!(row_ids(&mut env, &list), vec![id.clone()]);
-    assert_eq!(ask(&mut env), Some(delete_prompt("shared note")));
+    assert_eq!(ask(&mut env), Some(delete_prompt("scratch-1")));
     answer(&mut env, "yes");
 
     assert_eq!(env.file(&id), None);
@@ -435,7 +435,7 @@ async fn a_failed_deletion_saves_the_edits_not_saved_yet(cx: &mut TestAppContext
 async fn deleting_a_moved_note_from_its_tab_removes_the_copy_only(cx: &mut TestAppContext) {
     let mut env = setup(cx).await;
     let (view, id) = written_note(&mut env, "plans");
-    assert_eq!(ask(&mut env), Some(delete_prompt("plans")));
+    assert_eq!(ask(&mut env), Some(delete_prompt("scratch-1")));
 
     // While the question is open, another process writes the note and this one's write of
     // the tab is refused: the tab moves to a copy.
@@ -510,7 +510,7 @@ async fn a_never_written_note_just_closes_its_tab(cx: &mut TestAppContext) {
     let id = env.id(&view);
     drop(view);
     let index = std::fs::read(env.dirs.index_path()).ok();
-    assert_eq!(ask(&mut env), Some(delete_prompt(UNTITLED_NOTE)));
+    assert_eq!(ask(&mut env), Some(delete_prompt("scratch-1")));
     answer(&mut env, "yes");
 
     assert!(!has_tab(&env.workspace.clone(), &id, &mut env.cx));
@@ -566,11 +566,11 @@ async fn a_failed_removal_echoes_and_keeps_the_file_and_entry(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn the_question_names_the_notes_title(cx: &mut TestAppContext) {
+async fn the_question_names_the_notes_name(cx: &mut TestAppContext) {
     let mut env = setup(cx).await;
     written_note(&mut env, "# Shopping list\nmilk");
-    let expected = "Delete note \"Shopping list\"? (yes or no) ";
-    assert_eq!(delete_prompt("Shopping list"), expected);
+    let expected = "Delete note \"scratch-1\"? (yes or no) ";
+    assert_eq!(delete_prompt("scratch-1"), expected);
     assert_eq!(ask(&mut env).as_deref(), Some(expected), "from the tab");
     env.cx.dispatch_action(minibuffer::Cancel);
     env.cx.run_until_parked();
