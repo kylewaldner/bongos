@@ -51,7 +51,12 @@ macro_rules! settings_overrides {
     ) => {
         $(#[$attr])*
         pub struct $name {
-            $(pub $field: Option<Box<SettingsContent>>,)*
+            // Each override repeats every setting, so the settings editor would show each one
+            // eight times; it is edited in the settings file.
+            $(
+                #[schemars(extend("x-hidden" = "Each release channel and platform override repeats every setting; edit the overrides in the settings file."))]
+                pub $field: Option<Box<SettingsContent>>,
+            )*
         }
 
         impl $name {
