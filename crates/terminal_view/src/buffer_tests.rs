@@ -200,12 +200,18 @@ async fn closing_the_window_of_a_terminal_keeps_it_alive(cx: &mut TestAppContext
     assert!(!first_holds, "a terminal buffer is shown in one place");
 
     // `C-x 0`: the second window closes with its only tab.
-    world.cx.update(|window, cx| {
+    let close = world.cx.update(|window, cx| {
         second_pane.update(cx, |pane, cx| {
             pane.close_active_item(&CloseActiveItem::default(), window, cx)
         })
     });
     world.cx.run_until_parked();
+    close.await.expect("the tab closes");
+    world.cx.run_until_parked();
+    let panes = world
+        .workspace
+        .read_with(&world.cx, |workspace, _| workspace.panes().len());
+    assert_eq!(panes, 1, "the second window is gone");
     drop((terminal, first_view, moved_view));
     world.cx.run_until_parked();
 
