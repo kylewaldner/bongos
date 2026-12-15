@@ -136,6 +136,15 @@ impl EditorFile {
         self.busy
     }
 
+    /// Logs what the header says now, so a run without a screen reader can see it.
+    fn log_header(&self, cx: &App) {
+        let model = crate::header::HeaderModel::of(self, cx);
+        let mut lines = model.status;
+        lines.extend(model.outside_notice);
+        lines.extend(model.error);
+        log::info!("settings editor: header: {}", lines.join(" | "));
+    }
+
     /// Looks at the text the store last observed in the settings file.
     fn store_changed(&mut self, cx: &mut Context<Self>) {
         if !self.loaded || self.path.as_path() != paths::settings_file().as_path() {
@@ -157,6 +166,9 @@ impl EditorFile {
         {
             self.seen_generation = generation;
             self.see_text(text);
+            if self.outside.is_some() {
+                self.log_header(cx);
+            }
         }
         cx.notify();
     }
@@ -269,6 +281,7 @@ impl EditorFile {
                     Ok(Err(error)) => file.write_error = Some(format!("{error:#}")),
                     Err(_) => file.write_error = Some("the settings were not applied".into()),
                 }
+                file.log_header(cx);
                 cx.notify();
             })
             .ok();
@@ -380,6 +393,7 @@ impl EditorFile {
                         file.write_error = Some("the settings file was not written".into());
                     }
                 }
+                file.log_header(cx);
                 cx.notify();
             })
             .ok();

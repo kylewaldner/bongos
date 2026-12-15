@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use bongos_settings_model::{SettingPath, Staged};
 use gpui::{
@@ -115,7 +115,12 @@ pub fn browse(
                 cx.update(|cx| stage_path(&file, &path, first, cx));
             }
         }
-        Ok(Err(error)) => portal.record_error(&error),
+        Ok(Err(error)) => {
+            log::warn!("settings editor: the file dialog failed: {error:#}");
+            portal.record_error(&error);
+            // Redraw the page, so a missing portal takes Browse away at once.
+            cx.update(|cx| file.update(cx, |_, cx| cx.notify()));
+        }
         _ => {}
     })
     .detach();
@@ -138,7 +143,20 @@ pub fn render_path(
     let editor = input_editor(&row.control, row, file, &id, window, cx);
     let portal = PortalState::session();
     let mut block = v_flex().gap_1().child(editor);
-    if browse_available(native_dialogs(), &process_env, portal.is_missing()) {
+    let offered = browse_available(native_dialogs(), &process_env, portal.is_missing());
+    // One line each time the answer changes, not one for every frame.
+    static LAST_OFFERED: AtomicU8 = AtomicU8::new(0);
+    if LAST_OFFERED.swap(offered as u8 + 1, Ordering::Relaxed) != offered as u8 + 1 {
+        log::info!(
+            "settings editor: path row: {}",
+            if offered {
+                "Browse offered"
+            } else {
+                "Browse absent, note shown"
+            }
+        );
+    }
+    if offered {
         let file = file.clone();
         let path = row.path.clone();
         block = block.child(

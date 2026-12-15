@@ -363,9 +363,10 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
                 {
                     Ok(request) => request,
                     Err(err) => {
-                        let result = match err {
-                            ashpd::Error::PortalNotFound(_) => anyhow!(FILE_PICKER_PORTAL_MISSING),
-                            err => err.into(),
+                        let result = if portal_unreachable(&err) {
+                            anyhow!(FILE_PICKER_PORTAL_MISSING)
+                        } else {
+                            err.into()
                         };
                         let _ = done_tx.send(Err(result));
                         return;
@@ -425,11 +426,10 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
                     let request = match request_builder.send().await {
                         Ok(request) => request,
                         Err(err) => {
-                            let result = match err {
-                                ashpd::Error::PortalNotFound(_) => {
-                                    anyhow!(FILE_PICKER_PORTAL_MISSING)
-                                }
-                                err => err.into(),
+                            let result = if portal_unreachable(&err) {
+                                anyhow!(FILE_PICKER_PORTAL_MISSING)
+                            } else {
+                                err.into()
                             };
                             let _ = done_tx.send(Err(result));
                             return;
@@ -610,6 +610,24 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
     }
 
     fn add_recent_document(&self, _path: &Path) {}
+}
+
+/// Whether a file dialog request failed because no portal can be reached: none is installed, or
+/// the session has no D-Bus session bus to ask (a bare X server, a sandbox), which zbus reports as
+/// an address error or as an I/O error of the connect (no socket, refused, not allowed). Other I/O
+/// errors happen on a working bus and are left as they are.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn portal_unreachable(error: &ashpd::Error) -> bool {
+    use std::io::ErrorKind;
+    match error {
+        ashpd::Error::PortalNotFound(_) => true,
+        ashpd::Error::Zbus(ashpd::zbus::Error::Address(_)) => true,
+        ashpd::Error::Zbus(ashpd::zbus::Error::InputOutput(error)) => matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied
+        ),
+        _ => false,
+    }
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1252,6 +1270,25 @@ async fn delete_keyring_credentials<S: CredentialStore>(store: &S, url: &str) ->
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_session_without_a_bus_has_no_file_dialog_portal() {
+        let no_bus = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(portal_unreachable(&ashpd::Error::Zbus(
+            ashpd::zbus::Error::InputOutput(std::sync::Arc::new(no_bus))
+        )));
+        assert!(portal_unreachable(&ashpd::Error::Zbus(
+            ashpd::zbus::Error::Address("no session bus".into())
+        )));
+        assert!(!portal_unreachable(&ashpd::Error::Zbus(
+            ashpd::zbus::Error::Failure("the portal failed".into())
+        )));
+        let broken_pipe = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        assert!(!portal_unreachable(&ashpd::Error::Zbus(
+            ashpd::zbus::Error::InputOutput(std::sync::Arc::new(broken_pipe))
+        )));
+    }
 
     mod keyring_credentials {
         use super::super::{

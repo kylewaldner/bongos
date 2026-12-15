@@ -130,6 +130,41 @@ never shows, and the setup commands and General Settings say that setup is off.
 { "setup": { "enabled": false } }
 ```
 
+## Settings editor
+
+The settings editor is a page in the center pane that shows every setting with its description, its
+default and a control to change it. Open it from the bongos menu (Settings, then Settings Editor) or
+run `settings: open editor` from the command palette. The palette also has `settings: save`,
+`settings: apply` and `settings: revert`. The editor is on by default; set `settings_editor.enabled`
+to `false` to turn it off, and the four commands leave the palette.
+
+**Save versus Apply.** Changes are staged in the editor until you save them. Save writes your
+settings file and nothing else; the header then says "Saved, not yet applied". Apply writes the file
+too and also makes the running app use the new values. A setting marked as needing a restart says so
+on its row.
+
+**Reset.** The reset button on a row removes the key from your settings file, so the setting goes
+back to its default. Comments in the file stay where they are.
+
+**Paths.** A setting that holds a file or a folder has a path picker. Browse opens the system file
+dialog; it is absent when the system has no file dialog portal, and you type the path instead.
+
+**Outside edits.** If the settings file changes on disk while you have staged changes, the editor
+shows a notice instead of overwriting the file silently.
+
+**Problems.** A value in the file that does not fit its setting (a wrong type, a number out of range,
+an unknown key) is listed as a problem, and its row shows the raw value.
+
+**Adding a setting.** The coverage tests in `bongos_settings_model` fail until every new setting has:
+
+- a description (the doc comment of the field);
+- a control: a setting that holds a path or a command names its `x-kind` (`file`, `folder`, `command`,
+  `template` or `name`), or the row is unsupported;
+- a default in `assets/settings/default.json`, and a `Default:` line in the description that agrees
+  with it;
+- `x-hidden` only with a non-empty reason, and the setting added to the pinned list in
+  `coverage_tests.rs`.
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of

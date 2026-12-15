@@ -15,6 +15,13 @@ use crate::{Control, DefaultShown, PathSegment, RowSpec, SettingPath, rows};
 /// The settings that carry `x-hidden`, as dotted paths (`*` stands for a list item or a map
 /// value), each with its reason. Adding a hidden setting means adding it here.
 const HIDDEN: &[(&str, &str)] = &[
+    ("dev", OVERRIDE_REASON),
+    ("linux", OVERRIDE_REASON),
+    ("macos", OVERRIDE_REASON),
+    ("nightly", OVERRIDE_REASON),
+    ("preview", OVERRIDE_REASON),
+    ("stable", OVERRIDE_REASON),
+    ("windows", OVERRIDE_REASON),
     (
         "command_aliases",
         "Each value names a command, and the editor has no list of commands to pick from; edit the aliases in the settings file.",
@@ -39,6 +46,15 @@ const HIDDEN: &[(&str, &str)] = &[
         "lsp.*.settings",
         "The value is arbitrary JSON that differs for every language server; edit it in the settings file.",
     ),
+];
+
+/// Why the release channel and platform overrides (`dev`, `linux`, ...) are hidden: each one
+/// repeats every setting.
+const OVERRIDE_REASON: &str = "Each release channel and platform override repeats every setting; edit the overrides in the settings file.";
+
+/// The keys of the release channel and platform overrides at the root of the settings file.
+const OVERRIDE_KEYS: &[&str] = &[
+    "dev", "nightly", "preview", "stable", "macos", "linux", "windows",
 ];
 
 fn defaults() -> Value {
@@ -112,21 +128,12 @@ fn all_rows(schema: &Value) -> Vec<RowSpec> {
     flat_rows(schema).rows
 }
 
-/// The path without the copy of the settings it sits in: the release channel and platform
-/// overrides and the profiles repeat every setting.
+/// The path without the profile it sits in: a profile repeats every setting. The release channel
+/// and platform overrides are hidden, so their copies never get here.
 fn canonical(path: &str) -> String {
-    let mut path = path;
-    if let Some(rest) = path.strip_prefix("profiles.*.settings.") {
-        path = rest;
-    }
-    for copy in [
-        "dev.", "nightly.", "preview.", "stable.", "macos.", "linux.", "windows.",
-    ] {
-        if let Some(rest) = path.strip_prefix(copy) {
-            path = rest;
-        }
-    }
-    path.to_string()
+    path.strip_prefix("profiles.*.settings.")
+        .unwrap_or(path)
+        .to_string()
 }
 
 /// Whether the row sits under a list item or a map value, where `default.json` has no value.
@@ -228,6 +235,37 @@ fn describes_itself_elsewhere(row: &RowSpec) -> bool {
 }
 
 #[gpui::test]
+fn every_setting_has_one_row(cx: &mut App) {
+    let schema = real_schema(cx);
+    let top = rows(&schema, &defaults());
+    let mut seen = HashSet::new();
+    let repeated: BTreeSet<String> = top
+        .iter()
+        .map(|row| row.path.to_string())
+        .filter(|path| !seen.insert(path.clone()))
+        .collect();
+    assert!(
+        repeated.is_empty(),
+        "settings with more than one row: {repeated:#?}"
+    );
+    let overrides: BTreeSet<String> = top
+        .iter()
+        .map(|row| row.path.to_string())
+        .filter(|path| {
+            OVERRIDE_KEYS
+                .iter()
+                .any(|key| path == key || path.starts_with(&format!("{key}.")))
+        })
+        .collect();
+    assert!(
+        overrides.is_empty(),
+        "rows of an override copy: {overrides:#?}"
+    );
+    // The real schema has hundreds of settings, one row each.
+    assert!(top.len() > 500, "only {} rows", top.len());
+}
+
+#[gpui::test]
 fn every_row_has_a_description(cx: &mut App) {
     let schema = real_schema(cx);
     let flat = all_rows(&schema);
@@ -285,8 +323,8 @@ fn every_row_has_a_default(cx: &mut App) {
         .iter()
         .filter(|row| {
             let path = row.path.to_string();
-            // The copies of the settings under the release channels, platforms and profiles
-            // override the settings themselves and have no default of their own.
+            // The copies of the settings under the profiles override the settings themselves and
+            // have no default of their own.
             canonical(&path) == path && !is_nested(row) && !flat.in_alternative.contains(&path)
         })
         .filter(|row| row.default == DefaultShown::Missing)

@@ -364,3 +364,27 @@ fn problems_of_a_broken_or_clean_file_are_empty() {
     assert_eq!(problems("{ broken", &schema()), Vec::new());
     assert_eq!(problems(r#"{ "vim_mode": true }"#, &schema()), Vec::new());
 }
+
+#[test]
+fn effective_in_reads_like_effective_over_the_file_parsed_once() {
+    let base = r#"{ "a": { "b": 1, "c": 2 }, "d": true }"#;
+    let mut draft = Draft::new(base.to_string());
+    draft.stage(keys(&["a", "b"]), Staged::Set(json!(5)));
+    draft.stage(keys(&["d"]), Staged::Remove);
+    let parsed = draft.parsed_base();
+    for path in [
+        keys(&["a", "b"]),
+        keys(&["a", "c"]),
+        keys(&["d"]),
+        keys(&["e"]),
+    ] {
+        for default in [None, Some(json!(9))] {
+            assert_eq!(
+                draft.effective_in(parsed.as_ref(), &path, default.as_ref()),
+                draft.effective(&path, default.as_ref()),
+                "{path}"
+            );
+        }
+    }
+    assert_eq!(Draft::new("{ not json".to_string()).parsed_base(), None);
+}

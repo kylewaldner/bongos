@@ -1704,7 +1704,7 @@ mod tests {
     use util::rel_path::rel_path;
 
     #[test]
-    fn settings_editor_enabled_parses_and_defaults_to_false() {
+    fn settings_editor_enabled_parses_and_defaults_to_true() {
         let content: SettingsContent =
             serde_json::from_str(r#"{ "settings_editor": { "enabled": true } }"#).unwrap();
         assert_eq!(
@@ -1717,7 +1717,7 @@ mod tests {
         let defaults = SettingsStore::parse_default_settings(&default_settings()).unwrap();
         assert_eq!(
             defaults.settings_editor.and_then(|editor| editor.enabled),
-            Some(false)
+            Some(true)
         );
     }
 
