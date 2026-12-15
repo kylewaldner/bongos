@@ -1218,10 +1218,10 @@ impl ScratchNotes {
                 .ok_or_else(|| NoteNameError::Io(not_open()))?;
             guard.names.sync(store);
             guard.names.check_free(Some(&id), &name)?;
-            let held = guard.names.rename_reserved(&id, &name);
             if store.fingerprint(&id).is_some() {
                 store.rename(&id, &name)?;
-            } else if !held {
+                guard.names.rename_reserved(&id, &name);
+            } else if !guard.names.rename_reserved(&id, &name) {
                 return Err(NoteNameError::NotFound(id));
             }
             guard.names.sync(store);
