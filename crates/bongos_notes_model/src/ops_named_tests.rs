@@ -205,6 +205,30 @@ fn copy_note_as_keeps_bytes_mtime_and_source_tests() {
     assert_eq!(fs::read(&copy).expect("copy kept"), bytes);
 }
 
+#[cfg(unix)]
+#[test]
+fn copy_note_as_read_only_source_tests() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let src = temp.path().join("task");
+    let dst = temp.path().join("project");
+    let source = src.join("notes/locked.md");
+    let bytes: &[u8] = b"read only bytes\n";
+    write_file(&source, bytes);
+    let mtime = UNIX_EPOCH + Duration::from_secs(1_234_567_890);
+    set_mtime(&source, mtime);
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).expect("chmod");
+
+    let result = copy_note_as(&src, "locked.md", &dst, "Copy");
+
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).expect("restore");
+    let copy = result.expect("copy of read-only note");
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).expect("restore copy");
+    assert_eq!(fs::read(&copy).expect("copy"), bytes);
+    assert_eq!(mtime_of(&copy), mtime);
+}
+
 #[test]
 fn cross_device_move_verifies_digest_and_mtime_tests() {
     let temp = tempfile::tempdir().expect("tempdir");

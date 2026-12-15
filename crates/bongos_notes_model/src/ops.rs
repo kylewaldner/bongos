@@ -82,8 +82,8 @@ pub fn add_link(dir: &Path, link: &NoteLink, taken_keys: &[String]) -> io::Resul
 }
 
 /// Creates the note `<dir>/notes/<name>.md` holding `text` and returns its path. `<dir>/notes/`
-/// is created when missing; the note is never named `project.md` by this call nor made the
-/// default. Fails with `InvalidInput` for an invalid name and `AlreadyExists` when the name is
+/// is created when missing; this call never picks a default name and never sets the default (a
+/// note the caller names `project` is theirs to name). Fails with `InvalidInput` for an invalid name and `AlreadyExists` when the name is
 /// taken, ignoring case, by a note or a link record. A failed write leaves no file behind. When
 /// `mtime` is given the note gets it as its modified time.
 pub fn create_named_note(
@@ -215,7 +215,7 @@ fn verify_copy(
 
 /// Sets the modified time of the file at `path` and syncs it.
 fn set_modified(path: &Path, mtime: SystemTime) -> io::Result<()> {
-    let file = fs::OpenOptions::new().write(true).open(path)?;
+    let file = fs::File::open(path)?;
     file.set_times(fs::FileTimes::new().set_modified(mtime))?;
     file.sync_all()
 }
