@@ -45,5 +45,6 @@ pub fn init(cx: &mut App) {
     side::init(cx);
     kill::init(cx);
     kinds::file::init(cx);
+    kinds::scratch::init(cx);
     limit::init(cx);
 }

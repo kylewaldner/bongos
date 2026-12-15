@@ -616,3 +616,35 @@ async fn opening_a_prompts_file_in_the_center_attaches(cx: &mut TestAppContext) 
     let display = display_text(&editor, cx);
     assert!(!display.contains("=== prompt"), "{display}");
 }
+
+#[gpui::test]
+fn prompts_txt_resolves_to_prompts_mode(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let _app_state = AppState::test(cx);
+        editor::init(cx);
+        crate::init(cx);
+        let mode_of = |path: &str, language: Option<&str>, cx: &gpui::App| {
+            bongos_buffers_core::modes::resolve_editor_mode(
+                &bongos_buffers_core::modes::ModeQuery {
+                    language: language.map(|language| language.to_string().into()),
+                    path: Some(Arc::from(std::path::Path::new(path))),
+                    tags: Vec::new(),
+                },
+                cx,
+            )
+        };
+        assert_eq!(mode_of("prompts.txt", None, cx).as_str(), "prompts-mode");
+        assert_eq!(
+            mode_of("dir/prompts.txt", None, cx).as_str(),
+            "prompts-mode"
+        );
+        assert_eq!(
+            mode_of("notes.txt", Some("Plain Text"), cx).as_str(),
+            "text-mode"
+        );
+        assert!(
+            cx.global::<bongos_buffers_core::modes::ModeRegistry>()
+                .contains(&bongos_buffers_model::ModeName::new("prompts-mode"))
+        );
+    });
+}

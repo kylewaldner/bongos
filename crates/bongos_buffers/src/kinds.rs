@@ -1,3 +1,4 @@
-//! The kinds of buffers other than scratch buffers, as entries of the live buffer registry.
+//! The kinds of buffers as entries of the live buffer registry: files and scratch buffers.
 
 pub mod file;
+pub mod scratch;
