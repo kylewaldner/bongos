@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use editor::{Editor, MultiBufferOffset};
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestAppContext,
@@ -115,7 +115,8 @@ async fn buffer_spike_editor_outlives_its_tab(cx: &mut TestAppContext) {
     set_point(&editor, 7, cx);
     cx.run_until_parked();
 
-    // Close the tab the ordinary way; the pane it was alone in goes with it.
+    // Close the tab the ordinary way; the pane it was alone in goes with it. Save writes the
+    // edited buffer to the fake file without a prompt.
     let id = editor.entity_id();
     second
         .update_in(cx, |pane, window, cx| {
@@ -162,7 +163,8 @@ fn display_only_terminal(cx: &mut App) -> Entity<Terminal> {
 }
 
 /// Claim 2: a display-only terminal with no view takes `write_output`; a view made later over the
-/// same terminal shows that text. Bell state on the model is covered elsewhere.
+/// same terminal is built over a model that kept that text. The view exposes no text accessor, so
+/// this proves the model kept the text, not what the view draws. Bell state is covered elsewhere.
 #[gpui::test]
 async fn buffer_spike_terminal_without_a_view(cx: &mut TestAppContext) {
     let (workspace, project, mut cx) = open_window(cx).await;
@@ -196,7 +198,7 @@ async fn buffer_spike_terminal_without_a_view(cx: &mut TestAppContext) {
     });
     assert!(
         shown.iter().any(|line| line.contains("hello from nowhere")),
-        "the late view shows the earlier output: {shown:?}"
+        "the terminal under the late view kept the earlier output: {shown:?}"
     );
 }
 
@@ -293,6 +295,8 @@ async fn buffer_spike_work_view_in_a_left_pane(cx: &mut TestAppContext) {
         })
     });
     let rows = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.lines());
+    // The store reads the real disk, so the wait is on the panel's notifications; the timer is
+    // only a hang guard that turns a tree that never loads into a failure.
     loop {
         cx.run_until_parked();
         let lines = rows(cx);
@@ -301,7 +305,13 @@ async fn buffer_spike_work_view_in_a_left_pane(cx: &mut TestAppContext) {
         {
             break;
         }
-        rx.next().await;
+        let guard = cx
+            .background_executor
+            .timer(std::time::Duration::from_secs(60));
+        futures::select_biased! {
+            _ = rx.next().fuse() => {}
+            _ = guard.fuse() => panic!("the Work tree never loaded; rows: {lines:?}"),
+        }
     }
 
     // The panel only answers actions while it is drawn in the window, so a move of the
