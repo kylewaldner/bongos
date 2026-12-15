@@ -71,6 +71,7 @@ struct TestKind {
     rule: ShowRule,
     can_show: Cell<bool>,
     views_made: Cell<usize>,
+    modified: Cell<bool>,
 }
 
 impl TestKind {
@@ -80,6 +81,7 @@ impl TestKind {
             rule,
             can_show: Cell::new(true),
             views_made: Cell::new(0),
+            modified: Cell::new(false),
         })
     }
 }
@@ -120,7 +122,11 @@ impl BufferKind for TestKind {
     }
 
     fn kill_check(&self, _: &App) -> KillCheck {
-        KillCheck::Clean
+        if self.modified.get() {
+            KillCheck::Modified
+        } else {
+            KillCheck::Clean
+        }
     }
 
     fn kill(&self, _: &mut Window, _: &mut App) -> Task<Result<()>> {
@@ -382,6 +388,7 @@ async fn moves_buffer_shown_in_a_second_pane_leaves_the_first(cx: &mut TestAppCo
     let (window, workspace) = open_window(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
+    set_enabled(cx, true);
     let fallbacks = count_fallbacks(cx);
     let kind = TestKind::new("term", ShowRule::Moves);
     let id = register(&kind, cx);
@@ -455,17 +462,41 @@ async fn closing_an_os_window_keeps_the_model(cx: &mut TestAppContext) {
     show(id, &workspace_1, &pane_1, window_1, cx);
     show(id, &workspace_2, &pane_2, window_2, cx);
     assert_eq!(held_items(id, cx).len(), 2);
+    kind.modified.set(true);
     let (events, _subscription) = record_events(cx);
 
     cx.update_window(window_2, |_, window, _| window.remove_window())
         .expect("the window is open");
     cx.run_until_parked();
 
+    // Only the closed window's held view is dropped.
+    let held_windows = cx.update(|cx| {
+        LiveBuffers::global(cx)
+            .expect("registry installed")
+            .read(cx)
+            .held_views(id)
+            .iter()
+            .map(|view| view.window)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(held_windows, vec![window_1]);
     let held = held_items(id, cx);
-    assert_eq!(held.len(), 1);
     assert_eq!(items(&pane_1, cx), vec![held[0].item_id()]);
     assert_eq!(names_and_shown(cx), vec![("file".into(), 1)]);
     assert_eq!(*events.borrow(), vec![LiveBuffersEvent::Changed(id)]);
+    // The model and its unsaved state survive.
+    let rows = cx.update(|cx| live::list(cx));
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].dirty);
+    let kept_kind = cx.update(|cx| {
+        LiveBuffers::global(cx)
+            .expect("registry installed")
+            .read(cx)
+            .kind(id)
+            .expect("the entry stays")
+    });
+    let expected: Rc<dyn BufferKind> = kind.clone();
+    assert!(Rc::ptr_eq(&kept_kind, &expected));
 
     // The buffer can be shown again from its model.
     let (window_3, workspace_3) = open_window(cx).await;
@@ -640,4 +671,101 @@ async fn kill_forwards_to_the_handler_or_echoes(cx: &mut TestAppContext) {
     .await
     .unwrap();
     assert_eq!(*asked.borrow(), vec![vec![id, other]]);
+}
+
+#[gpui::test]
+async fn twice_show_in_a_pane_with_an_older_view_activates_it(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (window, workspace) = open_window(cx).await;
+    let first = active_pane(&workspace, cx);
+    let second = split(&workspace, window, cx);
+    let kind = TestKind::new("file", ShowRule::Twice);
+    let id = register(&kind, cx);
+
+    show(id, &workspace, &first, window, cx);
+    let first_item = held_items(id, cx).remove(0);
+    show(id, &workspace, &second, window, cx);
+    let second_item = held_items(id, cx).remove(0);
+    assert_ne!(first_item.item_id(), second_item.item_id());
+
+    // Back in the first pane: its older view is activated, not a new tab.
+    show(id, &workspace, &first, window, cx);
+    assert_eq!(items(&first, cx), vec![first_item.item_id()]);
+    assert_eq!(items(&second, cx), vec![second_item.item_id()]);
+    assert_eq!(kind.views_made.get(), 2);
+    let held = held_items(id, cx);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].item_id(), first_item.item_id());
+    cx.update(|cx| {
+        assert_eq!(live::id_for_item(second_item.as_ref(), cx), Some(id));
+    });
+
+    // And again in the second pane.
+    show(id, &workspace, &second, window, cx);
+    assert_eq!(items(&first, cx), vec![first_item.item_id()]);
+    assert_eq!(items(&second, cx), vec![second_item.item_id()]);
+    assert_eq!(kind.views_made.get(), 2);
+    assert_eq!(held_items(id, cx)[0].item_id(), second_item.item_id());
+}
+
+#[gpui::test]
+async fn leaving_a_non_empty_pane_emits_one_changed(cx: &mut TestAppContext) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window, workspace) = open_window(cx).await;
+    let first = active_pane(&workspace, cx);
+    let second = split(&workspace, window, cx);
+    let other = register(&TestKind::new("other", ShowRule::Twice), cx);
+    let term = register(&TestKind::new("term", ShowRule::Moves), cx);
+    show(other, &workspace, &first, window, cx);
+    show(term, &workspace, &first, window, cx);
+    let (events, _subscription) = record_events(cx);
+    let take =
+        |events: &Rc<RefCell<Vec<LiveBuffersEvent>>>| std::mem::take(&mut *events.borrow_mut());
+
+    // The move makes `other` active in the first pane: that is no change to it.
+    show(term, &workspace, &second, window, cx);
+    assert_eq!(items(&first, cx).len(), 1);
+    assert_eq!(take(&events), vec![LiveBuffersEvent::Changed(term)]);
+    assert_eq!(
+        names_and_shown(cx),
+        vec![("term".into(), 1), ("other".into(), 1)]
+    );
+
+    // Back to the first pane, then hidden there, which again makes `other` active.
+    show(term, &workspace, &first, window, cx);
+    assert_eq!(take(&events), vec![LiveBuffersEvent::Changed(term)]);
+    let item = held_items(term, cx).remove(0);
+    hide(item.as_ref(), window, cx);
+    assert_eq!(items(&first, cx).len(), 1);
+    assert_eq!(take(&events), vec![LiveBuffersEvent::Changed(term)]);
+    assert_eq!(
+        names_and_shown(cx),
+        vec![("term".into(), 0), ("other".into(), 1)]
+    );
+}
+
+#[gpui::test]
+async fn empty_window_fallback_waits_for_buffers_enabled(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (window, workspace) = open_window(cx).await;
+    let first = active_pane(&workspace, cx);
+    let second = split(&workspace, window, cx);
+    let fallbacks = count_fallbacks(cx);
+    let id = register(&TestKind::new("term", ShowRule::Moves), cx);
+
+    // Off: neither a move nor a hide that empties a pane calls the fallback.
+    show(id, &workspace, &first, window, cx);
+    show(id, &workspace, &second, window, cx);
+    assert!(items(&first, cx).is_empty());
+    let item = held_items(id, cx).remove(0);
+    hide(item.as_ref(), window, cx);
+    assert!(items(&second, cx).is_empty());
+    assert!(fallbacks.borrow().is_empty());
+
+    // On: the hide that empties a pane calls it.
+    set_enabled(cx, true);
+    show(id, &workspace, &second, window, cx);
+    hide(item.as_ref(), window, cx);
+    assert_eq!(*fallbacks.borrow(), vec![workspace.entity_id()]);
 }

@@ -140,12 +140,21 @@ type KillHandler =
     Rc<dyn Fn(Vec<BufferId>, &Entity<Workspace>, &mut Window, &mut App) -> Task<Result<()>>>;
 type EmptyWindowFallback = Rc<dyn Fn(&Entity<Workspace>, &mut Window, &mut App)>;
 
+/// A pane the registry follows the events of.
+struct WatchedPane {
+    pane: WeakEntity<Pane>,
+    /// The pane's active item as the registry last accounted for it. An activation that leaves
+    /// it unchanged, such as the one a registry operation caused, is not a change of recency.
+    active: Option<EntityId>,
+    _subscription: Subscription,
+}
+
 /// The registry's state. Reach it with [`LiveBuffers::global`].
 pub struct LiveBuffers {
     entries: HashMap<BufferId, Entry>,
     next_id: u64,
     counter: u64,
-    pane_subscriptions: HashMap<EntityId, Subscription>,
+    panes: HashMap<EntityId, WatchedPane>,
     kill_handler: Option<KillHandler>,
     empty_window_fallback: Option<EmptyWindowFallback>,
     hook_installed: bool,
@@ -210,6 +219,10 @@ impl LiveBuffers {
             return;
         };
         let window_id = window.window_id();
+        // An older view made the held view again is no longer tracked as older.
+        entry
+            .older_views
+            .retain(|older| older.item.id() != item.item_id());
         if let Some(view) = entry
             .views
             .iter_mut()
@@ -245,7 +258,7 @@ pub fn init(cx: &mut App) {
         entries: HashMap::new(),
         next_id: 0,
         counter: 0,
-        pane_subscriptions: HashMap::new(),
+        panes: HashMap::new(),
         kill_handler: None,
         empty_window_fallback: None,
         hook_installed: false,
@@ -257,12 +270,21 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<SettingsStore>(sync_hook).detach();
 }
 
+/// Whether `buffers.enabled` is on.
+fn enabled(cx: &App) -> bool {
+    cx.has_global::<SettingsStore>() && LiveBuffersSettings::get_global(cx).enabled
+}
+
 /// Installs the hide hook while `buffers.enabled` is on and removes it while it is off.
+///
+/// The hook answers true for any view the registry tracks, including the weakly tracked older
+/// views of a `Twice` buffer, so closing one of them only drops it with no save prompt. Kinds
+/// must therefore keep all unsaved state in the model, never in a view.
 fn sync_hook(cx: &mut App) {
     if !cx.has_global::<SettingsStore>() {
         return;
     }
-    let enabled = LiveBuffersSettings::get_global(cx).enabled;
+    let enabled = enabled(cx);
     let Some(registry) = LiveBuffers::global(cx) else {
         return;
     };
@@ -424,9 +446,10 @@ fn pane_showing(
 /// Shows buffer `id` in `pane` of `workspace`, following its [`ShowRule`].
 ///
 /// A view the window already holds is reused when it is hidden, so it keeps its point. A `Twice`
-/// buffer the window already shows in another pane gets a new view there. A `Moves` buffer's view
-/// moves out of the other pane of this window, and views other windows show are hidden; a pane
-/// left without tabs goes to the empty window fallback.
+/// buffer the window already shows in another pane gets a new view there, unless `pane` still
+/// holds an older view of it, which is activated and made the window's held view. A `Moves`
+/// buffer's view moves out of the other pane of this window, and views other windows show are
+/// hidden; a pane left without tabs goes to the empty window fallback.
 pub fn show(
     id: BufferId,
     workspace: &Entity<Workspace>,
@@ -439,7 +462,7 @@ pub fn show(
     };
     let window_handle = window.window_handle();
     let window_id = window_handle.window_id();
-    let (kind, held) = {
+    let (kind, held, older) = {
         let this = registry.read(cx);
         let Some(entry) = this.entries.get(&id) else {
             echo(workspace, NO_SUCH_BUFFER, cx);
@@ -448,26 +471,48 @@ pub fn show(
         let held = entry
             .held_in(window_id)
             .map(|view| (view.item.boxed_clone(), view.pane.clone()));
-        (entry.kind.clone(), held)
+        let older: Vec<Box<dyn ItemHandle>> = entry
+            .older_views
+            .iter()
+            .filter(|older| older.window.window_id() == window_id)
+            .filter_map(|older| older.item.upgrade())
+            .collect();
+        (entry.kind.clone(), held, older)
     };
     let rule = kind.show_rule();
     let shown = held
         .as_ref()
         .and_then(|(item, hint)| pane_showing(workspace, hint.as_ref(), item.item_id(), cx));
+    // An older view of a `Twice` buffer this pane already shows: activating it beats a new tab.
+    let older_here = if shown.as_ref() == Some(pane) {
+        None
+    } else {
+        let pane_items: Vec<EntityId> = pane.read(cx).items().map(|item| item.item_id()).collect();
+        older
+            .into_iter()
+            .find(|older| pane_items.contains(&older.item_id()))
+    };
 
-    let item = match (held, shown) {
-        (Some((item, _)), Some(shown)) if shown == *pane => {
+    // The panes this show changes, whose active items it accounts for.
+    let mut touched_panes = vec![pane.clone()];
+    let item = match (held, shown, older_here) {
+        (Some((item, _)), Some(shown), _) if shown == *pane => {
             activate_in(pane, item.as_ref(), window, cx);
             item
         }
-        (Some((item, _)), Some(other)) if rule == ShowRule::Moves => {
+        (_, _, Some(item)) => {
+            activate_in(pane, item.as_ref(), window, cx);
+            item
+        }
+        (Some((item, _)), Some(other), None) if rule == ShowRule::Moves => {
             other.update(cx, |other, cx| {
                 other.remove_item(item.item_id(), false, false, window, cx)
             });
             add_to(pane, item.boxed_clone(), window, cx);
+            touched_panes.push(other);
             item
         }
-        (Some((item, _)), None) => {
+        (Some((item, _)), None, None) => {
             add_to(pane, item.boxed_clone(), window, cx);
             item
         }
@@ -533,7 +578,9 @@ pub fn show(
                 })
             })
             .ok();
+        touched_panes.push(other_pane);
     }
+    note_active(&registry, &touched_panes, cx);
 }
 
 fn activate_in(pane: &Entity<Pane>, item: &dyn ItemHandle, window: &mut Window, cx: &mut App) {
@@ -578,11 +625,12 @@ pub fn hide(item: &dyn ItemHandle, window: &mut Window, cx: &mut App) {
         .filter(|pane| pane.read(cx).items().any(|item| item.item_id() == item_id))
         .cloned()
         .collect();
-    for pane in panes {
+    for pane in &panes {
         pane.update(cx, |pane, cx| {
             pane.remove_item(item_id, false, false, window, cx)
         });
     }
+    note_active(&registry, &panes, cx);
 }
 
 /// Installs the handler [`kill`] and [`kill_many`] forward to. Replaces any handler set before.
@@ -624,8 +672,9 @@ pub fn kill_many(
     }
 }
 
-/// Installs the hook called with the workspace of a pane a `Moves` move or a hide left without
-/// tabs. With none set, nothing happens. Replaces any hook set before.
+/// Installs the hook called, while `buffers.enabled` is on, with the workspace of a pane a
+/// `Moves` move or a hide left without tabs. With none set, nothing happens. Replaces any hook
+/// set before.
 pub fn set_empty_window_fallback(
     fallback: impl Fn(&Entity<Workspace>, &mut Window, &mut App) + 'static,
     cx: &mut App,
@@ -643,6 +692,7 @@ pub fn window_closed(window_id: WindowId, cx: &mut App) {
         return;
     };
     let dropped = registry.update(cx, |this, cx| {
+        this.prune_panes();
         let mut dropped = Vec::new();
         let mut changed = Vec::new();
         for (id, entry) in &mut this.entries {
@@ -671,14 +721,52 @@ pub fn window_closed(window_id: WindowId, cx: &mut App) {
 
 fn watch_pane(registry: &Entity<LiveBuffers>, pane: &Entity<Pane>, cx: &mut App) {
     let pane_id = pane.entity_id();
-    if registry.read(cx).pane_subscriptions.contains_key(&pane_id) {
+    if registry.read(cx).panes.contains_key(&pane_id) {
         return;
     }
     let subscription = cx.subscribe(pane, |pane, event: &pane::Event, cx| {
         on_pane_event(pane, event, cx)
     });
+    let active = active_item_id(pane, cx);
+    let weak = pane.downgrade();
     registry.update(cx, |this, _| {
-        this.pane_subscriptions.insert(pane_id, subscription);
+        this.prune_panes();
+        this.panes.insert(
+            pane_id,
+            WatchedPane {
+                pane: weak,
+                active,
+                _subscription: subscription,
+            },
+        );
+    });
+}
+
+impl LiveBuffers {
+    /// Forgets panes that no longer exist.
+    fn prune_panes(&mut self) {
+        self.panes
+            .retain(|_, watched| watched.pane.upgrade().is_some());
+    }
+}
+
+fn active_item_id(pane: &Entity<Pane>, cx: &App) -> Option<EntityId> {
+    pane.read(cx).active_item().map(|item| item.item_id())
+}
+
+/// Records the active items of panes a registry operation changed, so the activation events it
+/// caused do not touch other buffers or repeat its `Changed`.
+fn note_active(registry: &Entity<LiveBuffers>, panes: &[Entity<Pane>], cx: &mut App) {
+    let actives: Vec<(EntityId, Option<EntityId>)> = panes
+        .iter()
+        .map(|pane| (pane.entity_id(), active_item_id(pane, cx)))
+        .collect();
+    registry.update(cx, |this, _| {
+        for (pane_id, active) in actives {
+            if let Some(watched) = this.panes.get_mut(&pane_id) {
+                watched.active = active;
+            }
+        }
     });
 }
 
@@ -688,11 +776,17 @@ fn on_pane_event(pane: Entity<Pane>, event: &pane::Event, cx: &mut App) {
     };
     match event {
         pane::Event::ActivateItem { .. } => {
-            let Some(item) = pane.read(cx).active_item() else {
-                return;
-            };
+            let active = active_item_id(&pane, cx);
+            let pane_id = pane.entity_id();
             registry.update(cx, |this, cx| {
-                let Some(id) = this.id_for_item_id(item.item_id()) else {
+                let Some(watched) = this.panes.get_mut(&pane_id) else {
+                    return;
+                };
+                if watched.active == active {
+                    return;
+                }
+                watched.active = active;
+                let Some(id) = active.and_then(|active| this.id_for_item_id(active)) else {
                     return;
                 };
                 let already_most_recent = this
@@ -753,7 +847,7 @@ fn on_pane_event(pane: Entity<Pane>, event: &pane::Event, cx: &mut App) {
                     });
                 }
             }
-            if registered && pane_empty {
+            if registered && pane_empty && enabled(cx) {
                 run_empty_window_fallback(&registry, &pane, found.map(|f| (f.1, f.2)), cx);
             }
         }
