@@ -991,6 +991,8 @@ impl TerminalBuilder {
             path_style,
             #[cfg(any(test, feature = "test-support"))]
             input_log: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_running_process: false,
         };
 
         TerminalBuilder {
@@ -1219,6 +1221,8 @@ impl TerminalBuilder {
                 path_style,
                 #[cfg(any(test, feature = "test-support"))]
                 input_log: Vec::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                simulated_running_process: false,
             };
 
             if !activation_script.is_empty() && no_task {
@@ -1388,6 +1392,8 @@ pub struct Terminal {
     path_style: PathStyle,
     #[cfg(any(test, feature = "test-support"))]
     input_log: Vec<Vec<u8>>,
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_running_process: bool,
 }
 
 struct CopyTemplate {
@@ -1815,7 +1821,17 @@ impl Terminal {
     /// Whether a child process runs in the terminal: a PTY terminal whose process has not
     /// ended. A display-only terminal has no child.
     pub fn has_running_process(&self) -> bool {
-        self.is_pty() && !self.process_exited
+        #[cfg(any(test, feature = "test-support"))]
+        let pty = self.is_pty() || self.simulated_running_process;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let pty = self.is_pty();
+        pty && !self.process_exited
+    }
+
+    /// Makes a display-only terminal report a running process until it exits.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_running_process(&mut self) {
+        self.simulated_running_process = true;
     }
 
     /// Handles a child exit as if the PTY reported it.
