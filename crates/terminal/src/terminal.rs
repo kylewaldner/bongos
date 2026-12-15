@@ -982,6 +982,7 @@ impl TerminalBuilder {
             child_exited: None,
             keyboard_input_sent: false,
             keyboard_inputs: 0,
+            has_bell: false,
             init_command_startup_marker: None,
             init_command_startup_tx: None,
             event_loop_task: Task::ready(Ok(())),
@@ -1208,6 +1209,7 @@ impl TerminalBuilder {
                 child_exited: None,
                 keyboard_input_sent: false,
                 keyboard_inputs: 0,
+                has_bell: false,
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
                 event_loop_task: Task::ready(Ok(())),
@@ -1371,6 +1373,9 @@ pub struct Terminal {
     keyboard_input_sent: bool,
     /// How many times [`Terminal::input`] wrote to the terminal.
     keyboard_inputs: u64,
+    /// Whether a bell rang since the user last attended to this terminal. Kept on the
+    /// model so a bell that rings while no view is attached is not lost.
+    has_bell: bool,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
@@ -1479,6 +1484,7 @@ impl Terminal {
                 cx.emit(Event::BlinkChanged(blinking));
             }
             TerminalBackendEvent::Bell => {
+                self.has_bell = true;
                 cx.emit(Event::Bell);
             }
             TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
@@ -1776,6 +1782,19 @@ impl Terminal {
         drop(term);
         self.detect_init_command_startup_marker();
         cx.emit(Event::Wakeup);
+    }
+
+    /// Whether a bell rang since the flag was last cleared.
+    pub fn has_bell(&self) -> bool {
+        self.has_bell
+    }
+
+    /// Clears the bell flag, notifying observers only when it was set.
+    pub fn clear_bell(&mut self, cx: &mut Context<Self>) {
+        if self.has_bell {
+            self.has_bell = false;
+            cx.notify();
+        }
     }
 
     pub fn total_lines(&self) -> usize {
@@ -3803,6 +3822,56 @@ mod tests {
         );
         let input_log = terminal.update(cx, |terminal, _| terminal.take_input_log());
         assert_eq!(input_log, vec![b"agent\r".to_vec()]);
+    }
+
+    #[gpui::test]
+    async fn test_bell_flag_starts_clear_and_clearing_clear_terminal_is_noop(
+        cx: &mut TestAppContext,
+    ) {
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only(
+                SettingsCursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let _subscription = cx.update(|cx| {
+            let notifications = notifications.clone();
+            cx.observe(&terminal, move |_, _| {
+                notifications.set(notifications.get() + 1)
+            })
+        });
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(b"no bell here\n", cx);
+        });
+        cx.run_until_parked();
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+
+        let before = notifications.get();
+        terminal.update(cx, |terminal, cx| terminal.clear_bell(cx));
+        cx.run_until_parked();
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+        assert_eq!(
+            notifications.get(),
+            before,
+            "clearing a clear bell should not notify"
+        );
+
+        terminal.update(cx, |terminal, cx| terminal.write_output(b"\x07", cx));
+        cx.run_until_parked();
+        assert!(terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+
+        let before = notifications.get();
+        terminal.update(cx, |terminal, cx| terminal.clear_bell(cx));
+        cx.run_until_parked();
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+        assert_eq!(notifications.get(), before + 1);
     }
 
     #[gpui::test]

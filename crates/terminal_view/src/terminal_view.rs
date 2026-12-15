@@ -132,8 +132,6 @@ pub struct TerminalView {
     workspace: WeakEntity<Workspace>,
     project: WeakEntity<Project>,
     focus_handle: FocusHandle,
-    //Currently using iTerm bell, show bell emoji in tab until input is received
-    has_bell: bool,
     context_menu: Option<(Entity<ContextMenu>, GpuiPoint<Pixels>, Subscription)>,
     cursor_shape: CursorShape,
     blink_manager: Entity<BlinkManager>,
@@ -278,7 +276,6 @@ impl TerminalView {
             terminal,
             workspace: workspace_handle,
             project,
-            has_bell: false,
             focus_handle,
             context_menu: None,
             cursor_shape,
@@ -389,8 +386,10 @@ impl TerminalView {
         &self.terminal
     }
 
-    pub fn has_bell(&self) -> bool {
-        self.has_bell
+    /// Whether the terminal rang a bell the user has not attended to yet. The flag lives
+    /// on the terminal model, so it survives the view being closed and reopened.
+    pub fn has_bell(&self, cx: &App) -> bool {
+        self.terminal.read(cx).has_bell()
     }
 
     pub fn custom_title(&self) -> Option<&str> {
@@ -489,7 +488,8 @@ impl TerminalView {
     }
 
     pub fn clear_bell(&mut self, cx: &mut Context<TerminalView>) {
-        self.has_bell = false;
+        self.terminal
+            .update(cx, |terminal, cx| terminal.clear_bell(cx));
         cx.emit(Event::Wakeup);
     }
 
@@ -1106,7 +1106,6 @@ fn subscribe_for_terminal_events(
                 }
 
                 Event::Bell => {
-                    terminal_view.has_bell = true;
                     if let TerminalBell::System = TerminalSettings::get_global(cx).bell {
                         window.play_system_bell();
                     }
@@ -1771,7 +1770,7 @@ impl Item for TerminalView {
     fn is_dirty(&self, cx: &App) -> bool {
         match self.terminal.read(cx).task() {
             Some(task) => task.status == TaskStatus::Running,
-            None => self.has_bell(),
+            None => self.has_bell(cx),
         }
     }
 
@@ -2681,6 +2680,114 @@ mod tests {
                 (active_pane, terminal, terminal_view)
             })
             .unwrap()
+    }
+
+    fn new_display_only_terminal(cx: &mut TestAppContext) -> Entity<Terminal> {
+        cx.new(|cx| {
+            terminal::TerminalBuilder::new_display_only(
+                CursorShape::default(),
+                terminal::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        })
+    }
+
+    fn new_view_for_terminal(
+        terminal: &Entity<Terminal>,
+        project: &Entity<Project>,
+        window_handle: gpui::WindowHandle<MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> Entity<TerminalView> {
+        window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                cx.new(|cx| {
+                    TerminalView::new(
+                        terminal.clone(),
+                        workspace.downgrade(),
+                        None,
+                        project.downgrade(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+    }
+
+    fn ring_bell(terminal: &Entity<Terminal>, cx: &mut TestAppContext) {
+        terminal.update(cx, |terminal, cx| terminal.write_output(b"ding\x07", cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn bell_rung_with_no_view_shows_in_view_made_later(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let terminal = new_display_only_terminal(cx);
+
+        ring_bell(&terminal, cx);
+        assert!(terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+
+        let terminal_view = new_view_for_terminal(&terminal, &project, window_handle, cx);
+        assert!(terminal_view.read_with(cx, |view, cx| view.has_bell(cx)));
+        assert!(terminal_view.read_with(cx, |view, cx| view.is_dirty(cx)));
+    }
+
+    #[gpui::test]
+    async fn bell_rung_after_view_exists_sets_flag(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, cx);
+        assert!(!terminal_view.read_with(cx, |view, cx| view.has_bell(cx)));
+
+        ring_bell(&terminal, cx);
+
+        assert!(terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+        assert!(terminal_view.read_with(cx, |view, cx| view.has_bell(cx)));
+    }
+
+    #[gpui::test]
+    async fn typing_into_view_clears_bell_on_model(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, cx);
+        ring_bell(&terminal, cx);
+        assert!(terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                terminal_view.update(cx, |view, cx| {
+                    view.send_text(&SendText("x".to_string()), window, cx)
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+        assert!(!terminal_view.read_with(cx, |view, cx| view.has_bell(cx)));
+    }
+
+    #[gpui::test]
+    async fn two_views_over_one_terminal_share_bell(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let terminal = new_display_only_terminal(cx);
+        let first = new_view_for_terminal(&terminal, &project, window_handle, cx);
+        let second = new_view_for_terminal(&terminal, &project, window_handle, cx);
+
+        ring_bell(&terminal, cx);
+        assert!(first.read_with(cx, |view, cx| view.has_bell(cx)));
+        assert!(second.read_with(cx, |view, cx| view.has_bell(cx)));
+
+        first.update(cx, |view, cx| view.clear_bell(cx));
+        cx.run_until_parked();
+
+        assert!(!first.read_with(cx, |view, cx| view.has_bell(cx)));
+        assert!(!second.read_with(cx, |view, cx| view.has_bell(cx)));
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.has_bell()));
     }
 
     /// Creates a worktree with 1 file /root.txt and returns the project, workspace, and window handle.
