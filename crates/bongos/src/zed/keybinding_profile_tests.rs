@@ -834,7 +834,11 @@ async fn the_authority_chords_resolve_under_vim_and_vscode(cx: &mut TestAppConte
         for (key, action) in rows {
             let input = format!("{leader} w g {key}");
             let (names, pending) = resolve(&vscode, &input, &WORKSPACE);
-            assert_eq!(names.first(), Some(&action), "vscode macos={macos}: {input}");
+            assert_eq!(
+                names.first(),
+                Some(&action),
+                "vscode macos={macos}: {input}"
+            );
             assert!(!pending, "vscode macos={macos}: {input}");
             let input = format!("space w g {key}");
             let (names, pending) = resolve(&vim, &input, &VIM_NORMAL);
