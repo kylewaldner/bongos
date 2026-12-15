@@ -265,6 +265,8 @@ pub struct SettingsContent {
     pub undo_tree: Option<UndoTreeSettingsContent>,
     /// Settings for scratch buffers: buffers that belong to no file.
     pub scratch_buffers: Option<ScratchBuffersSettingsContent>,
+    /// Settings for the buffer list: every buffer kept alive whether or not a pane shows it.
+    pub buffers: Option<BuffersSettingsContent>,
 
     /// Settings for the Work view: projects and tasks kept as files under `~/.bongos`.
     pub work: Option<WorkSettingsContent>,
@@ -1592,6 +1594,25 @@ pub struct ScratchBuffersSettingsContent {
     ///
     /// Default: 200
     pub quit_notice_chars: Option<usize>,
+}
+
+/// Settings for the buffer list.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct BuffersSettingsContent {
+    /// Whether the buffer list is on. While it is on, closing a tab of a listed buffer only hides
+    /// it. Off until every kind of buffer is listed.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// How many hidden buffers may keep a live process. Values are kept between 1 and 64.
+    ///
+    /// Default: 8
+    pub max_hidden_live_processes: Option<usize>,
+    /// How many hidden clean file buffers keep their parsed state.
+    ///
+    /// Default: 32
+    pub keep_parsed_hidden_files: Option<usize>,
 }
 
 /// Settings for the inbox.
