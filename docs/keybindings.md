@@ -176,16 +176,20 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `project::Approve` (`w g shift-a`) | `ctrl-c w g shift-a` / `ctrl-c w g shift-a` | `ctrl-k b w g shift-a`, `space w g shift-a` / `cmd-k b w g shift-a`, `space w g shift-a` | `ctrl-k b w g shift-a` / `cmd-k b w g shift-a` |
 | `project::BackupNow` (`w g b`) | `ctrl-c w g b` / `ctrl-c w g b` | `ctrl-k b w g b`, `space w g b` / `cmd-k b w g b`, `space w g b` | `ctrl-k b w g b` / `cmd-k b w g b` |
 | `project::BackupStatus` (`w g s`) | `ctrl-c w g s` / `ctrl-c w g s` | `ctrl-k b w g s`, `space w g s` / `cmd-k b w g s`, `space w g s` | `ctrl-k b w g s` / `cmd-k b w g s` |
+| `project::BreakLock` (`w g u`) | `ctrl-c w g u` / `ctrl-c w g u` | `ctrl-k b w g u`, `space w g u` / `cmd-k b w g u`, `space w g u` | `ctrl-k b w g u` / `cmd-k b w g u` |
 | `project::Check` (`w g c`) | `ctrl-c w g c` / `ctrl-c w g c` | `ctrl-k b w g c`, `space w g c` / `cmd-k b w g c`, `space w g c` | `ctrl-k b w g c` / `cmd-k b w g c` |
 | `project::Convert` (`w g shift-c`) | `ctrl-c w g shift-c` / `ctrl-c w g shift-c` | `ctrl-k b w g shift-c`, `space w g shift-c` / `cmd-k b w g shift-c`, `space w g shift-c` | `ctrl-k b w g shift-c` / `cmd-k b w g shift-c` |
 | `project::Edit` (`w g e`) | `ctrl-c w g e` / `ctrl-c w g e` | `ctrl-k b w g e`, `space w g e` / `cmd-k b w g e`, `space w g e` | `ctrl-k b w g e` / `cmd-k b w g e` |
 | `project::Focus` (`w shift-p`) | `ctrl-c w shift-p` / `ctrl-c w shift-p` | `ctrl-k b w shift-p`, `space w shift-p` / `cmd-k b w shift-p`, `space w shift-p` | `ctrl-k b w shift-p` / `cmd-k b w shift-p` |
+| `project::HandOverAuthority` (`w g shift-h`) | `ctrl-c w g shift-h` / `ctrl-c w g shift-h` | `ctrl-k b w g shift-h`, `space w g shift-h` / `cmd-k b w g shift-h`, `space w g shift-h` | `ctrl-k b w g shift-h` / `cmd-k b w g shift-h` |
 | `project::Land` (`w g l`) | `ctrl-c w g l` / `ctrl-c w g l` | `ctrl-k b w g l`, `space w g l` / `cmd-k b w g l`, `space w g l` | `ctrl-k b w g l` / `cmd-k b w g l` |
 | `project::New` (`w p n`) | `ctrl-c w p n` / `ctrl-c w p n` | `ctrl-k b w p n`, `space w p n` / `cmd-k b w p n`, `space w p n` | `ctrl-k b w p n` / `cmd-k b w p n` |
 | `project::OpenRepository` (`w g o`) | `ctrl-c w g o` / `ctrl-c w g o` | `ctrl-k b w g o`, `space w g o` / `cmd-k b w g o`, `space w g o` | `ctrl-k b w g o` / `cmd-k b w g o` |
 | `project::OpenWorkingCopy` (`w g w`) | `ctrl-c w g w` / `ctrl-c w g w` | `ctrl-k b w g w`, `space w g w` / `cmd-k b w g w`, `space w g w` | `ctrl-k b w g w` / `cmd-k b w g w` |
+| `project::RefreshFromRemote` (`w g f`) | `ctrl-c w g f` / `ctrl-c w g f` | `ctrl-k b w g f`, `space w g f` / `cmd-k b w g f`, `space w g f` | `ctrl-k b w g f` / `cmd-k b w g f` |
 | `project::Restore` (`w g shift-r`) | `ctrl-c w g shift-r` / `ctrl-c w g shift-r` | `ctrl-k b w g shift-r`, `space w g shift-r` / `cmd-k b w g shift-r`, `space w g shift-r` | `ctrl-k b w g shift-r` / `cmd-k b w g shift-r` |
 | `project::Revert` (`w g r`) | `ctrl-c w g r` / `ctrl-c w g r` | `ctrl-k b w g r`, `space w g r` / `cmd-k b w g r`, `space w g r` | `ctrl-k b w g r` / `cmd-k b w g r` |
+| `project::ShowAuthority` (`w g p`) | `ctrl-c w g p` / `ctrl-c w g p` | `ctrl-k b w g p`, `space w g p` / `cmd-k b w g p`, `space w g p` | `ctrl-k b w g p` / `cmd-k b w g p` |
 | `project::ShowChanges` (`w g v`) | `ctrl-c w g v` / `ctrl-c w g v` | `ctrl-k b w g v`, `space w g v` / `cmd-k b w g v`, `space w g v` | `ctrl-k b w g v` / `cmd-k b w g v` |
 | `project::ShowHistory` (`w g h`) | `ctrl-c w g h` / `ctrl-c w g h` | `ctrl-k b w g h`, `space w g h` / `cmd-k b w g h`, `space w g h` | `ctrl-k b w g h` / `cmd-k b w g h` |
 | `project::VerifyApprovals` (`w g shift-v`) | `ctrl-c w g shift-v` / `ctrl-c w g shift-v` | `ctrl-k b w g shift-v`, `space w g shift-v` / `cmd-k b w g shift-v`, `space w g shift-v` | `ctrl-k b w g shift-v` / `cmd-k b w g shift-v` |

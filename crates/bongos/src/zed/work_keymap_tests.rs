@@ -52,6 +52,10 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w g R", "project::Restore"),
     ("ctrl-c w g C", "project::Convert"),
     ("ctrl-c w g m", "task::MoveToProject"),
+    ("ctrl-c w g p", "project::ShowAuthority"),
+    ("ctrl-c w g H", "project::HandOverAuthority"),
+    ("ctrl-c w g f", "project::RefreshFromRemote"),
+    ("ctrl-c w g u", "project::BreakLock"),
     ("ctrl-c w h", "artifact::Hide"),
     ("ctrl-c w u", "artifact::Share"),
     ("ctrl-c w H", "artifact::HideAll"),
@@ -462,6 +466,10 @@ const REPOSITORY_KEYS: &[(&str, &str)] = &[
     ("R", "project::Restore"),
     ("C", "project::Convert"),
     ("m", "task::MoveToProject"),
+    ("p", "project::ShowAuthority"),
+    ("H", "project::HandOverAuthority"),
+    ("f", "project::RefreshFromRemote"),
+    ("u", "project::BreakLock"),
 ];
 
 #[gpui::test]
