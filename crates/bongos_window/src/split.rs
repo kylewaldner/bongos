@@ -258,11 +258,11 @@ pub(crate) fn move_buffer_to_pane(
 ) {
     let source = workspace.active_pane().clone();
     let current = source.read(cx).active_item();
-    let listed = current
-        .as_ref()
-        .filter(|_| live::enabled(cx))
-        .and_then(|item| Some((item.item_id(), live::id_for_item(item.as_ref(), cx)?)));
-    let Some((item_id, id)) = listed.filter(|_| {
+    let listed = current.filter(|_| live::enabled(cx)).and_then(|item| {
+        let id = live::id_for_item(item.as_ref(), cx)?;
+        Some((item.boxed_clone(), item.item_id(), id))
+    });
+    let Some((item, item_id, id)) = listed.filter(|_| {
         workspace.focused_dock_position(window, cx).is_none()
             && workspace.center_panes().contains(&source)
     }) else {
@@ -293,7 +293,12 @@ pub(crate) fn move_buffer_to_pane(
                 return;
             }
             show_other_buffer_if_empty(&workspace, &source, Some(id), window, cx);
-            focus_active(&destination, window, cx);
+            // A destination that already shows the file keeps its tab: activate that one.
+            if destination.read(cx).index_for_item(item.as_ref()).is_none() {
+                layout::focus_same_entry(&destination, item.as_ref(), window, cx);
+            } else {
+                focus_active(&destination, window, cx);
+            }
         });
     });
 }

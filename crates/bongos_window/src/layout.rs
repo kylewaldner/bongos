@@ -187,7 +187,7 @@ fn move_item(
 }
 
 /// Activates and focuses `destination`'s tab for the file `item` shows, which took its place.
-fn focus_same_entry(
+pub(crate) fn focus_same_entry(
     destination: &Entity<Pane>,
     item: &dyn ItemHandle,
     window: &mut Window,
