@@ -6,6 +6,9 @@ pub mod terminal_element;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
+pub mod terminals;
+#[cfg(test)]
+mod terminals_tests;
 
 use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager, kill_ring,
@@ -109,6 +112,7 @@ pub struct RenameTerminal;
 
 pub fn init(cx: &mut App) {
     terminal_panel::init(cx);
+    terminals::init(cx);
     buffer::register_mode(cx);
 
     register_serializable_item::<TerminalView>(cx);
@@ -517,8 +521,7 @@ impl TerminalView {
         let assistant_enabled = self
             .workspace
             .upgrade()
-            .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
-            .is_some_and(|terminal_panel| terminal_panel.read(cx).assistant_enabled());
+            .is_some_and(|workspace| terminals::assistant_enabled(workspace.read(cx), cx));
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.context(self.focus_handle.clone())
                 .action("New Terminal", Box::new(NewTerminal::default()))
@@ -1634,7 +1637,7 @@ impl Item for TerminalView {
                     return false;
                 };
 
-                let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+                let Some(terminal_panel) = terminals::panel(workspace.read(cx), cx) else {
                     return false;
                 };
 
@@ -1778,6 +1781,9 @@ impl Item for TerminalView {
         cx.spawn_in(window, async move |this, cx| {
             let terminal = terminal.await.log_err()?;
             this.update_in(cx, |this, window, cx| {
+                // While buffers are enabled the clone is a terminal buffer of its own; the pane
+                // that gets the view makes it the buffer's view.
+                terminals::track_terminal(terminal.clone(), Some(this.project.clone()), cx);
                 cx.new(|cx| {
                     TerminalView::new(
                         terminal,

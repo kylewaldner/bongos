@@ -6123,6 +6123,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bitflags 2.10.0",
+ "bongos_buffers_core",
  "client",
  "collections",
  "command_palette_hooks",
@@ -18840,6 +18841,7 @@ dependencies = [
  "anyhow",
  "async-compat",
  "async-trait",
+ "bongos_buffers_core",
  "collections",
  "command_palette",
  "command_palette_hooks",
@@ -18875,6 +18877,7 @@ dependencies = [
  "settings",
  "settings_ui",
  "task",
+ "terminal_view",
  "text",
  "theme",
  "theme_settings",

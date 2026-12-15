@@ -1,7 +1,6 @@
 use std::{
     cmp,
     path::PathBuf,
-    process::ExitStatus,
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
@@ -43,7 +42,7 @@ use workspace::{
     move_active_item, pane,
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use zed_actions::assistant::InlineAssist;
 
 const TERMINAL_PANEL_KEY: &str = "TerminalPanel";
@@ -65,14 +64,12 @@ pub fn init(cx: &mut App) {
             workspace.register_action(TerminalPanel::open_terminal);
             workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
                 if is_enabled_in_workspace(workspace, cx) {
-                    workspace.toggle_panel_focus::<TerminalPanel>(window, cx);
+                    crate::terminals::toggle_focus(workspace, window, cx);
                 }
             });
             workspace.register_action(|workspace, _: &Toggle, window, cx| {
                 if is_enabled_in_workspace(workspace, cx) {
-                    if !workspace.toggle_panel_focus::<TerminalPanel>(window, cx) {
-                        workspace.close_panel::<TerminalPanel>(window, cx);
-                    }
+                    crate::terminals::toggle(workspace, window, cx);
                 }
             });
         },
@@ -305,9 +302,11 @@ impl TerminalPanel {
             })?
         };
 
+        // Tasks spawn through `terminals`, which picks the panel or a terminal buffer each time
+        // from the live `buffers.enabled` setting.
         if let Some(workspace) = workspace.upgrade() {
             workspace.update(&mut cx, |workspace, _| {
-                workspace.set_terminal_provider(TerminalProvider(terminal_panel.clone()))
+                crate::terminals::set_task_spawner(workspace)
             });
         }
 
@@ -554,6 +553,16 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        if crate::buffer::buffers_enabled(cx) {
+            crate::buffer::open_terminal_buffer_in(
+                workspace,
+                action.local,
+                Some(action.working_directory.clone()),
+                window,
+                cx,
+            );
+            return;
+        }
         let Some(terminal_panel) = workspace.panel::<Self>(cx) else {
             return;
         };
@@ -584,27 +593,11 @@ impl TerminalPanel {
             return Task::ready(Err(anyhow!("failed to read workspace")));
         };
 
-        let project = workspace.read(cx).project().read(cx);
-
-        if project.is_via_collab() {
-            return Task::ready(Err(anyhow!("cannot spawn tasks as a guest")));
-        }
-
-        let remote_client = project.remote_client();
-        let is_windows = project.path_style(cx).is_windows();
-        let remote_shell = remote_client
-            .as_ref()
-            .and_then(|remote_client| remote_client.read(cx).shell());
-
-        let shell = if let Some(remote_shell) = remote_shell
-            && task.shell == Shell::System
-        {
-            Shell::Program(remote_shell)
-        } else {
-            task.shell.clone()
-        };
-
-        let task = prepare_task_for_spawn(task, &shell, is_windows);
+        let task =
+            match crate::terminals::prepare_task(workspace.read(cx).project().read(cx), task, cx) {
+                Ok(task) => task,
+                Err(error) => return Task::ready(Err(error)),
+            };
 
         if task.allow_concurrent_runs && task.use_new_terminal {
             return self.spawn_in_new_terminal(task, window, cx);
@@ -803,6 +796,20 @@ impl TerminalPanel {
         cx.spawn_in(window, async move |workspace, cx| {
             let terminal = project.update(cx, create_terminal)?.await?;
 
+            // While buffers are enabled a center terminal is a terminal buffer.
+            if cx.update(|_, cx| crate::buffer::buffers_enabled(cx))? {
+                let workspace = workspace.upgrade().context("the workspace is gone")?;
+                cx.update(|window, cx| {
+                    crate::buffer::show_new_terminal_buffer(
+                        terminal.clone(),
+                        &workspace,
+                        window,
+                        cx,
+                    )
+                })?;
+                return Ok(terminal.downgrade());
+            }
+
             workspace.update_in(cx, |workspace, window, cx| {
                 let terminal_view = cx.new(|cx| {
                     TerminalView::new(
@@ -837,8 +844,8 @@ impl TerminalPanel {
                 terminal_panel.active_pane.clone()
             })?;
             let project = workspace.read_with(cx, |workspace, _| workspace.project().clone())?;
-            let terminal = project
-                .update(cx, |project, cx| project.create_terminal_task(task, cx))
+            let terminal = cx
+                .update(|_, cx| crate::terminals::create_task_terminal(&project, task, cx))?
                 .await?;
             let result = workspace.update_in(cx, |workspace, window, cx| {
                 let terminal_view = Box::new(cx.new(|cx| {
@@ -1710,37 +1717,6 @@ impl Panel for TerminalPanel {
         Some(workspace::HideStatusItem::new(|settings| {
             settings.terminal.get_or_insert_default().button = Some(false);
         }))
-    }
-}
-
-struct TerminalProvider(Entity<TerminalPanel>);
-
-impl workspace::TerminalProvider for TerminalProvider {
-    fn spawn(
-        &self,
-        task: SpawnInTerminal,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Task<Option<Result<ExitStatus>>> {
-        let terminal_panel = self.0.clone();
-        window.spawn(cx, async move |cx| {
-            let terminal = terminal_panel
-                .update_in(cx, |terminal_panel, window, cx| {
-                    terminal_panel.spawn_task(&task, window, cx)
-                })
-                .ok()?
-                .await;
-            match terminal {
-                Ok(terminal) => {
-                    let exit_status = terminal
-                        .read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx))
-                        .ok()?
-                        .await?;
-                    Some(Ok(exit_status))
-                }
-                Err(e) => Some(Err(e)),
-            }
-        })
     }
 }
 
