@@ -87,6 +87,13 @@ pub struct PathEvent {
     pub kind: Option<PathEventKind>,
 }
 
+/// Whether an event of a watched folder concerns `file`: an event of the file itself, or a rescan
+/// of a folder holding it.
+fn event_reaches_file(event: &PathEvent, file: &Path) -> bool {
+    event.path == file
+        || (event.kind == Some(PathEventKind::Rescan) && file.starts_with(&event.path))
+}
+
 impl From<PathEvent> for PathBuf {
     fn from(event: PathEvent) -> Self {
         event.path
@@ -1103,6 +1110,21 @@ impl Fs for RealFs {
             }
         }
 
+        // inotify watches an inode, and an atomic write (a new file renamed over the old one)
+        // replaces it, so a watch on a plain file goes deaf after the first such write. Watch
+        // the file's folder too, and pass on only the events of the file itself.
+        let only_file: Option<PathBuf> = if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            match self.metadata(path).await {
+                Ok(Some(metadata)) if !metadata.is_dir && !metadata.is_symlink => path
+                    .parent()
+                    .and_then(|parent| watcher.add(parent).log_err())
+                    .map(|()| path.to_path_buf()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         (
             Box::pin(rx.filter_map({
                 let watcher = watcher.clone();
@@ -1111,9 +1133,13 @@ impl Fs for RealFs {
                     let _ = watcher.clone();
                     let pending_paths = pending_paths.clone();
                     let executor = executor.clone();
+                    let only_file = only_file.clone();
                     async move {
                         executor.timer(latency).await;
-                        let paths = std::mem::take(&mut *pending_paths.lock());
+                        let mut paths = std::mem::take(&mut *pending_paths.lock());
+                        if let Some(file) = &only_file {
+                            paths.retain(|event| event_reaches_file(event, file));
+                        }
                         log::debug!("pending path events: {:?}", paths);
                         (!paths.is_empty()).then_some(paths)
                     }
