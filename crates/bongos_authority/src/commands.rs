@@ -143,10 +143,14 @@ impl Handoffs for RealHandoffs {
     fn hand_over(&self, dry_run: bool) -> BoxFuture<'static, Result<HandoffReport>> {
         let config = self.config.clone();
         let direction = Direction::from_system(&self.system);
-        let ctx = match (dry_run, self.person.lock().take()) {
-            (false, Some(person)) => Ok(WorkContext::at_keyboard(person)),
-            (true, _) => Ok(WorkContext::new("bongos", bongos_work_model::now())),
-            (false, None) => Err(anyhow::anyhow!("no person at the keyboard to hand over as")),
+        // A dry run leaves the person for the confirmed run that follows it.
+        let ctx = if dry_run {
+            Ok(WorkContext::new("bongos", bongos_work_model::now()))
+        } else {
+            match self.person.lock().take() {
+                Some(person) => Ok(WorkContext::at_keyboard(person)),
+                None => Err(anyhow::anyhow!("no person at the keyboard to hand over as")),
+            }
         };
         let now = self.now;
         Box::pin(async move {

@@ -342,12 +342,6 @@ poll 120 "the remote's main to name github" main_names 'github' || fail "the han
 poll 60 "shared state on the remote" has_state || fail "no refs/bongos/state on the remote after the hand over"
 say "smoke: C-c w g H handed the authority over to github: main names it and the state is under refs/bongos/state"
 
-# Deviation: the window that handed the authority over still answers for the local one (`project: break
-# lock` says "there are no locks under the local authority"), so the window is restarted first.
-quit_app
-launch_drawn "$NOTE"
-focus_center
-
 # A lock another engine holds, put on the remote by hand (a lock record is a commit with the
 # format file and a record.toml). C-c w g u offers only expired ones, C-u C-c w g u offers every one.
 LOCK_REF=refs/bongos/locks/scenario-lock

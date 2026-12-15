@@ -214,6 +214,7 @@ fn init_engine(
     bongos_supervision::init(cx);
     bongos_supervision::init_writer(false, cx);
     bongos_engine_host::init(cx);
+    bongos_authority::init(cx);
 }
 
 /// Ends the start from a checkout: each line on standard error, then the exit code.
@@ -262,7 +263,6 @@ pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
             custom_data_dir,
             cx,
         );
-        bongos_authority::init(cx);
         if let Some(message) = first_setting_off(cx) {
             fail(1, message);
         }
