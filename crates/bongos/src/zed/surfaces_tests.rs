@@ -273,7 +273,7 @@ async fn project_tree_shown_twice_is_selected_not_duplicated(cx: &mut TestAppCon
     focus_main_pane(&workspace, cx);
     dispatch(Show, cx);
 
-    assert_eq!(project_tree(&workspace, cx), Some(tree.clone()));
+    assert_eq!(project_tree(&workspace, cx), Some(tree));
     assert_eq!(
         workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
         2

@@ -176,12 +176,6 @@ async fn add_loaded_panel(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn panel_load_count(cx: &App) -> usize {
-    cx.try_global::<PanelLoads>()
-        .map_or(0, |loads| loads.0.len())
-}
-
 /// Focuses the terminal panel, or leaves it, while buffers are off. While they are enabled,
 /// shows the most recent terminal buffer of the project, opening a new one when there is none.
 pub fn toggle_focus(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
