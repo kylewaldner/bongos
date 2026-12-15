@@ -1150,6 +1150,13 @@ impl RunningState {
                             cx,
                         )
                     }).await?;
+                cx.update(|_, cx| {
+                    terminal_view::terminals::track_terminal(
+                        terminal.clone(),
+                        Some(weak_project.clone()),
+                        cx,
+                    )
+                })?;
 
                 let terminal_view = cx.new_window_entity(|window, cx| {
                     TerminalView::new(
@@ -1321,6 +1328,13 @@ impl RunningState {
             project.update(cx, |project, cx| project.create_terminal_task(kind, cx));
         let terminal_task = cx.spawn_in(window, async move |_, cx| {
             let terminal = terminal_task.await?;
+            cx.update(|_, cx| {
+                terminal_view::terminals::track_terminal(
+                    terminal.clone(),
+                    Some(weak_project.clone()),
+                    cx,
+                )
+            })?;
 
             let terminal_view = cx.new_window_entity(|window, cx| {
                 TerminalView::new(terminal.clone(), workspace, None, weak_project, window, cx)

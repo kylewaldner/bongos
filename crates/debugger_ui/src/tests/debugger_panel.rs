@@ -31,7 +31,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
-use terminal_view::terminal_panel::TerminalPanel;
+use terminal_view::terminals;
 use tests::{active_debug_session_panel, init_test, init_test_workspace};
 use util::{path, rel_path::rel_path};
 use workspace::item::SaveOptions;
@@ -387,6 +387,94 @@ async fn test_handle_successful_run_in_terminal_reverse_request(
 }
 
 #[gpui::test]
+async fn test_run_in_terminal_makes_a_terminal_buffer_while_buffers_are_enabled(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    use gpui::BorrowAppContext as _;
+
+    // The debugger launches a terminal, which starts a background PTY.
+    cx.executor().allow_parking();
+    init_test(cx);
+    cx.update(|cx| {
+        bongos_buffers_core::init(cx);
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+        .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+    let session = start_debug_session(&workspace, cx, |_| {}).unwrap();
+    let client = session.update(cx, |session, _| session.adapter_client().unwrap());
+    let send_response = Arc::new(AtomicBool::new(false));
+    client
+        .on_response::<RunInTerminal, _>({
+            let send_response = send_response.clone();
+            move |response| {
+                assert!(response.success);
+                send_response.store(true, Ordering::SeqCst);
+            }
+        })
+        .await;
+
+    client
+        .fake_reverse_request::<RunInTerminal>(RunInTerminalRequestArguments {
+            kind: None,
+            title: None,
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            args: vec![],
+            env: None,
+            args_can_be_interpreted_by_shell: None,
+        })
+        .await;
+    cx.run_until_parked();
+    assert!(send_response.load(Ordering::SeqCst));
+
+    workspace
+        .update(cx, |multi, _window, cx| {
+            let debug_panel = multi.panel::<DebugPanel>(cx).unwrap();
+            let running = debug_panel
+                .read(cx)
+                .active_session()
+                .unwrap()
+                .read(cx)
+                .running_state()
+                .clone();
+            let terminal = running
+                .read(cx)
+                .debug_terminal
+                .read(cx)
+                .terminal
+                .clone()
+                .expect("the session shows its terminal");
+            let terminal = terminal.read(cx).terminal().clone();
+
+            let rows = bongos_buffers_core::live::list(cx);
+            assert_eq!(rows.len(), 1, "the debug terminal is listed");
+            assert_eq!(rows[0].kind, "terminal");
+            assert_eq!(
+                terminals::buffer_for_terminal(&terminal, cx),
+                Some(rows[0].id),
+                "the listed buffer holds the debug terminal"
+            );
+            let workspace = multi.workspace().read(cx);
+            assert!(
+                terminals::panel(workspace, cx).is_none(),
+                "no terminal panel while buffers are enabled"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 async fn test_handle_start_debugging_request(
     executor: BackgroundExecutor,
     cx: &mut TestAppContext,
@@ -556,12 +644,9 @@ async fn test_handle_error_run_in_terminal_reverse_request(
 
     workspace
         .update(cx, |workspace, _window, cx| {
-            let terminal_panel = workspace.panel::<TerminalPanel>(cx).unwrap();
-
-            assert_eq!(
-                0,
-                terminal_panel.read(cx).pane().unwrap().read(cx).items_len()
-            );
+            let workspace = workspace.workspace().read(cx);
+            assert!(terminals::panel(workspace, cx).is_some());
+            assert_eq!(0, terminals::terminal_views(workspace, cx).len());
         })
         .unwrap();
 }
