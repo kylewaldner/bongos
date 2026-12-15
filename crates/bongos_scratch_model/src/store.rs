@@ -27,7 +27,7 @@ const TMP_SUFFIX_LEN: usize = 8;
 const TMP_MAX_AGE: Duration = Duration::seconds(60);
 const DAMAGED_INDEX_NAME: &str = "index.json.damaged";
 /// Notes without a name are named `scratch-<n>`.
-const DEFAULT_NAME_PREFIX: &str = "scratch";
+pub const DEFAULT_NAME_PREFIX: &str = "scratch";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WriteOutcome {

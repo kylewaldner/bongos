@@ -104,7 +104,13 @@ pub fn rows(
     let rows: Vec<Row> = sorted
         .into_iter()
         .map(|note| Row {
-            preview: note.title.unwrap_or_else(|| UNTITLED.to_string()),
+            // The name column; a note not named yet (written before the next reconcile) shows
+            // its title.
+            preview: if note.name.is_empty() {
+                note.title.unwrap_or_else(|| UNTITLED.to_string())
+            } else {
+                note.name
+            },
             created: cell(note.created),
             modified: cell(note.modified),
             opened: show_opened.then(|| match note.opened {

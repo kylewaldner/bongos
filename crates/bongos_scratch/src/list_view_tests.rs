@@ -220,7 +220,7 @@ async fn the_list_shows_every_notes_preview_created_and_modified(cx: &mut TestAp
     let list = env.list();
     assert_eq!(
         env.previews(&list),
-        strings(&["alpha note edited", "charlie note", "bravo note"]),
+        strings(&["scratch-1", "scratch-3", "scratch-2"]),
         "the default sort is by modified"
     );
     assert_eq!(
@@ -274,7 +274,7 @@ async fn each_sort_command_orders_the_rows_and_marks_the_header(cx: &mut TestApp
     env.run(scratch::SortByCreated);
     assert_eq!(
         env.previews(&list),
-        strings(&["charlie note", "bravo note", "alpha note edited"])
+        strings(&["scratch-3", "scratch-2", "scratch-1"])
     );
     assert_eq!(
         env.header(&list),
@@ -283,7 +283,7 @@ async fn each_sort_command_orders_the_rows_and_marks_the_header(cx: &mut TestApp
     env.run(scratch::SortByLastOpened);
     assert_eq!(
         env.previews(&list),
-        strings(&["bravo note", "alpha note edited", "charlie note"])
+        strings(&["scratch-2", "scratch-1", "scratch-3"])
     );
     assert_eq!(
         env.header(&list),
@@ -292,7 +292,7 @@ async fn each_sort_command_orders_the_rows_and_marks_the_header(cx: &mut TestApp
     env.run(scratch::SortByModified);
     assert_eq!(
         env.previews(&list),
-        strings(&["alpha note edited", "charlie note", "bravo note"])
+        strings(&["scratch-1", "scratch-3", "scratch-2"])
     );
     assert_eq!(
         env.header(&list),
@@ -310,7 +310,7 @@ async fn a_prefix_argument_reverses_and_none_clears_it(cx: &mut TestAppContext) 
     env.cx.run_until_parked();
     assert_eq!(
         env.previews(&list),
-        strings(&["alpha note edited", "bravo note", "charlie note"])
+        strings(&["scratch-1", "scratch-2", "scratch-3"])
     );
     assert_eq!(
         env.header(&list),
@@ -320,7 +320,7 @@ async fn a_prefix_argument_reverses_and_none_clears_it(cx: &mut TestAppContext) 
     env.cx.run_until_parked();
     assert_eq!(
         env.previews(&list),
-        strings(&["charlie note", "bravo note", "alpha note edited"])
+        strings(&["scratch-3", "scratch-2", "scratch-1"])
     );
     assert_eq!(
         env.header(&list),
@@ -393,7 +393,7 @@ async fn refresh_picks_up_a_note_file_added_to_the_folder(cx: &mut TestAppContex
     env.run(scratch_list::Refresh);
     let previews = env.previews(&list);
     assert_eq!(previews.len(), 4);
-    assert!(previews.contains(&"zulu note".to_string()), "{previews:?}");
+    assert!(previews.contains(&"scratch-4".to_string()), "{previews:?}");
 }
 
 #[gpui::test]

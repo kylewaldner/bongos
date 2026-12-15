@@ -140,6 +140,11 @@ fn empty_list_and_untitled_preview() {
         Some("No scratch notes. C-c s n creates one.")
     );
     let mut untitled = note("a", 1, 1, None);
+    assert_eq!(
+        rows(&[untitled.clone()], SortChoice::default(), now(), offset()).rows[0].preview,
+        "name a"
+    );
+    untitled.name = String::new();
     untitled.title = None;
     let model = rows(&[untitled], SortChoice::default(), now(), offset());
     assert_eq!(model.rows[0].preview, "Untitled note");
