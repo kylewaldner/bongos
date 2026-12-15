@@ -19,7 +19,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_project_repo::{
-    FetchedMain, RemoteLanding, RemoteLock, RemoteMain, RequestToSend, SentRequest, StateError,
+    FetchedMain, MergedRequest, RemoteLanding, RemoteLock, RemoteMain, RequestToSend, SentRequest,
+    StateError,
 };
 use bongos_project_repo_model::authority::RetryPolicy;
 use futures::future::BoxFuture;
@@ -443,11 +444,19 @@ impl RemoteLanding for PullRequestLanding {
         })
     }
 
-    /// Asks the forge ([`Self::request_state`]): merged by any method counts.
-    fn request_merged(&self, _main: &RemoteMain, number: u64) -> Task<Result<bool, StateError>> {
+    /// Asks the forge ([`Self::request_state`]): merged by any method counts, with the commit the
+    /// merge put on main when the forge names it.
+    fn request_merged(
+        &self,
+        _main: &RemoteMain,
+        number: u64,
+    ) -> Task<Result<Option<MergedRequest>, StateError>> {
         let state = self.request_state(number);
         self.lock.executor().spawn(async move {
-            Ok(matches!(state.await?, RequestState::Merged { .. }))
+            Ok(match state.await? {
+                RequestState::Merged { commit } => Some(MergedRequest { commit }),
+                RequestState::Open | RequestState::Closed => None,
+            })
         })
     }
 }

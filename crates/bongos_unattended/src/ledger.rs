@@ -720,13 +720,21 @@ fn same_state(a: &Arc<dyn SharedState>, b: &Arc<dyn SharedState>) -> bool {
 
 /// The ledger of `project`, when this process holds its writer. Under the project's remote
 /// authority ([`bongos_lanes::remote_authority`]) its rows also go to this engine's ledger ref.
+/// `None` (logged) when the project names a shared authority that cannot be opened here: its
+/// ledger never runs on local rows alone.
 pub fn ledger_of(project: &str, cx: &App) -> Option<Ledger> {
     let repo = OpenProjectRepos::listed(cx)
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)?;
     let writer = repo.state().and_then(|state| state.writer()).cloned()?;
-    let remote = bongos_lanes::remote_authority(&repo, cx);
+    let remote = match bongos_lanes::remote_authority(&repo, cx) {
+        Ok(remote) => remote,
+        Err(error) => {
+            log::error!("no ledger for project {project}: {error:#}");
+            return None;
+        }
+    };
     Some(Ledger::of_project(
         project,
         writer,

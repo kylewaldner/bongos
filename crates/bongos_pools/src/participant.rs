@@ -287,6 +287,18 @@ impl WriterParticipant for PoolsParticipant {
             return;
         };
         cx.default_global::<RetriedStarts>().0.remove(project);
+        // Under a remote authority the project pools' holds, its queues and its triggers' marks
+        // live there, so every engine of the project counts against the same sizes, takes from
+        // the same queues and fires a due time once. A shared authority that cannot be opened
+        // starts no broker, queues or triggers: they never run on local marks no other engine
+        // sees.
+        let remote = match bongos_lanes::remote_authority(&repo, cx) {
+            Ok(remote) => remote,
+            Err(error) => {
+                log::error!("pools: no broker for project {project}: {error:#}");
+                return;
+            }
+        };
         let settings = PoolsSettings::get_global(cx).clone();
         // The machine's sizes and guard figures for the project's pools.
         let profile = PoolsProfiles::get(cx);
@@ -326,10 +338,6 @@ impl WriterParticipant for PoolsParticipant {
             watch_cancelled_claims(queues.clone(), cx);
             keep_queue_book(repo.clone(), queues, cx);
         }
-        // Under a remote authority the project pools' holds, its queues and its triggers' marks
-        // live there, so every engine of the project counts against the same sizes, takes from
-        // the same queues and fires a due time once.
-        let remote = bongos_lanes::remote_authority(&repo, cx);
         let remote_queues = remote
             .clone()
             .map(|remote| Arc::new(remote_queue_store(remote, &background)));

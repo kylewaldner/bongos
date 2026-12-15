@@ -718,32 +718,55 @@ impl ProjectLanesHost {
 }
 
 /// The remote side of `repo`'s authority for this machine's engine, for the stores that live on
-/// it (the project pools, the ledger's engine ref): `None` under a local authority, while project
-/// authority is off, or when the authority cannot be opened (logged; the local stores are used,
-/// as the lanes do). See [`remote_authority_with`].
-pub fn remote_authority(repo: &ProjectRepo, cx: &App) -> Option<RemoteAuthority> {
-    project_authority(repo, cx)?.remote()
+/// it (the project pools, the ledger's engine ref): `None` under a local authority or while
+/// project authority is off. An error when the project names a shared authority that cannot be
+/// opened here (or the authority settings are not loaded): the stores then do not start, as the
+/// lanes do not, rather than keep local marks no other engine sees. See [`remote_authority_with`].
+pub fn remote_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<RemoteAuthority>> {
+    Ok(project_authority(repo, cx)?.and_then(|authority| authority.remote()))
 }
 
 /// `repo`'s authority for this machine's engine, as [`remote_authority`] opens it, whatever side
 /// its shared state writes on: for what asks the system itself (whether approvals are given
-/// here). `None` under a local authority, while project authority is off, or when it cannot be
-/// opened (logged).
-pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Option<LanesAuthority> {
-    let settings = AuthoritySettings::try_get(cx)?;
-    match project_authority_with(
+/// here). `None` under a local authority or while project authority is off; an error when a
+/// shared authority cannot be opened (see [`project_authority_from`]).
+pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<LanesAuthority>> {
+    project_authority_from(
         repo,
-        settings,
+        AuthoritySettings::try_get(cx),
         AuthoritySystems::global(),
         bongos_work::this_engine,
-    ) {
-        Ok(authority) => authority,
-        Err(error) => {
-            log::warn!(
-                "the authority of project {} could not be opened; its stores stay local: {error:#}",
-                repo.location().id
-            );
-            None
+    )
+}
+
+/// [`project_authority`] with `settings` `None` where the authority settings are not registered.
+/// A project whose authority is not `local` and cannot be opened (an unknown system, a failing
+/// open, no engine id, no settings) is refused, never treated as local.
+pub fn project_authority_from(
+    repo: &ProjectRepo,
+    settings: Option<&AuthoritySettings>,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<LanesAuthority>> {
+    let refused = |error: anyhow::Error| {
+        anyhow!(
+            "the authority of project {} could not be opened, and its shared stores never fall \
+             back to local marks: {error:#}",
+            repo.location().id
+        )
+    };
+    match settings {
+        Some(settings) => project_authority_with(repo, settings, systems, engine).map_err(refused),
+        None => {
+            let record = repo.authority_record()?;
+            if record.system == LOCAL {
+                Ok(None)
+            } else {
+                Err(refused(anyhow!(
+                    "the authority settings are not loaded for system `{}`",
+                    record.system
+                )))
+            }
         }
     }
 }

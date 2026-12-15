@@ -80,9 +80,7 @@ pub fn local_items(root: &Path, project: &str) -> io::Result<Vec<LocalItem>> {
     Ok(parsed(root, ScanOptions::default())?
         .into_iter()
         .filter(|(_, item)| {
-            remote_id(item).is_none()
-                && item.body_loaded
-                && header(item, PROJECT) == Some(project)
+            remote_id(item).is_none() && item.body_loaded && header(item, PROJECT) == Some(project)
         })
         .map(|(id, item)| LocalItem {
             machine_only: machine_only(&item),

@@ -232,9 +232,7 @@ async fn a_sent_change_stays_requested_while_the_adopted_main_lacks_its_commit(
 }
 
 #[gpui::test]
-async fn a_squash_merged_request_is_landed_when_the_forge_says_it_merged(
-    cx: &mut TestAppContext,
-) {
+async fn a_squash_merged_request_is_landed_when_the_forge_says_it_merged(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let remote = Remote::new();
     let forge = Arc::new(FakePullRequests::default());
@@ -254,6 +252,49 @@ async fn a_squash_merged_request_is_landed_when_the_forge_says_it_merged(
             commit: Some(squashed.clone()),
         },
     );
+    engine.system.refresh().await.unwrap();
+    engine.system.adoption_settled().await;
+
+    assert_eq!(engine.main().await, squashed);
+    assert_eq!(engine.state_of(&copy), ChangeState::Landed);
+    assert!(landing_record(&engine.repo, &copy.change_id).is_some());
+}
+
+#[gpui::test]
+async fn a_merged_request_stays_requested_until_the_verified_main_holds_its_merge_commit(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let forge = Arc::new(FakePullRequests::default());
+    let engine = open(&remote, &forge, cx).await;
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let number = sent_number(engine.land(&copy).await);
+
+    // The forge says the request merged as a squashed commit, but the main the refresh adopts
+    // does not hold it yet.
+    let other = remote.commit(&[("documents/other.md", "other\n")], "another change");
+    let squashed = remote.commit(&[("documents/squashed.md", "squashed\n")], "squashed");
+    remote.push_main(&other);
+    forge.states.lock().insert(
+        number,
+        RequestState::Merged {
+            commit: Some(squashed.clone()),
+        },
+    );
+    engine.system.refresh().await.unwrap();
+    engine.system.adoption_settled().await;
+
+    assert_eq!(engine.main().await, other, "the remote main is adopted");
+    assert!(forge.asked.lock().contains(&number), "the forge is asked");
+    assert_eq!(engine.state_of(&copy), ChangeState::Requested);
+    assert_eq!(landing_record(&engine.repo, &copy.change_id), None);
+
+    // Once the main holds the merge commit, the change lands.
+    remote.push_main(&squashed);
     engine.system.refresh().await.unwrap();
     engine.system.adoption_settled().await;
 
