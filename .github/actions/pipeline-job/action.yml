@@ -317,6 +317,25 @@ runs:
         rm -rf "$RUNNER_TEMP/nextest"
         cargo nextest --version
 
+    # sccache is for the jobs that build without incremental compilation (sccache cannot cache an incremental compile):
+    # a step job (the implementor lanes, JOB_INCREMENTAL 1) keeps incremental builds and is left out. It comes after the
+    # cache step (rust-cache hashes every RUST* variable into its key). The snapshot is the one cache-warm builds from
+    # main (the compiled first-party crates); this job only reads it. A missing snapshot or a failed setup leaves the
+    # compile as it was.
+    - name: Restore the sccache snapshot
+      if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /mnt/bongos-workspace/sccache
+        key: sccache-${{ inputs.cache_variant }}-${{ inputs.runner_image }}-none
+        restore-keys: sccache-${{ inputs.cache_variant }}-${{ inputs.runner_image }}-
+
+    - name: Turn on sccache
+      if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0'
+      continue-on-error: true
+      shell: bash
+      run: script/bongos/sccache-setup
+
     - name: Clone the coordination repository
       shell: bash
       env:

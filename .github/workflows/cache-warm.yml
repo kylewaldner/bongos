@@ -5,6 +5,12 @@
 # succeeds (no cache-on-failure) and only on main. Every other job restores with save-if false. Workspace crates are
 # never cached (rust-cache removes them before saving).
 #
+# It also builds a snapshot of an sccache directory (the compiled first-party crates, about 1 GiB) from an empty cache on
+# every run, saves it under sccache-dev-unified-ubuntu-24.04-<run id>-<attempt>, and deletes all but the newest two. The
+# gate shard jobs and the finish-type pipeline jobs restore the newest one read only, so a crate unchanged since the
+# snapshot was built is not compiled again. The implementor jobs build incrementally, which sccache cannot cache, and
+# do not use it. sccache is turned on after the rust-cache step: rust-cache hashes every RUST* variable into its key.
+#
 # Every job that restores this cache must set the same CARGO_*, RUST* and BONGOS_* values as this workflow before its
 # cache step (rust-cache hashes them into the key), and no CARGO_TERM_COLOR (color is passed as --color never instead).
 # The environment of the build is what script/bongos/env.sh sets, written to GITHUB_ENV before the cache step, so
@@ -19,8 +25,9 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
   schedule:
-    # Twice a week, so the 7-day eviction never empties the cache.
-    - cron: '23 5 * * 1,4'
+    # Four times a day: the sccache snapshot is rebuilt from main each time, so it never gets old, and the 7-day
+    # eviction never empties the dependency cache either.
+    - cron: '23 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -35,6 +42,9 @@ jobs:
     name: warm-dev-unified
     runs-on: ubuntu-24.04
     timeout-minutes: 345
+    permissions:
+      contents: read
+      actions: write  # deletes the old sccache snapshots
     env:
       BONGOS_WORKSPACE: /mnt/bongos-workspace
       BONGOS_UNIFIED_FEATURES: '1'
@@ -96,11 +106,39 @@ jobs:
           add-job-id-key: false
           # Written only by this workflow, only on main, and (by default) only after a successful job.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After the cache step, and with continue-on-error: without sccache the build still warms the dependency cache.
+      - name: Turn on sccache
+        id: sccache
+        continue-on-error: true
+        run: script/bongos/sccache-setup
       - name: Build the dependencies (dev and test)
         run: |
           set -euo pipefail
           cargo test --workspace --lib --bins --tests --locked --no-run --color never
           cargo build -p bongos -p cli --locked --color never
+      - name: Stop sccache and show what it did
+        if: steps.sccache.outcome == 'success'
+        run: |
+          sccache --show-stats || true
+          sccache --stop-server || true
+          du -sh "$SCCACHE_DIR"
+      - name: Save the sccache snapshot
+        if: steps.sccache.outcome == 'success' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/bongos-workspace/sccache
+          key: sccache-dev-unified-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Delete the old sccache snapshots (all but the newest two)
+        if: steps.sccache.outcome == 'success' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ids=$(gh cache list --repo "$GITHUB_REPOSITORY" --key sccache-dev-unified-ubuntu-24.04- --sort created_at --order desc --limit 100 --json id --jq '.[2:][].id')
+          for id in $ids; do
+            gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+          done
       - name: Sizes
         if: always()
         run: |

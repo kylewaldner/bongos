@@ -203,6 +203,20 @@ jobs:
           rm -rf "$RUNNER_TEMP/nextest"
           cargo nextest --version
 
+      # sccache comes after the cache step (rust-cache hashes every RUST* variable into its key). The snapshot is the one
+      # cache-warm builds from main (the compiled first-party crates); this job only reads it. A missing snapshot or a
+      # failed setup leaves the compile as it was.
+      - name: Restore the sccache snapshot
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/bongos-workspace/sccache
+          key: sccache-dev-unified-ubuntu-24.04-none
+          restore-keys: sccache-dev-unified-ubuntu-24.04-
+
+      - name: Turn on sccache
+        continue-on-error: true
+        run: script/bongos/sccache-setup
+
       - name: Clone the pipeline code
         shell: bash
         env:
