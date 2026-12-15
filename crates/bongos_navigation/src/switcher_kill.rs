@@ -109,6 +109,10 @@ pub fn kill(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     let Some(value) = active.handle.selected(cx) else {
         return;
     };
+    if let Some(target) = value.downcast_ref::<switcher::LiveTarget>() {
+        kill_live(&active, target.id, window, cx);
+        return;
+    }
     let Some(target) = SwitchTarget::from_value(&value) else {
         message(window, cx, NOT_A_BUFFER);
         return;

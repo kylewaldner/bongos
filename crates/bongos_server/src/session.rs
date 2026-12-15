@@ -395,15 +395,46 @@ pub(crate) fn editor_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Bu
         .as_singleton()
 }
 
+/// Whether the live buffer registry is installed and `buffers.enabled` is on.
+fn live_registry_enabled(cx: &App) -> bool {
+    bongos_buffers_core::live::LiveBuffers::global(cx).is_some()
+        && bongos_buffers_core::live::enabled(cx)
+}
+
 /// What the session lends the workspace crate.
 struct Provider(WeakEntity<Session>);
 
 impl SessionBuffers for Provider {
     fn buffers_by_recency(&self, cx: &App) -> Vec<Entity<Buffer>> {
-        self.0
-            .upgrade()
-            .map(|session| session.read(cx).buffers_by_recency(cx))
-            .unwrap_or_default()
+        let Some(session) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let held = session.read(cx).buffers_by_recency(cx);
+        if !live_registry_enabled(cx) {
+            return held;
+        }
+        // The live registry's recency decides the order, so the switcher and the session agree;
+        // a buffer the registry has no editor view of keeps its place after those it has.
+        let mut ordered: Vec<Entity<Buffer>> = Vec::new();
+        for row in bongos_buffers_core::live::list(cx) {
+            let Some(registry) = bongos_buffers_core::live::LiveBuffers::global(cx) else {
+                break;
+            };
+            for view in registry.read(cx).held_views(row.id) {
+                if let Some(buffer) = editor_buffer(view.item.as_ref(), cx)
+                    && held.contains(&buffer)
+                    && !ordered.contains(&buffer)
+                {
+                    ordered.push(buffer);
+                }
+            }
+        }
+        for buffer in held {
+            if !ordered.contains(&buffer) {
+                ordered.push(buffer);
+            }
+        }
+        ordered
     }
 
     fn discard(&self, buffers: &[Entity<Buffer>], cx: &mut App) {

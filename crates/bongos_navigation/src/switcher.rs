@@ -7,6 +7,8 @@
 //! files, dimmed, which open through the default target. C-k kills the highlighted buffer (see
 //! [`crate::switcher_kill`]) and M-o opens the row in a chosen pane.
 
+use bongos_buffers_core::live::{self, BufferRow, LiveBuffers};
+use bongos_buffers_model::BufferId;
 use bongos_minibuffer::{
     Candidate, Outcome, Preview as SessionPreview, Session, SessionHandle, Source, Value,
 };
@@ -50,6 +52,12 @@ pub(crate) struct HiddenTarget {
 /// the buffer in the active pane of the workspace of its project.
 pub(crate) struct BufferTarget {
     buffer: Entity<Buffer>,
+}
+
+/// What a registry row stands for while `buffers.enabled` is on: showing the buffer by its show
+/// rule.
+pub(crate) struct LiveTarget {
+    pub(crate) id: BufferId,
 }
 
 /// What a row stands for: an item and the pane that holds it.
@@ -220,6 +228,8 @@ fn open_row(
             PaneChoice::Letter(pane) => activate(workspace, pane, target.item, window, cx),
             _ => activate(workspace, &target.pane, target.item, window, cx),
         }
+    } else if let Some(target) = value.downcast_ref::<LiveTarget>() {
+        show_live(workspace, target.id, choice, window, cx);
     } else if let Some(target) = value.downcast_ref::<BufferTarget>() {
         open_buffer(workspace, &target.buffer, choice, window, cx);
     } else if let Some(target) = value.downcast_ref::<HiddenTarget>() {
@@ -233,6 +243,27 @@ fn open_row(
     } else if let Some(target) = value.downcast_ref::<FileTarget>() {
         goto_file_open::open(workspace, target, choice, window, cx);
     }
+}
+
+/// Shows registry buffer `id` in the active pane (or the pane `choice` names) of this window, by
+/// the buffer's show rule: a buffer that moves leaves the pane or window that shows it, any other
+/// gets another view.
+fn show_live(
+    workspace: &mut Workspace,
+    id: BufferId,
+    choice: &PaneChoice,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let current = cx.entity();
+    let pane = match choice {
+        PaneChoice::Letter(pane) => pane.clone(),
+        _ => workspace.active_pane().clone(),
+    };
+    // The registry updates panes and workspaces, which cannot happen while this one updates.
+    window.defer(cx, move |window, cx| {
+        live::show(id, &current, &pane, window, cx);
+    });
 }
 
 /// Opens `buffer` in the active pane (or the pane `choice` names) of the workspace of its project,
@@ -339,6 +370,9 @@ fn activate(
 /// One row per item of every pane, previous item first and the current one last, then the
 /// recently closed files when the setting asks for them.
 pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
+    if LiveBuffers::global(cx).is_some() && live::enabled(cx) {
+        return live_candidates(workspace, cx);
+    }
     let current = workspace
         .active_pane()
         .read(cx)
@@ -426,6 +460,24 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
         rows.extend(recently_closed(workspace, cx));
     }
     rows
+}
+
+/// While `buffers.enabled` is on: one row per buffer of the registry, shown and hidden, most
+/// recent first, then the recently closed files. The session's buffers are the registry's, so
+/// they get no rows of their own.
+fn live_candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
+    let mut rows: Vec<Candidate> = live::list(cx).iter().map(live_row).collect();
+    if NavigationSettings::get_global(cx).include_recent_closed {
+        rows.extend(recently_closed(workspace, cx));
+    }
+    rows
+}
+
+fn live_row(row: &BufferRow) -> Candidate {
+    let dirty = if row.dirty { "● " } else { "" };
+    let live = if row.live { "◆ " } else { "" };
+    Candidate::new(row.name.clone(), LiveTarget { id: row.id })
+        .kind(format!("{dirty}{live}{}", row.mode))
 }
 
 /// The row of a session buffer this window shows no item of.

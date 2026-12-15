@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tab_switcher_tests;
 
+use bongos_buffers_core::live::{self, BufferRow, LiveBuffers};
 use collections::{HashMap, HashSet};
 use editor::items::{
     entry_diagnostic_aware_icon_decoration_and_color, entry_git_aware_label_color,
@@ -242,7 +243,7 @@ impl TabSwitcher {
         };
         if !event.modified() || !init_modifiers.is_subset_of(event) {
             self.init_modifiers = None;
-            if self.picker.read(cx).delegate.matches.is_empty() {
+            if self.picker.read(cx).delegate.match_count() == 0 {
                 cx.emit(DismissEvent)
             } else {
                 window.dispatch_action(menu::Confirm.boxed_clone(), cx);
@@ -302,6 +303,9 @@ pub struct TabSwitcherDelegate {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     matches: Vec<TabMatch>,
+    /// While `buffers.enabled` is on, the all panes list shows the live buffer registry's rows
+    /// instead of the panes' tabs, and `matches` is empty.
+    live: Option<Vec<BufferRow>>,
     original_items: Vec<(Entity<Pane>, usize)>,
     is_all_panes: bool,
     open_in_active_pane: bool,
@@ -402,6 +406,7 @@ impl TabSwitcherDelegate {
             workspace,
             project,
             matches: Vec::new(),
+            live: None,
             is_all_panes,
             open_in_active_pane,
             original_items,
@@ -446,12 +451,67 @@ impl TabSwitcherDelegate {
         .detach();
     }
 
+    /// Lists the registry's buffers, shown and hidden, most recent first, narrowed by `query`.
+    fn update_live_matches(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        let previous = self
+            .live
+            .as_ref()
+            .and_then(|rows| rows.get(self.selected_index))
+            .map(|row| row.id);
+        let mut rows = live::list(cx);
+        if !query.is_empty() {
+            let candidates = rows
+                .iter()
+                .enumerate()
+                .map(|(ix, row)| StringMatchCandidate::new(ix, &row.name))
+                .collect::<Vec<_>>();
+            let matched = fuzzy_nucleo::match_strings(
+                &candidates,
+                &query,
+                fuzzy_nucleo::Case::Smart,
+                fuzzy_nucleo::LengthPenalty::On,
+                10000,
+            );
+            rows = matched
+                .into_iter()
+                .map(|m| rows[m.candidate_id].clone())
+                .collect();
+        }
+        self.matches.clear();
+        let index = if query.is_empty() {
+            match previous {
+                Some(id) => rows
+                    .iter()
+                    .position(|row| row.id == id)
+                    .unwrap_or_else(|| self.selected_index.min(rows.len().saturating_sub(1))),
+                None if self.select_last => rows.len().saturating_sub(1),
+                None => usize::from(rows.len() > 1),
+            }
+        } else {
+            0
+        };
+        self.live = Some(rows);
+        self.selected_index = index;
+        let _ = window;
+        cx.notify();
+    }
+
     fn update_all_pane_matches(
         &mut self,
         query: String,
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
+        if LiveBuffers::global(cx).is_some() && live::enabled(cx) {
+            self.update_live_matches(query, window, cx);
+            return;
+        }
+        self.live = None;
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -657,6 +717,9 @@ impl TabSwitcherDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<TabSwitcherDelegate>>,
     ) {
+        if self.live.is_some() {
+            return;
+        }
         let Some(tab_match) = self.matches.get(ix) else {
             return;
         };
@@ -691,6 +754,9 @@ impl TabSwitcherDelegate {
     /// as the pane's active item can be indirectly updated and this method
     /// ensures that the picker can react to those changes.
     fn sync_selected_index(&mut self, cx: &mut Context<Picker<TabSwitcherDelegate>>) {
+        if self.live.is_some() {
+            return;
+        }
         let item = if self.is_all_panes {
             self.workspace
                 .read_with(cx, |workspace, cx| workspace.active_item(cx))
@@ -713,6 +779,26 @@ impl TabSwitcherDelegate {
         };
 
         self.selected_index = index;
+    }
+
+    /// Shows registry buffer `id` in the switcher's pane by its show rule.
+    fn show_live_buffer(
+        &mut self,
+        row: BufferRow,
+        window: &mut Window,
+        cx: &mut Context<Picker<TabSwitcherDelegate>>,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let pane = self
+            .pane
+            .upgrade()
+            .unwrap_or_else(|| workspace.read(cx).active_pane().clone());
+        // The registry updates panes, so it runs once the picker no longer holds any.
+        window.defer(cx, move |window, cx| {
+            live::show(row.id, &workspace, &pane, window, cx);
+        });
     }
 
     fn confirm_open_in_active_pane(
@@ -804,11 +890,17 @@ impl PickerDelegate for TabSwitcherDelegate {
     }
 
     fn match_text(&self, ix: usize) -> Option<String> {
-        self.matches.get(ix).map(|tab_match| tab_match.text.clone())
+        match &self.live {
+            Some(rows) => rows.get(ix).map(|row| row.name.to_string()),
+            None => self.matches.get(ix).map(|tab_match| tab_match.text.clone()),
+        }
     }
 
     fn match_count(&self) -> usize {
-        self.matches.len()
+        match &self.live {
+            Some(rows) => rows.len(),
+            None => self.matches.len(),
+        }
     }
 
     fn selected_index(&self) -> usize {
@@ -823,7 +915,7 @@ impl PickerDelegate for TabSwitcherDelegate {
     ) {
         self.selected_index = ix;
 
-        if !self.open_in_active_pane {
+        if self.live.is_none() && !self.open_in_active_pane {
             let Some(selected_match) = self.matches.get(self.selected_index()) else {
                 return;
             };
@@ -859,6 +951,23 @@ impl PickerDelegate for TabSwitcherDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<TabSwitcherDelegate>>,
     ) {
+        if let Some(rows) = &self.live {
+            let Some(row) = rows.get(self.selected_index()) else {
+                return;
+            };
+            let row = row.clone();
+            self.restored_items = true;
+            for (pane, index) in self.original_items.iter() {
+                pane.update(cx, |this, cx| {
+                    this.activate_item(*index, false, false, window, cx);
+                })
+            }
+            self.show_live_buffer(row, window, cx);
+            self.tab_switcher
+                .update(cx, |_, cx| cx.emit(DismissEvent))
+                .log_err();
+            return;
+        }
         let Some(selected_match) = self.matches.get(self.selected_index()).cloned() else {
             return;
         };
@@ -911,6 +1020,29 @@ impl PickerDelegate for TabSwitcherDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
+        if let Some(rows) = &self.live {
+            let row = rows.get(ix)?;
+            let marks = format!(
+                "{}{}",
+                if row.dirty { "● " } else { "" },
+                if row.live { "◆ " } else { "" }
+            );
+            return Some(
+                ListItem::new(ix)
+                    .spacing(ListItemSpacing::Sparse)
+                    .inset(true)
+                    .toggle_state(selected)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(Label::new(format!("{marks}{}", row.name)))
+                            .child(Label::new(row.mode.to_string()).color(Color::Muted)),
+                    ),
+            );
+        }
         let tab_match = self.matches.get(ix)?;
 
         let params = TabContentParams {
