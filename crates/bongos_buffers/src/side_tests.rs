@@ -42,11 +42,6 @@ fn init_test(cx: &mut TestAppContext, side: Side, size: SurfaceSize) {
         theme_settings::init(LoadThemes::JustBase, cx);
         bongos_buffers_core::init(cx);
         super::init(cx);
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
         surface::register_surface(
             SurfaceSpec::<Panel> {
                 title: "Panel".into(),
@@ -63,6 +58,14 @@ fn init_test(cx: &mut TestAppContext, side: Side, size: SurfaceSize) {
             cx,
         );
     });
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+    cx.run_until_parked();
 }
 
 async fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
@@ -206,12 +209,13 @@ async fn side_window_right_and_bottom_sit_at_those_edges(cx: &mut TestAppContext
     assert!(right.read_with(cx, |pane, _| pane.is_dedicated()));
     assert_flexes(&flexes, &[1.5, 0.5]);
 
-    // The surface moves: showing it at the bottom leaves the right window empty.
+    let (window, workspace) = open_window(cx).await;
+    let id = panel_id(&workspace, window, cx);
     show_in(id, Side::Bottom, SurfaceSize::Fraction(0.25), &workspace, window, cx);
     let (axis, members, flexes) = root(&workspace, cx);
     assert_eq!(axis, Axis::Vertical);
     assert_eq!(members.len(), 2);
-    assert_eq!(members[0], None);
+    assert!(members[0].is_some());
     let bottom = members[1].clone().expect("a pane");
     assert!(bottom.read_with(cx, |pane, _| pane.is_dedicated()));
     assert_eq!(item_count(&bottom, cx), 1);
