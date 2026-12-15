@@ -332,8 +332,20 @@ runs:
         key: sccache-${{ inputs.cache_variant }}-${{ inputs.runner_image }}-none
         restore-keys: sccache-${{ inputs.cache_variant }}-${{ inputs.runner_image }}-
 
+    # The jobs that run the perf gate's optimized compile (finish, and release fix's perf judge) also restore cache-warm's
+    # perf-test snapshot, into the same directory: its entries are keyed by the perf-test flags, so they sit beside the
+    # dev entries without replacing any. Only these kinds download it; it is about PERFSIZE.
+    - name: Restore the perf-test sccache snapshot
+      id: sccache_perf_snapshot
+      if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0' && (inputs.kind == 'finish' || inputs.kind == 'release_fix')
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /mnt/bongos-workspace/sccache
+        key: sccache-perf-test-unified-${{ inputs.runner_image }}-none
+        restore-keys: sccache-perf-test-unified-${{ inputs.runner_image }}-
+
     - name: Turn on sccache
-      if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0' && steps.sccache_snapshot.outputs.cache-matched-key != ''
+      if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0' && (steps.sccache_snapshot.outputs.cache-matched-key != '' || steps.sccache_perf_snapshot.outputs.cache-matched-key != '')
       continue-on-error: true
       shell: bash
       run: script/bongos/sccache-setup
