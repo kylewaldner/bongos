@@ -1520,7 +1520,7 @@ mod tests {
             WatcherMode::Native,
             Ok(modify_event(os_event.to_str().unwrap())),
         );
-        assert_eq!(*real_paths.lock(), vec![os_event.clone()]);
+        assert_eq!(*real_paths.lock(), vec![os_event]);
         let link_got = link_paths.lock().clone();
         assert_eq!(
             link_got,
