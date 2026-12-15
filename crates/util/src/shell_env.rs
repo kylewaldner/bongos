@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use collections::HashMap;
@@ -15,6 +16,52 @@ fn parse_env_map_from_noisy_output(output: &str) -> Result<collections::HashMap<
         }
     }
     anyhow::bail!("Failed to find JSON in shell output: {output}")
+}
+
+/// Why a capture of the login shell's environment gave no environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureFailure {
+    /// No login shell was found.
+    NoShell,
+    /// The shell could not be started.
+    NotRun { error: String },
+    /// The shell ran but printed no environment. `status` is its exit code, or `None` when it
+    /// ended without one (killed by a signal).
+    ExitedWithoutEnvironment {
+        status: Option<i32>,
+        stderr_tail: String,
+    },
+    /// The shell printed output that is not an environment.
+    Unreadable { detail: String },
+    /// The shell did not finish within `after`.
+    TimedOut { after: Duration },
+}
+
+impl CaptureFailure {
+    /// The failure as the end of a sentence, such as "it exited with status 1".
+    pub fn reason(&self) -> String {
+        match self {
+            Self::NoShell => "no login shell was found".to_string(),
+            Self::NotRun { error } => format!("it could not be started: {error}"),
+            Self::ExitedWithoutEnvironment {
+                status: Some(status),
+                ..
+            } => format!("it exited with status {status}"),
+            Self::ExitedWithoutEnvironment { status: None, .. } => {
+                "it exited without a status".to_string()
+            }
+            Self::Unreadable { .. } => "its output could not be read".to_string(),
+            Self::TimedOut { after } => {
+                format!("it timed out after {} seconds", after.as_secs())
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for CaptureFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason())
+    }
 }
 
 pub fn print_env() {
@@ -322,6 +369,49 @@ mod tests {
         use std::os::windows::process::ExitStatusExt;
 
         ExitStatus::from_raw(code)
+    }
+
+    #[test]
+    fn reason_texts() {
+        let cases = [
+            (CaptureFailure::NoShell, "no login shell was found"),
+            (
+                CaptureFailure::NotRun {
+                    error: "permission denied".into(),
+                },
+                "it could not be started: permission denied",
+            ),
+            (
+                CaptureFailure::ExitedWithoutEnvironment {
+                    status: Some(1),
+                    stderr_tail: "boom".into(),
+                },
+                "it exited with status 1",
+            ),
+            (
+                CaptureFailure::ExitedWithoutEnvironment {
+                    status: None,
+                    stderr_tail: String::new(),
+                },
+                "it exited without a status",
+            ),
+            (
+                CaptureFailure::Unreadable {
+                    detail: "not json".into(),
+                },
+                "its output could not be read",
+            ),
+            (
+                CaptureFailure::TimedOut {
+                    after: Duration::from_secs(30),
+                },
+                "it timed out after 30 seconds",
+            ),
+        ];
+        for (failure, reason) in cases {
+            assert_eq!(failure.reason(), reason);
+            assert_eq!(failure.to_string(), reason);
+        }
     }
 
     #[test]
