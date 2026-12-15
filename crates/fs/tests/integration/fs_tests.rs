@@ -883,6 +883,60 @@ async fn watcher_delivered_event(
     }
 }
 
+/// Watching one directory through two spellings (real path, and a path through
+/// a symlinked ancestor) must notify each watcher under its own spelling, and
+/// dropping one must leave the other working.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn test_realfs_watch_two_spellings_of_same_dir(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+
+    let fs = RealFs::new(None, executor.clone());
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let root = temp_dir.path().canonicalize().expect("canonicalize root");
+    let latency = Duration::from_millis(10);
+    let guard = Duration::from_secs(10);
+
+    let real = root.join("real");
+    let real_inner = real.join("inner");
+    std::fs::create_dir_all(&real_inner).expect("create real/inner");
+    let link = root.join("link");
+    make_dir_symlink(&real, &link).expect("create symlink");
+    let link_inner = link.join("inner");
+
+    let (mut events_a, watcher_a) = fs.watch(&real_inner, latency).await;
+    let (mut events_b, watcher_b) = fs.watch(&link_inner, latency).await;
+
+    std::fs::write(real_inner.join("f.txt"), b"x").expect("write f.txt");
+
+    let under_real = |path: &Path| path.starts_with(&real_inner) && path.ends_with("f.txt");
+    let under_link = |path: &Path| path.starts_with(&link_inner) && path.ends_with("f.txt");
+    // Rescan events also count as delivered in the helper, which is fine: a
+    // rescan tells the consumer to re-scan this watcher's whole tree.
+    assert!(
+        watcher_delivered_event(&mut events_a, &executor, guard, &under_real).await,
+        "watcher registered as real/inner got no event"
+    );
+    assert!(
+        watcher_delivered_event(&mut events_b, &executor, guard, &under_link).await,
+        "watcher registered as link/inner got no event"
+    );
+
+    drop(watcher_b);
+    drop(events_b);
+
+    std::fs::write(real_inner.join("g.txt"), b"x").expect("write g.txt");
+    let g_under_real = |path: &Path| path.starts_with(&real_inner) && path.ends_with("g.txt");
+    assert!(
+        watcher_delivered_event(&mut events_a, &executor, guard, &g_under_real).await,
+        "watcher real/inner went silent after the link/inner watcher was dropped"
+    );
+    drop(watcher_a);
+}
+
 /// Exercises a spread of real watchers whose registered watch path is spelled
 /// differently from the path the OS reports events under. Each scenario watches
 /// some directory and then mutates the on-disk file; a correct watcher must
