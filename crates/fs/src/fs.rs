@@ -87,13 +87,6 @@ pub struct PathEvent {
     pub kind: Option<PathEventKind>,
 }
 
-/// Whether an event of a watched folder concerns `file`: an event of the file itself, or a rescan
-/// of a folder holding it.
-fn event_reaches_file(event: &PathEvent, file: &Path) -> bool {
-    event.path == file
-        || (event.kind == Some(PathEventKind::Rescan) && file.starts_with(&event.path))
-}
-
 impl From<PathEvent> for PathBuf {
     fn from(event: PathEvent) -> Self {
         event.path
@@ -1082,11 +1075,12 @@ impl Fs for RealFs {
         let (tx, rx) = async_channel::unbounded();
         let pending_paths: Arc<Mutex<Vec<PathEvent>>> = Default::default();
 
-        let watcher: Arc<dyn Watcher> = Arc::new(fs_watcher::FsWatcher::new(
+        let fs_watcher = Arc::new(fs_watcher::FsWatcher::new(
             executor.clone(),
             tx.clone(),
             pending_paths.clone(),
         ));
+        let watcher: Arc<dyn Watcher> = fs_watcher.clone();
 
         if let Err(e) = watcher.add(path) {
             log::warn!("Failed to watch {}:\n{e}", path.display());
@@ -1111,46 +1105,22 @@ impl Fs for RealFs {
         }
 
         // inotify watches an inode, and an atomic write (a new file renamed over the old one)
-        // replaces it, so a watch on a plain file goes deaf after the first such write, and a
-        // watch set while the file is missing sits on the first file created there. A second
-        // watcher of its own watches the file's folder, and only its events that concern the
-        // file are passed on; whatever the caller adds to `watcher` later is passed on as before.
-        // The folder watch is not recursive, so even a file in a busy folder (`~/.gitconfig` in
-        // the home folder) only adds the folder's direct entries, which its filter drops.
-        let folder_watch: Option<(PathBuf, Arc<dyn Watcher>, Arc<Mutex<Vec<PathEvent>>>)> =
-            if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-                let is_file_or_missing = match self.metadata(path).await {
-                    Ok(Some(metadata)) => !metadata.is_dir && !metadata.is_symlink,
-                    Ok(None) => true,
-                    Err(_) => false,
-                };
-                let parent = path.parent().map(Path::to_path_buf);
-                let parent_exists = match &parent {
-                    Some(parent) => matches!(
-                        self.metadata(parent).await,
-                        Ok(Some(metadata)) if metadata.is_dir
-                    ),
-                    None => false,
-                };
-                match parent {
-                    Some(parent) if is_file_or_missing && parent_exists => {
-                        let folder_pending: Arc<Mutex<Vec<PathEvent>>> = Default::default();
-                        let folder_watcher: Arc<dyn Watcher> =
-                            Arc::new(fs_watcher::FsWatcher::new(
-                                executor.clone(),
-                                tx.clone(),
-                                folder_pending.clone(),
-                            ));
-                        folder_watcher
-                            .add(&parent)
-                            .log_err()
-                            .map(|()| (path.to_path_buf(), folder_watcher, folder_pending))
-                    }
-                    _ => None,
+        // replaces it, so the watch of a plain file goes deaf after the first such write. Each
+        // event of the file sets its watch again, on whatever file is at the path by then. A file
+        // missing at first is watched once it is created (see `FsWatcher::add`), and then the
+        // same. Directory watches are left as they are.
+        let watched_file: Option<PathBuf> = if cfg!(any(target_os = "linux", target_os = "freebsd"))
+        {
+            match self.metadata(path).await {
+                Ok(Some(metadata)) if !metadata.is_dir && !metadata.is_symlink => {
+                    Some(path.to_path_buf())
                 }
-            } else {
-                None
-            };
+                Ok(None) => Some(path.to_path_buf()),
+                _ => None,
+            }
+        } else {
+            None
+        };
 
         (
             Box::pin(rx.filter_map({
@@ -1160,17 +1130,15 @@ impl Fs for RealFs {
                     let _ = watcher.clone();
                     let pending_paths = pending_paths.clone();
                     let executor = executor.clone();
-                    let folder_watch = folder_watch.clone();
+                    let watched_file = watched_file.clone();
+                    let fs_watcher = fs_watcher.clone();
                     async move {
                         executor.timer(latency).await;
-                        let mut paths = std::mem::take(&mut *pending_paths.lock());
-                        if let Some((file, _folder_watcher, folder_pending)) = &folder_watch {
-                            let from_folder = std::mem::take(&mut *folder_pending.lock());
-                            for event in from_folder {
-                                if event_reaches_file(&event, file) && !paths.contains(&event) {
-                                    paths.push(event);
-                                }
-                            }
+                        let paths = std::mem::take(&mut *pending_paths.lock());
+                        if let Some(file) = &watched_file
+                            && paths.iter().any(|event| &event.path == file)
+                        {
+                            fs_watcher.rewatch_file(file);
                         }
                         log::debug!("pending path events: {:?}", paths);
                         (!paths.is_empty()).then_some(paths)
