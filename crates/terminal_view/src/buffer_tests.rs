@@ -307,7 +307,9 @@ async fn killing_a_terminal_buffer_drops_the_terminal(cx: &mut TestAppContext) {
 async fn killing_a_terminal_buffer_ends_a_terminal_a_stray_view_holds(cx: &mut TestAppContext) {
     let mut world = setup(true, cx).await;
     let (id, kind, terminal) = world.register();
-    terminal.update(&mut world.cx, |terminal, _| terminal.simulate_running_process());
+    terminal.update(&mut world.cx, |terminal, _| {
+        terminal.simulate_running_process()
+    });
     let weak = terminal.downgrade();
     drop(terminal);
     // A view the registry does not track, as one dragged into the terminal dock.
