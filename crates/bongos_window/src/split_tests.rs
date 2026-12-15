@@ -16,7 +16,7 @@ use gpui::{
 use project::{Fs as _, Project, ProjectPath};
 use settings::SettingsStore;
 use workspace::{
-    AppState, MultiWorkspace, Pane, Workspace, WorkspaceHandle as _,
+    AppState, MultiWorkspace, Pane, SplitDirection, Workspace, WorkspaceHandle as _,
     dock::DockPosition,
     item::{Item, ItemHandle},
 };
@@ -660,6 +660,29 @@ async fn test_split_of_moves_buffer_moves_its_view(cx: &mut TestAppContext) {
     assert_eq!(item_ids(&pane, cx).len(), 1);
     assert!(fallbacks.borrow().is_empty());
     assert_eq!(listed(cx), sorted(vec![older, recent, term]));
+}
+
+#[gpui::test]
+async fn test_public_split_pane_does_not_move_a_moves_buffer(cx: &mut TestAppContext) {
+    // Diagram focus mode splits with this function while `buffers.enabled` is on.
+    let (workspace, _, mut cx) = buffers_setup(true, cx).await;
+    let cx = &mut cx;
+    let pane = center_panes(&workspace, cx).remove(0);
+    let (term, kind, item) = show_new("term", ShowRule::Moves, &workspace, &pane, cx);
+
+    let new_pane = workspace
+        .update_in(cx, |workspace, window, cx| {
+            crate::split_pane(workspace, pane.clone(), SplitDirection::Right, true, window, cx)
+        })
+        .await
+        .expect("the pane is split");
+    cx.run_until_parked();
+
+    assert_eq!(center_panes(&workspace, cx).len(), 2);
+    assert_eq!(item_ids(&pane, cx), vec![item.item_id()]);
+    assert!(item_ids(&new_pane, cx).is_empty());
+    assert_eq!(kind.views_made.get(), 1);
+    assert_eq!(listed(cx), vec![term]);
 }
 
 #[gpui::test]

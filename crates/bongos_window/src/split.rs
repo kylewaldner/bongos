@@ -59,7 +59,7 @@ fn split_focused(
         workspace.unzoom(window, cx);
     }
     let pane = workspace.active_pane().clone();
-    split_pane(workspace, pane, direction, keep_focus, window, cx).detach();
+    split_pane_by_show_rule(workspace, pane, direction, keep_focus, window, cx).detach();
 }
 
 /// Splits the center pane `pane` in `direction`. The new pane shows a clone of
@@ -68,8 +68,8 @@ fn split_focused(
 /// nothing, or `pane` left the center before it resolved, no pane is added. The new pane is
 /// focused unless `keep_focus`, which leaves focus in `pane`. Resolves to the new pane.
 ///
-/// While `buffers.enabled` is on and that item belongs to a listed buffer, the new pane shows
-/// the buffer by its show rule instead (see [`split_showing_buffer`]).
+/// This is the plain split, whatever `buffers.enabled` says; the window commands use
+/// [`split_pane_by_show_rule`].
 pub fn split_pane(
     workspace: &mut Workspace,
     pane: Entity<Pane>,
@@ -78,7 +78,34 @@ pub fn split_pane(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Task<Option<Entity<Pane>>> {
-    if live::enabled(cx)
+    split_pane_with(workspace, pane, direction, keep_focus, false, window, cx)
+}
+
+/// [`split_pane`] for the window commands: while `buffers.enabled` is on and the item to show
+/// belongs to a listed buffer, the new pane shows the buffer by its show rule instead (see
+/// [`split_showing_buffer`]).
+pub(crate) fn split_pane_by_show_rule(
+    workspace: &mut Workspace,
+    pane: Entity<Pane>,
+    direction: SplitDirection,
+    keep_focus: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Task<Option<Entity<Pane>>> {
+    split_pane_with(workspace, pane, direction, keep_focus, true, window, cx)
+}
+
+fn split_pane_with(
+    workspace: &mut Workspace,
+    pane: Entity<Pane>,
+    direction: SplitDirection,
+    keep_focus: bool,
+    by_show_rule: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Task<Option<Entity<Pane>>> {
+    if by_show_rule
+        && live::enabled(cx)
         && let Some(item) = recent_other_buffer_item(workspace, &pane, cx)
         && let Some(id) = live::id_for_item(item.as_ref(), cx)
     {
