@@ -89,9 +89,8 @@ impl BufferKind for TerminalBuffer {
             .unwrap_or(workspace_project);
         let terminal = self.terminal.clone();
         let workspace = workspace.downgrade();
-        let view = cx.new(|cx| {
-            TerminalView::new(terminal, workspace, database_id, project, window, cx)
-        });
+        let view =
+            cx.new(|cx| TerminalView::new(terminal, workspace, database_id, project, window, cx));
         Some(Box::new(view))
     }
 

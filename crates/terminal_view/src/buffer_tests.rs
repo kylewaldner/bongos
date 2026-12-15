@@ -194,7 +194,8 @@ async fn closing_the_window_of_a_terminal_keeps_it_alive(cx: &mut TestAppContext
     world.write(&terminal, b"after the move\n");
     assert_eq!(moved_view.entity_id(), first_view.entity_id());
     let first_holds = first_pane.read_with(&world.cx, |pane, _| {
-        pane.items().any(|item| item.item_id() == first_view.entity_id())
+        pane.items()
+            .any(|item| item.item_id() == first_view.entity_id())
     });
     assert!(!first_holds, "a terminal buffer is shown in one place");
 
@@ -208,11 +209,11 @@ async fn closing_the_window_of_a_terminal_keeps_it_alive(cx: &mut TestAppContext
     drop((terminal, first_view, moved_view));
     world.cx.run_until_parked();
 
-    let terminal = weak.upgrade().expect("the registry keeps the terminal alive");
+    let terminal = weak
+        .upgrade()
+        .expect("the registry keeps the terminal alive");
     assert_eq!(world.row_count(), 1);
-    let content = world
-        .cx
-        .update(|_, cx| terminal.read(cx).get_content());
+    let content = world.cx.update(|_, cx| terminal.read(cx).get_content());
     assert!(content.contains("before the move") && content.contains("after the move"));
 }
 
@@ -234,13 +235,21 @@ async fn key_context_carries_terminal_mode(cx: &mut TestAppContext) {
         });
     });
     let context = view.read_with(&world.cx, |view, cx| view.dispatch_context(cx));
-    assert_eq!(context.get("major_mode"), None, "no mode while buffers are off");
+    assert_eq!(
+        context.get("major_mode"),
+        None,
+        "no mode while buffers are off"
+    );
 }
 
 #[gpui::test]
 async fn terminal_kind_and_mode_are_registered(cx: &mut TestAppContext) {
     let mut world = setup(true, cx).await;
-    assert_eq!(world.row_count(), 0, "nothing is registered before a terminal");
+    assert_eq!(
+        world.row_count(),
+        0,
+        "nothing is registered before a terminal"
+    );
     let mode = world.cx.update(|_, cx| {
         cx.global::<ModeRegistry>()
             .get(&ModeName::new(TERMINAL_MODE))
@@ -258,11 +267,12 @@ async fn terminal_kind_and_mode_are_registered(cx: &mut TestAppContext) {
     assert_eq!(rows[0].kind, "terminal");
     assert_eq!(rows[0].mode.as_str(), TERMINAL_MODE);
     assert!(!rows[0].live, "a display-only terminal has no process");
-    assert_eq!(world.cx.update(|_, cx| kind.kill_check(cx)), KillCheck::Clean);
+    assert_eq!(
+        world.cx.update(|_, cx| kind.kill_check(cx)),
+        KillCheck::Clean
+    );
     let view = world.show(id);
-    let item_mode = world
-        .cx
-        .update(|_, cx| ItemHandle::major_mode(&view, cx));
+    let item_mode = world.cx.update(|_, cx| ItemHandle::major_mode(&view, cx));
     assert_eq!(item_mode.as_str(), TERMINAL_MODE);
 }
 
