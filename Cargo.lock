@@ -17134,6 +17134,9 @@ dependencies = [
 name = "tab_switcher"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "collections",
  "ctor",
  "editor",

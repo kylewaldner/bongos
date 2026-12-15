@@ -608,3 +608,143 @@ async fn test_toggle_all_stays_open_after_closing_last_tab_in_active_pane(
         let _ = cx;
     });
 }
+
+mod live_buffers {
+    use super::*;
+    use anyhow::Result;
+    use bongos_buffers_core::live::BufferKind;
+    use bongos_buffers_model::{KillCheck, ModeName, RestoreRecord, ShowRule};
+    use gpui::{BorrowAppContext as _, SharedString};
+    use settings::SettingsStore;
+    use std::rc::Rc;
+
+    /// A registry buffer of a made-up kind whose views are test items.
+    struct FakeKind;
+
+    impl BufferKind for FakeKind {
+        fn kind_name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn name(&self, _: &App) -> SharedString {
+            "hidden-buffer".into()
+        }
+
+        fn major_mode(&self, _: &App) -> ModeName {
+            ModeName::new("fake-mode")
+        }
+
+        fn show_rule(&self) -> ShowRule {
+            ShowRule::Twice
+        }
+
+        fn new_view(
+            &self,
+            _: &Entity<Workspace>,
+            _: &mut Window,
+            cx: &mut App,
+        ) -> Option<Box<dyn ItemHandle>> {
+            Some(Box::new(cx.new(TestItem::new)))
+        }
+
+        fn kill_check(&self, _: &App) -> KillCheck {
+            KillCheck::Clean
+        }
+
+        fn kill(&self, _: &mut Window, _: &mut App) -> Task<Result<()>> {
+            Task::ready(Ok(()))
+        }
+
+        fn has_live_process(&self, _: &App) -> bool {
+            false
+        }
+
+        fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
+            None
+        }
+    }
+
+    fn set_enabled(enabled: bool, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.buffers.get_or_insert_default().enabled = Some(enabled);
+                });
+            });
+        });
+    }
+
+    async fn setup(
+        enabled: bool,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, VisualTestContext) {
+        let app_state = init_test(cx);
+        cx.update(bongos_buffers_core::init);
+        set_enabled(enabled, cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let cx = cx.clone();
+        (workspace, cx)
+    }
+
+    fn add_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let item = cx.update(|_, cx| cx.new(TestItem::new));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        });
+    }
+
+    fn open_all_panes(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<Picker<TabSwitcherDelegate>> {
+        cx.dispatch_action(ToggleAll);
+        cx.run_until_parked();
+        get_active_tab_switcher(workspace, cx)
+    }
+
+    #[gpui::test]
+    async fn all_panes_list_shows_a_hidden_registry_buffer(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = setup(true, cx).await;
+        let cx = &mut cx;
+        add_tab(&workspace, cx);
+        let kind: Rc<dyn BufferKind> = Rc::new(FakeKind);
+        cx.update(|_, cx| bongos_buffers_core::live::register(kind, None, cx))
+            .expect("the registry is installed");
+
+        let picker = open_all_panes(&workspace, cx);
+
+        picker.read_with(cx, |picker, _| {
+            let rows = picker.delegate.live.as_ref().expect("the registry's rows");
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.name.to_string())
+                    .collect::<Vec<_>>(),
+                ["hidden-buffer"],
+                "the hidden buffer is listed, the pane's tab is not a registry buffer"
+            );
+            assert_eq!(picker.delegate.match_count(), 1);
+            assert!(picker.delegate.matches.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn all_panes_list_comes_from_panes_while_buffers_are_off(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = setup(false, cx).await;
+        let cx = &mut cx;
+        add_tab(&workspace, cx);
+        add_tab(&workspace, cx);
+        let kind: Rc<dyn BufferKind> = Rc::new(FakeKind);
+        cx.update(|_, cx| bongos_buffers_core::live::register(kind, None, cx))
+            .expect("the registry is installed");
+
+        let picker = open_all_panes(&workspace, cx);
+
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.live.is_none());
+            assert_eq!(picker.delegate.matches.len(), 2, "the pane's two tabs");
+        });
+    }
+}
