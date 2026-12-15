@@ -271,7 +271,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// Whether `buffers.enabled` is on.
-fn enabled(cx: &App) -> bool {
+pub fn enabled(cx: &App) -> bool {
     cx.has_global::<SettingsStore>() && LiveBuffersSettings::get_global(cx).enabled
 }
 
@@ -884,6 +884,10 @@ fn run_empty_window_fallback(
     let Some(workspace) = workspace.upgrade() else {
         return;
     };
+    // A pane closed along with its last tab leaves no window to fill.
+    if !workspace.read(cx).item_panes(cx).contains(pane) {
+        return;
+    }
     window
         .update(cx, |_, window, cx| fallback(&workspace, window, cx))
         .ok();
