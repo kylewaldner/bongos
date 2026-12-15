@@ -3,7 +3,7 @@
 //! buffers off the panel is still there.
 
 use bongos_buffers_core::surface::SurfaceItem;
-use gpui::{AppContext as _, Axis, Entity, TestAppContext, VisualTestContext};
+use gpui::{Axis, Entity, TestAppContext, VisualTestContext};
 use workspace::{Member, MultiWorkspace, Pane, Workspace};
 
 use super::*;
