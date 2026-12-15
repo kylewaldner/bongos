@@ -1841,6 +1841,20 @@ impl Terminal {
         self.simulated_running_process = true;
     }
 
+    /// Makes a display-only terminal run `spawned_task` as a task, with a running process, until
+    /// a simulated child exit ends it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_task(&mut self, spawned_task: SpawnInTerminal) {
+        let (completion_tx, completion_rx) = async_channel::unbounded();
+        self.completion_tx = Some(completion_tx);
+        self.task = Some(TaskState {
+            status: TaskStatus::Running,
+            completion_rx,
+            spawned_task,
+        });
+        self.simulated_running_process = true;
+    }
+
     /// Handles a child exit as if the PTY reported it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_child_exit(&mut self, exit_status: ExitStatus, cx: &mut Context<Self>) {

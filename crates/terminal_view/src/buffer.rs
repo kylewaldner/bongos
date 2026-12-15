@@ -4,7 +4,11 @@
 //! Killing the buffer ends its process, even while a view outside the registry's reach still
 //! holds the model.
 
-use std::rc::Rc;
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    rc::{Rc, Weak},
+};
 
 use anyhow::Result;
 use bongos_buffers_core::{
@@ -12,13 +16,13 @@ use bongos_buffers_core::{
     modes::{Mode, ModeKind, ModeRegistry},
 };
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
-use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity, Window};
+use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task, WeakEntity, Window};
 use project::Project;
 use terminal::Terminal;
 use util::ResultExt as _;
 use workspace::{Toast, Workspace, item::ItemHandle};
 
-use crate::{TerminalView, default_working_directory, terminal_panel};
+use crate::{TerminalView, default_working_directory, terminal_panel, terminals};
 
 /// The major mode of every terminal buffer, and the `major_mode` value of a terminal view's key
 /// context while buffers are enabled.
@@ -27,9 +31,10 @@ pub const TERMINAL_MODE: &str = "terminal-mode";
 /// Why a kill asks first while the terminal's process runs.
 pub const RUNNING_PROCESS_REASON: &str = "Terminal has a running process";
 
-/// The model of a terminal buffer: the terminal, shared by every view that shows it.
+/// The model of a terminal buffer: the terminal, shared by every view that shows it. A rerun
+/// task puts its new terminal in the buffer of the run before.
 pub struct TerminalBuffer {
-    terminal: Entity<Terminal>,
+    terminal: RefCell<Entity<Terminal>>,
     project: Option<WeakEntity<Project>>,
 }
 
@@ -37,22 +42,31 @@ impl TerminalBuffer {
     /// A terminal buffer over `terminal`. Views made in a workspace of another project still use
     /// `project` when it is alive.
     pub fn new(terminal: Entity<Terminal>, project: Option<WeakEntity<Project>>) -> Self {
-        Self { terminal, project }
+        Self {
+            terminal: RefCell::new(terminal),
+            project,
+        }
     }
 
     /// The terminal the buffer holds.
-    pub fn terminal(&self) -> &Entity<Terminal> {
-        &self.terminal
+    pub fn terminal(&self) -> Entity<Terminal> {
+        self.terminal.borrow().clone()
+    }
+
+    /// Puts `terminal` in the buffer and returns the terminal it held. Views keep showing the
+    /// old terminal until they are given the new one.
+    pub(crate) fn replace_terminal(&self, terminal: Entity<Terminal>) -> Entity<Terminal> {
+        self.terminal.replace(terminal)
     }
 
     /// Whether the terminal rang a bell nobody attended to yet, read from the model.
     pub fn has_bell(&self, cx: &App) -> bool {
-        self.terminal.read(cx).has_bell()
+        self.terminal().read(cx).has_bell()
     }
 
     /// Whether the terminal's process ended.
     pub fn has_exited(&self, cx: &App) -> bool {
-        self.terminal.read(cx).has_exited()
+        self.terminal().read(cx).has_exited()
     }
 }
 
@@ -62,7 +76,7 @@ impl BufferKind for TerminalBuffer {
     }
 
     fn name(&self, cx: &App) -> SharedString {
-        self.terminal.read(cx).title(true).into()
+        self.terminal().read(cx).title(true).into()
     }
 
     fn major_mode(&self, _cx: &App) -> ModeName {
@@ -88,7 +102,7 @@ impl BufferKind for TerminalBuffer {
             .clone()
             .filter(|project| project.upgrade().is_some())
             .unwrap_or(workspace_project);
-        let terminal = self.terminal.clone();
+        let terminal = self.terminal();
         let workspace = workspace.downgrade();
         let view =
             cx.new(|cx| TerminalView::new(terminal, workspace, database_id, project, window, cx));
@@ -107,7 +121,7 @@ impl BufferKind for TerminalBuffer {
         // A view the kill does not close (one dragged into the terminal dock) still holds the
         // terminal, so dropping it would not end the process: end it here, and ask any such
         // view to close. A view that stays shows the terminal exited.
-        self.terminal.update(cx, |terminal, cx| {
+        self.terminal().update(cx, |terminal, cx| {
             terminal.shut_down(cx);
             cx.emit(terminal::Event::CloseTerminal);
         });
@@ -115,13 +129,13 @@ impl BufferKind for TerminalBuffer {
     }
 
     fn has_live_process(&self, cx: &App) -> bool {
-        self.terminal.read(cx).has_running_process()
+        self.terminal().read(cx).has_running_process()
     }
 
     fn restore_record(&self, cx: &App) -> Option<RestoreRecord> {
         Some(RestoreRecord::Terminal {
             cwd: self
-                .terminal
+                .terminal()
                 .read(cx)
                 .working_directory()
                 .map(|cwd| cwd.to_string_lossy().into_owned()),
@@ -157,7 +171,43 @@ pub fn register_terminal_buffer(
     cx: &mut App,
 ) -> Option<BufferId> {
     let kind = Rc::new(TerminalBuffer::new(terminal, project.clone()));
-    live::register(kind, project, cx)
+    let id = live::register(kind.clone(), project, cx)?;
+    let index = cx.default_global::<TerminalBufferIndex>();
+    index.0.retain(|(_, buffer)| buffer.strong_count() > 0);
+    index.0.push((id, Rc::downgrade(&kind)));
+    Some(id)
+}
+
+/// The terminal buffers registered so far, so a terminal or a task finds its buffer without the
+/// registry knowing the kind.
+#[derive(Default)]
+struct TerminalBufferIndex(Vec<(BufferId, Weak<TerminalBuffer>)>);
+
+impl Global for TerminalBufferIndex {}
+
+/// Every terminal buffer the registry still holds, oldest first.
+pub(crate) fn terminal_buffers(cx: &App) -> Vec<(BufferId, Rc<TerminalBuffer>)> {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return Vec::new();
+    };
+    let Some(index) = cx.try_global::<TerminalBufferIndex>() else {
+        return Vec::new();
+    };
+    let registry = registry.read(cx);
+    index
+        .0
+        .iter()
+        .filter(|(id, _)| registry.kind(*id).is_some())
+        .filter_map(|(id, buffer)| Some((*id, buffer.upgrade()?)))
+        .collect()
+}
+
+/// The terminal buffer holding `terminal`.
+pub(crate) fn buffer_for_terminal(terminal: &Entity<Terminal>, cx: &App) -> Option<BufferId> {
+    terminal_buffers(cx)
+        .into_iter()
+        .find(|(_, buffer)| buffer.terminal() == *terminal)
+        .map(|(id, _)| id)
 }
 
 /// Registers `terminal` as a terminal buffer and shows it in the active center pane of
@@ -188,6 +238,19 @@ pub fn open_terminal_buffer(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let working_directory = default_working_directory(workspace, cx);
+    open_terminal_buffer_in(workspace, local, working_directory, window, cx);
+}
+
+/// Spawns a shell in `working_directory` and opens it as a terminal buffer in the active center
+/// pane, as [`open_terminal_buffer`] does.
+pub fn open_terminal_buffer_in(
+    workspace: &mut Workspace,
+    local: bool,
+    working_directory: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     if !terminal_panel::is_enabled_in_workspace(workspace, cx) {
         echo(
             workspace,
@@ -196,14 +259,8 @@ pub fn open_terminal_buffer(
         );
         return;
     }
-    let working_directory = default_working_directory(workspace, cx);
-    let create = workspace.project().update(cx, |project, cx| {
-        if local {
-            project.create_local_terminal(cx)
-        } else {
-            project.create_terminal_shell(working_directory, cx)
-        }
-    });
+    let project = workspace.project().clone();
+    let create = terminals::create_shell_terminal(&project, local, working_directory, cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let terminal = match create.await {
             Ok(terminal) => terminal,
