@@ -849,6 +849,76 @@ async fn released_claims_keep_their_prepared_work_and_adopt_no_lane(cx: &mut Tes
     project.assert_handed_over(&landed);
 }
 
+// A released claim that was stopped or halted at a prepared commit is kept with its commit, and
+// the dispatcher's takeover of it (an adopt by a lane of this machine) goes on from that commit.
+#[gpui::test]
+async fn released_stopped_work_keeps_its_prepared_commit_through_a_takeover(
+    cx: &mut TestAppContext,
+) {
+    use bongos_lanes_model::{
+        AdoptRequest, Author, LaneId, LaneRecord, LaneState, LanesState, OwnerState, TaskId, adopt,
+        owner_adoptable_by,
+    };
+
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    project.put(
+        &RecordKey::Task("l1".to_string()),
+        1,
+        "state = \"stopped\"\nprepared_commit = \"c5\"\n",
+    );
+    project.put(
+        &RecordKey::Task("l2".to_string()),
+        1,
+        "state = \"halted\"\nprepared_commit = \"c6\"\n",
+    );
+    *project.lanes.export.lock() = vec![("lanes.toml".to_string(), String::new())];
+
+    let outcome = project.hand_over(project.config(cx)).await.unwrap();
+    let LocalHandoffOutcome::HandedOver { landed, .. } = outcome else {
+        panic!("expected a handoff, got {outcome:?}");
+    };
+
+    let lanes = project.lanes.last().unwrap();
+    let mut state: LanesState = toml::from_str(&lanes[0].1).unwrap();
+    let lane = LaneId::new("build", 1);
+    state
+        .lanes
+        .insert(lane.clone(), LaneRecord::new(&lane, LaneState::Idle));
+    for (task, kept, commit) in [
+        ("l1", OwnerState::Stopped, "c5"),
+        ("l2", OwnerState::Halted, "c6"),
+    ] {
+        let owner = &state.owners[&TaskId::new(task)];
+        assert_eq!(owner.state, kept, "{owner:?}");
+        assert_eq!(owner.lane, None, "{owner:?}");
+        assert_eq!(owner.prepared_commit.as_deref(), Some(commit), "{owner:?}");
+        assert_eq!(
+            owner_adoptable_by(owner, false, &lane),
+            kept == OwnerState::Stopped,
+            "a stopped owner with no lane is taken by any lane; a halted one waits for an adopt"
+        );
+        let taken = adopt(
+            &state,
+            &AdoptRequest {
+                task: TaskId::new(task),
+                lane: lane.clone(),
+                reason: "taken over after the handoff".to_string(),
+                by: Author::Person("someone".to_string()),
+                since: "2026-01-02T00:00:00Z".to_string(),
+                old_tree_readable: true,
+                confirm_drop: false,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(taken.owner.lane.as_ref(), Some(&lane));
+        assert_eq!(taken.owner.state, OwnerState::Active);
+        assert_eq!(taken.owner.prepared_commit.as_deref(), Some(commit));
+    }
+    project.assert_handed_over(&landed);
+}
+
 // Retained (D13 plan): a dry run answers the plan, reads the remote and writes nothing, takes
 // no lock and holds nothing.
 #[gpui::test]

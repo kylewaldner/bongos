@@ -173,13 +173,13 @@ fn put_item(tx: &mut StateTx, item: &Item) -> Result<()> {
 
 /// Reopens in `tx`, with no attempt, every item that trigger `trigger` claimed for run `run`:
 /// a firing whose reserved run never started gives its item back as a claim of a lane that never
-/// started its job does. Returns their sequence numbers; an item no longer claimed by that run is
+/// started its job does. Returns the items reopened; an item no longer claimed by that run is
 /// left alone.
 pub(crate) fn reopen_trigger_claims(
     tx: &mut StateTx,
     trigger: &str,
     run: &str,
-) -> Result<Vec<u64>> {
+) -> Result<Vec<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
     let mut reopened = Vec::new();
     for mut item in items {
@@ -193,7 +193,7 @@ pub(crate) fn reopen_trigger_claims(
         item.state = ItemState::Open;
         item.claim = None;
         put_item(tx, &item)?;
-        reopened.push(item.seq);
+        reopened.push(item);
     }
     Ok(reopened)
 }
@@ -239,6 +239,85 @@ pub(crate) fn claim_for_trigger(
         queue.name
     );
     Ok(Some(item))
+}
+
+/// [`claim_for_trigger`] under a remote authority: the oldest eligible item of `queue` is taken
+/// on the remote for this engine (so no other engine, lane or trigger takes it), and its claimed
+/// copy is written in `tx`, where its settling stays local until [`settle_remote_copy`] settles
+/// it on the remote. An item whose local copy has a refused start is skipped, as a pull skips it.
+/// The pick is one synchronous transaction, so the swap that takes the item is awaited here.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn claim_remote_for_trigger(
+    tx: &mut StateTx,
+    store: &RemoteQueueStore,
+    queue: &QueueDecl,
+    queues: &[QueueDecl],
+    master: &bongos_project_repo_model::DefinitionTree,
+    trigger: &str,
+    run: &str,
+) -> Result<Option<Item>> {
+    let (refused, claimed) = {
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        let refused: BTreeSet<String> = read_items(&kv, &queue.name)?
+            .into_iter()
+            .filter(|item| item.refused.is_some())
+            .map(|item| item.id)
+            .collect();
+        let claimed: BTreeSet<String> = claimed_tasks(&read_all_items(&kv)?, queues)
+            .into_keys()
+            .collect();
+        (refused, claimed)
+    };
+    let taken = futures::executor::block_on(store.take_where(
+        &queue.name,
+        ClaimBy::Trigger(trigger.to_string()),
+        run,
+        |item| {
+            !refused.contains(&item.id)
+                && match item.task(queue) {
+                    None => true,
+                    Some(task) => master.task(task).is_some() && !claimed.contains(task),
+                }
+        },
+    ))?;
+    let Some(item) = taken else {
+        return Ok(None);
+    };
+    put_item(tx, &item)?;
+    log::info!(
+        "queues: trigger {trigger} claims item {} of {} on the remote",
+        item.seq,
+        queue.name
+    );
+    Ok(Some(item))
+}
+
+/// Under a remote authority (`store`), settles on the remote the item whose local copy `item`
+/// was just settled ([`RemoteQueueStore::settle`]); nothing without a store or an item. A remote
+/// that cannot be written is logged: the copy is settled all the same.
+pub(crate) async fn settle_remote_copy(store: Option<&RemoteQueueStore>, item: Option<&Item>) {
+    let (Some(store), Some(item)) = (store, item) else {
+        return;
+    };
+    if let Err(error) = store.settle(item).await {
+        log::error!(
+            "queues: settling item {} of {} on the remote: {error:#}",
+            item.seq,
+            item.queue
+        );
+    }
+}
+
+/// [`settle_remote_copy`] of each of `items`, from synchronous code: each swap is awaited here,
+/// so a reopened item is takeable on the remote before the next evaluation.
+pub(crate) fn settle_remote_copies(store: Option<&RemoteQueueStore>, items: &[Item]) {
+    if store.is_none() {
+        return;
+    }
+    for item in items {
+        futures::executor::block_on(settle_remote_copy(store, Some(item)));
+    }
 }
 
 /// How the run of an item a trigger claimed changed, for [`settle_trigger_claim`].
@@ -373,8 +452,8 @@ pub(crate) fn trigger_claim_runs(read: &StateRead) -> Result<Vec<String>> {
 /// Reopens in `tx` the item `item` (its id) that a trigger claimed for run `run`, whose start was
 /// refused for `reason`: no attempt, the claim cleared and `refused` set, so no consumer or pull
 /// takes it again until something [`clear_refused`] names changes (a new verified commit, a run of
-/// `workflow` ending, a requeue, a pulling lane leaving `Waiting`). Whether it was reopened; an
-/// item no longer claimed by that run is left alone.
+/// `workflow` ending, a requeue, a pulling lane leaving `Waiting`). The item reopened; `None` for
+/// an item no longer claimed by that run, which is left alone.
 pub(crate) fn refuse_trigger_claim(
     tx: &mut StateTx,
     item: &str,
@@ -382,7 +461,7 @@ pub(crate) fn refuse_trigger_claim(
     reason: &str,
     workflow: Option<String>,
     now: &str,
-) -> Result<bool> {
+) -> Result<Option<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
     let Some(mut item) = items.into_iter().find(|candidate| {
         candidate.id == item
@@ -392,7 +471,7 @@ pub(crate) fn refuse_trigger_claim(
                 .as_ref()
                 .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
     }) else {
-        return Ok(false);
+        return Ok(None);
     };
     item.state = ItemState::Open;
     item.claim = None;
@@ -407,7 +486,7 @@ pub(crate) fn refuse_trigger_claim(
         item.seq,
         item.queue
     );
-    Ok(true)
+    Ok(Some(item))
 }
 
 /// The `ended.why` of an item a trigger's firing that reserved `run` consumed with no run of its
@@ -419,13 +498,13 @@ fn consumed_why(run: &str) -> String {
 
 /// Ends in `tx`, as `Done`, the item `item` (its id) that a trigger claimed for run `run`, when
 /// the firing did its action with no run (a `push` or `dispatcher` action): that action consumed
-/// it. Whether it was ended; an item no longer claimed by that run is left alone.
+/// it. The item ended; `None` for an item no longer claimed by that run, which is left alone.
 pub(crate) fn consume_trigger_claim(
     tx: &mut StateTx,
     item: &str,
     run: &str,
     now: &str,
-) -> Result<bool> {
+) -> Result<Option<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
     let Some(mut item) = items.into_iter().find(|candidate| {
         candidate.id == item
@@ -435,7 +514,7 @@ pub(crate) fn consume_trigger_claim(
                 .as_ref()
                 .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
     }) else {
-        return Ok(false);
+        return Ok(None);
     };
     let by = match item.claim.as_ref().map(|claim| &claim.by) {
         Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
@@ -455,7 +534,7 @@ pub(crate) fn consume_trigger_claim(
         item.queue,
         short_run(run)
     );
-    Ok(true)
+    Ok(Some(item))
 }
 
 /// Reopens in `tx`, with `refused` set for `reason` and no attempt, the item that trigger
@@ -1575,7 +1654,9 @@ impl QueuePulls {
             return Ok(reconciled);
         }
         let now = (self.now)();
+        let mut settled = Vec::new();
         writer.transact(|tx| {
+            settled.clear();
             let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
             for (id, run, end) in &ends {
                 let Some(mut item) = items
@@ -1634,12 +1715,18 @@ impl QueuePulls {
                     item.queue,
                     item.state
                 );
+                settled.push(item);
             }
             if marked {
                 tx.kv(QUEUES_NAMESPACE).delete(RECONCILE_KEY)?;
             }
             Ok(())
         })?;
+        // Under a remote authority each item settled here is settled on the remote too, so an
+        // item whose run ended while nothing watched it is not held there for good.
+        for item in &settled {
+            self.settle_remote(Some(project), item);
+        }
         Ok(reconciled)
     }
 

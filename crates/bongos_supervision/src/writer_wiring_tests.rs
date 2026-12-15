@@ -327,6 +327,32 @@ fn supervision_notices_reach_the_inbox_only_while_it_is_on() {
     );
 }
 
+#[test]
+fn a_notice_is_published_for_its_project_and_not_for_another() {
+    use crate::router_seams::{INBOX_KIND, InboxAlert, InboxSink as _};
+    use crate::writer_wiring::MaildirInbox;
+
+    let notice = InboxAlert {
+        kind: INBOX_KIND,
+        target: "run:r1".into(),
+        summary: "run r1 halted".into(),
+        body: "the body".into(),
+        at: 1_000,
+    };
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("inbox");
+    let on_root = root.clone();
+    let inbox = MaildirInbox {
+        root: Arc::new(move || Some(on_root.clone())),
+    };
+    assert_eq!(inbox.deliver(PROJECT, &notice), Ok(()));
+
+    let own = bongos_inbox_model::remote::local_items(&root, PROJECT).unwrap();
+    assert_eq!(own.len(), 1);
+    let other = bongos_inbox_model::remote::local_items(&root, "another-project").unwrap();
+    assert!(other.is_empty());
+}
+
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {

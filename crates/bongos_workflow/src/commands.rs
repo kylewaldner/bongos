@@ -504,6 +504,25 @@ fn route_remote<A: Action>(
         show_answer(sending, window, cx);
         return true;
     }
+    if verb == WorkflowVerb::Approve {
+        // A run halted for an approval given in a verified window: the release goes to the
+        // engine that holds the run, with the person at this window.
+        let run = in_view.clone().or_else(|| {
+            let engine = cx.try_global::<WorkflowEngine>()?;
+            engine.active_run_id(task_id.as_deref()?)
+        });
+        let person = PersonAtKeyboard::from_action(window, cx);
+        if let Some(run) = run
+            && let Some(released) = crate::DeferredApprovalHook::release(&run, person, cx)
+        {
+            let sending = cx.spawn(async move |_, _| {
+                released.await?;
+                Ok("Approved; the run goes on".to_string())
+            });
+            show_answer(sending, window, cx);
+            return true;
+        }
+    }
     let payload = WorkflowPayload {
         run: in_view,
         task_id,

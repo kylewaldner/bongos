@@ -68,11 +68,11 @@ pub use authority::{
     AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityDropped, AuthorityDroppedHooks,
     AuthorityFactory, AuthorityOpen, AuthoritySystem, AuthoritySystems, BackupMode, Decision,
     EngineEnvironment, FetchedMain, Fresh, HandoffBundle, HandoffSide, LOCAL_RECORD_PREFIX,
-    LandingRoute, LedgerAppend, LocalAuthority, Missing, REMOTE_REFS_BACKUP_OFF, RecordWrite,
-    RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard, RemoteMain, RemoteRestore,
-    RequestToSend, RetryWaiter, SOURCE_FACTS_KEY, SentRequest, SharedLocks, SharedState,
-    SharedWrites, StateError, SwapOutcome, Swapped, Versioned, WeakProjectRepo, local_record_key,
-    swap_with_retry,
+    LandingRoute, LedgerAppend, LocalAuthority, MergedRequest, Missing, REMOTE_REFS_BACKUP_OFF,
+    RecordWrite, RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard, RemoteMain,
+    RemoteRestore, RequestToSend, RetryWaiter, SOURCE_FACTS_KEY, SentRequest, SharedLocks,
+    SharedState, SharedWrites, StateError, SwapOutcome, Swapped, Versioned, WeakProjectRepo,
+    local_record_key, swap_with_retry,
 };
 pub use authority_settings::{
     AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,

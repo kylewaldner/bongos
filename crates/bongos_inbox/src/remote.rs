@@ -32,6 +32,8 @@ use std::sync::Arc;
 pub struct RemoteInboxConfig {
     /// The inbox maildir.
     pub root: PathBuf,
+    /// The project this inbox publishes for; items of other projects stay local.
+    pub project: String,
     pub state: Arc<dyn SharedState>,
     /// The project's state store, which keeps the publish marker.
     pub writer: Arc<StateWriter>,
@@ -97,6 +99,7 @@ impl RemoteInbox {
             .ok_or_else(|| anyhow!("this project is open in another bongos process"))?;
         Ok(Some(RemoteInbox::new(RemoteInboxConfig {
             root,
+            project: repo.location().id.clone(),
             state,
             writer,
             machine: system.engine_id().clone(),
@@ -202,7 +205,7 @@ async fn publish(config: &RemoteInboxConfig) -> Result<Published> {
     let mut marker = read_marker(config)?;
     let mut done = Published::default();
     if !marker.complete {
-        for item in remote::local_items(&config.root)? {
+        for item in remote::local_items(&config.root, &config.project)? {
             if item.machine_only || marker.items.contains(&item.id) {
                 continue;
             }

@@ -32,7 +32,9 @@ use bongos_pools_model::decl::RunResult;
 use bongos_workflow::{RunStatus, WorkflowEvent};
 use gpui::{App, Task};
 
-use crate::queues::{TriggerRunEnd, settle_trigger_claim, trigger_claim_runs};
+use crate::queues::{
+    TriggerRunEnd, settle_remote_copies, settle_trigger_claim, trigger_claim_runs,
+};
 use crate::triggers::{FireWith, Take, Triggers};
 use crate::{FireOutcome, Firing};
 
@@ -197,12 +199,14 @@ impl Triggers {
                 .and_then(|queue| queue.max_attempts)
                 .unwrap_or(limits.max_attempts)
         };
-        if let Err(error) =
-            writer.transact(|tx| settle_trigger_claim(tx, run, end, limits, max_attempts, &now))
-        {
-            log::error!(
+        match writer.transact(|tx| settle_trigger_claim(tx, run, end, limits, max_attempts, &now)) {
+            // Under a remote authority the item is settled there too: done once, or open again
+            // for the next evaluation (which follows this change) to take.
+            Ok(Some(item)) => settle_remote_copies(self.remote_queues().as_deref(), &[item]),
+            Ok(None) => {}
+            Err(error) => log::error!(
                 "triggers: {project}: settling the queue item of run {run} ({end:?}): {error:#}"
-            );
+            ),
         }
     }
 

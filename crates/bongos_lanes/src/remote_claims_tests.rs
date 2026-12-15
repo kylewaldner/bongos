@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::Result;
 use bongos_checks::{DoneRecord, OwedMarker, put_done, put_marker};
 use bongos_lanes_model::{
-    LaneId, LaneState, LanesState, OwnerState, PickGraph, TaskId, WaitReason,
+    Author, LaneId, LaneState, LanesState, OwnerState, PickGraph, TaskId, WaitReason,
 };
 use bongos_project_repo::{
     AuthoritySystem, EngineEnvironment, Fresh, HandoffBundle, HandoffSide, LandingRoute,
@@ -15,11 +15,13 @@ use bongos_project_repo::{
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
 };
-use bongos_workflow::RunStatus;
+use bongos_workflow::lifecycle::RefusalKind;
+use bongos_workflow::{Refusal, RunStatus};
 use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 
+use crate::LaneTarget;
 use crate::dispatcher_tests::counts_tests::{profile, set_count};
 use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
@@ -806,6 +808,34 @@ async fn the_dispatcher_releases_the_claim_of_a_task_that_ended(cx: &mut TestApp
 
     assert!(remote.records.lock().is_empty(), "both refs are released");
     assert!(!harness.state().owners.contains_key(&task("a")));
+}
+
+// A clean stop gives every claim up: the lane waited (no job), every lane is stopped, the
+// dispatcher's run ends and the task's ref names no lane any more; the lane's ref is gone.
+#[gpui::test]
+async fn a_clean_stop_releases_the_claims_of_the_lanes(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness(&remote);
+    *harness.engine.refuse.borrow_mut() = Some(Refusal::new(
+        RefusalKind::NoTaskWorktree,
+        "This task has no worktree.",
+        "Start the task first (task: start).",
+    ));
+    let started = start(&harness, start_request(), cx).await;
+    assert_eq!(harness.lane("build", 1).state, LaneState::Waiting);
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
+
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    cx.update(|cx| {
+        dispatcher
+            .stop(LaneTarget::All, Author::Person("kim".to_string()), cx)
+            .unwrap()
+    });
+    cx.run_until_parked();
+
+    assert_eq!(harness.lane("build", 1).state, LaneState::Stopped);
+    assert!(task_claim(&remote, "a").is_none_or(|claim| claim.lane.is_none()));
+    assert!(lane_claim(&remote, &engine(), &build(1)).is_none());
 }
 
 #[gpui::test]
@@ -1995,6 +2025,117 @@ async fn the_lanes_host_of_a_local_project_opens_nothing(_cx: &mut TestAppContex
         assert!(host.authority().is_none());
         assert!(repo.opened_authority().is_none());
     }
+}
+
+#[gpui::test]
+async fn the_lanes_refuse_a_shared_authority_that_cannot_be_opened(_cx: &mut TestAppContext) {
+    use crate::dispatcher::LanesHost as _;
+
+    let root = tempfile::TempDir::new().unwrap();
+    let repo = repo_with_authority(&root, Some(toml::toml! { system = "remote" }));
+    let failing = bongos_project_repo::AuthoritySystems::new();
+    failing.register(
+        "remote",
+        Arc::new(
+            |_: bongos_project_repo::AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
+                anyhow::bail!("the remote cannot be reached")
+            },
+        ),
+    );
+
+    // A failing open, an unknown system, no engine id and no settings all refuse the lanes.
+    let refusals = [
+        crate::host::lanes_host_with_authority(
+            repo.clone(),
+            Some(&authority_settings()),
+            &failing,
+            || Ok(engine()),
+        ),
+        crate::host::lanes_host_with_authority(
+            repo.clone(),
+            Some(&authority_settings()),
+            &bongos_project_repo::AuthoritySystems::new(),
+            || Ok(engine()),
+        ),
+        crate::host::lanes_host_with_authority(
+            repo.clone(),
+            Some(&authority_settings()),
+            &failing,
+            || anyhow::bail!("no engine id"),
+        ),
+        crate::host::lanes_host_with_authority(repo.clone(), None, &failing, || Ok(engine())),
+    ];
+    for refused in refusals {
+        let error = refused.err().expect("the lanes are refused");
+        assert!(
+            format!("{error:#}").contains("never fall back to local claims"),
+            "{error:#}"
+        );
+    }
+    assert!(repo.opened_authority().is_none());
+
+    // With project authority off the lanes keep their claims locally, as the stores do.
+    let off = bongos_project_repo::AuthoritySettings {
+        enabled: false,
+        ..authority_settings()
+    };
+    let host = crate::host::lanes_host_with_authority(repo, Some(&off), &failing, || {
+        panic!("off reads no id")
+    })
+    .unwrap();
+    assert!(host.authority().is_none());
+}
+
+#[gpui::test]
+async fn the_stores_refuse_a_shared_authority_that_cannot_be_opened(_cx: &mut TestAppContext) {
+    let root = tempfile::TempDir::new().unwrap();
+    let repo = repo_with_authority(&root, Some(toml::toml! { system = "remote" }));
+    let failing = bongos_project_repo::AuthoritySystems::new();
+    failing.register(
+        "remote",
+        Arc::new(
+            |_: bongos_project_repo::AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
+                anyhow::bail!("the remote cannot be reached")
+            },
+        ),
+    );
+
+    // A failing open, an unknown system, no engine id and no settings refuse the stores, which
+    // never run on local marks under a shared authority.
+    let refusals = [
+        crate::host::project_authority_from(&repo, Some(&authority_settings()), &failing, || {
+            Ok(engine())
+        }),
+        crate::host::project_authority_from(
+            &repo,
+            Some(&authority_settings()),
+            &bongos_project_repo::AuthoritySystems::new(),
+            || Ok(engine()),
+        ),
+        crate::host::project_authority_from(&repo, Some(&authority_settings()), &failing, || {
+            anyhow::bail!("no engine id")
+        }),
+        crate::host::project_authority_from(&repo, None, &failing, || Ok(engine())),
+    ];
+    for refused in refusals {
+        let error = refused.err().expect("the stores are refused");
+        assert!(
+            format!("{error:#}").contains("never fall back to local marks"),
+            "{error:#}"
+        );
+    }
+    assert!(repo.opened_authority().is_none());
+
+    // A local project without settings opens nothing, and is not refused.
+    let local_root = tempfile::TempDir::new().unwrap();
+    let local = repo_with_authority(&local_root, Some(toml::toml! { system = "local" }));
+    assert!(
+        crate::host::project_authority_from(&local, None, &failing, || {
+            panic!("a local project asks for no engine id")
+        })
+        .unwrap()
+        .is_none()
+    );
 }
 
 #[gpui::test]

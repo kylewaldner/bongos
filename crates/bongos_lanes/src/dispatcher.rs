@@ -2479,6 +2479,28 @@ impl Dispatcher {
         }
     }
 
+    /// Releases every remote claim this engine holds, as the dispatcher's run ended (a clean stop
+    /// gives its claims up): stopped, halted and prepared work stays on the remote, owned by no
+    /// lane, for whoever takes it next; any other task's ref is deleted. Best effort, like
+    /// [`Self::release_unheld`]: a release that fails is logged and the claim stays.
+    pub(crate) fn release_every_claim(&self, cx: &mut App) {
+        let Some(remote) = self.remote_claims() else {
+            return;
+        };
+        let state = match self.parts().writer.transact(|tx| read_state_in(tx)) {
+            Ok(state) => state,
+            Err(error) => {
+                log::error!("lanes: reading the lanes to release their remote claims: {error:#}");
+                return;
+            }
+        };
+        let held: Vec<(TaskId, LaneId)> = self.0.held.borrow().iter().cloned().collect();
+        for (task, lane) in held {
+            let kept = crate::remote_claims::KeptState::of_owner(state.owners.get(&task));
+            self.release_on_remote(lane, task, kept, remote.clone(), cx);
+        }
+    }
+
     /// Releases `lane`'s claim on `task` on the remote, keeping `kept` on the task's record,
     /// unless a release of that claim is in flight.
     fn release_on_remote(
@@ -2787,7 +2809,8 @@ fn job_subject(work: &AssignedWork) -> RunSubject {
 }
 
 /// Whether a start refusal is the machine's (the lane waits) rather than the job's (the lane
-/// halts).
+/// halts). A project held back while it is restored or its remote cannot be reached lifts by
+/// itself, so the lane waits through it.
 pub(crate) fn environment_refusal(kind: RefusalKind) -> bool {
     matches!(
         kind,
@@ -2796,5 +2819,6 @@ pub(crate) fn environment_refusal(kind: RefusalKind) -> bool {
             | RefusalKind::McpServerMissing
             | RefusalKind::LowDiskSpace
             | RefusalKind::NoTaskWorktree
+            | RefusalKind::Held
     )
 }

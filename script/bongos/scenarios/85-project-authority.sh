@@ -2,10 +2,13 @@
 # app is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME,
 # DISPLAY, the proxy and the helpers of lib.sh. Debug builds only.
 #
-# Setup: `"base_keymap": "Emacs"` and one new-format project, Authority Demo, built as a git
-# repository (definitions, a lane table with one design lane, a fake workflow, three tasks) and added
-# with `project: add existing` from a local bare repository, which stays the project's remote for the
-# whole scenario. Two engines work on it: engine one is this home's (a window, then the engine host
+# Setup: `"base_keymap": "Emacs"`, one code repository $CODE in `work.repositories`,
+# `workflows.programs.unsandboxed = "allow"`, and one new-format project, Authority Demo, built as a
+# git repository (definitions, a lane table with one attended lane, a fake workflow with a merge,
+# three tasks) and added with `project: add existing` from a local bare repository, which stays the
+# project's remote for the whole scenario. A lane job runs in its task's own tree, so the window
+# starts the three tasks (`task: start`) in home one; home two starts none, so engine two's lane
+# waits on "no worktree" while it holds its claim. Two engines work on it: engine one is this home's (a window, then the engine host
 # `bongos lanes start` starts); engine two is a headless `bongos --engine-host --checkout <clone>`
 # with its own home, its own engine id (BONGOS_ENGINE_ID) and a runner label (BONGOS_RUNNER_LABEL).
 # The fake workflow "fake job" waits while the file $SCRATCH/hold names the task's goal, so a job is
@@ -16,7 +19,8 @@
 #      remote: C-c w g u offers only expired locks (none, the lock stays) and C-u C-c w g u offers
 #      every lock (the lock is broken). C-c w g p opens the authority view.
 #   2. A second engine is started headless by checkout; a second one on the same checkout is refused
-#      (exit 3, stderr). The scenario waits for the first claim event of engine two (a task ref on
+#      (exit 3, stderr). Home two's `bongos lanes start --project <id>` starts engine two's lanes (the
+#      command line finds a checkout engine by its cache). The scenario waits for the first claim event of engine two (a task ref on
 #      the remote that names it), then starts engine one's lane (`bongos lanes start`): exactly one
 #      engine owns each task ref, and engine one's lane works on another task.
 #   3. The remote is made unreachable (its path is moved): a window shows the status note
@@ -63,6 +67,7 @@ BARE="$RUN/remote-85/authority-demo.git"
 AWAY="$RUN/remote-85/away.git"
 CHECKOUT_TWO="$RUN/checkout-85"
 SCRATCH="$RUN/authority-85"
+CODE="$RUN/code-85/demo"
 NOTE="$HOME_ONE/note.txt"
 GIT_ID=(-c user.name=bongos -c user.email=bongos@example.invalid)
 ENGINE_TWO=$(cat /proc/sys/kernel/random/uuid)
@@ -159,6 +164,65 @@ owned_by() {
 }
 engine_two_claimed() { [ -n "$(owned_by "$ENGINE_TWO")" ]; }
 
+# --- The Work view and the state store (see scenario 48) -------------------------------------------
+
+VIEW_FILE="$LOGS_DIR/work-view.txt"
+STATE_DB="$PROJ/state/state.db"
+
+palette() {
+  act keys ctrl+shift+p
+  choose "$1"
+}
+dump_view() {
+  rm -f "$VIEW_FILE"
+  palette "work: dump view"
+  assert_file "$VIEW_FILE"
+}
+breadcrumb() { head -n1 "$VIEW_FILE"; }
+view_title() {
+  awk -v goal="$1" 'NR > 1 && substr($0, 2, 1) != " " {
+    t = substr($0, 2); if (t == goal || index(t, goal "  ") == 1) { print t; exit }
+  }' "$VIEW_FILE"
+}
+go_top() {
+  local i
+  for i in 1 2 3 4 5; do
+    dump_view
+    [ "$(breadcrumb)" = Work ] && return 0
+    palette "work: up"
+  done
+  fail "work: up did not reach the top level: $(breadcrumb)"
+}
+view_lists() { dump_view; [ -n "$(view_title "$1")" ]; }
+wait_listed() {
+  go_top
+  poll 40 "$1 in the Work view" view_lists "$1" || fail "$1 is not in the Work view: $(cat "$VIEW_FILE")"
+}
+
+# The worktree a started task records in the state store, on stdout.
+worktree_in_state() {
+  python3 -I - "$STATE_DB" "$1" <<'PY'
+import sqlite3, sys, tomllib
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+row = db.execute("select state_toml from tasks where id = ?", (sys.argv[2],)).fetchone()
+path = tomllib.loads(row[0]).get("worktree", "") if row else ""
+if not path:
+    sys.exit(1)
+print(path)
+PY
+}
+
+# start_task <goal text> <task id>: `task: start`, then waits for the worktree in the state store.
+start_task() {
+  focus_center
+  wkeys s
+  choose "$1"
+  started() { worktree_in_state "$1" >/dev/null; }
+  poll 40 "the worktree of $1 in the state store" started "$2" ||
+    fail "$1 was not started: no worktree in the state store"
+  poll 20 "the worktree directory of $1" test -d "$(worktree_in_state "$2")"
+}
+
 # --- The project as files ------------------------------------------------------------------------
 
 new_id() { cat /proc/sys/kernel/random/uuid; }
@@ -189,7 +253,9 @@ build_seed() {
   printf '* text=auto\n' >"$SEED/.gitattributes"
   : >"$SEED/definitions/plan.md"
   PROJECT_ID=$(new_id)
-  printf 'schema = 1\nid = "%s"\ntitle = "Authority Demo"\nrepositories = []\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
+  # The graph rebalancer is off: the tasks have no edges, and a landing that records a started task
+  # would otherwise wait for its model (see scenario 53).
+  printf 'schema = 1\nid = "%s"\ntitle = "Authority Demo"\nrepositories = ["demo"]\n\n[rebalance]\non_landing = false\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
   cat >"$SEED/definitions/task.toml" <<TOML
 schema = 1
 id = "$PROJECT_ID"
@@ -211,11 +277,13 @@ owner = "top"
 [[kind]]
 name = "design"
 count = 1
-ahead = { cap = 3 }
 areas = false
 rules = ["prepare"]
+unattended = false
 
 [rules.prepare]
+work_kind = "docs"
+state = ["ready", "in-progress"]
 workflow = "fake job"
 TOML
   cat >"$SEED/definitions/workflows/fake-job/workflow.toml" <<'TOML'
@@ -232,16 +300,32 @@ kind = "program"
 purpose = "Hold, then pass"
 script = "job.py"
 language = "python"
-permissions = { commands = [], network = [], mcp = [] }
+permissions = { commands = ["git"], network = [], mcp = [] }
 output = { result = { type = "choice", values = ["ok"] } }
-routes = [{ to = "done" }]
+routes = [{ to = "merge" }]
+
+[nodes.merge]
+kind = "program"
+purpose = "Bring the run branch into the task branch"
+use = "merge"
+with = { style = "merge-commit" }
+output = { result = { type = "choice", values = ["merged", "conflict"] } }
+routes = [
+  { when = { result = "merged" }, to = "done" },
+  { when = { result = "conflict" }, to = "stuck" },
+]
 
 [ends.done]
 kind = "success"
+
+[ends.stuck]
+kind = "failure"
+reason = "merge conflict needs a hand"
 TOML
   cat >"$SEED/definitions/workflows/fake-job/job.py" <<PY
 import json
 import os
+import subprocess
 import time
 
 control = "$SCRATCH"
@@ -258,6 +342,12 @@ with open(os.environ["BONGOS_STATE"]) as state_file:
     goal = json.load(state_file)["inputs"].get("goal", "")
 while goal in listed("hold"):
     time.sleep(0.2)
+# Some work in the run's tree: a run whose end state equals its start fails as no progress.
+with open("note.txt", "w") as note:
+    note.write(goal + "\n")
+for args in (["add", "note.txt"], ["-c", "user.name=bongos", "-c", "user.email=bongos@example.invalid",
+                                   "commit", "-qm", goal]):
+    subprocess.run(["git"] + args, capture_output=True)
 with open(os.environ["BONGOS_RESULT"], "w") as out:
     json.dump({"result": "ok"}, out)
 PY
@@ -268,14 +358,20 @@ PY
   git -C "$SEED" push -q "$BARE" main
 }
 
-# The settings both homes run with.
+# The settings both homes run with: one code repository, $CODE, in `work.repositories`.
 write_settings() {
   mkdir -p "$(dirname "$1")"
-  cat >"$1" <<'JSON'
+  cat >"$1" <<JSON
 {
   "base_keymap": "Emacs",
   "task_builder": { "enabled": false },
   "project_repository": { "enabled": true },
+  "workflows": { "programs": { "unsandboxed": "allow" } },
+  "work": {
+    "repositories": [
+      { "name": "demo", "path": "$CODE", "deployments": true, "merge_is_ship": true, "branch_template": "{slug}" }
+    ]
+  },
   "project_authority": { "enabled": true, "fresh_seconds": 5, "refresh_interval_seconds": 5 },
   "lanes": { "reevaluate_interval": 2, "on_interruption": "ask", "host": { "idle_exit_seconds": 600 } }
 }
@@ -289,6 +385,10 @@ cp "$SETTINGS_FILE" "$RUN/config-backup/settings-85.json"
 for home in "$HOME_ONE" "$HOME_TWO"; do
   printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$home/.gitconfig"
 done
+git init -q -b main "$CODE"
+printf '# demo\n' >"$CODE/README.md"
+git -C "$CODE" add README.md
+git -C "$CODE" "${GIT_ID[@]}" commit -qm "first commit"
 build_seed
 # The smoke sandbox is itself a bubblewrap sandbox whose /tmp/h is a symlink, so a program node's own
 # sandbox cannot see the run's files: a `bwrap` that always fails makes the engine run the node under
@@ -307,8 +407,13 @@ wkeys g a
 choose "$BARE"
 poll 90 "the clone in $PROJ" test -d "$PROJ/repository/.git"
 poll 30 "the project list" test -s "$HOME_ONE/.local/state/bongos/project-repositories.toml"
+wait_listed "Authority Demo"
+# A lane job runs in the task's own tree, so every task is started first (`task: start`).
+for pair in "first note:$PALETTE_ID" "second note:$TABS_ID" "third note:$BILLING_ID"; do
+  start_task "${pair%%:*}" "${pair#*:}"
+done
 quit_app
-say "smoke: project added from $BARE"
+say "smoke: project added from $BARE; three tasks started"
 
 # ---------------------------------------------------------------------------------------------
 step "keys: C-u C-c w g H is a dry run, C-c w g H hands over to github"
@@ -346,7 +451,7 @@ say "smoke: C-c w g H handed the authority over to github: main names it and the
 # format file and a record.toml). C-c w g u offers only expired ones, C-u C-c w g u offers every one.
 LOCK_REF=refs/bongos/locks/scenario-lock
 python3 -I - "$BARE" "$ENGINE_TWO" "$LOCK_REF" "$RUN/lock-work" <<'PY'
-import os, subprocess, sys, tomllib
+import os, subprocess, sys, time, tomllib
 bare, engine, ref, work = sys.argv[1:5]
 env = dict(os.environ, GIT_AUTHOR_NAME="bongos", GIT_AUTHOR_EMAIL="b@example.invalid",
            GIT_COMMITTER_NAME="bongos", GIT_COMMITTER_EMAIL="b@example.invalid")
@@ -356,7 +461,7 @@ def git(*args, input=None):
 meta = [r for r in git("for-each-ref", "--format=%(refname)", "refs/bongos/state/").split() if r.endswith("/meta")][0]
 format_text = git("show", meta + ":FORMAT")
 record = tomllib.loads(git("show", meta + ":record.toml"))
-body = f'holder = "{engine}"\npurpose = "the scenario"\ntaken_at = 1700000000\nexpiry_seconds = 86400\n'
+body = f'holder = "{engine}"\npurpose = "the scenario"\ntaken_at = {int(time.time())}\nexpiry_seconds = 86400\n'
 text = f'schema = {record["schema"]}\nhandoff = {record["handoff"]}\nbody = """\n{body}"""\n'
 fmt = git("hash-object", "-w", "--stdin", input=format_text + "\n")
 rec = git("hash-object", "-w", "--stdin", input=text)
@@ -400,6 +505,17 @@ engine_two() {
 }
 engine_two >"$ENGINE_TWO_OUT" 2>"$ENGINE_TWO_ERR" &
 ENGINE_TWO_PID=$!
+# The command line of home two finds the checkout engine by its cache (engine-checkouts/<hex>/) and
+# starts its lanes there once it serves its socket.
+engine_two_hosts() {
+  kill -0 "$ENGINE_TWO_PID" 2>/dev/null || fail "engine two exited: $(cat "$ENGINE_TWO_ERR")"
+  compgen -G "$HOME_TWO/.local/state/bongos/engine-checkouts/*/state/host.json" >/dev/null
+}
+poll 120 "engine two to serve its project" engine_two_hosts || fail "engine two wrote no host.json: $(cat "$ENGINE_TWO_ERR")"
+CLI_HOME=$HOME_TWO
+engine_two_lanes_started() { cli lanes start --project "$PROJECT_ID"; [ "$CLI_CODE" = 0 ]; }
+poll 120 "engine two's lanes to start" engine_two_lanes_started || fail "lanes start on engine two: $(cat "$CLI_ERR") $(cat "$CLI_OUT")"
+CLI_HOME=$HOME_ONE
 engine_two_up() {
   kill -0 "$ENGINE_TWO_PID" 2>/dev/null || fail "engine two exited: $(cat "$ENGINE_TWO_ERR")"
   engine_two_claimed
@@ -478,12 +594,19 @@ quit_app
 # ---------------------------------------------------------------------------------------------
 step "hand back: both engines stop cleanly, then C-c w g H hands the authority back to local"
 : >"$SCRATCH/hold"
+# Engine one's job ends and its task with it, which releases the claim. Engine two's lane never runs
+# a job: no task is started in home two, so it waits on "no worktree" holding its claim, which its
+# lanes stop gives up (a clean stop releases every claim).
+engine_one_done() { [ -z "$(owned_by "$ENGINE_ONE")" ]; }
+poll 120 "engine one to finish $THIRD_TASK" engine_one_done || fail "engine one still owns $(owned_by "$ENGINE_ONE")"
 CLI_HOME=$HOME_ONE
 cli_ok lanes stop
 cli_ok host stop
 CLI_HOME=$HOME_TWO
-cli lanes stop --project authority-demo || true
-cli host stop --project authority-demo || fail "host stop of engine two: $(cat "$CLI_ERR") $(cat "$CLI_OUT")"
+cli_ok lanes stop --project "$PROJECT_ID"
+engine_two_released() { [ -z "$(owned_by "$ENGINE_TWO")" ]; }
+poll 60 "engine two's lanes stop to release its claim" engine_two_released || fail "engine two still owns $(owned_by "$ENGINE_TWO") after its lanes stopped"
+cli_ok host stop --project "$PROJECT_ID"
 engine_two_gone() { ! kill -0 "$ENGINE_TWO_PID" 2>/dev/null; }
 poll 120 "engine two to exit" engine_two_gone || fail "engine two did not exit: $(cat "$ENGINE_TWO_ERR")"
 wait "$ENGINE_TWO_PID" || fail "engine two exited with $?: $(cat "$ENGINE_TWO_ERR")"

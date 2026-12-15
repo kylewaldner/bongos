@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_project_repo_model::PersonAtKeyboard;
-use bongos_project_repo_model::authority::{AuthorityRecord, RecordKey, refs};
+use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, RecordKey, refs};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, Utc};
@@ -363,6 +363,7 @@ impl ProjectRepo {
             }
         }
         // Before anything landed, master is bongos' first commit.
+        let recorded = self.verified_commit()?.map(|commit| commit.0);
         let verified = self.shown_commit().await?.0;
         if main == verified {
             if self.outside_change()?.is_some()
@@ -393,9 +394,70 @@ impl ProjectRepo {
         };
         if let Ok(writer) = self.writer_or_error() {
             let text = toml::to_string(&outside).context("serializing the outside change")?;
-            writer.transact(|tx| tx.set_meta(OUTSIDE_CHANGE_KEY, &text))?;
+            let written = writer.transact(|tx| {
+                // A verified commit recorded meanwhile (a landing, an adoption, a checkout's
+                // main) decides again: this comparison was made against the old one.
+                if tx.verified_commit()? != recorded {
+                    return Ok(false);
+                }
+                tx.set_meta(OUTSIDE_CHANGE_KEY, &text)?;
+                Ok(true)
+            })?;
+            if !written {
+                return Box::pin(self.check_master_as(holder)).await;
+            }
         }
         Ok(MasterStatus::Outside(outside))
+    }
+
+    /// When the state has no verified commit yet and this machine's `main` names a remote
+    /// authority (not `local`) and passes the deterministic checks, records `main` as the
+    /// verified commit with its definitions, as adding an existing project does. Run before the
+    /// authority is opened: the authority is read from the verified definitions, so an engine
+    /// started from a checkout of such a project (a fresh state) would otherwise open it as
+    /// local, its lanes would refuse for want of a verified commit, and every commit since the
+    /// project's first would read as an outside change. Answers the commit recorded, or `None`
+    /// when one was recorded already, `main` names the local authority (a commit made outside
+    /// landing stays an outside change there), or `main` has problems.
+    pub async fn verify_main_when_unverified(&self) -> Result<Option<String>> {
+        if self.verified_commit()?.is_some() {
+            return Ok(None);
+        }
+        let writer = self.writer_or_error()?;
+        let repository = &self.location.repository;
+        let main = self.git.rev_parse(repository, MAIN_BRANCH).await?;
+        if !self.schema_problems_at(&main).await?.is_empty() {
+            return Ok(None);
+        }
+        let definitions = std::sync::Arc::new(
+            load_definition_tree(
+                &self.git,
+                repository,
+                &TreeRef::Commit(CommitId(main.clone())),
+            )
+            .await?,
+        );
+        if crate::authority::authority_of(&definitions)?.system == LOCAL {
+            return Ok(None);
+        }
+        let recorded = writer.transact(|tx| {
+            // Read again inside the transaction: one recorded meanwhile wins.
+            if tx.verified_commit()?.is_some() {
+                return Ok(false);
+            }
+            tx.set_verified_commit(&main, definitions.clone())?;
+            if tx.meta(OUTSIDE_CHANGE_KEY)?.is_some() {
+                tx.delete_meta(OUTSIDE_CHANGE_KEY)?;
+            }
+            Ok(true)
+        })?;
+        if !recorded {
+            return Ok(None);
+        }
+        self.engine.emit_repo(RepoEvent::VerifiedCommitChanged {
+            commit: main.clone(),
+        });
+        Ok(Some(main))
     }
 
     /// Adopts the fetched remote main of an authority whose landings go through its remote (the

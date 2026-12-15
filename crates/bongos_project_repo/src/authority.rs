@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_project_repo_model::DefinitionTree;
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LOCAL, LockRecord, Provenance, RecordKey, RetryPolicy, UnixSeconds,
 };
@@ -471,6 +472,25 @@ pub trait RemoteLanding: Send + Sync + 'static {
             "this landing sends no pull requests".to_string(),
         )))
     }
+
+    /// The merge of the pull request `number` when the forge reports it merged, however it was
+    /// merged (a squash or rebase merge leaves the sent commit off main). `None` when it is open
+    /// or closed unmerged, and from a landing that sends no requests.
+    fn request_merged(
+        &self,
+        _main: &RemoteMain,
+        _number: u64,
+    ) -> Task<Result<Option<MergedRequest>, StateError>> {
+        Task::ready(Ok(None))
+    }
+}
+
+/// A pull request the forge reports merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedRequest {
+    /// The commit the merge put on the base branch (the merge commit, the squashed commit or the
+    /// last rebased commit), when the forge names it.
+    pub commit: Option<String>,
 }
 
 /// A change to send as a pull request from its pushed branch `branch`.
@@ -840,19 +860,25 @@ impl ProjectRepo {
     /// project file has none.
     pub fn authority_record(&self) -> Result<AuthorityRecord> {
         let writer = self.writer_or_error()?;
-        let definitions = writer.definitions();
-        let Some(project) = definitions.project.as_ref() else {
-            return Ok(AuthorityRecord::default());
-        };
-        match project.extra.get(AUTHORITY_NAMESPACE) {
-            None => Ok(AuthorityRecord::default()),
-            Some(toml::Value::Table(table)) => {
-                AuthorityRecord::from_table(table).map_err(|error| anyhow!("{error}"))
-            }
-            Some(_) => bail!("the authority key `authority` must be a table"),
-        }
+        authority_of(&writer.definitions())
     }
+}
 
+/// The `[authority]` table of `definitions`; the default (local) when the project file has none.
+pub(crate) fn authority_of(definitions: &DefinitionTree) -> Result<AuthorityRecord> {
+    let Some(project) = definitions.project.as_ref() else {
+        return Ok(AuthorityRecord::default());
+    };
+    match project.extra.get(AUTHORITY_NAMESPACE) {
+        None => Ok(AuthorityRecord::default()),
+        Some(toml::Value::Table(table)) => {
+            AuthorityRecord::from_table(table).map_err(|error| anyhow!("{error}"))
+        }
+        Some(_) => bail!("the authority key `authority` must be a table"),
+    }
+}
+
+impl ProjectRepo {
     /// The authority system of this project, for the engine `engine`, from the systems this
     /// bongos registered.
     pub fn authority(

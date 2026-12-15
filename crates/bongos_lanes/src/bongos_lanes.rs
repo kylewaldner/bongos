@@ -109,9 +109,10 @@ pub use gate_notify::{notify_open_gates, observe_gates};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{
     HOST_PREFIX, HostDispatcher, LanesPayload, ParkedJobs, ParkedSource, ProjectLanesHost,
-    WINDOW_PREFIX, dispatcher_running, drain_dispatcher, ensure_window_lanes, live_facts,
-    live_facts_on_disk, pick_now_in, project_authority, project_authority_with, register_host,
-    remote_authority, remote_authority_with,
+    WINDOW_PREFIX, dispatcher_running, drain_dispatcher, ensure_window_lanes,
+    lanes_host_with_authority, live_facts, live_facts_on_disk, pick_now_in, project_authority,
+    project_authority_from, project_authority_with, register_host, remote_authority,
+    remote_authority_with, window_lanes,
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,

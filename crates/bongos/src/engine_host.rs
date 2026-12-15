@@ -500,10 +500,19 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
         Err(message) => {
             log::info!("refused: {message}");
             log::logger().flush();
-            fail(1, message);
+            // Started from a checkout, another engine on the same checkout is a thing this one
+            // lacks to run, like the rest of the checkout's readiness (exit 3).
+            let code = match checkout {
+                Some(_) => checkout::NOT_READY_EXIT_CODE,
+                None => 1,
+            };
+            fail(code, message);
         }
     };
     log::info!("took the writer of {project_id}");
+    if checkout.is_some() {
+        verify_checkout_main(&location, &writer, cx);
+    }
 
     let held: Arc<Mutex<Option<Arc<StateWriter>>>> = Arc::new(Mutex::new(Some(writer)));
     let id = project_id.to_string();
@@ -553,6 +562,30 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// A fresh checkout cache has no verified commit, and the project's authority is read from the
+/// verified definitions: under a remote authority the checkout's `main` is recorded as the
+/// verified commit (as adding an existing project records it) before the project is opened, so
+/// it opens under that authority and nothing compares master with the first commit meanwhile.
+fn verify_checkout_main(location: &Location, writer: &Arc<StateWriter>, cx: &App) {
+    let id = &location.id;
+    let git = match Git::locate() {
+        Ok(git) => git,
+        Err(error) => {
+            log::warn!("{id}: recording main as the verified commit: {error:#}");
+            return;
+        }
+    };
+    let repo = bongos_project_repo::ProjectRepo::new(location.clone(), git)
+        .with_state(bongos_project_repo::StateHandle::Writer(writer.clone()));
+    // The definition folders and checks the app registered, as the opened project uses.
+    repo.use_registered_checks(cx);
+    match futures::executor::block_on(repo.verify_main_when_unverified()) {
+        Ok(Some(commit)) => log::info!("{id}: recorded main {commit} as the verified commit"),
+        Ok(None) => {}
+        Err(error) => log::warn!("{id}: recording main as the verified commit: {error:#}"),
+    }
 }
 
 /// Opens the authority system of the project of a checkout (named `system` on its `main`) and
