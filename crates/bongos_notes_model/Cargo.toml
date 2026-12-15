@@ -13,9 +13,11 @@ path = "src/bongos_notes_model.rs"
 doctest = false
 
 [dependencies]
+bongos_scratch_model.workspace = true
 bongos_work_model.workspace = true
 chrono.workspace = true
 serde.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 url.workspace = true
