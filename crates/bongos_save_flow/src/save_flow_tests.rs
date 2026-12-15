@@ -31,8 +31,9 @@ use zed_actions::minibuffer;
 
 use crate::write::{self, ProjectWriter};
 use crate::{
-    Hooks, LastSession, NAME_HOST, NAME_PROMPT, SAVING_MESSAGE, SaveRequest, TestHooks, WHERE_HOST,
-    WHERE_PROMPT, not_available_message, saved_message,
+    ALREADY_SAVING_MESSAGE, Hooks, LastSession, NAME_HOST, NAME_PROMPT, SAVING_MESSAGE,
+    SaveRequest, TestHooks, WHERE_HOST, WHERE_PROMPT, changed_message, not_available_message,
+    saved_message,
 };
 
 /// The clock the scratch store writes its dates with, pinned.
@@ -788,4 +789,123 @@ async fn canceling_at_any_step_writes_nothing(cx: &mut TestAppContext) {
     assert!(!env.read_only(&editor));
     assert_eq!(env.scratch_names(), ["*scratch*"]);
     assert_eq!(env.active_editor(), Some(editor.clone()));
+}
+
+#[gpui::test]
+async fn text_appended_during_the_write_keeps_the_scratch_buffer(cx: &mut TestAppContext) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    let buffer = env.buffer(&editor);
+    let release = env.hold_next_write();
+    env.open_save(&editor);
+    env.pick("scratch note");
+    env.answer("groceries");
+    assert!(env.read_only(&editor));
+
+    let length = env.cx.read(|cx| buffer.read(cx).len());
+    buffer.update(&mut env.cx, |buffer, cx| {
+        buffer.edit([(length..length, "eggs\n")], None, cx)
+    });
+    release.send(()).unwrap();
+    env.wait_until("the change to be echoed", |env| {
+        env.messages().contains(&changed_message("groceries"))
+    })
+    .await;
+
+    assert_eq!(
+        env.scratch_note_texts(),
+        ["milk\n"],
+        "the note holds the snapshot"
+    );
+    assert_eq!(
+        env.scratch_names(),
+        ["*scratch*"],
+        "the scratch buffer is kept"
+    );
+    assert_eq!(env.text(&editor), "milk\neggs\n");
+    assert!(!env.read_only(&editor), "the buffer is writable again");
+    assert!(!env.messages().contains(&saved_message("groceries")));
+}
+
+#[gpui::test]
+async fn a_second_save_during_a_write_is_refused_and_makes_no_second_note(cx: &mut TestAppContext) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    let release = env.hold_next_write();
+    env.open_save(&editor);
+    env.pick("scratch note");
+    env.answer("groceries");
+
+    env.open_save(&editor);
+    assert_eq!(env.prompt(), None, "no modal opens during the write");
+    assert!(env.messages().contains(&ALREADY_SAVING_MESSAGE.to_string()));
+
+    release.send(()).unwrap();
+    env.wait_until("the note to replace the scratch buffer", |env| {
+        env.active_note().is_some()
+    })
+    .await;
+    assert_eq!(env.scratch_note_texts(), ["milk\n"], "one note only");
+
+    let again = env.scratch_tab("*again*", "eggs\n");
+    env.open_save(&again);
+    assert_eq!(
+        env.prompt().as_deref(),
+        Some(WHERE_PROMPT),
+        "the mark is cleared once the save is done"
+    );
+}
+
+#[gpui::test]
+async fn an_invalid_or_taken_name_is_refused_and_keeps_the_session_open(cx: &mut TestAppContext) {
+    let mut env = setup(
+        cx,
+        Options {
+            project: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+
+    env.open_save(&editor);
+    env.pick("invoic");
+    env.answer("a/b");
+    assert_eq!(
+        env.prompt().as_deref(),
+        Some(NAME_PROMPT),
+        "invalid, project"
+    );
+    env.cancel();
+
+    env.open_save(&editor);
+    env.pick("scratch note");
+    env.answer("a/b");
+    assert_eq!(
+        env.prompt().as_deref(),
+        Some(NAME_PROMPT),
+        "invalid, scratch"
+    );
+    env.cancel();
+    assert_eq!(file_names(&env.project_notes()), ["todo.md"]);
+    assert_eq!(env.scratch_note_texts(), Vec::<String>::new());
+
+    env.open_save(&editor);
+    env.pick("scratch note");
+    env.answer("groceries");
+    env.wait_until("the note to replace the scratch buffer", |env| {
+        env.active_note().is_some()
+    })
+    .await;
+
+    let second = env.scratch_tab("*second*", "eggs\n");
+    env.open_save(&second);
+    env.pick("scratch note");
+    env.answer("groceries");
+    assert_eq!(
+        env.prompt().as_deref(),
+        Some(NAME_PROMPT),
+        "a taken scratch name keeps the session open"
+    );
+    assert_eq!(env.scratch_note_texts(), ["milk\n"]);
 }

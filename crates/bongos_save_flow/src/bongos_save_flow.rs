@@ -15,6 +15,9 @@
 
 mod write;
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
@@ -29,7 +32,10 @@ use bongos_scratch::{NoteId, ScratchNotes};
 use bongos_work::WorkStore;
 use editor::{Editor, MultiBufferOffset, SelectionEffects};
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, AppContext as _, AsyncWindowContext, Entity, SharedString, WeakEntity, Window};
+use gpui::{
+    App, AppContext as _, AsyncWindowContext, Entity, EntityId, Global, SharedString, WeakEntity,
+    Window,
+};
 use language::Buffer;
 use project::ProjectPath;
 use workspace::{
@@ -79,6 +85,49 @@ pub fn not_opened_message(name: &str, reason: &str) -> String {
     format!("Saved as note {name}, but it could not be opened: {reason}")
 }
 
+/// What the echo area says when a save of the buffer is already being written.
+pub const ALREADY_SAVING_MESSAGE: &str = "This buffer is already being saved";
+
+/// What the echo area says when the buffer changed while its note was written.
+pub fn changed_message(name: &str) -> String {
+    format!("Saved as note {name}, but the buffer changed during the save, so it was kept")
+}
+
+/// The buffers whose note is being written.
+#[derive(Default)]
+struct SavesInProgress(Rc<RefCell<HashSet<EntityId>>>);
+
+impl Global for SavesInProgress {}
+
+/// Marks a buffer as being saved until dropped, on every exit path.
+struct SaveGuard {
+    saving: Rc<RefCell<HashSet<EntityId>>>,
+    buffer: EntityId,
+}
+
+impl SaveGuard {
+    /// Marks `buffer`, or None when a save of it is already in progress.
+    fn begin(buffer: EntityId, cx: &mut App) -> Option<SaveGuard> {
+        if !cx.has_global::<SavesInProgress>() {
+            cx.set_global(SavesInProgress::default());
+        }
+        let saving = cx.global::<SavesInProgress>().0.clone();
+        let fresh = saving.borrow_mut().insert(buffer);
+        fresh.then(|| SaveGuard { saving, buffer })
+    }
+
+    fn in_progress(buffer: EntityId, cx: &App) -> bool {
+        cx.try_global::<SavesInProgress>()
+            .is_some_and(|saving| saving.0.borrow().contains(&buffer))
+    }
+}
+
+impl Drop for SaveGuard {
+    fn drop(&mut self) {
+        self.saving.borrow_mut().remove(&self.buffer);
+    }
+}
+
 /// What to save.
 pub struct SaveRequest {
     /// An editor of the scratch buffer to save, usually the one in the active pane.
@@ -109,6 +158,15 @@ pub fn open_save(
         );
         return;
     };
+    if SaveGuard::in_progress(buffer.entity_id(), cx) {
+        echo(
+            window,
+            cx,
+            ALREADY_SAVING_MESSAGE,
+            MinibufferMessageKind::Error,
+        );
+        return;
+    }
     let projects = project_scopes(cx);
     let listing =
         ScratchNotes::global(cx).map(|notes| notes.update(cx, |notes, cx| notes.notes(cx)));
@@ -389,7 +447,17 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
         cursor,
     };
     let buffer = chain.buffer.clone();
+    let Some(guard) = SaveGuard::begin(buffer.entity_id(), cx) else {
+        echo(
+            window,
+            cx,
+            ALREADY_SAVING_MESSAGE,
+            MinibufferMessageKind::Error,
+        );
+        return;
+    };
     let snapshot = buffer.read(cx).snapshot();
+    let saved_version = snapshot.version().clone();
     // Typing after the answer would not reach the note, so the buffer takes none until the
     // write is done.
     let locked = lock_editors(&buffer, &chain.editor, &workspace, cx);
@@ -402,6 +470,7 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
     let workspace = chain.workspace.clone();
     window
         .spawn(cx, async move |cx| {
+            let _guard = guard;
             let gate = hooks.gate;
             let text = cx
                 .background_spawn(async move {
@@ -425,7 +494,20 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
             };
             let opened = open_written(&workspace, &place.pane, written, cx).await;
             cx.update(|window, cx| match opened {
-                Ok(item) => replace_scratch(item, &place, &buffer, &name, window, cx),
+                Ok(item) => {
+                    if buffer.read(cx).version() == saved_version {
+                        replace_scratch(item, &place, &buffer, &name, window, cx)
+                    } else {
+                        // Text reached the buffer after the snapshot, so it is not in the note.
+                        unlock_editors(&locked, cx);
+                        echo(
+                            window,
+                            cx,
+                            &changed_message(&name),
+                            MinibufferMessageKind::Error,
+                        );
+                    }
+                }
                 Err(error) => {
                     unlock_editors(&locked, cx);
                     let message = not_opened_message(&name, &format!("{error:#}"));
