@@ -726,6 +726,7 @@ fn main() {
         bongos_review::init(cx);
         bongos_diagram::init(cx);
         bongos_lanes::init(cx);
+        bongos_authority::init(cx);
         bongos_scratch::init(cx);
         bongos_mcp::init(
             bongos_mcp::McpDirs {

@@ -291,6 +291,7 @@ fn real_exporters() -> Vec<Arc<dyn StateExporter>> {
             ],
         ),
         exporter("checks", vec![("checks/results.toml", "x = 1\n")]),
+        exporter("inbox", vec![("inbox/note.toml", "text = \"hi\"\n")]),
     ]
 }
 
@@ -944,13 +945,39 @@ async fn real_exporters_are_exported_ceded_or_kept_and_items_lose_their_claims(
         "{:?}",
         remote.bongos_refs()
     );
-    for kept in ["checks:", "pool records:", "inbox records:"] {
+    for kept in ["checks:", "inbox:", "pool records:", "inbox records:"] {
         assert!(
             plan.not_exported.iter().any(|line| line.starts_with(kept)),
             "{kept} {:?}",
             plan.not_exported
         );
     }
+    assert_eq!(local.authority().system, GITHUB);
+}
+
+// The command's dry run leaves the person at the keyboard for the confirmed run after it.
+#[gpui::test]
+async fn the_commands_dry_run_keeps_the_person_for_the_real_run(cx: &mut TestAppContext) {
+    use crate::commands::{Handoffs as _, RealHandoffs};
+
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    let handoffs = RealHandoffs::new(
+        local.config(&remote, cx),
+        LOCAL.to_string(),
+        now(),
+        Some(PersonAtKeyboard::for_test()),
+    );
+
+    let planned = handoffs.hand_over(true).await.unwrap();
+    assert!(planned.landed.is_none());
+    local.assert_local_in_force();
+    let done = handoffs.hand_over(true).await.unwrap();
+    assert!(done.landed.is_none());
+    let done = handoffs.hand_over(false).await.unwrap();
+    assert!(done.landed.is_some());
     assert_eq!(local.authority().system, GITHUB);
 }
 

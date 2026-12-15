@@ -137,6 +137,10 @@ pub const KEPT_EXPORTERS: &[(&str, &str)] = &[
     ("checks", "check results of this machine's runs"),
     ("decisions", "unattended decisions of this machine's lanes"),
     ("heal", "supervision heal notes of this machine"),
+    (
+        "inbox",
+        "this machine's copy of the remote inbox records a refresh fetched",
+    ),
     ("project-profile.toml", "this machine's project profile"),
     ("repos.toml", "the repositories this machine's graph knows"),
 ];
@@ -147,7 +151,10 @@ pub const UNSOURCED_KINDS: &[(&str, &str)] = &[
         "pool",
         "pool holds belong to live processes of this machine and are ceded like claims",
     ),
-    ("inbox", "no local state exporter writes inbox notes"),
+    (
+        "inbox",
+        "the local inbox exporter only mirrors remote inbox records, it writes no notes of its own",
+    ),
 ];
 
 /// The local state as the project's state exporters write it. Every exporter of the project is
