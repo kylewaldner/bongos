@@ -644,6 +644,86 @@ impl ChatRuntime {
         }
     }
 
+    /// Adds a running chat of `record` over `terminal` (a display-only terminal: no process), as a
+    /// launch would once its terminal started, for a test that runs no CLI. Its terminal's bell,
+    /// output and title reach the reducer as a launched chat's do. With `token`, the chat has a
+    /// pending channel whose reports [`ChatRuntime::on_report`] accepts.
+    #[cfg(all(test, unix))]
+    pub(crate) fn insert_test_chat(
+        &mut self,
+        record: &bongos_chat_model::ChatRecord,
+        record_path: PathBuf,
+        terminal: Entity<Terminal>,
+        token: Option<Token>,
+        cx: &mut Context<Self>,
+    ) {
+        let chat_id = record.id.clone();
+        let subscription = cx.subscribe(&terminal, {
+            let chat_id = chat_id.clone();
+            move |this, terminal, event, cx| this.on_terminal_event(&chat_id, &terminal, event, cx)
+        });
+        let (registration, keeper) = match (
+            &token,
+            bongos_chat_model::channel::report::ChatId::new(&chat_id),
+        ) {
+            (Some(token), Some(chat)) => {
+                let (registration, keeper) =
+                    crate::channel_server::test_registration(chat, token.clone());
+                (Some(registration), Some(keeper))
+            }
+            _ => (None, None),
+        };
+        let status = if registration.is_some() {
+            ChannelStatus::Pending
+        } else {
+            ChannelStatus::Off
+        };
+        let agent = record.known_agent().unwrap_or(Agent::Claude);
+        let live = ChatLive::start(status, ChannelCoverage::claude(), self.clock.now_ms());
+        let initial_state = live.state;
+        let seen_inputs = terminal.read(cx).keyboard_input_count();
+        let chat = LiveChat {
+            terminal,
+            agent,
+            live,
+            off_reason: None,
+            clock: self.clock.clone(),
+            title: None,
+            started: SystemTime::now(),
+            given: Vec::new(),
+            fallbacks: Vec::new(),
+            missing_skills: Vec::new(),
+            record_path,
+            cwd: record.cwd.clone(),
+            command: agent.as_str().to_string(),
+            session_id: record.session_id.clone(),
+            prompted: record.prompted,
+            fresh: false,
+            prompt_reported: false,
+            prompt_submits: 0,
+            sent: false,
+            auto_named: true,
+            seen_inputs,
+            last_report_seen: None,
+            last_active_write: Some(self.clock.now_ms()),
+            written_state: initial_state,
+            last_active: bongos_work_model::now(),
+            pending_active_write: None,
+            capture_on_exit: false,
+            cleanup_checked: false,
+            token: registration.as_ref().and(token),
+            registration,
+            launched: Instant::now(),
+            relaunch: None,
+            extras_guard: keeper,
+            _tasks: Vec::new(),
+            _subscriptions: vec![subscription],
+        };
+        self.live.insert(chat_id.clone(), chat);
+        cx.emit(ChatRuntimeEvent::Changed(chat_id));
+        cx.notify();
+    }
+
     /// A send pressed Enter in `chat_id`: it is active now, and the record says so at once.
     pub(crate) fn note_submitted(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         let Some(chat) = self.live.get_mut(chat_id) else {
