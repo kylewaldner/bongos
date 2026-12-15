@@ -267,17 +267,17 @@ pub mod project {
             /// Shows the project's authority in a read-only buffer: the system, the handoff
             /// number, the remote, the engines with a ledger on it and when each last wrote,
             /// and for a flip of the authority nobody confirmed, what to do about it. Hidden
-            /// and refused while `project_authority.enabled` is off. Unbound.
+            /// and refused while `project_authority.enabled` is off. Bound to `ctrl-c w g p`.
             ShowAuthority,
             /// Hands the project's authority over to another system. Hidden and refused while
-            /// `project_authority.enabled` is off. Unbound.
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g H`.
             HandOverAuthority,
             /// Reads the remote's shared state again and says what changed; under the local
             /// authority there is nothing to refresh. Hidden and refused while
-            /// `project_authority.enabled` is off. Unbound.
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g f`.
             RefreshFromRemote,
             /// Breaks a lock another engine holds on the remote. Hidden and refused while
-            /// `project_authority.enabled` is off. Unbound.
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g u`.
             BreakLock,
         ]
     );

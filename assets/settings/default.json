@@ -2873,7 +2873,7 @@
   // remote writes start in any minute (GitHub recommends at most 6 pushes a minute per
   // repository); a write over it waits.
   "project_authority": {
-    "enabled": false,
+    "enabled": true,
     "retry_max": 5,
     "retry_base_delay_ms": 200,
     "retry_max_delay_ms": 5000,

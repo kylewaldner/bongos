@@ -83,7 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_off_and_the_default_retry_policy() {
+    fn an_explicit_off_keeps_the_default_retry_policy() {
         let settings = settings_from(r#"{ "project_authority": { "enabled": false } }"#);
         assert!(!settings.enabled);
         assert_eq!(settings.retry_default, RetryPolicy::default());
@@ -94,7 +94,7 @@ mod tests {
         let content =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
         let settings = AuthoritySettings::from_settings(&content);
-        assert!(!settings.enabled);
+        assert!(settings.enabled);
         assert_eq!(settings.retry_default, RetryPolicy::default());
         assert_eq!(settings.fresh_seconds, DEFAULT_FRESH_SECONDS);
         assert_eq!(

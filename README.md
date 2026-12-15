@@ -1311,6 +1311,57 @@ repository holds the profiles; nothing about a machine is in the app. A project 
   local record of what is active, confirmed and installed lives in the app's state folder, never in
   a repository.
 
+## Project authority
+
+Project authority says who may write a project's state (its tasks, lane claims, queues, pools,
+triggers and ledger). Turn the feature off with `project_authority.enabled` (true by default); while
+it is off nothing here is used and the four commands refuse.
+
+- **Systems.** The authority is named in the `[authority]` table of the project's
+  `definitions/project.toml`, which changes only by a person's handoff. `local` (the default) keeps
+  the state in the project's state store on one machine. `github` keeps it as refs under
+  `refs/bongos/` on the project's one git remote, so more than one machine can work on the project:
+  each engine keeps a cache of the refs, refreshes it, and writes with compare-and-swap pushes. Under
+  `github` the backup snapshot and push do not run (the remote refs are the state).
+- **Claims.** Under `github` a lane claims a task on the remote before it starts it. Of two engines
+  that want the same task exactly one owns the task ref, and the other lane picks another task. A
+  claim an engine holds is given up when its lane stops. Nothing is released by age: a task whose
+  owner is set stays that owner's until it releases it or a person breaks the claim.
+- **Where the state comes from.** The lanes, ledger, inbox and pools views and a status item show
+  where run state comes from ("remote, 4 s ago", "cache, 4 min ago", "remote unreachable, showing
+  cache from 3m ago"). While the remote cannot be reached the cache is shown, errors are reported,
+  and no new work starts.
+- **Headless engines.** `bongos --engine-host --checkout <path>` starts an engine with no window from
+  a checkout of the project's repository. The checkout's `main` names the authority; no flag can.
+  It exits with code 3 and one line per missing thing on standard error when the project cannot run
+  under that authority (an unreachable remote, a missing credential, a missing location record
+  under `local`). A second engine on the same checkout is refused by the cache's `host.lock`. The
+  engine id can be set with `BONGOS_ENGINE_ID` and the runner label (matched against the project
+  profile's `[runner] labels`) with `BONGOS_RUNNER_LABEL`.
+- **Commands.** `project: authority` shows the system, the handoff number, the remote, the engines
+  with a ledger on it and when each last wrote. `project: hand over authority` moves the authority
+  to the other system (`local` to `github` and back): it shows the plan, asks to confirm, then runs
+  the steps; with a prefix argument (`C-u`) it is a dry run that writes nothing. `project: refresh
+  from remote` reads the remote state again and says what changed. `project: break lock` lists the
+  locks other engines hold on the remote and breaks the one you choose; it offers expired locks, and
+  with `C-u` every lock.
+- **Keys.** Under Emacs: `C-c w g p` authority, `C-c w g H` hand over, `C-c w g f` refresh from
+  remote, `C-c w g u` break lock. The vim and VS Code profiles derive the same chords
+  (`space w g p`, `ctrl-k b w g p`, and so on); see `docs/keybindings.md`.
+- **Settings.** User level `project_authority`: `enabled` true; `retry_max` 5, `retry_base_delay_ms`
+  200 and `retry_max_delay_ms` 5000 (a refused write is retried this way; a project's
+  `state.retry_max`, `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win);
+  `fresh_seconds` 10 (a value fetched within this is shown as remote, an older one as cache);
+  `refresh_interval_seconds` 60 (how often the cache is refreshed from the remote);
+  `max_writes_per_minute` 6 (at most this many remote writes start in a minute, since GitHub
+  recommends at most six pushes a minute per repository; a write over it waits).
+- **Limits.** The limits are the settings above: the retry bound, the freshness and refresh times and
+  the write budget. A supported failure is a lost compare-and-swap (read again, retried within
+  `retry_max`), an unreachable remote (reported as an error, the cache shown) and a clean shutdown
+  (claims and locks released). A killed engine or lane, a dead claimer, a push that lands but
+  reports failure, and refs moved by another actor between two reads inside one operation are not
+  handled: the person fixes them by hand (break the lock, release the claim, run the command again).
+
 ## Emacs keys
 
 Emacs is the default base keymap, so a fresh install has these keys with no setting. They work in
