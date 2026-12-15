@@ -582,9 +582,10 @@ enum HiddenBuffers {
     Ignore,
     /// Save or ask about the unsaved ones too, each once. One discarded is reloaded at once.
     Ask,
-    /// As `Ask`, for a close or a quit: one discarded is only noted, and reloaded once the whole
-    /// close has gone through (see [`apply_hidden_discards`]), so a later cancel keeps its edits.
-    AskBeforeClose,
+    /// As `Ask`, for the close or quit `CloseOwner` names: one discarded keeps its edits (only
+    /// the quit's exit drops them) and is noted, so the same close or quit does not ask about it
+    /// again.
+    AskBeforeClose(CloseOwner),
     /// Leave them out, and leave out this workspace's items the buffer layer keeps: they stay
     /// alive, hidden, after this workspace closes. When, once this workspace's own items are
     /// answered, no other window stays open to keep them, they are asked about as with
@@ -592,80 +593,92 @@ enum HiddenBuffers {
     Keep,
 }
 
+/// The close or quit a discarded hidden buffer was answered for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CloseOwner {
+    Quit,
+    Window(WindowId),
+}
+
 /// The echo of a hidden buffer that could not be saved.
 struct HiddenBufferNotSaved;
 
-/// The hidden buffers discarded by a close or quit still going on: kept unsaved until it has gone
-/// through, so a later prompt of it that is cancelled leaves their edits, and not asked about
-/// again by the same close.
+/// The hidden buffers a close or quit still going on was told not to save, each noted with that
+/// close or quit, so it does not ask about them twice. Nothing is reloaded: a buffer discarded by
+/// a window close stays as it is, unsaved, and the next quit asks about it again. Each close or
+/// quit forgets its own notes once it is over (gone through, cancelled or failed), and reads
+/// only its own.
 #[derive(Default)]
-struct PendingHiddenDiscards(Vec<PendingHiddenDiscard>);
+struct PendingHiddenDiscards {
+    notes: Vec<PendingHiddenDiscard>,
+    /// Whether a quit is under way: a window that closes meanwhile cannot count on any other to
+    /// keep its buffers.
+    quitting: bool,
+}
 
 struct PendingHiddenDiscard {
-    item: Box<dyn ItemHandle>,
+    owner: CloseOwner,
+    item: EntityId,
     models: Vec<EntityId>,
-    /// The project to reload the item from, when it can be reloaded.
-    reload_from: Option<Entity<Project>>,
 }
 
 impl Global for PendingHiddenDiscards {}
 
 impl PendingHiddenDiscards {
-    fn contains(item: &dyn ItemHandle, cx: &App) -> bool {
+    fn contains(owner: CloseOwner, item: &dyn ItemHandle, cx: &App) -> bool {
         let Some(pending) = cx.try_global::<Self>() else {
             return false;
         };
         let models = item.project_item_model_ids(cx);
-        pending.0.iter().any(|discard| {
-            discard.item.item_id() == item.item_id()
-                || discard.models.iter().any(|model| models.contains(model))
+        pending.notes.iter().any(|discard| {
+            discard.owner == owner
+                && (discard.item == item.item_id()
+                    || discard.models.iter().any(|model| models.contains(model)))
         })
     }
 
-    fn note(item: &dyn ItemHandle, reload_from: Option<Entity<Project>>, cx: &mut App) {
+    fn note(owner: CloseOwner, item: &dyn ItemHandle, cx: &mut App) {
         let models = item.project_item_model_ids(cx);
-        cx.default_global::<Self>().0.push(PendingHiddenDiscard {
-            item: item.boxed_clone(),
+        cx.default_global::<Self>().notes.push(PendingHiddenDiscard {
+            owner,
+            item: item.item_id(),
             models: models.into_iter().collect(),
-            reload_from,
         });
     }
 
-    /// Forgets the discards: the close or quit they belong to was cancelled, so the buffers keep
-    /// their edits and are asked about again by the next one.
-    fn forget(cx: &mut App) {
+    /// Forgets the notes of `owner`, whose close or quit is over: the next one asks again. Ending
+    /// a quit also ends its `quitting`.
+    pub(crate) fn forget(owner: CloseOwner, cx: &mut App) {
         if cx.has_global::<Self>() {
-            cx.remove_global::<Self>();
+            let pending = cx.global_mut::<Self>();
+            pending.notes.retain(|note| note.owner != owner);
+            if owner == CloseOwner::Quit {
+                pending.quitting = false;
+            }
         }
+    }
+
+    /// Marks a quit under way. A new quit starts with no notes of an earlier one.
+    fn start_quit(cx: &mut App) {
+        let pending = cx.default_global::<Self>();
+        if !pending.quitting {
+            pending.notes.retain(|note| note.owner != CloseOwner::Quit);
+            pending.quitting = true;
+        }
+    }
+
+    fn quitting(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|pending| pending.quitting)
     }
 }
 
-/// Reloads the hidden buffers discarded by a close that has now gone through, so they hold no
-/// unsaved edits after the window goes. A quit needs no call: the app's exit drops the edits.
-pub fn apply_hidden_discards(window: &mut Window, cx: &mut App) -> Task<()> {
-    let discards = if cx.has_global::<PendingHiddenDiscards>() {
-        cx.remove_global::<PendingHiddenDiscards>().0
-    } else {
-        Vec::new()
-    };
-    let reloads = discards
-        .into_iter()
-        .filter_map(|discard| {
-            let project = discard.reload_from?;
-            Some(discard.item.reload(project, window, cx))
-        })
-        .collect::<Vec<_>>();
-    cx.spawn(async move |_| {
-        for reload in reloads {
-            reload.await.log_err();
-        }
-    })
-}
-
 /// Whether a window other than `this_window` shows workspaces and is not closing: none of its
-/// workspaces is being removed. A window whose close waits on a prompt is not counted.
-fn another_window_stays_open(this_window: WindowId, cx: &App) -> bool {
-    cx.windows().iter().any(|other| {
+/// workspaces is being removed. A window whose close waits on a prompt is not counted, and none
+/// is while a quit is under way.
+pub(crate) fn another_window_stays_open(this_window: WindowId, cx: &App) -> bool {
+    !PendingHiddenDiscards::quitting(cx)
+        && cx.windows().iter().any(|other| {
         other.window_id() != this_window
             && other
                 .downcast::<MultiWorkspace>()
@@ -1550,6 +1563,9 @@ pub struct Workspace {
     scheduled_tasks: Vec<Task<()>>,
     last_open_dock_positions: Vec<DockPosition>,
     removing: bool,
+    /// Whether this workspace's last close left its hidden-buffer items unasked, counting on
+    /// another window to keep them.
+    kept_hidden_buffers: bool,
     open_in_dev_container: bool,
     _dev_container_task: Option<Task<Result<()>>>,
     _panels_task: Option<Task<Result<()>>>,
@@ -1978,6 +1994,7 @@ impl Workspace {
             scheduled_tasks: Vec::new(),
             last_open_dock_positions: Vec::new(),
             removing: false,
+            kept_hidden_buffers: false,
             sidebar_focus_handle: None,
             multi_workspace,
             active_workspace_id: None,
