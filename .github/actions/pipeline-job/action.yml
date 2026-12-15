@@ -320,9 +320,11 @@ runs:
     # sccache is for the jobs that build without incremental compilation (sccache cannot cache an incremental compile):
     # a step job (the implementor lanes, JOB_INCREMENTAL 1) keeps incremental builds and is left out. It comes after the
     # cache step (rust-cache hashes every RUST* variable into its key). The snapshot is the one cache-warm builds from
-    # main (the compiled first-party crates); this job only reads it. A missing snapshot or a failed setup leaves the
-    # compile as it was.
+    # main (the compiled first-party crates); this job only reads it. Without a snapshot (before the first one is
+    # saved) sccache stays off, and a failed setup leaves the compile as it was. A key is only shared by builds in
+    # the same checkout path (sccache hashes the working directory): the Final step prints the hit rate.
     - name: Restore the sccache snapshot
+      id: sccache_snapshot
       if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -331,7 +333,7 @@ runs:
         restore-keys: sccache-${{ inputs.cache_variant }}-${{ inputs.runner_image }}-
 
     - name: Turn on sccache
-      if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0'
+      if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0' && steps.sccache_snapshot.outputs.cache-matched-key != ''
       continue-on-error: true
       shell: bash
       run: script/bongos/sccache-setup
@@ -480,6 +482,8 @@ runs:
           rc=0
         fi
         df -h /
+        # the hit rate of the sccache snapshot (nothing when sccache was not turned on)
+        if command -v sccache > /dev/null 2>&1; then sccache --show-stats || true; fi
         # where the disk went (a whole-suite gate used about 100 GiB in a first test run and blocked on the 15 GiB floor)
         timeout 150 du -xh -d1 /mnt/bongos-workspace "$RUNNER_TEMP" "$GITHUB_WORKSPACE" 2>/dev/null | sort -h | tail -14 || true
         # The runner mode reset the workspace to the job's base (a design job: the base's main), where this action

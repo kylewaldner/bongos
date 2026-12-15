@@ -8,6 +8,7 @@
  * It is a program, not a shell script: a shell drops variables whose names are not valid identifiers, such as
  * CARGO_BIN_EXE_bongos-fake-kotlin-server, which the test crates read at compile time.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -16,5 +17,6 @@ int main(int argc, char **argv) {
   unsetenv("CARGO_PRIMARY_PACKAGE");
   argv[0] = "sccache";
   execvp("sccache", argv);
+  perror("sccache-rustc: cannot run sccache");
   return 127;
 }

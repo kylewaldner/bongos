@@ -31,9 +31,11 @@ cc -O2 -o "$bin/sccache-rustc" "$here/sccache-rustc.c"
 "$bin/sccache" --version
 
 if [ -n "${GITHUB_ENV:-}" ]; then
+  # every value first, then one write: a failure above must not leave the wrapper on with the default cache directory
+  sccache_dir="${SCCACHE_DIR:-${BONGOS_WORKSPACE:?BONGOS_WORKSPACE is not set}/sccache}"
   {
     echo "RUSTC_WRAPPER=sccache-rustc"
-    echo "SCCACHE_DIR=${SCCACHE_DIR:-${BONGOS_WORKSPACE:?BONGOS_WORKSPACE is not set}/sccache}"
+    echo "SCCACHE_DIR=$sccache_dir"
     echo "SCCACHE_CACHE_SIZE=5G"
     echo "SCCACHE_IDLE_TIMEOUT=0"
   } >> "$GITHUB_ENV"

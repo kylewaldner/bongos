@@ -6,7 +6,8 @@
 # never cached (rust-cache removes them before saving).
 #
 # It also builds a snapshot of an sccache directory (the compiled first-party crates, about 1 GiB) from an empty cache on
-# every run, saves it under sccache-dev-unified-ubuntu-24.04-<run id>-<attempt>, and deletes all but the newest two. The
+# every run, saves it under sccache-dev-unified-ubuntu-24.04-<run id>-<attempt>, and deletes all but the newest two
+# snapshots and all but the newest two dependency caches, so the 10 GB limit never decides what gets evicted. The
 # gate shard jobs and the finish-type pipeline jobs restore the newest one read only, so a crate unchanged since the
 # snapshot was built is not compiled again. The implementor jobs build incrementally, which sccache cannot cache, and
 # do not use it. sccache is turned on after the rust-cache step: rust-cache hashes every RUST* variable into its key.
@@ -121,23 +122,29 @@ jobs:
         run: |
           sccache --show-stats || true
           sccache --stop-server || true
-          du -sh "$SCCACHE_DIR"
+          du -sh "$SCCACHE_DIR" || true
       - name: Save the sccache snapshot
         if: steps.sccache.outcome == 'success' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /mnt/bongos-workspace/sccache
           key: sccache-dev-unified-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Delete the old sccache snapshots (all but the newest two)
+      # The repository's cache limit is 10 GB. A dependency cache is about 2.1 GB and a snapshot about 1 GB, and a
+      # new dependency cache is saved on every Cargo.lock change, so the old ones are deleted here instead of waiting
+      # for the limit to evict whatever was used least recently: the newest two of each kind stay (the current one and
+      # the one a job that started before the newest save may still be restoring).
+      - name: Delete the old caches (all but the newest two of the snapshots and of the dependency caches)
         if: steps.sccache.outcome == 'success' && github.ref == 'refs/heads/main'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ids=$(gh cache list --repo "$GITHUB_REPOSITORY" --key sccache-dev-unified-ubuntu-24.04- --sort created_at --order desc --limit 100 --json id --jq '.[2:][].id')
-          for id in $ids; do
-            gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+          for prefix in sccache-dev-unified-ubuntu-24.04- v0-rust-dev-unified-ubuntu-24.04-; do
+            ids=$(gh cache list --repo "$GITHUB_REPOSITORY" --key "$prefix" --sort created_at --order desc --limit 100 --json id --jq '.[2:][].id')
+            for id in $ids; do
+              gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+            done
           done
       - name: Sizes
         if: always()
