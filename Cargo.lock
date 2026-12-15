@@ -17362,6 +17362,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-recursion",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "breadcrumbs",
  "collections",
  "db",

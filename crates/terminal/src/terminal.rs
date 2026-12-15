@@ -980,6 +980,7 @@ impl TerminalBuilder {
                 window_id,
             },
             child_exited: None,
+            process_exited: false,
             keyboard_input_sent: false,
             keyboard_inputs: 0,
             has_bell: false,
@@ -1207,6 +1208,7 @@ impl TerminalBuilder {
                     window_id,
                 },
                 child_exited: None,
+                process_exited: false,
                 keyboard_input_sent: false,
                 keyboard_inputs: 0,
                 has_bell: false,
@@ -1370,6 +1372,9 @@ pub struct Terminal {
     template: CopyTemplate,
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
+    /// Whether the terminal's process ended, with or without an exit status. Kept on the
+    /// model so an exit while no view is attached shows in a view made later.
+    process_exited: bool,
     keyboard_input_sent: bool,
     /// How many times [`Terminal::input`] wrote to the terminal.
     keyboard_inputs: u64,
@@ -1795,6 +1800,28 @@ impl Terminal {
             self.has_bell = false;
             cx.notify();
         }
+    }
+
+    /// Whether the terminal's process ended, whether or not a view watched it end.
+    pub fn has_exited(&self) -> bool {
+        self.process_exited
+    }
+
+    /// The exit status of the terminal's child process, once it ended with one.
+    pub fn exit_status(&self) -> Option<ExitStatus> {
+        self.child_exited
+    }
+
+    /// Whether a child process runs in the terminal: a PTY terminal whose process has not
+    /// ended. A display-only terminal has no child.
+    pub fn has_running_process(&self) -> bool {
+        self.is_pty() && !self.process_exited
+    }
+
+    /// Handles a child exit as if the PTY reported it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_child_exit(&mut self, exit_status: ExitStatus, cx: &mut Context<Self>) {
+        self.process_event(TerminalBackendEvent::ChildExit(exit_status), cx);
     }
 
     pub fn total_lines(&self) -> usize {
@@ -2774,6 +2801,10 @@ impl Terminal {
         }
         if let Some(e) = exit_status {
             self.child_exited = Some(e);
+        }
+        if !self.process_exited {
+            self.process_exited = true;
+            cx.notify();
         }
         self.complete_init_command_startup_handshake();
         let task = match &mut self.task {
