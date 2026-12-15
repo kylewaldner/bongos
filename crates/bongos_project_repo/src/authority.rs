@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_project_repo_model::DefinitionTree;
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LOCAL, LockRecord, Provenance, RecordKey, RetryPolicy, UnixSeconds,
 };
-use bongos_project_repo_model::DefinitionTree;
 use bongos_project_repo_model::checks::LiveSource;
 use gpui::Task;
 use parking_lot::Mutex;
@@ -473,12 +473,24 @@ pub trait RemoteLanding: Send + Sync + 'static {
         )))
     }
 
-    /// Whether the forge reports the pull request `number` merged, however it was merged (a
-    /// squash or rebase merge leaves the sent commit off main). `false` when it is open or
-    /// closed unmerged, and from a landing that sends no requests.
-    fn request_merged(&self, _main: &RemoteMain, _number: u64) -> Task<Result<bool, StateError>> {
-        Task::ready(Ok(false))
+    /// The merge of the pull request `number` when the forge reports it merged, however it was
+    /// merged (a squash or rebase merge leaves the sent commit off main). `None` when it is open
+    /// or closed unmerged, and from a landing that sends no requests.
+    fn request_merged(
+        &self,
+        _main: &RemoteMain,
+        _number: u64,
+    ) -> Task<Result<Option<MergedRequest>, StateError>> {
+        Task::ready(Ok(None))
     }
+}
+
+/// A pull request the forge reports merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedRequest {
+    /// The commit the merge put on the base branch (the merge commit, the squashed commit or the
+    /// last rebased commit), when the forge names it.
+    pub commit: Option<String>,
 }
 
 /// A change to send as a pull request from its pushed branch `branch`.

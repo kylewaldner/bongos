@@ -54,8 +54,8 @@ use crate::approval::{
     ApprovalRow, NEEDS_A_WINDOW, NOT_A_HANDOFF_CHANGE, PersonGrant, approved_line,
 };
 use crate::authority::{
-    FetchedMain, LandingRoute, RemoteLanding, RemoteLock, RemoteMain, RequestToSend, SentRequest,
-    StateError,
+    FetchedMain, LandingRoute, MergedRequest, RemoteLanding, RemoteLock, RemoteMain, RequestToSend,
+    SentRequest, StateError,
 };
 use crate::builtin_checks::{schema_check, tree_facts};
 use crate::changes::{ChangeRow, ChangeState};
@@ -1849,7 +1849,9 @@ impl ProjectRepo {
                 .git
                 .is_ancestor(repository, &sent.commit, &verified)
                 .await
-                && !self.forge_reports_merged(&*remote, &token, &row.change_id, sent.number).await
+                && !self
+                    .forge_reports_merged(&*remote, &token, &row.change_id, sent.number, &verified)
+                    .await
             {
                 continue;
             }
@@ -1870,19 +1872,30 @@ impl ProjectRepo {
 
     /// Whether the forge reports the request `number` of `change_id` merged: a squash or
     /// rebase merge leaves the sent commit off main, so its ancestry cannot tell. A request not
-    /// opened yet, or a forge that cannot answer now (logged), is not merged.
+    /// opened yet, or a forge that cannot answer now (logged), is not merged. When the forge names
+    /// the commit the merge put on main, the request counts as merged only once `verified` (this
+    /// machine's verified main) holds that commit, so a change is never landed ahead of its main.
     async fn forge_reports_merged(
         &self,
         remote: &dyn RemoteLanding,
         token: &RemoteMain,
         change_id: &str,
         number: Option<u64>,
+        verified: &str,
     ) -> bool {
         let Some(number) = number else {
             return false;
         };
         match remote.request_merged(token, number).await {
-            Ok(merged) => merged,
+            Ok(None) => false,
+            Ok(Some(MergedRequest { commit: None })) => true,
+            Ok(Some(MergedRequest {
+                commit: Some(commit),
+            })) => {
+                self.git
+                    .is_ancestor(&self.location.repository, &commit, verified)
+                    .await
+            }
             Err(error) => {
                 log::warn!("{change_id}: asking whether pull request #{number} merged: {error}");
                 false

@@ -284,7 +284,12 @@ async fn a_failed_publish_stays_local_and_unmarked_until_the_next_try(cx: &mut T
     let marker = inbox.marker().unwrap();
     assert!(marker.items.is_empty() && !marker.complete);
     assert_eq!(state.body(&inbox_key(&id)), None);
-    assert_eq!(remote::local_items(&machine.root(), &machine.location.id).unwrap().len(), 1);
+    assert_eq!(
+        remote::local_items(&machine.root(), &machine.location.id)
+            .unwrap()
+            .len(),
+        1
+    );
 
     let second = inbox.publish().await.unwrap();
     assert_eq!(second.published, [id.as_str()]);

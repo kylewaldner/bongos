@@ -499,9 +499,20 @@ pub fn register(cx: &mut App) {
     DeferredApprovalHook::set(engine_refusal, release_from_window, cx);
 }
 
-/// The authority system of `repo` for this engine, when the project has one other than local.
-fn system_of(repo: &ProjectRepo, cx: &App) -> Option<Arc<dyn AuthoritySystem>> {
-    bongos_lanes::project_authority(repo, cx).map(|authority| authority.system)
+/// The authority system of `repo` for this engine, when the project has one other than local; an
+/// error when its shared authority cannot be opened here (never treated as local).
+fn system_of(repo: &ProjectRepo, cx: &App) -> Result<Option<Arc<dyn AuthoritySystem>>> {
+    Ok(bongos_lanes::project_authority(repo, cx)?.map(|authority| authority.system))
+}
+
+/// What a path that would let a run go on is told when the run's log holds an open halt for an
+/// approval but its project's shared authority cannot be opened: the halt stands.
+fn unopened_refusal(log: &DeferredLog, error: &anyhow::Error) -> Option<String> {
+    log.open_halt().ok().flatten().map(|_| {
+        format!(
+            "{APPROVALS_DEFERRED} (the project's authority could not be opened here: {error:#})"
+        )
+    })
 }
 
 /// The open project repository `run` was started in.
@@ -522,7 +533,10 @@ fn engine_refusal(run: &str, run_dir: &Path, cx: &App) -> Option<String> {
         return None;
     }
     let repo = repo_of_run(cx.try_global::<WorkflowEngine>()?, run, cx)?;
-    let system = system_of(&repo, cx)?;
+    let system = match system_of(&repo, cx) {
+        Ok(system) => system?,
+        Err(error) => return unopened_refusal(&log, &error),
+    };
     refusal(system.as_ref(), &log, run, Utc::now())
 }
 
@@ -540,7 +554,10 @@ fn release_from_window(
     if let Some(access) = peer_access_of(run, cx) {
         return Some(release_at_peer(&access, run, &name, cx));
     }
-    let prepared = PreparedRelease::here(run, cx)?;
+    let prepared = match PreparedRelease::here(run, cx)? {
+        Ok(prepared) => prepared,
+        Err(refused) => return Some(Task::ready(Err(refused))),
+    };
     let person = context.take_attestation()?;
     let releaser = Releaser::Window {
         person,
@@ -621,6 +638,10 @@ pub fn release_for_peer(
             .map_err(|message| anyhow!(message)),
         );
     };
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(refused) => return Task::ready(Err(refused)),
+    };
     let (releaser, name) = peer_releaser(peer, person);
     let released = prepared.release(releaser, name, cx);
     cx.spawn(async move |_| {
@@ -642,14 +663,20 @@ struct PreparedRelease {
 
 impl PreparedRelease {
     /// The release of `run` in this process's engine: `None` when the run is not halted here for
-    /// an approval.
-    fn here(run: &RunId, cx: &App) -> Option<PreparedRelease> {
+    /// an approval, an error when its log holds an open halt but the project's shared authority
+    /// cannot be opened (the halt stands).
+    fn here(run: &RunId, cx: &App) -> Option<Result<PreparedRelease>> {
         let engine = cx.try_global::<WorkflowEngine>()?.clone();
         let log = log_of(&engine, run)?;
         if !log.path().exists() {
             return None;
         }
-        let system = system_of(&repo_of_run(&engine, run, cx)?, cx)?;
+        let system = match system_of(&repo_of_run(&engine, run, cx)?, cx) {
+            Ok(system) => system?,
+            Err(error) => {
+                return unopened_refusal(&log, &error).map(|refused| Err(anyhow!(refused)));
+            }
+        };
         if !halted_for_approval(system.as_ref(), &log) {
             return None;
         }
@@ -663,13 +690,13 @@ impl PreparedRelease {
             SharedWrites::Remote(state) if lane && !task.is_empty() => Some(state),
             _ => None,
         };
-        Some(PreparedRelease {
+        Some(Ok(PreparedRelease {
             engine,
             log,
             run: run.clone(),
             task,
             shared,
-        })
+        }))
     }
 
     /// Releases the run for `releaser` (the person `name`): under a remote authority a lane's
@@ -734,7 +761,7 @@ pub fn run_changed(run: &str, cx: &mut App) {
     if !crate::participant(cx).is_some_and(|participant| participant.is_running(&project)) {
         return;
     }
-    let Some(system) = system_of(&repo, cx) else {
+    let Some(system) = system_or_log(&repo, cx) else {
         return;
     };
     change_run(&engine, &repo, system.as_ref(), run, cx);
@@ -749,7 +776,7 @@ pub fn restore_project(project: &str, cx: &mut App) {
     let Some(repo) = crate::engine_waits::repo_of(project, cx) else {
         return;
     };
-    let Some(system) = system_of(&repo, cx) else {
+    let Some(system) = system_or_log(&repo, cx) else {
         return;
     };
     if !deferred(system.as_ref()) {
@@ -758,6 +785,14 @@ pub fn restore_project(project: &str, cx: &mut App) {
     for run in engine.live_runs_under(&repo.location().files) {
         change_run(&engine, &repo, system.as_ref(), &run, cx);
     }
+}
+
+/// [`system_of`], with a shared authority that cannot be opened logged (no halt is changed).
+fn system_or_log(repo: &ProjectRepo, cx: &App) -> Option<Arc<dyn AuthoritySystem>> {
+    system_of(repo, cx).unwrap_or_else(|error| {
+        log::error!("deferred approvals: {error:#}");
+        None
+    })
 }
 
 fn change_run(
@@ -807,6 +842,10 @@ pub fn shown_attention(run: &str, cx: &App) -> Option<Attention> {
         return None;
     }
     let reason = log.open_halt().ok().flatten()?;
-    let system = system_of(&repo_of_run(engine, run, cx)?, cx)?;
+    let system = match system_of(&repo_of_run(engine, run, cx)?, cx) {
+        Ok(system) => system?,
+        // The open halt stands while the authority cannot be opened.
+        Err(_) => return Some(Attention::WaitingOnYou(halt_text(&reason))),
+    };
     deferred(system.as_ref()).then(|| Attention::WaitingOnYou(halt_text(&reason)))
 }

@@ -21,6 +21,7 @@ use futures::channel::oneshot;
 use gpui::{BackgroundExecutor, Task, TestAppContext};
 use parking_lot::Mutex;
 
+use crate::LaneTarget;
 use crate::dispatcher_tests::counts_tests::{profile, set_count};
 use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
@@ -28,7 +29,6 @@ use crate::remote_claims::{
     TaskClaim, adopted_owner, claim, decide, held_claims, lane_key, recover, release, task_ended,
     task_key,
 };
-use crate::LaneTarget;
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
 
@@ -2084,6 +2084,58 @@ async fn the_lanes_refuse_a_shared_authority_that_cannot_be_opened(_cx: &mut Tes
     })
     .unwrap();
     assert!(host.authority().is_none());
+}
+
+#[gpui::test]
+async fn the_stores_refuse_a_shared_authority_that_cannot_be_opened(_cx: &mut TestAppContext) {
+    let root = tempfile::TempDir::new().unwrap();
+    let repo = repo_with_authority(&root, Some(toml::toml! { system = "remote" }));
+    let failing = bongos_project_repo::AuthoritySystems::new();
+    failing.register(
+        "remote",
+        Arc::new(
+            |_: bongos_project_repo::AuthorityOpen| -> Result<Arc<dyn AuthoritySystem>> {
+                anyhow::bail!("the remote cannot be reached")
+            },
+        ),
+    );
+
+    // A failing open, an unknown system, no engine id and no settings refuse the stores, which
+    // never run on local marks under a shared authority.
+    let refusals = [
+        crate::host::project_authority_from(&repo, Some(&authority_settings()), &failing, || {
+            Ok(engine())
+        }),
+        crate::host::project_authority_from(
+            &repo,
+            Some(&authority_settings()),
+            &bongos_project_repo::AuthoritySystems::new(),
+            || Ok(engine()),
+        ),
+        crate::host::project_authority_from(&repo, Some(&authority_settings()), &failing, || {
+            anyhow::bail!("no engine id")
+        }),
+        crate::host::project_authority_from(&repo, None, &failing, || Ok(engine())),
+    ];
+    for refused in refusals {
+        let error = refused.err().expect("the stores are refused");
+        assert!(
+            format!("{error:#}").contains("never fall back to local marks"),
+            "{error:#}"
+        );
+    }
+    assert!(repo.opened_authority().is_none());
+
+    // A local project without settings opens nothing, and is not refused.
+    let local_root = tempfile::TempDir::new().unwrap();
+    let local = repo_with_authority(&local_root, Some(toml::toml! { system = "local" }));
+    assert!(
+        crate::host::project_authority_from(&local, None, &failing, || {
+            panic!("a local project asks for no engine id")
+        })
+        .unwrap()
+        .is_none()
+    );
 }
 
 #[gpui::test]
