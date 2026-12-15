@@ -42,8 +42,9 @@ pub fn limit_question(hidden: usize, limit: usize, oldest: &str) -> String {
     )
 }
 
-/// The open limit question: the window and workspace it was asked in, and its prompt.
+/// The open limit question: the window and workspace it was asked in, its prompt and its number.
 struct OpenQuestion {
+    number: usize,
     window: AnyWindowHandle,
     workspace: WeakEntity<Workspace>,
     view: WeakEntity<ReadKeyView>,
@@ -57,6 +58,8 @@ struct LimitState {
     refused_at: Option<usize>,
     /// How many times the question was asked.
     asked: usize,
+    /// How many prompts of the question were made, opened or not; numbers each one.
+    prompts: usize,
 }
 
 impl Global for LimitState {}
@@ -174,6 +177,9 @@ fn check_processes(rows: &[BufferRow], window: AnyWindowHandle, cx: &mut App) {
         return;
     };
     let weak = workspace.downgrade();
+    let state = cx.global_mut::<LimitState>();
+    state.prompts += 1;
+    let number = state.prompts;
     let opened = window.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
             let before = workspace.active_modal::<ReadKeyView>(cx);
@@ -185,9 +191,18 @@ fn check_processes(rows: &[BufferRow], window: AnyWindowHandle, cx: &mut App) {
                 .key(NO_KEY, "no")
                 .default(NO_KEY)
                 .on_answer(move |key, window, cx| {
-                    answered(key == YES_KEY, oldest, &answer_in, window, cx)
+                    answered(key == YES_KEY, number, oldest, &answer_in, window, cx)
                 })
-                .on_cancel(|_, cx| cx.global_mut::<LimitState>().open = None);
+                .on_cancel(move |_, cx| {
+                    let state = cx.global_mut::<LimitState>();
+                    if state
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.number == number)
+                    {
+                        state.open = None;
+                    }
+                });
             read_key(workspace, prompt, window, cx);
             // The modal that was open may refuse to close; then the question did not open.
             workspace
@@ -200,6 +215,7 @@ fn check_processes(rows: &[BufferRow], window: AnyWindowHandle, cx: &mut App) {
         let state = cx.global_mut::<LimitState>();
         state.asked += 1;
         state.open = Some(OpenQuestion {
+            number,
             window,
             workspace: weak,
             view,
@@ -208,13 +224,25 @@ fn check_processes(rows: &[BufferRow], window: AnyWindowHandle, cx: &mut App) {
 }
 
 /// Kills `oldest` through the kill command on yes; on no, remembers the count refused at.
+///
+/// A late answer of question `number` after a newer question opened does nothing, so the newer
+/// question stays open and its answer decides.
 fn answered(
     yes: bool,
+    number: usize,
     oldest: BufferId,
     workspace: &WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    if cx
+        .global::<LimitState>()
+        .open
+        .as_ref()
+        .is_some_and(|open| open.number != number)
+    {
+        return;
+    }
     let refused_at = (!yes).then(|| hidden_live(&live::list(cx), cx).len());
     let state = cx.global_mut::<LimitState>();
     state.open = None;
