@@ -20,21 +20,27 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
+use bongos_buffers_core::modes::{Mode, ModeKind, ModeRegistry};
+use bongos_buffers_core::surface::{self, Side, SurfaceSize, SurfaceSpec, SurfaceView};
+use bongos_buffers_model::ModeName;
 use bongos_chat_model::{ChatEntry, ChatRecord, Fork, Layout, display_order, timestamp_utc};
 use bongos_work::{Focus, WorkStore, WorkStoreEvent, ask, focused};
 use bongos_work_model::Timestamp;
 use bongos_work_model::store::WorkTree;
 use gpui::{
-    AnyElement, App, Context, ElementId, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
-    WeakEntity, Window, div,
+    AnyElement, App, AppContext as _, Context, ElementId, FocusHandle, Focusable, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, WeakEntity, Window, div,
 };
+use settings::{Settings as _, SettingsStore};
 use ui::{
     Button, Clickable as _, Color, Icon, IconName, IconSize, Label, LabelCommon as _, LabelSize,
     ListItem, ListItemSpacing, StatefulInteractiveElement as _, Toggleable as _, Tooltip, h_flex,
     v_flex,
 };
+use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::actions::chat;
@@ -47,7 +53,8 @@ use crate::view_state::{
     ALL_TASKS_KEY, ARCHIVED_EXPANDED_KEY, FILTER_KEY, read, read_flag, write, write_flag,
 };
 use crate::{
-    ChatHealth, ChatHealthEvent, ChatRuntime, ChatRuntimeEvent, ChatStoreEvent, Health, HealthState,
+    ChatHealth, ChatHealthEvent, ChatRuntime, ChatRuntimeEvent, ChatStoreEvent, ChatsSettings,
+    Health, HealthState,
 };
 
 /// What the scope line says while the list shows every task.
@@ -782,6 +789,67 @@ impl Focusable for ChatListView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+/// The major mode of the Chats list buffer.
+pub const CHATS_LIST_MODE: &str = "chats-list-mode";
+
+impl SurfaceView for ChatListView {
+    const KIND: &'static str = "ChatListView";
+}
+
+/// The width the list surface was last registered with.
+struct RegisteredWidth(f32);
+
+impl Global for RegisteredWidth {}
+
+/// Registers `chats-list-mode` and makes [`ChatListView`] a surface type shown on the right at
+/// `chats.default_width`. A change of that setting registers the surface again, so the width
+/// applies to the next list buffer made.
+pub(crate) fn register_list_surface(cx: &mut App) {
+    let registry = cx.default_global::<ModeRegistry>();
+    let mode = ModeName::new(CHATS_LIST_MODE);
+    if !registry.contains(&mode) {
+        registry
+            .register(Mode::new(
+                mode,
+                ModeKind::Major,
+                "The list of chats, shown beside the main window",
+            ))
+            .log_err();
+    }
+    register_with_width(cx);
+    cx.observe_global::<SettingsStore>(|cx| {
+        let width = ChatsSettings::get_global(cx).default_width;
+        if cx
+            .try_global::<RegisteredWidth>()
+            .is_none_or(|registered| registered.0 != width)
+        {
+            register_with_width(cx);
+        }
+    })
+    .detach();
+}
+
+fn register_with_width(cx: &mut App) {
+    let width = ChatsSettings::get_global(cx).default_width;
+    cx.set_global(RegisteredWidth(width));
+    surface::register_surface(
+        SurfaceSpec::<ChatListView> {
+            title: "Chats".into(),
+            mode: ModeName::new(CHATS_LIST_MODE),
+            side: Side::Right,
+            size: SurfaceSize::Pixels(width),
+            constructor: Rc::new(|workspace, _, cx| {
+                if !ChatsSettings::get_global(cx).enabled {
+                    return None;
+                }
+                Some(cx.new(|cx| ChatListView::new(workspace, cx)))
+            }),
+            on_active: None,
+        },
+        cx,
+    );
 }
 
 impl Render for ChatListView {

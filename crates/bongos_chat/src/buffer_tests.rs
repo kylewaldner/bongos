@@ -13,7 +13,7 @@ use bongos_buffers_core::live;
 use bongos_buffers_core::modes::{ModeKind, ModeRegistry};
 use bongos_buffers_model::{BufferId, ModeName};
 use bongos_chat_model::channel::report::{AgentName, ChatId, Event, Report, Token};
-use bongos_chat_model::{Agent, ChatRecord, read_record, record_path, write_record};
+use bongos_chat_model::{Agent, ChatRecord, Layout, read_record, record_path, write_record};
 use bongos_minibuffer::ReadKeyView;
 use bongos_window::actions::{DeleteWindow, SplitWindowRight};
 use bongos_work::{WorkDirs, WorkSettings, WorkStore};
@@ -29,9 +29,12 @@ use util::paths::PathStyle;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Pane, Workspace};
 
 use crate::buffer::{CHAT_MODE, ChatBufferView, FailClose, RUNNING_TURN_REASON};
-use crate::list_view::Row;
+use crate::list_view::{ChatListView, Row};
 use crate::runtime_tests::{set_chat_settings, wait_for, write};
 use crate::{ChatDirs, ChatPanel, ChatRuntime, ChatState, ChatStore, ChatsSettings, init_panel};
+
+/// The `chats.default_width` every world sets, so the width of the list window is told apart.
+const LIST_WIDTH: f32 = 320.;
 
 /// The hang guard of a wait on the Work store's watcher: far longer than it ever takes.
 const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -102,6 +105,14 @@ async fn setup(buffers: bool, cx: &mut TestAppContext) -> World {
     });
     set_chat_settings(cx, true, 60);
     set_buffers(buffers, cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.chats.get_or_insert_default().default_width = Some(LIST_WIDTH);
+            });
+        });
+        crate::list_view::register_list_surface(cx);
+    });
     let messages = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
         let messages = messages.clone();
@@ -126,6 +137,9 @@ async fn setup(buffers: bool, cx: &mut TestAppContext) -> World {
     let runtime = cx.new(|cx| ChatRuntime::new(store.clone(), home, cx));
     cx.update(|cx| ChatRuntime::set_global(runtime.clone(), cx));
 
+    // The project's file system is a fake one: the scope directory exists there, so the prompts
+    // file of a chat can be created in it.
+    app_state.fs.create_dir(&scope).await.unwrap();
     let project = project::Project::test(app_state.fs.clone(), [], cx).await;
     let window = cx.add_window(|window, cx| {
         let multi_workspace = MultiWorkspace::test_new(project, window, cx);
@@ -172,8 +186,14 @@ fn record_file(scope: &Path, id: &str) -> PathBuf {
 impl World {
     /// Writes the record of a prompted chat named `name` and waits for the index to list it.
     async fn record(&mut self, name: &str) -> ChatRecord {
+        self.record_in_layout(name, Layout::ChatOnly).await
+    }
+
+    /// [`World::record`] with the layout the record asks for.
+    async fn record_in_layout(&mut self, name: &str, layout: Layout) -> ChatRecord {
         let mut record = ChatRecord::new(Agent::Claude, "plan", self.cwd.clone());
         record.name = name.to_string();
+        record.layout = layout;
         record.prompted = true;
         record.session_id = Some(format!("session-of-{}", record.id));
         let path = record_file(&self.scope, &record.id);
@@ -279,6 +299,49 @@ impl World {
         })
     }
 
+    /// The id of the prompts buffer, a file buffer named `prompts.txt`, when the registry has one.
+    fn prompts_buffer(&mut self) -> Option<BufferId> {
+        self.cx.update(|_, cx| {
+            live::list(cx)
+                .into_iter()
+                .find(|row| row.kind == "file" && row.name.as_ref() == "prompts.txt")
+                .map(|row| row.id)
+        })
+    }
+
+    fn prompts_rows(&mut self) -> usize {
+        self.cx.update(|_, cx| {
+            live::list(cx)
+                .into_iter()
+                .filter(|row| row.kind == "file" && row.name.as_ref() == "prompts.txt")
+                .count()
+        })
+    }
+
+    /// The text buffer of the prompts editor a center window shows, when one does.
+    fn prompts_text_buffer(&mut self) -> Option<Entity<language::Buffer>> {
+        let panes = self.center_panes();
+        panes.iter().find_map(|pane| {
+            pane.read_with(&self.cx, |pane, cx| {
+                pane.items().find_map(|item| {
+                    item.act_as::<editor::Editor>(cx)
+                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                })
+            })
+        })
+    }
+
+    /// Dispatches the chat action `name` to the focused view.
+    fn dispatch(&mut self, name: &str) {
+        let action = self.cx.update(|_, cx| {
+            cx.build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"))
+        });
+        self.cx
+            .update(|window, cx| window.dispatch_action(action, cx));
+        self.cx.run_until_parked();
+    }
+
     fn chat_rows(&mut self) -> usize {
         self.cx.update(|_, cx| {
             live::list(cx)
@@ -296,8 +359,17 @@ impl World {
 
     /// The Chats list's row of the chat named `name`.
     fn list_row(&mut self, name: &str) -> Row {
-        let panel = self.panel();
-        let list = panel.read_with(&self.cx, |panel, _| panel.list().clone());
+        // The list surface while buffers are on, else the panel's list.
+        let surface = self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace::buffers::surface::<ChatListView>(workspace, cx)
+        });
+        let list = match surface {
+            Some(list) => list,
+            None => {
+                let panel = self.panel();
+                panel.read_with(&self.cx, |panel, _| panel.list().clone())
+            }
+        };
         let listing = list.read_with(&self.cx, |list, cx| list.listing(cx));
         listing
             .open
@@ -604,7 +676,14 @@ async fn the_chat_kind_registers_nothing_without_chats(cx: &mut TestAppContext) 
             .cloned()
     });
     assert_eq!(mode.expect("chat-mode is registered").kind, ModeKind::Major);
-    assert_eq!(world.cx.update(|_, cx| live::list(cx).len()), 0);
+    // Only the hidden Chats list surface is registered.
+    let kinds: Vec<_> = world.cx.update(|_, cx| {
+        live::list(cx)
+            .into_iter()
+            .map(|row| row.kind.to_string())
+            .collect()
+    });
+    assert_eq!(kinds, vec!["surface".to_string()]);
     assert!(
         !world.reveal("no-such-chat"),
         "an unknown chat shows nothing"
@@ -628,3 +707,122 @@ async fn the_chat_kind_registers_nothing_without_chats(cx: &mut TestAppContext) 
         "{context}"
     );
 }
+
+/// Shows the dual chat `name` and returns its record and the window of its chat buffer.
+async fn show_dual_chat(world: &mut World, name: &str) -> (ChatRecord, Entity<ChatBufferView>) {
+    let record = world.record_in_layout(name, Layout::Dual).await;
+    world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    let view = world
+        .cx
+        .update(|_, cx| world.workspace.read(cx).center_panes())
+        .iter()
+        .find_map(|pane| world.chat_view_in(pane))
+        .expect("the chat buffer is shown");
+    (record, view)
+}
+
+#[gpui::test]
+async fn showing_a_dual_chat_gives_two_windows(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    show_dual_chat(&mut world, "Dual chat").await;
+    assert_eq!(world.center_panes().len(), 2);
+    assert_eq!(world.prompts_rows(), 1);
+    assert!(
+        world.prompts_text_buffer().is_some(),
+        "the prompts file is shown"
+    );
+}
+
+#[gpui::test]
+async fn toggling_hides_the_prompts_window_and_keeps_the_buffer(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let (record, view) = show_dual_chat(&mut world, "Toggled chat").await;
+    let prompts = world.prompts_buffer().expect("the prompts buffer");
+    world.focus_chat(&view);
+    world.dispatch("chat::TogglePromptEditor");
+    assert_eq!(
+        world.center_panes().len(),
+        1,
+        "the prompts window is hidden"
+    );
+    assert_eq!(world.prompts_buffer(), Some(prompts), "the buffer is kept");
+    let path = record_file(&world.scope, &record.id);
+    wait_for(&mut world.cx, "the layout on record", HANG_GUARD, |_| {
+        read_record(&path).is_ok_and(|record| record.layout == Layout::ChatOnly)
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn toggling_back_reuses_the_prompts_buffer(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let (record, view) = show_dual_chat(&mut world, "Reused chat").await;
+    let prompts = world.prompts_buffer().expect("the prompts buffer");
+    let text = world.prompts_text_buffer().expect("the prompts text");
+    world.focus_chat(&view);
+    world.dispatch("chat::TogglePromptEditor");
+    assert_eq!(world.center_panes().len(), 1);
+    world.focus_chat(&view);
+    world.dispatch("chat::TogglePromptEditor");
+    assert_eq!(world.center_panes().len(), 2, "the prompts window is back");
+    assert_eq!(world.prompts_buffer(), Some(prompts));
+    assert_eq!(world.prompts_rows(), 1, "no second prompts buffer");
+    assert_eq!(
+        world.prompts_text_buffer(),
+        Some(text),
+        "the same buffer entity"
+    );
+    let path = record_file(&world.scope, &record.id);
+    wait_for(&mut world.cx, "the layout on record", HANG_GUARD, |_| {
+        read_record(&path).is_ok_and(|record| record.layout == Layout::Dual)
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn killing_the_prompts_buffer_leaves_the_chat(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let (record, _view) = show_dual_chat(&mut world, "Surviving chat").await;
+    let prompts = world.prompts_buffer().expect("the prompts buffer");
+    world.kill(prompts).await.unwrap();
+    world.cx.run_until_parked();
+    assert_eq!(world.prompts_rows(), 0, "the prompts buffer is gone");
+    assert_eq!(world.chat_rows(), 1, "the chat buffer stays");
+    let panes = world.center_panes();
+    assert!(
+        panes.iter().any(|pane| world.chat_view_in(pane).is_some()),
+        "the chat window stays"
+    );
+    assert!(world.is_live(&record.id));
+}
+
+#[gpui::test]
+async fn ctrl_x_0_on_the_chat_leaves_the_prompts_window(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let (_record, view) = show_dual_chat(&mut world, "Closing chat").await;
+    world.focus_chat(&view);
+    world.cx.dispatch_action(DeleteWindow);
+    world.cx.run_until_parked();
+    // The window goes and its tabs move to the sibling: the prompts window is the one left.
+    let panes = world.center_panes();
+    assert_eq!(panes.len(), 1, "one window is left");
+    assert!(
+        world.prompts_text_buffer().is_some(),
+        "the prompts window stays"
+    );
+    assert_eq!(world.chat_rows(), 1, "the chat buffer is kept");
+}
+
+#[gpui::test]
+async fn a_chat_only_chat_shows_one_window(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let record = world.record_in_layout("Only chat", Layout::ChatOnly).await;
+    world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    assert_eq!(world.center_panes().len(), 1);
+    assert_eq!(world.prompts_rows(), 0, "no prompts buffer is opened");
+}
+
+#[path = "list_surface_tests.rs"]
+mod list_surface;

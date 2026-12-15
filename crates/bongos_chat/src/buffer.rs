@@ -10,27 +10,39 @@
 //! [`ChatRuntime::close`]: its record is kept, so the chat stays listed and resumes. While the CLI
 //! is in the middle of a turn the kill asks first. A close that fails keeps the buffer and says
 //! why.
+//!
+//! A chat whose layout is `Dual` shows its prompts file beside it: an ordinary file buffer (in
+//! `prompts-mode`) in a window below the chat's. `chat: toggle prompt editor` hides or shows that
+//! window and records the layout; hiding keeps the buffer, and showing it again reuses it. The two
+//! buffers are independent: killing one leaves the other.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{Result, anyhow};
 use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_core::modes::{self, Mode, ModeKind, ModeRegistry};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use bongos_chat_model::{ChatRecord, Layout};
+use fs::CreateOptions;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, WeakEntity, Window,
 };
+use project::{Project, ProjectPath};
 use settings::Settings as _;
 use terminal::Terminal;
 use terminal_view::TerminalView;
 use ui::{Color, Label, LabelCommon as _, LabelSize, h_flex, v_flex};
 use util::ResultExt as _;
-use workspace::Workspace;
 use workspace::item::{Item, ItemEvent, ItemHandle};
+use workspace::{Pane, SplitDirection, Workspace};
 
+use crate::layout::{self, PROMPT_PANE_OFF};
+use crate::send::prompts_file;
+use crate::session_view::prompt_pane_provider;
 use crate::{ChatRuntime, ChatRuntimeEvent, ChatsSettings};
 
 /// The major mode of every chat buffer.
@@ -234,10 +246,310 @@ pub(crate) fn show_chat_buffer(
         let Some(id) = chat_buffer(&chat_id, Some(project), cx) else {
             return;
         };
-        let pane = this.read(cx).active_pane().clone();
+        // Never a side window: opened from the Chats list, the active pane is the list's.
+        let preferred = this.read(cx).active_pane().clone();
+        let pane = this.update(cx, |workspace, cx| {
+            workspace.pane_for_open(preferred, window, cx)
+        });
         live::show(id, &this, &pane, window, cx);
+        if shows_prompts(&chat_id, cx) {
+            show_prompts_window(&chat_id, &this, false, window, cx);
+        }
     });
     true
+}
+
+/// Whether the layout of `chat_id` shows its prompts window: the record's, unless
+/// `chats.prompt_pane` is false.
+fn shows_prompts(chat_id: &str, cx: &App) -> bool {
+    let recorded = chat_record(chat_id, cx).map(|record| record.layout);
+    let allowed = ChatsSettings::get_global(cx).prompt_pane;
+    recorded.is_some_and(|recorded| layout::shows_prompts(layout::effective(recorded, allowed)))
+}
+
+fn chat_record(chat_id: &str, cx: &App) -> Option<ChatRecord> {
+    let runtime = ChatRuntime::global(cx)?;
+    let store = runtime.read(cx).store().read(cx);
+    store.find(chat_id)?.entry.record().cloned()
+}
+
+/// The prompts file of `chat_id`: its `prompts_file`, else the `prompts.txt` of its scope.
+fn prompts_path(chat_id: &str, cx: &App) -> Option<PathBuf> {
+    let runtime = ChatRuntime::global(cx)?;
+    let store = runtime.read(cx).store().read(cx);
+    let chat = store.find(chat_id)?;
+    Some(prompts_file(&chat.scope_dir, chat.entry.record()?))
+}
+
+/// The buffer of the file `path`, shown or hidden, when the registry has one. Looked up by project
+/// path, so a hidden prompts buffer is found and never duplicated.
+fn file_buffer_of(path: &Path, project: &Entity<Project>, cx: &App) -> Option<BufferId> {
+    // The file may sit in an invisible worktree, which `find_project_path` skips.
+    let (worktree, relative) = project.read(cx).find_worktree(path, cx)?;
+    let project_path = ProjectPath {
+        worktree_id: worktree.read(cx).id(),
+        path: relative,
+    };
+    let registry = LiveBuffers::global(cx)?;
+    live::list(cx)
+        .into_iter()
+        .filter(|row| row.kind == "file")
+        .map(|row| row.id)
+        .find(|id| {
+            registry
+                .read(cx)
+                .kind(*id)
+                .and_then(|kind| kind.project_path(cx))
+                .as_ref()
+                == Some(&project_path)
+        })
+}
+
+/// The pane of `workspace` that shows buffer `id`, with its view.
+fn pane_showing_buffer(
+    workspace: &Entity<Workspace>,
+    id: BufferId,
+    cx: &App,
+) -> Option<(Entity<Pane>, Box<dyn ItemHandle>)> {
+    workspace.read(cx).panes().iter().find_map(|pane| {
+        pane.read(cx)
+            .items()
+            .find(|item| live::id_for_item(item.as_ref(), cx) == Some(id))
+            .map(|item| (pane.clone(), item.boxed_clone()))
+    })
+}
+
+/// The buffer of the prompts file of `chat_id`, when the registry has one.
+fn prompts_buffer_of(chat_id: &str, workspace: &Entity<Workspace>, cx: &App) -> Option<BufferId> {
+    let path = prompts_path(chat_id, cx)?;
+    let project = workspace.read(cx).project().clone();
+    file_buffer_of(&path, &project, cx)
+}
+
+/// The chat whose prompts file the active item of `workspace` shows, when it is one.
+fn chat_of_prompts_item(item: &dyn ItemHandle, cx: &App) -> Option<String> {
+    let editor = item.act_as::<editor::Editor>(cx)?;
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+    crate::send::chat_for_prompts_file(&path, cx)
+}
+
+/// The chat the active item is the chat buffer or the prompts buffer of, while buffers are on.
+pub(crate) fn active_chat_or_prompts(workspace: &Workspace, cx: &App) -> Option<String> {
+    if !buffers_enabled(cx) || !ChatsSettings::get_global(cx).enabled {
+        return None;
+    }
+    let item = workspace.active_item(cx)?;
+    chat_of_item(item.as_ref(), cx).or_else(|| chat_of_prompts_item(item.as_ref(), cx))
+}
+
+fn focus_pane(pane: &Entity<Pane>, window: &mut Window, cx: &mut App) {
+    pane.update(cx, |pane, cx| pane.focus_active_item(window, cx));
+}
+
+/// Shows the prompts buffer of `chat_id` in a window below the chat's, opening the file (created
+/// empty when missing) and its buffer when the registry has none, reusing the buffer when it has.
+/// A prompts window already open is kept. With `focus` the prompts window is selected.
+fn show_prompts_window(
+    chat_id: &str,
+    workspace: &Entity<Workspace>,
+    focus: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(path) = prompts_path(chat_id, cx) else {
+        return;
+    };
+    let project = workspace.read(cx).project().clone();
+    let fs = workspace.read(cx).app_state().fs.clone();
+    let chat_id = chat_id.to_string();
+    let workspace = workspace.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let opened = async {
+                fs.create_file(
+                    &path,
+                    CreateOptions {
+                        overwrite: false,
+                        ignore_if_exists: true,
+                    },
+                )
+                .await?;
+                project
+                    .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+                    .await
+            }
+            .await;
+            match opened {
+                Ok(buffer) => {
+                    cx.update(|window, cx| {
+                        place_prompts(&chat_id, &workspace, &path, buffer, focus, window, cx)
+                    })
+                    .ok();
+                }
+                Err(error) => log::warn!("chats: could not open the prompts file: {error}"),
+            }
+        })
+        .detach();
+}
+
+fn place_prompts(
+    chat_id: &str,
+    workspace: &Entity<Workspace>,
+    path: &Path,
+    buffer: Entity<language::Buffer>,
+    focus: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let project = workspace.read(cx).project().clone();
+    let existing = file_buffer_of(path, &project, cx);
+    if let Some((pane, _)) = existing.and_then(|id| pane_showing_buffer(workspace, id, cx)) {
+        if focus {
+            focus_pane(&pane, window, cx);
+        }
+        return;
+    }
+    let chat_pane = cx
+        .try_global::<ChatBuffers>()
+        .and_then(|buffers| buffers.ids.get(chat_id).copied())
+        .and_then(|id| pane_showing_buffer(workspace, id, cx))
+        .map(|(pane, _)| pane)
+        .unwrap_or_else(|| workspace.read(cx).active_pane().clone());
+    let pane = workspace.update(cx, |workspace, cx| {
+        workspace.split_pane(chat_pane, SplitDirection::Down, window, cx)
+    });
+    match existing {
+        Some(id) => live::show(id, workspace, &pane, window, cx),
+        None => {
+            let item = prompt_pane_provider(cx).build_item(buffer, project, window, cx);
+            pane.update(cx, |pane, cx| {
+                pane.add_item(item, false, false, None, window, cx)
+            });
+        }
+    }
+    if focus {
+        focus_pane(&pane, window, cx);
+    }
+}
+
+/// Hides the prompts window of `chat_id`: the buffer stays in the registry.
+fn hide_prompts_window(
+    chat_id: &str,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(id) = prompts_buffer_of(chat_id, workspace, cx) else {
+        return;
+    };
+    let Some((pane, item)) = pane_showing_buffer(workspace, id, cx) else {
+        return;
+    };
+    live::hide(item.as_ref(), window, cx);
+    // The window goes with its only tab, as `C-x 0` would close it, rather than filling with
+    // another buffer. A window with no sibling stays.
+    workspace.update(cx, |workspace, cx| {
+        let sibling = workspace
+            .center_sibling(&pane)
+            .filter(|sibling| *sibling != pane);
+        if let Some(sibling) = sibling
+            && let Err(error) = workspace.close_pane_keeping_tabs(&pane, &sibling, window, cx)
+        {
+            log::warn!("chats: could not close the prompts window: {error}");
+        }
+    });
+}
+
+/// Whether the prompts buffer of `chat_id` is shown in `workspace`.
+fn prompts_shown(chat_id: &str, workspace: &Entity<Workspace>, cx: &App) -> bool {
+    prompts_buffer_of(chat_id, workspace, cx)
+        .is_some_and(|id| pane_showing_buffer(workspace, id, cx).is_some())
+}
+
+/// Writes `layout` to the record of `chat_id`.
+fn record_layout(chat_id: &str, new: Layout, cx: &mut App) {
+    let Some(runtime) = ChatRuntime::global(cx) else {
+        return;
+    };
+    let store = runtime.read(cx).store().clone();
+    let Some(path) = store
+        .read(cx)
+        .index()
+        .iter()
+        .find(|(_, chat)| chat.entry.id() == chat_id)
+        .map(|(path, _)| path.clone())
+    else {
+        return;
+    };
+    let write = store.update(cx, |store, cx| {
+        store.update(
+            path,
+            move |record: &mut ChatRecord| {
+                record.layout = new;
+                Ok(())
+            },
+            cx,
+        )
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = write.await {
+            log::warn!("chats: could not record the layout: {error}");
+        }
+    })
+    .detach();
+}
+
+/// `chat: toggle prompt editor` for a chat buffer: hides the prompts window when it is shown, else
+/// shows it and selects it, and records the layout. Refused with the text to show while
+/// `chats.prompt_pane` is false. Runs once the caller's update of the workspace ends.
+pub(crate) fn toggle_prompts(
+    chat_id: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<(), &'static str> {
+    if !ChatsSettings::get_global(cx).prompt_pane {
+        return Err(PROMPT_PANE_OFF);
+    }
+    let this = cx.entity();
+    let chat_id = chat_id.to_string();
+    window.defer(cx, move |window, cx| {
+        if prompts_shown(&chat_id, &this, cx) {
+            hide_prompts_window(&chat_id, &this, window, cx);
+            record_layout(&chat_id, Layout::ChatOnly, cx);
+        } else {
+            show_prompts_window(&chat_id, &this, true, window, cx);
+            record_layout(&chat_id, Layout::Dual, cx);
+        }
+    });
+    Ok(())
+}
+
+/// `chat: focus prompts` for a chat buffer: selects the prompts window, showing it first when it
+/// is hidden (and recording the layout). Refused with the text to show while `chats.prompt_pane`
+/// is false.
+pub(crate) fn focus_prompts_window(
+    chat_id: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<(), &'static str> {
+    if !ChatsSettings::get_global(cx).prompt_pane {
+        return Err(PROMPT_PANE_OFF);
+    }
+    let this = cx.entity();
+    let chat_id = chat_id.to_string();
+    window.defer(cx, move |window, cx| {
+        match prompts_buffer_of(&chat_id, &this, cx)
+            .and_then(|id| pane_showing_buffer(&this, id, cx))
+        {
+            Some((pane, _)) => focus_pane(&pane, window, cx),
+            None => {
+                show_prompts_window(&chat_id, &this, true, window, cx);
+                record_layout(&chat_id, Layout::Dual, cx);
+            }
+        }
+    });
+    Ok(())
 }
 
 /// The chat id of the chat buffer `item` shows, when it is a chat buffer view.
