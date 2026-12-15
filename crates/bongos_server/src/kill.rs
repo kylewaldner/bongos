@@ -13,6 +13,8 @@
 //! file, though its tabs are gone, and the kill says so.
 //!
 //! Outside an editor of one buffer the kill closes the active item, as `pane::CloseActiveItem`.
+//!
+//! While `buffers.enabled` is on, [`Kill`] is `buffer::KillBuffer`, so there is one kill path.
 
 use collections::HashSet;
 use command_palette_hooks::CommandPaletteFilter;
@@ -77,6 +79,10 @@ enum Changes {
 }
 
 fn kill(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if bongos_buffers_core::live::enabled(cx) {
+        window.dispatch_action(Box::new(bongos_buffers::actions::KillBuffer), cx);
+        return;
+    }
     let Some(buffer) = active_buffer(workspace, cx) else {
         let pane = workspace.active_pane().clone();
         pane.update(cx, |pane, cx| {
