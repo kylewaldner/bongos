@@ -19,6 +19,10 @@ pub mod settings;
 pub mod side;
 pub mod switcher;
 
+#[cfg(test)]
+#[path = "terminal_buffer_tests.rs"]
+mod terminal_buffer_tests;
+
 pub use quit::{announce_quit, quit_notice};
 pub use registry::{Origin, Scratch, ScratchAddon, ScratchBuffers};
 pub use settings::ScratchBuffersSettings;

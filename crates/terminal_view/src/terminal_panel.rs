@@ -684,6 +684,10 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        if crate::buffer::buffers_enabled(cx) {
+            crate::buffer::open_terminal_buffer(workspace, action.local, window, cx);
+            return;
+        }
         let center_pane = workspace.active_pane();
         let center_pane_has_focus = center_pane.focus_handle(cx).contains_focused(window, cx);
         let active_center_item_is_terminal = center_pane
@@ -1225,7 +1229,7 @@ pub fn prepare_task_for_spawn(
     }
 }
 
-fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
+pub(crate) fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
     workspace.project().read(cx).supports_terminal(cx)
 }
 
