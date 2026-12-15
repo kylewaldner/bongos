@@ -30,6 +30,7 @@ any_vec.workspace = true
 agent_settings.workspace = true
 anyhow.workspace = true
 async-recursion.workspace = true
+bongos_buffers_model.workspace = true
 client.workspace = true
 chrono.workspace = true
 clock.workspace = true

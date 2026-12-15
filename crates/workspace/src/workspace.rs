@@ -1,4 +1,5 @@
 pub mod active_file_name;
+pub mod buffers;
 pub mod dock;
 pub mod history_manager;
 pub mod invalid_item_view;
@@ -31,6 +32,7 @@ mod toolbar;
 pub mod workspace_error;
 mod workspace_settings;
 
+pub use bongos_buffers_model::ModeName;
 pub use dock::Panel;
 pub use multi_workspace::{
     CloseWindowGuard, CloseWorkspaceSidebar, DraggedSidebar, FocusWorkspaceSidebar,
