@@ -71,7 +71,7 @@ use debugger::{
     session::Session,
 };
 
-pub use environment::ProjectEnvironment;
+pub use environment::{CaptureFn, DirenvFn, EnvironmentProbes, ProjectEnvironment};
 
 use futures::{
     StreamExt,
@@ -1922,7 +1922,7 @@ impl Project {
 
     #[inline]
     pub fn cli_environment(&self, cx: &App) -> Option<HashMap<String, String>> {
-        self.environment.read(cx).get_cli_environment()
+        self.environment.read(cx).get_cli_environment(cx)
     }
 
     #[inline]
