@@ -16,8 +16,14 @@ doctest = false
 anyhow.workspace = true
 bongos_buffers_model.workspace = true
 gpui.workspace = true
+project.workspace = true
 settings.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+theme.workspace = true
+theme_settings.workspace = true
+workspace = { workspace = true, features = ["test-support"] }
