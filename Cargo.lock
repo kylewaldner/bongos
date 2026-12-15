@@ -3728,6 +3728,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_shell_env"
+version = "0.1.0"
+dependencies = [
+ "collections",
+ "futures 0.3.32",
+ "gpui",
+ "schemars 1.0.4",
+ "serde_json",
+ "settings",
+ "settings_content",
+ "util",
+]
+
+[[package]]
 name = "bongos_slack"
 version = "0.1.0"
 dependencies = [

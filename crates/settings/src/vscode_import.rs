@@ -251,6 +251,7 @@ impl VsCodeSettings {
             confinement: None,
             setup: None,
             settings_editor: None,
+            shell_environment: None,
             approval_integrity: None,
             modeline_lines: None,
             feature_flags: None,
