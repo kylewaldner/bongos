@@ -794,9 +794,7 @@ async fn a_failing_install_action_stops_the_install_and_blocks_verify(cx: &mut T
 }
 
 #[gpui::test]
-async fn a_participant_whose_label_does_not_match_runs_no_install_action(
-    cx: &mut TestAppContext,
-) {
+async fn a_participant_whose_label_does_not_match_runs_no_install_action(cx: &mut TestAppContext) {
     let m = Machine::new(cx);
     healthy(&m);
     m.activate(&desk_with_runner("\"linux-x64\""));

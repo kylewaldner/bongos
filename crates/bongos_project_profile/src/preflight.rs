@@ -26,12 +26,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_lanes::Problem;
-use futures::FutureExt as _;
-use futures::future::BoxFuture;
 use bongos_lanes_model::LaneId;
 use bongos_pools::TriggerPreflight;
 use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::requirements::{Kind, Requirement};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
 

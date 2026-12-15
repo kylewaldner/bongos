@@ -2015,11 +2015,7 @@ impl Triggers {
                     return Ok(Claim::Nothing);
                 }
                 let items = match remote {
-                    Some(view) => view
-                        .items
-                        .iter()
-                        .map(|shown| shown.item.clone())
-                        .collect(),
+                    Some(view) => view.items.iter().map(|shown| shown.item.clone()).collect(),
                     None => {
                         crate::queues::read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &queue.name)?
                     }
