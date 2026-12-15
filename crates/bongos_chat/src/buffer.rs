@@ -244,6 +244,10 @@ pub(crate) fn show_chat_buffer(
     let chat_id = chat_id.to_string();
     window.defer(cx, move |window, cx| {
         let Some(id) = chat_buffer(&chat_id, Some(project), cx) else {
+            let message = format!("Could not show {}: buffers are not available", chat_name(&chat_id, cx));
+            this.update(cx, |workspace, cx| {
+                crate::send::show_toast(workspace, message, cx)
+            });
             return;
         };
         // Never a side window: opened from the Chats list, the active pane is the list's.
