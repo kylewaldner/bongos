@@ -754,3 +754,48 @@ async fn editors_of_one_file_share_one_editor_file(cx: &mut TestAppContext) {
         first.read_with(cx, |view, cx| view.header(cx))
     );
 }
+
+/// A hand-written file with comments, trailing commas, an unknown key and a value of the wrong
+/// type for a known setting.
+const HAND_WRITTEN: &str = r#"// my settings
+{
+  // the editor
+  "settings_editor": { "enabled": true, },
+  "zeta_unknown_key": [1, 2,],
+  "ui_font_size": "very big", // wrong type
+  "tabs": { "close_position": "left", /* keep */ },
+}
+"#;
+
+#[gpui::test]
+async fn save_replaces_only_the_changed_key_of_a_hand_written_file(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(Some(HAND_WRITTEN), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    stage_right(&file, cx);
+
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
+    settle(cx);
+
+    assert_eq!(
+        disk(&fs),
+        HAND_WRITTEN.replace(r#""close_position": "left""#, r#""close_position": "right""#)
+    );
+    assert_eq!(staged_count(&file, cx), 0);
+}
+
+#[gpui::test]
+async fn save_with_nothing_staged_writes_nothing(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(Some(HAND_WRITTEN), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    assert_eq!(staged_count(&file, cx), 0);
+
+    dispatch("settings::Save", cx);
+    cx.update(|_, cx| crate::header::save(&file, fs.clone(), Vec::new(), cx));
+    settle(cx);
+
+    assert_eq!(disk(&fs), HAND_WRITTEN);
+    assert_eq!(file.read_with(cx, |file, _| file.last_written.clone()), None);
+    assert_eq!(base_of(&file, cx), HAND_WRITTEN);
+    assert!(!held(cx));
+    assert!(!file.read_with(cx, |file, _| file.is_busy()));
+}

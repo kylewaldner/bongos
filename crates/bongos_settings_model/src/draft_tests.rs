@@ -388,3 +388,23 @@ fn effective_in_reads_like_effective_over_the_file_parsed_once() {
     }
     assert_eq!(Draft::new("{ not json".to_string()).parsed_base(), None);
 }
+
+const HAND_WRITTEN_WITH_BAD_VALUE: &str = r#"// my settings
+{
+  // the font
+  "buffer_font_size": "huge", /* wrong type */
+  "zeta_unknown_key": [1, 2,],
+  "theme": "One Dark", // trailing comment
+  "vim_mode": false,
+}
+"#;
+
+#[test]
+fn set_keeps_a_wrong_typed_value_and_everything_else_byte_for_byte() {
+    let mut draft = Draft::new(HAND_WRITTEN_WITH_BAD_VALUE.to_string());
+    draft.stage(keys(&["vim_mode"]), Staged::Set(json!(true)));
+    assert_eq!(
+        draft.render(),
+        Ok(HAND_WRITTEN_WITH_BAD_VALUE.replace("\"vim_mode\": false", "\"vim_mode\": true"))
+    );
+}
