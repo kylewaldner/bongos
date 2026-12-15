@@ -78,7 +78,7 @@ pub fn set_prompt_pane_provider(provider: impl PromptPaneProvider, cx: &mut App)
     cx.set_global(GlobalPromptPaneProvider(Rc::new(provider)));
 }
 
-fn prompt_pane_provider(cx: &App) -> Rc<dyn PromptPaneProvider> {
+pub(crate) fn prompt_pane_provider(cx: &App) -> Rc<dyn PromptPaneProvider> {
     cx.try_global::<GlobalPromptPaneProvider>()
         .map(|global| global.0.clone())
         .unwrap_or_else(|| Rc::new(PlainEditor))
