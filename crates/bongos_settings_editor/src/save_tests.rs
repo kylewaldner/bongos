@@ -778,7 +778,10 @@ async fn save_replaces_only_the_changed_key_of_a_hand_written_file(cx: &mut Test
 
     assert_eq!(
         disk(&fs),
-        HAND_WRITTEN.replace(r#""close_position": "left""#, r#""close_position": "right""#)
+        HAND_WRITTEN.replace(
+            r#""close_position": "left""#,
+            r#""close_position": "right""#
+        )
     );
     assert_eq!(staged_count(&file, cx), 0);
 }
@@ -794,7 +797,10 @@ async fn save_with_nothing_staged_writes_nothing(cx: &mut TestAppContext) {
     settle(cx);
 
     assert_eq!(disk(&fs), HAND_WRITTEN);
-    assert_eq!(file.read_with(cx, |file, _| file.last_written.clone()), None);
+    assert_eq!(
+        file.read_with(cx, |file, _| file.last_written.clone()),
+        None
+    );
     assert_eq!(base_of(&file, cx), HAND_WRITTEN);
     assert!(!held(cx));
     assert!(!file.read_with(cx, |file, _| file.is_busy()));
