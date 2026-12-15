@@ -2025,6 +2025,7 @@ dependencies = [
  "bongos_server",
  "bongos_server_model",
  "bongos_settings_editor",
+ "bongos_settings_import",
  "bongos_setup",
  "bongos_slack",
  "bongos_suggest",
@@ -3655,6 +3656,16 @@ dependencies = [
  "ui",
  "workspace",
  "zed_actions",
+]
+
+[[package]]
+name = "bongos_settings_import"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "paths",
+ "tempfile",
+ "time",
 ]
 
 [[package]]
