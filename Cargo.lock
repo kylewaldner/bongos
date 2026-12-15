@@ -2049,6 +2049,7 @@ dependencies = [
  "bongos_approvals",
  "bongos_avy",
  "bongos_buffers",
+ "bongos_buffers_core",
  "bongos_builder",
  "bongos_chat",
  "bongos_chat_model",
@@ -2343,6 +2344,17 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
+]
+
+[[package]]
+name = "bongos_buffers_core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_buffers_model",
+ "gpui",
+ "settings",
+ "workspace",
 ]
 
 [[package]]

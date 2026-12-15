@@ -1,0 +1,23 @@
+[package]
+name = "bongos_buffers_core"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_buffers_core.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bongos_buffers_model.workspace = true
+gpui.workspace = true
+settings.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
