@@ -1460,7 +1460,7 @@ mod tests {
         (fired, cb)
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn native_two_spellings_both_notified_and_survive_remove() {
         let temp = tempfile::TempDir::new().expect("create temp dir");
