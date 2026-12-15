@@ -16,6 +16,7 @@ doctest = false
 test-support = []
 
 [dependencies]
+bongos_buffers_core.workspace = true
 bongos_buffers_model.workspace = true
 bongos_emacs.workspace = true
 bongos_minibuffer.workspace = true

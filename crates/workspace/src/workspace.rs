@@ -6319,6 +6319,21 @@ impl Workspace {
         new_pane
     }
 
+    /// Adds a new pane along the whole border of the center group in `direction`, taking `share`
+    /// of the group's size there.
+    pub fn split_pane_at_edge(
+        &mut self,
+        direction: SplitDirection,
+        share: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Pane> {
+        let new_pane = self.add_pane(window, cx);
+        self.center.add_at_border(&new_pane, direction, share, cx);
+        cx.notify();
+        new_pane
+    }
+
     pub fn split_and_move(
         &mut self,
         pane: Entity<Pane>,
