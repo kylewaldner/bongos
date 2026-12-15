@@ -9,7 +9,7 @@ use bongos_buffers_core::live::{self, LiveBuffers};
 use bongos_buffers_model::BufferId;
 use collections::HashMap;
 use futures::{channel::oneshot, future::join_all};
-use gpui::{App, AsyncWindowContext, Context, Entity, Global, Task, WeakEntity, Window};
+use gpui::{App, AsyncWindowContext, Context, Entity, EntityId, Global, Task, WeakEntity, Window};
 use project::Project;
 use task::{RevealStrategy, Shell, SpawnInTerminal, TaskId};
 use terminal::Terminal;
@@ -21,17 +21,15 @@ use crate::{
     terminal_panel::{self, TerminalPanel, prepare_task_for_spawn},
 };
 
-/// Sets the buffer-backed task spawner on every workspace made while buffers are enabled, and
-/// makes any terminal view a center pane of such a workspace gets a terminal buffer.
+/// Sets the task spawner of every workspace, which follows the live `buffers.enabled` setting,
+/// and makes any terminal view a center pane gets while buffers are enabled a terminal buffer.
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, window: Option<&mut Window>, cx: &mut Context<Workspace>| {
             let Some(window) = window else {
                 return;
             };
-            if buffer::buffers_enabled(cx) {
-                workspace.set_terminal_provider(BufferTerminalProvider(workspace.weak_handle()));
-            }
+            set_task_spawner(workspace);
             let entity = cx.entity();
             cx.subscribe_in(&entity, window, |workspace, entity, event, window, cx| {
                 if let workspace::Event::ItemAdded { item } = event {
@@ -44,8 +42,14 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+/// Makes tasks of `workspace` spawn through [`spawn_task`], in the terminal panel or in a
+/// terminal buffer as `buffers.enabled` says at each spawn.
+pub(crate) fn set_task_spawner(workspace: &mut Workspace) {
+    workspace.set_terminal_provider(WorkspaceTerminalProvider(workspace.weak_handle()));
+}
+
 /// The terminal panel of `workspace`, when it has one. A workspace made while buffers are
-/// enabled has none.
+/// enabled has none until buffers are turned off and a task or the toggle needs it.
 pub fn panel(workspace: &Workspace, cx: &App) -> Option<Entity<TerminalPanel>> {
     workspace.panel::<TerminalPanel>(cx)
 }
@@ -104,9 +108,15 @@ pub async fn load_panel(
     if cx.update(|_, cx| buffer::buffers_enabled(cx))? {
         return Ok(());
     }
-    let panel = TerminalPanel::load(workspace.clone(), cx.clone()).await?;
+    if workspace.read_with(&cx, |workspace, cx| panel(workspace, cx).is_some())? {
+        return Ok(());
+    }
+    let loaded = TerminalPanel::load(workspace.clone(), cx.clone()).await?;
     workspace.update_in(&mut cx, |workspace, window, cx| {
-        workspace.add_panel(panel, window, cx)
+        // Another load may have finished first.
+        if panel(workspace, cx).is_none() {
+            workspace.add_panel(loaded, window, cx)
+        }
     })?;
     Ok(())
 }
@@ -116,8 +126,10 @@ pub async fn load_panel(
 pub fn toggle_focus(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if buffer::buffers_enabled(cx) {
         show_or_open(workspace, window, cx);
-    } else {
+    } else if panel(workspace, cx).is_some() {
         workspace.toggle_panel_focus::<TerminalPanel>(window, cx);
+    } else {
+        load_panel_and_focus(window, cx);
     }
 }
 
@@ -126,9 +138,23 @@ pub fn toggle_focus(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
 pub fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if buffer::buffers_enabled(cx) {
         show_or_open(workspace, window, cx);
+    } else if panel(workspace, cx).is_none() {
+        load_panel_and_focus(window, cx);
     } else if !workspace.toggle_panel_focus::<TerminalPanel>(window, cx) {
         workspace.close_panel::<TerminalPanel>(window, cx);
     }
+}
+
+/// Loads the terminal panel of a workspace made while buffers were enabled, now that they are
+/// off, and focuses it.
+fn load_panel_and_focus(window: &mut Window, cx: &mut Context<Workspace>) {
+    cx.spawn_in(window, async move |workspace, cx| {
+        load_panel(workspace.clone(), cx.clone()).await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<TerminalPanel>(window, cx);
+        })
+    })
+    .detach_and_log_err(cx);
 }
 
 fn show_or_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -187,10 +213,21 @@ pub fn spawn_task(
     cx: &mut App,
 ) -> Task<Result<WeakEntity<Terminal>>> {
     if !buffer::buffers_enabled(cx) {
-        let Some(panel) = panel(workspace.read(cx), cx) else {
-            return Task::ready(Err(anyhow!("the workspace has no terminal panel")));
-        };
-        return panel.update(cx, |panel, cx| panel.spawn_task(task, window, cx));
+        if let Some(panel) = panel(workspace.read(cx), cx) {
+            return panel.update(cx, |panel, cx| panel.spawn_task(task, window, cx));
+        }
+        // A workspace made while buffers were enabled gets its panel when it first needs it.
+        let workspace = workspace.downgrade();
+        let task = task.clone();
+        return window.spawn(cx, async move |cx| {
+            load_panel(workspace.clone(), cx.clone()).await?;
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    let panel = panel(workspace, cx).context("the workspace has no terminal panel")?;
+                    anyhow::Ok(panel.update(cx, |panel, cx| panel.spawn_task(&task, window, cx)))
+                })??
+                .await
+        });
     }
 
     let task = match prepare_task(workspace.read(cx).project().read(cx), task, cx) {
@@ -209,12 +246,18 @@ pub fn spawn_task(
     }
 
     let (tx, rx) = oneshot::channel();
-    let task_id = task.id.clone();
+    let key = (workspace.entity_id(), task.id.clone());
+    let generation = {
+        let deferred = cx.default_global::<DeferredTasks>();
+        deferred.next_generation += 1;
+        deferred.next_generation
+    };
     let others: Vec<Entity<Terminal>> = buffers_for_task
         .iter()
         .map(|(_, buffer)| buffer.terminal())
         .collect();
     let workspace = workspace.downgrade();
+    let deferred_key = key.clone();
     let deferred = window.spawn(cx, async move |cx| {
         let waits = cx.update(|_, cx| {
             others
@@ -227,7 +270,8 @@ pub fn spawn_task(
         }
         let spawned = cx.update(|window, cx| {
             let workspace = workspace.upgrade().context("the workspace is gone")?;
-            anyhow::Ok(if task.use_new_terminal {
+            // The user may have killed the buffer of the last run while this one waited.
+            anyhow::Ok(if task.use_new_terminal || !buffer_is_live(id, cx) {
                 spawn_in_new_buffer(&workspace, task, window, cx)
             } else {
                 replace_in_buffer(&workspace, id, existing, task, window, cx)
@@ -238,19 +282,54 @@ pub fn spawn_task(
             Ok(Err(error)) | Err(error) => Err(error),
         };
         tx.send(result).ok();
+        cx.update(|_, cx| finish_deferred(&deferred_key, generation, cx))
+            .ok();
     });
     cx.default_global::<DeferredTasks>()
-        .0
-        .insert(task_id, deferred);
+        .tasks
+        .insert(key, (generation, deferred));
     cx.spawn(async move |_| rx.await?)
 }
 
-/// The spawns of tasks waiting for the earlier runs of the same task to end. A new spawn of a
-/// task drops, and so cancels, the one it replaces.
+/// The spawns of tasks waiting for the earlier runs of the same task in the same workspace to
+/// end. A new spawn of a task drops, and so cancels, the one it replaces; a spawn removes its own
+/// entry when it is done.
 #[derive(Default)]
-struct DeferredTasks(HashMap<TaskId, Task<()>>);
+struct DeferredTasks {
+    next_generation: u64,
+    tasks: HashMap<(EntityId, TaskId), (u64, Task<()>)>,
+}
 
 impl Global for DeferredTasks {}
+
+/// Removes the entry of the deferred spawn `generation` under `key`, unless a newer spawn
+/// replaced it. The spawn calls this as its last step, so its task detaches rather than drops.
+fn finish_deferred(key: &(EntityId, TaskId), generation: u64, cx: &mut App) {
+    let Some(deferred) = cx.try_global::<DeferredTasks>() else {
+        return;
+    };
+    if deferred
+        .tasks
+        .get(key)
+        .is_none_or(|(current, _)| *current != generation)
+    {
+        return;
+    }
+    if let Some((_, task)) = cx.global_mut::<DeferredTasks>().tasks.remove(key) {
+        task.detach();
+    }
+}
+
+/// Whether the registry still holds the buffer `id`.
+fn buffer_is_live(id: BufferId, cx: &App) -> bool {
+    LiveBuffers::global(cx).is_some_and(|registry| registry.read(cx).kind(id).is_some())
+}
+
+#[cfg(test)]
+pub(crate) fn deferred_spawn_count(cx: &App) -> usize {
+    cx.try_global::<DeferredTasks>()
+        .map_or(0, |deferred| deferred.tasks.len())
+}
 
 /// Resolves the shell `task` runs in for `project` and builds its command.
 pub(crate) fn prepare_task(
@@ -322,28 +401,37 @@ fn spawn_in_new_buffer(
         let terminal = create.await?;
         cx.update(|window, cx| {
             let workspace = workspace.upgrade().context("the workspace is gone")?;
-            let id = match reveal {
-                RevealStrategy::Never => buffer::register_terminal_buffer(
-                    terminal.clone(),
-                    Some(project.downgrade()),
-                    cx,
-                ),
-                RevealStrategy::Always | RevealStrategy::NoFocus => {
-                    let focused = window.focused(cx);
-                    let id =
-                        buffer::show_new_terminal_buffer(terminal.clone(), &workspace, window, cx);
-                    if matches!(reveal, RevealStrategy::NoFocus)
-                        && let Some(focused) = focused
-                    {
-                        window.focus(&focused, cx);
-                    }
-                    id
-                }
-            };
-            id.context("the buffer registry is not installed")?;
-            anyhow::Ok(terminal.downgrade())
+            add_new_buffer(terminal, reveal, &project, &workspace, window, cx)
         })?
     })
+}
+
+/// Registers the task terminal `terminal` as a new terminal buffer, shown as `reveal` says.
+fn add_new_buffer(
+    terminal: Entity<Terminal>,
+    reveal: RevealStrategy,
+    project: &Entity<Project>,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<WeakEntity<Terminal>> {
+    let id = match reveal {
+        RevealStrategy::Never => {
+            buffer::register_terminal_buffer(terminal.clone(), Some(project.downgrade()), cx)
+        }
+        RevealStrategy::Always | RevealStrategy::NoFocus => {
+            let focused = window.focused(cx);
+            let id = buffer::show_new_terminal_buffer(terminal.clone(), workspace, window, cx);
+            if matches!(reveal, RevealStrategy::NoFocus)
+                && let Some(focused) = focused
+            {
+                window.focus(&focused, cx);
+            }
+            id
+        }
+    };
+    id.context("the buffer registry is not installed")?;
+    Ok(terminal.downgrade())
 }
 
 /// Runs `task` again in the terminal buffer `id`: the buffer and every view of it get the new
@@ -363,6 +451,11 @@ fn replace_in_buffer(
     window.spawn(cx, async move |cx| {
         let terminal = create.await?;
         cx.update(|window, cx| {
+            if !buffer_is_live(id, cx) {
+                // The buffer was killed while its new terminal started.
+                let workspace = workspace.upgrade().context("the workspace is gone")?;
+                return add_new_buffer(terminal, reveal, &project, &workspace, window, cx);
+            }
             let old = existing.replace_terminal(terminal.clone());
             let this_window = window.window_handle().window_id();
             for (view_window, _, item) in live::views_of(id, cx) {
@@ -510,10 +603,11 @@ fn display_only_terminal(cx: &mut App) -> Entity<Terminal> {
     })
 }
 
-/// Spawns tasks in terminal buffers: the workspace's task spawner while buffers are enabled.
-struct BufferTerminalProvider(WeakEntity<Workspace>);
+/// The task spawner of a workspace: spawns through [`spawn_task`], so a task goes to a terminal
+/// buffer or to the terminal panel as `buffers.enabled` says when it spawns.
+struct WorkspaceTerminalProvider(WeakEntity<Workspace>);
 
-impl workspace::TerminalProvider for BufferTerminalProvider {
+impl workspace::TerminalProvider for WorkspaceTerminalProvider {
     fn spawn(
         &self,
         task: SpawnInTerminal,

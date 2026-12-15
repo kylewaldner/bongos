@@ -1,7 +1,6 @@
 use std::{
     cmp,
     path::PathBuf,
-    process::ExitStatus,
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
@@ -303,12 +302,11 @@ impl TerminalPanel {
             })?
         };
 
-        // While buffers are enabled tasks spawn in terminal buffers; see `terminals`.
+        // Tasks spawn through `terminals`, which picks the panel or a terminal buffer each time
+        // from the live `buffers.enabled` setting.
         if let Some(workspace) = workspace.upgrade() {
-            workspace.update(&mut cx, |workspace, cx| {
-                if !crate::buffer::buffers_enabled(cx) {
-                    workspace.set_terminal_provider(TerminalProvider(terminal_panel.clone()))
-                }
+            workspace.update(&mut cx, |workspace, _| {
+                crate::terminals::set_task_spawner(workspace)
             });
         }
 
@@ -1719,37 +1717,6 @@ impl Panel for TerminalPanel {
         Some(workspace::HideStatusItem::new(|settings| {
             settings.terminal.get_or_insert_default().button = Some(false);
         }))
-    }
-}
-
-struct TerminalProvider(Entity<TerminalPanel>);
-
-impl workspace::TerminalProvider for TerminalProvider {
-    fn spawn(
-        &self,
-        task: SpawnInTerminal,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Task<Option<Result<ExitStatus>>> {
-        let terminal_panel = self.0.clone();
-        window.spawn(cx, async move |cx| {
-            let terminal = terminal_panel
-                .update_in(cx, |terminal_panel, window, cx| {
-                    terminal_panel.spawn_task(&task, window, cx)
-                })
-                .ok()?
-                .await;
-            match terminal {
-                Ok(terminal) => {
-                    let exit_status = terminal
-                        .read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx))
-                        .ok()?
-                        .await?;
-                    Some(Ok(exit_status))
-                }
-                Err(e) => Some(Err(e)),
-            }
-        })
     }
 }
 
