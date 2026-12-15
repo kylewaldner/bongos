@@ -3081,9 +3081,11 @@ dependencies = [
 name = "bongos_notes_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_scratch_model",
  "bongos_work_model",
  "chrono",
  "serde",
+ "sha2",
  "tempfile",
  "toml 0.8.23",
  "url",
@@ -3317,6 +3319,13 @@ name = "bongos_query_replace_model"
 version = "0.1.0"
 dependencies = [
  "regex",
+]
+
+[[package]]
+name = "bongos_save_flow_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_scratch_model",
 ]
 
 [[package]]

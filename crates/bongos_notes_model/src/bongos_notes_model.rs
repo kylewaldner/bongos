@@ -12,7 +12,10 @@ pub mod scan;
 
 pub use dates::format_modified;
 pub use link::{LinkKind, NoteLink, TITLE_PENDING_KEY, infer_kind};
-pub use ops::{add_link, create_note, rename_title, replace_url_title, set_default};
+pub use ops::{
+    add_link, copy_note_as, create_named_note, create_note, rename_title, replace_url_title,
+    set_default, taken_note_names,
+};
 pub use refs::{Resolution, resolve};
 pub use rows::{PrefixChoice, Row, Scope, ScopeListing, rows};
 pub use scan::{
@@ -27,6 +30,9 @@ mod link_tests;
 
 #[cfg(test)]
 mod ops_tests;
+
+#[cfg(test)]
+mod ops_named_tests;
 
 #[cfg(test)]
 mod refs_tests;
