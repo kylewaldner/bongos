@@ -27,7 +27,10 @@
 //!   a chat whose directory is gone offers them.
 //!
 //! Showing a chat opens the Chats dock without moving focus: the terminal never takes focus by
-//! itself. While `chats.enabled` is false every command only says so.
+//! itself. While the buffer model is on (`buffers.enabled`), it shows the chat's buffer in the
+//! active window instead (see [`crate::buffer`]), and `chat: close` and the commands on the shown
+//! chat act on the active chat buffer first. While `chats.enabled` is false every command only
+//! says so.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -918,14 +921,18 @@ pub fn open_chat(
     })
 }
 
-/// Shows `chat_id` in the workspace's Chats panel and opens its dock, without moving focus.
-/// Returns whether it is shown.
+/// Shows `chat_id`: while the buffer model is on, as a chat buffer in the active window (see
+/// [`crate::buffer`]); otherwise in the workspace's Chats panel, opening its dock without moving
+/// focus. Returns whether it is shown.
 pub(crate) fn reveal(
     chat_id: &str,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> bool {
+    if crate::buffer::buffers_enabled(cx) {
+        return crate::buffer::show_chat_buffer(chat_id, workspace, window, cx);
+    }
     let Some(panel) = workspace.panel::<ChatPanel>(cx) else {
         return false;
     };
@@ -1171,11 +1178,14 @@ fn close(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
     if !chats_on(workspace, cx) {
         return;
     }
-    let Some(panel) = enabled_panel(workspace, cx) else {
-        return;
-    };
-    let Some(chat_id) = panel.read(cx).shown_chat().map(str::to_string) else {
-        show_toast(workspace, NO_CHAT.to_string(), cx);
+    let Some(chat_id) = active_chat_buffer(workspace, cx).or_else(|| {
+        let panel = enabled_panel(workspace, cx)?;
+        let shown = panel.read(cx).shown_chat().map(str::to_string);
+        if shown.is_none() {
+            show_toast(workspace, NO_CHAT.to_string(), cx);
+        }
+        shown
+    }) else {
         return;
     };
     let Some(runtime) = ChatRuntime::global(cx) else {
@@ -1347,10 +1357,23 @@ pub(crate) fn delete_chat(chat_id: &str, cx: &mut App) -> Task<Result<(), String
     })
 }
 
-/// The chat the Chats panel shows; a toast says why not.
+/// The chat of the active chat buffer while the buffer model is on, if the active item is one.
+pub(crate) fn active_chat_buffer(workspace: &Workspace, cx: &App) -> Option<String> {
+    if !crate::buffer::buffers_enabled(cx) {
+        return None;
+    }
+    let item = workspace.active_item(cx)?;
+    crate::buffer::chat_of_item(item.as_ref(), cx)
+}
+
+/// The chat of the active chat buffer, else the chat the Chats panel shows; a toast says why
+/// neither.
 pub(crate) fn shown_chat(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<String> {
     if !chats_on(workspace, cx) {
         return None;
+    }
+    if let Some(chat_id) = active_chat_buffer(workspace, cx) {
+        return Some(chat_id);
     }
     let panel = enabled_panel(workspace, cx)?;
     let shown = panel.read(cx).shown_chat().map(str::to_string);

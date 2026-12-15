@@ -1,0 +1,630 @@
+//! Chat buffers in a real window over a fake runtime: each chat is a display-only terminal the
+//! test adds to the runtime as a launch would (no CLI, no PTY), and reports are handed to the
+//! runtime as the report server would. Only the Work store's file watcher runs in real time, and
+//! the tests wait on its events with a generous hang guard.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bongos_buffers_core::live;
+use bongos_buffers_core::modes::{ModeKind, ModeRegistry};
+use bongos_buffers_model::{BufferId, ModeName};
+use bongos_chat_model::channel::report::{AgentName, ChatId, Event, Report, Token};
+use bongos_chat_model::{Agent, ChatRecord, read_record, record_path, write_record};
+use bongos_minibuffer::ReadKeyView;
+use bongos_window::actions::{DeleteWindow, SplitWindowRight};
+use bongos_work::{WorkDirs, WorkSettings, WorkStore};
+use fs::RealFs;
+use gpui::{
+    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    VisualTestContext,
+};
+use settings::{KeymapFile, Settings as _, SettingsStore};
+use tempfile::TempDir;
+use terminal::{Terminal, TerminalBuilder, terminal_settings::AlternateScroll};
+use util::paths::PathStyle;
+use workspace::{AppState, MinibufferRouting, MultiWorkspace, Pane, Workspace};
+
+use crate::buffer::{CHAT_MODE, ChatBufferView, FailClose, RUNNING_TURN_REASON};
+use crate::list_view::Row;
+use crate::runtime_tests::{set_chat_settings, wait_for, write};
+use crate::{ChatDirs, ChatPanel, ChatRuntime, ChatState, ChatStore, ChatsSettings, init_panel};
+
+/// The hang guard of a wait on the Work store's watcher: far longer than it ever takes.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
+struct World {
+    _temp: TempDir,
+    scope: PathBuf,
+    cwd: PathBuf,
+    store: Entity<ChatStore>,
+    runtime: Entity<ChatRuntime>,
+    workspace: Entity<Workspace>,
+    messages: Rc<RefCell<Vec<String>>>,
+    cx: VisualTestContext,
+}
+
+/// A chat the test runs: its record and its fake terminal.
+struct FakeChat {
+    record: ChatRecord,
+    terminal: Entity<Terminal>,
+    token: Option<Token>,
+}
+
+/// A window on a work tree with one task, chats on, and buffers on when `buffers` is true. The
+/// runtime is the global one and runs no chat yet.
+async fn setup(buffers: bool, cx: &mut TestAppContext) -> World {
+    cx.executor().allow_parking();
+    let temp = TempDir::new().unwrap();
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let root = base.join("work");
+    let scope = root.join("projects/invoicing/tasks/backfill");
+    write(
+        &root.join("projects/invoicing/project.toml"),
+        "schema = 1\ntitle = \"Invoicing\"\n",
+    );
+    write(
+        &root.join("projects/invoicing/task.toml"),
+        "schema = 1\nid = \"top\"\ngoal = \"Invoicing\"\nkind = \"other\"\nstatus = \"open\"\n\
+         created = 2020-01-01T10:00:00Z\n",
+    );
+    write(
+        &scope.join("task.toml"),
+        "schema = 1\nid = \"t1\"\ngoal = \"Backfill usage events\"\nkind = \"pr-ship\"\n\
+         status = \"open\"\ncreated = 2020-01-01T10:00:00Z\n",
+    );
+    let cwd = base.join("worktree");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        cx.set_global(db::AppDatabase::test_new());
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        command_palette_hooks::init(cx);
+        editor::init(cx);
+        bongos_minibuffer::init(cx);
+        bongos_emacs::init(cx);
+        bongos_navigation::init(cx);
+        bongos_buffers_core::init(cx);
+        bongos_window::init(cx);
+        terminal_view::init(cx);
+        bongos_buffers::init(cx);
+        cx.default_global::<MinibufferRouting>();
+        WorkSettings::register(cx);
+        ChatsSettings::register(cx);
+        crate::buffer::register_mode(cx);
+        app_state
+    });
+    set_chat_settings(cx, true, 60);
+    set_buffers(buffers, cx);
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let messages = messages.clone();
+        cx.update_global::<MinibufferRouting, _>(|routing, _| {
+            routing.set_message_hook(Some(Rc::new(move |_, _, text, _| {
+                messages.borrow_mut().push(text.to_string());
+                true
+            })));
+        });
+    });
+
+    let fs = Arc::new(RealFs::new(None, cx.executor()));
+    let work = cx.update(|cx| {
+        bongos_work::init(fs, WorkDirs::for_test(root), cx);
+        WorkStore::global(cx).unwrap()
+    });
+    let dirs = ChatDirs {
+        types_root: base.join("chat-types"),
+        runtime: base.join("runtime"),
+    };
+    let store = cx.new(|cx| ChatStore::new(work, dirs, cx));
+    let runtime = cx.new(|cx| ChatRuntime::new(store.clone(), home, cx));
+    cx.update(|cx| ChatRuntime::set_global(runtime.clone(), cx));
+
+    let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+    let window = cx.add_window(|window, cx| {
+        let multi_workspace = MultiWorkspace::test_new(project, window, cx);
+        multi_workspace.workspace().update(cx, |workspace, cx| {
+            crate::register(workspace);
+            init_panel(workspace, window, cx);
+        });
+        multi_workspace
+    });
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let pane = workspace.read_with(&cx, |workspace, _| workspace.active_pane().clone());
+    cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+    cx.run_until_parked();
+    World {
+        _temp: temp,
+        scope,
+        cwd,
+        store,
+        runtime,
+        workspace,
+        messages,
+        cx,
+    }
+}
+
+fn set_buffers(enabled: bool, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+    });
+}
+
+fn record_file(scope: &Path, id: &str) -> PathBuf {
+    record_path(scope, id)
+}
+
+impl World {
+    /// Writes the record of a prompted chat named `name` and waits for the index to list it.
+    async fn record(&mut self, name: &str) -> ChatRecord {
+        let mut record = ChatRecord::new(Agent::Claude, "plan", self.cwd.clone());
+        record.name = name.to_string();
+        record.prompted = true;
+        record.session_id = Some(format!("session-of-{}", record.id));
+        let path = record_file(&self.scope, &record.id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_record(&path, &record).unwrap();
+        let store = self.store.clone();
+        let id = record.id.clone();
+        wait_for(&mut self.cx, "the record in the index", HANG_GUARD, |cx| {
+            store.read_with(cx, |store, _| store.find(&id).is_some())
+        })
+        .await;
+        record
+    }
+
+    /// Starts `record` in the runtime over a new display-only terminal, as a launch (or a resume)
+    /// would; with `channel`, the chat reports over a channel.
+    fn run(&mut self, record: &ChatRecord, channel: bool) -> FakeChat {
+        let terminal = self.cx.update(|_, cx| {
+            cx.new(|cx| {
+                TerminalBuilder::new_display_only(
+                    Default::default(),
+                    AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    PathStyle::local(),
+                )
+                .subscribe(cx)
+            })
+        });
+        let token = channel.then(|| Token::new(&format!("token-{}", record.id)).unwrap());
+        let path = record_file(&self.scope, &record.id);
+        let (inserted, inserted_token) = (terminal.clone(), token.clone());
+        self.runtime.update(&mut self.cx, |runtime, cx| {
+            runtime.insert_test_chat(record, path, inserted, inserted_token, cx)
+        });
+        self.cx.run_until_parked();
+        FakeChat {
+            record: record.clone(),
+            terminal,
+            token,
+        }
+    }
+
+    /// Hands `event` of `chat` to the runtime as the report server would.
+    fn report(&mut self, chat: &FakeChat, event: Event, at: u64) {
+        let report = Report {
+            chat: ChatId::new(&chat.record.id).unwrap(),
+            token: chat.token.clone().expect("the chat has a channel"),
+            at,
+            agent: AgentName::claude(),
+            event,
+            session: None,
+        };
+        self.runtime
+            .update(&mut self.cx, |runtime, cx| runtime.on_report(report, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// `chat: open` of a running chat, or the list's enter: shows the chat.
+    fn reveal(&mut self, chat_id: &str) -> bool {
+        let shown = self
+            .workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                crate::commands::reveal(chat_id, workspace, window, cx)
+            });
+        self.cx.run_until_parked();
+        shown
+    }
+
+    fn active_pane(&mut self) -> Entity<Pane> {
+        self.workspace
+            .read_with(&self.cx, |workspace, _| workspace.active_pane().clone())
+    }
+
+    fn center_panes(&mut self) -> Vec<Entity<Pane>> {
+        self.cx
+            .update(|_, cx| self.workspace.read(cx).center_panes())
+    }
+
+    fn chat_view_in(&mut self, pane: &Entity<Pane>) -> Option<Entity<ChatBufferView>> {
+        pane.read_with(&self.cx, |pane, _| {
+            pane.items()
+                .find_map(|item| item.downcast::<ChatBufferView>())
+        })
+    }
+
+    fn active_chat_view(&mut self, pane: &Entity<Pane>) -> Option<Entity<ChatBufferView>> {
+        pane.read_with(&self.cx, |pane, _| {
+            pane.active_item()
+                .and_then(|item| item.downcast::<ChatBufferView>())
+        })
+    }
+
+    /// The chat buffer named as the chat `chat_id` in the live registry.
+    fn buffer_of(&mut self, chat_id: &str) -> Option<BufferId> {
+        self.cx.update(|_, cx| {
+            let name = crate::commands::chat_name(chat_id, cx);
+            live::list(cx)
+                .into_iter()
+                .find(|row| row.kind == "chat" && row.name.as_ref() == name)
+                .map(|row| row.id)
+        })
+    }
+
+    fn chat_rows(&mut self) -> usize {
+        self.cx.update(|_, cx| {
+            live::list(cx)
+                .into_iter()
+                .filter(|row| row.kind == "chat")
+                .count()
+        })
+    }
+
+    fn panel(&mut self) -> Entity<ChatPanel> {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace.panel::<ChatPanel>(cx).expect("the chats panel")
+        })
+    }
+
+    /// The Chats list's row of the chat named `name`.
+    fn list_row(&mut self, name: &str) -> Row {
+        let panel = self.panel();
+        let list = panel.read_with(&self.cx, |panel, _| panel.list().clone());
+        let listing = list.read_with(&self.cx, |list, cx| list.listing(cx));
+        listing
+            .open
+            .into_iter()
+            .find(|row| row.title == name)
+            .unwrap_or_else(|| panic!("the Chats list has no row {name}"))
+    }
+
+    fn row_says(&mut self, name: &str, text: &str) -> bool {
+        self.list_row(name).lines.join("\n").contains(text)
+    }
+
+    fn state(&mut self, chat_id: &str) -> ChatState {
+        self.runtime
+            .read_with(&self.cx, |runtime, _| runtime.state(chat_id))
+    }
+
+    fn is_live(&mut self, chat_id: &str) -> bool {
+        self.runtime
+            .read_with(&self.cx, |runtime, _| runtime.live(chat_id).is_some())
+    }
+
+    fn prompt(&mut self) -> Option<String> {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace
+                .active_modal::<ReadKeyView>(cx)
+                .map(|view| view.read(cx).prompt_text().to_string())
+        })
+    }
+
+    fn kill(&mut self, id: BufferId) -> gpui::Task<anyhow::Result<()>> {
+        let workspace = self.workspace.clone();
+        let kill = self
+            .cx
+            .update(|window, cx| live::kill_many(vec![id], &workspace, window, cx));
+        self.cx.run_until_parked();
+        kill
+    }
+
+    fn focus_chat(&mut self, view: &Entity<ChatBufferView>) {
+        self.cx
+            .update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn a_hidden_chat_still_updates_the_chats_list_on_bell_and_report(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let quiet = world.record("Quiet chat").await;
+    let reporting = world.record("Reporting chat").await;
+    let quiet = world.run(&quiet, false);
+    let reporting = world.run(&reporting, true);
+    for chat in [&quiet, &reporting] {
+        assert!(world.reveal(&chat.record.id));
+    }
+    // Both buffers are hidden: their views close, the chats run on.
+    let pane = world.active_pane();
+    let views: Vec<Entity<ChatBufferView>> = pane.read_with(&world.cx, |pane, _| {
+        pane.items()
+            .filter_map(|item| item.downcast::<ChatBufferView>())
+            .collect()
+    });
+    assert_eq!(views.len(), 2);
+    for view in views {
+        world.cx.update(|window, cx| live::hide(&view, window, cx));
+    }
+    world.cx.run_until_parked();
+    assert!(world.chat_view_in(&pane).is_none(), "no chat is shown");
+    assert_eq!(world.chat_rows(), 2);
+
+    world.cx.update(|_, cx| {
+        quiet
+            .terminal
+            .update(cx, |terminal, cx| terminal.write_output(b"Allow?\x07", cx))
+    });
+    world.cx.run_until_parked();
+    assert_eq!(world.state(&quiet.record.id), ChatState::Waiting);
+    assert!(world.row_says("Quiet chat", "state: waiting"));
+
+    world.report(&reporting, Event::PromptSubmitted, 1_000);
+    assert_eq!(world.state(&reporting.record.id), ChatState::Running);
+    assert!(world.row_says("Reporting chat", "state: running"));
+}
+
+#[gpui::test]
+async fn ctrl_x_3_moves_the_chat_and_ctrl_x_0_keeps_its_session(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let record = world.record("Moving chat").await;
+    let chat = world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    let first = world.active_pane();
+    let view = world
+        .active_chat_view(&first)
+        .expect("the chat buffer is shown");
+    world.focus_chat(&view);
+    world.cx.update(|_, cx| {
+        chat.terminal.update(cx, |terminal, cx| {
+            terminal.write_output(b"before the move\n", cx)
+        })
+    });
+
+    // `C-x 3`: the one view moves to the new window.
+    world.cx.dispatch_action(SplitWindowRight);
+    world.cx.run_until_parked();
+    let panes = world.center_panes();
+    assert_eq!(panes.len(), 2);
+    let moved = world
+        .chat_view_in(&panes[1])
+        .expect("the new window shows the chat");
+    assert_eq!(moved.entity_id(), view.entity_id());
+    assert!(
+        world.chat_view_in(&panes[0]).is_none(),
+        "a chat buffer is shown in one place"
+    );
+
+    // `C-x 0` in that window: the window goes, the chat runs on with its terminal.
+    world.focus_chat(&moved);
+    world.cx.dispatch_action(DeleteWindow);
+    world.cx.run_until_parked();
+    assert_eq!(world.center_panes().len(), 1);
+    assert!(world.is_live(&record.id), "the chat still runs");
+    assert_eq!(world.chat_rows(), 1, "the buffer is kept, hidden");
+    world.cx.update(|_, cx| {
+        chat.terminal.update(cx, |terminal, cx| {
+            terminal.write_output(b"while hidden\n", cx)
+        })
+    });
+
+    assert!(world.reveal(&record.id));
+    let pane = world.active_pane();
+    let shown = world
+        .active_chat_view(&pane)
+        .expect("the chat is shown again");
+    let content = shown.read_with(&world.cx, |view, cx| {
+        let terminal = view.terminal_view().unwrap().read(cx).terminal().clone();
+        assert_eq!(terminal, chat.terminal, "the same terminal");
+        terminal.read(cx).get_content()
+    });
+    assert!(content.contains("before the move") && content.contains("while hidden"));
+}
+
+#[gpui::test]
+async fn killing_a_chat_mid_turn_asks_and_yes_closes_it_keeping_its_record(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(true, cx).await;
+    let record = world.record("Busy chat").await;
+    let chat = world.run(&record, true);
+    world.report(&chat, Event::PromptSubmitted, 1_000);
+    assert!(world.reveal(&record.id));
+    let id = world.buffer_of(&record.id).expect("the chat buffer");
+    let pane = world.active_pane();
+
+    // No keeps it running.
+    let kill = world.kill(id);
+    assert_eq!(
+        world.prompt(),
+        Some(format!("{RUNNING_TURN_REASON}; kill buffer anyway? "))
+    );
+    world.cx.simulate_keystrokes("n");
+    world.cx.run_until_parked();
+    kill.await.unwrap();
+    assert!(world.is_live(&record.id));
+    assert!(world.active_chat_view(&pane).is_some());
+
+    // Yes closes the chat; its record stays, so it is listed and resumes.
+    let kill = world.kill(id);
+    world.cx.simulate_keystrokes("y");
+    world.cx.run_until_parked();
+    kill.await.unwrap();
+    world.cx.run_until_parked();
+    assert!(!world.is_live(&record.id), "the chat is closed");
+    assert_eq!(world.chat_rows(), 0, "the buffer is gone");
+    assert!(world.active_chat_view(&pane).is_none());
+    assert!(world.row_says("Busy chat", "state: closed"));
+    let on_disk = read_record(&record_file(&world.scope, &record.id)).unwrap();
+    assert!(!on_disk.archived);
+    assert_eq!(on_disk.session_id, record.session_id, "resumable");
+
+    // A resume (a new launch of the same record) shows in a new chat buffer.
+    let resumed = world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    let view = world
+        .active_chat_view(&pane)
+        .expect("the resumed chat is shown");
+    let terminal = view.read_with(&world.cx, |view, cx| {
+        view.terminal_view().unwrap().read(cx).terminal().clone()
+    });
+    assert_eq!(terminal, resumed.terminal);
+}
+
+#[gpui::test]
+async fn a_report_during_a_kill_is_applied_before_the_close(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let record = world.record("Late chat").await;
+    let chat = world.run(&record, true);
+    world.report(&chat, Event::PromptSubmitted, 1_000);
+    assert!(world.reveal(&record.id));
+    let id = world.buffer_of(&record.id).expect("the chat buffer");
+    let kill = world.kill(id);
+    assert!(world.prompt().is_some());
+
+    // The turn ends while the question is open: the report lands, then yes closes.
+    world.report(&chat, Event::TurnDone, 2_000);
+    assert_eq!(world.state(&record.id), ChatState::Idle);
+    world.cx.simulate_keystrokes("y");
+    world.cx.run_until_parked();
+    kill.await.unwrap();
+    assert!(!world.is_live(&record.id));
+    assert!(world.row_says("Late chat", "state: closed"));
+}
+
+#[gpui::test]
+async fn a_failed_close_keeps_the_buffer_and_echoes_why(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let record = world.record("Stuck chat").await;
+    let chat = world.run(&record, true);
+    // The turn is over, so the kill asks nothing.
+    world.report(&chat, Event::TurnDone, 1_000);
+    assert!(world.reveal(&record.id));
+    let id = world.buffer_of(&record.id).expect("the chat buffer");
+    world
+        .cx
+        .update(|_, cx| cx.set_global(FailClose("the runtime refused".to_string())));
+
+    let kill = world.kill(id);
+    assert_eq!(world.prompt(), None);
+    kill.await.unwrap();
+    world.cx.run_until_parked();
+
+    assert!(world.is_live(&record.id), "the chat runs on");
+    assert_eq!(world.chat_rows(), 1, "the buffer is kept");
+    let expected = "Could not kill Stuck chat: the runtime refused".to_string();
+    assert!(
+        world.messages.borrow().contains(&expected),
+        "{:?}",
+        world.messages.borrow()
+    );
+}
+
+#[gpui::test]
+async fn ctrl_c_ctrl_c_in_a_chat_buffer_sends_the_interrupt(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let keymap = if cfg!(target_os = "macos") {
+        "keymaps/macos/emacs.json"
+    } else {
+        "keymaps/linux/emacs.json"
+    };
+    world.cx.update(|_, cx| {
+        let bindings = KeymapFile::load_asset_allow_partial_failure(keymap, cx).unwrap();
+        cx.bind_keys(bindings);
+    });
+    let record = world.record("Interrupted chat").await;
+    let chat = world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    let pane = world.active_pane();
+    let view = world
+        .active_chat_view(&pane)
+        .expect("the chat buffer is shown");
+    world.focus_chat(&view);
+    world.cx.update(|_, cx| {
+        chat.terminal
+            .update(cx, |terminal, _| terminal.take_input_log())
+    });
+
+    world.cx.simulate_keystrokes("ctrl-c ctrl-c");
+    world.cx.run_until_parked();
+
+    let input = world.cx.update(|_, cx| {
+        chat.terminal
+            .update(cx, |terminal, _| terminal.take_input_log())
+    });
+    assert_eq!(
+        input,
+        vec![b"\x03".to_vec()],
+        "one interrupt reaches the CLI"
+    );
+    assert!(world.is_live(&record.id));
+}
+
+#[gpui::test]
+async fn with_buffers_off_the_panel_shows_the_chat_as_before(cx: &mut TestAppContext) {
+    let mut world = setup(false, cx).await;
+    let record = world.record("Panel chat").await;
+    world.run(&record, false);
+
+    assert!(world.reveal(&record.id));
+
+    let panel = world.panel();
+    let shown = panel.read_with(&world.cx, |panel, _| panel.shown_chat().map(str::to_string));
+    assert_eq!(shown.as_deref(), Some(record.id.as_str()));
+    let pane = world.active_pane();
+    assert!(world.chat_view_in(&pane).is_none(), "no chat buffer");
+    assert_eq!(world.chat_rows(), 0, "nothing is registered");
+}
+
+#[gpui::test]
+async fn the_chat_kind_registers_nothing_without_chats(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let mode = world.cx.update(|_, cx| {
+        cx.global::<ModeRegistry>()
+            .get(&ModeName::new(CHAT_MODE))
+            .cloned()
+    });
+    assert_eq!(mode.expect("chat-mode is registered").kind, ModeKind::Major);
+    assert_eq!(world.cx.update(|_, cx| live::list(cx).len()), 0);
+    assert!(
+        !world.reveal("no-such-chat"),
+        "an unknown chat shows nothing"
+    );
+    assert_eq!(world.chat_rows(), 0);
+
+    let record = world.record("First chat").await;
+    world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    let rows = world.cx.update(|_, cx| live::list(cx));
+    let chats: Vec<_> = rows.iter().filter(|row| row.kind == "chat").collect();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].name.as_ref(), "First chat");
+    assert_eq!(chats[0].mode.as_str(), CHAT_MODE);
+    assert!(chats[0].live);
+    let pane = world.active_pane();
+    let view = world.active_chat_view(&pane).unwrap();
+    let context = view.read_with(&world.cx, |view, cx| view.mode_line(cx));
+    assert!(
+        context.starts_with("First chat - claude - plan - "),
+        "{context}"
+    );
+}
