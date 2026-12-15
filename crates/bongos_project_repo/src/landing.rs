@@ -1872,9 +1872,10 @@ impl ProjectRepo {
 
     /// Whether the forge reports the request `number` of `change_id` merged: a squash or
     /// rebase merge leaves the sent commit off main, so its ancestry cannot tell. A request not
-    /// opened yet, or a forge that cannot answer now (logged), is not merged. When the forge names
-    /// the commit the merge put on main, the request counts as merged only once `verified` (this
-    /// machine's verified main) holds that commit, so a change is never landed ahead of its main.
+    /// opened yet, or a forge that cannot answer now (logged), is not merged. The request counts
+    /// as merged only once `verified` (this machine's verified main) holds the commit the forge
+    /// names for the merge, so a change is never landed ahead of its main; a merge with no commit
+    /// named is not merged here.
     async fn forge_reports_merged(
         &self,
         remote: &dyn RemoteLanding,
@@ -1888,7 +1889,16 @@ impl ProjectRepo {
         };
         match remote.request_merged(token, number).await {
             Ok(None) => false,
-            Ok(Some(MergedRequest { commit: None })) => true,
+            // A merge whose commit the forge does not name cannot be checked against main: it
+            // is not landed here, and the sent commit's own ancestry (checked first) or a later
+            // answer that names the commit lands it.
+            Ok(Some(MergedRequest { commit: None })) => {
+                log::info!(
+                    "{change_id}: pull request #{number} is merged, but the forge names no merge \
+                     commit to find on main; it is not marked landed yet"
+                );
+                false
+            }
             Ok(Some(MergedRequest {
                 commit: Some(commit),
             })) => {

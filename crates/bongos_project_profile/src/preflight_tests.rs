@@ -701,3 +701,109 @@ async fn a_participant_whose_label_does_not_match_the_profile_plans_nothing(
     m.harness.source.set_runner_label(Some("mac".to_string()));
     assert_eq!(m.harness.source.runner_plan(PROJECT), RunnerPlan::default());
 }
+
+/// A runner's installer that records the actions it ran, fails the one named `fails`, and runs
+/// `then` after each action that succeeded.
+struct FakeInstaller {
+    ran: std::sync::Mutex<Vec<String>>,
+    fails: Option<String>,
+    then: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+impl FakeInstaller {
+    fn new(fails: Option<&str>, then: impl Fn(&str) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            ran: std::sync::Mutex::new(Vec::new()),
+            fails: fails.map(str::to_string),
+            then: Box::new(then),
+        })
+    }
+
+    fn ran(&self) -> Vec<String> {
+        self.ran.lock().unwrap().clone()
+    }
+}
+
+impl crate::preflight::RunnerInstaller for FakeInstaller {
+    fn install(
+        &self,
+        step: crate::preflight::RunnerInstall,
+    ) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        let id = step.action.id.clone();
+        self.ran.lock().unwrap().push(id.clone());
+        if self.fails.as_deref() == Some(id.as_str()) {
+            return futures::future::ready(Err("exited with 1".to_string())).boxed();
+        }
+        (self.then)(&id);
+        futures::future::ready(Ok(())).boxed()
+    }
+}
+
+/// An installer whose last action, `second`, makes the machine of `DESK` healthy: verify passes
+/// only when it runs after the install actions.
+fn mounting_installer(m: &Machine, fails: Option<&str>) -> Arc<FakeInstaller> {
+    let facts = m.facts.clone();
+    let root = m.root.clone();
+    FakeInstaller::new(fails, move |id| {
+        if id != "second" {
+            return;
+        }
+        let fast = root.join("fast");
+        std::fs::create_dir_all(fast.join("lanes/build-1/target")).unwrap();
+        facts.mounts.lock().unwrap().push(fast.clone());
+        facts.devices.lock().unwrap().push((fast, 2));
+    })
+}
+
+#[gpui::test]
+async fn a_runner_runs_its_install_actions_in_order_then_verifies(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    m.activate(&desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    // The drive is only there once the install actions ran, so verify ran after them.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+
+    // Once every action succeeded they are not run again before the next start.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+}
+
+#[gpui::test]
+async fn a_failing_install_action_stops_the_install_and_blocks_verify(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    m.activate(&desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = mounting_installer(&m, Some("first"));
+    m.harness.source.set_installer(installer.clone());
+
+    let problems = preflight(&m, PreflightScope::Run, cx).unwrap_err();
+
+    // The later action never ran, and neither did verify (which would name the drive).
+    assert_eq!(installer.ran(), ["first"]);
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    let failed = problem_of(&problems, &crate::preflight::install_requirement("first"));
+    assert_eq!(failed.message, "install action first failed: exited with 1");
+
+    // A failed install is tried again at the next start.
+    let _ = preflight(&m, PreflightScope::Run, cx).unwrap_err();
+    assert_eq!(installer.ran(), ["first", "first"]);
+}
+
+#[gpui::test]
+async fn a_participant_whose_label_does_not_match_runs_no_install_action(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"linux-x64\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert!(installer.ran().is_empty());
+}

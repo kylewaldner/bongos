@@ -862,6 +862,16 @@ pub(crate) enum Take {
     Copy(QueueDecl),
 }
 
+/// What a queue trigger's claim did on the remote authority, before its transaction: the
+/// network step never runs inside the writer's transaction.
+enum RemoteStep {
+    /// A copying trigger's queue, read fresh.
+    View(crate::remote_queues::RemoteQueueView),
+    /// The item a consumer took for the reserved run; `None` when nothing was takeable or the
+    /// trigger was busy.
+    Taken(Option<Item>),
+}
+
 /// Whether a last run in `status` keeps its trigger from firing: every status but ended
 /// (succeeded or failed) and cancelled.
 pub fn blocks_firing(status: RunStatus) -> bool {
@@ -1766,25 +1776,31 @@ impl Triggers {
         let now = stamp(&self.now());
         let limit = self.limits().history_limit;
         let engine = self.0.parts.engine.clone();
-        writer.transact(|tx| {
+        let run = bongos_work_model::new_id();
+        // Under a remote authority a queue trigger's network step (the read of a copied queue,
+        // the swap that takes a consumer's item) is done here, before the transaction, so the
+        // writer is never held across it.
+        let store = with.take.as_ref().and_then(|_| self.remote_queues());
+        let remote = match (&with.take, &store) {
+            (Some(take), Some(store)) => Some(self.remote_step(writer, store, name, take, &run)?),
+            _ => None,
+        };
+        let claimed = writer.transact(|tx| {
             let mut record = get_record(tx, name)?.unwrap_or_default();
             if let Some(take) = &with.take {
-                // A failed last run that still holds its item may be retried: the consumer
-                // waits until that run is closed and the item settled.
-                let busy = match record.last_run.as_deref() {
-                    _ if record.firing.is_some() => true,
-                    None => false,
-                    Some(run) => match engine.run_status(run) {
-                        None => false,
-                        Some(RunStatus::Failed) => {
-                            crate::queues::trigger_claim_runs(&tx.as_read())?
-                                .iter()
-                                .any(|claimed| claimed == run)
-                        }
-                        Some(status) => blocks_firing(status),
-                    },
-                };
-                return self.claim_item(tx, name, record, take, busy, &now, limit, writer);
+                let busy = self.consumer_busy(&record, &tx.as_read())?;
+                return self.claim_item(
+                    tx,
+                    name,
+                    record,
+                    take,
+                    busy,
+                    &now,
+                    limit,
+                    writer,
+                    &run,
+                    remote.as_ref(),
+                );
             }
             let duplicate = match firing {
                 Firing::Scheduled { slot } => record.last_slot().is_some_and(|last| *slot <= last),
@@ -1849,7 +1865,7 @@ impl Triggers {
                 consume_pending(tx)?;
                 return Ok(Claim::Skipped { why });
             }
-            let run = bongos_work_model::new_id();
+            let run = run.clone();
             record.firing = Some(FiringMarker {
                 run: run.clone(),
                 since: now.clone(),
@@ -1868,7 +1884,72 @@ impl Triggers {
             record.push_history(entry, limit);
             put_record(tx, name, &record)?;
             Ok(Claim::Claimed { run, item: None })
+        });
+        // An item taken on the remote that the transaction did not keep (busy meanwhile, or
+        // the transaction failed) is given back there, for any engine to take.
+        if let (Some(RemoteStep::Taken(Some(taken))), Some(store)) = (&remote, &store) {
+            let kept = matches!(
+                &claimed,
+                Ok(Claim::Claimed { item: Some(fired), .. })
+                    if fired.item.id == taken.id && fired.item.seq == taken.seq
+            );
+            if !kept {
+                crate::queues::give_back_remote_take(store, taken);
+            }
+        }
+        claimed
+    }
+
+    /// Whether a queue trigger whose record is `record` is busy: a firing in progress, or the
+    /// run it last started still active. A failed last run that still holds its item may be
+    /// retried: the consumer waits until that run is closed and the item settled.
+    fn consumer_busy(&self, record: &TriggerRecord, read: &StateRead) -> Result<bool> {
+        Ok(match record.last_run.as_deref() {
+            _ if record.firing.is_some() => true,
+            None => false,
+            Some(run) => match self.0.parts.engine.run_status(run) {
+                None => false,
+                Some(RunStatus::Failed) => crate::queues::trigger_claim_runs(read)?
+                    .iter()
+                    .any(|claimed| claimed == run),
+                Some(status) => blocks_firing(status),
+            },
         })
+    }
+
+    /// A queue trigger's step on the remote authority `store`, before the claim's transaction:
+    /// a copying trigger's queue read fresh; a consumer's item taken for the reserved `run`,
+    /// unless the trigger is busy by the store as it is now (the transaction checks again, and a
+    /// taken item it does not keep is given back). Awaited on the calling thread, as the claim
+    /// is synchronous, but never inside the writer's transaction.
+    fn remote_step(
+        &self,
+        writer: &StateWriter,
+        store: &crate::remote_queues::RemoteQueueStore,
+        name: &str,
+        take: &Take,
+        run: &str,
+    ) -> Result<RemoteStep> {
+        match take {
+            Take::Copy(queue) => Ok(RemoteStep::View(futures::executor::block_on(
+                store.view(&queue.name),
+            )?)),
+            Take::Consume(queue) => {
+                let record = read_trigger(writer, name)?.unwrap_or_default();
+                if writer.read(|read| self.consumer_busy(&record, read))? {
+                    return Ok(RemoteStep::Taken(None));
+                }
+                let queues = self
+                    .queues()
+                    .map(|queues| queues.book.queues(self.project()))
+                    .unwrap_or_default();
+                let master = writer.definitions();
+                let taken = crate::queues::take_remote_for_trigger(
+                    writer, store, queue, &queues, &master, name, run,
+                )?;
+                Ok(RemoteStep::Taken(taken))
+            }
+        }
     }
 
     /// The claim of a queue trigger's firing, in the claim's transaction `tx`: nothing while
@@ -1891,6 +1972,8 @@ impl Triggers {
         now: &str,
         limit: u32,
         writer: &StateWriter,
+        run: &str,
+        remote: Option<&RemoteStep>,
     ) -> Result<Claim> {
         let mut entry = HistoryEntry {
             at: now.to_string(),
@@ -1902,7 +1985,7 @@ impl Triggers {
             result: None,
             note: None,
         };
-        let run = bongos_work_model::new_id();
+        let run = run.to_string();
         let mut marker = FiringMarker {
             run: run.clone(),
             since: now.to_string(),
@@ -1914,14 +1997,14 @@ impl Triggers {
         };
         let fired = match take {
             Take::Copy(queue) => {
-                // Under a remote authority the items are read there, fresh; the pick is one
-                // synchronous transaction, so the read is awaited here.
-                let remote = self
-                    .remote_queues()
-                    .map(|store| futures::executor::block_on(store.view(&queue.name)))
-                    .transpose()?;
+                // Under a remote authority the items were read there, fresh, before this
+                // transaction.
+                let remote = match remote {
+                    Some(RemoteStep::View(view)) => Some(view),
+                    _ => None,
+                };
                 let Some(through) = record.copied_through else {
-                    record.copied_through = Some(match &remote {
+                    record.copied_through = Some(match remote {
                         Some(view) => view.sequence,
                         None => crate::queues::last_seq(&tx.as_read(), &queue.name)?,
                     });
@@ -1932,7 +2015,11 @@ impl Triggers {
                     return Ok(Claim::Nothing);
                 }
                 let items = match remote {
-                    Some(view) => view.items.into_iter().map(|shown| shown.item).collect(),
+                    Some(view) => view
+                        .items
+                        .iter()
+                        .map(|shown| shown.item.clone())
+                        .collect(),
                     None => {
                         crate::queues::read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &queue.name)?
                     }
@@ -1954,20 +2041,31 @@ impl Triggers {
                 if busy {
                     return Ok(Claim::Nothing);
                 }
-                let queues = self
-                    .queues()
-                    .map(|queues| queues.book.queues(self.project()))
-                    .unwrap_or_default();
-                let master = writer.definitions();
-                // Under a remote authority the item is taken there, so it is consumed once
-                // whichever engine fires; its claimed copy here settles it back.
-                let claimed = match self.remote_queues() {
-                    Some(store) => crate::queues::claim_remote_for_trigger(
-                        tx, &store, queue, &queues, &master, name, &run,
-                    )?,
-                    None => crate::queues::claim_for_trigger(
-                        tx, queue, &queues, &master, name, &run, now,
-                    )?,
+                // Under a remote authority the item was taken there before this transaction, so
+                // it is consumed once whichever engine fires; its claimed copy here settles it
+                // back.
+                let claimed = match remote {
+                    Some(RemoteStep::Taken(taken)) => {
+                        if let Some(item) = taken {
+                            crate::queues::keep_remote_trigger_claim(tx, item)?;
+                            log::info!(
+                                "queues: trigger {name} claims item {} of {} on the remote",
+                                item.seq,
+                                queue.name
+                            );
+                        }
+                        taken.clone()
+                    }
+                    _ => {
+                        let queues = self
+                            .queues()
+                            .map(|queues| queues.book.queues(self.project()))
+                            .unwrap_or_default();
+                        let master = writer.definitions();
+                        crate::queues::claim_for_trigger(
+                            tx, queue, &queues, &master, name, &run, now,
+                        )?
+                    }
                 };
                 let Some(item) = claimed else {
                     return Ok(Claim::Nothing);

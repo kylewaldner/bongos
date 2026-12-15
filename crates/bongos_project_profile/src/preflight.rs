@@ -21,10 +21,13 @@
 //!   that an installed profile put in the scheduler is refused "project profile 'desk' is not
 //!   active here" while that profile is no longer the active one or no longer on master.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_lanes::Problem;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use bongos_lanes_model::LaneId;
 use bongos_pools::TriggerPreflight;
 use bongos_project_profile_model::Profile;
@@ -32,6 +35,7 @@ use bongos_project_profile_model::requirements::{Kind, Requirement};
 use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
 
+use crate::confirmation::{ConfirmedCopy, Ran, Scripts, run_confirmed, untrusted_text};
 use crate::exporter::KV_NAMESPACE;
 use crate::lane_source::{ProfileLaneSource, global_source};
 use crate::profile_settings::ProjectProfileSettings;
@@ -121,6 +125,145 @@ impl RunnerPlan {
     }
 }
 
+/// The longest one install command of a runner may take before it is stopped.
+const INSTALL_STEP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// One install action a runner participant runs before its verify.
+#[derive(Clone)]
+pub struct RunnerInstall {
+    pub project: String,
+    /// The action, as the active profile declares it.
+    pub action: bongos_project_profile_model::format::Install,
+    /// The project's checkout, where a command runs unless it names its own folder.
+    pub checkout: Option<PathBuf>,
+    /// The confirmed copy of the profile, whose scripts alone may run; `None` when nothing was
+    /// confirmed on this machine.
+    pub copy: Option<Arc<ConfirmedCopy>>,
+}
+
+/// Runs the install actions of a runner participant ([`RunnerPlan`]) before its verify. A test
+/// gives its own with [`ProfileLaneSource::set_installer`].
+pub trait RunnerInstaller: Send + Sync + 'static {
+    /// Runs `step`: `Err` carries why it failed.
+    fn install(&self, step: RunnerInstall) -> BoxFuture<'static, Result<(), String>>;
+}
+
+/// The installer of the app: a `run_command` action runs its script from the confirmed copy
+/// (as an install does) in its `cwd`, else in the project's checkout, else in the copy's
+/// folder; its `skip_if` script, when it exits 0, skips it. The other actions (folders, links,
+/// variables, timers, files) are left to `project profile: install` and only logged.
+pub struct RealRunnerInstaller;
+
+impl RunnerInstaller for RealRunnerInstaller {
+    fn install(&self, step: RunnerInstall) -> BoxFuture<'static, Result<(), String>> {
+        let id = step.action.id.clone();
+        let Some(command) = step.action.run_command.clone() else {
+            log::info!(
+                "project profile: {}: install action {id} is not a command; a runner leaves it \
+                 to project profile: install",
+                step.project
+            );
+            return futures::future::ready(Ok(())).boxed();
+        };
+        let Some(copy) = step.copy else {
+            return futures::future::ready(Err(
+                "the profile's scripts were never confirmed on this machine: run project \
+                 profile: install to review them"
+                    .to_string(),
+            ))
+            .boxed();
+        };
+        let trusted = |script: &str| {
+            copy.trusted(script)
+                .map_err(|why| format!("script {script} {}", untrusted_text(&why)))
+        };
+        let program = match trusted(&command.script) {
+            Ok(program) => program,
+            Err(message) => return futures::future::ready(Err(message)).boxed(),
+        };
+        let skip_if = match command.skip_if.as_deref().map(trusted).transpose() {
+            Ok(skip_if) => skip_if,
+            Err(message) => return futures::future::ready(Err(message)).boxed(),
+        };
+        let cwd = match (&command.cwd, &step.checkout) {
+            (Some(cwd), checkout) => {
+                let cwd = match checkout {
+                    Some(checkout) if Path::new(cwd).is_relative() => checkout.join(cwd),
+                    _ => PathBuf::from(cwd),
+                };
+                if !cwd.is_dir() {
+                    let message = format!("{} is not a directory", cwd.display());
+                    return futures::future::ready(Err(message)).boxed();
+                }
+                cwd
+            }
+            (None, Some(checkout)) if checkout.is_dir() => checkout.clone(),
+            (None, _) => copy.dir().to_path_buf(),
+        };
+        let continue_on_failure = command.continue_on_failure;
+        let project = step.project;
+        async move {
+            if let Some(check) = skip_if {
+                let ran = run_confirmed(check, Vec::new(), cwd.clone(), INSTALL_STEP_TIMEOUT).await;
+                if matches!(ran, Ran::Exited { success: true, .. }) {
+                    log::info!("project profile: {project}: install action {id} is satisfied");
+                    return Ok(());
+                }
+            }
+            let ran = run_confirmed(program, command.args, cwd, INSTALL_STEP_TIMEOUT).await;
+            let failure = match ran {
+                Ran::Exited { success: true, .. } => return Ok(()),
+                Ran::Exited {
+                    code, first_line, ..
+                } => {
+                    let code = code.map_or("a signal".to_string(), |code| format!("{code}"));
+                    match first_line {
+                        Some(line) => format!("{} exited with {code}: {line}", command.script),
+                        None => format!("{} exited with {code}", command.script),
+                    }
+                }
+                Ran::CouldNotStart(error) => {
+                    format!("{} could not start: {error}", command.script)
+                }
+                Ran::TimedOut { .. } => format!(
+                    "{} did not finish within {} s and was stopped",
+                    command.script,
+                    INSTALL_STEP_TIMEOUT.as_secs()
+                ),
+            };
+            if continue_on_failure {
+                log::warn!(
+                    "project profile: {project}: install action {id}: {failure}; it continues on \
+                     failure"
+                );
+                return Ok(());
+            }
+            Err(failure)
+        }
+        .boxed()
+    }
+}
+
+/// The requirement a failed install action of a runner is reported under: `install:<id>`.
+pub fn install_requirement(id: &str) -> String {
+    format!("install:{id}")
+}
+
+/// The install actions of `plan`, in its order, as `profile` declares them.
+fn install_steps(
+    plan: &RunnerPlan,
+    profile: &Profile,
+) -> Vec<bongos_project_profile_model::format::Install> {
+    plan.steps
+        .iter()
+        .filter_map(|step| match step {
+            RunnerStep::Install(id) => profile.install.iter().find(|action| &action.id == id),
+            RunnerStep::Verify => None,
+        })
+        .cloned()
+        .collect()
+}
+
 impl ProjectProfiles {
     /// Checks the machine against the active profile of `project` before a start of `scope`.
     /// Resolves to `Ok` with no active profile, and to the problems that refuse the start
@@ -181,17 +324,25 @@ impl ProfileLaneSource {
                 // let through. A read master that lacks the profile runs as if none is active.
                 return (!self.master_is_read(project)).then_some(Err(()));
             };
-            // A participant labeled as one of the profile's runners starts by installing, then
-            // verifies; any other plans nothing and keeps today's behavior.
+            let scripts = Scripts::read(self.profiles().store(), project, &inputs.slug);
+            // A participant labeled as one of the profile's runners starts by installing (once
+            // per profile in this process, until every action succeeded), then verifies; any
+            // other plans nothing and keeps today's behavior.
             let plan = self.plan_for(&inputs.profile);
-            if plan.runs_verify {
-                log::info!(
-                    "project profile: {project}: this runner installs {} action(s), then verifies",
-                    plan.steps.len().saturating_sub(1)
-                );
-            }
-            let scripts =
-                crate::confirmation::Scripts::read(self.profiles().store(), project, &inputs.slug);
+            let actions = install_steps(&plan, &inputs.profile);
+            let install = (!actions.is_empty() && !self.runner_installed(project, &inputs.slug))
+                .then(|| {
+                    log::info!(
+                        "project profile: {project}: this runner installs {} action(s), then \
+                         verifies",
+                        actions.len()
+                    );
+                    let copy = match &scripts {
+                        Scripts::Confirmed(copy) => Some(copy.clone()),
+                        _ => None,
+                    };
+                    (inputs.slug.clone(), actions, copy)
+                });
             let all = trusted_requirements(&inputs, &scripts);
             // A declared directory at a protected location refuses every start, whatever the
             // scope: no job could write it.
@@ -213,14 +364,22 @@ impl ProfileLaneSource {
             secrets.extend(protected);
             let budget = ProjectProfileSettings::try_get(cx)
                 .map_or(DEFAULT_BUDGET, |settings| settings.preflight_budget);
-            Some(Ok((
-                requirements,
-                self.checker(project, scripts, cx),
-                budget,
-                secrets,
-            )))
+            let checker = self.checker(project, scripts, cx);
+            let install = install.map(|(slug, actions, copy)| {
+                let steps: Vec<RunnerInstall> = actions
+                    .into_iter()
+                    .map(|action| RunnerInstall {
+                        project: project.to_string(),
+                        action,
+                        checkout: checker.repository.clone(),
+                        copy: copy.clone(),
+                    })
+                    .collect();
+                (slug, steps)
+            });
+            Some(Ok((requirements, checker, budget, secrets, install)))
         });
-        let (requirements, checker, budget, mut problems) = match prepared {
+        let (requirements, checker, budget, mut problems, install) = match prepared {
             None => return Ok(()),
             Some(Err(())) => {
                 return Err(vec![crate::lane_source::unreadable(format!(
@@ -229,6 +388,29 @@ impl ProfileLaneSource {
             }
             Some(Ok(prepared)) => prepared,
         };
+
+        // The runner's install actions, in order and outside the verify budget; the first that
+        // fails refuses the start, and verify does not run.
+        if let Some((slug, steps)) = install {
+            let installer = self.installer();
+            for step in steps {
+                let id = step.action.id.clone();
+                if let Err(message) = installer.install(step).await {
+                    log::warn!("project profile: {project}: install action {id} failed: {message}");
+                    problems.push(Problem {
+                        requirement: install_requirement(&id),
+                        message: format!("install action {id} failed: {message}"),
+                        hint: Some(
+                            "fix the action and start again: verify runs once every install \
+                             action of this runner succeeded"
+                                .to_string(),
+                        ),
+                    });
+                    return Err(problems);
+                }
+            }
+            self.set_runner_installed(project, &slug);
+        }
 
         let sink = Sink::default();
         let timer = cx.background_executor().timer(budget);

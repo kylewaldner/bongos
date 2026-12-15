@@ -241,14 +241,18 @@ pub(crate) fn claim_for_trigger(
     Ok(Some(item))
 }
 
-/// [`claim_for_trigger`] under a remote authority: the oldest eligible item of `queue` is taken
-/// on the remote for this engine (so no other engine, lane or trigger takes it), and its claimed
-/// copy is written in `tx`, where its settling stays local until [`settle_remote_copy`] settles
-/// it on the remote. An item whose local copy has a refused start is skipped, as a pull skips it.
-/// The pick is one synchronous transaction, so the swap that takes the item is awaited here.
+/// [`claim_for_trigger`] under a remote authority, its first half: the oldest eligible item of
+/// `queue` is taken on the remote for this engine (so no other engine, lane or trigger takes it),
+/// with the store `writer` writes read for the eligibility. An item whose local copy has a
+/// refused start is skipped, as a pull skips it. The swap is a network write, so this runs before
+/// the claim's transaction, never inside it; [`keep_remote_trigger_claim`] then writes the claimed
+/// copy in that transaction, and a taken item the transaction does not keep is given back with
+/// [`give_back_remote_take`].
+///
+/// The swap is still awaited on the calling thread: the firing's claim is synchronous.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn claim_remote_for_trigger(
-    tx: &mut StateTx,
+pub(crate) fn take_remote_for_trigger(
+    writer: &StateWriter,
     store: &RemoteQueueStore,
     queue: &QueueDecl,
     queues: &[QueueDecl],
@@ -256,8 +260,7 @@ pub(crate) fn claim_remote_for_trigger(
     trigger: &str,
     run: &str,
 ) -> Result<Option<Item>> {
-    let (refused, claimed) = {
-        let read = tx.as_read();
+    let (refused, claimed) = writer.read(|read| {
         let kv = read.kv(QUEUES_NAMESPACE);
         let refused: BTreeSet<String> = read_items(&kv, &queue.name)?
             .into_iter()
@@ -267,8 +270,8 @@ pub(crate) fn claim_remote_for_trigger(
         let claimed: BTreeSet<String> = claimed_tasks(&read_all_items(&kv)?, queues)
             .into_keys()
             .collect();
-        (refused, claimed)
-    };
+        Ok((refused, claimed))
+    })?;
     let taken = futures::executor::block_on(store.take_where(
         &queue.name,
         ClaimBy::Trigger(trigger.to_string()),
@@ -281,16 +284,38 @@ pub(crate) fn claim_remote_for_trigger(
                 }
         },
     ))?;
-    let Some(item) = taken else {
-        return Ok(None);
+    if let Some(item) = &taken {
+        log::info!(
+            "queues: trigger {trigger} takes item {} of {} on the remote",
+            item.seq,
+            queue.name
+        );
+    }
+    Ok(taken)
+}
+
+/// Writes in `tx` the claimed copy of `item`, which [`take_remote_for_trigger`] took on the
+/// remote: its settling stays local until [`settle_remote_copy`] settles it on the remote.
+pub(crate) fn keep_remote_trigger_claim(tx: &mut StateTx, item: &Item) -> Result<()> {
+    put_item(tx, item)
+}
+
+/// Gives back on the remote `item`, which [`take_remote_for_trigger`] took for a claim that was
+/// not recorded: it is open again with no holder, for any engine to take. A remote that cannot be
+/// written is logged.
+pub(crate) fn give_back_remote_take(store: &RemoteQueueStore, item: &Item) {
+    let open = Item {
+        state: ItemState::Open,
+        claim: None,
+        ..item.clone()
     };
-    put_item(tx, &item)?;
-    log::info!(
-        "queues: trigger {trigger} claims item {} of {} on the remote",
-        item.seq,
-        queue.name
-    );
-    Ok(Some(item))
+    if let Err(error) = futures::executor::block_on(store.settle(&open)) {
+        log::error!(
+            "queues: giving back item {} of {} on the remote: {error:#}",
+            item.seq,
+            item.queue
+        );
+    }
 }
 
 /// Under a remote authority (`store`), settles on the remote the item whose local copy `item`
@@ -1399,8 +1424,11 @@ impl QueuePulls {
                 });
                 claimed_item
             }
-            // The pick is one synchronous transaction, so the swap that takes the item is awaited
-            // here. The copy written below keeps the item's settling local.
+            // The pick is one synchronous transaction of the lanes, so the swap that takes the
+            // item is still awaited here, inside it: moving it out needs the lanes' pick to
+            // take its extensions' remote steps before its transaction. A trigger's claim does
+            // its swap before its transaction. The copy written below keeps the item's settling
+            // local.
             Some(store) => {
                 let taken = futures::executor::block_on(store.take_where(
                     &queue.name,
@@ -1573,7 +1601,9 @@ impl QueuePulls {
 
     /// Under a remote authority, settles on the remote the item whose copy `item` this engine has
     /// just settled ([`RemoteQueueStore::settle`]). A remote that cannot be written is logged:
-    /// the copy is settled all the same.
+    /// the copy is settled all the same. Called after the transaction by a reconcile and a
+    /// cancel; a job's change still calls it inside the lanes' transaction, as the next pick
+    /// (in the same turn) takes the reopened item again.
     fn settle_remote(&self, project: Option<&str>, item: &Item) {
         let Some(store) = project.and_then(|project| self.remotes.get(project)) else {
             return;

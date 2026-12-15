@@ -1512,7 +1512,7 @@ pub struct ProjectRepositoryLayoutContent {
 pub struct ProjectAuthoritySettingsContent {
     /// Whether project authority is on.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// How many times a refused write is retried; a project's `state.retry_max` wins.
     ///

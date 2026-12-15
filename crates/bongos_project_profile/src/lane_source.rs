@@ -56,7 +56,7 @@ use crate::applied::{self, AppliedLane, AppliedProject, AppliedRows, Master};
 use crate::commits::{At, CommitProfiles, OpenRepos, ProfileCommits, ProfileRepos, RepoMaster};
 use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::machine_facts::{MachineFacts, RealFacts};
-use crate::preflight::{PreflightScope, RunnerPlan};
+use crate::preflight::{PreflightScope, RealRunnerInstaller, RunnerInstaller, RunnerPlan};
 use crate::profiles::{ActiveProfile, ProjectProfiles};
 use crate::secrets::{Resolved, SecretCache, SecretReader, SecretValue};
 use crate::timers::{RealRunner, SchedulerRunner};
@@ -169,6 +169,11 @@ struct Shared {
     scheduler: RwLock<Arc<dyn SchedulerRunner>>,
     /// The label of this participant among the profile's `[runner]` labels; `None` has none.
     runner_label: RwLock<Option<String>>,
+    /// What runs a runner's install actions before its verify.
+    installer: RwLock<Arc<dyn RunnerInstaller>>,
+    /// The (project, profile) pairs whose install actions all succeeded on this runner in this
+    /// process: they are not run again before each start.
+    runner_installed: Mutex<BTreeSet<(String, String)>>,
 }
 
 /// What a verify of one project runs over: the active profile at master and the lane
@@ -197,6 +202,8 @@ impl ProfileLaneSource {
             credentials: RwLock::new(None),
             scheduler: RwLock::new(Arc::new(RealRunner)),
             runner_label: RwLock::new(None),
+            installer: RwLock::new(Arc::new(RealRunnerInstaller)),
+            runner_installed: Mutex::new(BTreeSet::new()),
         }));
         // The profiles answer the environment facts from this source; a weak reference, as
         // this source holds the profiles.
@@ -234,6 +241,36 @@ impl ProfileLaneSource {
             .runner_label
             .write()
             .unwrap_or_else(|e| e.into_inner()) = label;
+    }
+
+    /// Makes a runner's install actions run through `installer` in place of the real one.
+    pub fn set_installer(&self, installer: Arc<dyn RunnerInstaller>) {
+        *self.0.installer.write().unwrap_or_else(|e| e.into_inner()) = installer;
+    }
+
+    pub(crate) fn installer(&self) -> Arc<dyn RunnerInstaller> {
+        self.0
+            .installer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Whether every install action of profile `slug` of `project` succeeded on this runner.
+    pub(crate) fn runner_installed(&self, project: &str, slug: &str) -> bool {
+        self.0
+            .runner_installed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(project.to_string(), slug.to_string()))
+    }
+
+    pub(crate) fn set_runner_installed(&self, project: &str, slug: &str) {
+        self.0
+            .runner_installed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((project.to_string(), slug.to_string()));
     }
 
     /// What this participant runs for the active profile of `project`: its install actions, then
