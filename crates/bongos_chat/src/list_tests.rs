@@ -53,7 +53,7 @@ async fn wait_indexed(h: &Harness, ids: &[&str], cx: &mut TestAppContext) {
 
 fn panel(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ChatPanel> {
     workspace.read_with(cx, |workspace, cx| {
-        workspace.panel::<ChatPanel>(cx).expect("the chats panel")
+        workspace::buffers::surface::<ChatPanel>(workspace, cx).expect("the chats panel")
     })
 }
 

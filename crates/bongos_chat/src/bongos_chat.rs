@@ -182,6 +182,7 @@ pub fn init_in(
 ) {
     ChatsSettings::register(cx);
     buffer::register_mode(cx);
+    list_view::register_list_surface(cx);
     let health = cx.new(|cx| ChatHealth::new(env, cx));
     ChatHealth::set_global(health, cx);
     let Some(work) = WorkStore::global(cx) else {

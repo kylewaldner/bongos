@@ -29,9 +29,12 @@ use util::paths::PathStyle;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Pane, Workspace};
 
 use crate::buffer::{CHAT_MODE, ChatBufferView, FailClose, RUNNING_TURN_REASON};
-use crate::list_view::Row;
+use crate::list_view::{ChatListView, Row};
 use crate::runtime_tests::{set_chat_settings, wait_for, write};
 use crate::{ChatDirs, ChatPanel, ChatRuntime, ChatState, ChatStore, ChatsSettings, init_panel};
+
+/// The `chats.default_width` every world sets, so the width of the list window is told apart.
+const LIST_WIDTH: f32 = 320.;
 
 /// The hang guard of a wait on the Work store's watcher: far longer than it ever takes.
 const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -102,6 +105,14 @@ async fn setup(buffers: bool, cx: &mut TestAppContext) -> World {
     });
     set_chat_settings(cx, true, 60);
     set_buffers(buffers, cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.chats.get_or_insert_default().default_width = Some(LIST_WIDTH);
+            });
+        });
+        crate::list_view::register_list_surface(cx);
+    });
     let messages = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
         let messages = messages.clone();
@@ -348,8 +359,17 @@ impl World {
 
     /// The Chats list's row of the chat named `name`.
     fn list_row(&mut self, name: &str) -> Row {
-        let panel = self.panel();
-        let list = panel.read_with(&self.cx, |panel, _| panel.list().clone());
+        // The list surface while buffers are on, else the panel's list.
+        let surface = self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace::buffers::surface::<ChatListView>(workspace, cx)
+        });
+        let list = match surface {
+            Some(list) => list,
+            None => {
+                let panel = self.panel();
+                panel.read_with(&self.cx, |panel, _| panel.list().clone())
+            }
+        };
         let listing = list.read_with(&self.cx, |list, cx| list.listing(cx));
         listing
             .open
@@ -656,7 +676,14 @@ async fn the_chat_kind_registers_nothing_without_chats(cx: &mut TestAppContext) 
             .cloned()
     });
     assert_eq!(mode.expect("chat-mode is registered").kind, ModeKind::Major);
-    assert_eq!(world.cx.update(|_, cx| live::list(cx).len()), 0);
+    // Only the hidden Chats list surface is registered.
+    let kinds: Vec<_> = world.cx.update(|_, cx| {
+        live::list(cx)
+            .into_iter()
+            .map(|row| row.kind.to_string())
+            .collect()
+    });
+    assert_eq!(kinds, vec!["surface".to_string()]);
     assert!(
         !world.reveal("no-such-chat"),
         "an unknown chat shows nothing"
@@ -796,3 +823,6 @@ async fn a_chat_only_chat_shows_one_window(cx: &mut TestAppContext) {
     assert_eq!(world.center_panes().len(), 1);
     assert_eq!(world.prompts_rows(), 0, "no prompts buffer is opened");
 }
+
+#[path = "list_surface_tests.rs"]
+mod list_surface;

@@ -11,6 +11,7 @@
 
 use std::sync::{Arc, atomic::AtomicUsize};
 
+use bongos_buffers_core::surface;
 use bongos_work::WorkStore;
 use bongos_work_model::layout;
 use collections::HashMap;
@@ -315,7 +316,15 @@ pub fn init_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 
 fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let enabled = ChatsSettings::get_global(cx).enabled && ChatRuntime::global(cx).is_some();
-    match (enabled, workspace.panel::<ChatPanel>(cx)) {
+    // While buffers are on the list is a surface buffer, made hidden here, and there is no panel.
+    let buffers = crate::buffer::buffers_enabled(cx);
+    if buffers && enabled {
+        let this = cx.entity();
+        window.defer(cx, move |window, cx| {
+            surface::create_hidden(&this, window, cx)
+        });
+    }
+    match (enabled && !buffers, workspace.panel::<ChatPanel>(cx)) {
         (true, None) => {
             let weak = cx.entity().downgrade();
             let fs = workspace.app_state().fs.clone();
@@ -336,6 +345,20 @@ pub fn register(workspace: &mut Workspace) {
         .register_action(|workspace, _: &chat::TogglePanel, window, cx| {
             if enabled_panel(workspace, cx).is_some() {
                 workspace.toggle_panel_focus::<ChatPanel>(window, cx);
+            }
+        })
+        .register_action(|workspace, _: &chat::ShowList, window, cx| {
+            if !crate::buffer::buffers_enabled(cx) {
+                // Dispatched once this update of the workspace is over.
+                window.defer(cx, |window, cx| {
+                    window.dispatch_action(Box::new(chat::TogglePanel), cx)
+                });
+                return;
+            }
+            if ChatsSettings::get_global(cx).enabled {
+                workspace::buffers::show_surface::<ChatListView>(workspace, true, window, cx);
+            } else {
+                show_toast(workspace, SendError::Off.to_string(), cx);
             }
         })
         .register_action(|workspace, _: &chat::TogglePromptEditor, window, cx| {
@@ -365,6 +388,12 @@ pub fn register(workspace: &mut Workspace) {
             focus_prompts(workspace, window, cx)
         })
         .register_action(|workspace, _: &chat::ShowArchive, window, cx| {
+            if crate::buffer::buffers_enabled(cx) {
+                if let Some(list) = list_surface(workspace, window, cx) {
+                    list.update(cx, |list, cx| list.set_archived_expanded(true, cx));
+                }
+                return;
+            }
             let Some(panel) = enabled_panel(workspace, cx) else {
                 return;
             };
@@ -372,21 +401,47 @@ pub fn register(workspace: &mut Workspace) {
             workspace.open_panel::<ChatPanel>(window, cx);
         })
         .register_action(|workspace, _: &chat::ToggleAllTasks, window, cx| {
-            let Some(panel) = list_panel(workspace, window, cx) else {
+            let Some(list) = shown_list(workspace, window, cx) else {
                 return;
             };
-            let list = panel.read(cx).list().clone();
             list.update(cx, |list, cx| list.toggle_all_tasks(cx));
         })
         .register_action(|workspace, _: &chat::Filter, window, cx| {
-            let Some(panel) = list_panel(workspace, window, cx) else {
+            let Some(list) = shown_list(workspace, window, cx) else {
                 return;
             };
-            let list = panel.read(cx).list().clone();
             list.update(cx, |list, cx| list.ask_filter(window, cx));
         });
     #[cfg(debug_assertions)]
     workspace.register_action(|workspace, _: &chat::DumpView, _, cx| dump_view(workspace, cx));
+}
+
+/// The Chats list surface shown (made when it was killed), or a toast saying chats are off.
+fn list_surface(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Entity<ChatListView>> {
+    if !ChatsSettings::get_global(cx).enabled {
+        show_toast(workspace, SendError::Off.to_string(), cx);
+        return None;
+    }
+    workspace::buffers::show_surface::<ChatListView>(workspace, true, window, cx)
+}
+
+/// The list with its view shown: the surface while buffers are on, else the panel's list with the
+/// dock open.
+fn shown_list(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Entity<ChatListView>> {
+    if crate::buffer::buffers_enabled(cx) {
+        return list_surface(workspace, window, cx);
+    }
+    let panel = list_panel(workspace, window, cx)?;
+    let list = panel.read(cx).list().clone();
+    Some(list)
 }
 
 /// The panel with its list shown and its dock open, or a toast saying chats are off.
@@ -467,6 +522,11 @@ pub fn focus_prompts(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
         if let Err(message) = crate::buffer::focus_prompts_window(&chat_id, window, cx) {
             show_toast(workspace, message.to_string(), cx);
         }
+        return;
+    }
+    if crate::buffer::buffers_enabled(cx) {
+        // No panel holds a chat while buffers are on; a chat buffer was handled above.
+        open_prompts_in_center(workspace, window, cx);
         return;
     }
     let Some(panel) = enabled_panel(workspace, cx) else {
