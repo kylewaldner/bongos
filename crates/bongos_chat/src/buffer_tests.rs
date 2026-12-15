@@ -981,12 +981,9 @@ async fn with_buffers_off_every_lookup_reads_the_panel(cx: &mut TestAppContext) 
     let from_panel = panel.read_with(&world.cx, |panel, _| panel.shown_chat().map(str::to_string));
     assert_eq!(from_panel.as_deref(), Some(record.id.as_str()));
     assert_eq!(world.shown_chat(), from_panel);
-    let focused = world.cx.update(|window, cx| {
-        panel
-            .read(cx)
-            .focused_prompts(window, cx)
-            .map(|(editor, chat)| (editor, chat))
-    });
+    let focused = world
+        .cx
+        .update(|window, cx| panel.read(cx).focused_prompts(window, cx));
     assert_eq!(world.focused_prompts(), focused);
     let session_editor = panel.read_with(&world.cx, |panel, cx| {
         panel
