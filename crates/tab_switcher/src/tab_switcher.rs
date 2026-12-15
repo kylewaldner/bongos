@@ -452,12 +452,7 @@ impl TabSwitcherDelegate {
     }
 
     /// Lists the registry's buffers, shown and hidden, most recent first, narrowed by `query`.
-    fn update_live_matches(
-        &mut self,
-        query: String,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
+    fn update_live_matches(&mut self, query: String, cx: &mut Context<Picker<Self>>) {
         let previous = self
             .live
             .as_ref()
@@ -497,7 +492,6 @@ impl TabSwitcherDelegate {
         };
         self.live = Some(rows);
         self.selected_index = index;
-        let _ = window;
         cx.notify();
     }
 
@@ -508,7 +502,7 @@ impl TabSwitcherDelegate {
         cx: &mut Context<Picker<Self>>,
     ) {
         if LiveBuffers::global(cx).is_some() && live::enabled(cx) {
-            self.update_live_matches(query, window, cx);
+            self.update_live_matches(query, cx);
             return;
         }
         self.live = None;

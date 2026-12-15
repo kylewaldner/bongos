@@ -11,7 +11,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, Window,
 };
 use language::Buffer;
-use project::Project;
+use project::{Project, ProjectPath};
 use workspace::{Workspace, item::ItemHandle};
 
 /// The model of a file buffer: the buffer, shared by every editor that shows it.
@@ -74,6 +74,14 @@ impl BufferKind for FileBuffer {
 
     fn has_live_process(&self, _cx: &App) -> bool {
         false
+    }
+
+    fn project_path(&self, cx: &App) -> Option<ProjectPath> {
+        let file = self.buffer.read(cx).file()?;
+        Some(ProjectPath {
+            worktree_id: file.worktree_id(cx),
+            path: file.path().clone(),
+        })
     }
 
     fn restore_record(&self, cx: &App) -> Option<RestoreRecord> {

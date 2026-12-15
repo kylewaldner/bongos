@@ -447,7 +447,7 @@ async fn switcher_confirm_on_a_terminal_in_a_closed_dock_opens_the_dock_and_focu
 }
 
 mod live {
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::Cell, rc::Rc, sync::Arc};
 
     use anyhow::Result;
     use bongos_buffers_core::live::{self, BufferKind};
@@ -466,6 +466,7 @@ mod live {
         modified: bool,
         process: bool,
         views_made: Cell<usize>,
+        path: Option<project::ProjectPath>,
     }
 
     impl FakeKind {
@@ -477,6 +478,7 @@ mod live {
                 modified: false,
                 process: false,
                 views_made: Cell::new(0),
+                path: None,
             }
         }
     }
@@ -532,6 +534,10 @@ mod live {
 
         fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
             None
+        }
+
+        fn project_path(&self, _: &App) -> Option<project::ProjectPath> {
+            self.path.clone()
         }
     }
 
@@ -680,6 +686,47 @@ mod live {
         let added = pane_items(&panes[1], cx);
         assert_eq!(added.len(), 2, "a view joined the other item");
         assert!(!added.contains(&before[0]), "it is a second view");
+    }
+
+    #[gpui::test]
+    async fn switcher_lists_a_hidden_file_buffer_once_though_its_path_is_in_the_history(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, mut cx) = live_setup(cx).await;
+        let cx = &mut cx;
+        let pane = active_pane(&workspace, cx);
+        let project_item = cx.update(|_, cx| {
+            workspace::item::test::TestProjectItem::new_in_worktree(
+                1,
+                "hidden.txt",
+                project::WorktreeId::from_usize(0),
+                cx,
+            )
+        });
+        let path = cx
+            .read(|cx| project_item.read(cx).project_path.clone())
+            .expect("the project item has a path");
+        let history_item = cx.update(|_, cx| {
+            cx.new(|cx| {
+                let mut item =
+                    TestItem::new(cx).with_project_items(std::slice::from_ref(&project_item));
+                item.buffer_kind = workspace::item::ItemBufferKind::Singleton;
+                item
+            })
+        });
+        cx.update(|_, cx| {
+            let weak: Arc<dyn workspace::item::WeakItemHandle + Send + Sync> =
+                Arc::new(history_item.downgrade());
+            pane.update(cx, |pane, cx| {
+                pane.nav_history_mut()
+                    .push::<()>(None, weak, false, None, cx)
+            });
+        });
+        let mut file = FakeKind::new("hidden.txt", "text-mode", ShowRule::Twice);
+        file.path = Some(path);
+        register(file, cx);
+
+        assert_eq!(names(&workspace, cx), ["hidden.txt"]);
     }
 
     #[gpui::test]

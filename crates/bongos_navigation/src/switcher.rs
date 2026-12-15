@@ -457,7 +457,7 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
             }),
     );
     if NavigationSettings::get_global(cx).include_recent_closed {
-        rows.extend(recently_closed(workspace, cx));
+        rows.extend(recently_closed(workspace, cx, &HashSet::default()));
     }
     rows
 }
@@ -468,7 +468,8 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
 fn live_candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
     let mut rows: Vec<Candidate> = live::list(cx).iter().map(live_row).collect();
     if NavigationSettings::get_global(cx).include_recent_closed {
-        rows.extend(recently_closed(workspace, cx));
+        let held = live::file_paths(cx);
+        rows.extend(recently_closed(workspace, cx, &held));
     }
     rows
 }
@@ -502,8 +503,9 @@ fn buffer_row(buffer: &Entity<Buffer>, cx: &App) -> Candidate {
     .kind(format!("{dirty}session"))
 }
 
-/// The files of the recent navigation history that no pane holds open, newest first and dimmed.
-fn recently_closed(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
+/// The files of the recent navigation history that no pane holds open and that `held` (the files
+/// of registry buffers, which have rows of their own) lacks, newest first and dimmed.
+fn recently_closed(workspace: &Workspace, cx: &App, held: &HashSet<ProjectPath>) -> Vec<Candidate> {
     let open: HashSet<ProjectPath> = workspace
         .item_panes(cx)
         .iter()
@@ -517,7 +519,7 @@ fn recently_closed(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
     workspace
         .recent_navigation_history(None, cx)
         .into_iter()
-        .filter(|(path, _)| !open.contains(path))
+        .filter(|(path, _)| !open.contains(path) && !held.contains(path))
         .take(RECENT_CLOSED_LIMIT)
         .map(|(path, _)| {
             let name = path
