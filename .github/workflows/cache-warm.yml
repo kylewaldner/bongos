@@ -140,7 +140,7 @@ jobs:
 
   # A second sccache snapshot, of the finish job's perf compile: the perf set's packages (every package(=name) of
   # [profile.perf]'s default-filter in .config/nextest.toml) built with the perf-test cargo profile, the command the
-  # autopilot's perf gate runs. The dev snapshot and the dependency cache give that profile nothing (other flags and
+  # finish job's perf gate runs. The dev snapshot and the dependency cache give that profile nothing (other flags and
   # another profile directory), so without it every finish compiles the optimized app cold. It is saved under its own
   # key, sccache-perf-test-unified-ubuntu-24.04-<run id>-<attempt>, and only the finish and release-fix jobs restore
   # it, into the same directory as the dev snapshot (sccache keys by flags, so the two sets of files never collide).
@@ -148,6 +148,8 @@ jobs:
   # share one runner's disk. Its environment is the pipeline-job action's (the same packages, variables, rust-cache
   # restore and nextest), because sccache hashes every CARGO_* variable and the compile's working directory: a key
   # only matches a compile in the same checkout path with the same CARGO_* values. It never saves a dependency cache.
+  # Like every cache here it is built without CARGO_UNSTABLE_CHECKSUM_FRESHNESS: a compile with that variable set
+  # matches none of its keys (measured: 0 hits), and makes cargo rebuild the dependency cache's crates as well.
   warm-perf-test:
     name: warm-perf-test
     runs-on: ubuntu-24.04
@@ -229,13 +231,18 @@ jobs:
           pkgs=$(python3 -c '
           import re, tomllib
           f = (tomllib.load(open(".config/nextest.toml", "rb")).get("profile") or {}).get("perf", {}).get("default-filter") or ""
+          # A filter that -p <packages> may not stand for: the finish job then builds the dev profile, not this
+          if re.search(r"\bpackage\((?!=)|\b(?:binary|rdeps|deps|kind|platform)\(|\ball\(\)|\bnot\b|!", f):
+              raise SystemExit(0)
           seen = []
           for m in re.finditer(r"package\(=([A-Za-z0-9_-]+)\)", f):
               if m.group(1) not in seen:
                   seen.append(m.group(1))
           print(" ".join("-p " + p for p in seen))')
-          if [ -z "$pkgs" ] || ! grep -q '^\[profile\.perf-test\]' Cargo.toml; then
-            echo "::warning::no perf set or no perf-test profile; nothing to build"
+          # The finish job builds the perf set with the perf-test profile only when Cargo.toml has the profile, test-all
+          # passes BONGOS_CARGO_PROFILE on, and the filter maps to packages; otherwise there is nothing to warm.
+          if [ -z "$pkgs" ] || ! grep -q '^\[profile\.perf-test\]' Cargo.toml || ! grep -q BONGOS_CARGO_PROFILE script/bongos/test-all; then
+            echo "::warning::no perf set that maps to packages, no perf-test profile, or a test-all without BONGOS_CARGO_PROFILE; nothing to build"
             exit 0
           fi
           echo "perf set: $pkgs"
@@ -275,12 +282,12 @@ jobs:
   # may still be restoring), but only the newest perf-test snapshot: two of each would be 9.8 GB, with no room left,
   # and one is 8.3 GB. A finish job that loses the race with the delete only finds no snapshot and compiles the perf
   # set cold, as it did before. Only main's caches count (--ref), and this is a job of its own so that it runs after
-  # rust-cache's post step has saved this run's dependency cache. It waits for both warm jobs, and runs when the dev one
-  # passed even if the perf-test one failed (a run that saved nothing new leaves the newest snapshot in place).
+  # rust-cache's post step has saved this run's dependency cache. It runs only when both warm jobs passed: a failed or
+  # cancelled run deletes nothing, so the snapshots jobs restore stay the newest, and the next passing run prunes.
   prune:
     name: prune-old-caches
     needs: [warm, warm-perf-test]
-    if: always() && github.ref == 'refs/heads/main' && needs.warm.result == 'success'
+    if: github.ref == 'refs/heads/main' && needs.warm.result == 'success' && needs.warm-perf-test.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
