@@ -57,7 +57,7 @@ pub fn init(cx: &mut App) {
         workspace.register_action(orientation::split_window_vertically_instead);
         workspace.register_action(layout::balance_panes);
         workspace.register_action(layout::swap_panes);
-        workspace.register_action(layout::move_buffer_to_pane);
+        workspace.register_action(split::move_buffer_to_pane);
         workspace.register_action(scroll_other::scroll_other_window);
         workspace.register_action(scroll_other::scroll_other_window_down);
     })

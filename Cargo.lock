@@ -3915,6 +3915,9 @@ dependencies = [
 name = "bongos_window"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "bongos_emacs",
  "bongos_minibuffer",
  "editor",
