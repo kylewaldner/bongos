@@ -402,7 +402,7 @@ async fn file_window(
         .as_fake()
         .insert_tree(
             "/root",
-            json!({ "a.kt": "fun a() {}\n", "b.kt": "fun b() {}\n" }),
+            json!({ "a.kt": "fun a() {}\n", "b.kt": "fun b() {}\n", "c.kt": "fun c() {}\n" }),
         )
         .await;
     let (window, workspace) = open_window(&params, &[Path::new("/root")], cx).await;
@@ -577,10 +577,31 @@ async fn a_late_reload_does_not_take_back_a_pane_switched_away(cx: &mut TestAppC
         live::show(id, &workspace, &pane, window, cx);
         live::show(other, &workspace, &pane, window, cx);
     });
+    cx.run_until_parked();
     let shown = cx.update(|cx| {
         pane.read(cx)
             .active_item()
             .map(|item| item.tab_content_text(0, cx))
     });
     assert_eq!(shown.as_deref(), Some("other"));
+}
+
+#[gpui::test]
+async fn the_last_of_two_released_files_shown_in_one_pane_wins(cx: &mut TestAppContext) {
+    let (_, window, workspace, a) = release_a(cx).await;
+    let pane = active_pane(&workspace, cx);
+    // Release `b.kt` too, by showing `c.kt` in its place.
+    let b_editor = open("b.kt", &workspace, window, cx).await;
+    let b = id_of(&b_editor, cx);
+    close(&b_editor, &pane, window, cx).await;
+    drop(b_editor);
+    open("c.kt", &workspace, window, cx).await;
+    assert!(!cx.update(|cx| file::is_parsed(b, cx)));
+    // `a.kt` is asked for first, so its load ends first; `b.kt`, asked for last, is shown.
+    in_window(cx, window, |window, cx| {
+        live::show(a, &workspace, &pane, window, cx);
+        live::show(b, &workspace, &pane, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown_text_and_cursor(&pane, cx).0, "fun b() {}\n");
 }

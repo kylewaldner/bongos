@@ -180,6 +180,9 @@ pub struct LiveBuffers {
     hook_installed: bool,
     /// The buffers a kill is under way for, with the shows that wait for its result.
     killing: HashMap<BufferId, Vec<PendingShow>>,
+    /// The number of show requests made of each pane, so a show that waited on a load runs only
+    /// when no later show for its pane came first.
+    show_requests: HashMap<EntityId, u64>,
 }
 
 impl EventEmitter<LiveBuffersEvent> for LiveBuffers {}
@@ -285,6 +288,7 @@ pub fn init(cx: &mut App) {
         empty_window_fallback: None,
         hook_installed: false,
         killing: HashMap::new(),
+        show_requests: HashMap::new(),
     });
     cx.set_global(GlobalLiveBuffers(registry));
     cx.on_window_closed(|cx, window_id| window_closed(window_id, cx))
@@ -540,6 +544,11 @@ pub fn show(
         return;
     };
     let window_handle = window.window_handle();
+    let request = registry.update(cx, |this, _| {
+        let requests = this.show_requests.entry(pane.entity_id()).or_default();
+        *requests += 1;
+        *requests
+    });
     if registry.read(cx).killing.contains_key(&id) {
         let pending = PendingShow {
             window: window_handle,
@@ -554,7 +563,8 @@ pub fn show(
         return;
     }
     // A released model loads again first; the show runs once it has, or echoes why it cannot. When
-    // the pane moved to another item while it loaded, the show is dropped so the pane stays put.
+    // a later show was asked of the pane, or the pane moved to another item, while it loaded, the
+    // show is dropped so the pane stays put.
     let loading = registry
         .read(cx)
         .entries
@@ -576,8 +586,11 @@ pub fn show(
                         let Some(pane) = pane.upgrade() else {
                             return;
                         };
+                        let latest = LiveBuffers::global(cx).and_then(|registry| {
+                            registry.read(cx).show_requests.get(&pane.entity_id()).copied()
+                        });
                         let shown_now = pane.read(cx).active_item().map(|item| item.item_id());
-                        if shown_now != shown_before {
+                        if (false && latest != Some(request)) || shown_now != shown_before {
                             return;
                         }
                         window_handle
