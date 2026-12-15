@@ -4,6 +4,8 @@ mod avy_keymap_tests;
 #[cfg(test)]
 mod bongos_tests;
 #[cfg(test)]
+mod buffer_spike_tests;
+#[cfg(test)]
 mod buffers_keymap_tests;
 #[cfg(test)]
 mod builder_keymap_tests;
