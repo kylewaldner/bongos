@@ -3322,6 +3322,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_save_flow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_buffers",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_notes",
+ "bongos_notes_model",
+ "bongos_save_flow_model",
+ "bongos_scratch",
+ "bongos_work",
+ "chrono",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "language",
+ "log",
+ "parking_lot",
+ "project",
+ "settings",
+ "tempfile",
+ "text",
+ "theme",
+ "theme_settings",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "bongos_save_flow_model"
 version = "0.1.0"
 dependencies = [
