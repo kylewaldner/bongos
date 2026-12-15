@@ -2073,6 +2073,7 @@ dependencies = [
  "bongos_mcp",
  "bongos_mcp_model",
  "bongos_minibuffer",
+ "bongos_modes",
  "bongos_navigation",
  "bongos_net",
  "bongos_notes",
@@ -3165,6 +3166,24 @@ dependencies = [
  "nucleo",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "bongos_modes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
+ "editor",
+ "gpui",
+ "language",
+ "project",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "workspace",
 ]
 
 [[package]]
