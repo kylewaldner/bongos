@@ -553,7 +553,8 @@ pub fn show(
         });
         return;
     }
-    // A released model loads again first; the show runs once it has, or echoes why it cannot.
+    // A released model loads again first; the show runs once it has, or echoes why it cannot. When
+    // the pane moved to another item while it loaded, the show is dropped so the pane stays put.
     let loading = registry
         .read(cx)
         .entries
@@ -561,6 +562,7 @@ pub fn show(
         .map(|entry| entry.kind.clone())
         .and_then(|kind| Some((kind.prepare_show(cx)?, kind)));
     if let Some((loading, kind)) = loading {
+        let shown_before = pane.read(cx).active_item().map(|item| item.item_id());
         let workspace = workspace.downgrade();
         let pane = pane.downgrade();
         cx.spawn(async move |cx| {
@@ -574,6 +576,10 @@ pub fn show(
                         let Some(pane) = pane.upgrade() else {
                             return;
                         };
+                        let shown_now = pane.read(cx).active_item().map(|item| item.item_id());
+                        if shown_now != shown_before {
+                            return;
+                        }
                         window_handle
                             .update(cx, |_, window, cx| show(id, &workspace, &pane, window, cx))
                             .ok();

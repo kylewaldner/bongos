@@ -304,6 +304,36 @@ async fn two_switches_in_one_turn_ask_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_question_whose_window_closed_is_asked_again(cx: &mut TestAppContext) {
+    let params = init_test(cx, 32);
+    let (window, workspace) = open_window(&params, &[], cx).await;
+    let pane = active_pane(&workspace, cx);
+    let main = register(&state("main", false), cx);
+    let other = register(&state("other", false), cx);
+    switch(other, &workspace, &pane, window, cx);
+    switch(main, &workspace, &pane, window, cx);
+    hidden_live(9, cx);
+    switch(other, &workspace, &pane, window, cx);
+    assert_eq!(asked(cx), 1);
+    assert!(prompt(&workspace, cx).is_some());
+
+    // The window closes with the question open, so it is never answered.
+    cx.update_window(window, |_, window, _| window.remove_window())
+        .expect("the window is open");
+    cx.run_until_parked();
+    drop((workspace, pane));
+
+    let (window, workspace) = open_window(&params, &[], cx).await;
+    let pane = active_pane(&workspace, cx);
+    switch(main, &workspace, &pane, window, cx);
+    assert_eq!(asked(cx), 2);
+    assert_eq!(
+        prompt(&workspace, cx).as_deref(),
+        Some(limit_question(9, 8, "p1").as_str())
+    );
+}
+
+#[gpui::test]
 async fn under_the_limit_nothing_is_asked(cx: &mut TestAppContext) {
     let (window, workspace, pane, shown) = window_with_buffers(cx).await;
     hidden_live(8, cx);
@@ -535,4 +565,22 @@ async fn a_dirty_file_is_never_released(cx: &mut TestAppContext) {
     assert!(row.shown_in.is_empty());
     let pane = show_in_active_pane(id, &workspace, window, cx);
     assert_eq!(shown_text_and_cursor(&pane, cx).0, "// x\nfun a() {}\n");
+}
+
+#[gpui::test]
+async fn a_late_reload_does_not_take_back_a_pane_switched_away(cx: &mut TestAppContext) {
+    let (_, window, workspace, id) = release_a(cx).await;
+    let pane = active_pane(&workspace, cx);
+    let other = register(&state("other", false), cx);
+    // The pane moves on before the released file finishes loading.
+    in_window(cx, window, |window, cx| {
+        live::show(id, &workspace, &pane, window, cx);
+        live::show(other, &workspace, &pane, window, cx);
+    });
+    let shown = cx.update(|cx| {
+        pane.read(cx)
+            .active_item()
+            .map(|item| item.tab_content_text(0, cx))
+    });
+    assert_eq!(shown.as_deref(), Some("other"));
 }

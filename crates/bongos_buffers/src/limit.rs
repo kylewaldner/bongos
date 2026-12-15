@@ -19,8 +19,8 @@ use bongos_buffers_model::{
     BufferId,
     limit::{HiddenFile, over_limit, release_plan},
 };
-use bongos_minibuffer::{ReadKey, read_key};
-use gpui::{AnyWindowHandle, App, Global, WeakEntity, Window};
+use bongos_minibuffer::{ReadKey, ReadKeyView, read_key};
+use gpui::{AnyWindowHandle, App, Entity, Global, WeakEntity, Window};
 use settings::Settings as _;
 use workspace::Workspace;
 
@@ -42,10 +42,17 @@ pub fn limit_question(hidden: usize, limit: usize, oldest: &str) -> String {
     )
 }
 
+/// The open limit question: the window and workspace it was asked in, and its prompt.
+struct OpenQuestion {
+    window: AnyWindowHandle,
+    workspace: WeakEntity<Workspace>,
+    view: WeakEntity<ReadKeyView>,
+}
+
 #[derive(Default)]
 struct LimitState {
-    /// Whether the limit question is open.
-    asking: bool,
+    /// The limit question, when one was opened and not yet answered or cancelled.
+    open: Option<OpenQuestion>,
     /// The hidden live count when the question was last answered no.
     refused_at: Option<usize>,
     /// How many times the question was asked.
@@ -69,6 +76,25 @@ pub(crate) fn init(cx: &mut App) {
 /// How many times the limit question was asked since [`init`].
 pub fn times_asked(cx: &App) -> usize {
     cx.try_global::<LimitState>().map_or(0, |state| state.asked)
+}
+
+/// Whether the limit question is still open: its window is open and its prompt is the workspace's
+/// modal. A question whose window closed, or whose prompt never opened, is not open, so it can be
+/// asked again.
+fn question_open(cx: &mut App) -> bool {
+    let Some(open) = cx.global::<LimitState>().open.as_ref() else {
+        return false;
+    };
+    let (window, workspace, view) = (open.window, open.workspace.clone(), open.view.clone());
+    let shown = |(workspace, view): (Entity<Workspace>, Entity<ReadKeyView>)| {
+        workspace.read(cx).active_modal::<ReadKeyView>(cx) == Some(view)
+    };
+    let still_open = cx.windows().contains(&window)
+        && workspace.upgrade().zip(view.upgrade()).is_some_and(shown);
+    if !still_open {
+        cx.global_mut::<LimitState>().open = None;
+    }
+    still_open
 }
 
 /// Every hidden buffer that holds a live process and is not being killed, most recent first.
@@ -126,7 +152,10 @@ fn check_processes(rows: &[BufferRow], window: AnyWindowHandle, cx: &mut App) {
     let Some(oldest) = over_limit(&hidden, limit) else {
         return;
     };
-    if state.asking || state.refused_at.is_some_and(|count| hidden.len() <= count) {
+    if state.refused_at.is_some_and(|count| hidden.len() <= count) {
+        return;
+    }
+    if question_open(cx) {
         return;
     }
     let Some(name) = rows
@@ -144,26 +173,37 @@ fn check_processes(rows: &[BufferRow], window: AnyWindowHandle, cx: &mut App) {
     else {
         return;
     };
-    let state = cx.global_mut::<LimitState>();
-    state.asking = true;
-    state.asked += 1;
     let weak = workspace.downgrade();
-    let asked = window.update(cx, |_, window, cx| {
+    let opened = window.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
+            let before = workspace.active_modal::<ReadKeyView>(cx);
+            let answer_in = weak.clone();
+            // Dismissing the question by opening another modal answers its default, no.
             let prompt = ReadKey::new(HOST, question)
                 .inline()
                 .key(YES_KEY, "yes")
                 .key(NO_KEY, "no")
                 .default(NO_KEY)
                 .on_answer(move |key, window, cx| {
-                    answered(key == YES_KEY, oldest, &weak, window, cx)
+                    answered(key == YES_KEY, oldest, &answer_in, window, cx)
                 })
-                .on_cancel(|_, cx| cx.global_mut::<LimitState>().asking = false);
+                .on_cancel(|_, cx| cx.global_mut::<LimitState>().open = None);
             read_key(workspace, prompt, window, cx);
+            // The modal that was open may refuse to close; then the question did not open.
+            workspace
+                .active_modal::<ReadKeyView>(cx)
+                .filter(|view| Some(view) != before.as_ref())
+                .map(|view| view.downgrade())
         })
     });
-    if asked.is_err() {
-        cx.global_mut::<LimitState>().asking = false;
+    if let Ok(Some(view)) = opened {
+        let state = cx.global_mut::<LimitState>();
+        state.asked += 1;
+        state.open = Some(OpenQuestion {
+            window,
+            workspace: weak,
+            view,
+        });
     }
 }
 
@@ -177,7 +217,7 @@ fn answered(
 ) {
     let refused_at = (!yes).then(|| hidden_live(&live::list(cx), cx).len());
     let state = cx.global_mut::<LimitState>();
-    state.asking = false;
+    state.open = None;
     if refused_at.is_some() {
         state.refused_at = refused_at;
         return;
