@@ -2327,6 +2327,7 @@ version = "0.1.0"
 name = "bongos_buffers"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_buffers_core",
  "bongos_buffers_model",
  "bongos_emacs",
@@ -6734,6 +6735,8 @@ dependencies = [
  "anyhow",
  "assets",
  "base64 0.22.1",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "bongos_emacs_model",
  "breadcrumbs",
  "buffer_diff",
