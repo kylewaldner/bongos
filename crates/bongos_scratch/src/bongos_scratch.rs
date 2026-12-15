@@ -39,6 +39,8 @@ mod delete_tests;
 #[cfg(test)]
 mod list_view_tests;
 #[cfg(test)]
+mod name_tests;
+#[cfg(test)]
 mod note_view_tests;
 #[cfg(test)]
 mod notes_tests;
