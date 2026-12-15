@@ -252,8 +252,8 @@ impl LiveBuffers {
     }
 }
 
-/// Installs the registry, follows window closes and keeps the hide hook in step with
-/// `buffers.enabled`.
+/// Installs the registry and the hidden dirty items hook, follows window closes and keeps the
+/// hide hook in step with `buffers.enabled`.
 pub fn init(cx: &mut App) {
     let registry = cx.new(|_| LiveBuffers {
         entries: HashMap::new(),
@@ -267,6 +267,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalLiveBuffers(registry));
     cx.on_window_closed(|cx, window_id| window_closed(window_id, cx))
         .detach();
+    crate::quit::install(cx);
     sync_hook(cx);
     cx.observe_global::<SettingsStore>(sync_hook).detach();
 }
@@ -298,7 +299,6 @@ fn sync_hook(cx: &mut App) {
     } else {
         workspace::buffers::clear_hide_hook(cx);
     }
-    crate::quit::sync(enabled, cx);
 }
 
 /// Every buffer with unsaved changes that no pane of any window shows, most recent first, each
@@ -758,14 +758,17 @@ pub fn window_closed(window_id: WindowId, cx: &mut App) {
         dropped
     });
     drop(dropped);
-    if enabled(cx) {
-        rehome_unsaved(&registry, cx);
-    }
+    // Also while `buffers.enabled` is off: a buffer kept from before it was turned off must not
+    // lose its last view, or the quit could no longer ask about it.
+    rehome_unsaved(&registry, cx);
 }
 
 /// Gives every buffer with unsaved changes that a closed window left with no view a hidden view
-/// in an open window, preferring one on the buffer's project, so it stays listed and quitting
-/// can still ask about it. With no open window there is nowhere to keep one.
+/// in an open window, so it stays listed and quitting can still ask about it. A window that
+/// stays open comes before one whose close is under way, and one on the buffer's project before
+/// another; a window whose kind gives no view is passed over for the next. With no open window
+/// there is nowhere to keep one: only the last window's close (which asked about every hidden
+/// buffer) or the quit leaves none.
 fn rehome_unsaved(registry: &Entity<LiveBuffers>, cx: &mut App) {
     let homeless: Vec<(BufferId, Rc<dyn BufferKind>, Option<WeakEntity<Project>>)> = registry
         .read(cx)
@@ -778,35 +781,37 @@ fn rehome_unsaved(registry: &Entity<LiveBuffers>, cx: &mut App) {
     if homeless.is_empty() {
         return;
     }
-    let homes: Vec<(AnyWindowHandle, Entity<Workspace>)> = cx
+    let homes: Vec<(AnyWindowHandle, Entity<Workspace>, bool)> = cx
         .windows()
         .into_iter()
         .filter_map(|window| {
             let multi_workspace = window.downcast::<workspace::MultiWorkspace>()?;
             let workspace = multi_workspace.read(cx).ok()?.workspace().clone();
-            Some((window, workspace))
+            Some((window, workspace, workspace::window_is_closing(window, cx)))
         })
         .collect();
     for (id, kind, project) in homeless {
         let project = project.and_then(|project| project.upgrade());
-        let Some((window, workspace)) = homes
-            .iter()
-            .find(|(_, workspace)| Some(workspace.read(cx).project()) == project.as_ref())
-            .or_else(|| homes.first())
-            .cloned()
-        else {
-            return;
-        };
-        let item = window
-            .update(cx, |_, window, cx| kind.new_view(&workspace, window, cx))
-            .ok()
-            .flatten();
-        if let Some(item) = item {
-            let workspace = workspace.downgrade();
-            registry.update(cx, |this, cx| {
-                this.set_held(id, window, workspace, None, item);
-                cx.emit(LiveBuffersEvent::Changed(id));
-            });
+        let mut candidates = homes.clone();
+        candidates.sort_by_key(|(_, workspace, closing)| {
+            (
+                *closing,
+                Some(workspace.read(cx).project()) != project.as_ref(),
+            )
+        });
+        for (window, workspace, _) in candidates {
+            let item = window
+                .update(cx, |_, window, cx| kind.new_view(&workspace, window, cx))
+                .ok()
+                .flatten();
+            if let Some(item) = item {
+                let workspace = workspace.downgrade();
+                registry.update(cx, |this, cx| {
+                    this.set_held(id, window, workspace, None, item);
+                    cx.emit(LiveBuffersEvent::Changed(id));
+                });
+                break;
+            }
         }
     }
 }

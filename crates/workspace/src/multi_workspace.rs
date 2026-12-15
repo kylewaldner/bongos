@@ -576,6 +576,11 @@ impl MultiWorkspace {
                 }
             }
 
+            // Every workspace let the window go: the hidden buffers its prompts discarded lose
+            // their edits now.
+            cx.update(|window, cx| crate::apply_hidden_discards(window, cx))?
+                .await;
+
             // When the process outlives its windows, the window's row is written before it goes,
             // so the next window opens on what this one showed.
             if cx.update(|_, cx| crate::outlives_windows(cx))? {

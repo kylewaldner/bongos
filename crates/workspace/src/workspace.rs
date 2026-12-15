@@ -580,15 +580,116 @@ pub enum CloseIntent {
 enum HiddenBuffers {
     /// Leave them out, as if there were none.
     Ignore,
-    /// Save or ask about the unsaved ones too, each once.
+    /// Save or ask about the unsaved ones too, each once. One discarded is reloaded at once.
     Ask,
+    /// As `Ask`, for a close or a quit: one discarded is only noted, and reloaded once the whole
+    /// close has gone through (see [`apply_hidden_discards`]), so a later cancel keeps its edits.
+    AskBeforeClose,
     /// Leave them out, and leave out this workspace's items the buffer layer keeps: they stay
-    /// alive, hidden, after this workspace closes.
+    /// alive, hidden, after this workspace closes. When, once this workspace's own items are
+    /// answered, no other window stays open to keep them, they are asked about as with
+    /// `AskBeforeClose`.
     Keep,
 }
 
 /// The echo of a hidden buffer that could not be saved.
 struct HiddenBufferNotSaved;
+
+/// The hidden buffers discarded by a close or quit still going on: kept unsaved until it has gone
+/// through, so a later prompt of it that is cancelled leaves their edits, and not asked about
+/// again by the same close.
+#[derive(Default)]
+struct PendingHiddenDiscards(Vec<PendingHiddenDiscard>);
+
+struct PendingHiddenDiscard {
+    item: Box<dyn ItemHandle>,
+    models: Vec<EntityId>,
+    /// The project to reload the item from, when it can be reloaded.
+    reload_from: Option<Entity<Project>>,
+}
+
+impl Global for PendingHiddenDiscards {}
+
+impl PendingHiddenDiscards {
+    fn contains(item: &dyn ItemHandle, cx: &App) -> bool {
+        let Some(pending) = cx.try_global::<Self>() else {
+            return false;
+        };
+        let models = item.project_item_model_ids(cx);
+        pending.0.iter().any(|discard| {
+            discard.item.item_id() == item.item_id()
+                || discard.models.iter().any(|model| models.contains(model))
+        })
+    }
+
+    fn note(item: &dyn ItemHandle, reload_from: Option<Entity<Project>>, cx: &mut App) {
+        let models = item.project_item_model_ids(cx);
+        cx.default_global::<Self>().0.push(PendingHiddenDiscard {
+            item: item.boxed_clone(),
+            models: models.into_iter().collect(),
+            reload_from,
+        });
+    }
+
+    /// Forgets the discards: the close or quit they belong to was cancelled, so the buffers keep
+    /// their edits and are asked about again by the next one.
+    fn forget(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            cx.remove_global::<Self>();
+        }
+    }
+}
+
+/// Reloads the hidden buffers discarded by a close that has now gone through, so they hold no
+/// unsaved edits after the window goes. A quit needs no call: the app's exit drops the edits.
+pub fn apply_hidden_discards(window: &mut Window, cx: &mut App) -> Task<()> {
+    let discards = if cx.has_global::<PendingHiddenDiscards>() {
+        cx.remove_global::<PendingHiddenDiscards>().0
+    } else {
+        Vec::new()
+    };
+    let reloads = discards
+        .into_iter()
+        .filter_map(|discard| {
+            let project = discard.reload_from?;
+            Some(discard.item.reload(project, window, cx))
+        })
+        .collect::<Vec<_>>();
+    cx.spawn(async move |_| {
+        for reload in reloads {
+            reload.await.log_err();
+        }
+    })
+}
+
+/// Whether a window other than `this_window` shows workspaces and is not closing: none of its
+/// workspaces is being removed. A window whose close waits on a prompt is not counted.
+fn another_window_stays_open(this_window: WindowId, cx: &App) -> bool {
+    cx.windows().iter().any(|other| {
+        other.window_id() != this_window
+            && other
+                .downcast::<MultiWorkspace>()
+                .and_then(|multi_workspace| multi_workspace.read(cx).ok())
+                .is_some_and(|multi_workspace| {
+                    multi_workspace
+                        .workspaces()
+                        .all(|workspace| !workspace.read(cx).removing)
+                })
+    })
+}
+
+/// Whether the window is closing: one of its workspaces is being removed. False for a window
+/// that holds no workspace or cannot be read.
+pub fn window_is_closing(window: gpui::AnyWindowHandle, cx: &App) -> bool {
+    window
+        .downcast::<MultiWorkspace>()
+        .and_then(|multi_workspace| multi_workspace.read(cx).ok())
+        .is_some_and(|multi_workspace| {
+            multi_workspace
+                .workspaces()
+                .any(|workspace| workspace.read(cx).removing)
+        })
+}
 
 #[derive(Clone)]
 pub struct Toast {
@@ -3702,7 +3803,13 @@ impl Workspace {
                             }
                         })?;
                     }
-                    _ => return Ok(false),
+                    _ => {
+                        this.update(cx, |this, cx| {
+                            this.removing = false;
+                            PendingHiddenDiscards::forget(cx);
+                        })?;
+                        return Ok(false);
+                    }
                 }
             }
 
@@ -3719,22 +3826,19 @@ impl Workspace {
 
             // Buffers the buffer layer keeps hidden outlive any one window: closing a window
             // while another stays open keeps them (and its own tabs of them) without a word,
-            // while quitting or closing the last window asks about the unsaved ones.
+            // while quitting or closing the last window asks about the unsaved ones. A window
+            // whose own close is under way is not one that stays open.
             let hidden_buffers = match close_intent {
-                CloseIntent::Quit => HiddenBuffers::Ask,
+                CloseIntent::Quit => HiddenBuffers::AskBeforeClose,
                 CloseIntent::ReplaceWindow => HiddenBuffers::Ignore,
                 CloseIntent::CloseWindow => {
                     let other_windows = cx.update(|window, cx| {
-                        let this_window = window.window_handle().window_id();
-                        cx.windows().iter().any(|other| {
-                            other.window_id() != this_window
-                                && other.downcast::<MultiWorkspace>().is_some()
-                        })
+                        another_window_stays_open(window.window_handle().window_id(), cx)
                     })?;
                     if other_windows {
                         HiddenBuffers::Keep
                     } else {
-                        HiddenBuffers::Ask
+                        HiddenBuffers::AskBeforeClose
                     }
                 }
             };
@@ -3753,6 +3857,12 @@ impl Workspace {
                 })?
                 .await
             };
+            if !matches!(save_result, Ok(true)) {
+                this.update(cx, |this, cx| {
+                    this.removing = false;
+                    PendingHiddenDiscards::forget(cx);
+                })?;
+            }
 
             // If we're not quitting, but closing, we remove the workspace from
             // the current session.
@@ -4050,50 +4160,16 @@ impl Workspace {
         if self.project.read(cx).is_disconnected(cx) {
             return Task::ready(Ok(true));
         }
-        let mut pane_items = self
-            .panes
-            .iter()
-            .flat_map(|pane| {
-                pane.read(cx).items().filter_map(|item| {
-                    if item.is_dirty(cx) {
-                        item.tab_content_text(0, cx);
-                        Some((pane.downgrade(), item.boxed_clone()))
-                    } else {
-                        None
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        if hidden == HiddenBuffers::Keep {
-            pane_items.retain(|(_, item)| !crate::buffers::should_hide(item.as_ref(), cx));
-        }
-        let mut dirty_items = pane_items
-            .into_iter()
-            .map(|(pane, item)| (Some(pane), item))
-            .collect::<Vec<_>>();
-        if hidden == HiddenBuffers::Ask {
-            let mut asked_items = HashSet::default();
-            let mut asked_models = HashSet::default();
-            for (_, item) in &dirty_items {
-                asked_items.insert(item.item_id());
-                asked_models.extend(item.project_item_model_ids(cx));
-            }
-            for item in crate::buffers::hidden_dirty_items(cx) {
-                let models = item.project_item_model_ids(cx);
-                if !item.is_dirty(cx)
-                    || asked_items.contains(&item.item_id())
-                    || models.iter().any(|model| asked_models.contains(model))
-                {
-                    continue;
-                }
-                asked_items.insert(item.item_id());
-                asked_models.extend(models);
-                dirty_items.push((None, item));
-            }
-        }
+        let dirty_items = self.dirty_items_to_save(hidden, &[], cx);
+        let defer_discards = hidden != HiddenBuffers::Ask;
 
         let project = self.project.clone();
         cx.spawn_in(window, async move |workspace, cx| {
+            // The items asked about here, so that a fallback below asks none of them twice.
+            let asked = dirty_items
+                .iter()
+                .map(|(_, item)| item.boxed_clone())
+                .collect::<Vec<_>>();
             let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
                 let mut remaining_dirty_items = Vec::new();
@@ -4155,36 +4231,146 @@ impl Workspace {
             };
 
             for (pane, item) in dirty_items {
-                let (singleton, project_entry_ids) = cx.update(|_, cx| {
-                    (
-                        item.buffer_kind(cx) == ItemBufferKind::Singleton,
-                        item.project_entry_ids(cx),
-                    )
-                })?;
-                if !singleton && project_entry_ids.is_empty() {
-                    continue;
-                }
-                let saved = match &pane {
-                    Some(pane) => {
-                        Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await?
-                    }
-                    None => Self::save_hidden_item(&workspace, &*item, save_intent, cx).await?,
-                };
+                let saved = Self::save_dirty_item(
+                    &project,
+                    &workspace,
+                    pane.as_ref(),
+                    &*item,
+                    save_intent,
+                    defer_discards,
+                    cx,
+                )
+                .await?;
                 if !saved {
                     return Ok(false);
+                }
+            }
+
+            // Keeping counted on another window staying open. When none does any more (its own
+            // close started while this one asked), nothing would keep the buffers: ask about
+            // them now, each on its own.
+            if hidden == HiddenBuffers::Keep {
+                let fallback = workspace.update_in(cx, |workspace, window, cx| {
+                    if another_window_stays_open(window.window_handle().window_id(), cx) {
+                        Vec::new()
+                    } else {
+                        workspace.dirty_items_to_save(HiddenBuffers::AskBeforeClose, &asked, cx)
+                    }
+                })?;
+                for (pane, item) in fallback {
+                    let saved = Self::save_dirty_item(
+                        &project,
+                        &workspace,
+                        pane.as_ref(),
+                        &*item,
+                        SaveIntent::Close,
+                        true,
+                        cx,
+                    )
+                    .await?;
+                    if !saved {
+                        return Ok(false);
+                    }
                 }
             }
             Ok(true)
         })
     }
 
+    /// The unsaved items to save or ask about, leaving out the ones in `asked` (and any hidden
+    /// buffer one of them shows): this workspace's pane items and, as `hidden` says, the hidden
+    /// buffers of the buffer layer, each buffer once. A hidden buffer a close still going on
+    /// discarded is left out too.
+    fn dirty_items_to_save(
+        &self,
+        hidden: HiddenBuffers,
+        asked: &[Box<dyn ItemHandle>],
+        cx: &mut Context<Self>,
+    ) -> Vec<(Option<WeakEntity<Pane>>, Box<dyn ItemHandle>)> {
+        let mut asked_items = HashSet::default();
+        let mut asked_models = HashSet::default();
+        for item in asked {
+            asked_items.insert(item.item_id());
+            asked_models.extend(item.project_item_model_ids(cx));
+        }
+        let mut pane_items = self
+            .panes
+            .iter()
+            .flat_map(|pane| {
+                pane.read(cx).items().filter_map(|item| {
+                    if item.is_dirty(cx) && !asked_items.contains(&item.item_id()) {
+                        item.tab_content_text(0, cx);
+                        Some((pane.downgrade(), item.boxed_clone()))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        if hidden == HiddenBuffers::Keep {
+            pane_items.retain(|(_, item)| !crate::buffers::should_hide(item.as_ref(), cx));
+        }
+        let mut dirty_items = pane_items
+            .into_iter()
+            .map(|(pane, item)| (Some(pane), item))
+            .collect::<Vec<_>>();
+        if matches!(hidden, HiddenBuffers::Ask | HiddenBuffers::AskBeforeClose) {
+            for (_, item) in &dirty_items {
+                asked_items.insert(item.item_id());
+                asked_models.extend(item.project_item_model_ids(cx));
+            }
+            for item in crate::buffers::hidden_dirty_items(cx) {
+                let models = item.project_item_model_ids(cx);
+                if !item.is_dirty(cx)
+                    || asked_items.contains(&item.item_id())
+                    || models.iter().any(|model| asked_models.contains(model))
+                    || PendingHiddenDiscards::contains(item.as_ref(), cx)
+                {
+                    continue;
+                }
+                asked_items.insert(item.item_id());
+                asked_models.extend(models);
+                dirty_items.push((None, item));
+            }
+        }
+        dirty_items
+    }
+
+    /// Saves, discards or asks about one unsaved item: through its pane, or as a hidden buffer
+    /// when no pane holds it. Answers false when the close should stop.
+    async fn save_dirty_item(
+        project: &Entity<Project>,
+        workspace: &WeakEntity<Workspace>,
+        pane: Option<&WeakEntity<Pane>>,
+        item: &dyn ItemHandle,
+        save_intent: SaveIntent,
+        defer_discard: bool,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        let (singleton, project_entry_ids) = cx.update(|_, cx| {
+            (
+                item.buffer_kind(cx) == ItemBufferKind::Singleton,
+                item.project_entry_ids(cx),
+            )
+        })?;
+        if !singleton && project_entry_ids.is_empty() {
+            return Ok(true);
+        }
+        match pane {
+            Some(pane) => Pane::save_item(project.clone(), pane, item, save_intent, cx).await,
+            None => Self::save_hidden_item(workspace, item, save_intent, defer_discard, cx).await,
+        }
+    }
+
     /// Saves, discards or asks about one hidden buffer's view, which no pane holds. Saving goes
     /// through the project that holds the buffer. A save that fails or cannot be made here
-    /// echoes why and answers false, which cancels the close and leaves the buffer unsaved.
+    /// echoes why and answers false, which cancels the close and leaves the buffer unsaved. With
+    /// `defer_discard`, a discarded buffer keeps its edits until the close has gone through.
     async fn save_hidden_item(
         workspace: &WeakEntity<Workspace>,
         item: &dyn ItemHandle,
         save_intent: SaveIntent,
+        defer_discard: bool,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
         let project =
@@ -4218,7 +4404,10 @@ impl Workspace {
             }
         }
         if discard {
-            if can_save && singleton {
+            if defer_discard {
+                let reload_from = (can_save && singleton).then_some(project);
+                cx.update(|_, cx| PendingHiddenDiscards::note(item, reload_from, cx))?;
+            } else if can_save && singleton {
                 workspace
                     .update_in(cx, |_, window, cx| item.reload(project, window, cx))?
                     .await
