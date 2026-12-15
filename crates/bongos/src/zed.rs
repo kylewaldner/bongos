@@ -864,6 +864,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let mcp_status = cx.new(bongos_mcp::status::McpStatus::new);
         let prompts_mode_line = cx.new(|_| bongos_prompts::PromptsModeLine::new());
         let inbox_badge = cx.new(bongos_inbox::InboxBadge::new);
+        let mode_indicator = cx.new(bongos_modes::ModeIndicator::new);
 
         let cursor_position =
             cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
@@ -897,6 +898,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_right_item(active_toolchain_language, window, cx);
             status_bar.add_right_item(line_ending_indicator, window, cx);
             status_bar.add_right_item(vim_mode_indicator, window, cx);
+            status_bar.add_right_item(mode_indicator, window, cx);
             status_bar.add_right_item(cursor_position, window, cx);
             status_bar.add_right_item(image_info, window, cx);
         });
@@ -6003,6 +6005,7 @@ mod tests {
                 "go_to_line",
                 "graph",
                 "heal",
+                "help",
                 "highlights_tree_view",
                 "hook",
                 "icon_theme_selector",
