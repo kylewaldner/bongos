@@ -1,3 +1,4 @@
+mod applied;
 mod base_keymap_setting;
 mod content_into_gpui;
 #[cfg(test)]
@@ -47,6 +48,7 @@ use std::{borrow::Cow, fmt, str};
 use util::asset_str;
 
 pub use ::settings_content::*;
+pub use applied::SettingsApplied;
 pub use base_keymap_setting::*;
 pub use content_into_gpui::IntoGpui;
 pub use editable_setting_control::*;
