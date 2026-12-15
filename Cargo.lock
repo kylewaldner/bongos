@@ -20901,6 +20901,7 @@ dependencies = [
  "any_vec",
  "anyhow",
  "async-recursion",
+ "bongos_buffers_model",
  "chrono",
  "client",
  "clock",

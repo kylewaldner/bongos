@@ -2026,6 +2026,14 @@ impl Pane {
             (active_item_id == Some(item.item_id()), path.is_none(), path)
         });
 
+        // Items the buffer layer keeps alive are only hidden: the pane drops
+        // its handle with no save prompt.
+        let hidden_item_ids = items_to_close
+            .iter()
+            .filter(|item| crate::buffers::should_hide(item.as_ref(), cx))
+            .map(|item| item.item_id())
+            .collect::<HashSet<_>>();
+
         let workspace = self.workspace.clone();
         let Some(project) = self.project.upgrade() else {
             return Task::ready(Ok(()));
@@ -2035,7 +2043,9 @@ impl Pane {
                 items_to_close
                     .iter()
                     .filter(|item| {
-                        item.is_dirty(cx) && !Self::skip_save_on_close(item.as_ref(), workspace, cx)
+                        !hidden_item_ids.contains(&item.item_id())
+                            && item.is_dirty(cx)
+                            && !Self::skip_save_on_close(item.as_ref(), workspace, cx)
                     })
                     .map(|item| item.boxed_clone())
                     .collect::<Vec<_>>()
@@ -2062,8 +2072,8 @@ impl Pane {
 
             for item_to_close in items_to_close {
                 let mut should_close = true;
-                let mut should_save = true;
-                if save_intent == SaveIntent::Close {
+                let mut should_save = !hidden_item_ids.contains(&item_to_close.item_id());
+                if should_save && save_intent == SaveIntent::Close {
                     workspace.update(cx, |workspace, cx| {
                         if Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx) {
                             should_save = false;
@@ -5190,11 +5200,16 @@ impl Render for DraggedTab {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, iter::zip, num::NonZero, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        iter::zip,
+        num::NonZero,
+        rc::Rc,
+    };
 
     use super::*;
     use crate::{
-        Member,
+        Member, ModeName,
         item::test::{TestItem, TestProjectItem},
     };
     use gpui::{
@@ -8678,6 +8693,234 @@ mod tests {
             assert!(!a.read(cx).is_dirty);
             assert!(!b.read(cx).is_dirty);
             assert!(!c.read(cx).is_dirty);
+        });
+    }
+
+    fn add_dirty_item(
+        pane: &Entity<Pane>,
+        label: &str,
+        id: u64,
+        cx: &mut VisualTestContext,
+    ) -> Box<Entity<TestItem>> {
+        let item = add_labeled_item(pane, label, true, cx);
+        let file_name = format!("{label}.txt");
+        item.update(cx, |item, cx| {
+            item.project_items
+                .push(TestProjectItem::new_dirty(id, &file_name, cx))
+        });
+        item
+    }
+
+    fn record_removed_items(
+        pane: &Entity<Pane>,
+        cx: &mut VisualTestContext,
+    ) -> (Rc<RefCell<Vec<EntityId>>>, gpui::Subscription) {
+        let removed = Rc::new(RefCell::new(Vec::new()));
+        let subscription = cx.update({
+            let removed = removed.clone();
+            |_, cx| {
+                cx.subscribe(pane, move |_, event: &Event, _| {
+                    if let Event::RemovedItem { item } = event {
+                        removed.borrow_mut().push(item.item_id());
+                    }
+                })
+            }
+        });
+        (removed, subscription)
+    }
+
+    fn set_counting_hide_hook(cx: &mut VisualTestContext) -> Rc<Cell<usize>> {
+        let calls = Rc::new(Cell::new(0));
+        cx.update({
+            let calls = calls.clone();
+            |_, cx| {
+                crate::buffers::set_hide_hook(
+                    move |_, _| {
+                        calls.set(calls.get() + 1);
+                        true
+                    },
+                    cx,
+                )
+            }
+        });
+        calls
+    }
+
+    #[gpui::test]
+    async fn test_hide_hook_unset_dirty_item_prompts_on_close(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        let item = add_dirty_item(&pane, "A", 1, cx);
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(item.item_id(), SaveIntent::Close, window, cx)
+        });
+        cx.executor().run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        close.await.unwrap();
+        assert_item_labels(&pane, ["A*^"], cx);
+    }
+
+    #[gpui::test]
+    async fn test_hide_hook_closes_dirty_item_without_prompt(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let calls = set_counting_hide_hook(cx);
+
+        let item = add_dirty_item(&pane, "A", 1, cx);
+        let kept_handle: Entity<TestItem> = (*item).clone();
+        let weak = kept_handle.downgrade();
+        drop(item);
+
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(kept_handle.item_id(), SaveIntent::Close, window, cx)
+        });
+        cx.executor().run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        close.await.unwrap();
+
+        assert_eq!(calls.get(), 1);
+        assert_item_labels(&pane, [], cx);
+        assert!(weak.upgrade().is_some());
+        kept_handle.read_with(cx, |item, _| {
+            assert!(item.is_dirty);
+            assert_eq!(item.save_count, 0);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_hide_hook_removed_item_event_fires(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let (removed, _subscription) = record_removed_items(&pane, cx);
+
+        let clean = add_labeled_item(&pane, "A", false, cx);
+        pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(clean.item_id(), SaveIntent::Close, window, cx)
+        })
+        .await
+        .unwrap();
+        assert_eq!(*removed.borrow(), vec![clean.item_id()]);
+
+        set_counting_hide_hook(cx);
+        let dirty = add_dirty_item(&pane, "B", 2, cx);
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(dirty.item_id(), SaveIntent::Close, window, cx)
+        });
+        cx.executor().run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        close.await.unwrap();
+        assert_eq!(*removed.borrow(), vec![clean.item_id(), dirty.item_id()]);
+    }
+
+    #[gpui::test]
+    async fn test_hide_hook_consulted_by_close_commands(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let calls = set_counting_hide_hook(cx);
+
+        add_dirty_item(&pane, "A", 1, cx);
+        add_dirty_item(&pane, "B", 2, cx);
+        add_dirty_item(&pane, "C", 3, cx);
+        let d = add_dirty_item(&pane, "D", 4, cx);
+        assert_item_labels(&pane, ["A^", "B^", "C^", "D*^"], cx);
+
+        // CloseActiveItem.
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_active_item(
+                &CloseActiveItem {
+                    save_intent: None,
+                    close_pinned: false,
+                },
+                window,
+                cx,
+            )
+        });
+        cx.executor().run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        close.await.unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_item_labels(&pane, ["A^", "B^", "C*^"], cx);
+        assert!(d.read_with(cx, |item, _| item.is_dirty));
+
+        // CloseOtherItems (formerly CloseInactiveItems).
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_other_items(
+                &CloseOtherItems {
+                    save_intent: None,
+                    close_pinned: false,
+                },
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.executor().run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        close.await.unwrap();
+        assert_eq!(calls.get(), 3);
+        assert_item_labels(&pane, ["C*^"], cx);
+
+        // The tab close button closes its item with `close_item_by_id`.
+        let c_id = pane.read_with(cx, |pane, _| pane.items[0].item_id());
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(c_id, SaveIntent::Close, window, cx)
+        });
+        cx.executor().run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        close.await.unwrap();
+        assert_eq!(calls.get(), 4);
+        assert_item_labels(&pane, [], cx);
+
+        // Clearing the hook restores the save prompt.
+        cx.update(|_, cx| crate::buffers::clear_hide_hook(cx));
+        let e = add_dirty_item(&pane, "E", 5, cx);
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(e.item_id(), SaveIntent::Close, window, cx)
+        });
+        cx.executor().run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        close.await.unwrap();
+        assert_eq!(calls.get(), 4);
+        assert_item_labels(&pane, ["E*^"], cx);
+    }
+
+    #[gpui::test]
+    async fn test_item_major_mode_defaults_to_none(cx: &mut TestAppContext) {
+        init_test(cx);
+        let item = cx.new(TestItem::new);
+        item.read_with(cx, |item, cx| {
+            assert_eq!(Item::major_mode(item, cx), None);
+            assert!(Item::minor_modes(item, cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_item_handle_major_mode_derives_from_type_name(cx: &mut TestAppContext) {
+        init_test(cx);
+        let item = cx.new(TestItem::new);
+        cx.update(|cx| {
+            let handle: &dyn ItemHandle = &item;
+            assert_eq!(handle.major_mode(cx), ModeName::new("test-item-mode"));
+            assert!(handle.minor_modes(cx).is_empty());
         });
     }
 
