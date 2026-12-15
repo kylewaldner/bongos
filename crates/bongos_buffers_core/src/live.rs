@@ -75,6 +75,11 @@ pub trait BufferKind {
     fn project_path(&self, _cx: &App) -> Option<ProjectPath> {
         None
     }
+    /// Loads the buffer's model again when it was released, before a view of it is made.
+    /// Returns the loading task, or `None` when the model is loaded already.
+    fn prepare_show(&self, _cx: &mut App) -> Option<Task<Result<()>>> {
+        None
+    }
 }
 
 /// The strong view the registry keeps of a buffer in one OS window.
@@ -548,6 +553,45 @@ pub fn show(
         });
         return;
     }
+    // A released model loads again first; the show runs once it has, or echoes why it cannot.
+    let loading = registry
+        .read(cx)
+        .entries
+        .get(&id)
+        .map(|entry| entry.kind.clone())
+        .and_then(|kind| Some((kind.prepare_show(cx)?, kind)));
+    if let Some((loading, kind)) = loading {
+        let workspace = workspace.downgrade();
+        let pane = pane.downgrade();
+        cx.spawn(async move |cx| {
+            let loaded = loading.await;
+            cx.update(|cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                match loaded {
+                    Ok(()) => {
+                        let Some(pane) = pane.upgrade() else {
+                            return;
+                        };
+                        window_handle
+                            .update(cx, |_, window, cx| show(id, &workspace, &pane, window, cx))
+                            .ok();
+                    }
+                    Err(error) => {
+                        let name = kind.name(cx);
+                        echo(
+                            &workspace,
+                            format!("Could not reload {name}: {error:#}"),
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+        return;
+    }
     let window_id = window_handle.window_id();
     let (kind, held, older) = {
         let this = registry.read(cx);
@@ -834,6 +878,47 @@ pub fn views_of(
         views.push((older.window, held.workspace.clone(), item));
     }
     views
+}
+
+/// Drops every view kept of buffer `id` while no pane shows any, so its kind may release its
+/// model. Returns false, dropping nothing, when the id is unknown, a kill of it is under way, or a
+/// pane still holds one of its views.
+pub fn release_views(id: BufferId, cx: &mut App) -> bool {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return false;
+    };
+    {
+        let this = registry.read(cx);
+        if this.killing.contains_key(&id) {
+            return false;
+        }
+        let Some(entry) = this.entries.get(&id) else {
+            return false;
+        };
+        let shown = entry.views.iter().any(|view| {
+            view.workspace.upgrade().is_some_and(|workspace| {
+                pane_showing(&workspace, view.pane.as_ref(), view.item.item_id(), cx).is_some()
+            })
+        });
+        if shown
+            || entry
+                .older_views
+                .iter()
+                .any(|older| older.item.upgrade().is_some())
+        {
+            return false;
+        }
+    }
+    let dropped = registry.update(cx, |this, cx| {
+        let entry = this.entries.get_mut(&id)?;
+        entry.older_views.clear();
+        let dropped = std::mem::take(&mut entry.views);
+        cx.emit(LiveBuffersEvent::Changed(id));
+        Some(dropped)
+    });
+    // The views are dropped here, after the registry update.
+    drop(dropped);
+    true
 }
 
 /// Installs the hook called, while `buffers.enabled` is on, with the workspace of a pane a
