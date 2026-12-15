@@ -44,6 +44,8 @@ async fn setup(cx: &mut TestAppContext) -> World {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 content.buffers.get_or_insert_default().enabled = Some(true);
+                // An emptied window would show `*scratch*`, which these tests do not look at.
+                content.scratch_buffers.get_or_insert_default().enabled = Some(false);
             });
         });
     });
