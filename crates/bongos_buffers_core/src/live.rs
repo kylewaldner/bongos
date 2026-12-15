@@ -150,6 +150,13 @@ struct WatchedPane {
     _subscription: Subscription,
 }
 
+/// A show asked for while its buffer was being killed, run once the kill has ended.
+struct PendingShow {
+    window: AnyWindowHandle,
+    workspace: WeakEntity<Workspace>,
+    pane: WeakEntity<Pane>,
+}
+
 /// The registry's state. Reach it with [`LiveBuffers::global`].
 pub struct LiveBuffers {
     entries: HashMap<BufferId, Entry>,
@@ -159,6 +166,8 @@ pub struct LiveBuffers {
     kill_handler: Option<KillHandler>,
     empty_window_fallback: Option<EmptyWindowFallback>,
     hook_installed: bool,
+    /// The buffers a kill is under way for, with the shows that wait for its result.
+    killing: HashMap<BufferId, Vec<PendingShow>>,
 }
 
 impl EventEmitter<LiveBuffersEvent> for LiveBuffers {}
@@ -263,6 +272,7 @@ pub fn init(cx: &mut App) {
         kill_handler: None,
         empty_window_fallback: None,
         hook_installed: false,
+        killing: HashMap::new(),
     });
     cx.set_global(GlobalLiveBuffers(registry));
     cx.on_window_closed(|cx, window_id| window_closed(window_id, cx))
@@ -491,6 +501,9 @@ fn pane_showing(
 /// holds an older view of it, which is activated and made the window's held view. A `Moves`
 /// buffer's view moves out of the other pane of this window, and views other windows show are
 /// hidden; a pane left without tabs goes to the empty window fallback.
+///
+/// A show of a buffer whose kill is under way (see [`begin_kill`]) waits for the kill's result:
+/// it runs once the kill ends, and then echoes [`NO_SUCH_BUFFER`] when the buffer was killed.
 pub fn show(
     id: BufferId,
     workspace: &Entity<Workspace>,
@@ -502,6 +515,19 @@ pub fn show(
         return;
     };
     let window_handle = window.window_handle();
+    if registry.read(cx).killing.contains_key(&id) {
+        let pending = PendingShow {
+            window: window_handle,
+            workspace: workspace.downgrade(),
+            pane: pane.downgrade(),
+        };
+        registry.update(cx, |this, _| {
+            if let Some(waiting) = this.killing.get_mut(&id) {
+                waiting.push(pending);
+            }
+        });
+        return;
+    }
     let window_id = window_handle.window_id();
     let (kind, held, older) = {
         let this = registry.read(cx);
@@ -711,6 +737,83 @@ pub fn kill_many(
             Task::ready(Ok(()))
         }
     }
+}
+
+/// Marks a kill of `id` as under way. Returns false, marking nothing, when the id is unknown or a
+/// kill of it is already under way: a second kill of the same buffer is then ignored. Shows of
+/// the buffer wait until [`end_kill`].
+pub fn begin_kill(id: BufferId, cx: &mut App) -> bool {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return false;
+    };
+    registry.update(cx, |this, _| {
+        if !this.entries.contains_key(&id) || this.killing.contains_key(&id) {
+            return false;
+        }
+        this.killing.insert(id, Vec::new());
+        true
+    })
+}
+
+/// Whether a kill of `id` is under way.
+pub fn is_killing(id: BufferId, cx: &App) -> bool {
+    LiveBuffers::global(cx).is_some_and(|registry| registry.read(cx).killing.contains_key(&id))
+}
+
+/// Ends the kill of `id` that [`begin_kill`] started, whether it killed the buffer or not. The
+/// shows that waited for it run once the current update ends.
+pub fn end_kill(id: BufferId, cx: &mut App) {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return;
+    };
+    let Some(waiting) = registry.update(cx, |this, _| this.killing.remove(&id)) else {
+        return;
+    };
+    if waiting.is_empty() {
+        return;
+    }
+    cx.defer(move |cx| {
+        for pending in waiting {
+            let (Some(workspace), Some(pane)) =
+                (pending.workspace.upgrade(), pending.pane.upgrade())
+            else {
+                continue;
+            };
+            pending
+                .window
+                .update(cx, |_, window, cx| show(id, &workspace, &pane, window, cx))
+                .ok();
+        }
+    });
+}
+
+/// Every view of buffer `id` a pane may show: the held views and the older views still alive,
+/// each with its OS window and the workspace of that window it was shown in.
+pub fn views_of(
+    id: BufferId,
+    cx: &App,
+) -> Vec<(AnyWindowHandle, WeakEntity<Workspace>, Box<dyn ItemHandle>)> {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return Vec::new();
+    };
+    let Some(entry) = registry.read(cx).entries.get(&id) else {
+        return Vec::new();
+    };
+    let mut views: Vec<_> = entry
+        .views
+        .iter()
+        .map(|view| (view.window, view.workspace.clone(), view.item.boxed_clone()))
+        .collect();
+    for older in &entry.older_views {
+        let (Some(item), Some(held)) = (
+            older.item.upgrade(),
+            entry.held_in(older.window.window_id()),
+        ) else {
+            continue;
+        };
+        views.push((older.window, held.workspace.clone(), item));
+    }
+    views
 }
 
 /// Installs the hook called, while `buffers.enabled` is on, with the workspace of a pane a

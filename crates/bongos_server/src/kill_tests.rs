@@ -7,13 +7,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bongos_buffers::actions::KillBuffer;
 use bongos_minibuffer::ReadKeyView;
 use bongos_server_model::WaitOutcome;
 use editor::Editor;
 use gpui::{
-    App, AppContext as _, Entity, Focusable as _, Subscription, TestAppContext, VisualTestContext,
+    App, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, Subscription,
+    TestAppContext, VisualTestContext,
 };
 use language::{Buffer, BufferEvent};
+use settings::SettingsStore;
 use util::path;
 use workspace::item::test::TestItem;
 use workspace::pane::Event as PaneEvent;
@@ -689,4 +692,33 @@ async fn test_save_reaches_the_file_before_any_tab_closes(cx: &mut TestAppContex
         "the file held the saved text when the tab closed"
     );
     assert_eq!(tabs_showing(&window, &buffer, cx), 0);
+}
+
+#[gpui::test]
+async fn test_kill_while_buffers_are_on_dispatches_kill_buffer(cx: &mut TestAppContext) {
+    let (app_state, _harness, _) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    edit(&buffer, cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+    let dispatched = Rc::new(Cell::new(0));
+    let count = dispatched.clone();
+    window.workspace.update(cx, |workspace, cx| {
+        workspace.register_action(move |_, _: &KillBuffer, _, _| count.set(count.get() + 1));
+        // Its listeners are bound when it renders next.
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    kill(&window, cx);
+
+    assert_eq!(dispatched.get(), 1);
+    assert_eq!(open_question(&window, cx), None, "this kill does not ask");
+    assert_eq!(tabs_showing(&window, &buffer, cx), 1);
 }

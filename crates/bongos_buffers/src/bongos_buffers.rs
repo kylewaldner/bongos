@@ -2,12 +2,13 @@
 //! actions and their commands, their settings, their palette visibility, the registry of live
 //! scratch buffers, their rows in the buffer switcher, saving one to a file, the notice that
 //! quitting discards their text, and the interface ([`api`]) other features use to put output in
-//! a named scratch buffer.
+//! a named scratch buffer. It also kills buffers of the live buffer registry ([`kill`]).
 
 pub mod actions;
 pub mod api;
 pub mod append;
 pub mod commands;
+pub mod kill;
 pub mod kinds;
 pub mod quit;
 pub mod registry;
@@ -26,7 +27,8 @@ use gpui::App;
 /// keeps them hidden from the command palette while `scratch_buffers.enabled` is false. Installs
 /// the scratch registry, which turns untitled editors into scratch buffers while the setting is
 /// on, adds the scratch buffers to the buffer switcher and logs the quit notice when the app
-/// quits. Call after `command_palette_hooks::init`.
+/// quits. Installs `buffer: kill buffer` as the live buffer registry's kill handler. Call after
+/// `command_palette_hooks::init` and `bongos_buffers_core::init`.
 pub fn init(cx: &mut App) {
     actions::init(cx);
     registry::init(cx);
@@ -34,5 +36,6 @@ pub fn init(cx: &mut App) {
     quit::init(cx);
     switcher::init(cx);
     side::init(cx);
+    kill::init(cx);
     kinds::file::init(cx);
 }
