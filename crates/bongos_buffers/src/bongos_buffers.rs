@@ -12,6 +12,7 @@ pub mod quit;
 pub mod registry;
 pub mod save;
 pub mod settings;
+pub mod side;
 pub mod switcher;
 
 pub use quit::{announce_quit, quit_notice};
@@ -31,4 +32,5 @@ pub fn init(cx: &mut App) {
     save::init(cx);
     quit::init(cx);
     switcher::init(cx);
+    side::init(cx);
 }
