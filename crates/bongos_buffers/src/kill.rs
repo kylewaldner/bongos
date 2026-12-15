@@ -5,10 +5,16 @@
 //! default), and a clean buffer asks nothing. Killing many buffers asks once per buffer, in order,
 //! and stops at the first cancel: only the buffers answered before it are killed.
 //!
+//! Each buffer is checked again just before its views close, as an edit or a process may have
+//! started since it was answered for. One that would now lose more than was answered for is asked
+//! about again, and a cancel then keeps it, so a buffer is never killed with changes nobody
+//! agreed to lose. A buffer answered with save is written first and checked the same way after.
+//!
 //! A killed buffer's views close in every pane of every OS window, without asking again. Each
 //! pane that showed it shows the most recent other buffer instead, preferring one its window does
 //! not show already, else `*scratch*`. The registry drops the buffer only once its kind has
-//! killed the model; a kind that fails to kill keeps its entry, hidden, and the error is echoed.
+//! killed the model; a kind that fails to kill, or that no open window can kill in, keeps its
+//! entry, hidden, and the error is echoed. A view that fails to close is echoed too.
 //!
 //! While `buffers.enabled` is off, `buffer: kill buffer` closes the active item, as
 //! `pane::CloseActiveItem`.
@@ -24,7 +30,6 @@ use gpui::{
     Action as _, AnyWindowHandle, App, AsyncApp, Context, Entity, EntityId, Task, WeakEntity,
     Window,
 };
-use util::ResultExt as _;
 use workspace::{CloseActiveItem, Pane, SaveIntent, Workspace, item::SaveOptions};
 
 use crate::actions::KillBuffer;
@@ -76,6 +81,22 @@ fn kind_of(id: BufferId, cx: &App) -> Option<Rc<dyn BufferKind>> {
     LiveBuffers::global(cx)?.read(cx).kind(id)
 }
 
+/// The name of buffer `id`, or `None` once its kind is gone.
+fn name_of(id: BufferId, cx: &App) -> Option<String> {
+    kind_of(id, cx).map(|kind| kind.name(cx).to_string())
+}
+
+/// Whether a buffer that checks `now` would lose more than what was answered for when it checked
+/// `answered`: unsaved changes it did not have then, or a live process it did not have then. A
+/// buffer whose changes were discarded may change further; their loss was agreed to.
+fn loses_more(answered: &KillCheck, now: &KillCheck) -> bool {
+    match now {
+        KillCheck::Clean => false,
+        KillCheck::Modified => *answered != KillCheck::Modified,
+        KillCheck::Live(_) => !matches!(answered, KillCheck::Live(_)),
+    }
+}
+
 /// Kills `ids`, asking first as each needs, in the window of `workspace`. Ids that are unknown or
 /// already being killed are ignored. The task ends once every answered buffer is killed or kept.
 pub fn kill_many(
@@ -118,7 +139,7 @@ async fn run(
             .filter_map(|id| Some((*id, kind_of(*id, cx)?.kill_check(cx))))
             .collect()
     });
-    let mut plan = KillPlan::for_buffers(checks);
+    let mut plan = KillPlan::for_buffers(checks.clone());
     while let Some((id, prompt)) = plan.next_question() {
         let answer = ask(id, prompt, workspace, window, cx).await;
         plan.answer(answer);
@@ -132,16 +153,56 @@ async fn run(
         }
     });
     for id in killed {
-        if !to_save.contains(&id) || save(id, window, cx).await {
-            kill_one(id, window, cx).await;
-        }
+        let answered = checks
+            .iter()
+            .find(|(checked, _)| *checked == id)
+            .map_or(KillCheck::Clean, |(_, check)| check.clone());
+        finish(id, answered, to_save.contains(&id), workspace, window, cx).await;
         cx.update(|cx| live::end_kill(id, cx));
     }
     Ok(())
 }
 
+/// Kills buffer `id`, answered for when it checked `answered`, saving it first when `save_first`.
+/// Checks it again just before its views close: a buffer that would now lose more than was
+/// answered for is asked about again, and a cancel keeps it.
+async fn finish(
+    id: BufferId,
+    mut answered: KillCheck,
+    mut save_first: bool,
+    workspace: &WeakEntity<Workspace>,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) {
+    loop {
+        if save_first {
+            if !save(id, window, cx).await {
+                return;
+            }
+            answered = KillCheck::Clean;
+            save_first = false;
+        }
+        let Some(now) = cx.update(|cx| Some(kind_of(id, cx)?.kill_check(cx))) else {
+            // Gone already: nothing is left to kill.
+            return;
+        };
+        if !loses_more(&answered, &now) {
+            // No await between the check and the first close, so nothing lands in between.
+            kill_one(id, &answered, window, cx).await;
+            return;
+        }
+        match ask(id, now.prompt(), workspace, window, cx).await {
+            Answer::Cancel => return,
+            Answer::Yes => save_first = now == KillCheck::Modified,
+            Answer::Discard => {}
+        }
+        answered = now;
+    }
+}
+
 /// Asks `prompt` about buffer `id` in `workspace` and waits for the answer. A question that ends
-/// without an answer, or cannot be asked, is a cancel.
+/// without an answer, or cannot be asked, is a cancel. A buffer gone before it is asked about has
+/// nothing left to lose and is not asked about: the answer is a discard.
 async fn ask(
     id: BufferId,
     prompt: KillPrompt,
@@ -149,12 +210,12 @@ async fn ask(
     window: AnyWindowHandle,
     cx: &mut AsyncApp,
 ) -> Answer {
+    let Some(name) = cx.update(|cx| name_of(id, cx)) else {
+        return Answer::Discard;
+    };
     let (answer_tx, answer_rx) = oneshot::channel();
     let workspace = workspace.clone();
     let asked = window.update(cx, move |_, window, cx| {
-        let name = kind_of(id, cx)
-            .map(|kind| kind.name(cx).to_string())
-            .unwrap_or_default();
         workspace.update(cx, |workspace, cx| match prompt {
             KillPrompt::None => {
                 answer_tx.send(Answer::Discard).ok();
@@ -210,12 +271,10 @@ fn echo_error(window: AnyWindowHandle, text: String, cx: &mut App) {
 }
 
 /// Saves buffer `id` through one of its views, the invoking window's first. Returns whether it
-/// saved and is clean now; otherwise echoes why it is kept.
+/// saved; otherwise echoes why it is kept. A buffer gone already is not saved.
 async fn save(id: BufferId, invoking: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
-    let (name, saving) = cx.update(|cx| {
-        let name = kind_of(id, cx)
-            .map(|kind| kind.name(cx).to_string())
-            .unwrap_or_default();
+    let Some((name, saving)) = cx.update(|cx| {
+        let name = name_of(id, cx)?;
         let views = live::views_of(id, cx);
         let view = views
             .iter()
@@ -232,51 +291,63 @@ async fn save(id: BufferId, invoking: AnyWindowHandle, cx: &mut AsyncApp) -> boo
                 })
                 .ok()
         });
-        (name, saving)
-    });
+        Some((name, saving))
+    }) else {
+        return false;
+    };
     let saved = match saving {
         Some(saving) => saving.await,
         None => Err(anyhow!("no view to save it from")),
     };
-    cx.update(|cx| {
-        if let Err(error) = saved {
-            echo_error(invoking, format!("Could not save {name}: {error:#}"), cx);
-            return false;
+    match saved {
+        Ok(()) => true,
+        Err(error) => {
+            cx.update(|cx| echo_error(invoking, format!("Could not save {name}: {error:#}"), cx));
+            false
         }
-        let modified =
-            kind_of(id, cx).is_some_and(|kind| kind.kill_check(cx) == KillCheck::Modified);
-        if modified {
-            echo_error(
-                invoking,
-                format!("{name} changed meanwhile; not killed"),
-                cx,
-            );
-        }
-        !modified
-    })
+    }
 }
 
-/// Closes every view of buffer `id`, then kills its model and drops it from the registry. A kind
-/// that fails to kill keeps the entry, hidden, and the error is echoed.
-async fn kill_one(id: BufferId, invoking: AnyWindowHandle, cx: &mut AsyncApp) {
-    let closing = cx.update(|cx| close_everywhere(id, cx));
+/// Closes every view of buffer `id`, then kills its model and drops it from the registry. A
+/// buffer that would lose more than `answered` once its views are closed, or that no open window
+/// can kill in, or whose kind fails to kill, keeps its entry, hidden, and the reason is echoed.
+async fn kill_one(
+    id: BufferId,
+    answered: &KillCheck,
+    invoking: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) {
+    let Some((name, closing)) = cx.update(|cx| Some((name_of(id, cx)?, close_everywhere(id, cx))))
+    else {
+        return;
+    };
     for close in closing {
-        close.await.log_err();
+        if let Err(error) = close.await {
+            cx.update(|cx| echo_error(invoking, format!("Could not close {name}: {error:#}"), cx));
+        }
     }
-    let (name, killing) = cx.update(|cx| {
-        let Some(kind) = kind_of(id, cx) else {
-            return (String::new(), None);
+    let killing = cx.update(|cx| {
+        // Gone already: nothing is left to kill.
+        let kind = kind_of(id, cx)?;
+        // Checked again: an edit may have landed while the views closed.
+        let failure = if loses_more(answered, &kind.kill_check(cx)) {
+            format!("{name} changed meanwhile; not killed")
+        } else {
+            // The kind kills in the invoking window, or in any open one when that has closed.
+            let killing = std::iter::once(invoking)
+                .chain(cx.windows())
+                .find_map(|window| {
+                    window
+                        .update(cx, |_, window, cx| kind.kill(window, cx))
+                        .ok()
+                });
+            match killing {
+                Some(killing) => return Some(killing),
+                None => format!("Could not kill {name}: no open window to kill it in"),
+            }
         };
-        let name = kind.name(cx).to_string();
-        // The kind kills in the invoking window, or in any open one when that has closed.
-        let killing = std::iter::once(invoking)
-            .chain(cx.windows())
-            .find_map(|window| {
-                window
-                    .update(cx, |_, window, cx| kind.kill(window, cx))
-                    .ok()
-            });
-        (name, killing)
+        echo_error(invoking, failure, cx);
+        None
     });
     let Some(killing) = killing else {
         return;
