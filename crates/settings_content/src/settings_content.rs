@@ -1847,7 +1847,7 @@ pub struct SetupSettingsContent {
 pub struct SettingsEditorSettingsContent {
     /// Whether the settings editor can be opened.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
 }
 
