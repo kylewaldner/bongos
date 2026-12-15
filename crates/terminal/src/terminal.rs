@@ -993,6 +993,8 @@ impl TerminalBuilder {
             input_log: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             simulated_running_process: false,
+            #[cfg(any(test, feature = "test-support"))]
+            shutdowns: 0,
         };
 
         TerminalBuilder {
@@ -1223,6 +1225,8 @@ impl TerminalBuilder {
                 input_log: Vec::new(),
                 #[cfg(any(test, feature = "test-support"))]
                 simulated_running_process: false,
+                #[cfg(any(test, feature = "test-support"))]
+                shutdowns: 0,
             };
 
             if !activation_script.is_empty() && no_task {
@@ -1394,6 +1398,9 @@ pub struct Terminal {
     input_log: Vec<Vec<u8>>,
     #[cfg(any(test, feature = "test-support"))]
     simulated_running_process: bool,
+    /// How many times [`Terminal::shut_down`] ran.
+    #[cfg(any(test, feature = "test-support"))]
+    shutdowns: usize,
 }
 
 struct CopyTemplate {
@@ -2951,8 +2958,32 @@ fn task_summary(task: &TaskState, exit_status: Option<ExitStatus>) -> (bool, Str
     (success, task_line, command_line)
 }
 
-impl Drop for Terminal {
-    fn drop(&mut self) {
+impl Terminal {
+    /// Ends the terminal's process now, as dropping the terminal does, while views may still
+    /// hold the model: they show it exited and it reports no running process. Safe to call more
+    /// than once and on a display-only terminal.
+    pub fn shut_down(&mut self, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.shutdowns += 1;
+            self.simulated_running_process = false;
+        }
+        self.terminate_pty();
+        if !self.process_exited {
+            self.process_exited = true;
+            cx.notify();
+        }
+    }
+
+    /// How many times [`Terminal::shut_down`] ran.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shutdown_count(&self) -> usize {
+        self.shutdowns
+    }
+
+    /// Shuts the pty down and terminates its child, then kills the child shortly after, leaving
+    /// the terminal display-only. Does nothing when it is display-only already.
+    fn terminate_pty(&mut self) {
         if let TerminalType::Pty { pty_tx, info } =
             std::mem::replace(&mut self.terminal_type, TerminalType::DisplayOnly)
         {
@@ -2967,6 +2998,12 @@ impl Drop for Terminal {
                 })
                 .detach();
         }
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.terminate_pty();
     }
 }
 

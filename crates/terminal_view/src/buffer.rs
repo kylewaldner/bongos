@@ -1,7 +1,8 @@
 //! Terminal buffers: a terminal is an entry of the live buffer registry, which owns its
 //! [`Terminal`] model. Views are [`TerminalView`]s made over that model, so output, bells, title
 //! changes and the process exit arrive while no view exists and show in a view made later.
-//! Killing the buffer drops the model, and dropping the model ends its process.
+//! Killing the buffer ends its process, even while a view outside the registry's reach still
+//! holds the model.
 
 use std::rc::Rc;
 
@@ -102,9 +103,14 @@ impl BufferKind for TerminalBuffer {
         }
     }
 
-    fn kill(&self, _window: &mut Window, _cx: &mut App) -> Task<Result<()>> {
-        // The registry drops this model with the entry and the kill closes the views, which
-        // drops the terminal; its `Drop` ends the process.
+    fn kill(&self, _window: &mut Window, cx: &mut App) -> Task<Result<()>> {
+        // A view the kill does not close (one dragged into the terminal dock) still holds the
+        // terminal, so dropping it would not end the process: end it here, and ask any such
+        // view to close. A view that stays shows the terminal exited.
+        self.terminal.update(cx, |terminal, cx| {
+            terminal.shut_down(cx);
+            cx.emit(terminal::Event::CloseTerminal);
+        });
         Task::ready(Ok(()))
     }
 

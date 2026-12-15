@@ -302,3 +302,37 @@ async fn killing_a_terminal_buffer_drops_the_terminal(cx: &mut TestAppContext) {
     );
     assert!(weak.upgrade().is_none(), "the terminal is dropped");
 }
+
+#[gpui::test]
+async fn killing_a_terminal_buffer_ends_a_terminal_a_stray_view_holds(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let (id, kind, terminal) = world.register();
+    terminal.update(&mut world.cx, |terminal, _| terminal.simulate_running_process());
+    let weak = terminal.downgrade();
+    drop(terminal);
+    // A view the registry does not track, as one dragged into the terminal dock.
+    let workspace = world.workspace.clone();
+    let stray = world
+        .cx
+        .update(|window, cx| kind.new_view(&workspace, window, cx))
+        .and_then(|item| item.downcast::<TerminalView>())
+        .expect("the buffer makes a terminal view");
+    assert_eq!(
+        world.cx.update(|_, cx| kind.kill_check(cx)),
+        KillCheck::Live(crate::buffer::RUNNING_PROCESS_REASON.to_string())
+    );
+
+    let kill = world.cx.update(|window, cx| kind.kill(window, cx));
+    kill.await.expect("the kill succeeds");
+    drop(kind);
+    assert!(world.cx.update(|_, cx| live::remove(id, cx)));
+    world.cx.run_until_parked();
+
+    let terminal = weak.upgrade().expect("the stray view keeps the terminal");
+    terminal.read_with(&world.cx, |terminal, _| {
+        assert_eq!(terminal.shutdown_count(), 1, "the kill ends the terminal");
+        assert!(!terminal.has_running_process());
+    });
+    assert!(stray.read_with(&world.cx, |view, cx| view.has_exited(cx)));
+    assert_eq!(world.row_count(), 0);
+}
