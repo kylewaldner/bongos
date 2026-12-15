@@ -14,6 +14,10 @@
 # compiled again. The implementor jobs build incrementally, which sccache cannot cache, and do not use it. sccache is
 # turned on after the rust-cache step: rust-cache hashes every RUST* variable into its key.
 #
+# The warm-perf-test job, in parallel, builds a third cache the same way: an sccache snapshot of the finish job's perf
+# gate compile (the perf set with the perf-test cargo profile, about 1.5 GB), saved under
+# sccache-perf-test-unified-ubuntu-24.04-<run id>-<attempt> and restored only by the finish and release-fix jobs.
+#
 # Every job that restores this cache must set the same CARGO_*, RUST* and BONGOS_* values as this workflow before its
 # cache step (rust-cache hashes them into the key), and no CARGO_TERM_COLOR (color is passed as --color never instead).
 # The environment of the build is what script/bongos/env.sh sets, written to GITHUB_ENV before the cache step, so
@@ -264,13 +268,15 @@ jobs:
           du -sm "$CARGO_TARGET_DIR"/* "$CARGO_HOME" 2>/dev/null || true
           df -h / /mnt
 
-  # The repository's cache limit is 10 GB. A dependency cache is about 2.1 GiB (2.27 GB), a dev snapshot about 1 GiB and
-  # a perf-test snapshot about PERFSIZE, and a new dependency cache is saved on every Cargo.lock change, so the old ones
-  # are deleted here instead of waiting for the limit to evict whatever was used least recently: the newest two of each
-  # kind stay (the current one and the one a job that started before the newest save may still be restoring). Only
-  # main's caches count (--ref), and this is a job of its own so that it runs after rust-cache's post step has saved
-  # this run's dependency cache. It waits for both warm jobs, and runs when the dev one passed even if the perf-test
-  # one failed (keeping the newest two never deletes the snapshot jobs restore when no new one was saved).
+  # The repository's cache limit is 10 GB. A dependency cache is about 2.27 GB, a dev snapshot about 1.12 GB and a
+  # perf-test snapshot about 1.49 GB, and a new dependency cache is saved on every Cargo.lock change, so the old ones
+  # are deleted here instead of waiting for the limit to evict whatever was used least recently. The newest two
+  # dependency caches and dev snapshots stay (the current one and the one a job that started before the newest save
+  # may still be restoring), but only the newest perf-test snapshot: two of each would be 9.8 GB, with no room left,
+  # and one is 8.3 GB. A finish job that loses the race with the delete only finds no snapshot and compiles the perf
+  # set cold, as it did before. Only main's caches count (--ref), and this is a job of its own so that it runs after
+  # rust-cache's post step has saved this run's dependency cache. It waits for both warm jobs, and runs when the dev one
+  # passed even if the perf-test one failed (a run that saved nothing new leaves the newest snapshot in place).
   prune:
     name: prune-old-caches
     needs: [warm, warm-perf-test]
@@ -280,14 +286,16 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Delete the old snapshots and dependency caches (all but the newest two of each)
+      - name: Delete the old snapshots and dependency caches (all but the newest two, the newest perf-test one)
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for prefix in sccache-dev-unified-ubuntu-24.04- sccache-perf-test-unified-ubuntu-24.04- v0-rust-dev-unified-ubuntu-24.04-; do
-            ids=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$prefix" --sort created_at --order desc --limit 100 --json id --jq '.[2:][].id')
+          # prefix:how many of the newest stay
+          for kind in sccache-dev-unified-ubuntu-24.04-:2 sccache-perf-test-unified-ubuntu-24.04-:1 v0-rust-dev-unified-ubuntu-24.04-:2; do
+            prefix=${kind%:*} keep=${kind##*:}
+            ids=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$prefix" --sort created_at --order desc --limit 100 --json id --jq ".[$keep:][].id")
             for id in $ids; do
               gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
             done

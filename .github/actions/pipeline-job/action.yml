@@ -334,7 +334,8 @@ runs:
 
     # The jobs that run the perf gate's optimized compile (finish, and release fix's perf judge) also restore cache-warm's
     # perf-test snapshot, into the same directory: its entries are keyed by the perf-test flags, so they sit beside the
-    # dev entries without replacing any. Only these kinds download it; it is about PERFSIZE.
+    # dev entries without replacing any. Only these kinds download it (about 1.5 GB). The Final step's statistics count
+    # the hits of both snapshots together.
     - name: Restore the perf-test sccache snapshot
       id: sccache_perf_snapshot
       if: steps.settings.outputs.build == 'true' && env.JOB_INCREMENTAL == '0' && (inputs.kind == 'finish' || inputs.kind == 'release_fix')
