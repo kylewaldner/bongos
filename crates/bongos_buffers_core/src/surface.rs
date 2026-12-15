@@ -13,7 +13,7 @@
 use std::{
     any::{Any, TypeId},
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -22,13 +22,13 @@ use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRul
 use db::sqlez::statement::Statement;
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Global, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity,
-    Window, div,
+    Global, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
+    WeakEntity, Window, div,
 };
 use project::Project;
 use settings::SettingsStore;
 use workspace::{
-    ItemId, Workspace, WorkspaceId,
+    ItemId, Pane, Workspace, WorkspaceId,
     buffers::SurfaceHook,
     item::{Item, ItemHandle, SerializableItem},
 };
@@ -58,7 +58,8 @@ pub enum SurfaceSize {
 pub type SurfaceConstructor<V> =
     Rc<dyn Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> Option<Entity<V>>>;
 
-/// Called with true when a surface is shown in a pane and with false when it leaves it.
+/// Called with true when a surface becomes the active item of a pane and with false when it
+/// stops being it.
 pub type OnActive<V> = Rc<dyn Fn(&mut V, bool, &mut Window, &mut Context<V>)>;
 
 /// Shows surface buffer `id` of `workspace` on `side`, taking `size`.
@@ -112,6 +113,8 @@ pub struct SurfaceItem<V> {
     buffer: Option<BufferId>,
     on_active: Option<OnActive<V>>,
     active: bool,
+    /// The pane holding the item, watched for the item becoming its active item.
+    pane: Option<(EntityId, Subscription)>,
 }
 
 impl<V: 'static> SurfaceItem<V> {
@@ -130,6 +133,7 @@ impl<V: 'static> SurfaceItem<V> {
             buffer,
             on_active,
             active: false,
+            pane: None,
         }
     }
 
@@ -162,6 +166,29 @@ impl<V: 'static> SurfaceItem<V> {
         if let Some(on_active) = self.on_active.clone() {
             self.view
                 .update(cx, |view, cx| on_active(view, active, window, cx));
+        }
+    }
+
+    /// Watches `pane`, which holds the item: the view is told it is shown whenever the item is
+    /// the pane's active item. Leaving that place is told through `Item::deactivated`.
+    fn watch_pane(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane.as_ref().map(|(id, _)| *id) != Some(pane.entity_id()) {
+            let subscription = cx.subscribe_in(pane, window, |this, pane, _, window, cx| {
+                this.follow_pane(pane, window, cx)
+            });
+            self.pane = Some((pane.entity_id(), subscription));
+        }
+        self.follow_pane(pane, window, cx);
+    }
+
+    fn follow_pane(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        let item_id = cx.entity_id();
+        let pane = pane.read(cx);
+        if pane.items().any(|item| item.item_id() == item_id) {
+            let active = pane
+                .active_item()
+                .is_some_and(|item| item.item_id() == item_id);
+            self.set_active(active, window, cx);
         }
     }
 }
@@ -205,34 +232,36 @@ impl<V: Render + Focusable> Item for SurfaceItem<V> {
         self.set_active(false, window, cx);
     }
 
-    // A restored item is not yet a view of its buffer: adopt it once its pane holds it.
+    // Once its pane holds it, the item watches that pane to tell the view when it is shown, and
+    // a restored item, not yet a view of its buffer, is adopted.
     fn added_to_workspace(
         &mut self,
         workspace: &mut Workspace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.buffer else {
-            return;
-        };
+        let buffer = self.buffer;
         let workspace = workspace.weak_handle();
         let item = cx.entity();
         window.defer(cx, move |window, cx| {
-            if live::id_for_item(&item, cx).is_some() {
-                return;
-            }
             let Some(workspace) = workspace.upgrade() else {
                 return;
             };
-            let pane = workspace
+            let Some(pane) = workspace
                 .read(cx)
                 .panes()
                 .iter()
                 .find(|pane| pane.read(cx).items().any(|i| i.item_id() == item.item_id()))
-                .cloned();
-            if let Some(pane) = pane {
-                live::adopt_view(id, &workspace, &pane, Box::new(item), window, cx);
+                .cloned()
+            else {
+                return;
+            };
+            if let Some(id) = buffer
+                && live::id_for_item(&item, cx).is_none()
+            {
+                live::adopt_view(id, &workspace, &pane, Box::new(item.clone()), window, cx);
             }
+            item.update(cx, |item, cx| item.watch_pane(&pane, window, cx));
         });
     }
 }
@@ -476,6 +505,8 @@ struct Made {
 struct Surfaces {
     registered: HashMap<TypeId, Registered>,
     made: HashMap<(EntityId, TypeId), Made>,
+    /// The workspaces whose release drops their entries of `made`.
+    watched: HashSet<EntityId>,
     side_handler: Option<SideHandler>,
     hooks_installed: bool,
 }
@@ -538,7 +569,11 @@ pub fn register_surface<V: Render + Focusable>(spec: SurfaceSpec<V>, cx: &mut Ap
 
 /// Makes one hidden surface buffer in `workspace` for every registered type that has none yet.
 /// A surface killed in the workspace is not made again; only showing it does that.
+/// Does nothing while `buffers.enabled` is off.
 pub fn create_hidden(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    if !live::enabled(cx) {
+        return;
+    }
     let creators: Vec<fn(&Entity<Workspace>, &mut Window, &mut App)> = cx
         .try_global::<Surfaces>()
         .map(|surfaces| {
@@ -610,11 +645,39 @@ fn make<V: Render + Focusable>(
     let id = live::register(kind, None, cx)?;
     buffer.id.set(Some(id));
     let any: Rc<dyn Any> = buffer.clone();
-    cx.default_global::<Surfaces>().made.insert(
-        (workspace.entity_id(), TypeId::of::<V>()),
-        Made { id, buffer: any },
-    );
+    let workspace_id = workspace.entity_id();
+    let surfaces = cx.default_global::<Surfaces>();
+    surfaces
+        .made
+        .insert((workspace_id, TypeId::of::<V>()), Made { id, buffer: any });
+    if surfaces.watched.insert(workspace_id) {
+        cx.observe_release(workspace, move |_, cx| forget_workspace(workspace_id, cx))
+            .detach();
+    }
     Some((id, buffer))
+}
+
+/// Drops the surface buffers of a released workspace, with the views they hold.
+fn forget_workspace(workspace: EntityId, cx: &mut App) {
+    if !cx.has_global::<Surfaces>() {
+        return;
+    }
+    let surfaces = cx.global_mut::<Surfaces>();
+    surfaces.watched.remove(&workspace);
+    let keys: Vec<_> = surfaces
+        .made
+        .keys()
+        .filter(|(owner, _)| *owner == workspace)
+        .copied()
+        .collect();
+    let made: Vec<Made> = keys
+        .iter()
+        .filter_map(|key| surfaces.made.remove(key))
+        .collect();
+    for made in &made {
+        live::remove(made.id, cx);
+    }
+    drop(made);
 }
 
 /// The workspace's surface buffer of type `V`, made again when it was killed.

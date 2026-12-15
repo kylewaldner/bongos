@@ -363,10 +363,18 @@ async fn surface_finds_a_hidden_surface_only_while_enabled(cx: &mut TestAppConte
     init_test(cx);
     let (window, workspace) = open_window(cx).await;
     let made = register_panel(cx);
+
+    // Off: `create_hidden` makes nothing.
+    create_hidden(&workspace, window, cx);
+    assert_eq!(made.get(), 0);
+    assert!(surface_rows(cx).is_empty());
+
+    set_enabled(cx, true);
     create_hidden(&workspace, window, cx);
     assert_eq!(made.get(), 1);
 
     // Off: no hook, so the docks are read and hold no panel.
+    set_enabled(cx, false);
     assert_eq!(find_panel(&workspace, cx), None);
 
     set_enabled(cx, true);
@@ -522,10 +530,74 @@ async fn set_active_is_forwarded_on_show_and_hide(cx: &mut TestAppContext) {
     show_panel(&workspace, false, window, cx);
     assert_eq!(active(&view, cx), vec![true, false, true]);
 
+    // Another tab in front of it hides it, and switching back shows it.
+    let other_view = cx.new(|cx| Other {
+        focus_handle: cx.focus_handle(),
+    });
+    let other = cx.new(|_| {
+        SurfaceItem::new(
+            other_view,
+            "Other".into(),
+            ModeName::new("other-mode"),
+            None,
+            None,
+        )
+    });
+    in_window(cx, window, |window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(other), true, true, None, window, cx)
+        })
+    });
+    assert_eq!(active(&view, cx), vec![true, false, true, false]);
+    in_window(cx, window, |window, cx| {
+        pane.update(cx, |pane, cx| pane.activate_item(0, true, true, window, cx))
+    });
+    assert_eq!(active(&view, cx), vec![true, false, true, false, true]);
+
+    // Shown again through the registry, as the buffer switcher does.
+    in_window(cx, window, |window, cx| {
+        pane.update(cx, |pane, cx| pane.activate_item(1, true, true, window, cx))
+    });
+    let id = panel_buffer(&workspace, cx).expect("the panel has a buffer");
+    in_window(cx, window, |window, cx| {
+        live::show(id, &workspace, &pane, window, cx)
+    });
+    assert_eq!(
+        active(&view, cx),
+        vec![true, false, true, false, true, false, true]
+    );
+
     // A hide from the registry is forwarded too.
     let item = pane_items(&pane, cx).remove(0);
     in_window(cx, window, |window, cx| {
         live::hide(item.as_ref(), window, cx)
     });
-    assert_eq!(active(&view, cx), vec![true, false, true, false]);
+    assert_eq!(
+        active(&view, cx),
+        vec![true, false, true, false, true, false, true, false]
+    );
+}
+
+#[gpui::test]
+async fn a_released_workspace_drops_its_surface_buffers(cx: &mut TestAppContext) {
+    init_test(cx);
+    set_enabled(cx, true);
+    register_panel(cx);
+    let (window_1, workspace_1) = open_window(cx).await;
+    let (window_2, workspace_2) = open_window(cx).await;
+    create_hidden(&workspace_1, window_1, cx);
+    create_hidden(&workspace_2, window_2, cx);
+    let view = find_panel(&workspace_1, cx)
+        .expect("the hidden panel is found")
+        .downgrade();
+    assert_eq!(surface_rows(cx).len(), 2);
+
+    drop(workspace_1);
+    cx.update_window(window_1, |_, window, _| window.remove_window())
+        .expect("the window is open");
+    cx.run_until_parked();
+
+    assert_eq!(surface_rows(cx), vec![("Panel".to_string(), 0)]);
+    assert!(view.upgrade().is_none());
+    assert!(find_panel(&workspace_2, cx).is_some());
 }
