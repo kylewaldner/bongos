@@ -51,10 +51,10 @@ pub use record::{
     is_record_file_name, parse_record, read_record, record_path, serialize_record, timestamp_utc,
     update_record, write_record,
 };
-pub use shipped::{SHIPPED_TYPES, ShippedType};
+pub use shipped::{HIDDEN_TYPES, PUBLISH_TYPE, SHIPPED_TYPES, ShippedType};
 pub use types::{
-    AgentOverrides, ResolvedSkill, ResolvedType, SKILLS_DIR, TypeConfig, parse_type_config,
-    resolve, seed,
+    AgentOverrides, ResolvedSkill, ResolvedType, SKILLS_DIR, TypeConfig, find_skill,
+    parse_type_config, resolve, seed,
 };
 
 #[cfg(test)]

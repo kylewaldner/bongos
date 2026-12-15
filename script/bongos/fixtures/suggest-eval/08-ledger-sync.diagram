@@ -1,0 +1,159 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "SyncJob",
+      "bongos": {
+        "kind": "function"
+      }
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 320,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "BankClient",
+      "bongos": {
+        "kind": "external"
+      }
+    },
+    {
+      "id": "n3",
+      "type": "text",
+      "x": 640,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "StatementParser",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n4",
+      "type": "text",
+      "x": 0,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "Reconciler",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n5",
+      "type": "text",
+      "x": 320,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "LedgerStore",
+      "bongos": {
+        "kind": "db"
+      }
+    },
+    {
+      "id": "n6",
+      "type": "text",
+      "x": 640,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "MismatchQueue",
+      "bongos": {
+        "kind": "queue"
+      }
+    },
+    {
+      "id": "n7",
+      "type": "text",
+      "x": 0,
+      "y": 400,
+      "width": 240,
+      "height": 96,
+      "text": "ReviewUi",
+      "bongos": {
+        "kind": "service"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "fetch statements",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e2",
+      "fromNode": "n2",
+      "toNode": "n3",
+      "label": "raw files",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e3",
+      "fromNode": "n3",
+      "toNode": "n4",
+      "label": "entries",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e4",
+      "fromNode": "n4",
+      "toNode": "n5",
+      "label": "post",
+      "bongos": {
+        "style": "data"
+      }
+    },
+    {
+      "id": "e5",
+      "fromNode": "n4",
+      "toNode": "n6",
+      "label": "mismatch",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e6",
+      "fromNode": "n6",
+      "toNode": "n7",
+      "label": "review",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e7",
+      "fromNode": "n1",
+      "toNode": "n4",
+      "label": "uses",
+      "bongos": {
+        "style": "call"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Ledger sync",
+    "kind": "review",
+    "direction": "right"
+  }
+}

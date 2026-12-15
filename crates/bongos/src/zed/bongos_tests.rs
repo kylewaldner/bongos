@@ -73,8 +73,8 @@ const REMOVED_WORDS: &[&str] = &[
     "releasenotes",
 ];
 
-// `zed::Extensions` and `zed::ReloadExtensions` stay on purpose: local extensions (installed and
-// dev) remain usable, and nothing is fetched from the gallery, which is gone.
+// `bongos::Extensions` and `bongos::ReloadExtensions` stay on purpose: local extensions (installed
+// and dev) remain usable, and nothing is fetched from the gallery, which is gone.
 /// Actions that must survive: the core editor and workspace surface.
 const KEPT_ACTIONS: &[&str] = &[
     "editor::Copy",
@@ -85,9 +85,77 @@ const KEPT_ACTIONS: &[&str] = &[
     "workspace::ToggleLeftDock",
     "command_palette::Toggle",
     "file_finder::Toggle",
-    "zed::OpenSettings",
-    "zed::Extensions",
-    "zed::ReloadExtensions",
+    "bongos::OpenSettings",
+    "bongos::Extensions",
+    "bongos::ReloadExtensions",
+];
+
+/// Names removed by the Zed leftovers removal, one slice per removal step. An entry ending in `::` is a
+/// namespace: every action in it is removed. Each step fills only its own slice.
+const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
+    // Step 3: the three bongos themes.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 4: the icon theme choice.
+    &["icon_theme_selector::"],
+    // Step 5: the icon theme setting and its readers.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 6: Import Zed Settings.
+    &["bongos::ImportZedSettings"],
+    // Step 7: the remote ways in from the app and command line.
+    &["remote_debug::"],
+    // Step 8: recent projects trimmed to local projects.
+    &["projects::OpenRemote", "projects::OpenDevContainer"],
+    // Step 9: the callers of the remote connection crates.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 10: the remote connection and remote server crates.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 11: the Jupyter REPL crate and its commands.
+    &["repl::", "notebook::"],
+    // Step 12: the jupyter and repl settings.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 13: Zed documentation links in the app crate and starter files.
+    &["zed::OpenDocs"],
+    // Step 14: Zed links and buttons in the theme selector, debugger panel and Python banner.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 15: Zed links in workspace, editor, client, settings, project, release channel and remote.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 16: the extension marketplace buttons.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 17: dead settings rows.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 18: settings keys of removed features.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 19: dead commands.
+    &[
+        "workspace::OpenComponentPreview",
+        "dev::OpenUrlPrompt",
+        "journal::",
+    ],
+    // Step 20: the zed action namespace renamed to bongos.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 21: what other programs see.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 22: the keyring label.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 23: Zed in the font aliases, edit prediction line and create-skill skill.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 24: Zed in log messages and other remaining text.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
 ];
 
 #[gpui::test]
@@ -102,6 +170,15 @@ async fn available_actions(cx: &mut TestAppContext) {
             let flat = name.replace('_', "").to_lowercase();
             if REMOVED_NAMESPACES.contains(&namespace)
                 || REMOVED_ACTIONS.contains(name)
+                || REMOVED_BY_ZED_LEFTOVERS
+                    .iter()
+                    .flat_map(|slice| slice.iter())
+                    .any(|removed| match removed.strip_suffix("::") {
+                        Some(removed_namespace) => {
+                            namespace == removed_namespace || name.starts_with(removed)
+                        }
+                        None => name == removed,
+                    })
                 || REMOVED_WORDS.iter().any(|word| flat.contains(word))
             {
                 offenders.push(*name);
@@ -116,6 +193,192 @@ async fn available_actions(cx: &mut TestAppContext) {
             assert!(names.contains(kept), "kept action is missing: {kept}");
         }
     });
+}
+
+/// No removed name resolves, directly or through the namespace alias that builds `bongos::X` for an
+/// unregistered `zed::X`.
+#[gpui::test]
+async fn removed_names_do_not_resolve_through_the_namespace_alias(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let exact_names = REMOVED_ACTIONS
+            .iter()
+            .chain(
+                REMOVED_BY_ZED_LEFTOVERS
+                    .iter()
+                    .flat_map(|slice| slice.iter()),
+            )
+            .filter(|name| !name.ends_with("::"));
+        for name in exact_names {
+            match cx.build_action(name, None) {
+                Err(gpui::ActionBuildError::NotFound { .. }) => {}
+                Err(error) => panic!("removed action {name} resolves: {error}"),
+                Ok(action) => panic!("removed action {name} resolves to {}", action.name()),
+            }
+        }
+    });
+}
+
+/// Every action of the `bongos` namespace is also reached by its old `zed::` name, with no
+/// deprecation entry, and the old name builds the same action.
+#[gpui::test]
+async fn old_namespace_names_build_bongos_actions(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let action = cx
+            .build_action("zed::OpenSettings", None)
+            .expect("zed::OpenSettings resolves through the alias");
+        assert!(action.partial_eq(&zed_actions::OpenSettings));
+        assert_eq!(action.name(), "bongos::OpenSettings");
+        assert!(
+            cx.build_action("zed::Quit", None)
+                .unwrap()
+                .partial_eq(&zed_actions::Quit)
+        );
+
+        let names: Vec<&str> = cx.all_action_names().to_vec();
+        for name in names.iter().filter(|name| name.starts_with("bongos::")) {
+            let old = name.replacen("bongos::", "zed::", 1);
+            assert!(!names.contains(&old.as_str()), "{old} is registered");
+            assert!(
+                !cx.deprecated_actions_to_preferred_actions()
+                    .contains_key(old.as_str()),
+                "{old} is a deprecated alias"
+            );
+            match (cx.build_action(name, None), cx.build_action(&old, None)) {
+                (Ok(current), Ok(aliased)) => {
+                    assert!(aliased.partial_eq(current.as_ref()), "{old}");
+                    assert_eq!(aliased.name(), *name);
+                }
+                (Err(gpui::ActionBuildError::BuildError { .. }), Err(error)) => assert!(
+                    matches!(error, gpui::ActionBuildError::BuildError { .. }),
+                    "{old}: {error}"
+                ),
+                (current, aliased) => panic!(
+                    "{name} and {old} differ: {:?} / {:?}",
+                    current.map(|action| action.name()),
+                    aliased.map(|action| action.name())
+                ),
+            }
+        }
+    });
+}
+
+/// M-x lists no `zed:` command: the only names left in the `zed` namespace are gpui's built-in
+/// `NoAction` and `Unbind`.
+#[gpui::test]
+async fn no_command_is_in_the_zed_namespace(cx: &mut TestAppContext) {
+    use gpui::Action as _;
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let builtin = [gpui::NoAction.name(), gpui::Unbind::name_for_type()];
+        let zed_names: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .copied()
+            .filter(|name| {
+                name.starts_with("zed::")
+                    || command_palette::humanize_action_name(name).starts_with("zed:")
+            })
+            .collect();
+        assert_eq!(zed_names.len(), 2, "{zed_names:?}");
+        for name in zed_names {
+            assert!(builtin.contains(&name), "{name} is in the zed namespace");
+        }
+        assert_eq!(
+            command_palette::humanize_action_name("bongos::OpenSettings"),
+            "bongos: open settings"
+        );
+    });
+}
+
+/// A user keymap written with the old `zed::` names, including gpui's `zed::NoAction` and
+/// `zed::Unbind`, loads with no error or warning and binds the `bongos` actions.
+#[gpui::test]
+async fn user_keymap_with_old_namespace_rows_loads_cleanly(cx: &mut TestAppContext) {
+    use gpui::Keystroke;
+    use settings::{KeymapFile, KeymapFileLoadResult};
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let content = r#"[
+            {
+                "bindings": {
+                    "ctrl-alt-q": "zed::Quit",
+                    "ctrl-alt-s": "zed::OpenSettings",
+                    "ctrl-alt-=": ["zed::IncreaseBufferFontSize", { "persist": false }],
+                    "ctrl-alt-n": "zed::NoAction",
+                    "ctrl-alt-h": ["zed::Unbind", "zed::Hide"]
+                }
+            },
+            { "unbind": { "ctrl-alt-m": "zed::Minimize" } }
+        ]"#;
+        let bindings = match KeymapFile::load(content, cx) {
+            KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+            KeymapFileLoadResult::SomeFailedToLoad { error_message, .. } => {
+                panic!("the keymap warned: {}", error_message.0)
+            }
+            KeymapFileLoadResult::JsonParseFailure { error } => panic!("{error}"),
+        };
+        let action_for = |keys: &str| {
+            let keystrokes = keys
+                .split(' ')
+                .map(|key| Keystroke::parse(key).unwrap())
+                .collect::<Vec<_>>();
+            bindings
+                .iter()
+                .find(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|keystroke| keystroke.inner().clone())
+                        .eq(keystrokes.iter().cloned())
+                })
+                .unwrap_or_else(|| panic!("no binding for {keys}"))
+                .action()
+                .boxed_clone()
+        };
+        assert!(action_for("ctrl-alt-q").partial_eq(&zed_actions::Quit));
+        assert!(action_for("ctrl-alt-s").partial_eq(&zed_actions::OpenSettings));
+        assert!(
+            action_for("ctrl-alt-=")
+                .partial_eq(&zed_actions::IncreaseBufferFontSize { persist: false })
+        );
+        assert!(gpui::is_no_action(action_for("ctrl-alt-n").as_ref()));
+        let unbind = action_for("ctrl-alt-h");
+        let unbind = unbind.as_any().downcast_ref::<gpui::Unbind>().unwrap();
+        assert!(gpui::action_name_refers_to(&unbind.0, "bongos::Hide"));
+        assert!(action_for("ctrl-alt-m").partial_eq(&gpui::Unbind("bongos::Minimize".into())));
+    });
+}
+
+fn menu_item_names(items: &[gpui::MenuItem], names: &mut Vec<String>) {
+    for item in items {
+        match item {
+            gpui::MenuItem::Action { name, .. } => names.push(name.to_string()),
+            gpui::MenuItem::Submenu(menu) => menu_item_names(&menu.items, names),
+            _ => {}
+        }
+    }
+}
+
+#[gpui::test]
+async fn app_menus_have_no_icon_theme_item(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let mut names = Vec::new();
+    cx.update(|cx| {
+        for menu in super::app_menus(cx) {
+            menu_item_names(&menu.items, &mut names);
+        }
+    });
+    assert!(names.iter().any(|name| name == "Select Theme..."));
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.to_lowercase().contains("icon theme")),
+        "an icon theme menu item is back: {names:?}"
+    );
 }
 
 #[gpui::test]
@@ -1946,6 +2209,57 @@ async fn task_checks_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut
     }
 }
 
+#[gpui::test]
+async fn app_menus_have_no_documentation_item(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let mut names = Vec::new();
+    cx.update(|cx| {
+        for menu in super::app_menus(cx) {
+            menu_item_names(&menu.items, &mut names);
+        }
+    });
+    assert!(
+        !names.iter().any(|name| name.contains("Documentation")),
+        "a documentation menu item is back: {names:?}"
+    );
+}
+
+/// Every starter file parses as JSONC and names no Zed link or Zed text. The `$ZED_` task variables
+/// are real variable names and are not counted.
+#[test]
+fn starter_files_parse_and_name_no_zed() {
+    let files = [
+        (
+            "initial_user_settings",
+            settings::initial_user_settings_content(),
+        ),
+        (
+            "initial_local_settings",
+            settings::initial_project_settings_content(),
+        ),
+        (
+            "initial_server_settings",
+            settings::initial_server_settings_content(),
+        ),
+        ("initial_tasks", settings::initial_tasks_content()),
+        (
+            "initial_debug_tasks",
+            settings::initial_debug_tasks_content(),
+        ),
+        (
+            "initial_local_debug_tasks",
+            settings::initial_local_debug_tasks_content(),
+        ),
+        ("initial keymap", settings::initial_keymap_content()),
+    ];
+    for (name, content) in files {
+        settings::parse_json_with_comments::<serde_json::Value>(&content)
+            .unwrap_or_else(|error| panic!("{name} does not parse: {error}"));
+        let visible = content.replace("$ZED_", "");
+        assert!(!visible.to_lowercase().contains("zed"), "{name} names zed");
+    }
+}
+
 /// Every diagram action, by name: the `diagram` ones and the two of the `review` namespace.
 fn diagram_action_names() -> Vec<&'static str> {
     bongos_diagram::actions::IGNORED
@@ -2272,7 +2586,78 @@ async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut Test
             "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
         );
         assert_eq!(settings.export_scale, 2);
+        assert!(settings.publish, "publishing starts on");
+        assert!(!settings.publish_permalinks);
+        assert_eq!(settings.publish_hosts, vec!["claude.ai".to_string()]);
+        assert_eq!(settings.publish_timeout_secs, 600);
+        let suggestions = &settings.suggestions;
+        assert!(suggestions.enabled, "suggestions start on");
+        assert_eq!(suggestions.call_cap, 300);
+        assert_eq!(suggestions.model, "claude-haiku-5-5");
+        assert_eq!(suggestions.local_endpoint, None);
+        assert_eq!(suggestions.idle_ms, 600);
+        assert_eq!(suggestions.turns_per_process, 30);
+        assert_eq!(suggestions.silence_after, 20);
+        assert_eq!(suggestions.silence_min_accepted, 1);
     });
+}
+
+#[gpui::test]
+async fn diagram_suggestion_settings_read_user_overrides(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use settings::{Settings as _, SettingsStore};
+
+    super::tests::init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let suggestions = content
+                    .diagram
+                    .get_or_insert_default()
+                    .suggestions
+                    .get_or_insert_default();
+                suggestions.call_cap = Some(5);
+                suggestions.local_endpoint = Some("http://localhost:11434".to_string());
+            });
+        });
+        let suggestions = &bongos_diagram::DiagramSettings::get_global(cx).suggestions;
+        assert_eq!(suggestions.call_cap, 5);
+        assert_eq!(
+            suggestions.local_endpoint.as_deref(),
+            Some("http://localhost:11434")
+        );
+        assert_eq!(
+            suggestions.model, "claude-haiku-5-5",
+            "others keep defaults"
+        );
+    });
+}
+
+/// The publish commands resolve under the emacs, vim and VS Code profiles on Linux and macOS, and
+/// the binding page, which is checked in, lists them.
+#[gpui::test]
+async fn the_publish_commands_resolve_in_every_profile(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let (rendered, checked_in) = super::keybinding_page_tests::rendered_and_checked_in(cx);
+    assert_eq!(rendered, checked_in, "docs/keybindings.md is out of date");
+    for (action, tail) in [
+        ("diagram::Publish", "d p"),
+        ("diagram::OpenPublished", "d w"),
+        ("diagram::Unpublish", "d u"),
+    ] {
+        let row = checked_in
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{action}`")))
+            .unwrap_or_else(|| panic!("the page has no row for {action}"));
+        for chord in [
+            format!("`ctrl-c {tail}`"),
+            format!("`space {tail}`"),
+            format!("`ctrl-k b {tail}`"),
+            format!("`cmd-k b {tail}`"),
+        ] {
+            assert!(row.contains(&chord), "{chord} is not in {row}");
+        }
+    }
 }
 
 /// Every action of freeform diagrams, by name.

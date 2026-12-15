@@ -1,4 +1,4 @@
-use super::register_zed_scheme;
+use super::register_bongos_scheme;
 use anyhow::Result;
 use gpui::{AppContext as _, AsyncApp, Context, PromptLevel, Window};
 use release_channel::ReleaseChannel;
@@ -166,7 +166,7 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
                 cx,
             )
         })?;
-        register_zed_scheme(cx).await.log_err();
+        register_bongos_scheme(cx).await.log_err();
         Ok(())
     })
     .detach_and_prompt_err("Cannot install the bongos CLI", window, cx, |_, _, _| None);

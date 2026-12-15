@@ -86,7 +86,5 @@ impl ExtensionThemeProxy for ThemeRegistryProxy {
         })
     }
 
-    fn reload_current_icon_theme(&self, cx: &mut App) {
-        theme_settings::reload_icon_theme(cx)
-    }
+    fn reload_current_icon_theme(&self, _cx: &mut App) {}
 }

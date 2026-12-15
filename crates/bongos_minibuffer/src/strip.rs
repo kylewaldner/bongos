@@ -5,7 +5,9 @@
 
 use std::collections::HashMap;
 
-use gpui::{AnyWindowHandle, App, Context, Entity, Global, Hsla, Subscription, Window};
+use gpui::{
+    AnyWindowHandle, App, Context, Entity, Global, Hsla, Pixels, SharedString, Subscription, Window,
+};
 use ui::prelude::*;
 use workspace::{
     MinibufferMessageKind, MinibufferRouting, MinibufferStyle, ModalLayer, MultiWorkspace,
@@ -16,6 +18,7 @@ use crate::MinibufferSettings;
 use crate::echo::Echo;
 use crate::hint::Hint;
 use ::settings::Settings as _;
+use picker::STRIP_HEIGHT;
 
 /// The strip of one window.
 pub struct Minibuffer {
@@ -65,8 +68,8 @@ impl Minibuffer {
     }
 }
 
-/// The colors of the strip's line, both taken from the theme: the status bar background (the
-/// strip reads as part of the status area) and the border above it.
+/// The colors of the strip's line, both taken from the theme: the editor background and the
+/// border above it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StripColors {
     pub(crate) background: Hsla,
@@ -77,7 +80,7 @@ impl StripColors {
     pub(crate) fn of(cx: &App) -> Self {
         let colors = cx.theme().colors();
         Self {
-            background: colors.status_bar_background,
+            background: colors.editor_background,
             border: colors.border,
         }
     }
@@ -106,7 +109,6 @@ impl Render for Minibuffer {
                 .into_any_element();
         }
 
-        let line_height = window.line_height();
         let colors = StripColors::of(cx);
         let line = match hosted {
             Some((view, focus_handle)) => div()
@@ -115,22 +117,26 @@ impl Render for Minibuffer {
                 .track_focus(&focus_handle)
                 .child(view),
             None => {
-                let echo = div().id("minibuffer-echo-area").relative();
+                let echo = div()
+                    .id("minibuffer-echo-area")
+                    .debug_selector(|| "minibuffer-echo-area".to_string())
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .px(ECHO_PADDING);
                 match (self.hint_text(), self.echo.current.as_ref()) {
                     (Some(text), _) => echo
-                        .px_1()
-                        .debug_selector(|| "hint-text".to_string())
-                        .child(Label::new(text).single_line())
+                        .child(
+                            div()
+                                .debug_selector(|| "hint-text".to_string())
+                                .child(echo_label(text, PENDING_KEY_COLOR, cx)),
+                        )
                         .children(self.hint_list(cx)),
-                    (None, Some(line)) => echo
-                        .px_1()
-                        .debug_selector(|| "echo-text".to_string())
-                        .child(Label::new(line.text.clone()).single_line().color(
-                            match line.kind {
-                                MinibufferMessageKind::Message => Color::Default,
-                                MinibufferMessageKind::Error => Color::Error,
-                            },
-                        )),
+                    (None, Some(line)) => echo.child(
+                        div()
+                            .debug_selector(|| "echo-text".to_string())
+                            .child(echo_label(line.text.clone(), echo_color(line.kind), cx)),
+                    ),
                     (None, None) => echo,
                 }
             }
@@ -140,12 +146,36 @@ impl Render for Minibuffer {
             .debug_selector(|| "minibuffer-strip".to_string())
             .flex_none()
             .w_full()
+            .h(STRIP_HEIGHT)
             .bg(colors.background)
             .border_t_1()
             .border_color(colors.border)
-            .child(line.w_full().h(line_height))
+            .child(line.w_full().h(STRIP_HEIGHT - px(1.)))
             .into_any_element()
     }
+}
+
+/// The padding at both ends of the echo area.
+const ECHO_PADDING: Pixels = px(14.);
+
+/// The color of the pending-key hint and of the prefix echo.
+pub(crate) const PENDING_KEY_COLOR: Color = Color::Default;
+
+/// The color of an echo area message of `kind`.
+pub(crate) fn echo_color(kind: MinibufferMessageKind) -> Color {
+    match kind {
+        MinibufferMessageKind::Message => Color::Placeholder,
+        MinibufferMessageKind::Error => Color::Error,
+    }
+}
+
+/// A line of the echo area, one pixel under the UI font size.
+fn echo_label(text: SharedString, color: Color, cx: &App) -> Label {
+    let size = theme::theme_settings(cx).ui_font_size(cx) - px(1.);
+    Label::new(text)
+        .size(LabelSize::Custom(rems_from_px(size)))
+        .color(color)
+        .single_line()
 }
 
 /// The workspace of `window` that is showing: the active one of a `MultiWorkspace`, or the

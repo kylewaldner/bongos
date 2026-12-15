@@ -883,6 +883,80 @@ mod tests {
         selection
     }
 
+    #[gpui::test]
+    async fn test_cursor_position_is_shown_and_click_opens_go_to_line(cx: &mut TestAppContext) {
+        use gpui::Modifiers;
+        use settings::SettingsStore;
+        use workspace::StatusItemView as _;
+
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "a.rs": "one\ntwo\n" }))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let item = workspace.update_in(cx, |workspace, window, cx| {
+            let item = cx.new(|_| CursorPosition::new(workspace));
+            workspace.status_bar().update(cx, |status_bar, cx| {
+                status_bar.add_right_item(item.clone(), window, cx);
+            });
+            item
+        });
+        let is_shown =
+            |cx: &mut VisualTestContext| item.read_with(cx, |item, cx| item.is_shown(cx));
+        assert!(!is_shown(cx), "no position before an editor is active");
+
+        let worktree_id = workspace.update(cx, |workspace, cx| {
+            workspace.project().update(cx, |project, cx| {
+                project.worktrees(cx).next().unwrap().read(cx).id()
+            })
+        });
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_path((worktree_id, rel_path("a.rs")), None, true, window, cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(is_shown(cx));
+
+        let set_button = |value: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.update_global::<SettingsStore, ()>(|store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings
+                            .status_bar
+                            .get_or_insert_default()
+                            .cursor_position_button = Some(value);
+                    });
+                });
+            });
+        };
+        set_button(false, cx);
+        assert!(!is_shown(cx), "hidden when the setting is off");
+        set_button(true, cx);
+        cx.run_until_parked();
+        assert!(is_shown(cx));
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<GoToLine>(cx).is_none());
+        });
+        let bounds = cx
+            .debug_bounds("go-to-line-column")
+            .expect("the cursor position button should be rendered");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<GoToLine>(cx).is_some(),
+                "clicking the button opens the go to line modal"
+            );
+        });
+    }
+
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| {
             let state = AppState::test(cx);

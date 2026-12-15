@@ -20,6 +20,7 @@ mod emacs_keymap_tests;
 mod emacs_prefix_view_tests;
 #[cfg(test)]
 mod graph_keymap_tests;
+mod import_settings;
 #[cfg(test)]
 mod inbox_keymap_tests;
 #[cfg(test)]
@@ -75,7 +76,6 @@ mod navigation_keymap_tests;
 #[cfg(test)]
 mod notes_keymap_tests;
 mod open_listener;
-mod open_url_modal;
 #[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
@@ -85,7 +85,6 @@ mod query_replace_keymap_tests;
 mod quick_action_bar;
 #[cfg(test)]
 mod rectangle_keymap_tests;
-pub mod remote_debug;
 #[cfg(test)]
 mod review_keymap_tests;
 #[cfg(test)]
@@ -96,6 +95,10 @@ mod scratch_quit_tests;
 mod server_keymap_tests;
 #[cfg(test)]
 mod server_restore_tests;
+#[cfg(test)]
+mod slack_keymap_tests;
+#[cfg(test)]
+mod slack_read_tests;
 #[cfg(test)]
 mod supervision_keymap_tests;
 #[cfg(test)]
@@ -147,7 +150,6 @@ use gpui::{
 };
 use image_viewer::ImageInfo;
 use language::Capability;
-use language_onboarding::BasedPyrightBanner;
 use language_tools::lsp_button::{self, LspButton};
 use language_tools::lsp_log_view::LspLogToolbarItemView;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
@@ -159,10 +161,9 @@ use paths::{
     local_debug_file_relative_path, local_settings_file_relative_path,
     local_tasks_file_relative_path,
 };
-use project::{DirectoryLister, DisableAiSettings, ProjectItem};
+use project::{DisableAiSettings, ProjectItem};
 use project_panel::ProjectPanel;
 use quick_action_bar::QuickActionBar;
-use recent_projects::open_remote_project;
 use release_channel::{AppCommitSha, ReleaseChannel};
 use rope::Rope;
 use search::project_search::ProjectSearchBar;
@@ -179,12 +180,12 @@ use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 use db::kvp::KeyValueStore;
 use std::{
     borrow::Cow,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     sync::atomic::{self, AtomicBool},
 };
 use terminal_view::terminal_panel::{self, TerminalPanel};
-use theme::{ActiveTheme, SystemAppearance, ThemeRegistry, deserialize_icon_theme};
+use theme::{ActiveTheme, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeSettings, load_user_theme};
 use ui::{Navigable, NavigableEntry, PopoverMenuHandle, TintColor, prelude::*};
 use util::markdown::MarkdownString;
@@ -200,15 +201,11 @@ use workspace::{
     notifications::simple_message_notification::MessageNotification, open_new,
 };
 use workspace::{CloseIntent, CloseProject, CloseWindow, with_active_or_new_workspace};
-use workspace::{Pane, notifications::DetachAndPromptErr};
-use zed_actions::{
-    About, OpenBrowser, OpenDocs, OpenServerSettings, OpenSettingsFile, OpenZedUrl, Quit,
-};
-
-const DOCS_URL: &str = "https://zed.dev/docs/";
+use workspace::{Pane, StatusSlot, notifications::DetachAndPromptErr};
+use zed_actions::{About, OpenBrowser, OpenServerSettings, OpenSettingsFile, OpenZedUrl, Quit};
 
 actions!(
-    zed,
+    bongos,
     [
         /// Opens the element inspector for debugging UI.
         DebugElements,
@@ -245,14 +242,6 @@ actions!(
     ]
 );
 
-actions!(
-    dev,
-    [
-        /// Opens a prompt to enter a URL to open.
-        OpenUrlPrompt,
-    ]
-);
-
 #[cfg(debug_assertions)]
 actions!(
     dev,
@@ -281,7 +270,6 @@ pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(quit);
-    cx.on_action(|_: &bongos_server::Quit, cx| quit(&Quit, cx));
 
     cx.observe_flag::<PanicFeatureFlag, _>({
         let mut added = false;
@@ -856,7 +844,10 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
         let source_note = cx.new(bongos_work::SourceNoteStatus::refreshing);
+        let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
+        let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
+        let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
         #[cfg(unix)]
         bongos_mcp::register_workspace(workspace, cx);
         #[cfg(unix)]
@@ -872,33 +863,45 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
         let key_hint = cx.new(|_| bongos_minibuffer::KeyHintItem::new());
         workspace.status_bar().update(cx, |status_bar, cx| {
-            status_bar.add_left_item(search_button, window, cx);
-            status_bar.add_left_item(lsp_button, window, cx);
-            status_bar.add_left_item(kotlin_status, window, cx);
-            status_bar.add_left_item(language_status, window, cx);
-            status_bar.add_left_item(language_offer, window, cx);
-            status_bar.add_left_item(extension_build_status, window, cx);
-            status_bar.add_left_item(work_focus, window, cx);
-            status_bar.add_left_item(source_note, window, cx);
-            status_bar.add_left_item(workflow_status, window, cx);
+            status_bar.add_item(StatusSlot::Search, search_button, window, cx);
+            status_bar.add_item(StatusSlot::LspServers, lsp_button, window, cx);
+            status_bar.add_item(StatusSlot::KotlinServer, kotlin_status, window, cx);
+            status_bar.add_item(StatusSlot::LanguageServer, language_status, window, cx);
+            status_bar.add_item(StatusSlot::ExtensionOffer, language_offer, window, cx);
+            status_bar.add_item(
+                StatusSlot::ExtensionBuild,
+                extension_build_status,
+                window,
+                cx,
+            );
+            status_bar.add_item(StatusSlot::NeedsYou, needs_you_pill, window, cx);
+            status_bar.add_item(StatusSlot::Task, work_focus, window, cx);
+            status_bar.add_item(StatusSlot::SourceNote, source_note, window, cx);
+            status_bar.add_item(StatusSlot::Workflow, workflow_status, window, cx);
+            status_bar.add_item(StatusSlot::Suggest, suggest_status, window, cx);
+            status_bar.add_item(StatusSlot::Slack, slack_status, window, cx);
             #[cfg(unix)]
-            status_bar.add_left_item(mcp_status, window, cx);
-            status_bar.add_left_item(prompts_mode_line, window, cx);
-            status_bar.add_left_item(diagnostic_summary, window, cx);
-            status_bar.add_left_item(active_file_name, window, cx);
-            status_bar.add_left_item(merge_conflict_indicator, window, cx);
-            status_bar.add_left_item(activity_indicator, window, cx);
-            // First, so that it is the rightmost item: right items are laid out in reverse.
-            status_bar.add_right_item(inbox_badge, window, cx);
-            status_bar.add_right_item(key_hint, window, cx);
-            status_bar.add_right_item(edit_prediction_ui, window, cx);
-            status_bar.add_right_item(active_buffer_encoding, window, cx);
-            status_bar.add_right_item(active_buffer_language, window, cx);
-            status_bar.add_right_item(active_toolchain_language, window, cx);
-            status_bar.add_right_item(line_ending_indicator, window, cx);
-            status_bar.add_right_item(vim_mode_indicator, window, cx);
-            status_bar.add_right_item(cursor_position, window, cx);
-            status_bar.add_right_item(image_info, window, cx);
+            status_bar.add_item(StatusSlot::Mcp, mcp_status, window, cx);
+            status_bar.add_item(StatusSlot::PromptsMode, prompts_mode_line, window, cx);
+            status_bar.add_item(StatusSlot::Diagnostics, diagnostic_summary, window, cx);
+            status_bar.add_item(StatusSlot::FileName, active_file_name, window, cx);
+            status_bar.add_item(
+                StatusSlot::MergeConflict,
+                merge_conflict_indicator,
+                window,
+                cx,
+            );
+            status_bar.add_item(StatusSlot::Activity, activity_indicator, window, cx);
+            status_bar.add_item(StatusSlot::Inbox, inbox_badge, window, cx);
+            status_bar.add_item(StatusSlot::KeyHint, key_hint, window, cx);
+            status_bar.add_item(StatusSlot::EditPrediction, edit_prediction_ui, window, cx);
+            status_bar.add_item(StatusSlot::Encoding, active_buffer_encoding, window, cx);
+            status_bar.add_item(StatusSlot::Language, active_buffer_language, window, cx);
+            status_bar.add_item(StatusSlot::Toolchain, active_toolchain_language, window, cx);
+            status_bar.add_item(StatusSlot::LineEnding, line_ending_indicator, window, cx);
+            status_bar.add_item(StatusSlot::VimMode, vim_mode_indicator, window, cx);
+            status_bar.add_item(StatusSlot::Position, cursor_position, window, cx);
+            status_bar.add_item(StatusSlot::ImageInfo, image_info, window, cx);
         });
 
         let panels_task = initialize_panels(window, cx);
@@ -920,7 +923,7 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
             db::indoc! {r#"
             inotify_init returned {}
 
-            This may be due to system-wide limits on inotify instances. For troubleshooting see: https://zed.dev/docs/linux
+            This may be due to system-wide limits on inotify instances.
             "#},
             e
         );
@@ -928,13 +931,12 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
             PromptLevel::Critical,
             "Could not start inotify",
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &["Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
                 cx.update(|cx| {
-                    cx.open_url("https://zed.dev/docs/linux#could-not-start-inotify");
                     cx.quit();
                 });
             }
@@ -951,7 +953,7 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
             db::indoc! {r#"
             ReadDirectoryChangesW initialization failed: {}
 
-            This may occur on network filesystems and WSL paths. For troubleshooting see: https://zed.dev/docs/windows
+            This may occur on network filesystems and WSL paths.
             "#},
             e
         );
@@ -959,15 +961,12 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
             PromptLevel::Critical,
             "Could not start ReadDirectoryChangesW",
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &["Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
-                cx.update(|cx| {
-                    cx.open_url("https://zed.dev/docs/windows");
-                    cx.quit()
-                });
+                cx.update(|cx| cx.quit());
             }
         })
         .detach()
@@ -980,18 +979,10 @@ fn show_software_emulation_warning_if_needed(
     cx: &mut Context<Workspace>,
 ) {
     if specs.is_software_emulated && std::env::var("ZED_ALLOW_EMULATED_GPU").is_err() {
-        let (graphics_api, docs_url, open_url) = if cfg!(target_os = "windows") {
-            (
-                "DirectX",
-                "https://zed.dev/docs/windows",
-                "https://zed.dev/docs/windows",
-            )
+        let graphics_api = if cfg!(target_os = "windows") {
+            "DirectX"
         } else {
-            (
-                "Vulkan",
-                "https://zed.dev/docs/linux",
-                "https://zed.dev/docs/linux#zed-fails-to-open-windows",
-            )
+            "Vulkan"
         };
         let message = format!(
             db::indoc! {r#"
@@ -1000,22 +991,20 @@ fn show_software_emulation_warning_if_needed(
             Currently you are using a software emulated GPU ({}) which
             will result in awful performance.
 
-            For troubleshooting see: {}
             Set ZED_ALLOW_EMULATED_GPU=1 env var to permanently override.
             "#},
-            graphics_api, specs.device_name, docs_url
+            graphics_api, specs.device_name
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
             "Unsupported GPU",
             Some(&message),
-            &["Skip", "Troubleshoot and Quit"],
+            &["Skip", "Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(1) {
                 cx.update(|cx| {
-                    cx.open_url(open_url);
                     cx.quit();
                 });
             }
@@ -1180,7 +1169,6 @@ fn register_actions(
     cx: &mut Context<Workspace>,
 ) {
     workspace
-        .register_action(|_, _: &OpenDocs, _, cx| cx.open_url(DOCS_URL))
         .register_action(
             |workspace: &mut Workspace,
              _: &input_latency_ui::DumpInputLatencyHistogram,
@@ -1211,11 +1199,6 @@ fn register_actions(
                 urls: vec![String::from(&*action.url)],
                 ..Default::default()
             })
-        })
-        .register_action(|workspace, _: &OpenUrlPrompt, window, cx| {
-            workspace.toggle_modal(window, cx, |window, cx| {
-                open_url_modal::OpenUrlModal::new(window, cx)
-            });
         })
         .register_action(|workspace, action: &OpenBrowser, _window, cx| {
             // Parse and validate the URL to ensure it's properly formatted
@@ -1271,42 +1254,6 @@ fn register_actions(
                 window,
                 cx,
             );
-        })
-        .register_action(|workspace, action: &zed_actions::OpenRemote, window, cx| {
-            if !action.from_existing_connection {
-                cx.propagate();
-                return;
-            }
-            // You need existing remote connection to open it this way
-            if workspace.project().read(cx).is_local() {
-                return;
-            }
-            telemetry::event!("Project Opened");
-            let paths = workspace.prompt_for_open_path(
-                PathPromptOptions {
-                    files: true,
-                    directories: true,
-                    multiple: true,
-                    prompt: None,
-                },
-                DirectoryLister::Project(workspace.project().clone()),
-                window,
-                cx,
-            );
-            cx.spawn_in(window, async move |this, cx| {
-                let Some(paths) = paths.await.log_err().flatten() else {
-                    return;
-                };
-                if let Some(task) = this
-                    .update_in(cx, |this, window, cx| {
-                        open_new_ssh_project_from_project(this, paths, window, cx)
-                    })
-                    .log_err()
-                {
-                    task.await.log_err();
-                }
-            })
-            .detach()
         })
         .register_action({
             let fs = app_state.fs.clone();
@@ -1416,15 +1363,15 @@ fn register_actions(
                 }
             }
         })
-        .register_action(|_, _: &install_cli::RegisterZedScheme, window, cx| {
+        .register_action(|_, _: &install_cli::RegisterBongosScheme, window, cx| {
             cx.spawn_in(window, async move |workspace, cx| {
-                install_cli::register_zed_scheme(cx).await?;
+                install_cli::register_bongos_scheme(cx).await?;
                 workspace.update_in(cx, |workspace, _, cx| {
-                    struct RegisterZedScheme;
+                    struct RegisterBongosScheme;
 
                     workspace.show_toast(
                         Toast::new(
-                            NotificationId::unique::<RegisterZedScheme>(),
+                            NotificationId::unique::<RegisterBongosScheme>(),
                             format!(
                                 "bongos:// links will now open in {}.",
                                 ReleaseChannel::global(cx).display_name()
@@ -1573,7 +1520,9 @@ fn register_actions(
 
     #[cfg(not(target_os = "windows"))]
     workspace.register_action(install_cli);
-    workspace.register_action(import_zed_settings);
+
+    #[cfg(not(target_os = "windows"))]
+    workspace.register_action(import_settings::import_bongos_settings);
 
     if workspace.project().read(cx).is_via_remote_server() {
         workspace.register_action({
@@ -1701,8 +1650,6 @@ fn initialize_pane(
             toolbar.add_item(commit_view_toolbar, window, cx);
             let agent_diff_toolbar = cx.new(AgentDiffToolbar::new);
             toolbar.add_item(agent_diff_toolbar, window, cx);
-            let basedpyright_banner = cx.new(|cx| BasedPyrightBanner::new(workspace, cx));
-            toolbar.add_item(basedpyright_banner, window, cx);
             let image_view_toolbar = cx.new(|_| image_viewer::ImageViewToolbarControls::new());
             toolbar.add_item(image_view_toolbar, window, cx);
         })
@@ -1931,49 +1878,6 @@ fn install_cli(
     cx: &mut Context<Workspace>,
 ) {
     install_cli::install_cli_binary(window, cx)
-}
-
-fn import_zed_settings(
-    _: &mut Workspace,
-    _: &bongos_app::ImportZedSettings,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    struct ImportZedSettings;
-
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        "Import Zed settings?",
-        Some(
-            "This replaces your bongos settings.json and keymap.json with your Zed ones. \
-            Your current files are kept as .bak copies, and server_url is not imported.",
-        ),
-        &["Import", "Cancel"],
-        cx,
-    );
-    cx.spawn_in(window, async move |workspace, cx| {
-        let confirm = async move { answer.await.ok() == Some(0) };
-        let result = match bongos_app::zed_config_dir() {
-            Some(zed_dir) => {
-                bongos_app::import_zed_settings(&zed_dir, paths::config_dir(), confirm).await
-            }
-            None => Err(anyhow::anyhow!("could not find the Zed config directory")),
-        };
-        let message = match result {
-            Ok(outcome) => outcome.message(),
-            Err(error) => Some(format!("Could not import Zed settings: {error:#}")),
-        };
-        if let Some(message) = message {
-            workspace.update_in(cx, |workspace, _, cx| {
-                workspace.show_toast(
-                    Toast::new(NotificationId::unique::<ImportZedSettings>(), message),
-                    cx,
-                )
-            })?;
-        }
-        anyhow::Ok(())
-    })
-    .detach_and_log_err(cx);
 }
 
 static WAITING_QUIT_CONFIRMATION: AtomicBool = AtomicBool::new(false);
@@ -2875,33 +2779,6 @@ pub(crate) fn profile_key_bindings(
     bindings
 }
 
-pub fn open_new_ssh_project_from_project(
-    workspace: &mut Workspace,
-    paths: Vec<PathBuf>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Task<anyhow::Result<()>> {
-    let app_state = workspace.app_state().clone();
-    let Some(ssh_client) = workspace.project().read(cx).remote_client() else {
-        return Task::ready(Err(anyhow::anyhow!("Not an ssh project")));
-    };
-    let connection_options = ssh_client.read(cx).connection_options();
-    cx.spawn_in(window, async move |_, cx| {
-        open_remote_project(
-            connection_options,
-            paths,
-            app_state,
-            workspace::OpenOptions {
-                workspace_matching: workspace::WorkspaceMatching::None,
-                ..Default::default()
-            },
-            cx,
-        )
-        .await
-        .map(|_| ())
-    })
-}
-
 fn open_project_settings_file(
     workspace: &mut Workspace,
     _: &OpenProjectSettingsFile,
@@ -3173,98 +3050,47 @@ fn open_settings_file(
     .detach_and_log_err(cx);
 }
 
-/// Eagerly loads the active theme and icon theme based on the selections in the
-/// theme settings.
+/// Eagerly loads the active theme based on the selection in the theme settings.
 ///
-/// This fast path exists to load these themes as soon as possible so the user
-/// doesn't see the default themes while waiting on extensions to load.
-pub(crate) fn eager_load_active_theme_and_icon_theme(fs: Arc<dyn Fs>, cx: &mut App) {
+/// This fast path exists to load the theme as soon as possible so the user
+/// doesn't see the default theme while waiting on extensions to load.
+pub(crate) fn eager_load_active_theme(fs: Arc<dyn Fs>, cx: &mut App) {
     let extension_store = ExtensionStore::global(cx);
     let theme_registry = ThemeRegistry::global(cx);
     let theme_settings = ThemeSettings::get_global(cx);
     let appearance = SystemAppearance::global(cx).0;
 
-    enum LoadTarget {
-        Theme(PathBuf),
-        IconTheme((PathBuf, PathBuf)),
-    }
-
     let theme_name = theme_settings.theme.name(appearance);
-    let icon_theme_name = theme_settings.icon_theme.name(appearance);
-    let themes_to_load = [
-        theme_registry
-            .get(&theme_name.0)
-            .is_err()
-            .then(|| {
-                extension_store
-                    .read(cx)
-                    .path_to_extension_theme(&theme_name.0)
-            })
-            .flatten()
-            .map(LoadTarget::Theme),
-        theme_registry
-            .get_icon_theme(&icon_theme_name.0)
-            .is_err()
-            .then(|| {
-                extension_store
-                    .read(cx)
-                    .path_to_extension_icon_theme(&icon_theme_name.0)
-            })
-            .flatten()
-            .map(LoadTarget::IconTheme),
-    ];
-
-    enum ReloadTarget {
-        Theme,
-        IconTheme,
-    }
+    let Some(theme_path) = theme_registry
+        .get(&theme_name.0)
+        .is_err()
+        .then(|| {
+            extension_store
+                .read(cx)
+                .path_to_extension_theme(&theme_name.0)
+        })
+        .flatten()
+    else {
+        return;
+    };
 
     let executor = cx.background_executor();
-    let reload_tasks = parking_lot::Mutex::new(Vec::with_capacity(themes_to_load.len()));
-
-    let mut themes_to_load = themes_to_load.into_iter().flatten().peekable();
-
-    if themes_to_load.peek().is_none() {
-        return;
-    }
+    let loaded = parking_lot::Mutex::new(false);
 
     cx.foreground_executor().block_on(executor.scoped(|scope| {
-        for load_target in themes_to_load {
-            let theme_registry = &theme_registry;
-            let reload_tasks = &reload_tasks;
-            let fs = fs.clone();
-
-            scope.spawn(async move {
-                match load_target {
-                    LoadTarget::Theme(theme_path) => {
-                        if let Some(bytes) = fs.load_bytes(&theme_path).await.log_err()
-                            && load_user_theme(theme_registry, &bytes).log_err().is_some()
-                        {
-                            reload_tasks.lock().push(ReloadTarget::Theme);
-                        }
-                    }
-                    LoadTarget::IconTheme((icon_theme_path, icons_root_path)) => {
-                        if let Some(bytes) = fs.load_bytes(&icon_theme_path).await.log_err()
-                            && let Some(icon_theme_family) =
-                                deserialize_icon_theme(&bytes).log_err()
-                            && theme_registry
-                                .load_icon_theme(icon_theme_family, &icons_root_path)
-                                .log_err()
-                                .is_some()
-                        {
-                            reload_tasks.lock().push(ReloadTarget::IconTheme);
-                        }
-                    }
-                }
-            });
-        }
+        let theme_registry = &theme_registry;
+        let loaded = &loaded;
+        scope.spawn(async move {
+            if let Some(bytes) = fs.load_bytes(&theme_path).await.log_err()
+                && load_user_theme(theme_registry, &bytes).log_err().is_some()
+            {
+                *loaded.lock() = true;
+            }
+        });
     }));
 
-    for reload_target in reload_tasks.into_inner() {
-        match reload_target {
-            ReloadTarget::Theme => theme_settings::reload_theme(cx),
-            ReloadTarget::IconTheme => theme_settings::reload_icon_theme(cx),
-        };
+    if loaded.into_inner() {
+        theme_settings::reload_theme(cx);
     }
 }
 
@@ -3958,6 +3784,154 @@ mod tests {
                         assert!(editor.is_dirty(cx));
                     });
                 });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_status_bar_items_sit_in_their_slots(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let multi_workspace = cx
+            .update(|cx| cx.windows().first().unwrap().downcast::<MultiWorkspace>())
+            .unwrap();
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let status_bar = workspace.read(cx).status_bar().read(cx);
+                assert_eq!(status_bar.unplaced_item_count(), 0);
+                let expected = [
+                    (
+                        status_bar.slot_of_item::<search::search_status_button::SearchButton>(),
+                        StatusSlot::Search,
+                    ),
+                    (
+                        status_bar.slot_of_item::<LspButton>(),
+                        StatusSlot::LspServers,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_kotlin::KotlinStatusItem>(),
+                        StatusSlot::KotlinServer,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_language_status::LanguageStatusItem>(),
+                        StatusSlot::LanguageServer,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_extensions::offer::LanguageOffer>(),
+                        StatusSlot::ExtensionOffer,
+                    ),
+                    (
+                        status_bar
+                            .slot_of_item::<bongos_extensions::status_item::ExtensionBuildStatus>(),
+                        StatusSlot::ExtensionBuild,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::NeedsYouPill>(),
+                        StatusSlot::NeedsYou,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::FocusStatus>(),
+                        StatusSlot::Task,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_workflow::WorkflowStatus>(),
+                        StatusSlot::Workflow,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_suggest::status_item::SuggestStatusItem>(),
+                        StatusSlot::Suggest,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_slack::SlackStatusItem>(),
+                        StatusSlot::Slack,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::SourceNoteStatus>(),
+                        StatusSlot::SourceNote,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_prompts::PromptsModeLine>(),
+                        StatusSlot::PromptsMode,
+                    ),
+                    (
+                        status_bar.slot_of_item::<diagnostics::items::DiagnosticIndicator>(),
+                        StatusSlot::Diagnostics,
+                    ),
+                    (
+                        status_bar.slot_of_item::<workspace::active_file_name::ActiveFileName>(),
+                        StatusSlot::FileName,
+                    ),
+                    (
+                        status_bar.slot_of_item::<git_ui::MergeConflictIndicator>(),
+                        StatusSlot::MergeConflict,
+                    ),
+                    (
+                        status_bar.slot_of_item::<activity_indicator::ActivityIndicator>(),
+                        StatusSlot::Activity,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_inbox::InboxBadge>(),
+                        StatusSlot::Inbox,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_minibuffer::KeyHintItem>(),
+                        StatusSlot::KeyHint,
+                    ),
+                    (
+                        status_bar.slot_of_item::<edit_prediction_ui::EditPredictionButton>(),
+                        StatusSlot::EditPrediction,
+                    ),
+                    (
+                        status_bar.slot_of_item::<encoding_selector::ActiveBufferEncoding>(),
+                        StatusSlot::Encoding,
+                    ),
+                    (
+                        status_bar.slot_of_item::<language_selector::ActiveBufferLanguage>(),
+                        StatusSlot::Language,
+                    ),
+                    (
+                        status_bar.slot_of_item::<toolchain_selector::ActiveToolchain>(),
+                        StatusSlot::Toolchain,
+                    ),
+                    (
+                        status_bar.slot_of_item::<line_ending_selector::LineEndingIndicator>(),
+                        StatusSlot::LineEnding,
+                    ),
+                    (
+                        status_bar.slot_of_item::<vim::ModeIndicator>(),
+                        StatusSlot::VimMode,
+                    ),
+                    (
+                        status_bar.slot_of_item::<go_to_line::cursor_position::CursorPosition>(),
+                        StatusSlot::Position,
+                    ),
+                    (
+                        status_bar.slot_of_item::<ImageInfo>(),
+                        StatusSlot::ImageInfo,
+                    ),
+                ];
+                for (actual, slot) in expected {
+                    assert_eq!(actual, Some(slot));
+                }
+                #[cfg(unix)]
+                assert_eq!(
+                    status_bar.slot_of_item::<bongos_mcp::status::McpStatus>(),
+                    Some(StatusSlot::Mcp)
+                );
+                // The three dock button rows share one type, so check them by slot.
+                let placed = status_bar.placed_slots();
+                for slot in [
+                    StatusSlot::LeftDock,
+                    StatusSlot::BottomDock,
+                    StatusSlot::RightDock,
+                ] {
+                    assert!(placed.contains(&slot), "{slot:?} is empty");
+                }
+                assert!(placed.windows(2).all(|pair| pair[0] <= pair[1]));
             })
             .unwrap();
     }
@@ -6005,13 +5979,11 @@ mod tests {
                 "heal",
                 "highlights_tree_view",
                 "hook",
-                "icon_theme_selector",
                 "image_viewer",
                 "inbox",
                 "inline_assistant",
                 "isearch",
                 "java",
-                "journal",
                 "keymap_editor",
                 "keystroke_input",
                 "kotlin",
@@ -6031,7 +6003,6 @@ mod tests {
                 "multi_workspace",
                 "navigation",
                 "new_process_modal",
-                "notebook",
                 "notion",
                 "notes",
                 "outline",
@@ -6055,8 +6026,6 @@ mod tests {
                 "query_replace",
                 "queue",
                 "recent_projects",
-                "remote_debug",
-                "repl",
                 "repository",
                 "review",
                 "roll",
@@ -6068,7 +6037,9 @@ mod tests {
                 "settings",
                 "settings_editor",
                 "settings_profile_selector",
+                "setup",
                 "skill_creator",
+                "slack",
                 "snippets",
                 "stash_picker",
                 "supervision",
@@ -6133,7 +6104,7 @@ mod tests {
         for theme_name in themes.list().into_iter().map(|meta| meta.name) {
             let theme = themes.get(&theme_name).unwrap();
             assert_eq!(theme.name, theme_name);
-            if theme.name.as_ref() == "One Dark" {
+            if theme.name.as_ref() == "True Dark" {
                 has_default_theme = true;
             }
         }
@@ -6403,8 +6374,6 @@ mod tests {
                 cx,
             );
 
-            repl::init(app_state.fs.clone(), cx);
-            repl::notebook::init(cx);
             tasks_ui::init(cx);
             project::debugger::breakpoint_store::BreakpointStore::init(
                 &app_state.client.clone().into(),

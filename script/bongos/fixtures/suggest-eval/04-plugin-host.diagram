@@ -1,0 +1,117 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "PluginHost",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n2",
+      "type": "text",
+      "x": 320,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "Manifest Loader",
+      "bongos": {
+        "kind": "function"
+      }
+    },
+    {
+      "id": "n3",
+      "type": "text",
+      "x": 640,
+      "y": 0,
+      "width": 240,
+      "height": 96,
+      "text": "Sandbox",
+      "bongos": {
+        "kind": "service"
+      }
+    },
+    {
+      "id": "n4",
+      "type": "text",
+      "x": 0,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "Plugin API",
+      "bongos": {
+        "kind": "class"
+      }
+    },
+    {
+      "id": "n5",
+      "type": "text",
+      "x": 320,
+      "y": 200,
+      "width": 240,
+      "height": 96,
+      "text": "Event Bus",
+      "bongos": {
+        "kind": "queue"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n1",
+      "toNode": "n2",
+      "label": "reads",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e2",
+      "fromNode": "n1",
+      "toNode": "n3",
+      "label": "runs in",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e3",
+      "fromNode": "n3",
+      "toNode": "n4",
+      "label": "exposes",
+      "bongos": {
+        "style": "call"
+      }
+    },
+    {
+      "id": "e4",
+      "fromNode": "n4",
+      "toNode": "n5",
+      "label": "publishes",
+      "bongos": {
+        "style": "async"
+      }
+    },
+    {
+      "id": "e5",
+      "fromNode": "n1",
+      "toNode": "n4",
+      "label": "uses",
+      "bongos": {
+        "style": "call"
+      }
+    }
+  ],
+  "bongos": {
+    "version": 1,
+    "title": "Plugin host",
+    "kind": "freeform",
+    "direction": "right"
+  }
+}

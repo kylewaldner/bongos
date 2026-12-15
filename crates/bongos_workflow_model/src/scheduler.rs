@@ -633,9 +633,9 @@ fn compatible(old: &FieldType, new: &FieldType) -> bool {
 /// Whether a failure with this reason is retried automatically. Not retried: failures a rerun of
 /// the same key cannot change (routing, bounds, width, outcomes, a merge conflict, a merge that
 /// merged only some repositories), and those that are Kyle's or the engine's decision (a cancelled
-/// gate, an interruption not resumed, a missing OS sandbox that needs or got an answer), and a
-/// pool request refused (an undeclared pool, a kind clash or a deadlock, which an immediate rerun
-/// meets again).
+/// gate, an interruption not resumed, a missing OS sandbox that needs or got an answer), a pool
+/// request refused (an undeclared pool, a kind clash or a deadlock, which an immediate rerun meets
+/// again), and a post that did not go through, since it may have been sent.
 ///
 /// Environment failures keep the answer they had before the class existed (retried, as any
 /// failure a rerun may change). When environment waits are on, the runtime records a wait for
@@ -650,6 +650,7 @@ pub fn is_retried(reason: FailureReason) -> bool {
             | FailureReason::MergeConflict
             | FailureReason::GateCancelled
             | FailureReason::InterruptedNotResumed
+            | FailureReason::PostNotSent
             | FailureReason::SandboxRequired
             | FailureReason::SandboxRefused
             | FailureReason::GraphEditRefused
@@ -868,6 +869,11 @@ impl<'a> Walk<'a> {
         if self.state.interrupted.contains_key(key) {
             return Status::Interrupted;
         }
+        // An open gate holds the key whatever the node declares: a built-in's start gate is
+        // opened by the runtime on a key whose node has no gate of its own.
+        if self.state.open_gates.contains_key(key) {
+            return Status::Gated;
+        }
         // Its environment wait cleared: it reruns from its start, whatever its last try says.
         if self.state.env_cleared.contains(key) {
             return Status::Ready;
@@ -887,7 +893,12 @@ impl<'a> Walk<'a> {
             .gate
             .as_ref()
             .is_some_and(|gate| gate.when == GateWhen::Before);
-        if !gated || self.state.closed_gates.iter().any(|gate| &gate.key == key) {
+        let closed = self
+            .state
+            .closed_gates
+            .iter()
+            .any(|gate| &gate.key == key && !gate.person_only);
+        if !gated || closed {
             Status::Ready
         } else if self.state.open_gates.contains_key(key) {
             Status::Gated
@@ -918,6 +929,18 @@ impl<'a> Walk<'a> {
             .filter(|(index, _)| !self.state.finished[*index].stop.uncounted)
             .map(|(_, failure)| failure)
             .collect();
+        // No failed try since a retry step's floor: the step's start gate was approved and the new
+        // try has not started yet, whatever the reason of the failure it reruns. Counted before the
+        // environment-wait and uncounted filters, which may leave `failures` empty without a retry
+        // step.
+        let failed_since_floor = indices
+            .iter()
+            .filter(|index| self.state.finished[**index].failure.is_some())
+            .count()
+            > floor;
+        if !failed_since_floor {
+            return Status::Ready;
+        }
         let last = *indices.last().unwrap_or(&0);
         // A stop that holds the retry fails the branch whatever the budget says.
         let held = self.state.finished[last].stop.hold_retry;
@@ -957,7 +980,7 @@ impl<'a> Walk<'a> {
                 .state
                 .closed_gates
                 .iter()
-                .filter(|gate| &gate.key == key)
+                .filter(|gate| &gate.key == key && !gate.person_only)
                 .collect();
             let Some(close) = closes.last().filter(|_| closes.len() >= successes) else {
                 return if self.state.open_gates.contains_key(key) {

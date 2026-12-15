@@ -24,6 +24,7 @@ const NAMES: &[&str] = &[
     "workflow::AllowUnsandboxedOnce",
     "workflow::RefuseUnsandboxed",
     "workflow::Revise",
+    "workflow::CancelGate",
     "workflow::OpenLogs",
     "workflow::ShowRuns",
     "workflow::ShowRun",

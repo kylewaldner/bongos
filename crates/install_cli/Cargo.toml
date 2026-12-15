@@ -25,4 +25,5 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+settings.workspace = true
 tempfile.workspace = true

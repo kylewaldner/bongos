@@ -6,7 +6,10 @@
 
 use gpui::{App, Entity, Subscription, Window};
 use ui::prelude::*;
-use workspace::{HideStatusItem, ItemHandle, MinibufferRouting, MinibufferStyle, StatusItemView};
+use workspace::{
+    HideStatusItem, ItemHandle, MinibufferRouting, MinibufferStyle, StatusItemView, StatusText,
+    StatusTone,
+};
 
 use crate::strip::{Minibuffer, minibuffer_for_window};
 
@@ -37,9 +40,22 @@ impl StatusItemView for KeyHintItem {
     fn set_active_pane_item(
         &mut self,
         _: Option<&dyn ItemHandle>,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
+        let strip = minibuffer_for_window(window.window_handle(), cx);
+        self.observe(strip, cx);
+    }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        let modal = cx
+            .try_global::<MinibufferRouting>()
+            .is_some_and(|routing| routing.style() == MinibufferStyle::Modal);
+        modal
+            && self
+                .strip
+                .as_ref()
+                .is_some_and(|(strip, _)| strip.read(cx).hint_text().is_some())
     }
 
     fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
@@ -71,13 +87,8 @@ impl Render for KeyHintItem {
             .relative()
             .debug_selector(|| "key-hint".to_string())
             .child(
-                h_flex()
-                    .child(Label::new(keys).color(Color::Muted).single_line())
-                    .child(
-                        Label::new(continuation)
-                            .color(Color::Placeholder)
-                            .single_line(),
-                    ),
+                StatusText::new(keys, StatusTone::Muted)
+                    .segment(continuation, StatusTone::Placeholder),
             )
             .children(strip.read(cx).hint_list(cx))
             .into_any_element()

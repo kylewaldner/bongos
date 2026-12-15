@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Offline hit-rate evaluation of diagram suggestions: removes the last box, arrow or kind of each
+# fixture under script/bongos/fixtures/suggest-eval and prints how often the model gives it back at
+# tier 0, 1 and 2.
+#   suggest-eval            real run: sends real requests through `claude`; needs your own Claude Code
+#                           login and spends real calls. Run it by hand, never from tests or CI.
+#   suggest-eval --dry-run  no requests; every reply is empty, so the table shows zeros
+#   suggest-eval --model M  model name passed to `claude --model`
+#   suggest-eval --dir D    fixture directory
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$here/env.sh"
+. "$here/lib.sh"
+cd "$BONGOS_ROOT"
+case " $* " in
+  *" --dry-run "*) ;;
+  *) echo "suggest-eval: real run; it needs your own Claude Code login and makes real calls (about 70 requests)." >&2 ;;
+esac
+cargo_limited run --locked -p bongos_suggest --bin bongos-suggest-eval -- "$@"

@@ -242,3 +242,38 @@ fn merge_drops_a_stale_unattached_key_when_all_paths_are_attached() {
     let (merged, _) = merge(&old, &new);
     assert_eq!(unattached(&merged), None);
 }
+
+fn with_text(text: &str) -> Diagram {
+    crate::parse("diagrams/a.canvas", text).unwrap()
+}
+
+#[test]
+fn merge_keeps_the_publish_record_of_the_old_diagram() {
+    let old = with_text(
+        r#"{"nodes": [], "edges": [], "bongos": {"version": 1, "published": {"url": "https://x.example/a", "at": "2026-12-10T12:00:00Z", "task": "t1", "slug": "a", "extra": [1]}}}"#,
+    );
+    let new = with_text(r#"{"nodes": [], "edges": [], "bongos": {"version": 1}}"#);
+    let (merged, _) = merge(&old, &new);
+    let published = merged.bongos.as_ref().unwrap().published.as_ref().unwrap();
+    assert_eq!(published.url.as_deref(), Some("https://x.example/a"));
+    assert!(published.applies_to("t1", "a"));
+    assert_eq!(published.extra["extra"], json!([1]));
+}
+
+#[test]
+fn merge_keeps_a_publish_record_the_model_cannot_read_and_a_new_one_wins() {
+    let old = with_text(r#"{"nodes": [], "edges": [], "bongos": {"published": "odd"}}"#);
+    let new = with_text(r#"{"nodes": [], "edges": []}"#);
+    let (merged, _) = merge(&old, &new);
+    assert!(crate::render(&merged).contains("\"odd\""));
+
+    let old = with_text(
+        r#"{"nodes": [], "edges": [], "bongos": {"published": {"url": "https://x.example/old"}}}"#,
+    );
+    let new = with_text(
+        r#"{"nodes": [], "edges": [], "bongos": {"published": {"url": "https://x.example/new"}}}"#,
+    );
+    let (merged, _) = merge(&old, &new);
+    let published = merged.bongos.unwrap().published.unwrap();
+    assert_eq!(published.url.as_deref(), Some("https://x.example/new"));
+}

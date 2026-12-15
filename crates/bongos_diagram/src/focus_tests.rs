@@ -332,7 +332,13 @@ async fn setup(cx: &mut TestAppContext, work: bool) -> (Setup, VisualTestContext
     let vcx = &mut owned;
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::at_unix_seconds(951_782_400));
     let view = vcx.new_window_entity(|_, cx| {
-        let mut view = DiagramView::new(ViewRow::new("l1", "flow"), task.clone(), store, cx);
+        let mut view = DiagramView::new(
+            ViewRow::new("l1", "flow"),
+            task.clone(),
+            store,
+            gpui::WeakEntity::new_invalid(),
+            cx,
+        );
         view.set_clock(clock);
         view.set_work_store(work);
         view

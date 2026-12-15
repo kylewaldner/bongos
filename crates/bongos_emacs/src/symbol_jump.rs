@@ -25,7 +25,7 @@ const WRAPPED: &str = "wrapped";
 pub(crate) const FLASH_STEPS: u32 = 4;
 
 /// How much of the theme's active match color the flash shows at its strongest. The full color
-/// would leave ordinary text under 4.5 to 1 against it in One Dark.
+/// would leave ordinary text under 4.5 to 1 against it in the bundled dark themes.
 pub(crate) const FLASH_PEAK: f32 = 0.4;
 
 /// The time each draw of the flash lasts.

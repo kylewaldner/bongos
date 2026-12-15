@@ -41,6 +41,11 @@ impl Breadcrumbs {
             subscription: Default::default(),
         }
     }
+
+    /// The item whose breadcrumbs this shows.
+    pub fn active_item(&self) -> Option<&dyn ItemHandle> {
+        self.active_item.as_deref()
+    }
 }
 
 impl EventEmitter<ToolbarItemEvent> for Breadcrumbs {}

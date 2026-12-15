@@ -156,9 +156,11 @@ fn centered_row(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> f64 {
 }
 
 fn slot_editor(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<Entity<Editor>> {
-    cx.read(|cx| pane.read(cx).preview().cloned())?
-        .downcast::<Editor>()
-        .ok()
+    let frame = cx
+        .read(|cx| pane.read(cx).preview().cloned())?
+        .downcast::<crate::preview::PreviewFrame>()
+        .ok()?;
+    Some(cx.read(|cx| frame.read(cx).editor().clone()))
 }
 
 fn active_pane(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Pane> {

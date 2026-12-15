@@ -2023,6 +2023,21 @@ impl WorkflowEngine {
         self.act(cx, |lifecycle, _| lifecycle.revise(run, key, comment))
     }
 
+    /// Cancels the start gate of a built-in's `key`: the key fails with `GateCancelled`.
+    pub fn cancel_gate(&self, run: &RunId, key: &NodeKey, cx: &mut App) -> Result<(), Refusal> {
+        self.act(cx, |lifecycle, _| lifecycle.cancel_gate(run, key))
+    }
+
+    /// Refuses closing a built-in's start gate at `key` for a peer that cannot attest a person.
+    pub fn refuse_unattested(
+        &self,
+        run: &RunId,
+        key: &NodeKey,
+        attested: bool,
+    ) -> Result<(), Refusal> {
+        self.lifecycle().refuse_unattested(run, key, attested)
+    }
+
     /// Answers `run`'s pending ask to run without the OS sandbox ([`Lifecycle::answer_unsandboxed`]):
     /// `allowed` lets every program and wait of the run go without it for the rest of the run in
     /// this process; otherwise its held keys fail `refused: no OS sandbox`. `by` is who answered.
@@ -2067,6 +2082,11 @@ impl WorkflowEngine {
     /// The open gates of `run`.
     pub fn open_gates(&self, run: &RunId) -> Vec<NodeKey> {
         self.lifecycle().open_gates(run)
+    }
+
+    /// The open start gates of built-ins in `run`, which `workflow: cancel gate` cancels.
+    pub fn start_gates(&self, run: &RunId) -> Vec<NodeKey> {
+        self.lifecycle().start_gates(run)
     }
 
     /// The fields of the held result of the gate at `key`, which `workflow: approve` may edit.

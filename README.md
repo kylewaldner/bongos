@@ -100,6 +100,64 @@ Any other file in a task directory is an artifact, described and made visible or
   the refs cannot be watched, so the check runs every 5 minutes instead. Starting bongos with
   `ZED_FILE_WATCHER_MODE=poll` does the same for every repository.
 
+## First run and general settings
+
+The first time bongos starts on a machine with no configuration, it opens a setup tab in the center
+pane. It asks three questions, one page at a time:
+
+1. **Keybinding mode.** Emacs (the default), Vim or VS Code.
+2. **Prompt style.** A modal dialog, or the minibuffer, the strip at the bottom of the window.
+3. **Repositories.** The git repositories your tasks can name. Add a folder with the folder picker, or
+   choose "Type a path" and type it.
+
+The last page is a summary of your answers, with the settings file they are saved to. **Finish**
+writes the answers, records the repositories and opens the Work panel. **Skip** keeps a page's
+preselected answer and goes on, and **Skip setup** applies every preselected answer and ends the
+flow. Nothing is written until you finish or skip, and the flow makes no network request.
+
+General settings is a page in the center pane with the same three choices, for changing them later:
+run `settings: open general` from the command palette, or choose Settings, then General Settings in
+the bongos menu. Each repository row shows whether its folder was found and offers Locate and Remove.
+The Settings page's General section has an "Open general settings" link to it too.
+
+To run the first-run setup again, choose Settings, then Run First-Run Setup in the bongos menu (the
+command is `setup: run first run setup`).
+
+Setup is on by default. Set `setup.enabled` to `false` in your settings to turn it off: the flow
+never shows, and the setup commands and General Settings say that setup is off.
+
+```json
+{ "setup": { "enabled": false } }
+```
+
+## Importing settings
+
+To move your setup to another machine or restore it, import it from a folder or a single file. Run
+`bongos: import bongos settings` from M-x (the command palette), or choose Import bongos Settings in
+the bongos menu. No key is bound to it. Pick a folder or a file in the path prompt.
+
+What it imports, from the folder you pick:
+
+- `settings.json`
+- `keymap.json`
+- every theme file in the folder's `themes/` folder
+
+Each file is checked before anything is written, with the same loaders the app uses (an unknown
+setting, an unknown action in the keymap or a missing comma is refused). If any file fails, nothing
+is imported and the message names the file and the problem. Otherwise bongos lists the files it will
+replace and add and asks you to confirm.
+
+What it skips: every other file in the folder, so `credentials.json` and anything else that holds
+secrets is never read or copied.
+
+Backups: each file the import replaces is first copied beside it as `<name>.<date>-<time>.bak`, for
+example `settings.json.20261214-103005.bak`, and the message after the import names the folder. An
+import that adds a file makes no backup of it. Settings, keymap and themes take effect without a
+restart. Only one import runs at a time.
+
+If the path prompt in your build is the system chooser, it picks only folders. To import from a file
+path, set `use_system_path_prompts` to `false` and type the path in bongos's own prompt.
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of
@@ -459,6 +517,90 @@ stops every request. The keys are for the Emacs keymap; every command is also in
   import commands say how to add one and everything else works.
 - **Not there yet.** Todos are not synced, a ticket's status is not mirrored back, and there are no
   webhooks.
+
+## Slack
+
+Read Slack conversations in a buffer, post from the editor, and let workflows and chat agents read
+and post under rules. It is on by default, and until you connect a token bongos makes no request
+to Slack: `slack.enabled` (user settings only) set to `false` hides the commands. Every command
+is in the palette and bound to no key.
+
+- **Connecting.** `slack: connect` offers three choices: paste a token (in a masked box that
+  blocks copy, cut and kill), how to make the Slack app (the manifest below, in a read-only
+  buffer), or a ready-made request text to send a workspace admin who must approve apps. The token
+  is checked with one `auth.test` request and its scopes are compared with the list below before
+  anything is stored. `slack: disconnect` deletes the token and the allowed list. `slack: status`
+  shows the connection. A token of the `xoxp-` (user) or `xoxb-` (bot) kind is accepted; there is no
+  environment-variable fallback.
+- **Reading.** `slack: read channel` picks a conversation and opens a read-only `Slack: <label>`
+  buffer with its newest messages. `slack: load older messages` reads the page before the oldest
+  one shown, and `slack: read thread` opens the thread of the message at point (anywhere else, of
+  a message link you type).
+- **Posting.** `slack: post` sends the selected region (else a text you type) to a conversation
+  or to a thread shown in an open read buffer, and `slack: reply` posts in the thread at point.
+  Every post shows its first lines and asks yes or no before anything is sent. The text is sent
+  as typed with only `&`, `<` and `>` escaped, and a failed post is never resent.
+- **Allowed channels.** `slack: allow channel` and `slack: disallow channel` edit, for the
+  project of the active task, the conversations that unattended workflows and chat agents may post
+  to without asking. The list is kept in `allowed.toml` in bongos's `slack` data directory, and it
+  starts empty. `slack: review pending posts` lists the posts waiting for you and approves or
+  rejects each one.
+- **Workflow steps.** `slack-read` (`with`: `channel` as `#name`, `@user` or a conversation id;
+  `count` from 1 to 200, default 50; `thread` as a timestamp or a message link) answers
+  `messages`, `quoted`, `count` and `has_older`. `slack-post` (`with`: `channel`, `text`,
+  `thread`) posts once and answers `link`, `channel` and `ts`. `channel` and `text` are templates
+  over the run's inputs and earlier results. A failed post is never retried, and a post that a
+  crash or a quit interrupted asks again before it is tried.
+- **Chat agents.** A chat in a connected workspace is told, in its context, to use `bongos
+  --slack`: `channels` lists the conversation names, `read <channel> [--count N] [--thread TS]`
+  prints the newest messages (default 20, at most 100) quoted as data, `post <channel> [--thread
+  TS] (--text-file <path> | --text <text>)` asks to post, and `post-status <id>` says whether a
+  post is pending, posted, rejected, failed or unknown. No operation connects, disconnects, allows
+  a channel or touches the token.
+- **Approval.** You are always asked before your own post. An attended workflow run posts at
+  once. An unattended workflow run or a chat agent posts at once only to a conversation on its
+  project's allowed list, and otherwise the post waits, with its exact text, for your answer. An
+  unattended workflow waits at its start gate and the run shows the needs-you reason `slack:
+  post to #name waits for you`; run `slack: allow channel` for the destination, or approve the
+  post with `workflow: approve` or in the run view. `slack: review pending posts` handles the
+  posts of chat agents. A chat agent's waiting post shows the same reason and
+  is held in memory only: a restart drops it unposted, and `post-status` then says so. A run with
+  no project is allowed nothing.
+- **Scopes.** Bongos asks for no admin scope: `channels:history`, `groups:history`,
+  `im:history`, `mpim:history`, `channels:read`, `groups:read`, `im:read`, `mpim:read`,
+  `users:read` and `chat:write`. They cover the calls bongos makes: `auth.test`,
+  `conversations.list`, `conversations.history`, `conversations.replies`, `users.info`,
+  `users.list` and `chat.postMessage`.
+- **Slack app manifest.** In https://api.slack.com/apps choose Create New App, From a manifest,
+  paste this, install it to your workspace and copy the User OAuth Token (it starts with `xoxp-`):
+
+  ```yaml
+  display_information:
+    name: bongos
+    description: Read and post Slack messages from the bongos editor.
+  oauth_config:
+    scopes:
+      user:
+        - channels:history
+        - groups:history
+        - im:history
+        - mpim:history
+        - channels:read
+        - groups:read
+        - im:read
+        - mpim:read
+        - users:read
+        - chat:write
+  settings:
+    token_rotation_enabled: false
+  ```
+
+- **Token.** The token is kept in the system credential store and is never written to a log, a
+  toast, the clipboard or a chat's context; `connection.toml` and `allowed.toml` hold no secret.
+  A process of the same user can edit `allowed.toml`, so it can allow itself to post without asking.
+  A debug build (the Dev release channel) stores it instead in a plain file, `development_credentials`
+  in the config directory, unless `ZED_DEVELOPMENT_USE_KEYCHAIN` is set. Another process running
+  as the same user can read the token.
 
 ## Workflows
 
@@ -1906,7 +2048,8 @@ As in Emacs, prompts open in a one-line strip at the bottom of the window, below
 instead of a centered modal: M-x (the command palette), the file finder, the tab switcher, the
 Work prompts and questions, messages (the echo area) and the hint that lists what keys can follow a
 prefix. It is on by default. The matches show in a list above the strip and focus returns where
-it was when the prompt ends.
+it was when the prompt ends. The list rises above the status bar, and the strip line shows the
+match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
 `["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name", "scratch_write_file", "scratch_overwrite"]`. Remove a name
@@ -2271,16 +2414,53 @@ sticky an agent wrote at the same time is never overwritten.
 | `diagram.palette` | `true` | the tool palette shows when a sketch opens |
 | `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
 | `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
+| `diagram.publish` | `true` | publishing a diagram as a web page on; off hides its commands |
+| `diagram.publish_permalinks` | `false` | a box bound to code links to its lines on GitHub on the page |
+| `diagram.publish_hosts` | `["claude.ai"]` | the hosts a diagram may be published to |
+| `diagram.publish_timeout_secs` | `600` | seconds a publish may take before it gives up |
+| `diagram.suggestions.enabled` | `true` | autocomplete suggestions on |
+| `diagram.suggestions.call_cap` | `300` | the most model calls suggestions make |
+| `diagram.suggestions.model` | `claude-haiku-5-5` | the model that makes suggestions |
+| `diagram.suggestions.local_endpoint` | `null` | a local model endpoint; null uses the hosted model |
+| `diagram.suggestions.idle_ms` | `600` | milliseconds after the last edit before a suggestion is asked for |
+| `diagram.suggestions.turns_per_process` | `30` | suggestions one model process answers before a new one starts |
+| `diagram.suggestions.silence_after` | `20` | suggestions shown before going quiet when too few are accepted |
+| `diagram.suggestions.silence_min_accepted` | `1` | the fewest accepted among the last `silence_after` |
 
 They are also on the settings page under Diagrams.
 
 ### Export
 
-`C-c d e` exports the diagram in view (a review diagram too) as SVG or PNG: it asks for the format,
+`C-c d e` exports the diagram in view (a review diagram too) as SVG, PNG or HTML: it asks for the format,
 for the whole diagram or the selection when something is selected, and for a path
-(`exports/<slug>.svg` or `.png` in the task directory first); a file that exists asks before it is
+(`exports/<slug>.svg`, `.png` or `.html` in the task directory first); a file that exists asks before it is
 replaced. The picture covers the boxes and arrows with a margin of 16 units, and a PNG is the SVG
 at `diagram.export_scale` times its size.
+
+### Publishing diagrams
+
+`C-c d p` publishes the diagram in view as a self-contained web page and copies its address. The
+page loads nothing from outside. Before anything is sent a summary tab lists what the page holds
+and asks Cancel or Publish. The page goes up through a Claude chat that runs the `publish-diagram`
+skill, so publishing needs a Claude agent command (`chats.agents.claude.command`); with Codex alone
+it refuses, and `C-c d e` still writes the page as an HTML file (the third format it offers).
+
+- `C-c d p` publishes, or republishes: a diagram that was published before is updated in place and
+  keeps its address. The address and time are recorded in the diagram's file.
+- `C-c d w` opens the published page in the browser.
+- `C-c d u` unpublishes: it clears the record, then asks whether to delete the page ("Delete the
+  artifact") or keep it live, unlinked.
+- `C-c d l` marks a published diagram's row with "published" and its date and time.
+
+The settings are `diagram.publish` (on by default; off hides the commands), `diagram.publish_hosts`
+(the hosts an address may be on, `claude.ai` by default), `diagram.publish_permalinks` (bound
+boxes link to GitHub at the current commit) and `diagram.publish_timeout_secs`. In the Vim and VS Code
+keymaps the commands follow the usual rule (`space d p`, `ctrl-k b d p`; `cmd-k b d p` on macOS).
+
+Privacy: only what an agent may already read is published. A human-only diagram (`C-c d h`) is
+refused, and a human-only note or sticky is never in the page, whatever the export or publish asks
+for. A copy made by `diagram: duplicate diagram` is as private as its original, and does not
+inherit its page.
 
 ### Send to chat
 
@@ -2291,6 +2471,22 @@ notes, followed by `diagram.handoff_prompt`. `RET` sends and submits it. The out
 line and is never to be edited): every box, arrow, group and note, with kinds, labels and the
 decisions a box still needs. A human-only sketch (`C-c d h`) is refused, and its outline and sticky
 notes are human-only from the moment they exist.
+
+## Diagram suggestions
+
+While a diagram sits idle, bongos proposes the next boxes, edges and titles as ghosts, drawn dimmed
+on the canvas. `Tab` accepts the ghost in view, `M-]` and `M-[` show the next and the previous
+proposal. A box title being typed in a sketch is completed the
+same way, and `M-]` and `M-[` there cycle the proposals instead of the edit predictions of an editor.
+`C-c d s` turns suggestions on or off.
+
+Suggestions use your Claude CLI login, so there is nothing to configure; with
+`diagram.suggestions.local_endpoint` set to the address of a local model they go there instead. The
+settings, all under `diagram.suggestions` and on the settings page under Diagrams (user level
+only), are listed in the table of the freeform diagram settings. `call_cap` is the most model calls
+suggestions make (300 by default), and `idle_ms` is how long a diagram sits idle before one is
+asked for. Suggestions silence themselves when they are not wanted: after `silence_after` (20)
+shown with fewer than `silence_min_accepted` (1) accepted, they stop.
 
 ## Rich markdown
 
@@ -2539,7 +2735,7 @@ nothing is cloned or built until you choose Install.
 
 The status line shows each install as it goes ("Swift extension: building (12s)"), a failure
 with Show log and Dismiss, and "Swift installed" for a few seconds after one finishes. Installed
-extensions are also on the Extensions page (`zed: extensions`), with their source URL and short
+extensions are also on the Extensions page (`bongos: extensions`), with their source URL and short
 commit and Update, Rebuild and Remove buttons.
 
 Settings:
@@ -2648,6 +2844,8 @@ extensions.
 Linear (`api.linear.app`) is contacted only when `linear.enabled` is on (the default) and a token
 is set, for a linked task or a Linear command. The token is stored in the credential store and
 never written to a log or a file.
+
+Slack: `slack.com`, only after you connect and run a Slack command, step or chat request, with your token.
 
 Notion: api.notion.com, only when you run a notion: command or add a Notion link, with your token.
 
@@ -2784,6 +2982,61 @@ JetBrains and stay under JetBrains' terms.
   point `lsp.kotlin.binary.path` at a server you installed yourself.
 - `kotlin.log` in the logs directory records each install and every fallback from IntelliJ to
   kotlin-lsp.
+
+## What bongos removed from Zed
+
+- **Themes.** Only three themes ship: The Inner Light, True Dark and Worker Bee Dark. A settings file
+  that names another theme (such as "One Dark") still loads; bongos falls back to the default.
+- **Icon theme.** There is one icon theme, named bongos, and no `icon_theme` setting. An old
+  `icon_theme` key is ignored.
+- **Zed import.** The Import Zed Settings command and menu entry are gone.
+- **SSH remoting.** The remote connection and remote server crates are deleted, along with WSL and dev
+  container connections and the `ssh_connections`, `wsl_connections`, `dev_container_connections` and
+  `read_ssh_config` settings. Recent projects list local projects only.
+- **REPL.** The Jupyter REPL, its commands and the `jupyter` and `repl` settings are gone.
+- **Other removed settings.** `calls`, the title bar sign-in keys (`show_onboarding_banner`,
+  `show_user_picture`, `show_user_menu`, `show_sign_in`), `telemetry`, `auto_update`, `server_url`,
+  `collaboration_panel` and the audio input device. Old files that still hold these keys load without an
+  error; the keys do nothing.
+- **Links.** Buttons, banners and messages that pointed at Zed documentation, the extension marketplace
+  or other Zed pages are removed.
+
+### The string check
+
+`script/bongos/check-strings` keeps the word "zed" out of what a user can see. The scanner,
+`script/bongos/check_strings.py`, counts one hit per line for the case-insensitive word `zed` when it is not
+next to a letter, digit or underscore (`zed_actions` and `ZED_TERM` do not count). It reads:
+
+- Rust string literals under `crates/` (normal, byte and raw, across lines; comments are skipped, and
+  test files and `tests`, `test_data`, `fixtures` and `benches` directories are left out). Doc comments also
+  count in `settings_content`, `zed_actions`, `workspace` and `agent_ui`, because they become schema and
+  action descriptions;
+- every line of the JSON in `assets/settings` and `assets/keymaps`;
+- shipped markdown: `assets/**/*.md`, `crates/*/builtin/**/*.md` and any `.md` named in an `include_str!`.
+
+`script/bongos/strings-allow.txt` lists the files that may still hit. A line reads
+`<path> <max> <kind>: <reason>`, where the kind is one of:
+
+- `permanent`: a stored id, wire name, ABI, provenance or test fixture that cannot change;
+- `service`: a value a service stops working without, such as a download URL or a header it validates;
+- `queued-fix`: a hit that a queued fix already owns.
+
+To allow a new hit, add a line for its file with the exact count and a one-sentence reason, for example
+`crates/example/src/lib.rs 2 permanent: the stored id "zed-test" in saved data`. A file over its max, a file
+with hits that is not listed, and a line with a missing kind or reason all fail the check. A lower count
+or a listed file with no hits is only reported: lower the max, or delete the line. `check-strings --list`
+prints every count found, and `check-strings --self-test` runs the scanner on the fixtures.
+
+### Settings row guards
+
+The settings page has tests, in `crates/settings_ui/src/row_guard_tests.rs`, that stop removed settings
+from coming back as rows:
+
+- every row's key must be read by code outside the `settings`, `settings_content`, `settings_json` and
+  `settings_ui` crates, or be listed in `ROWS_WITHOUT_READER` with a reason;
+- no key may appear on two pages, unless it is listed in `KEYS_ON_TWO_PAGES` with a reason.
+
+Run them with `BONGOS_TEST_FILTER=row_guard script/bongos/test settings_ui`.
 
 ## Layout
 

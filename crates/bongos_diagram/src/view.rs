@@ -61,11 +61,12 @@ use workspace::{ItemId, Workspace, WorkspaceId};
 
 use crate::DiagramSettings;
 use crate::actions::{
-    AcceptProposals, AddNote, AutoLayout, ClearSelection, Close, Collapse, CollapseAll, Expand,
-    ExpandAll, Fit, FitSelection, FollowEdgeIn, FollowEdgeOut, PanDown, PanLargeDown, PanLargeLeft,
-    PanLargeRight, PanLargeUp, PanLeft, PanRight, PanUp, SearchBoxes, SelectDown, SelectFirstChild,
-    SelectLeft, SelectNextBox, SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes,
-    ToggleDirection, ToggleMinimap, ZoomIn, ZoomOut,
+    AcceptProposals, AcceptSuggestion, AddNote, AutoLayout, ClearSelection, Close, Collapse,
+    CollapseAll, Expand, ExpandAll, Fit, FitSelection, FollowEdgeIn, FollowEdgeOut, NextSuggestion,
+    PanDown, PanLargeDown, PanLargeLeft, PanLargeRight, PanLargeUp, PanLeft, PanRight, PanUp,
+    PreviousSuggestion, SearchBoxes, SelectDown, SelectFirstChild, SelectLeft, SelectNextBox,
+    SelectParent, SelectPreviousBox, SelectRight, SelectUp, ShowNotes, ToggleDirection,
+    ToggleMinimap, ToggleSuggestions, ZoomIn, ZoomOut,
 };
 use crate::layout_run::{direction_of, flipped, layout_edits};
 use crate::notes::DiagramNotes;
@@ -75,6 +76,7 @@ use crate::select::{self, BoxSummary, EdgeChoice, Follow, Move, Placed};
 use crate::store::disk::WriteFailure;
 use crate::store::edit::DiagramEdit;
 use crate::store::{ActiveDiagram, DiagramEvent, DiagramStore, PendingEdit};
+use crate::suggest::ghost::{self, GhostState};
 use crate::text_cache::{TextCache, zoom_bucket};
 use crate::view_state::{self, SAVE_DEBOUNCE};
 use settings::DiagramReviewClickMode as ClickMode;
@@ -132,6 +134,10 @@ pub const CANVAS_ACTIONS: &[&str] = &[
     "diagram::OpenCode",
     "diagram::OpenDiff",
     "diagram::AcceptProposals",
+    "diagram::AcceptSuggestion",
+    "diagram::NextSuggestion",
+    "diagram::PreviousSuggestion",
+    "diagram::ToggleSuggestions",
 ];
 
 /// How many pixels a line of the scroll wheel is.
@@ -302,6 +308,12 @@ pub struct DiagramView {
     task_dir: PathBuf,
     mode: CanvasMode,
     pub(crate) store: Entity<DiagramStore>,
+    /// The project the tab is open in; invalid when it has none (a test).
+    project: WeakEntity<Project>,
+    /// The suggestions shown over the canvas, never in the diagram; see [`crate::suggest::ghost`].
+    pub(crate) ghosts: GhostState,
+    /// When suggestions are asked for, see [`crate::suggest::schedule`].
+    pub(crate) suggest: crate::suggest::schedule::State,
     diagram: Option<Arc<Diagram>>,
     load_error: Option<String>,
     pub(crate) scene: Rc<CanvasScene>,
@@ -397,11 +409,12 @@ pub fn task_dir_of(task_id: &str, cx: &App) -> Option<PathBuf> {
 
 impl DiagramView {
     /// A tab on the diagram `row.slug` of the task in `task_dir`, loaded through `store`, which it
-    /// makes the active diagram.
+    /// makes the active diagram, open in `project`.
     pub fn new(
         row: ViewRow,
         task_dir: PathBuf,
         store: Entity<DiagramStore>,
+        project: WeakEntity<Project>,
         cx: &mut Context<Self>,
     ) -> Self {
         let ours = ActiveDiagram {
@@ -457,6 +470,18 @@ impl DiagramView {
             if *task_dir != this.task_dir {
                 return;
             }
+            // An edit, from this tab or another, dismisses the suggestions shown and cancels the
+            // one being asked for. A change of the task that leaves the diagram as it is (a file
+            // listed, a note) cancels nothing: a reply that no longer fits is not shown anyway.
+            this.clear_ghosts(cx);
+            let edited = store
+                .read(cx)
+                .diagram(&this.task_dir, &this.row.slug)
+                .as_deref()
+                != this.diagram.as_deref();
+            if edited {
+                crate::suggest::schedule::cancel(this, cx);
+            }
             if this.press.is_some() {
                 // Never move a box under the pointer: the change shows after the drop.
                 this.reload_waiting = true;
@@ -487,6 +512,7 @@ impl DiagramView {
             this.choose_mode(cx);
         });
         cx.on_release(move |this, cx| {
+            crate::suggest::schedule::cancel(this, cx);
             this.store.update(cx, |store, _| store.detach_view(view_id));
             if this.unsaved {
                 this.write_state(cx);
@@ -498,6 +524,9 @@ impl DiagramView {
             task_dir,
             mode: CanvasMode::Review,
             store,
+            project,
+            ghosts: GhostState::default(),
+            suggest: crate::suggest::schedule::State::opened(cx),
             diagram: None,
             load_error: None,
             scene: Rc::new(CanvasScene::default()),
@@ -550,11 +579,12 @@ impl DiagramView {
     }
 
     /// The tab saved as `row`, its task in `task_dir` (`None` when the work store does not know
-    /// the task). Refused while `diagram.enabled` is false.
+    /// the task), open in `project`. Refused while `diagram.enabled` is false.
     pub fn from_row(
         row: &ViewRow,
         task_dir: Option<PathBuf>,
         store: Entity<DiagramStore>,
+        project: WeakEntity<Project>,
         cx: &mut App,
     ) -> Result<Entity<Self>> {
         anyhow::ensure!(
@@ -563,7 +593,7 @@ impl DiagramView {
         );
         let task_dir = task_dir.with_context(|| format!("no task {}", row.task_id))?;
         let row = row.clone();
-        let view = cx.new(|cx| Self::new(row, task_dir, store, cx));
+        let view = cx.new(|cx| Self::new(row, task_dir, store, project, cx));
         crate::review_artifacts::follow_head(&view, cx);
         Ok(view)
     }
@@ -588,7 +618,7 @@ impl DiagramView {
                 let fs = project.read(cx).fs().clone();
                 let store = DiagramStore::install(fs, cx);
                 let task_dir = task_dir_for(&row.task_id, cx);
-                Self::from_row(&row, task_dir, store, cx)
+                Self::from_row(&row, task_dir, store, project.downgrade(), cx)
             })?
         })
     }
@@ -596,6 +626,11 @@ impl DiagramView {
     /// The row this tab is saved as.
     pub fn row(&self) -> ViewRow {
         self.row.clone()
+    }
+
+    /// The project the tab is open in.
+    pub fn project(&self) -> &WeakEntity<Project> {
+        &self.project
     }
 
     pub fn task_dir(&self) -> &PathBuf {
@@ -1121,6 +1156,9 @@ impl DiagramView {
                 decorations.entry(new.clone()).or_default().selected = true;
             }
             self.selected = id;
+            // Suggestions are about the selection they were made for.
+            self.ghosts.clear();
+            crate::suggest::schedule::selection_changed(self, cx);
         }
         if reveal {
             self.reveal_selected(cx);
@@ -1665,6 +1703,18 @@ impl Render for DiagramView {
         let strip_shown = strip.is_some();
         let freeform = self.mode == CanvasMode::Freeform;
         let overlays = crate::freeform::overlays(self, cx);
+        // Painted after the scene; drops the ghosts whose boxes are gone first.
+        let ghost_overlay = if strip_shown {
+            None
+        } else {
+            ghost::overlay(self, cx)
+        };
+        let key_context = ghost::key_context(
+            self.focus_strip.is_some(),
+            crate::freeform::title_edit::is_editing(self),
+            freeform,
+            self.ghosts.is_showing(),
+        );
         let click_notice = self.notice.clone().map(|notice| {
             div()
                 .px_2()
@@ -1719,16 +1769,7 @@ impl Render for DiagramView {
             }
         });
         let root = div()
-            .key_context(if self.focus_strip.is_some() {
-                "DiagramCanvas DiagramFocus"
-            } else if freeform && crate::freeform::title_edit::is_editing(self) {
-                // A title is being typed: the canvas keys must not take the letters.
-                "DiagramEditing"
-            } else if freeform {
-                crate::freeform::KEY_CONTEXT
-            } else {
-                "DiagramCanvas"
-            })
+            .key_context(key_context)
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
@@ -1778,6 +1819,11 @@ impl Render for DiagramView {
             .on_action(cx.listener(|this, _: &ToggleDirection, _, cx| this.toggle_direction(cx)))
             .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.fit_selection(cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                // Esc dismisses the suggestions shown, and does nothing else then.
+                crate::suggest::schedule::cancel(this, cx);
+                if this.clear_ghosts(cx) {
+                    return;
+                }
                 if this.mode == CanvasMode::Freeform
                     && crate::freeform::arrows::cancel_pending(this, cx)
                 {
@@ -1808,6 +1854,25 @@ impl Render for DiagramView {
             )
             .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| this.toggle_minimap(cx)))
             .on_action(cx.listener(|this, _: &AcceptProposals, _, cx| this.accept_proposals(cx)))
+            .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
+                // Tab while a ghost shows. With nothing to accept (the ghost went away before
+                // the key context caught up) a review canvas's Tab selects the next box, as it
+                // did before.
+                if !crate::suggest::accept::on_tab(this, window, cx)
+                    && this.mode == CanvasMode::Review
+                {
+                    this.move_selection(Move::Next, None, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextSuggestion, _, cx| {
+                crate::suggest::accept::cycle(this, true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousSuggestion, _, cx| {
+                crate::suggest::accept::cycle(this, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSuggestions, _, cx| {
+                crate::suggest::commands::toggle(this, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &SearchBoxes, window, cx| {
                     this.start_search_prompt(window, cx)
@@ -1925,6 +1990,7 @@ impl Render for DiagramView {
                     .size_full(),
                 )
             })
+            .children(ghost_overlay)
             .children(popover)
             .children(overlays)
             .children(notes_list)
@@ -2203,6 +2269,12 @@ mod persistence {
 /// Registers this part of diagrams: makes a diagram tab restorable.
 pub fn register(cx: &mut App) {
     workspace::register_serializable_item::<DiagramView>(cx);
+}
+
+/// Makes Tab on a freeform canvas accept a title or canvas ghost before it creates a box; with
+/// nothing to accept it creates the box as before. See [`crate::suggest::accept`].
+pub fn set_tab_hook(cx: &mut App) {
+    crate::freeform::keyflow::TabHook::set(cx, crate::suggest::accept::on_tab);
 }
 
 #[path = "view_notes.rs"]

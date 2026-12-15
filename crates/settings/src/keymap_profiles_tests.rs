@@ -32,7 +32,7 @@ const FIXTURE: &str = r#"[
       "ctrl-c x": null,
       "ctrl-c f r": ["workflow::Run", { "id": 3 }],
       "ctrl-c t": ["terminal::SendKeystroke", "ctrl-c"],
-      "ctrl-x ctrl-c": "zed::Quit",
+      "ctrl-x ctrl-c": "bongos::Quit",
     },
   },
   {
@@ -147,7 +147,7 @@ fn skipped_rows_derive_nothing() {
             "Terminal",
             "null",
             "menu::Cancel",
-            "zed::Quit",
+            "bongos::Quit",
             "workspace::Save",
             "command_palette",
         ] {

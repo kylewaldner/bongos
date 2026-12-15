@@ -1,6 +1,6 @@
-// documentation: https://zed.dev/docs/key-bindings
+// The Emacs base keymap.
 //
-// To see the default key bindings run `zed: open default keymap`
+// To see the default key bindings run `bongos: open default keymap`
 // from the command palette.
 //
 // Write Option-Shift chords as `alt-shift-<letter>`, matched by key code, never by the character Option produces.
@@ -579,8 +579,12 @@
       "ctrl-c d h": "diagram::ToggleHumanOnly", // keep the diagram from chat sessions, or share it
       "ctrl-c d n": "diagram::NewFreeform", // a new empty freeform diagram
       "ctrl-c d r": "diagram::ConvertToReview", // turn a freeform diagram into a review diagram
-      "ctrl-c d e": "diagram::Export", // export the diagram as SVG or PNG
+      "ctrl-c d e": "diagram::Export", // export the diagram as SVG, PNG or HTML
       "ctrl-c d b": "diagram::Rebind", // rebind a box of the diagram to the code at point
+      "ctrl-c d p": "diagram::Publish", // publish the diagram as a web page, or republish it
+      "ctrl-c d w": "diagram::OpenPublished", // open the published page in the browser
+      "ctrl-c d u": "diagram::Unpublish", // take the published page down
+      "ctrl-c d s": "diagram::ToggleSuggestions", // turn the suggestions of diagrams on or off
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
     },
   },
@@ -656,6 +660,16 @@
       "ctrl--": "diagram::ZoomOut",
       "escape": "diagram::ClearSelection",
       "q": "diagram::Close",
+      "alt-]": "diagram::NextSuggestion",
+      "alt-[": "diagram::PreviousSuggestion",
+    },
+  },
+  {
+    // A suggestion is shown on the canvas: Tab accepts it. Keep this block after the `DiagramCanvas`
+    // block, which it outranks (Tab is the next box without a suggestion).
+    "context": "DiagramCanvas && suggestion",
+    "bindings": {
+      "tab": "diagram::AcceptSuggestion",
     },
   },
   {
@@ -727,6 +741,8 @@
       "up": "diagram::NewSiblingUp",
       "down": "diagram::NewSiblingDown",
       "ctrl-k": "diagram::SetKind",
+      "alt-]": "diagram::NextSuggestion", // outranks the next edit prediction
+      "alt-[": "diagram::PreviousSuggestion",
     },
   },
   {
@@ -867,12 +883,6 @@
     "context": "KeymapEditor",
     "bindings": {
       "ctrl-c": "keymap_editor::CopyAction",
-    },
-  },
-  {
-    "context": "NotebookEditor",
-    "bindings": {
-      "ctrl-c": "notebook::InterruptKernel",
     },
   },
   {

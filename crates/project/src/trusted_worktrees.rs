@@ -1,7 +1,7 @@
-//! A module, responsible for managing the trust logic in Zed.
+//! A module, responsible for managing the trust logic in bongos.
 //!
 //! It deals with multiple hosts, distinguished by [`RemoteHostLocation`].
-//! Each [`crate::Project`] and `HeadlessProject` should call [`init_global`], if wants to establish the trust mechanism.
+//! Each [`crate::Project`] should call [`init_global`], if wants to establish the trust mechanism.
 //! This will set up a [`gpui::Global`] with [`TrustedWorktrees`] entity that will persist, restore and allow querying for worktree trust.
 //! It's also possible to subscribe on [`TrustedWorktreesEvent`] events of this entity to track trust changes dynamically.
 //!
@@ -22,7 +22,7 @@
 //! * "single file worktree"
 //!
 //! After opening an empty Zed it's possible to open just a file, same as after opening a directory in Zed it's possible to open a file outside of this directory.
-//! Usual scenario for both cases is opening Zed's settings.json file via `zed: open settings file` command: that starts a language server for a new file open, which originates from a newly created, single file worktree.
+//! Usual scenario for both cases is opening the settings.json file via `bongos: open settings file` command: that starts a language server for a new file open, which originates from a newly created, single file worktree.
 //!
 //! Spawning a language server is potentially dangerous, and Zed needs to restrict that by default.
 //! Each single file worktree requires a separate trust permission, unless a more global level is trusted.

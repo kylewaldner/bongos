@@ -14,8 +14,7 @@ use crate::apply_tests::init_test;
 use crate::prefix_arg;
 use crate::symbol_overlay::{MAX_RANGES, OVERLAY_ALPHA, overlay_color};
 
-/// The themes of the One family, as they ship with the app.
-const ONE_THEMES: &str = include_str!("../../../assets/themes/one/one.json");
+/// The bongos themes, as they ship with the app.
 const TRUE_DARK_THEMES: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
 const INNER_LIGHT_THEMES: &str =
     include_str!("../../../assets/themes/inner-light/inner-light.json");
@@ -261,28 +260,17 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
 }
 
 #[gpui::test]
-async fn every_palette_color_is_readable_in_one_light_and_one_dark(cx: &mut TestAppContext) {
+async fn every_palette_color_is_readable_in_true_dark_and_the_inner_light(cx: &mut TestAppContext) {
     let mut cx = context(cx, "ˇfoo bar").await;
     cx.update(|_, cx| {
         let registry = ThemeRegistry::global(cx);
-        for themes in [
-            ONE_THEMES,
-            TRUE_DARK_THEMES,
-            INNER_LIGHT_THEMES,
-            WORKER_BEE_THEMES,
-        ] {
+        for themes in [TRUE_DARK_THEMES, INNER_LIGHT_THEMES, WORKER_BEE_THEMES] {
             theme_settings::load_user_theme(&registry, themes.as_bytes()).expect("the themes load");
         }
     });
     cx.dispatch_action(SymbolOverlayPut);
 
-    for name in [
-        "One Light",
-        "One Dark",
-        "True Dark",
-        "The Inner Light",
-        "Worker Bee Dark",
-    ] {
+    for name in ["True Dark", "The Inner Light", "Worker Bee Dark"] {
         use_theme(name, &mut cx);
         let shown = overlays(&mut cx);
         assert_eq!(shown.len(), 1, "{name}");

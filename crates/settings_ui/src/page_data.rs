@@ -1,9 +1,6 @@
 use gpui::{Action as _, App, Window};
 use itertools::Itertools as _;
-use settings::{
-    AudioInputDeviceName, AudioOutputDeviceName, LanguageSettingsContent, SemanticTokens,
-    SettingsContent,
-};
+use settings::{AudioOutputDeviceName, LanguageSettingsContent, SemanticTokens, SettingsContent};
 use std::sync::{Arc, OnceLock};
 use strum::{EnumMessage, IntoDiscriminant as _, VariantArray};
 use theme::SystemAppearance;
@@ -14,9 +11,9 @@ use crate::{
     SettingsPage, SettingsPageItem, SettingsWindow, SubPageLink, USER, active_language,
     all_language_names,
     pages::{
-        open_audio_test_window, render_edit_prediction_setup_page, render_external_agents_page,
-        render_llm_providers_page, render_mcp_servers_page, render_sandbox_settings_page,
-        render_skills_setup_page, render_tool_permissions_setup_page,
+        render_edit_prediction_setup_page, render_external_agents_page, render_llm_providers_page,
+        render_mcp_servers_page, render_sandbox_settings_page, render_skills_setup_page,
+        render_tool_permissions_setup_page,
     },
 };
 
@@ -27,8 +24,15 @@ const DEFAULT_EMPTY_STRING: Option<&String> = Some(&DEFAULT_STRING);
 
 const DEFAULT_AUDIO_OUTPUT: AudioOutputDeviceName = AudioOutputDeviceName(None);
 const DEFAULT_EMPTY_AUDIO_OUTPUT: Option<&AudioOutputDeviceName> = Some(&DEFAULT_AUDIO_OUTPUT);
-const DEFAULT_AUDIO_INPUT: AudioInputDeviceName = AudioInputDeviceName(None);
-const DEFAULT_EMPTY_AUDIO_INPUT: Option<&AudioInputDeviceName> = Some(&DEFAULT_AUDIO_INPUT);
+
+/// Removes the setting row titled `title` everywhere except on macOS, where the setting exists.
+fn drop_item_unless_macos(items: &mut Vec<SettingsPageItem>, title: &str) {
+    if !cfg!(target_os = "macos") {
+        items.retain(|item| {
+            !matches!(item, SettingsPageItem::SettingItem(setting) if setting.title == title)
+        });
+    }
+}
 
 macro_rules! concat_sections {
     (@vec, $($arr:expr),+ $(,)?) => {{
@@ -2720,7 +2724,39 @@ fn diagram_page() -> SettingsPage {
         };
     }
 
-    fn settings_section() -> [SettingsPageItem; 14] {
+    macro_rules! suggestions_item {
+        ($title:expr, $description:expr, $key:ident) => {
+            SettingsPageItem::SettingItem(SettingItem {
+                title: $title,
+                description: $description,
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some(concat!("diagram.suggestions.", stringify!($key))),
+                    pick: |settings_content| {
+                        settings_content
+                            .diagram
+                            .as_ref()?
+                            .suggestions
+                            .as_ref()?
+                            .$key
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .diagram
+                            .get_or_insert_default()
+                            .suggestions
+                            .get_or_insert_default()
+                            .$key = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            })
+        };
+    }
+
+    fn settings_section() -> [SettingsPageItem; 26] {
         [
             SettingsPageItem::SectionHeader("Diagrams"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -2877,6 +2913,83 @@ fn diagram_page() -> SettingsPage {
                 "Export Scale",
                 "How many pixels a diagram unit is in a PNG export. Default: 2.",
                 export_scale
+            ),
+            freeform_item!(
+                "Enable Publishing",
+                "Whether publishing a diagram as a web page is on. While it is off the publish commands are hidden and only say that publishing is off. Publishing needs a Claude agent command. Default: true.",
+                publish
+            ),
+            freeform_item!(
+                "Publish Permalinks",
+                "Whether a box bound to code links to its lines on GitHub, at the repository's HEAD, on an exported or published page. Default: false.",
+                publish_permalinks
+            ),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Publish Hosts",
+                description: "The hosts a diagram may be published to. Edit in settings.json. Default: [\"claude.ai\"].",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("diagram.publish_hosts"),
+                        pick: |settings_content| {
+                            settings_content.diagram.as_ref()?.publish_hosts.as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content
+                                .diagram
+                                .get_or_insert_default()
+                                .publish_hosts = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
+            freeform_item!(
+                "Publish Timeout",
+                "Seconds a publish may take before it gives up. Default: 600.",
+                publish_timeout_secs
+            ),
+            suggestions_item!(
+                "Enable Diagram Suggestions",
+                "Whether ghost boxes, edges and titles are proposed while a diagram is idle. Default: true.",
+                enabled
+            ),
+            suggestions_item!(
+                "Suggestions Call Cap",
+                "The most model calls suggestions make. Default: 300.",
+                call_cap
+            ),
+            suggestions_item!(
+                "Suggestions Model",
+                "The model that makes suggestions. Default: \"claude-haiku-5-5\".",
+                model
+            ),
+            suggestions_item!(
+                "Suggestions Local Endpoint",
+                "The address of a local model endpoint to use instead of the hosted model; null uses the hosted model. Default: null.",
+                local_endpoint
+            ),
+            suggestions_item!(
+                "Suggestions Idle Milliseconds",
+                "Milliseconds to wait after the last edit before asking for a suggestion. Default: 600.",
+                idle_ms
+            ),
+            suggestions_item!(
+                "Suggestions Turns Per Process",
+                "How many suggestions one model process answers before a new one starts. Default: 30.",
+                turns_per_process
+            ),
+            suggestions_item!(
+                "Suggestions Silence After",
+                "How many suggestions are shown before suggestions go quiet when too few were accepted. Default: 20.",
+                silence_after
+            ),
+            suggestions_item!(
+                "Suggestions Silence Minimum Accepted",
+                "The fewest accepted suggestions among the last `silence_after` that keeps suggestions on. Default: 1.",
+                silence_min_accepted
             ),
         ]
     }
@@ -3131,6 +3244,9 @@ const WORK_ADD_REPOSITORY: &str = "work::AddRepository";
 const ROUTING_ADD_TABLE: &str = "routing::AddTable";
 const PROJECT_PROFILE_STATUS: &str = "project_profile::Status";
 
+/// The name of the `settings: open general` action, run by name from the General page.
+pub(crate) const OPEN_GENERAL_SETTINGS: &str = "settings::OpenGeneral";
+
 /// The name of the `work: edit worktree root` action, run by name like `work::AddRepository`.
 pub(crate) const WORK_EDIT_WORKTREE_ROOT: &str = "work::EditWorktreeRoot";
 
@@ -3254,7 +3370,7 @@ fn developer_page(cx: &App) -> SettingsPage {
     items.push(SettingsPageItem::SectionHeader("Instrumentation"));
     items.push(SettingsPageItem::SettingItem(SettingItem {
         title: "Performance Profiler",
-        description: "Collect timing data for foreground and background executor tasks so they can be inspected via `zed: open performance profiler`. May lead to increased memory usage.",
+        description: "Collect timing data for foreground and background executor tasks so they can be inspected via `bongos: open performance profiler`. May lead to increased memory usage.",
         field: Box::new(SettingField {
             organization_override: None,
             json_path: Some("instrumentation.performance_profiler.enabled"),
@@ -3288,6 +3404,18 @@ fn general_page(cx: &App) -> SettingsPage {
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Open general settings".into(),
+                description: Some(
+                    "The general settings view: keymap, prompt style and the other first-run choices."
+                        .into(),
+                ),
+                button_text: "Open General Settings".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    run_in_original_window(settings_window, window, cx, OPEN_GENERAL_SETTINGS);
+                }),
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "When Closing With No Tabs",
                 description: "What to do when using the 'close active item' action with no tabs.",
@@ -3499,24 +3627,9 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn scoped_settings_section() -> [SettingsPageItem; 3] {
+    fn scoped_settings_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Scoped Settings"),
-            SettingsPageItem::SettingItem(SettingItem {
-                files: USER,
-                title: "Preview Channel",
-                description: "Which settings should be activated only in Preview build of bongos.",
-                field: Box::new(
-                    SettingField {
-                        organization_override: None,
-                        json_path: Some("preview_channel_settings"),
-                        pick: |settings_content| Some(settings_content),
-                        write: |_settings_content, _value, _| {},
-                    }
-                    .unimplemented(),
-                ),
-                metadata: None,
-            }),
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: "Settings Profiles",
@@ -3535,34 +3648,6 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn privacy_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Privacy"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Anthropic Data Retention",
-                description: "Allow sending requests to Anthropic models that cannot be offered with Zero Data Retention.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("telemetry.anthropic_retention"),
-                    pick: |settings_content| {
-                        settings_content
-                            .telemetry
-                            .as_ref()
-                            .and_then(|telemetry| telemetry.anthropic_retention.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .telemetry
-                            .get_or_insert_default()
-                            .anthropic_retention = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     SettingsPage {
         title: "General",
         items: concat_sections!(
@@ -3571,14 +3656,13 @@ fn general_page(cx: &App) -> SettingsPage {
             security_section(),
             workspace_restoration_section(),
             scoped_settings_section(),
-            privacy_section(),
         )
         .into(),
     }
 }
 
 fn appearance_page() -> SettingsPage {
-    fn theme_section() -> [SettingsPageItem; 3] {
+    fn theme_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Theme"),
             SettingsPageItem::DynamicItem(DynamicItem {
@@ -3750,187 +3834,6 @@ fn appearance_page() -> SettingsPage {
                                             .theme
                                             .theme.get_or_insert_default() {
                                                 settings::ThemeSelection::Dynamic{ dark, ..} => *dark = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            }
-                        ],
-                    }
-                }).collect(),
-            }),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: SettingItem {
-                    files: USER,
-                    title: "Icon Theme",
-                    description: "The custom set of icons bongos will associate with files and directories.",
-                    field: Box::new(SettingField {
-                        organization_override: None,
-                        json_path: Some("icon_theme$"),
-                        pick: |settings_content| {
-                            Some(&dynamic_variants::<settings::IconThemeSelection>()[
-                                settings_content
-                                    .theme
-                                    .icon_theme
-                                    .as_ref()?
-                                    .discriminant() as usize])
-                        },
-                        write: |settings_content, value, app| {
-                            let Some(value) = value else {
-                                settings_content.theme.icon_theme = None;
-                                return;
-                            };
-                            let settings_value = settings_content.theme.icon_theme.get_or_insert_with(|| {
-                                settings::IconThemeSelection::Static(settings::IconThemeName(theme::default_icon_theme().name.clone().into()))
-                            });
-                            *settings_value = match value {
-                                settings::IconThemeSelectionDiscriminants::Static => {
-                                    let name = match settings_value {
-                                        settings::IconThemeSelection::Static(_) => return,
-                                        settings::IconThemeSelection::Dynamic { mode, light, dark } => {
-                                            match mode {
-                                                theme_settings::ThemeAppearanceMode::Light => light.clone(),
-                                                theme_settings::ThemeAppearanceMode::Dark => dark.clone(),
-                                                theme_settings::ThemeAppearanceMode::System => {
-                                                    if SystemAppearance::global(app).is_light() {
-                                                        light.clone()
-                                                    } else {
-                                                        dark.clone()
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    };
-                                    settings::IconThemeSelection::Static(name)
-                                },
-                                settings::IconThemeSelectionDiscriminants::Dynamic => {
-                                    let static_name = match settings_value {
-                                        settings::IconThemeSelection::Static(theme_name) => theme_name.clone(),
-                                        settings::IconThemeSelection::Dynamic {..} => return,
-                                    };
-
-                                    settings::IconThemeSelection::Dynamic {
-                                        mode: settings::ThemeAppearanceMode::System,
-                                        light: static_name.clone(),
-                                        dark: static_name,
-                                    }
-                                },
-                            };
-                        },
-                    }),
-                    metadata: None,
-                },
-                pick_discriminant: |settings_content| {
-                    Some(settings_content.theme.icon_theme.as_ref()?.discriminant() as usize)
-                },
-                fields: dynamic_variants::<settings::IconThemeSelection>().into_iter().map(|variant| {
-                    match variant {
-                        settings::IconThemeSelectionDiscriminants::Static => vec![
-                            SettingItem {
-                                files: USER,
-                                title: "Icon Theme Name",
-                                description: "The name of your selected icon theme.",
-                                field: Box::new(SettingField {
-                                    organization_override: None,
-                                    json_path: Some("icon_theme$string"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.icon_theme.as_ref() {
-                                            Some(settings::IconThemeSelection::Static(name)) => Some(name),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .icon_theme.as_mut() {
-                                                Some(settings::IconThemeSelection::Static(theme_name)) => *theme_name = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            }
-                        ],
-                        settings::IconThemeSelectionDiscriminants::Dynamic => vec![
-                            SettingItem {
-                                files: USER,
-                                title: "Mode",
-                                description: "Choose whether to use the selected light or dark icon theme or to follow your OS appearance configuration.",
-                                field: Box::new(SettingField {
-                                    organization_override: None,
-                                    json_path: Some("icon_theme"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.icon_theme.as_ref() {
-                                            Some(settings::IconThemeSelection::Dynamic { mode, ..}) => Some(mode),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .icon_theme.as_mut() {
-                                                Some(settings::IconThemeSelection::Dynamic{ mode, ..}) => *mode = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            },
-                            SettingItem {
-                                files: USER,
-                                title: "Light Icon Theme",
-                                description: "The icon theme to use when mode is set to light, or when mode is set to system and it is in light mode.",
-                                field: Box::new(SettingField {
-                                    organization_override: None,
-                                    json_path: Some("icon_theme.light"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.icon_theme.as_ref() {
-                                            Some(settings::IconThemeSelection::Dynamic { light, ..}) => Some(light),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .icon_theme.as_mut() {
-                                                Some(settings::IconThemeSelection::Dynamic{ light, ..}) => *light = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            },
-                            SettingItem {
-                                files: USER,
-                                title: "Dark Icon Theme",
-                                description: "The icon theme to use when mode is set to dark, or when mode is set to system and it is in dark mode.",
-                                field: Box::new(SettingField {
-                                    organization_override: None,
-                                    json_path: Some("icon_theme.dark"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.icon_theme.as_ref() {
-                                            Some(settings::IconThemeSelection::Dynamic { dark, ..}) => Some(dark),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .icon_theme.as_mut() {
-                                                Some(settings::IconThemeSelection::Dynamic{ dark, ..}) => *dark = value,
                                                 _ => return
                                             }
                                     },
@@ -7970,10 +7873,9 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn window_section() -> [SettingsPageItem; 3] {
-        [
+    fn window_section() -> Vec<SettingsPageItem> {
+        let mut items = Vec::from([
             SettingsPageItem::SectionHeader("Window"),
-            // todo(settings_ui): Should we filter by platform.as_ref()?
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use System Window Tabs",
                 description: "(macOS only) whether to allow Windows to tab together.",
@@ -8004,7 +7906,9 @@ fn window_and_layout_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-        ]
+        ]);
+        drop_item_unless_macos(&mut items, "Use System Window Tabs");
+        items
     }
 
     fn pane_modifiers_section() -> [SettingsPageItem; 4] {
@@ -10260,8 +10164,8 @@ fn terminal_page() -> SettingsPage {
         ]
     }
 
-    fn behavior_settings_section() -> [SettingsPageItem; 5] {
-        [
+    fn behavior_settings_section() -> Vec<SettingsPageItem> {
+        let mut items = Vec::from([
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Option As Meta",
@@ -10338,7 +10242,9 @@ fn terminal_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-        ]
+        ]);
+        drop_item_unless_macos(&mut items, "Option As Meta");
+        items
     }
 
     fn layout_settings_section() -> [SettingsPageItem; 3] {
@@ -10940,66 +10846,31 @@ fn version_control_page() -> SettingsPage {
 }
 
 fn collaboration_page() -> SettingsPage {
-    fn audio_settings() -> [SettingsPageItem; 3] {
-        [
-            SettingsPageItem::ActionLink(ActionLink {
-                title: "Test Audio".into(),
-                description: Some("Test your microphone and speaker setup".into()),
-                button_text: "Test Audio".into(),
-                on_click: Arc::new(|_settings_window, window, cx| {
-                    open_audio_test_window(window, cx);
-                }),
-                files: USER,
+    fn audio_settings() -> [SettingsPageItem; 1] {
+        [SettingsPageItem::SettingItem(SettingItem {
+            title: "Output Audio Device",
+            description: "Select output audio device",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("audio.experimental.output_audio_device"),
+                pick: |settings_content| {
+                    settings_content
+                        .audio
+                        .as_ref()?
+                        .output_audio_device
+                        .as_ref()
+                        .or(DEFAULT_EMPTY_AUDIO_OUTPUT)
+                },
+                write: |settings_content, value, _| {
+                    settings_content
+                        .audio
+                        .get_or_insert_default()
+                        .output_audio_device = value;
+                },
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Output Audio Device",
-                description: "Select output audio device",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("audio.experimental.output_audio_device"),
-                    pick: |settings_content| {
-                        settings_content
-                            .audio
-                            .as_ref()?
-                            .output_audio_device
-                            .as_ref()
-                            .or(DEFAULT_EMPTY_AUDIO_OUTPUT)
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .audio
-                            .get_or_insert_default()
-                            .output_audio_device = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Input Audio Device",
-                description: "Select input audio device",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("audio.experimental.input_audio_device"),
-                    pick: |settings_content| {
-                        settings_content
-                            .audio
-                            .as_ref()?
-                            .input_audio_device
-                            .as_ref()
-                            .or(DEFAULT_EMPTY_AUDIO_INPUT)
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .audio
-                            .get_or_insert_default()
-                            .input_audio_device = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
+            metadata: None,
+            files: USER,
+        })]
     }
 
     SettingsPage {
@@ -11544,7 +11415,7 @@ fn ai_page(cx: &App) -> SettingsPage {
 }
 
 fn network_page() -> SettingsPage {
-    fn network_section() -> [SettingsPageItem; 3] {
+    fn network_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Network"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -11560,23 +11431,6 @@ fn network_page() -> SettingsPage {
                 }),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     placeholder: Some("socks5h://localhost:10808"),
-                    ..Default::default()
-                })),
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Server URL",
-                description: "The URL of the bongos server to connect to.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("server_url"),
-                    pick: |settings_content| settings_content.server_url.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.server_url = value;
-                    },
-                }),
-                metadata: Some(Box::new(SettingsFieldMetadata {
-                    placeholder: Some("https://zed.dev"),
                     ..Default::default()
                 })),
                 files: USER,
@@ -11626,6 +11480,40 @@ fn language_settings_field_mut<T>(
 }
 
 fn language_settings_data() -> Box<[SettingsPageItem]> {
+    language_settings_items(active_language().is_some())
+}
+
+/// Titles of rows in `language_settings_items` that write global (non-per-language) settings
+/// or duplicate another row, so a per-language page omits them.
+const GLOBAL_ONLY_LANGUAGE_ROWS: &[&str] = &[
+    "Completion Menu Scrollbar",
+    "Completion Detail Alignment",
+    "Completion Menu Item Kind",
+    "Middle Click Paste",
+    "Vim/Emacs Modeline Support",
+    "Code Lens",
+    // The language page shows the one in the debugger section.
+    "Debuggers",
+];
+
+/// Titles of rows in `non_editor_language_settings_items` that are global-only.
+const GLOBAL_ONLY_NON_EDITOR_LANGUAGE_ROWS: &[&str] = &[
+    "Go To Definition Fallback",
+    "Go To Definition Scroll Strategy",
+];
+
+fn without_titles(items: Box<[SettingsPageItem]>, titles: &[&str]) -> Box<[SettingsPageItem]> {
+    items
+        .into_vec()
+        .into_iter()
+        .filter(|item| match item {
+            SettingsPageItem::SettingItem(item) => !titles.contains(&item.title),
+            _ => true,
+        })
+        .collect()
+}
+
+fn language_settings_items(is_language_page: bool) -> Box<[SettingsPageItem]> {
     fn indentation_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Indentation"),
@@ -12770,7 +12658,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                 description: "Enable middle-click paste on Linux.",
                 field: Box::new(SettingField {
                     organization_override: None,
-                    json_path: Some("languages.$(language).editor.middle_click_paste"),
+                    json_path: Some("editor.middle_click_paste"),
                     pick: |settings_content| settings_content.editor.middle_click_paste.as_ref(),
                     write: |settings_content, value, _| {
                         settings_content.editor.middle_click_paste = value;
@@ -12836,7 +12724,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 4] {
+    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Image Viewer",
@@ -12917,30 +12805,6 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                 ],
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Auto Replace Emoji Shortcode",
-                description: "Whether to automatically replace emoji shortcodes with emoji characters.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("message_editor.auto_replace_emoji_shortcode"),
-                    pick: |settings_content| {
-                        settings_content
-                            .message_editor
-                            .as_ref()
-                            .and_then(|message_editor| {
-                                message_editor.auto_replace_emoji_shortcode.as_ref()
-                            })
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .message_editor
-                            .get_or_insert_default()
-                            .auto_replace_emoji_shortcode = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
                 title: "Drop Size Target",
                 description: "Relative size of the drop target in the editor that will open dropped file as a split pane.",
                 field: Box::new(SettingField {
@@ -12957,7 +12821,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    let is_global = active_language().is_none();
+    let is_global = !is_language_page;
 
     let code_lens_item = [SettingsPageItem::SettingItem(SettingItem {
         title: "Code Lens",
@@ -12989,7 +12853,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         files: USER,
     })];
 
-    if is_global {
+    let items = if is_global {
         concat_sections!(
             indentation_section(),
             wrapping_section(),
@@ -13019,12 +12883,21 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
             tasks_section(),
             miscellaneous_section(),
         )
+    };
+    if is_language_page {
+        without_titles(items, GLOBAL_ONLY_LANGUAGE_ROWS)
+    } else {
+        items
     }
 }
 
 /// LanguageSettings items that should be included in the "Languages & Tools" page
 /// not the "Editor" page
 fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
+    non_editor_language_settings_items(active_language().is_some())
+}
+
+fn non_editor_language_settings_items(is_language_page: bool) -> Box<[SettingsPageItem]> {
     fn lsp_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("LSP"),
@@ -13148,19 +13021,14 @@ fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
                     organization_override: None,
                     json_path: Some("languages.$(language).semantic_tokens"),
                     pick: |settings_content| {
-                        settings_content
-                            .project
-                            .all_languages
-                            .defaults
-                            .semantic_tokens
-                            .as_ref()
+                        language_settings_field(settings_content, |language| {
+                            language.semantic_tokens.as_ref()
+                        })
                     },
                     write: |settings_content, value, _| {
-                        settings_content
-                            .project
-                            .all_languages
-                            .defaults
-                            .semantic_tokens = value;
+                        language_settings_field_mut(settings_content, value, |language, value| {
+                            language.semantic_tokens = value;
+                        })
                     },
                 }),
                 metadata: None,
@@ -13411,12 +13279,17 @@ fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    concat_sections!(
+    let items = concat_sections!(
         lsp_section(),
         lsp_completions_section(),
         debugger_section(),
         prettier_section(),
-    )
+    );
+    if is_language_page {
+        without_titles(items, GLOBAL_ONLY_NON_EDITOR_LANGUAGE_ROWS)
+    } else {
+        items
+    }
 }
 
 fn edit_prediction_language_settings_section() -> [SettingsPageItem; 4] {
@@ -13628,6 +13501,80 @@ mod tests {
         );
     }
 
+    fn language_page_items(is_language_page: bool) -> Vec<SettingsPageItem> {
+        concat_sections!(
+            language_settings_items(is_language_page),
+            non_editor_language_settings_items(is_language_page),
+            edit_prediction_language_settings_section()
+        )
+        .into_vec()
+    }
+
+    fn setting_titles(items: &[SettingsPageItem]) -> Vec<&'static str> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => Some(item.title),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A per-language page only holds per-language rows, each once, with one Debuggers row.
+    #[test]
+    fn test_language_page_rows_are_per_language_and_unique() {
+        let items = language_page_items(true);
+        let titles = setting_titles(&items);
+        for item in &items {
+            if let SettingsPageItem::SettingItem(item) = item {
+                let path = item.field.json_path().unwrap_or_default();
+                assert!(
+                    path.starts_with("languages.$(language)."),
+                    "{} writes {path}, not a per-language setting",
+                    item.title
+                );
+            }
+        }
+        // Titles such as "Enabled" repeat across sections, so a row is identified by its section.
+        let mut seen = std::collections::HashSet::new();
+        let mut section = "";
+        for item in &items {
+            match item {
+                SettingsPageItem::SectionHeader(header) => section = header,
+                SettingsPageItem::SettingItem(item) => assert!(
+                    seen.insert((section, item.title)),
+                    "{} appears twice in {section}",
+                    item.title
+                ),
+                _ => {}
+            }
+        }
+        for title in ["Debuggers", "Semantic Tokens", "Tab Size"] {
+            assert_eq!(titles.iter().filter(|t| **t == title).count(), 1, "{title}");
+        }
+        assert_eq!(titles.iter().filter(|t| **t == "Debuggers").count(), 1);
+    }
+
+    /// The global pages keep the rows that a language page drops.
+    #[test]
+    fn test_global_pages_keep_the_rows_a_language_page_drops() {
+        let editor = language_settings_items(false);
+        let editor_titles = setting_titles(&editor);
+        for title in GLOBAL_ONLY_LANGUAGE_ROWS {
+            assert!(editor_titles.contains(title), "global page lost {title}");
+        }
+        let tools = non_editor_language_settings_items(false);
+        let tools_titles = setting_titles(&tools);
+        for title in GLOBAL_ONLY_NON_EDITOR_LANGUAGE_ROWS {
+            assert!(tools_titles.contains(title), "global page lost {title}");
+        }
+        assert!(tools_titles.contains(&"Semantic Tokens"));
+        assert_eq!(
+            tools_titles.iter().filter(|t| **t == "Debuggers").count(),
+            1
+        );
+    }
+
     /// Every key of the `scratch_buffers` block of `default.json` has an item on the Editor page.
     #[test]
     fn test_editor_page_covers_the_scratch_buffers_settings() {
@@ -13770,9 +13717,19 @@ mod tests {
             .collect();
         let (default, _) = settings::parse_json::<serde_json::Value>(&settings::default_settings());
         let default = default.expect("default.json parses");
-        let keys = default["diagram"].as_object().unwrap();
+        let mut keys: Vec<(String, serde_json::Value)> = Vec::new();
+        for (key, value) in default["diagram"].as_object().unwrap() {
+            match (key.as_str(), value) {
+                ("suggestions", serde_json::Value::Object(nested)) => {
+                    for (nested_key, nested_value) in nested {
+                        keys.push((format!("suggestions.{nested_key}"), nested_value.clone()));
+                    }
+                }
+                _ => keys.push((key.clone(), value.clone())),
+            }
+        }
         assert_eq!(items.len(), keys.len(), "{items:?}");
-        for (key, value) in keys {
+        for (key, value) in &keys {
             let path = format!("diagram.{key}");
             let (_, description) = items
                 .iter()
@@ -13788,7 +13745,9 @@ mod tests {
                 "{path}: {description:?} lacks {default_text:?}"
             );
         }
-        assert_eq!(keys["enabled"], serde_json::json!(true));
+        let value_of = |key: &str| keys.iter().find(|(name, _)| name == key).unwrap().1.clone();
+        assert_eq!(value_of("enabled"), serde_json::json!(true));
+        assert_eq!(value_of("suggestions.enabled"), serde_json::json!(true));
     }
 
     #[test]
@@ -14528,5 +14487,34 @@ mod pools_page_tests {
 
     fn texts_of(page: &SettingsPage, wanted: &String) -> usize {
         texts(page).iter().filter(|text| *text == wanted).count()
+    }
+}
+
+#[cfg(test)]
+mod general_link_tests {
+    use super::*;
+
+    // The General page links to the general settings view, and the link runs the action by name.
+    #[gpui::test]
+    fn general_page_links_to_the_general_settings_view(cx: &mut gpui::TestAppContext) {
+        let page = cx.update(|cx| general_page(cx));
+        let link = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                SettingsPageItem::ActionLink(link) if link.title == "Open general settings" => {
+                    Some(link)
+                }
+                _ => None,
+            })
+            .expect("the General page has the Open general settings link");
+        assert_eq!(link.button_text.as_ref(), "Open General Settings");
+        assert_eq!(OPEN_GENERAL_SETTINGS, "settings::OpenGeneral");
+        cx.update(|cx| {
+            let action = cx
+                .build_action(OPEN_GENERAL_SETTINGS, None)
+                .expect("the action the link runs is registered");
+            assert_eq!(action.name(), "settings::OpenGeneral");
+        });
     }
 }

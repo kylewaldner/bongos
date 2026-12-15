@@ -248,12 +248,12 @@ const CONFLICTS: &[(&str, &str, Option<&str>)] = &[
     (
         "ctrl-=",
         "emacs::ExpandRegion",
-        Some("zed::IncreaseBufferFontSize"),
+        Some("bongos::IncreaseBufferFontSize"),
     ),
     (
         "ctrl--",
         "emacs::ContractRegion",
-        Some("zed::DecreaseBufferFontSize"),
+        Some("bongos::DecreaseBufferFontSize"),
     ),
     ("alt-up", "emacs::MoveLineUp", Some("editor::MoveLineUp")),
 ];

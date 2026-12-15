@@ -338,18 +338,10 @@ async fn resolve_dynamic_schema(
                     .map(|name| name.to_string())
                     .collect::<Vec<_>>();
 
-                let mut icon_theme_names = vec![];
                 let mut theme_names = vec![];
                 if let Some(registry) = theme::ThemeRegistry::try_global(cx) {
-                    icon_theme_names.extend(
-                        registry
-                            .list_icon_themes()
-                            .into_iter()
-                            .map(|icon_theme| icon_theme.name),
-                    );
                     theme_names.extend(registry.list_names());
                 }
-                let icon_theme_names = icon_theme_names.as_slice();
                 let theme_names = theme_names.as_slice();
 
                 let action_names = cx.all_action_names();
@@ -362,7 +354,6 @@ async fn resolve_dynamic_schema(
                         language_names,
                         font_names,
                         theme_names,
-                        icon_theme_names,
                         lsp_adapter_names: &lsp_adapter_names,
                         action_names,
                         action_documentation,
@@ -395,7 +386,6 @@ async fn resolve_dynamic_schema(
                     // `SettingsJsonSchemaParams` struct.
                     font_names: &[],
                     theme_names: &[],
-                    icon_theme_names: &[],
                     action_names: &[],
                     action_documentation: &HashMap::default(),
                     deprecations: &HashMap::default(),

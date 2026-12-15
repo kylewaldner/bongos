@@ -8,14 +8,14 @@ use crate::{
     ThemeFamily, ThemeStyles, default_color_scales,
 };
 
-/// The default theme family for Zed.
+/// The default theme family for bongos.
 ///
 /// This is used to construct the default theme fallback values, as well as to
 /// have a theme available at compile time for tests.
 pub fn zed_default_themes() -> ThemeFamily {
     ThemeFamily {
-        id: "zed-default".to_string(),
-        name: "Zed Default".into(),
+        id: "bongos-default".to_string(),
+        name: "bongos Default".into(),
         author: "".into(),
         themes: vec![zed_default_dark()],
         scales: default_color_scales(),
@@ -105,7 +105,7 @@ pub(crate) fn zed_default_dark() -> Theme {
 
     let player = PlayerColors::dark();
     Theme {
-        id: "one_dark".to_string(),
+        id: "true_dark".to_string(),
         name: DEFAULT_DARK_THEME.into(),
         appearance: Appearance::Dark,
         styles: ThemeStyles {

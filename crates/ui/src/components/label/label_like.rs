@@ -87,6 +87,7 @@ pub struct LabelLike {
     alpha: Option<f32>,
     underline: bool,
     single_line: bool,
+    buffer_font: bool,
     truncate: bool,
     truncate_start: bool,
     truncate_middle: bool,
@@ -114,10 +115,34 @@ impl LabelLike {
             alpha: None,
             underline: false,
             single_line: false,
+            buffer_font: false,
             truncate: false,
             truncate_start: false,
             truncate_middle: false,
         }
+    }
+}
+
+// Read-only getters.
+impl LabelLike {
+    /// The size of the label.
+    pub fn label_size(&self) -> LabelSize {
+        self.size
+    }
+
+    /// The font weight of the label, when one is set.
+    pub fn font_weight(&self) -> Option<FontWeight> {
+        self.weight
+    }
+
+    /// The color of the label.
+    pub fn label_color(&self) -> Color {
+        self.color
+    }
+
+    /// Whether the label is set in the buffer font.
+    pub fn uses_buffer_font(&self) -> bool {
+        self.buffer_font
     }
 }
 
@@ -209,6 +234,7 @@ impl LabelCommon for LabelLike {
     fn buffer_font(mut self, cx: &App) -> Self {
         let font = theme::theme_settings(cx).buffer_font(cx).clone();
         self.weight = Some(font.weight);
+        self.buffer_font = true;
         self.base = self.base.font(font);
         self
     }

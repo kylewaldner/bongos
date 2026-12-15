@@ -363,6 +363,7 @@ async fn open<'a>(
             &ViewRow::new("l1", "flow"),
             Some(task.clone()),
             store.clone(),
+            gpui::WeakEntity::new_invalid(),
             cx,
         )
         .unwrap()

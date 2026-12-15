@@ -82,7 +82,7 @@ inputs:
     description: "auto (every kind but design), true or false: remove preinstalled software, install packages, the toolchain and the dependency cache"
     default: auto
   cache_variant:
-    description: "Dependency cache written by cache-warm: dev, dev-unified or release"
+    description: "Dependency cache written by cache-warm: dev-unified, the only one it builds (dev and release are rejected, they have no cache)"
     default: dev-unified
   incremental:
     description: "auto (on for step jobs only), 1 or 0: CARGO_INCREMENTAL after the cache step"
@@ -161,7 +161,7 @@ runs:
           esac
           printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"
         }
-        case "$IN_CACHE_VARIANT" in dev|dev-unified|release) ;; *) echo "::error::cache_variant must be dev, dev-unified or release"; exit 1 ;; esac
+        case "$IN_CACHE_VARIANT" in dev-unified) ;; *) echo "::error::cache_variant must be dev-unified (cache-warm builds no other cache)"; exit 1 ;; esac
         build=$IN_BUILD
         if [ "$build" = auto ]; then
           if [ "$IN_KIND" = design ]; then build=false; else build=true; fi

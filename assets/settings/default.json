@@ -11,7 +11,6 @@
     "light": "The Inner Light",
     "dark": "True Dark",
   },
-  "icon_theme": "Zed (Default)",
   // The name of a base set of key bindings to use.
   // This setting can take these values:
   //
@@ -515,13 +514,6 @@
     "space": "•",
     "tab": "→",
   },
-  // Settings related to calls in bongos
-  "calls": {
-    // Inert in bongos, which has no calls.
-    "mute_on_join": false,
-    // Inert in bongos, which has no calls.
-    "share_on_join": false,
-  },
   // Toolbar related settings
   "toolbar": {
     // Whether to show breadcrumbs.
@@ -556,14 +548,6 @@
     "show_branch_name": true,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
-    // Inert in bongos, which has no onboarding banners.
-    "show_onboarding_banner": true,
-    // Inert in bongos, which has no signed-in user.
-    "show_user_picture": true,
-    // Inert in bongos, which has no user menu.
-    "show_user_menu": true,
-    // Inert in bongos, which has no sign in.
-    "show_sign_in": true,
     // Whether to show the menus in the titlebar.
     "show_menus": false,
     // The layout of window control buttons in the title bar (Linux only).
@@ -574,10 +558,6 @@
     // `null` means use system default.
     // Any unrecognized output device will fall back to system default.
     "experimental.output_audio_device": null,
-    // Select specific input audio device.
-    // `null` means use system default.
-    // Any unrecognized input device will fall back to system default.
-    "experimental.input_audio_device": null,
   },
   // Scrollbar related settings
   "scrollbar": {
@@ -972,11 +952,6 @@
     // Default depth to expand outline items in the current file.
     // Set to 0 to collapse all items that have children, 1 or higher to collapse items at that depth or deeper.
     "expand_outlines_with_depth": 100,
-  },
-  "collaboration_panel": {
-    // There is no collaboration panel. The agent and editor layout presets
-    // still read and write this dock position.
-    "dock": "right",
   },
   "git_panel": {
     // Whether to show the git panel button in the status bar.
@@ -1541,14 +1516,6 @@
   //
   // Default: true
   "word_diff_enabled": true,
-  // Bongos sends no telemetry or crash reports. `diagnostics` and `metrics` are inert.
-  "telemetry": {
-    "diagnostics": true,
-    "metrics": true,
-    // Allow sending requests to Anthropic models that cannot be offered with
-    // Zero Data Retention
-    "anthropic_retention": false,
-  },
   // Whether to disable all AI features in bongos.
   //
   // Default: false
@@ -1590,8 +1557,6 @@
     // Null uses the `terraform` on the worktree's PATH, else `tofu`.
     "binary": null,
   },
-  // Inert in bongos, which never checks for updates.
-  "auto_update": true,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:
@@ -1826,16 +1791,6 @@
       "prompt_format": "infer",
       "max_output_tokens": 64,
     },
-  },
-  // Settings specific to journaling
-  "journal": {
-    // The path of the directory where journal entries are stored
-    "path": "~",
-    // What format to display the hours in
-    // May take 2 values:
-    // 1. hour12
-    // 2. hour24
-    "hour_format": "hour12",
   },
   // Status bar-related settings.
   "status_bar": {
@@ -2633,33 +2588,8 @@
     //   }
     // ]
     //
-    // Default rules are viewable via the "zed: show default semantic token rules" action.
+    // Default rules are viewable via the "bongos: show default semantic token rules" action.
     "semantic_token_rules": [],
-  },
-  // Jupyter settings
-  "jupyter": {
-    "enabled": true,
-    "kernel_selections": {},
-    // Specify the language name as the key and the kernel name as the value.
-    // "kernel_selections": {
-    //    "python": "conda-base"
-    //    "typescript": "deno"
-    // }
-  },
-  // REPL settings.
-  "repl": {
-    // Maximum number of columns to keep in REPL's scrollback buffer.
-    // Clamped with [20, 512] range.
-    "max_columns": 128,
-    // Maximum number of lines to keep in REPL's scrollback buffer.
-    // Clamped with [4, 256] range.
-    "max_lines": 32,
-    // Maximum number of lines of output to display before scrolling.
-    // Set to 0 to disable output height limits.
-    "output_max_height_lines": 0,
-    // Maximum number of columns of output to display before scaling images.
-    // Set to 0 to disable output width limits.
-    "output_max_width_columns": 0,
   },
   // Vim settings
   "vim": {
@@ -2703,7 +2633,7 @@
     // "scratch_write_file", "scratch_overwrite", "notes_list", "notes_title", "notes_url",
     // "notes_scope", "notes_default", "notes_delete",
     // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
-    // "notion_confirm", "notion_new_page".
+    // "notion_confirm", "notion_new_page", "setup_repository_path".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2748,7 +2678,8 @@
       "notion_pull",
       "notion_push",
       "notion_confirm",
-      "notion_new_page"
+      "notion_new_page",
+      "setup_repository_path"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -2958,6 +2889,13 @@
     // (linear.enabled)".
     "enabled": true,
   },
+  "slack": {
+    // Whether the Slack integration is on. It is on by default, and enabling it starts
+    // nothing by itself: bongos makes no request to Slack until you connect and run a
+    // Slack command, step or chat request. While it is off, bongos makes no request to
+    // Slack and every Slack command is hidden.
+    "enabled": true,
+  },
   "notion": {
     // Whether the Notion sync is on. It is on by default, and nothing is requested from
     // Notion until you run a notion: command or add a Notion link. While it is off, bongos
@@ -3055,6 +2993,11 @@
       // asking. The default is "ask". A project can only tighten this.
       "unsandboxed": "ask",
     },
+  },
+  "setup": {
+    // Whether the first-run setup screen can show on a first start, and whether the setup
+    // actions and General Settings are available. Set to false to turn them all off.
+    "enabled": true,
   },
   "scratch": {
     // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
@@ -3252,6 +3195,34 @@
     "handoff_prompt": "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.",
     // How many pixels a diagram unit is in a PNG export.
     "export_scale": 2,
+    // Whether publishing a diagram as a web page is on. While false the publish commands are
+    // hidden and only say "Diagram publishing is off (diagram.publish)".
+    "publish": true,
+    // Whether a box bound to code links to its lines on GitHub, at the repository's HEAD, on a page.
+    "publish_permalinks": false,
+    // The hosts a diagram may be published to.
+    "publish_hosts": ["claude.ai"],
+    // Seconds a publish may take before it gives up.
+    "publish_timeout_secs": 600,
+    "suggestions": {
+      // Whether suggestions are on.
+      "enabled": true,
+      // The most model calls suggestions make.
+      "call_cap": 300,
+      // The model that makes suggestions.
+      "model": "claude-haiku-5-5",
+      // The address of a local model endpoint to use instead of the hosted model; null uses the
+      // hosted model.
+      "local_endpoint": null,
+      // Milliseconds to wait after the last edit before asking for a suggestion.
+      "idle_ms": 600,
+      // How many suggestions one model process answers before a new one starts.
+      "turns_per_process": 30,
+      // How many suggestions are shown before suggestions go quiet when too few were accepted.
+      "silence_after": 20,
+      // The fewest accepted suggestions among the last `silence_after` that keeps suggestions on.
+      "silence_min_accepted": 1,
+    },
   },
   "unattended_runs": {
     // Whether unattended runs are on. While false, runs behave as without this feature.
@@ -3488,9 +3459,6 @@
       "codex": ["~/.codex"],
     },
   },
-  // The server to connect to. If the environment variable
-  // ZED_SERVER_URL is set, it will override this setting.
-  "server_url": "https://bongos.invalid",
   // Settings overrides to use when using bongos Preview.
   // Mostly useful for developers who are managing multiple instances of bongos.
   "preview": {
@@ -3561,24 +3529,6 @@
   //   "W": "workspace::Save"
   // }
   "command_aliases": {},
-  // ssh_connections is an array of ssh connections.
-  // You can configure these from `project: Open Remote` in the command palette.
-  // bongos's ssh support will pull configuration from your ~/.ssh too.
-  // Examples:
-  // [
-  //   {
-  //     "host": "example-box",
-  //     // "port": 22, "username": "test", "args": ["-i", "/home/user/.ssh/id_rsa"]
-  //     "projects": [
-  //       {
-  //         "paths": ["/home/user/code/zed"]
-  //       }
-  //     ]
-  //   }
-  // ]
-  "ssh_connections": [],
-  // Whether to read ~/.ssh/config for ssh connection sources.
-  "read_ssh_config": true,
   // Default timeout in seconds for all context server tool calls.
   // Individual servers can override this in their configuration.
   // Examples:
@@ -3618,7 +3568,7 @@
   //     "settings": {
   //       "agent_ui_font_size": 20.0,
   //       "buffer_font_size": 20.0,
-  //       "theme": "One Light",
+  //       "theme": "The Inner Light",
   //       "ui_font_size": 20.0
   //     }
   //   },
@@ -3643,7 +3593,7 @@
   // Configuration for developer-oriented instrumentation tools that can be
   // toggled at runtime.
   "instrumentation": {
-    // Performance profiler, accessed via the `zed: open performance profiler`
+    // Performance profiler, accessed via the `bongos: open performance profiler`
     // action. Collects timing data for foreground and background executor
     // tasks. Enabling this may lead to increased memory usage, hence it's
     // disabled by default for regular builds.

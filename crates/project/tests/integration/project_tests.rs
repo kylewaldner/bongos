@@ -1226,7 +1226,7 @@ async fn test_bongos_project_settings_apply_and_zed_ones_do_not(cx: &mut gpui::T
 }
 
 #[gpui::test]
-async fn test_invalid_local_tasks_shows_toast_with_doc_link(cx: &mut gpui::TestAppContext) {
+async fn test_invalid_local_tasks_shows_toast(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     TaskStore::init(None);
 
@@ -1264,11 +1264,10 @@ async fn test_invalid_local_tasks_shows_toast_with_doc_link(cx: &mut gpui::TestA
             Event::Toast {
                 notification_id,
                 message,
-                link: Some(ToastLink { url, .. }),
+                link: None,
             } => {
                 assert!(notification_id.starts_with("local-tasks-"));
                 assert!(message.contains("ZED_FOO"));
-                assert_eq!(*url, "https://zed.dev/docs/tasks");
                 *saw_toast.borrow_mut() = true;
             }
             _ => {}
