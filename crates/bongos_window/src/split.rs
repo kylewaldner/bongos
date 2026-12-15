@@ -82,15 +82,7 @@ pub fn split_pane(
         && let Some(item) = recent_other_buffer_item(workspace, &pane, cx)
         && let Some(id) = live::id_for_item(item.as_ref(), cx)
     {
-        return split_showing_buffer(
-            pane,
-            direction,
-            keep_focus,
-            id,
-            item.item_id(),
-            window,
-            cx,
-        );
+        return split_showing_buffer(pane, direction, keep_focus, id, item.item_id(), window, cx);
     }
     let Some(item) = recent_other_item(workspace, &pane, cx) else {
         let new_pane = workspace.split_pane(pane.clone(), direction, window, cx);
@@ -261,8 +253,14 @@ pub(crate) fn move_buffer_to_pane(
                 source != destination
                     && workspace.center_panes().contains(&source)
                     && targets(workspace, window, cx).contains(&destination)
-                    && workspace
-                        .move_item_keeping_pane(&source, &destination, item_id, true, window, cx)
+                    && workspace.move_item_keeping_pane(
+                        &source,
+                        &destination,
+                        item_id,
+                        true,
+                        window,
+                        cx,
+                    )
             });
             if !moved {
                 return;

@@ -10,9 +10,8 @@ use bongos_emacs::prefix_arg;
 use bongos_minibuffer::minibuffer_for_window;
 use gpui::{
     Action, App, AppContext as _, Axis, BorrowAppContext as _, Context, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, SharedString, Styled as _, Task, TestAppContext,
-    VisualTestContext, Window, WindowHandle, div,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, Render,
+    SharedString, Styled as _, Task, TestAppContext, VisualTestContext, Window, WindowHandle, div,
 };
 use project::{Fs as _, Project, ProjectPath};
 use settings::SettingsStore;
@@ -627,7 +626,8 @@ async fn test_split_of_twice_buffer_adds_a_view_with_its_own_point(cx: &mut Test
     assert_eq!(point(second.as_ref(), cx), 0);
     test_view(second.as_ref()).update(cx, |view, cx| {
         view.point = 2;
-        view.model.update(cx, |model, _| model.text.push_str("shared"));
+        view.model
+            .update(cx, |model, _| model.text.push_str("shared"));
     });
     assert_eq!(point(first.as_ref(), cx), 5);
     let text = test_view(first.as_ref()).read_with(cx, |view, cx| view.model.read(cx).text.clone());
@@ -681,7 +681,10 @@ async fn test_delete_window_keeps_every_buffer(cx: &mut TestAppContext) {
         vec![a_item.item_id(), b_item.item_id(), term_item.item_id()]
     );
     assert_eq!(listed(cx), sorted(vec![a, b, term]));
-    assert!(fallbacks.borrow().is_empty(), "the closed window is not filled");
+    assert!(
+        fallbacks.borrow().is_empty(),
+        "the closed window is not filled"
+    );
 }
 
 #[gpui::test]
