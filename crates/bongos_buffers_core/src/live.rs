@@ -1,0 +1,906 @@
+//! The live buffer registry: every buffer the app keeps alive, whether a pane shows it or not.
+//!
+//! A buffer is an entry with a [`BufferKind`] (the model side, shared by all its views) and at
+//! most one strong view per OS window. Closing a tab only hides a listed buffer: the pane drops
+//! its handle and the registry keeps the view, so showing the buffer again in that window brings
+//! back the same view with its point. Closing an OS window drops that window's views, never the
+//! entry; only [`remove`] drops an entry.
+//!
+//! The registry is a gpui global holding an `Entity<LiveBuffers>`. Its functions take `&mut App`
+//! and update panes and workspaces, so callers must not hold a lease on the workspace or panes
+//! passed in.
+
+use std::{collections::HashMap, rc::Rc};
+
+use anyhow::Result;
+use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Entity, EntityId, EventEmitter, Global, SharedString,
+    Subscription, Task, WeakEntity, Window, WindowId,
+};
+use project::Project;
+use settings::{Settings as _, SettingsStore};
+use workspace::{
+    Pane, Toast, Workspace,
+    item::{ItemHandle, WeakItemHandle},
+    notifications::NotificationId,
+    pane,
+};
+
+use crate::settings::LiveBuffersSettings;
+
+/// What the echo area says when `show` gets an id the registry does not know.
+pub const NO_SUCH_BUFFER: &str = "No such buffer";
+/// What the echo area says when a kill is asked for and no kill handler is installed.
+pub const CANNOT_KILL_HERE: &str = "Cannot kill here";
+
+/// What the echo area says when a buffer's kind cannot make a view in the asked for window.
+pub fn cannot_show_message(name: &str) -> String {
+    format!("Cannot show {name} here")
+}
+
+/// The model side of one kind of buffer, shared by every view of a buffer.
+pub trait BufferKind {
+    /// A short label for the kind, such as `file` or `terminal`, shown in the buffer list's
+    /// kind column.
+    fn kind_name(&self) -> &'static str;
+    /// The buffer's name.
+    fn name(&self, cx: &App) -> SharedString;
+    /// The buffer's major mode.
+    fn major_mode(&self, cx: &App) -> ModeName;
+    /// How the buffer is shown in a second pane: with a second view, or by moving its one view.
+    fn show_rule(&self) -> ShowRule;
+    /// Makes a new view of the buffer for `workspace`, or `None` when the kind cannot show the
+    /// buffer there.
+    fn new_view(
+        &self,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Box<dyn ItemHandle>>;
+    /// What killing the buffer would lose. `KillCheck::Modified` marks the buffer dirty in the
+    /// list.
+    fn kill_check(&self, cx: &App) -> KillCheck;
+    /// Kills the buffer's model: stops its process, releases its file.
+    fn kill(&self, window: &mut Window, cx: &mut App) -> Task<Result<()>>;
+    /// Whether a process runs in the buffer.
+    fn has_live_process(&self, cx: &App) -> bool;
+    /// What a session saves to restore the buffer, or `None` when it is not restored.
+    fn restore_record(&self, cx: &App) -> Option<RestoreRecord>;
+}
+
+/// The strong view the registry keeps of a buffer in one OS window.
+pub struct HeldView {
+    /// The OS window the view belongs to.
+    pub window: AnyWindowHandle,
+    /// The workspace of that window the view was shown in.
+    pub workspace: WeakEntity<Workspace>,
+    /// The pane that shows the view, or `None` while it is hidden.
+    pub pane: Option<WeakEntity<Pane>>,
+    /// The view.
+    pub item: Box<dyn ItemHandle>,
+}
+
+/// A view replaced as its window's held view (a second view of a `Twice` buffer). Only its pane
+/// keeps it alive.
+struct OlderView {
+    window: AnyWindowHandle,
+    item: Box<dyn WeakItemHandle>,
+}
+
+struct Entry {
+    kind: Rc<dyn BufferKind>,
+    views: Vec<HeldView>,
+    older_views: Vec<OlderView>,
+    recency: u64,
+    project: Option<WeakEntity<Project>>,
+}
+
+impl Entry {
+    fn held_in(&self, window: WindowId) -> Option<&HeldView> {
+        self.views
+            .iter()
+            .find(|view| view.window.window_id() == window)
+    }
+
+    fn holds_item(&self, item_id: EntityId) -> bool {
+        self.views.iter().any(|view| view.item.item_id() == item_id)
+            || self
+                .older_views
+                .iter()
+                .any(|view| view.item.id() == item_id)
+    }
+}
+
+/// One row of the buffer list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BufferRow {
+    pub id: BufferId,
+    pub name: SharedString,
+    pub mode: ModeName,
+    /// The kind's [`BufferKind::kind_name`].
+    pub kind: &'static str,
+    /// Whether the buffer has unsaved changes.
+    pub dirty: bool,
+    /// Whether a process runs in the buffer.
+    pub live: bool,
+    /// The OS windows where a pane shows the buffer; empty while it is hidden everywhere.
+    pub shown_in: Vec<AnyWindowHandle>,
+}
+
+/// A change to the registry, emitted once the entry is consistent, once per change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveBuffersEvent {
+    Added(BufferId),
+    Removed(BufferId),
+    Changed(BufferId),
+}
+
+type KillHandler =
+    Rc<dyn Fn(Vec<BufferId>, &Entity<Workspace>, &mut Window, &mut App) -> Task<Result<()>>>;
+type EmptyWindowFallback = Rc<dyn Fn(&Entity<Workspace>, &mut Window, &mut App)>;
+
+/// A pane the registry follows the events of.
+struct WatchedPane {
+    pane: WeakEntity<Pane>,
+    /// The pane's active item as the registry last accounted for it. An activation that leaves
+    /// it unchanged, such as the one a registry operation caused, is not a change of recency.
+    active: Option<EntityId>,
+    _subscription: Subscription,
+}
+
+/// The registry's state. Reach it with [`LiveBuffers::global`].
+pub struct LiveBuffers {
+    entries: HashMap<BufferId, Entry>,
+    next_id: u64,
+    counter: u64,
+    panes: HashMap<EntityId, WatchedPane>,
+    kill_handler: Option<KillHandler>,
+    empty_window_fallback: Option<EmptyWindowFallback>,
+    hook_installed: bool,
+}
+
+impl EventEmitter<LiveBuffersEvent> for LiveBuffers {}
+
+struct GlobalLiveBuffers(Entity<LiveBuffers>);
+
+impl Global for GlobalLiveBuffers {}
+
+impl LiveBuffers {
+    /// The registry, when [`init`] ran.
+    pub fn global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalLiveBuffers>()
+            .map(|global| global.0.clone())
+    }
+
+    fn touch(&mut self, id: BufferId) {
+        self.counter += 1;
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.recency = self.counter;
+        }
+    }
+
+    fn id_for_item_id(&self, item_id: EntityId) -> Option<BufferId> {
+        self.entries
+            .iter()
+            .find(|(_, entry)| entry.holds_item(item_id))
+            .map(|(id, _)| *id)
+    }
+
+    /// The project the buffer belongs to, when it has one.
+    pub fn project(&self, id: BufferId) -> Option<WeakEntity<Project>> {
+        self.entries.get(&id)?.project.clone()
+    }
+
+    /// The buffer's kind.
+    pub fn kind(&self, id: BufferId) -> Option<Rc<dyn BufferKind>> {
+        self.entries.get(&id).map(|entry| entry.kind.clone())
+    }
+
+    /// The strong views kept of the buffer, one per OS window.
+    pub fn held_views(&self, id: BufferId) -> &[HeldView] {
+        self.entries
+            .get(&id)
+            .map(|entry| entry.views.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Makes `item` the window's held view of `id`, shown in `pane`. A held view it replaces is
+    /// kept weakly, alive only while its pane holds it.
+    fn set_held(
+        &mut self,
+        id: BufferId,
+        window: AnyWindowHandle,
+        workspace: WeakEntity<Workspace>,
+        pane: Option<WeakEntity<Pane>>,
+        item: Box<dyn ItemHandle>,
+    ) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let window_id = window.window_id();
+        // An older view made the held view again is no longer tracked as older.
+        entry
+            .older_views
+            .retain(|older| older.item.id() != item.item_id());
+        if let Some(view) = entry
+            .views
+            .iter_mut()
+            .find(|view| view.window.window_id() == window_id)
+        {
+            if view.item.item_id() != item.item_id() {
+                entry.older_views.push(OlderView {
+                    window,
+                    item: view.item.downgrade_item(),
+                });
+                view.item = item;
+            }
+            view.workspace = workspace;
+            view.pane = pane;
+        } else {
+            entry.views.push(HeldView {
+                window,
+                workspace,
+                pane,
+                item,
+            });
+        }
+        entry
+            .older_views
+            .retain(|older| older.item.upgrade().is_some());
+    }
+}
+
+/// Installs the registry, follows window closes and keeps the hide hook in step with
+/// `buffers.enabled`.
+pub fn init(cx: &mut App) {
+    let registry = cx.new(|_| LiveBuffers {
+        entries: HashMap::new(),
+        next_id: 0,
+        counter: 0,
+        panes: HashMap::new(),
+        kill_handler: None,
+        empty_window_fallback: None,
+        hook_installed: false,
+    });
+    cx.set_global(GlobalLiveBuffers(registry));
+    cx.on_window_closed(|cx, window_id| window_closed(window_id, cx))
+        .detach();
+    sync_hook(cx);
+    cx.observe_global::<SettingsStore>(sync_hook).detach();
+}
+
+/// Whether `buffers.enabled` is on.
+fn enabled(cx: &App) -> bool {
+    cx.has_global::<SettingsStore>() && LiveBuffersSettings::get_global(cx).enabled
+}
+
+/// Installs the hide hook while `buffers.enabled` is on and removes it while it is off.
+///
+/// The hook answers true for any view the registry tracks, including the weakly tracked older
+/// views of a `Twice` buffer, so closing one of them only drops it with no save prompt. Kinds
+/// must therefore keep all unsaved state in the model, never in a view.
+fn sync_hook(cx: &mut App) {
+    if !cx.has_global::<SettingsStore>() {
+        return;
+    }
+    let enabled = enabled(cx);
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return;
+    };
+    if registry.read(cx).hook_installed == enabled {
+        return;
+    }
+    registry.update(cx, |this, _| this.hook_installed = enabled);
+    if enabled {
+        workspace::buffers::set_hide_hook(|item, cx| id_for_item(item, cx).is_some(), cx);
+    } else {
+        workspace::buffers::clear_hide_hook(cx);
+    }
+}
+
+/// Subscribes to registry changes.
+pub fn subscribe(
+    cx: &mut App,
+    mut on_event: impl FnMut(&LiveBuffersEvent, &mut App) + 'static,
+) -> Option<Subscription> {
+    let registry = LiveBuffers::global(cx)?;
+    Some(cx.subscribe(&registry, move |_, event, cx| on_event(event, cx)))
+}
+
+/// Adds a buffer and returns its id. It is the most recent buffer and has no view yet.
+pub fn register(
+    kind: Rc<dyn BufferKind>,
+    project: Option<WeakEntity<Project>>,
+    cx: &mut App,
+) -> Option<BufferId> {
+    let registry = LiveBuffers::global(cx)?;
+    Some(registry.update(cx, |this, cx| {
+        this.next_id += 1;
+        let id = BufferId::new(this.next_id);
+        this.entries.insert(
+            id,
+            Entry {
+                kind,
+                views: Vec::new(),
+                older_views: Vec::new(),
+                recency: 0,
+                project,
+            },
+        );
+        this.touch(id);
+        cx.emit(LiveBuffersEvent::Added(id));
+        id
+    }))
+}
+
+/// Makes an existing view, already shown in `pane`, the window's held view of `id`. Returns
+/// false when the id is unknown.
+pub fn adopt_view(
+    id: BufferId,
+    workspace: &Entity<Workspace>,
+    pane: &Entity<Pane>,
+    item: Box<dyn ItemHandle>,
+    window: &Window,
+    cx: &mut App,
+) -> bool {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return false;
+    };
+    if !registry.read(cx).entries.contains_key(&id) {
+        return false;
+    }
+    watch_pane(&registry, pane, cx);
+    let window_handle = window.window_handle();
+    let workspace = workspace.downgrade();
+    let pane = pane.downgrade();
+    registry.update(cx, |this, cx| {
+        this.set_held(id, window_handle, workspace, Some(pane), item);
+        cx.emit(LiveBuffersEvent::Changed(id));
+    });
+    true
+}
+
+/// Drops a buffer and its held views. The caller closes the views panes still show.
+pub fn remove(id: BufferId, cx: &mut App) -> bool {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return false;
+    };
+    let removed = registry.update(cx, |this, cx| {
+        let removed = this.entries.remove(&id);
+        if removed.is_some() {
+            cx.emit(LiveBuffersEvent::Removed(id));
+        }
+        removed
+    });
+    // The entry's views are dropped here, after the registry update.
+    removed.is_some()
+}
+
+/// The buffer a view belongs to.
+pub fn id_for_item(item: &dyn ItemHandle, cx: &App) -> Option<BufferId> {
+    LiveBuffers::global(cx)?
+        .read(cx)
+        .id_for_item_id(item.item_id())
+}
+
+/// Every buffer, shown and hidden, most recent first.
+pub fn list(cx: &App) -> Vec<BufferRow> {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return Vec::new();
+    };
+    let this = registry.read(cx);
+    let mut entries: Vec<(&BufferId, &Entry)> = this.entries.iter().collect();
+    entries.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.recency));
+    entries
+        .into_iter()
+        .map(|(id, entry)| {
+            let mut shown_in = Vec::new();
+            for view in &entry.views {
+                if let Some(workspace) = view.workspace.upgrade()
+                    && pane_showing(&workspace, view.pane.as_ref(), view.item.item_id(), cx)
+                        .is_some()
+                {
+                    shown_in.push(view.window);
+                }
+            }
+            for older in &entry.older_views {
+                if older.item.upgrade().is_some() && !shown_in.contains(&older.window) {
+                    shown_in.push(older.window);
+                }
+            }
+            BufferRow {
+                id: *id,
+                name: entry.kind.name(cx),
+                mode: entry.kind.major_mode(cx),
+                kind: entry.kind.kind_name(),
+                dirty: entry.kind.kill_check(cx) == KillCheck::Modified,
+                live: entry.kind.has_live_process(cx),
+                shown_in,
+            }
+        })
+        .collect()
+}
+
+/// The pane of `workspace` that holds `item_id`, checking `hint` first.
+fn pane_showing(
+    workspace: &Entity<Workspace>,
+    hint: Option<&WeakEntity<Pane>>,
+    item_id: EntityId,
+    cx: &App,
+) -> Option<Entity<Pane>> {
+    let holds = |pane: &Entity<Pane>| pane.read(cx).items().any(|item| item.item_id() == item_id);
+    if let Some(pane) = hint.and_then(|pane| pane.upgrade())
+        && holds(&pane)
+    {
+        return Some(pane);
+    }
+    workspace
+        .read(cx)
+        .panes()
+        .iter()
+        .find(|pane| holds(pane))
+        .cloned()
+}
+
+/// Shows buffer `id` in `pane` of `workspace`, following its [`ShowRule`].
+///
+/// A view the window already holds is reused when it is hidden, so it keeps its point. A `Twice`
+/// buffer the window already shows in another pane gets a new view there, unless `pane` still
+/// holds an older view of it, which is activated and made the window's held view. A `Moves`
+/// buffer's view moves out of the other pane of this window, and views other windows show are
+/// hidden; a pane left without tabs goes to the empty window fallback.
+pub fn show(
+    id: BufferId,
+    workspace: &Entity<Workspace>,
+    pane: &Entity<Pane>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return;
+    };
+    let window_handle = window.window_handle();
+    let window_id = window_handle.window_id();
+    let (kind, held, older) = {
+        let this = registry.read(cx);
+        let Some(entry) = this.entries.get(&id) else {
+            echo(workspace, NO_SUCH_BUFFER, cx);
+            return;
+        };
+        let held = entry
+            .held_in(window_id)
+            .map(|view| (view.item.boxed_clone(), view.pane.clone()));
+        let older: Vec<Box<dyn ItemHandle>> = entry
+            .older_views
+            .iter()
+            .filter(|older| older.window.window_id() == window_id)
+            .filter_map(|older| older.item.upgrade())
+            .collect();
+        (entry.kind.clone(), held, older)
+    };
+    let rule = kind.show_rule();
+    let shown = held
+        .as_ref()
+        .and_then(|(item, hint)| pane_showing(workspace, hint.as_ref(), item.item_id(), cx));
+    // An older view of a `Twice` buffer this pane already shows: activating it beats a new tab.
+    let older_here = if shown.as_ref() == Some(pane) {
+        None
+    } else {
+        let pane_items: Vec<EntityId> = pane.read(cx).items().map(|item| item.item_id()).collect();
+        older
+            .into_iter()
+            .find(|older| pane_items.contains(&older.item_id()))
+    };
+
+    // The panes this show changes, whose active items it accounts for.
+    let mut touched_panes = vec![pane.clone()];
+    let item = match (held, shown, older_here) {
+        (Some((item, _)), Some(shown), _) if shown == *pane => {
+            activate_in(pane, item.as_ref(), window, cx);
+            item
+        }
+        (_, _, Some(item)) => {
+            activate_in(pane, item.as_ref(), window, cx);
+            item
+        }
+        (Some((item, _)), Some(other), None) if rule == ShowRule::Moves => {
+            other.update(cx, |other, cx| {
+                other.remove_item(item.item_id(), false, false, window, cx)
+            });
+            add_to(pane, item.boxed_clone(), window, cx);
+            touched_panes.push(other);
+            item
+        }
+        (Some((item, _)), None, None) => {
+            add_to(pane, item.boxed_clone(), window, cx);
+            item
+        }
+        _ => {
+            let Some(item) = kind.new_view(workspace, window, cx) else {
+                let name = kind.name(cx);
+                echo(workspace, cannot_show_message(&name), cx);
+                return;
+            };
+            add_to(pane, item.boxed_clone(), window, cx);
+            item
+        }
+    };
+
+    // A `Moves` buffer is shown in one place: other windows hide their views.
+    let hide_elsewhere: Vec<(AnyWindowHandle, Entity<Pane>, EntityId)> = if rule == ShowRule::Moves
+    {
+        registry
+            .read(cx)
+            .entries
+            .get(&id)
+            .map(|entry| {
+                entry
+                    .views
+                    .iter()
+                    .filter(|view| view.window.window_id() != window_id)
+                    .filter_map(|view| {
+                        let workspace = view.workspace.upgrade()?;
+                        let pane =
+                            pane_showing(&workspace, view.pane.as_ref(), view.item.item_id(), cx)?;
+                        Some((view.window, pane, view.item.item_id()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    watch_pane(&registry, pane, cx);
+    let workspace_weak = workspace.downgrade();
+    let pane_weak = pane.downgrade();
+    registry.update(cx, |this, cx| {
+        this.set_held(id, window_handle, workspace_weak, Some(pane_weak), item);
+        if let Some(entry) = this.entries.get_mut(&id) {
+            for view in &mut entry.views {
+                if hide_elsewhere
+                    .iter()
+                    .any(|(window, _, _)| window.window_id() == view.window.window_id())
+                {
+                    view.pane = None;
+                }
+            }
+        }
+        this.touch(id);
+        cx.emit(LiveBuffersEvent::Changed(id));
+    });
+    for (other_window, other_pane, item_id) in hide_elsewhere {
+        other_window
+            .update(cx, |_, window, cx| {
+                other_pane.update(cx, |other_pane, cx| {
+                    other_pane.remove_item(item_id, false, false, window, cx)
+                })
+            })
+            .ok();
+        touched_panes.push(other_pane);
+    }
+    note_active(&registry, &touched_panes, cx);
+}
+
+fn activate_in(pane: &Entity<Pane>, item: &dyn ItemHandle, window: &mut Window, cx: &mut App) {
+    pane.update(cx, |pane, cx| {
+        if let Some(index) = pane.index_for_item(item) {
+            pane.activate_item(index, true, true, window, cx);
+        }
+    });
+}
+
+fn add_to(pane: &Entity<Pane>, item: Box<dyn ItemHandle>, window: &mut Window, cx: &mut App) {
+    pane.update(cx, |pane, cx| {
+        pane.add_item(item, true, true, None, window, cx)
+    });
+}
+
+/// Hides a view: removes it from the panes of its workspace with no save prompt. The registry
+/// keeps the view and its buffer; a pane left without tabs goes to the empty window fallback.
+pub fn hide(item: &dyn ItemHandle, window: &mut Window, cx: &mut App) {
+    let item_id = item.item_id();
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return;
+    };
+    let window_id = window.window_handle().window_id();
+    let workspace = {
+        let this = registry.read(cx);
+        this.id_for_item_id(item_id).and_then(|id| {
+            let entry = this.entries.get(&id)?;
+            entry
+                .held_in(window_id)
+                .or_else(|| entry.views.iter().find(|v| v.item.item_id() == item_id))
+                .and_then(|view| view.workspace.upgrade())
+        })
+    };
+    let Some(workspace) = workspace else {
+        return;
+    };
+    let panes: Vec<Entity<Pane>> = workspace
+        .read(cx)
+        .panes()
+        .iter()
+        .filter(|pane| pane.read(cx).items().any(|item| item.item_id() == item_id))
+        .cloned()
+        .collect();
+    for pane in &panes {
+        pane.update(cx, |pane, cx| {
+            pane.remove_item(item_id, false, false, window, cx)
+        });
+    }
+    note_active(&registry, &panes, cx);
+}
+
+/// Installs the handler [`kill`] and [`kill_many`] forward to. Replaces any handler set before.
+pub fn set_kill_handler(
+    handler: impl Fn(Vec<BufferId>, &Entity<Workspace>, &mut Window, &mut App) -> Task<Result<()>>
+    + 'static,
+    cx: &mut App,
+) {
+    if let Some(registry) = LiveBuffers::global(cx) {
+        registry.update(cx, |this, _| this.kill_handler = Some(Rc::new(handler)));
+    }
+}
+
+/// Kills one buffer through the kill handler; with none set, echoes [`CANNOT_KILL_HERE`].
+pub fn kill(
+    id: BufferId,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    kill_many(vec![id], workspace, window, cx)
+}
+
+/// Kills buffers through the kill handler; with none set, echoes [`CANNOT_KILL_HERE`].
+pub fn kill_many(
+    ids: Vec<BufferId>,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let handler =
+        LiveBuffers::global(cx).and_then(|registry| registry.read(cx).kill_handler.clone());
+    match handler {
+        Some(handler) => handler(ids, workspace, window, cx),
+        None => {
+            echo(workspace, CANNOT_KILL_HERE, cx);
+            Task::ready(Ok(()))
+        }
+    }
+}
+
+/// Installs the hook called, while `buffers.enabled` is on, with the workspace of a pane a
+/// `Moves` move or a hide left without tabs. With none set, nothing happens. Replaces any hook
+/// set before.
+pub fn set_empty_window_fallback(
+    fallback: impl Fn(&Entity<Workspace>, &mut Window, &mut App) + 'static,
+    cx: &mut App,
+) {
+    if let Some(registry) = LiveBuffers::global(cx) {
+        registry.update(cx, |this, _| {
+            this.empty_window_fallback = Some(Rc::new(fallback))
+        });
+    }
+}
+
+/// Drops the views held for a closed OS window. Buffers stay.
+pub fn window_closed(window_id: WindowId, cx: &mut App) {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return;
+    };
+    let dropped = registry.update(cx, |this, cx| {
+        this.prune_panes();
+        let mut dropped = Vec::new();
+        let mut changed = Vec::new();
+        for (id, entry) in &mut this.entries {
+            let before = entry.views.len() + entry.older_views.len();
+            let (gone, kept): (Vec<HeldView>, Vec<HeldView>) = entry
+                .views
+                .drain(..)
+                .partition(|view| view.window.window_id() == window_id);
+            entry.views = kept;
+            entry
+                .older_views
+                .retain(|older| older.window.window_id() != window_id);
+            if entry.views.len() + entry.older_views.len() != before {
+                changed.push(*id);
+            }
+            dropped.extend(gone);
+        }
+        changed.sort();
+        for id in changed {
+            cx.emit(LiveBuffersEvent::Changed(id));
+        }
+        dropped
+    });
+    drop(dropped);
+}
+
+fn watch_pane(registry: &Entity<LiveBuffers>, pane: &Entity<Pane>, cx: &mut App) {
+    let pane_id = pane.entity_id();
+    if registry.read(cx).panes.contains_key(&pane_id) {
+        return;
+    }
+    let subscription = cx.subscribe(pane, |pane, event: &pane::Event, cx| {
+        on_pane_event(pane, event, cx)
+    });
+    let active = active_item_id(pane, cx);
+    let weak = pane.downgrade();
+    registry.update(cx, |this, _| {
+        this.prune_panes();
+        this.panes.insert(
+            pane_id,
+            WatchedPane {
+                pane: weak,
+                active,
+                _subscription: subscription,
+            },
+        );
+    });
+}
+
+impl LiveBuffers {
+    /// Forgets panes that no longer exist.
+    fn prune_panes(&mut self) {
+        self.panes
+            .retain(|_, watched| watched.pane.upgrade().is_some());
+    }
+}
+
+fn active_item_id(pane: &Entity<Pane>, cx: &App) -> Option<EntityId> {
+    pane.read(cx).active_item().map(|item| item.item_id())
+}
+
+/// Records the active items of panes a registry operation changed, so the activation events it
+/// caused do not touch other buffers or repeat its `Changed`.
+fn note_active(registry: &Entity<LiveBuffers>, panes: &[Entity<Pane>], cx: &mut App) {
+    let actives: Vec<(EntityId, Option<EntityId>)> = panes
+        .iter()
+        .map(|pane| (pane.entity_id(), active_item_id(pane, cx)))
+        .collect();
+    registry.update(cx, |this, _| {
+        for (pane_id, active) in actives {
+            if let Some(watched) = this.panes.get_mut(&pane_id) {
+                watched.active = active;
+            }
+        }
+    });
+}
+
+fn on_pane_event(pane: Entity<Pane>, event: &pane::Event, cx: &mut App) {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return;
+    };
+    match event {
+        pane::Event::ActivateItem { .. } => {
+            let active = active_item_id(&pane, cx);
+            let pane_id = pane.entity_id();
+            registry.update(cx, |this, cx| {
+                let Some(watched) = this.panes.get_mut(&pane_id) else {
+                    return;
+                };
+                if watched.active == active {
+                    return;
+                }
+                watched.active = active;
+                let Some(id) = active.and_then(|active| this.id_for_item_id(active)) else {
+                    return;
+                };
+                let already_most_recent = this
+                    .entries
+                    .get(&id)
+                    .is_some_and(|entry| entry.recency == this.counter);
+                if !already_most_recent {
+                    this.touch(id);
+                    cx.emit(LiveBuffersEvent::Changed(id));
+                }
+            });
+        }
+        pane::Event::RemovedItem { item } => {
+            let item_id = item.item_id();
+            let pane_empty = pane.read(cx).items_len() == 0;
+            // The view's window and workspace, when it is a held view this pane showed.
+            let found = registry.read(cx).entries.iter().find_map(|(id, entry)| {
+                entry.views.iter().find_map(|view| {
+                    (view.item.item_id() == item_id).then(|| {
+                        let in_this_pane = view
+                            .pane
+                            .as_ref()
+                            .is_some_and(|shown| shown.entity_id() == pane.entity_id());
+                        (*id, view.window, view.workspace.clone(), in_this_pane)
+                    })
+                })
+            });
+            let registered = found.is_some() || registry.read(cx).id_for_item_id(item_id).is_some();
+            if let Some((id, window, workspace, true)) = found.clone() {
+                // It may have moved to another pane rather than been hidden.
+                let now_in = workspace
+                    .upgrade()
+                    .and_then(|workspace| pane_showing(&workspace, None, item_id, cx));
+                if now_in.is_none() {
+                    registry.update(cx, |this, cx| {
+                        if let Some(view) = this.entries.get_mut(&id).and_then(|entry| {
+                            entry
+                                .views
+                                .iter_mut()
+                                .find(|view| view.window.window_id() == window.window_id())
+                        }) {
+                            view.pane = None;
+                        }
+                        cx.emit(LiveBuffersEvent::Changed(id));
+                    });
+                } else if let Some(now_in) = now_in {
+                    watch_pane(&registry, &now_in, cx);
+                    let now_in = now_in.downgrade();
+                    registry.update(cx, |this, _| {
+                        if let Some(view) = this.entries.get_mut(&id).and_then(|entry| {
+                            entry
+                                .views
+                                .iter_mut()
+                                .find(|view| view.item.item_id() == item_id)
+                        }) {
+                            view.pane = Some(now_in);
+                        }
+                    });
+                }
+            }
+            if registered && pane_empty && enabled(cx) {
+                run_empty_window_fallback(&registry, &pane, found.map(|f| (f.1, f.2)), cx);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn run_empty_window_fallback(
+    registry: &Entity<LiveBuffers>,
+    pane: &Entity<Pane>,
+    held: Option<(AnyWindowHandle, WeakEntity<Workspace>)>,
+    cx: &mut App,
+) {
+    let Some(fallback) = registry.read(cx).empty_window_fallback.clone() else {
+        return;
+    };
+    // The pane's window and workspace: from the held view, else from any view in that pane.
+    let target = held.or_else(|| {
+        registry.read(cx).entries.values().find_map(|entry| {
+            entry
+                .views
+                .iter()
+                .find(|view| {
+                    view.pane
+                        .as_ref()
+                        .is_some_and(|shown| shown.entity_id() == pane.entity_id())
+                })
+                .map(|view| (view.window, view.workspace.clone()))
+        })
+    });
+    let Some((window, workspace)) = target else {
+        return;
+    };
+    let Some(workspace) = workspace.upgrade() else {
+        return;
+    };
+    window
+        .update(cx, |_, window, cx| fallback(&workspace, window, cx))
+        .ok();
+}
+
+/// Shows a message in the echo area of `workspace`.
+fn echo(workspace: &Entity<Workspace>, message: impl Into<SharedString>, cx: &mut App) {
+    let message: SharedString = message.into();
+    workspace.update(cx, |workspace, cx| {
+        workspace.show_toast(
+            Toast::new(echo_id(&message), message.to_string()).autohide(),
+            cx,
+        )
+    });
+}
+
+/// The notification id of an echoed message.
+pub fn echo_id(message: &str) -> NotificationId {
+    NotificationId::composite::<LiveBuffers>(SharedString::from(message.to_string()))
+}
