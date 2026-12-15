@@ -51,6 +51,9 @@ pub(crate) fn write_project_note(
 fn remove_empty(path: &Path) {
     let empty = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
     if empty && let Err(error) = fs::remove_file(path) {
-        log::warn!("save flow: removing the empty note {} failed: {error}", path.display());
+        log::warn!(
+            "save flow: removing the empty note {} failed: {error}",
+            path.display()
+        );
     }
 }
