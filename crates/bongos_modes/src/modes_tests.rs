@@ -13,10 +13,7 @@ use gpui::{
 use project::{FakeFs, Project};
 use settings::SettingsStore;
 use theme::LoadThemes;
-use workspace::{
-    AppState, Workspace,
-    item::{Item, ItemHandle},
-};
+use workspace::{AppState, Workspace, item::Item};
 
 use crate::{
     Described, HELP_BUFFER_NAME, HELP_MODE, ModeIndicator, describe_mode, describe_text,
