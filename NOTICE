@@ -10,6 +10,7 @@ crates/cloud_api_client: modified by bongos; see git log
 crates/cloud_api_types: modified by bongos; see git log
 crates/cloud_llm_client: modified by bongos; see git log
 crates/util: modified by bongos; see git log
+crates/extension_api: modified by bongos; see git log
 crates/gpui: modified by bongos; see git log
 crates/gpui_macos: modified by bongos; see git log
 crates/gpui_windows: modified by bongos; see git log
