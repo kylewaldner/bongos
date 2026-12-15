@@ -317,12 +317,14 @@ pub struct SettingsEditorView {
     /// What the last draw showed, and its list items.
     model: ViewModel,
     entries: Vec<Entry>,
+    /// The focus handle of each item of `entries` that is a row.
+    entry_focus: Vec<Option<FocusHandle>>,
     /// Whether the file changed since `model` was built. Building it walks every setting, and
     /// most draws (a cursor moving, a hover) change no row.
     model_stale: bool,
     /// The list items the current frame drew.
     #[cfg(test)]
-    drawn: usize,
+    drawn: Vec<usize>,
     /// The section the page was last asked to show.
     section: Option<String>,
     /// Whether that section still has to be scrolled to.
@@ -362,9 +364,10 @@ impl SettingsEditorView {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             model: ViewModel::default(),
             entries: Vec::new(),
+            entry_focus: Vec::new(),
             model_stale: true,
             #[cfg(test)]
-            drawn: 0,
+            drawn: Vec::new(),
             section: None,
             scroll_pending: false,
             file,
@@ -423,10 +426,34 @@ impl Focusable for SettingsEditorView {
 }
 
 impl SettingsEditorView {
+    /// What the last frame drew.
+    #[cfg(test)]
+    pub(crate) fn drawn_model(&self) -> &ViewModel {
+        &self.model
+    }
+
+    /// The focus handle of the item at `index`, when it is a row.
+    #[cfg(test)]
+    pub(crate) fn entry_focus(&self, index: usize) -> Option<FocusHandle> {
+        self.entry_focus.get(index).cloned().flatten()
+    }
+
+    /// The page's list, for tests that scroll it.
+    #[cfg(test)]
+    pub(crate) fn list_state(&self) -> &ListState {
+        &self.list
+    }
+
     /// The number of items the page's list holds, and how many of them the last frame drew.
     #[cfg(test)]
     pub(crate) fn list_counts(&self) -> (usize, usize) {
-        (self.list.item_count(), self.drawn)
+        (self.list.item_count(), self.drawn.len())
+    }
+
+    /// The items the last frame drew, by index.
+    #[cfg(test)]
+    pub(crate) fn drawn_items(&self) -> &[usize] {
+        &self.drawn
     }
 
     fn render_entry(
@@ -437,12 +464,15 @@ impl SettingsEditorView {
     ) -> AnyElement {
         #[cfg(test)]
         {
-            self.drawn += 1;
+            self.drawn.push(index);
         }
         let Some(entry) = self.entries.get(index).copied() else {
             return gpui::Empty.into_any_element();
         };
-        let item = div().px_4();
+        let mut item = div().px_4();
+        if let Some(Some(handle)) = self.entry_focus.get(index) {
+            item = item.track_focus(handle);
+        }
         match entry {
             Entry::Title => item
                 .pt_4()
@@ -504,7 +534,7 @@ impl Render for SettingsEditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
-            self.drawn = 0;
+            self.drawn.clear();
         }
         let colors = cx.theme().colors().clone();
         if self.model_stale {
@@ -521,8 +551,17 @@ impl Render for SettingsEditorView {
             .take_while(|(old, new)| old == new)
             .count();
         if same != self.entries.len() || same != entries.len() {
+            // A row's focus handle lets the list keep drawing a row whose text field has the
+            // focus after it is scrolled out of view, so the field, the half-typed text in it
+            // and the focus survive the scroll.
+            let handles: Vec<Option<FocusHandle>> = entries[same..]
+                .iter()
+                .map(|entry| matches!(entry, Entry::Row(..)).then(|| cx.focus_handle()))
+                .collect();
             self.list
-                .splice(same..self.entries.len(), entries.len() - same);
+                .splice_focusable(same..self.entries.len(), handles.iter().cloned());
+            self.entry_focus.truncate(same);
+            self.entry_focus.extend(handles);
         }
         self.entries = entries;
         if self.scroll_pending

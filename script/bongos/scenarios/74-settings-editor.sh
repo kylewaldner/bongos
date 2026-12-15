@@ -10,8 +10,9 @@
 #   3. One change (the switch back on) is saved: the header says "Saved, not yet applied" and the app
 #      is unchanged; applying it changes the app.
 #   4. A reset key is saved: it is gone from settings.json and the file's comments remain.
-#   5. A path is typed into a path field; Browse goes away with its note after it finds no portal.
-#   6. With that path staged, the file is rewritten from outside: the header shows the outside notice.
+#   5. A path typed into a path field is saved; Browse goes away with its note after it finds no portal.
+#   6. With a staged change after that Save, the file is rewritten from outside: the header shows the
+#      outside notice.
 #   7. The header's Apply button applies; the proxy log and the app log show no request of the editor.
 # The header's text is read from the app log (`settings editor: header: ...`), which the editor writes
 # after every save, apply and outside change. Screenshots are taken only while no text field has focus.
@@ -30,9 +31,11 @@ SETTINGS_FILE="$CONFIG_DIR/settings.json"
 LOG_FILE="$HOME/$BONGOS_LOG_PATH"
 STRIP_ROWS=40
 # After `settings: open general` (the General section at the top of the page): the Minibuffer style
-# dropdown and its second choice, and the first Repositories row's Add button.
+# dropdown and its two choices, and the first Repositories row's Add button.
 STYLE_DROPDOWN_X=47
 STYLE_DROPDOWN_Y=349
+STYLE_MODAL_X=98
+STYLE_MODAL_Y=377
 STYLE_CHOICE_X=110
 STYLE_CHOICE_Y=405
 ADD_X=29
@@ -44,13 +47,13 @@ BROWSE_X=45
 BROWSE_Y=560
 # The same page scrolled down by SCROLL_BATCHES batches of 15 wheel clicks: the Debugger button
 # switch, its reset button once the file holds a value for it, and the Diagnostics debounce field.
-SCROLL_BATCHES=5
+SCROLL_BATCHES=2
 BUTTON_X=33
-BUTTON_Y=199
+BUTTON_Y=302
 RESET_X=99
-RESET_Y=199
+RESET_Y=302
 DEBOUNCE_X=60
-DEBOUNCE_Y=475
+DEBOUNCE_Y=578
 # The header's Apply button with the page at its top, in the fourth start, whose UI font is 16
 # after the third start's outside edit.
 APPLY_X=98
@@ -248,8 +251,13 @@ poll 30 "the Browse button to go" file_has "$LOG_FILE" 'path row: Browse absent'
 wait_for_settled
 shot path-no-browse
 frame_has_ui path-no-browse || fail "path-no-browse.png is blank"
-# With the typed path staged, the file is rewritten from outside.
 grep -qF "$RUN/typed-repo" "$SETTINGS_FILE" && fail "the typed path was written before Save: $(cat "$SETTINGS_FILE")"
+run_command "settings: save"
+poll 30 "settings.json to have the typed path" file_has "$SETTINGS_FILE" "$RUN/typed-repo"
+# A staged change after the Save, then the file rewritten from outside: the editor's own atomic
+# write must not have cost the settings file its watch.
+act click_window "$STYLE_DROPDOWN_X" "$STYLE_DROPDOWN_Y"
+act click_window "$STYLE_MODAL_X" "$STYLE_MODAL_Y"
 mark_log
 sed -i 's/"ui_font_size": 14/"ui_font_size": 16/' "$SETTINGS_FILE"
 grep -qF '"ui_font_size": 16' "$SETTINGS_FILE" || fail "could not rewrite $SETTINGS_FILE"

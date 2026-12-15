@@ -183,6 +183,66 @@ async fn the_page_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_staged_value_shows_in_the_next_frame(cx: &mut TestAppContext) {
+    let (view, cx) = open_big_editor(50, cx).await;
+    let file = view.read_with(cx, |view, _| view.file().clone());
+    let row = |view: &SettingsEditorView| {
+        view.drawn_model()
+            .row("Setting 1")
+            .cloned()
+            .expect("the row exists")
+    };
+    let before = view.read_with(cx, |view, _| row(view));
+    assert!(!before.modified);
+    assert_eq!(before.value, None);
+    cx.update(|_, cx| {
+        crate::controls::set_value(
+            &file,
+            &bongos_settings_model::SettingPath::keys(&["setting_0001"]),
+            json!(7),
+            cx,
+        )
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let after = view.read_with(cx, |view, _| row(view));
+    assert!(after.modified, "the drawn row is marked modified");
+    assert_eq!(after.value.as_deref(), Some("7"));
+    assert!(
+        view.read_with(cx, |view, _| view.drawn_items().contains(&4)),
+        "the row was drawn again"
+    );
+}
+
+#[gpui::test]
+async fn a_focused_row_is_still_drawn_when_scrolled_out_of_view(cx: &mut TestAppContext) {
+    let (view, cx) = open_big_editor(2000, cx).await;
+    // Items 0 to 2 are the title, the header and the section title; item 3 is the first row.
+    let handle = view
+        .read_with(cx, |view, _| view.entry_focus(3))
+        .expect("a row has a focus handle");
+    cx.update(|window, cx| window.focus(&handle, cx));
+    // A wheel scroll redraws the page through the list; here the page is told to redraw.
+    view.update(cx, |view, cx| {
+        view.list_state().scroll_to(gpui::ListOffset {
+            item_ix: 1500,
+            offset_in_item: gpui::px(0.),
+        });
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let drawn = view.read_with(cx, |view, _| view.drawn_items().to_vec());
+    assert!(
+        drawn.iter().any(|&index| index > 1000),
+        "the list scrolled: {drawn:?}"
+    );
+    assert!(
+        drawn.contains(&3),
+        "the focused row is still drawn: {drawn:?}"
+    );
+    cx.update(|window, _| assert!(handle.is_focused(window), "the row keeps the focus"));
+}
+
+#[gpui::test]
 async fn the_focused_page_keeps_the_workspace_commands(cx: &mut TestAppContext) {
     let (view, cx) = open_big_editor(50, cx).await;
     let page = view.read_with(cx, |view, cx| gpui::Focusable::focus_handle(view, cx));
