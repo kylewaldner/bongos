@@ -89,7 +89,11 @@ fn in_window<R>(
 }
 
 /// The id of the workspace's hidden panel surface.
-fn panel_id(workspace: &Entity<Workspace>, window: AnyWindowHandle, cx: &mut TestAppContext) -> BufferId {
+fn panel_id(
+    workspace: &Entity<Workspace>,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) -> BufferId {
     in_window(cx, window, |window, cx| {
         surface::create_hidden(workspace, window, cx)
     });
@@ -143,7 +147,10 @@ fn item_count(pane: &Entity<Pane>, cx: &mut TestAppContext) -> usize {
 fn assert_flexes(actual: &[f32], expected: &[f32]) {
     assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
     for (actual, expected) in actual.iter().zip(expected) {
-        assert!((actual - expected).abs() < 0.001, "{actual:?} vs {expected:?}");
+        assert!(
+            (actual - expected).abs() < 0.001,
+            "{actual:?} vs {expected:?}"
+        );
     }
 }
 
@@ -154,10 +161,19 @@ async fn side_window_left_is_a_dedicated_pane_at_the_left_edge(cx: &mut TestAppC
     let original = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
     let id = panel_id(&workspace, window, cx);
     let width = cx
-        .update_window(window, |_, window, _| f32::from(window.viewport_size().width))
+        .update_window(window, |_, window, _| {
+            f32::from(window.viewport_size().width)
+        })
         .expect("the window is open");
 
-    show_in(id, Side::Left, SurfaceSize::Pixels(250.), &workspace, window, cx);
+    show_in(
+        id,
+        Side::Left,
+        SurfaceSize::Pixels(250.),
+        &workspace,
+        window,
+        cx,
+    );
 
     let (axis, panes, flexes) = root(&workspace, cx);
     assert_eq!(axis, Axis::Horizontal);
@@ -176,7 +192,14 @@ async fn side_window_shown_again_is_selected_not_duplicated(cx: &mut TestAppCont
     init_test(cx, Side::Left, SurfaceSize::Fraction(0.25));
     let (window, workspace) = open_window(cx).await;
     let id = panel_id(&workspace, window, cx);
-    show_in(id, Side::Left, SurfaceSize::Fraction(0.25), &workspace, window, cx);
+    show_in(
+        id,
+        Side::Left,
+        SurfaceSize::Fraction(0.25),
+        &workspace,
+        window,
+        cx,
+    );
     let (_, before, _) = root(&workspace, cx);
     let side = before[0].clone().expect("a pane");
     let other = before[1].clone().expect("a pane");
@@ -184,7 +207,14 @@ async fn side_window_shown_again_is_selected_not_duplicated(cx: &mut TestAppCont
         window.focus(&other.focus_handle(cx), cx)
     });
 
-    show_in(id, Side::Left, SurfaceSize::Fraction(0.25), &workspace, window, cx);
+    show_in(
+        id,
+        Side::Left,
+        SurfaceSize::Fraction(0.25),
+        &workspace,
+        window,
+        cx,
+    );
 
     let (_, after, flexes) = root(&workspace, cx);
     assert_eq!(after.len(), 2);
@@ -201,7 +231,14 @@ async fn side_window_right_and_bottom_sit_at_those_edges(cx: &mut TestAppContext
     let original = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
     let id = panel_id(&workspace, window, cx);
 
-    show_in(id, Side::Right, SurfaceSize::Fraction(0.25), &workspace, window, cx);
+    show_in(
+        id,
+        Side::Right,
+        SurfaceSize::Fraction(0.25),
+        &workspace,
+        window,
+        cx,
+    );
     let (axis, panes, flexes) = root(&workspace, cx);
     assert_eq!(axis, Axis::Horizontal);
     assert_eq!(panes[0].as_ref(), Some(&original));
@@ -211,7 +248,14 @@ async fn side_window_right_and_bottom_sit_at_those_edges(cx: &mut TestAppContext
 
     let (window, workspace) = open_window(cx).await;
     let id = panel_id(&workspace, window, cx);
-    show_in(id, Side::Bottom, SurfaceSize::Fraction(0.25), &workspace, window, cx);
+    show_in(
+        id,
+        Side::Bottom,
+        SurfaceSize::Fraction(0.25),
+        &workspace,
+        window,
+        cx,
+    );
     let (axis, members, flexes) = root(&workspace, cx);
     assert_eq!(axis, Axis::Vertical);
     assert_eq!(members.len(), 2);
@@ -228,7 +272,14 @@ async fn side_window_is_skipped_by_opens_that_pick_a_pane(cx: &mut TestAppContex
     let (window, workspace) = open_window(cx).await;
     let original = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
     let id = panel_id(&workspace, window, cx);
-    show_in(id, Side::Left, SurfaceSize::Fraction(0.25), &workspace, window, cx);
+    show_in(
+        id,
+        Side::Left,
+        SurfaceSize::Fraction(0.25),
+        &workspace,
+        window,
+        cx,
+    );
     let side = workspace
         .read_with(cx, |workspace, _| workspace.center_panes())
         .into_iter()

@@ -27,7 +27,8 @@ pub fn show(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let known = LiveBuffers::global(cx).is_some_and(|registry| registry.read(cx).kind(id).is_some());
+    let known =
+        LiveBuffers::global(cx).is_some_and(|registry| registry.read(cx).kind(id).is_some());
     let pane = match known.then(|| existing(id, workspace, window, cx)).flatten() {
         Some(pane) => pane,
         None if !known => {

@@ -99,7 +99,11 @@ impl PaneGroup {
         cx: &mut App,
     ) {
         let share = share.clamp(0.05, 0.95);
-        let new_index = if direction.increasing() { usize::MAX } else { 0 };
+        let new_index = if direction.increasing() {
+            usize::MAX
+        } else {
+            0
+        };
         match &mut self.root {
             Member::Axis(root) if direction.axis() == root.axis => {
                 let idx = new_index.min(root.members.len());
