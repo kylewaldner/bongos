@@ -64,6 +64,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("About bongos", zed_actions::About),
                 MenuItem::separator(),
                 MenuItem::submenu(Menu::new("Settings").items([
+                    MenuItem::action("Settings Editor", zed_actions::settings::OpenEditor),
                     MenuItem::action("Open Settings", zed_actions::OpenSettings),
                     MenuItem::action("General Settings", zed_actions::settings::OpenGeneral),
                     MenuItem::action("Run First-Run Setup", bongos_setup::setup::RunFirstRunSetup),
@@ -346,6 +347,26 @@ mod tests {
             .collect();
         let at = names.iter().position(|n| n == "Install CLI").unwrap();
         assert_eq!(names[at + 1], "Import bongos Settings");
+    }
+
+    #[gpui::test]
+    fn settings_submenu_starts_with_the_settings_editor(cx: &mut TestAppContext) {
+        let menus = cx.update(app_menus);
+        let settings = menus
+            .iter()
+            .flat_map(|menu| menu.items.iter())
+            .find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name == "Settings" => Some(menu),
+                _ => None,
+            })
+            .expect("the Settings submenu exists");
+        match settings.items.first() {
+            Some(MenuItem::Action { name, action, .. }) => {
+                assert_eq!(name.as_ref(), "Settings Editor");
+                assert_eq!(action.name(), "settings::OpenEditor");
+            }
+            _ => panic!("the first Settings item is an action"),
+        }
     }
 
     #[gpui::test]

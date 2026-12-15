@@ -526,7 +526,7 @@ pub fn all_schema_file_associations(
 /// schemars for an enriched one that lists each known flag's variants. The
 /// placeholder is registered in the `settings_content` crate so the
 /// `settings` crate doesn't need a reverse dependency on `feature_flags`.
-fn inject_feature_flags_schema(schema: &mut serde_json::Value) {
+pub fn inject_feature_flags_schema(schema: &mut serde_json::Value) {
     use schemars::JsonSchema;
 
     let Some(defs) = schema.get_mut("$defs").and_then(|d| d.as_object_mut()) else {

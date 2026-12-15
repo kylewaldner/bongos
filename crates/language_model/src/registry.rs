@@ -120,6 +120,12 @@ impl LanguageModelRegistry {
         cx.global::<GlobalLanguageModelRegistry>().0.clone()
     }
 
+    /// The registry entity when `init` has run, `None` otherwise. Unlike `global`, it never panics.
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalLanguageModelRegistry>()
+            .map(|global| global.0.clone())
+    }
+
     pub fn read_global(cx: &App) -> &Self {
         cx.global::<GlobalLanguageModelRegistry>().0.read(cx)
     }
@@ -483,6 +489,13 @@ mod tests {
         assert!(SelectedModel::from_str("custom-provider").is_err());
         assert!(SelectedModel::from_str("/organization/model-name").is_err());
         assert!(SelectedModel::from_str("custom-provider/").is_err());
+    }
+
+    #[gpui::test]
+    fn try_global_is_none_until_the_registry_is_initialized(cx: &mut App) {
+        assert!(LanguageModelRegistry::try_global(cx).is_none());
+        init(cx);
+        assert!(LanguageModelRegistry::try_global(cx).is_some());
     }
 
     #[gpui::test]

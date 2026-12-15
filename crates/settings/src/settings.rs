@@ -5,6 +5,9 @@ mod default_globs_tests;
 mod editable_setting_control;
 mod editorconfig_store;
 pub mod emacs_ghosts;
+mod held_write;
+#[cfg(test)]
+mod held_write_tests;
 mod keymap_file;
 mod keymap_profiles;
 #[cfg(test)]
@@ -12,6 +15,9 @@ mod keymap_profiles_tests;
 mod meta_keymap;
 #[cfg(test)]
 mod meta_keymap_tests;
+mod schema_defaults;
+#[cfg(test)]
+mod schema_defaults_tests;
 mod settings_file;
 mod settings_store;
 mod settings_validation;
@@ -47,6 +53,7 @@ pub use editable_setting_control::*;
 pub use editorconfig_store::{
     Editorconfig, EditorconfigEvent, EditorconfigProperties, EditorconfigStore,
 };
+pub use held_write::{WriteMode, WriteOutcome};
 pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult,

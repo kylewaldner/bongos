@@ -26,42 +26,24 @@ pub struct ProjectTerminalSettingsContent {
     /// terminal's working directory (as resolved by the working_directory
     /// setting). Set this to "off" to disable this behavior.
     ///
-    /// Default: on
+    /// Default: {
+    ///   "on": {
+    ///     "directories": [".env", "env", ".venv", "venv"],
+    ///     "activate_script": "default",
+    ///     "conda_manager": "auto"
+    ///   }
+    /// }
     pub detect_venv: Option<VenvSettings>,
     /// Regexes used to identify paths for hyperlink navigation.
     ///
-    /// Default: [
-    ///   // Python-style diagnostics
-    ///   "File \"(?<path>[^\"]+)\", line (?<line>[0-9]+)",
-    ///   // Common path syntax with optional line, column, description, trailing punctuation, or
-    ///   // surrounding symbols or quotes
-    ///   [
-    ///     "(?x)",
-    ///     "# optionally starts with 0-2 opening prefix symbols",
-    ///     "[({\\[<]{0,2}",
-    ///     "# which may be followed by an opening quote",
-    ///     "(?<quote>[\"'`])?",
-    ///     "# `path` is the shortest sequence of any non-space character",
-    ///     "(?<link>(?<path>[^ ]+?",
-    ///     "    # which may end with a line and optionally a column,",
-    ///     "    (?<line_column>:+[0-9]+(:[0-9]+)?|:?\\([0-9]+([,:][0-9]+)?\\))?",
-    ///     "))",
-    ///     "# which must be followed by a matching quote",
-    ///     "(?(<quote>)\\k<quote>)",
-    ///     "# and optionally a single closing symbol",
-    ///     "[)}\\]>]?",
-    ///     "# if line/column matched, may be followed by a description",
-    ///     "(?(<line_column>):[^ 0-9][^ ]*)?",
-    ///     "# which may be followed by trailing punctuation",
-    ///     "[.,:)}\\]>]*",
-    ///     "# and always includes trailing whitespace or end of line",
-    ///     "([ ]+|$)"
-    ///   ]
-    /// ]
+    /// Each regex may be an array of strings that are joined into one multi-line regex. The
+    /// default regexes recognize Python-style diagnostics and paths with an optional line,
+    /// column and description; they are listed in the default settings file.
     pub path_hyperlink_regexes: Option<Vec<PathHyperlinkRegex>>,
     /// Timeout for hover and Cmd-click path hyperlink discovery in milliseconds.
     ///
     /// Default: 1
+    #[schemars(range(min = 0, max = 10000))]
     pub path_hyperlink_timeout_ms: Option<u64>,
 }
 
@@ -90,8 +72,9 @@ pub struct TerminalSettingsContent {
 
     /// Sets the terminal's line height.
     ///
-    /// Default: comfortable
+    /// Default: standard
     pub line_height: Option<TerminalLineHeight>,
+    /// OpenType font features for the terminal font, as a map of feature tag to a value.
     pub font_features: Option<FontFeaturesContent>,
     /// Sets the terminal's font weight in CSS weight units 0-900.
     pub font_weight: Option<FontWeightContent>,
@@ -113,7 +96,9 @@ pub struct TerminalSettingsContent {
     pub alternate_scroll: Option<AlternateScroll>,
     /// Sets whether the option key behaves as the meta key.
     ///
-    /// Default: false
+    /// Unset by default: on macOS it follows `emacs.macos_meta_key` under the Emacs base
+    /// keymap, and Option types characters under every other base keymap.
+    #[schemars(extend("x-follows" = "emacs.macos_meta_key"))]
     pub option_as_meta: Option<bool>,
     /// Whether or not selecting text in the terminal will automatically
     /// copy to the system clipboard.
@@ -128,6 +113,9 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: true
     pub button: Option<bool>,
+    /// Where to dock the terminal panel.
+    ///
+    /// Default: bottom
     pub dock: Option<TerminalDockPosition>,
     /// Whether the terminal panel should use flexible (proportional) sizing.
     ///
@@ -137,11 +125,13 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: 640
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 5000.0))]
     pub default_width: Option<f32>,
     /// Default height when the terminal is docked to the bottom.
     ///
     /// Default: 320
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 5000.0))]
     pub default_height: Option<f32>,
     /// The maximum number of lines to keep in the scrollback history.
     /// Maximum allowed value is 100_000, all values above that will be treated as 100_000.
@@ -150,10 +140,12 @@ pub struct TerminalSettingsContent {
     /// See <a href="https://github.com/alacritty/alacritty/blob/cb3a79dbf6472740daca8440d5166c1d4af5029e/extra/man/alacritty.5.scd?plain=1#L207-L213">Alacritty documentation</a> for more information.
     ///
     /// Default: 10_000
+    #[schemars(range(min = 0, max = 100000))]
     pub max_scroll_history_lines: Option<usize>,
     /// The multiplier for scrolling with the mouse wheel.
     ///
     /// Default: 1.0
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub scroll_multiplier: Option<f32>,
     /// Toolbar related settings
     pub toolbar: Option<TerminalToolbarContent>,
@@ -174,6 +166,7 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: 45
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 106.0))]
     pub minimum_contrast: Option<f32>,
     /// Whether to show a badge on the terminal panel icon with the count of open terminals.
     ///
@@ -181,7 +174,7 @@ pub struct TerminalSettingsContent {
     pub show_count_badge: Option<bool>,
     /// What to do when the `BEL` character (`\a`) is printed to terminal.
     ///
-    /// Default: "system"
+    /// Default: off
     pub bell: Option<TerminalBell>,
 }
 
@@ -255,7 +248,9 @@ pub enum WorkingDirectory {
 pub struct ScrollbarSettingsContent {
     /// When to show the scrollbar in the terminal.
     ///
-    /// Default: inherits editor scrollbar settings
+    /// Leave it unset to inherit the editor scrollbar settings.
+    ///
+    /// Default: null
     pub show: Option<ShowScrollbar>,
 }
 
@@ -394,7 +389,7 @@ pub struct TerminalToolbarContent {
     /// The shell running in the terminal needs to be configured to emit the title.
     /// Example: `echo -e "\e]2;New Title\007";`
     ///
-    /// Default: true
+    /// Default: false
     pub breadcrumbs: Option<bool>,
 }
 
@@ -447,7 +442,9 @@ pub enum VenvSettings {
         /// to the current working directory. We recommend overriding this
         /// in your project's settings, rather than globally.
         activate_script: Option<ActivateScript>,
+        /// The name of the virtual environment directory to look for, for example `.venv`.
         venv_name: Option<String>,
+        /// Directories to search for virtual environments, relative to the working directory.
         directories: Option<Vec<PathBuf>>,
         /// Preferred Conda manager to use when activating Conda environments.
         ///

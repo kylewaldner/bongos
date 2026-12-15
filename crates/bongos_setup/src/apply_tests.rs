@@ -232,6 +232,37 @@ async fn a_changed_keymap_and_style_write_only_those_keys(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn the_first_run_flow_writes_at_once_with_no_save(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let repository = harness.repository("alpha");
+    let report = run(
+        &harness,
+        answers(
+            KeymapChoice::Vim,
+            PromptStyleChoice::Minibuffer,
+            &[repository.as_path()],
+        ),
+        cx,
+    )
+    .await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    // Nothing else runs: the settings file already holds every answer, with no editor open and
+    // no Save or Apply dispatched.
+    let text = harness.settings_text().await.expect("the file was written");
+    let content: settings::UserSettingsContent = settings::parse_json_with_comments(&text).unwrap();
+    assert_eq!(
+        content.content.base_keymap,
+        Some(settings::BaseKeymapContent::Vim)
+    );
+    assert_eq!(
+        content.content.minibuffer.and_then(|m| m.style),
+        Some(settings::MinibufferStyleContent::Minibuffer)
+    );
+    assert_eq!(entries(&harness).await.len(), 1);
+    assert_eq!(harness.marker_state(), Some(MarkerState::Done));
+}
+
+#[gpui::test]
 async fn two_picks_append_two_entries_and_make_two_projects(cx: &mut TestAppContext) {
     let harness = harness(cx);
     let alpha = harness.repository("alpha");

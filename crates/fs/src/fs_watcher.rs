@@ -67,6 +67,20 @@ impl FsWatcher {
         Ok(())
     }
 
+    /// Points the OS watch of the watched file `path` at the file now at that path. inotify
+    /// watches an inode, so once an atomic write (a new file renamed over the old one) replaces
+    /// the file, its watch reports nothing more until it is set again.
+    pub fn rewatch_file(&self, path: &Path) {
+        let case_insensitive = case_insensitive_path(path);
+        let key = WatchKey::for_registration(SanitizedPath::new(path), case_insensitive);
+        let Some(registration) = self.registrations.lock().get(&key).copied() else {
+            return;
+        };
+        if registration.mode == WatcherMode::Native && fs::metadata(path).is_ok() {
+            global_watcher().watch(path, WatcherMode::Native).log_err();
+        }
+    }
+
     fn add_pending_path(&self, path: Arc<Path>) {
         let mut pending_registrations = self.pending_registrations.lock();
         if pending_registrations.contains_key(path.as_ref()) {
