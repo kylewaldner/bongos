@@ -619,12 +619,18 @@ async fn a_twice_surface_gets_a_view_per_pane(cx: &mut TestAppContext) {
     create_hidden(&workspace, window, cx);
     let id = panel_buffer(&workspace, cx).expect("the panel has a buffer");
     let rule = cx.update(|cx| {
-        LiveBuffers::global(cx).and_then(|registry| registry.read(cx).kind(id).map(|k| k.show_rule()))
+        LiveBuffers::global(cx)
+            .and_then(|registry| registry.read(cx).kind(id).map(|k| k.show_rule()))
     });
     assert_eq!(rule, Some(ShowRule::Twice));
     let second_pane = in_window(cx, window, |window, cx| {
         workspace.update(cx, |workspace, cx| {
-            workspace.split_pane(first_pane.clone(), workspace::SplitDirection::Right, window, cx)
+            workspace.split_pane(
+                first_pane.clone(),
+                workspace::SplitDirection::Right,
+                window,
+                cx,
+            )
         })
     });
     for pane in [&first_pane, &second_pane] {
