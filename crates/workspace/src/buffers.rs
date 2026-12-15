@@ -3,11 +3,11 @@
 //! Every hook is optional. With no hook set, panes close and save items
 //! exactly as they always have.
 
-use std::rc::Rc;
+use std::{any::TypeId, collections::HashMap, rc::Rc};
 
-use gpui::{App, Global};
+use gpui::{AnyView, App, Context, Entity, Global, Window};
 
-use crate::item::ItemHandle;
+use crate::{Workspace, item::ItemHandle};
 
 type HideHook = Rc<dyn Fn(&dyn ItemHandle, &mut App) -> bool>;
 type HiddenDirtyHook = Rc<dyn Fn(&App) -> Vec<Box<dyn ItemHandle>>>;
@@ -66,5 +66,194 @@ pub fn hidden_dirty_items(cx: &App) -> Vec<Box<dyn ItemHandle>> {
     match cx.try_global::<GlobalHiddenDirtyHook>() {
         Some(hook) => (hook.0.clone())(cx),
         None => Vec::new(),
+    }
+}
+
+type FindSurface = Rc<dyn Fn(&Workspace, &App) -> Option<AnyView>>;
+type ShowSurface =
+    Rc<dyn Fn(&mut Workspace, bool, &mut Window, &mut Context<Workspace>) -> Option<AnyView>>;
+type CloseSurface = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+/// How a buffer layer finds, shows and closes the surface of one view type.
+/// The answers are type-erased; `surface`, `show_surface` and `close_surface`
+/// downcast them to the view type the hook was set for.
+#[derive(Clone)]
+pub struct SurfaceHook {
+    pub find: FindSurface,
+    pub show: ShowSurface,
+    pub close: CloseSurface,
+}
+
+#[derive(Default)]
+struct GlobalSurfaceHooks(HashMap<TypeId, SurfaceHook>);
+
+impl Global for GlobalSurfaceHooks {}
+
+/// Installs the hook that answers `surface`, `show_surface` and
+/// `close_surface` for view type `V`. Replaces any hook set before for `V`.
+pub fn set_surface_hook<V: 'static>(hook: SurfaceHook, cx: &mut App) {
+    cx.default_global::<GlobalSurfaceHooks>()
+        .0
+        .insert(TypeId::of::<V>(), hook);
+}
+
+/// Removes the surface hook for `V`, restoring the dock lookup.
+pub fn clear_surface_hook<V: 'static>(cx: &mut App) {
+    if cx.has_global::<GlobalSurfaceHooks>() {
+        cx.global_mut::<GlobalSurfaceHooks>()
+            .0
+            .remove(&TypeId::of::<V>());
+    }
+}
+
+fn surface_hook<V: 'static>(cx: &App) -> Option<SurfaceHook> {
+    cx.try_global::<GlobalSurfaceHooks>()?
+        .0
+        .get(&TypeId::of::<V>())
+        .cloned()
+}
+
+/// The view of type `V` the workspace shows as a surface. With a hook set for
+/// `V` the hook answers; otherwise the docks are searched for a panel of that
+/// type.
+pub fn surface<V: 'static>(workspace: &Workspace, cx: &App) -> Option<Entity<V>> {
+    match surface_hook::<V>(cx) {
+        Some(hook) => (hook.find)(workspace, cx)?.downcast::<V>().ok(),
+        None => workspace.dock_view::<V>(cx),
+    }
+}
+
+/// Shows the surface of type `V`, focusing it when `focus` is set. Without a
+/// hook this opens the dock holding the panel of that type.
+pub fn show_surface<V: 'static>(
+    workspace: &mut Workspace,
+    focus: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Entity<V>> {
+    match surface_hook::<V>(cx) {
+        Some(hook) => (hook.show)(workspace, focus, window, cx)?
+            .downcast::<V>()
+            .ok(),
+        None => workspace.show_dock_view::<V>(focus, window, cx),
+    }
+}
+
+/// Closes the surface of type `V`. Without a hook this closes the dock
+/// holding the panel of that type.
+pub fn close_surface<V: 'static>(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    match surface_hook::<V>(cx) {
+        Some(hook) => (hook.close)(workspace, window, cx),
+        None => workspace.close_dock_view::<V>(window, cx),
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use crate::{DockPosition, dock::test::TestPanel};
+    use fs::FakeFs;
+    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use project::Project;
+    use std::cell::Cell;
+
+    struct Undocked;
+
+    impl gpui::Render for Undocked {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    async fn workspace_with_panel(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, Entity<TestPanel>, &mut VisualTestContext) {
+        crate::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
+        (workspace, panel, cx)
+    }
+
+    #[gpui::test]
+    async fn test_surface_finds_docked_panel(cx: &mut TestAppContext) {
+        let (workspace, panel, cx) = workspace_with_panel(cx).await;
+        let found = workspace.read_with(cx, |workspace, cx| surface::<TestPanel>(workspace, cx));
+        assert_eq!(found, Some(panel));
+    }
+
+    #[gpui::test]
+    async fn test_show_surface_opens_and_focuses_dock(cx: &mut TestAppContext) {
+        let (workspace, panel, cx) = workspace_with_panel(cx).await;
+        let shown = workspace.update_in(cx, |workspace, window, cx| {
+            show_surface::<TestPanel>(workspace, true, window, cx)
+        });
+        assert_eq!(shown, Some(panel.clone()));
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(workspace.right_dock().read(cx).is_open());
+            assert!(panel.read(cx).focus_handle.contains_focused(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_close_surface_closes_dock(cx: &mut TestAppContext) {
+        let (workspace, _panel, cx) = workspace_with_panel(cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            show_surface::<TestPanel>(workspace, false, window, cx);
+            assert!(workspace.right_dock().read(cx).is_open());
+            close_surface::<TestPanel>(workspace, window, cx);
+            assert!(!workspace.right_dock().read(cx).is_open());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_surface_hook_answers_without_reading_docks(cx: &mut TestAppContext) {
+        let (workspace, panel, cx) = workspace_with_panel(cx).await;
+        let other = cx.new(|cx| TestPanel::new(DockPosition::Left, 101, cx));
+        let closes = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let find_other = other.clone();
+            let show_other = other.clone();
+            let closes = closes.clone();
+            set_surface_hook::<TestPanel>(
+                SurfaceHook {
+                    find: Rc::new(move |_, _| Some(find_other.clone().into())),
+                    show: Rc::new(move |_, _, _, _| Some(show_other.clone().into())),
+                    close: Rc::new(move |_, _, _| closes.set(closes.get() + 1)),
+                },
+                cx,
+            );
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert_eq!(surface::<TestPanel>(workspace, cx), Some(other.clone()));
+            assert_ne!(surface::<TestPanel>(workspace, cx), Some(panel.clone()));
+            let shown = show_surface::<TestPanel>(workspace, true, window, cx);
+            assert_eq!(shown, Some(other.clone()));
+            assert!(!workspace.right_dock().read(cx).is_open());
+            close_surface::<TestPanel>(workspace, window, cx);
+        });
+        assert_eq!(closes.get(), 1);
+        cx.update(|_, cx| clear_surface_hook::<TestPanel>(cx));
+        let found = workspace.read_with(cx, |workspace, cx| surface::<TestPanel>(workspace, cx));
+        assert_eq!(found, Some(panel));
+    }
+
+    #[gpui::test]
+    async fn test_surface_of_undocked_type_is_none(cx: &mut TestAppContext) {
+        let (workspace, _panel, cx) = workspace_with_panel(cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(surface::<Undocked>(workspace, cx).is_none());
+            assert!(show_surface::<Undocked>(workspace, true, window, cx).is_none());
+        });
     }
 }

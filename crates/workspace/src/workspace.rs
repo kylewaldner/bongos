@@ -4984,6 +4984,59 @@ impl Workspace {
         }
     }
 
+    /// The docked panel whose view is of type `V`, looking through the left,
+    /// bottom and right docks.
+    pub(crate) fn dock_view<V: 'static>(&self, cx: &App) -> Option<Entity<V>> {
+        self.all_docks()
+            .iter()
+            .find_map(|dock| dock.read(cx).panel_view::<V>())
+    }
+
+    /// Opens the dock holding the panel whose view is of type `V`, makes the
+    /// panel active, and focuses it when `focus` is set.
+    pub(crate) fn show_dock_view<V: 'static>(
+        &mut self,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<V>> {
+        let mut found = None;
+        for dock in self.all_docks() {
+            if let Some(panel_index) = dock.read(cx).panel_index_for_view_type::<V>() {
+                found = dock.update(cx, |dock, cx| {
+                    dock.activate_panel(panel_index, window, cx);
+                    dock.set_open(true, window, cx);
+                    let panel = dock.active_panel().cloned()?;
+                    if focus {
+                        panel.panel_focus_handle(cx).focus(window, cx);
+                    }
+                    panel.to_any().downcast::<V>().ok()
+                });
+                break;
+            }
+        }
+        if found.is_some() {
+            self.serialize_workspace(window, cx);
+        }
+        cx.notify();
+        found
+    }
+
+    /// Closes the dock holding the panel whose view is of type `V`.
+    pub(crate) fn close_dock_view<V: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for dock in self.all_docks() {
+            dock.update(cx, |dock, cx| {
+                if dock.panel_view::<V>().is_some() {
+                    dock.set_open(false, window, cx)
+                }
+            })
+        }
+    }
+
     pub fn panel<T: Panel>(&self, cx: &App) -> Option<Entity<T>> {
         self.all_docks()
             .iter()
