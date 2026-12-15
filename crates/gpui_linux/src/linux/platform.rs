@@ -614,15 +614,20 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
 
 /// Whether a file dialog request failed because no portal can be reached: none is installed, or
 /// the session has no D-Bus session bus to ask (a bare X server, a sandbox), which zbus reports as
-/// an I/O or address error while connecting.
+/// an address error or as an I/O error of the connect (no socket, refused, not allowed). Other I/O
+/// errors happen on a working bus and are left as they are.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 fn portal_unreachable(error: &ashpd::Error) -> bool {
-    matches!(
-        error,
-        ashpd::Error::PortalNotFound(_)
-            | ashpd::Error::Zbus(ashpd::zbus::Error::InputOutput(_))
-            | ashpd::Error::Zbus(ashpd::zbus::Error::Address(_))
-    )
+    use std::io::ErrorKind;
+    match error {
+        ashpd::Error::PortalNotFound(_) => true,
+        ashpd::Error::Zbus(ashpd::zbus::Error::Address(_)) => true,
+        ashpd::Error::Zbus(ashpd::zbus::Error::InputOutput(error)) => matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied
+        ),
+        _ => false,
+    }
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1278,6 +1283,10 @@ mod tests {
         )));
         assert!(!portal_unreachable(&ashpd::Error::Zbus(
             ashpd::zbus::Error::Failure("the portal failed".into())
+        )));
+        let broken_pipe = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        assert!(!portal_unreachable(&ashpd::Error::Zbus(
+            ashpd::zbus::Error::InputOutput(std::sync::Arc::new(broken_pipe))
         )));
     }
 
