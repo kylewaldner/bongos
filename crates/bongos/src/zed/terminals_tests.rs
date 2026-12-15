@@ -48,7 +48,7 @@ async fn a_new_workspace_has_no_terminal_panel_while_buffers_are_enabled(cx: &mu
     let enabled = new_workspace(&app_state, cx).await;
     enabled.read_with(cx, |workspace, cx| {
         assert!(
-            workspace.panel::<ProjectPanel>(cx).is_some(),
+            workspace::buffers::surface::<ProjectPanel>(workspace, cx).is_some(),
             "the other panels load"
         );
         assert!(

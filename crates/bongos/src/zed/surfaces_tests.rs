@@ -1,0 +1,390 @@
+//! The project tree and the outline as surface buffers: shown in their side windows while buffers
+//! are enabled, docked panels while they are off.
+
+use std::sync::Arc;
+
+use bongos_buffers_core::{
+    live::LiveBuffers,
+    surface::{SurfaceItem, surface_buffer},
+};
+use editor::Editor;
+use gpui::{
+    Axis, BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext,
+    WindowHandle,
+};
+use outline_panel::OutlinePanel;
+use project::{Project, ProjectPath, WorktreeId};
+use project_panel::ProjectPanel;
+use serde_json::json;
+use settings::{DockSide, SettingsStore};
+use util::rel_path::rel_path;
+use workspace::{AppState, Member, MultiWorkspace, Pane, Workspace};
+
+use super::{
+    surfaces::{Show, ShowOutline},
+    tests::init_test,
+};
+
+const TREE_WIDTH: f32 = 320.;
+
+fn init(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
+    let app_state = init_test(cx);
+    cx.update(|cx| {
+        bongos_buffers_core::init(cx);
+        bongos_buffers::init(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(enabled);
+                let tree = content.project_panel.get_or_insert_default();
+                tree.dock = Some(DockSide::Right);
+                tree.default_width = Some(TREE_WIDTH);
+                content.outline_panel.get_or_insert_default().dock = Some(DockSide::Left);
+            });
+        });
+    });
+    app_state
+}
+
+/// Opens a window on a small project and waits for its panels or surfaces to be made.
+async fn open_window(
+    app_state: &AppState,
+    cx: &mut TestAppContext,
+) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>, WorktreeId) {
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/root",
+            json!({
+                "a": { "b": { "c.txt": "c" } },
+                "d": { "e.txt": "e" },
+                "main.rs": "fn main() {}\n",
+                "lib.rs": "pub fn lib() {}\n",
+            }),
+        )
+        .await;
+    let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+    let worktree_id = project.read_with(cx, |project, cx| {
+        project
+            .worktrees(cx)
+            .next()
+            .expect("the project has a worktree")
+            .read(cx)
+            .id()
+    });
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    cx.run_until_parked();
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window holds a workspace");
+    (window, workspace, worktree_id)
+}
+
+fn focus_main_pane(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace
+            .center_panes()
+            .into_iter()
+            .find(|pane| !pane.read(cx).is_dedicated())
+            .expect("a main pane");
+        window.focus(&pane.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+}
+
+fn dispatch(action: impl gpui::Action, cx: &mut VisualTestContext) {
+    cx.dispatch_action(action);
+    cx.run_until_parked();
+}
+
+fn project_tree(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<ProjectPanel>> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace::buffers::surface::<ProjectPanel>(workspace, cx)
+    })
+}
+
+fn outline(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<OutlinePanel> {
+    workspace
+        .read_with(cx, |workspace, cx| {
+            workspace::buffers::surface::<OutlinePanel>(workspace, cx)
+        })
+        .expect("the outline surface exists")
+}
+
+/// The center group's root axis, its panes (`None` for a nested group) and its flexes.
+fn root(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> (Axis, Vec<Option<Entity<Pane>>>, Vec<f32>) {
+    workspace.read_with(cx, |workspace, _| match &workspace.center_group().root {
+        Member::Axis(axis) => (
+            axis.axis,
+            axis.members
+                .iter()
+                .map(|member| match member {
+                    Member::Pane(pane) => Some(pane.clone()),
+                    Member::Axis(_) => None,
+                })
+                .collect(),
+            axis.flexes.lock().clone(),
+        ),
+        Member::Pane(_) => panic!("the center group is a single pane"),
+    })
+}
+
+fn docked<V: 'static>(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .all_docks()
+            .iter()
+            .any(|dock| dock.read(cx).panel_view::<V>().is_some())
+    })
+}
+
+fn path(worktree_id: WorktreeId, path: &str) -> ProjectPath {
+    ProjectPath {
+        worktree_id,
+        path: rel_path(path).into(),
+    }
+}
+
+async fn open_file(
+    workspace: &Entity<Workspace>,
+    path: ProjectPath,
+    cx: &mut VisualTestContext,
+) -> Entity<Editor> {
+    let task = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_path(path, None, true, window, cx)
+    });
+    let item = task.await.expect("the file opens");
+    cx.run_until_parked();
+    item.downcast::<Editor>().expect("an editor")
+}
+
+fn entry_id(
+    workspace: &Entity<Workspace>,
+    path: &ProjectPath,
+    cx: &mut VisualTestContext,
+) -> project::ProjectEntryId {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .project()
+            .read(cx)
+            .entry_for_path(path, cx)
+            .expect("the entry exists")
+            .id
+    })
+}
+
+#[gpui::test]
+async fn project_tree_opens_at_its_side_and_width(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(!docked::<ProjectPanel>(&workspace, cx));
+    assert!(!docked::<OutlinePanel>(&workspace, cx));
+    let hidden = project_tree(&workspace, cx).expect("the tree is made hidden at setup");
+    assert!(
+        cx.update(|_, cx| surface_buffer::<ProjectPanel>(&workspace, cx))
+            .is_some()
+    );
+    let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+    focus_main_pane(&workspace, cx);
+    dispatch(Show, cx);
+
+    let (axis, panes, flexes) = root(&workspace, cx);
+    assert_eq!(axis, Axis::Horizontal);
+    assert_eq!(panes.len(), 2);
+    assert_eq!(panes[0].as_ref(), Some(&main));
+    let side = panes[1].clone().expect("the side pane");
+    let shown = side.read_with(cx, |pane, cx| {
+        assert!(pane.is_dedicated());
+        assert_eq!(pane.items_len(), 1);
+        pane.active_item()
+            .and_then(|item| item.downcast::<SurfaceItem<ProjectPanel>>())
+            .map(|item| item.read(cx).view().clone())
+    });
+    assert_eq!(shown, Some(hidden.clone()));
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    let share = TREE_WIDTH / width;
+    assert_eq!(flexes.len(), 2);
+    assert!((flexes[0] - (1. - share) * 2.).abs() < 0.001, "{flexes:?}");
+    assert!((flexes[1] - share * 2.).abs() < 0.001, "{flexes:?}");
+    let focused = cx.update(|window, cx| {
+        hidden
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    });
+    assert!(focused, "the tree is focused once shown");
+}
+
+#[gpui::test]
+async fn opening_a_file_from_the_tree_lands_in_the_main_window(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, worktree_id) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    focus_main_pane(&workspace, cx);
+    dispatch(Show, cx);
+    let tree = project_tree(&workspace, cx).expect("the tree is shown");
+    let side = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    assert_ne!(side, main, "showing the tree selects its side window");
+
+    let main_rs = entry_id(&workspace, &path(worktree_id, "main.rs"), cx);
+    tree.update(cx, |_, cx| {
+        cx.emit(project_panel::Event::OpenedEntry {
+            entry_id: main_rs,
+            focus_opened_item: true,
+            allow_preview: false,
+        })
+    });
+    cx.run_until_parked();
+
+    let opened = main.read_with(cx, |pane, cx| {
+        pane.active_item()
+            .filter(|item| item.downcast::<Editor>().is_some())
+            .and_then(|item| item.project_path(cx))
+    });
+    assert_eq!(opened, Some(path(worktree_id, "main.rs")));
+    side.read_with(cx, |pane, _| {
+        assert_eq!(pane.items_len(), 1, "the side window holds only the tree");
+    });
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
+        2
+    );
+}
+
+#[gpui::test]
+async fn project_tree_shown_twice_is_selected_not_duplicated(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(Show, cx);
+    let tree = project_tree(&workspace, cx).expect("the tree is shown");
+    let side = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+    focus_main_pane(&workspace, cx);
+    dispatch(Show, cx);
+
+    assert_eq!(project_tree(&workspace, cx), Some(tree.clone()));
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
+        2
+    );
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.active_pane().clone()),
+        side,
+        "the second show selects the side window"
+    );
+    side.read_with(cx, |pane, _| assert_eq!(pane.items_len(), 1));
+    let id = cx
+        .update(|_, cx| surface_buffer::<ProjectPanel>(&workspace, cx))
+        .expect("the tree buffer");
+    let held = cx.update(|_, cx| {
+        LiveBuffers::global(cx)
+            .expect("the registry")
+            .read(cx)
+            .held_views(id)
+            .len()
+    });
+    assert_eq!(held, 1);
+}
+
+#[gpui::test]
+async fn kill_and_show_restore_the_tree_expanded_state(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, worktree_id) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(Show, cx);
+    let tree = project_tree(&workspace, cx).expect("the tree is shown");
+    let a = entry_id(&workspace, &path(worktree_id, "a"), cx);
+    let d = entry_id(&workspace, &path(worktree_id, "d"), cx);
+    tree.update(cx, |tree, cx| {
+        tree.select_path_for_test(path(worktree_id, "a"), cx)
+    });
+    dispatch(project_panel::ExpandSelectedEntry, cx);
+    let expanded = tree.read_with(cx, |tree, _| tree.expanded_dir_ids());
+    let in_worktree = expanded.get(&worktree_id).cloned().unwrap_or_default();
+    assert!(in_worktree.contains(&a), "{in_worktree:?}");
+    assert!(!in_worktree.contains(&d), "{in_worktree:?}");
+
+    // `C-x k` with the tree focused.
+    dispatch(bongos_buffers::actions::KillBuffer, cx);
+    assert_eq!(project_tree(&workspace, cx), None, "the tree is killed");
+    drop(tree);
+    cx.run_until_parked();
+
+    focus_main_pane(&workspace, cx);
+    dispatch(Show, cx);
+    let again = project_tree(&workspace, cx).expect("showing makes the tree again");
+    let restored = again.read_with(cx, |tree, _| tree.expanded_dir_ids());
+    assert_eq!(restored.get(&worktree_id), Some(&in_worktree));
+}
+
+#[gpui::test]
+async fn outline_follows_the_active_editor_of_the_main_window(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, worktree_id) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let main_rs = open_file(&workspace, path(worktree_id, "main.rs"), cx).await;
+
+    dispatch(ShowOutline, cx);
+    let outline = outline(&workspace, cx);
+    let side = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    assert!(side.read_with(cx, |pane, _| pane.is_dedicated()));
+    assert_eq!(
+        outline.read_with(cx, |outline, _| outline.active_editor()),
+        Some(main_rs),
+        "focused in its side window, the outline shows the main window's editor"
+    );
+
+    focus_main_pane(&workspace, cx);
+    let lib_rs = open_file(&workspace, path(worktree_id, "lib.rs"), cx).await;
+    assert_eq!(
+        outline.read_with(cx, |outline, _| outline.active_editor()),
+        Some(lib_rs.clone())
+    );
+
+    cx.update(|window, cx| window.focus(&outline.read(cx).focus_handle(cx), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        outline.read_with(cx, |outline, _| outline.active_editor()),
+        Some(lib_rs)
+    );
+}
+
+#[gpui::test]
+async fn off_both_panels_are_docked(cx: &mut TestAppContext) {
+    let app_state = init(false, cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(docked::<ProjectPanel>(&workspace, cx));
+    assert!(docked::<OutlinePanel>(&workspace, cx));
+    assert!(
+        cx.update(|_, cx| surface_buffer::<ProjectPanel>(&workspace, cx))
+            .is_none()
+    );
+    assert!(
+        cx.update(|_, cx| surface_buffer::<OutlinePanel>(&workspace, cx))
+            .is_none()
+    );
+
+    focus_main_pane(&workspace, cx);
+    dispatch(Show, cx);
+    let tree = project_tree(&workspace, cx).expect("the docked tree");
+    let focused =
+        cx.update(|window, cx| tree.read(cx).focus_handle(cx).contains_focused(window, cx));
+    assert!(focused, "off, the show command focuses the docked panel");
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
+        1
+    );
+}
