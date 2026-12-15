@@ -50,9 +50,13 @@ pub struct Setup {
 /// Where the note is going.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    Project { project: ProjectRef },
+    Project {
+        project: ProjectRef,
+    },
     /// A project that is created quickly from just a name.
-    NewProject { title: String },
+    NewProject {
+        title: String,
+    },
     Scratch,
 }
 
@@ -219,9 +223,10 @@ impl Flow {
                         &format!("scratch-{}", safe_component(&project.name)),
                         &self.taken(target),
                     ),
-                    Target::NewProject { title } => {
-                        next_numbered(&format!("scratch-{}", safe_component(title)), &[] as &[&str])
-                    }
+                    Target::NewProject { title } => next_numbered(
+                        &format!("scratch-{}", safe_component(title)),
+                        &[] as &[&str],
+                    ),
                     Target::Scratch => next_numbered("scratch", &self.taken(target)),
                 }
             }
@@ -253,7 +258,11 @@ impl Flow {
                 })))
             }
             Step::NoteName { target } => {
-                if self.taken(target).iter().any(|taken| same_name(taken, &name)) {
+                if self
+                    .taken(target)
+                    .iter()
+                    .any(|taken| same_name(taken, &name))
+                {
                     return Err(Refusal::Taken { name });
                 }
                 let destination = match target {
@@ -337,7 +346,10 @@ mod tests {
     fn setup(purpose: Purpose) -> Setup {
         Setup {
             purpose,
-            projects: vec![entry("alpha", &["scratch-alpha-1", "Todo"]), entry("a/b", &[])],
+            projects: vec![
+                entry("alpha", &["scratch-alpha-1", "Todo"]),
+                entry("a/b", &[]),
+            ],
             scratch_notes: vec!["scratch-1".into()],
             used_project_names: vec!["alpha".into(), "a/b".into(), "project-1".into()],
             source_project: Some(project("alpha")),
@@ -347,7 +359,10 @@ mod tests {
     }
 
     fn labels(flow: &Flow, query: &str) -> Vec<String> {
-        flow.rows(query).iter().map(|r| r.label().to_string()).collect()
+        flow.rows(query)
+            .iter()
+            .map(|r| r.label().to_string())
+            .collect()
     }
 
     fn at_note(flow: &Flow, row: Row) -> Flow {
@@ -413,19 +428,29 @@ mod tests {
 
     #[test]
     fn taken_and_invalid_names_are_refused_and_the_flow_is_unchanged() {
-        let flow = at_note(&Flow::new(setup(Purpose::Save)), Row::Project(project("alpha")));
+        let flow = at_note(
+            &Flow::new(setup(Purpose::Save)),
+            Row::Project(project("alpha")),
+        );
         let before = flow.clone();
         let taken = flow.submit("todo").unwrap_err();
-        assert_eq!(taken, Refusal::Taken { name: "todo".into() });
+        assert_eq!(
+            taken,
+            Refusal::Taken {
+                name: "todo".into()
+            }
+        );
         assert_eq!(taken.message(), "A note named todo already exists here");
         assert!(matches!(flow.submit("a/b"), Err(Refusal::Invalid(_))));
         assert_eq!(flow, before);
         assert_eq!(
             flow.submit("  fresh "),
-            Ok(Advance::Done(FlowResult::Destination(Destination::ProjectNote {
-                project: project("alpha"),
-                name: "fresh".into(),
-            })))
+            Ok(Advance::Done(FlowResult::Destination(
+                Destination::ProjectNote {
+                    project: project("alpha"),
+                    name: "fresh".into(),
+                }
+            )))
         );
     }
 
@@ -434,7 +459,9 @@ mod tests {
         let flow = at_note(&Flow::new(setup(Purpose::Save)), Row::MakeNewProject);
         assert_eq!(
             flow.submit("ALPHA"),
-            Err(Refusal::ProjectTaken { name: "ALPHA".into() })
+            Err(Refusal::ProjectTaken {
+                name: "ALPHA".into()
+            })
         );
         let next = match flow.submit("") {
             Ok(Advance::Next(next)) => next,
@@ -442,10 +469,12 @@ mod tests {
         };
         assert_eq!(
             next.submit("first"),
-            Ok(Advance::Done(FlowResult::Destination(Destination::NewProject {
-                title: "project-2".into(),
-                name: "first".into(),
-            })))
+            Ok(Advance::Done(FlowResult::Destination(
+                Destination::NewProject {
+                    title: "project-2".into(),
+                    name: "first".into(),
+                }
+            )))
         );
     }
 
