@@ -9,6 +9,7 @@ pub mod api;
 pub mod append;
 pub mod commands;
 pub mod kill;
+pub mod kinds;
 pub mod quit;
 pub mod registry;
 pub mod save;
@@ -36,4 +37,5 @@ pub fn init(cx: &mut App) {
     switcher::init(cx);
     side::init(cx);
     kill::init(cx);
+    kinds::file::init(cx);
 }
