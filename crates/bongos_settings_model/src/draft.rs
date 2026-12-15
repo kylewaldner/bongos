@@ -125,6 +125,29 @@ impl Draft {
         }
     }
 
+    /// The file parsed, or none when it does not parse, for [`Draft::effective_in`].
+    pub fn parsed_base(&self) -> Option<Value> {
+        parse(&self.base)
+    }
+
+    /// [`Draft::effective`] over the file parsed once by [`Draft::parsed_base`]. Reading every
+    /// row of the settings editor this way parses the file once, not once a row.
+    pub fn effective_in(
+        &self,
+        parsed: Option<&Value>,
+        path: &SettingPath,
+        default: Option<&Value>,
+    ) -> Option<Value> {
+        match self.staged.get(path) {
+            Some(Staged::Set(value)) => Some(value.clone()),
+            Some(Staged::Remove) => default.cloned(),
+            None => parsed
+                .and_then(|root| lookup(root, path))
+                .cloned()
+                .or_else(|| default.cloned()),
+        }
+    }
+
     /// Replaces the file (it changed on disk), drops staged edits the new file already has, and
     /// returns how many staged keys a save would still change.
     pub fn rebase(&mut self, new_base: String) -> usize {

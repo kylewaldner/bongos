@@ -98,6 +98,23 @@ async fn editor_actions_are_hidden_and_toast_while_off_and_shown_while_on(cx: &m
 }
 
 #[gpui::test]
+async fn default_json_turns_the_settings_editor_on(_cx: &mut TestAppContext) {
+    let defaults: Value =
+        serde_json_lenient::from_str(include_str!("../../../assets/settings/default.json"))
+            .expect("default.json parses");
+    assert_eq!(defaults["settings_editor"]["enabled"], json!(true));
+}
+
+#[gpui::test]
+async fn the_command_palette_shows_the_four_editor_commands_by_default(cx: &mut TestAppContext) {
+    let (_workspace, cx) = workspace_with_actions(cx).await;
+    assert_eq!(ENABLED_ACTIONS.len(), 4);
+    for name in ENABLED_ACTIONS {
+        assert!(!palette_hidden(name, cx), "{name} shows with default.json");
+    }
+}
+
+#[gpui::test]
 async fn open_editor_opens_one_item_per_workspace_and_refocuses_it(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_with_actions(cx).await;
     cx.update(|_, cx| set_enabled(true, cx));
@@ -115,6 +132,82 @@ async fn open_editor_opens_one_item_per_workspace_and_refocuses_it(cx: &mut Test
         workspace::item::Item::tab_content_text(view.read(cx), 0, cx).to_string()
     });
     assert_eq!(title, "Settings");
+}
+
+/// A schema with `count` number rows in one section, like the real one has thousands of rows.
+fn big_schema(count: usize) -> Value {
+    let properties: serde_json::Map<String, Value> = (0..count)
+        .map(|index| {
+            (
+                format!("setting_{index:04}"),
+                json!({
+                    "type": "integer", "x-label": format!("Setting {index}"),
+                    "x-section": "General", "description": "A number."
+                }),
+            )
+        })
+        .collect();
+    json!({ "type": "object", "properties": properties })
+}
+
+/// Opens the editor over `big_schema(count)` and draws the window once.
+async fn open_big_editor(
+    count: usize,
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<SettingsEditorView>, &mut VisualTestContext) {
+    let (workspace, cx) = workspace_with_actions(cx).await;
+    cx.update(|_, cx| {
+        set_enabled(true, cx);
+        cx.set_global(crate::view::TestSchema(big_schema(count)));
+    });
+    dispatch("settings::OpenEditor", cx);
+    cx.update(|window, cx| window.draw(cx).clear());
+    let view = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .item_of_type::<SettingsEditorView>(cx)
+            .expect("the editor is open")
+    });
+    (view, cx)
+}
+
+#[gpui::test]
+async fn the_page_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let (view, cx) = open_big_editor(2000, cx).await;
+    let (items, drawn) = view.read_with(cx, |view, _| view.list_counts());
+    // The title, the header, the section title and every row.
+    assert_eq!(items, 2003);
+    assert!(drawn > 3, "the page drew its first rows ({drawn})");
+    assert!(drawn < 200, "the page drew {drawn} of {items} items");
+    let model_rows = view.read_with(cx, |view, cx| view.view_model(cx).sections[0].rows.len());
+    assert_eq!(model_rows, 2000);
+}
+
+#[gpui::test]
+async fn the_focused_page_keeps_the_workspace_commands(cx: &mut TestAppContext) {
+    let (view, cx) = open_big_editor(50, cx).await;
+    let page = view.read_with(cx, |view, cx| gpui::Focusable::focus_handle(view, cx));
+    cx.update(|window, cx| {
+        assert_eq!(
+            window.focused(cx),
+            Some(page.clone()),
+            "the page has the focus"
+        );
+        // What the command palette lists: the actions on the focused node's dispatch path.
+        let names: Vec<&str> = window
+            .available_actions(cx)
+            .iter()
+            .map(|action| action.name())
+            .collect();
+        for name in ["settings::Save", "settings::Apply", "settings::OpenEditor"] {
+            assert!(
+                names.contains(&name),
+                "{name} is offered on the page: {names:?}"
+            );
+        }
+    });
+    // A command run from the page reaches the workspace's handlers.
+    dispatch("settings::OpenEditor", cx);
+    cx.update(|window, cx| assert_eq!(window.focused(cx), Some(page.clone())));
 }
 
 fn schema() -> Value {

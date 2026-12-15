@@ -13,8 +13,8 @@ use std::sync::Arc;
 use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, WeakEntity, Window, list, px,
 };
 use serde_json::Value;
 use ui::{Button, Clickable as _, Color, Label, LabelCommon as _, LabelSize, prelude::*};
@@ -110,6 +110,33 @@ impl ViewModel {
             .flat_map(|section| &section.rows)
             .find(|row| row.label == label)
     }
+
+    /// The items of the page's list, in order.
+    pub fn entries(&self) -> Vec<Entry> {
+        let mut entries = vec![Entry::Title, Entry::Header];
+        for (section_index, section) in self.sections.iter().enumerate() {
+            entries.push(Entry::SectionTitle(section_index));
+            entries.extend((0..section.rows.len()).map(|row| Entry::Row(section_index, row)));
+        }
+        if !self.unknown_entries.is_empty() {
+            entries.push(Entry::UnknownTitle);
+            entries.extend((0..self.unknown_entries.len()).map(Entry::Unknown));
+        }
+        entries
+    }
+}
+
+/// One item of the page's list. Only the items in view are drawn: the page has a row for every
+/// setting, and drawing all of them made each frame take seconds in a debug build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Title,
+    Header,
+    SectionTitle(usize),
+    /// A row, by the index of its section and its index in the section.
+    Row(usize, usize),
+    UnknownTitle,
+    Unknown(usize),
 }
 
 /// Builds the rows of `schema` as `draft` shows them. `defaults` is the parsed default settings.
@@ -127,9 +154,10 @@ fn view_model_of(specs: &[RowSpec], found: &[Problem], draft: &Draft) -> ViewMod
         .map(|spec| (&spec.path, spec.label.as_str()))
         .collect();
 
+    let parsed = draft.parsed_base();
     let mut sections: Vec<SectionDisplay> = Vec::new();
     for spec in specs {
-        let row = row_display(spec, draft, found, &labels);
+        let row = row_display(spec, draft, parsed.as_ref(), found, &labels);
         match sections.iter_mut().find(|s| s.title == spec.section) {
             Some(section) => section.rows.push(row),
             None => sections.push(SectionDisplay {
@@ -158,10 +186,11 @@ fn view_model_of(specs: &[RowSpec], found: &[Problem], draft: &Draft) -> ViewMod
 fn row_display(
     spec: &RowSpec,
     draft: &Draft,
+    parsed: Option<&Value>,
     found: &[Problem],
     labels: &BTreeMap<&SettingPath, &str>,
 ) -> RowDisplay {
-    let value = draft.effective(&spec.path, None);
+    let value = draft.effective_in(parsed, &spec.path, None);
     let default_value = match &spec.default {
         DefaultShown::Value(value) => Some(json_text(value)),
         DefaultShown::Follows(_) | DefaultShown::Missing => None,
@@ -183,7 +212,8 @@ fn row_display(
         path: spec.path.clone(),
         control: spec.control.clone(),
         modified: controls::is_modified(draft, &spec.path),
-        can_reset: controls::can_reset(draft, &spec.path),
+        // What `controls::can_reset` asks, without parsing the file again.
+        can_reset: value.is_some(),
         restart: spec.meta.restart,
         current: value.clone(),
         label: spec.label.clone(),
@@ -256,6 +286,21 @@ pub(crate) fn real_schema() -> Value {
     })
 }
 
+/// A schema a test gives the page in place of the small test schema.
+#[cfg(test)]
+pub(crate) struct TestSchema(pub Value);
+
+#[cfg(test)]
+impl gpui::Global for TestSchema {}
+
+fn page_schema(_cx: &App) -> Value {
+    #[cfg(test)]
+    if let Some(schema) = _cx.try_global::<TestSchema>() {
+        return schema.0.clone();
+    }
+    real_schema()
+}
+
 /// The settings editor, a center-pane item. There is one per workspace.
 pub struct SettingsEditorView {
     focus_handle: FocusHandle,
@@ -268,7 +313,16 @@ pub struct SettingsEditorView {
     /// What the file at the given text does not match in the schema, worked out once per text.
     found: std::cell::RefCell<Option<(String, Vec<Problem>)>>,
     restart: Vec<(bongos_settings_model::SettingPath, String)>,
-    scroll: ScrollHandle,
+    list: ListState,
+    /// What the last draw showed, and its list items.
+    model: ViewModel,
+    entries: Vec<Entry>,
+    /// Whether the file changed since `model` was built. Building it walks every setting, and
+    /// most draws (a cursor moving, a hover) change no row.
+    model_stale: bool,
+    /// The list items the current frame drew.
+    #[cfg(test)]
+    drawn: usize,
     /// The section the page was last asked to show.
     section: Option<String>,
     /// Whether that section still has to be scrolled to.
@@ -291,7 +345,7 @@ impl SettingsEditorView {
         cx.set_global(choices);
         let defaults =
             serde_json_lenient::from_str(&settings::default_settings()).unwrap_or(Value::Null);
-        let schema = real_schema();
+        let schema = page_schema(cx);
         let restart = header::restart_settings(&schema, &defaults);
         let specs = rows(&schema, &defaults);
         let focus_handle = cx.focus_handle();
@@ -300,9 +354,17 @@ impl SettingsEditorView {
             specs,
             found: Default::default(),
             focus_handle,
-            _file_changed: cx.observe(&file, |_, _, cx| cx.notify()),
+            _file_changed: cx.observe(&file, |this, _, cx| {
+                this.model_stale = true;
+                cx.notify()
+            }),
             _notes_changed: cx.observe_global::<RowNotes>(|_, cx| cx.notify()),
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(400.)),
+            model: ViewModel::default(),
+            entries: Vec::new(),
+            model_stale: true,
+            #[cfg(test)]
+            drawn: 0,
             section: None,
             scroll_pending: false,
             file,
@@ -360,54 +422,132 @@ impl Focusable for SettingsEditorView {
     }
 }
 
+impl SettingsEditorView {
+    /// The number of items the page's list holds, and how many of them the last frame drew.
+    #[cfg(test)]
+    pub(crate) fn list_counts(&self) -> (usize, usize) {
+        (self.list.item_count(), self.drawn)
+    }
+
+    fn render_entry(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
+        let Some(entry) = self.entries.get(index).copied() else {
+            return gpui::Empty.into_any_element();
+        };
+        let item = div().px_4();
+        match entry {
+            Entry::Title => item
+                .pt_4()
+                .child(Label::new(TITLE).size(LabelSize::Large))
+                .into_any_element(),
+            Entry::Header => item
+                .pt_6()
+                .child(header::render_header(
+                    &self.file,
+                    &self.fs,
+                    &self.workspace,
+                    &self.restart,
+                    cx,
+                ))
+                .into_any_element(),
+            Entry::SectionTitle(section) => {
+                let title = self
+                    .model
+                    .sections
+                    .get(section)
+                    .map(|section| section.title.clone())
+                    .unwrap_or_default();
+                item.pt_6()
+                    .pb_2()
+                    .child(Label::new(title).size(LabelSize::Large))
+                    .into_any_element()
+            }
+            Entry::Row(section, row) => {
+                let Some(row) = self
+                    .model
+                    .sections
+                    .get(section)
+                    .and_then(|section| section.rows.get(row))
+                    .cloned()
+                else {
+                    return gpui::Empty.into_any_element();
+                };
+                item.pb_2()
+                    .child(render_row(row, &self.file, window, cx))
+                    .into_any_element()
+            }
+            Entry::UnknownTitle => item
+                .pt_6()
+                .pb_2()
+                .child(Label::new(UNKNOWN_KEYS_TITLE).size(LabelSize::Large))
+                .into_any_element(),
+            Entry::Unknown(unknown) => match self.model.unknown_entries.get(unknown).cloned() {
+                Some(unknown) => item
+                    .pb_2()
+                    .child(render_unknown_key(unknown, &self.file))
+                    .into_any_element(),
+                None => gpui::Empty.into_any_element(),
+            },
+        }
+    }
+}
+
 impl Render for SettingsEditorView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.drawn = 0;
+        }
         let colors = cx.theme().colors().clone();
-        let model = self.view_model(cx);
-        let mut page = v_flex()
-            .id("settings-editor")
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .p_4()
-            .gap_6()
-            .bg(colors.editor_background)
-            .child(Label::new(TITLE).size(LabelSize::Large))
-            .child(header::render_header(
-                &self.file,
-                &self.fs,
-                &self.workspace,
-                &self.restart,
-                cx,
-            ));
+        if self.model_stale {
+            self.model = self.view_model(cx);
+            self.model_stale = false;
+        }
+        let entries = self.model.entries();
+        // Only the unknown keys at the end come and go; splicing from the first change keeps the
+        // scroll position and the measured heights of the rows above.
+        let same = self
+            .entries
+            .iter()
+            .zip(&entries)
+            .take_while(|(old, new)| old == new)
+            .count();
+        if same != self.entries.len() || same != entries.len() {
+            self.list
+                .splice(same..self.entries.len(), entries.len() - same);
+        }
+        self.entries = entries;
         if self.scroll_pending
             && let Some(title) = &self.section
-            && let Some(index) = model.sections.iter().position(|s| &s.title == title)
+            && let Some(section) = self.model.sections.iter().position(|s| &s.title == title)
+            && let Some(item_ix) = self
+                .entries
+                .iter()
+                .position(|entry| *entry == Entry::SectionTitle(section))
         {
-            // The title and the header come before the sections.
-            self.scroll.scroll_to_top_of_item(index + 2);
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
             self.scroll_pending = false;
         }
-        for section in model.sections {
-            let mut block = v_flex()
-                .gap_2()
-                .child(Label::new(section.title).size(LabelSize::Large));
-            for row in section.rows {
-                block = block.child(render_row(row, &self.file, window, cx));
-            }
-            page = page.child(block);
-        }
-        if !model.unknown_keys.is_empty() {
-            let mut block = v_flex()
-                .gap_2()
-                .child(Label::new(UNKNOWN_KEYS_TITLE).size(LabelSize::Large));
-            for entry in model.unknown_entries {
-                block = block.child(render_unknown_key(entry, &self.file));
-            }
-            page = page.child(block);
-        }
-        page
+        v_flex()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(colors.editor_background)
+            .child(
+                list(self.list.clone(), cx.processor(Self::render_entry))
+                    .size_full()
+                    .flex_1(),
+            )
     }
 }
 
