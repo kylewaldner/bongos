@@ -157,7 +157,10 @@ async fn split_right_moves_a_terminal_buffer_and_keeps_its_output(cx: &mut TestA
     assert_eq!(moved[0].entity_id(), view.entity_id());
     assert_eq!(world.shown(&panes[1]), Some(id));
     assert!(
-        world.views(&pane).iter().all(|old| old.entity_id() != view.entity_id()),
+        world
+            .views(&pane)
+            .iter()
+            .all(|old| old.entity_id() != view.entity_id()),
         "the old pane no longer holds the view"
     );
     assert_eq!(
@@ -180,7 +183,9 @@ async fn killing_a_live_terminal_asks_and_its_process_ends_with_the_last_handle(
     let pane = world.center_panes().remove(0);
     let (id, terminal) = world.register();
     world.show(id, &pane);
-    terminal.update(&mut world.cx, |terminal, _| terminal.simulate_running_process());
+    terminal.update(&mut world.cx, |terminal, _| {
+        terminal.simulate_running_process()
+    });
     let weak: WeakEntity<Terminal> = terminal.downgrade();
     let workspace = world.workspace.clone();
 
@@ -209,7 +214,11 @@ async fn killing_a_live_terminal_asks_and_its_process_ends_with_the_last_handle(
     world.cx.simulate_keystrokes("y");
     world.cx.run_until_parked();
     kill.await.unwrap();
-    assert_ne!(world.shown(&pane), Some(id), "the killed buffer is no longer shown");
+    assert_ne!(
+        world.shown(&pane),
+        Some(id),
+        "the killed buffer is no longer shown"
+    );
     assert!(weak.upgrade().is_some(), "the test still holds a handle");
     drop(terminal);
     world.cx.run_until_parked();

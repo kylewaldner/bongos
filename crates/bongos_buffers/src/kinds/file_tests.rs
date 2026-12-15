@@ -3,8 +3,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use bongos_buffers_core::live::{self, BufferRow};
-use bongos_window::actions::MoveBufferToPane;
 use bongos_buffers_model::{KillCheck, ModeName, RestoreRecord};
+use bongos_window::actions::MoveBufferToPane;
 use editor::{Editor, MultiBuffer, MultiBufferOffset, PathKey, SelectionEffects};
 use gpui::{
     AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualContext as _,
@@ -169,7 +169,9 @@ async fn moving_a_file_to_a_window_that_shows_it_activates_that_tab(cx: &mut Tes
     world.cx.run_until_parked();
     // The second window shows b.kt over its tab of a.kt.
     world.open("b.kt").await;
-    let panes = world.workspace.read_with(&world.cx, |w, _| w.panes().to_vec());
+    let panes = world
+        .workspace
+        .read_with(&world.cx, |w, _| w.panes().to_vec());
     assert_eq!(panes.len(), 2);
     let tabs = panes[1].read_with(&world.cx, |pane, _| pane.items_len());
     assert_eq!(tabs, 2);
@@ -182,8 +184,14 @@ async fn moving_a_file_to_a_window_that_shows_it_activates_that_tab(cx: &mut Tes
     world.cx.run_until_parked();
 
     let active = panes[1].read_with(&world.cx, |pane, _| pane.active_item().map(|i| i.item_id()));
-    assert_eq!(active, Some(clone.item_id()), "the tab of the file is active");
-    let focused = world.workspace.read_with(&world.cx, |w, _| w.active_pane().clone());
+    assert_eq!(
+        active,
+        Some(clone.item_id()),
+        "the tab of the file is active"
+    );
+    let focused = world
+        .workspace
+        .read_with(&world.cx, |w, _| w.active_pane().clone());
     assert_eq!(focused, panes[1]);
 }
 

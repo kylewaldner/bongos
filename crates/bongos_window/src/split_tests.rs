@@ -672,7 +672,14 @@ async fn test_public_split_pane_does_not_move_a_moves_buffer(cx: &mut TestAppCon
 
     let new_pane = workspace
         .update_in(cx, |workspace, window, cx| {
-            crate::split_pane(workspace, pane.clone(), SplitDirection::Right, true, window, cx)
+            crate::split_pane(
+                workspace,
+                pane.clone(),
+                SplitDirection::Right,
+                true,
+                window,
+                cx,
+            )
         })
         .await
         .expect("the pane is split");
