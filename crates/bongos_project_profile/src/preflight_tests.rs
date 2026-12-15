@@ -729,7 +729,7 @@ impl crate::preflight::RunnerInstaller for FakeInstaller {
         &self,
         step: crate::preflight::RunnerInstall,
     ) -> futures::future::BoxFuture<'static, Result<(), String>> {
-        let id = step.action.id.clone();
+        let id = step.action.id;
         self.ran.lock().unwrap().push(id.clone());
         if self.fails.as_deref() == Some(id.as_str()) {
             return futures::future::ready(Err("exited with 1".to_string())).boxed();
