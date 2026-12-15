@@ -5,7 +5,8 @@ use fs::{FakeFs, Fs as _, RemoveOptions};
 use gpui::TestAppContext;
 
 use crate::{
-    ClosePosition, SettingsFile, SettingsStore, WriteMode, WriteOutcome, default_settings,
+    ClosePosition, SettingsApplied, SettingsFile, SettingsStore, WriteMode, WriteOutcome,
+    default_settings,
 };
 
 const LEFT: &str = r#"{ "tabs": { "close_position": "left" } }"#;
@@ -400,4 +401,99 @@ async fn test_stale_expected_from_a_second_caller_conflicts(cx: &mut TestAppCont
     );
     assert_eq!(file_text(&fs), RIGHT);
     assert_eq!(held(cx).as_deref(), Some(RIGHT));
+}
+
+fn applied(cx: &TestAppContext) -> u64 {
+    cx.read(SettingsApplied::get)
+}
+
+#[gpui::test]
+async fn test_load_write_bumps_the_applied_count_once(cx: &mut TestAppContext) {
+    let (fs, _) = start(cx, Some(LEFT)).await;
+    let notified = Rc::new(Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        let notified = notified.clone();
+        cx.observe_global::<SettingsApplied>(move |_| notified.set(notified.get() + 1))
+    });
+    assert_eq!(applied(cx), 0);
+
+    let outcome = write(cx, &fs, LEFT, RIGHT, WriteMode::Load).await.unwrap();
+    settle(cx);
+
+    assert_eq!(outcome, WriteOutcome::Written);
+    assert_eq!(applied(cx), 1);
+    assert_eq!(notified.get(), 1);
+}
+
+#[gpui::test]
+async fn test_apply_user_file_bumps_the_applied_count(cx: &mut TestAppContext) {
+    let (fs, _) = start(cx, Some(LEFT)).await;
+    hold_right(cx, &fs).await;
+    assert_eq!(applied(cx), 0);
+
+    let rx = cx.update(|cx| cx.global::<SettingsStore>().apply_user_file(fs.clone()));
+    rx.await.unwrap().unwrap();
+
+    assert_eq!(applied(cx), 1);
+}
+
+#[gpui::test]
+async fn test_hold_write_does_not_bump_the_applied_count(cx: &mut TestAppContext) {
+    let (fs, _) = start(cx, Some(LEFT)).await;
+
+    write(cx, &fs, LEFT, RIGHT, WriteMode::Hold).await.unwrap();
+    settle(cx);
+
+    assert_eq!(held(cx).as_deref(), Some(RIGHT));
+    assert_eq!(applied(cx), 0);
+}
+
+#[gpui::test]
+async fn test_conflict_does_not_bump_the_applied_count(cx: &mut TestAppContext) {
+    let (fs, _) = start(cx, Some(LEFT)).await;
+    fs.pause_events();
+    fs.insert_file(settings_path(), RIGHT_GIT.as_bytes().to_vec())
+        .await;
+
+    let outcome = write(cx, &fs, LEFT, RIGHT, WriteMode::Load).await.unwrap();
+
+    assert!(matches!(outcome, WriteOutcome::Conflict { .. }));
+    assert_eq!(applied(cx), 0);
+}
+
+#[gpui::test]
+async fn test_failed_load_write_does_not_bump_the_applied_count(cx: &mut TestAppContext) {
+    let (fs, _) = start(cx, Some(LEFT)).await;
+    fs.pause_events();
+    let config_dir = settings_path().parent().unwrap().to_path_buf();
+    fs.remove_dir(
+        &config_dir,
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    fs.insert_file(&config_dir, b"blocker".to_vec()).await;
+
+    let result = write(cx, &fs, "", LEFT, WriteMode::Load).await;
+
+    assert!(result.is_err());
+    assert_eq!(applied(cx), 0);
+}
+
+#[gpui::test]
+async fn test_failed_apply_does_not_bump_the_applied_count(cx: &mut TestAppContext) {
+    let (fs, _) = start(cx, Some(LEFT)).await;
+    fs.pause_events();
+    fs.remove_file(&settings_path(), Default::default())
+        .await
+        .unwrap();
+    fs.create_dir(&settings_path()).await.unwrap();
+
+    let rx = cx.update(|cx| cx.global::<SettingsStore>().apply_user_file(fs.clone()));
+
+    assert!(rx.await.unwrap().is_err());
+    assert_eq!(applied(cx), 0);
 }
