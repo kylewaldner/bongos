@@ -39,9 +39,18 @@ crates=()
 while IFS= read -r c; do
   [ -n "$c" ] && crates+=(-p "$c")
 done < <(changed_crates)
+# Clippy runs without the sccache wrapper that the CI jobs turn on (script/bongos/sccache-setup): its check-only units
+# are not in the snapshot, so sccache would only add hashing and cache writes. Only that wrapper is dropped; a
+# RUSTC_WRAPPER someone set themselves stays.
+clippy_without_sccache() {
+  (
+    if [ "${RUSTC_WRAPPER:-}" = sccache-rustc ]; then unset RUSTC_WRAPPER; fi
+    cargo_limited clippy "$@"
+  )
+}
 if [ "${#crates[@]}" -gt 0 ]; then
   require_space
-  run_check "clippy ${crates[*]}" cargo_limited clippy "${crates[@]}" --all-targets --locked --color never -- --deny warnings
+  run_check "clippy ${crates[*]}" clippy_without_sccache "${crates[@]}" --all-targets --locked --color never -- --deny warnings
 else
   say "check: clippy skipped, no changed crates"
 fi

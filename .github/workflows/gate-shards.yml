@@ -203,6 +203,22 @@ jobs:
           rm -rf "$RUNNER_TEMP/nextest"
           cargo nextest --version
 
+      # sccache comes after the cache step (rust-cache hashes every RUST* variable into its key). The snapshot is the one
+      # cache-warm builds from main (the compiled first-party crates); this job only reads it. Without a snapshot
+      # (before the first one is saved) sccache stays off, and a failed setup leaves the compile as it was.
+      - name: Restore the sccache snapshot
+        id: sccache_snapshot
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/bongos-workspace/sccache
+          key: sccache-dev-unified-ubuntu-24.04-none
+          restore-keys: sccache-dev-unified-ubuntu-24.04-
+
+      - name: Turn on sccache
+        if: steps.sccache_snapshot.outputs.cache-matched-key != ''
+        continue-on-error: true
+        run: script/bongos/sccache-setup
+
       - name: Clone the pipeline code
         shell: bash
         env:
@@ -265,6 +281,14 @@ jobs:
           fi
           python3 "$AUTOPILOT_PRIVATE/autopilot/runner/gate_shard_job.py" ensure \
             --repo "$GITHUB_WORKSPACE" --request "$IN_REQUEST" --shard "$IN_SHARD"
+
+      # The hit rate of the snapshot, for the job log (nothing when sccache was not turned on).
+      - name: Show the sccache statistics
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ "${RUSTC_WRAPPER:-}" = sccache-rustc ]; then sccache --show-stats; fi
 
   # Ends the run's story for the finish run even when a shard job was cancelled or lost: one ref, no checkout of the
   # feature.

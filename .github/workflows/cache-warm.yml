@@ -5,6 +5,15 @@
 # succeeds (no cache-on-failure) and only on main. Every other job restores with save-if false. Workspace crates are
 # never cached (rust-cache removes them before saving).
 #
+# It also builds a snapshot of an sccache directory (the compiled first-party crates, about 1 GiB) from an empty cache on
+# every run and saves it under sccache-dev-unified-ubuntu-24.04-<run id>-<attempt>. The prune job then deletes all but
+# the newest two snapshots and all but the newest two dependency caches, so the 10 GB limit does not decide what gets
+# evicted; it is a job of its own because rust-cache saves the dependency cache in its post step, after every step
+# of the warm job. The gate shard jobs and the pipeline jobs that do not build incrementally (finish, fix, release
+# fix, flaky fix) restore the newest snapshot read only, so a crate unchanged since the snapshot was built is not
+# compiled again. The implementor jobs build incrementally, which sccache cannot cache, and do not use it. sccache is
+# turned on after the rust-cache step: rust-cache hashes every RUST* variable into its key.
+#
 # Every job that restores this cache must set the same CARGO_*, RUST* and BONGOS_* values as this workflow before its
 # cache step (rust-cache hashes them into the key), and no CARGO_TERM_COLOR (color is passed as --color never instead).
 # The environment of the build is what script/bongos/env.sh sets, written to GITHUB_ENV before the cache step, so
@@ -19,8 +28,9 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
   schedule:
-    # Twice a week, so the 7-day eviction never empties the cache.
-    - cron: '23 5 * * 1,4'
+    # Four times a day: the sccache snapshot is rebuilt from main each time, so it never gets old, and the 7-day
+    # eviction never empties the dependency cache either.
+    - cron: '23 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -96,13 +106,57 @@ jobs:
           add-job-id-key: false
           # Written only by this workflow, only on main, and (by default) only after a successful job.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After the cache step, and with continue-on-error: without sccache the build still warms the dependency cache.
+      - name: Turn on sccache
+        id: sccache
+        continue-on-error: true
+        run: script/bongos/sccache-setup
       - name: Build the dependencies (dev and test)
         run: |
           set -euo pipefail
           cargo test --workspace --lib --bins --tests --locked --no-run --color never
           cargo build -p bongos -p cli --locked --color never
+      - name: Stop sccache and show what it did
+        if: steps.sccache.outcome == 'success'
+        run: |
+          sccache --show-stats || true
+          sccache --stop-server || true
+          du -sh "$SCCACHE_DIR" || true
+      - name: Save the sccache snapshot
+        if: steps.sccache.outcome == 'success' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/bongos-workspace/sccache
+          key: sccache-dev-unified-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Sizes
         if: always()
         run: |
           du -sm "$CARGO_TARGET_DIR" "$CARGO_HOME" 2>/dev/null || true
           df -h / /mnt
+
+  # The repository's cache limit is 10 GB. A dependency cache is about 2.1 GiB (2.27 GB) and a snapshot about 1 GiB,
+  # and a new dependency cache is saved on every Cargo.lock change, so the old ones are deleted here instead of waiting
+  # for the limit to evict whatever was used least recently: the newest two of each kind stay (the current one and the
+  # one a job that started before the newest save may still be restoring). Only main's caches count (--ref), and this
+  # is a job of its own so that it runs after rust-cache's post step has saved this run's dependency cache.
+  prune:
+    name: prune-old-caches
+    needs: warm
+    if: github.ref == 'refs/heads/main' && needs.warm.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the old snapshots and dependency caches (all but the newest two of each)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for prefix in sccache-dev-unified-ubuntu-24.04- v0-rust-dev-unified-ubuntu-24.04-; do
+            ids=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$prefix" --sort created_at --order desc --limit 100 --json id --jq '.[2:][].id')
+            for id in $ids; do
+              gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+            done
+          done
