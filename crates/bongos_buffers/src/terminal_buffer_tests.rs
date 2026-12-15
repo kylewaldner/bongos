@@ -16,7 +16,7 @@ use terminal_view::{
     buffer::{RUNNING_PROCESS_REASON, register_terminal_buffer},
 };
 use util::paths::PathStyle;
-use workspace::{AppState, MinibufferRouting, MultiWorkspace, Pane, Workspace, item::ItemHandle};
+use workspace::{AppState, MinibufferRouting, MultiWorkspace, Pane, Workspace};
 
 struct World {
     workspace: Entity<Workspace>,
