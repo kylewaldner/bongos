@@ -7,6 +7,11 @@
 //!   `writable`, `free` and `length` requirements of its applied locations, the `separate`
 //!   groups that hold one of them, and `tool` (presence only). No probe and no subprocess runs
 //!   per lane job, so the budget holds.
+//! - A participant labeled as one of the profile's runners ([`RunnerPlan`]) runs the profile's
+//!   install actions before the checks of a `Run` or `Dispatcher` start only, once per
+//!   (project, profile, install actions) in the process: a start that arrives while they run
+//!   waits for them and shares how they ended, and only a success is remembered. A `Lane` or
+//!   `Trigger` start never installs; it checks its requirements as any participant does.
 //! - The requirements run concurrently and the whole preflight has
 //!   `project_profile.preflight_budget_ms` (on the executor's clock); a requirement still
 //!   running at the deadline fails "did not finish within the preflight budget" and is named.
@@ -21,6 +26,8 @@
 //!   that an installed profile put in the scheduler is refused "project profile 'desk' is not
 //!   active here" while that profile is no longer the active one or no longer on master.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +38,7 @@ use bongos_pools::TriggerPreflight;
 use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::requirements::{Kind, Requirement};
 use futures::FutureExt as _;
+use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
@@ -264,6 +272,114 @@ fn install_steps(
         .collect()
 }
 
+/// What a runner install is known by: the project, the profile's slug, and the
+/// [`install_fingerprint`] of its actions.
+pub(crate) type InstallKey = (String, String, u64);
+
+/// How a runner install ended: `Err` is the problem that refuses the start.
+pub(crate) type InstallOutcome = Result<(), Problem>;
+
+/// A fingerprint of `actions` and, when one of them runs a command, of the confirmed scripts:
+/// an edited install action (or a confirmed script) gives another, so it runs again.
+fn install_fingerprint(
+    actions: &[bongos_project_profile_model::format::Install],
+    copy: Option<&ConfirmedCopy>,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    format!("{actions:?}").hash(&mut hasher);
+    if actions.iter().any(|action| action.run_command.is_some()) {
+        copy.map(|copy| &copy.confirmed().record.files)
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The runner installs of this process, by [`InstallKey`]: the ones that succeeded are not run
+/// again, and a start that arrives while one runs waits for it and shares how it ended.
+#[derive(Default)]
+pub(crate) struct RunnerInstalls {
+    done: BTreeSet<InstallKey>,
+    running: BTreeMap<InstallKey, Vec<oneshot::Sender<InstallOutcome>>>,
+}
+
+/// What a start does about a runner install.
+pub(crate) enum InstallTurn {
+    /// It succeeded before: nothing runs.
+    Done,
+    /// Another start is running it: this one waits for how it ends.
+    Wait(oneshot::Receiver<InstallOutcome>),
+    /// This start runs it, and must [`RunnerInstalls::finish`] it.
+    Run,
+}
+
+impl RunnerInstalls {
+    fn begin(&mut self, key: &InstallKey) -> InstallTurn {
+        if self.done.contains(key) {
+            return InstallTurn::Done;
+        }
+        if let Some(waiting) = self.running.get_mut(key) {
+            let (sender, receiver) = oneshot::channel();
+            waiting.push(sender);
+            return InstallTurn::Wait(receiver);
+        }
+        self.running.insert(key.clone(), Vec::new());
+        InstallTurn::Run
+    }
+
+    /// Ends the install of `key`: it is marked done only when it succeeded, and every start
+    /// waiting for it is told.
+    fn finish(&mut self, key: &InstallKey, outcome: &InstallOutcome) {
+        if outcome.is_ok() {
+            self.done.insert(key.clone());
+        }
+        for waiter in self.running.remove(key).unwrap_or_default() {
+            waiter.send(outcome.clone()).ok();
+        }
+    }
+}
+
+/// The install a start runs; dropped before it finished (the start was stopped), it ends the
+/// install as failed so that the starts waiting for it go on.
+struct RunningInstall {
+    source: ProfileLaneSource,
+    key: Option<InstallKey>,
+    /// The action running now.
+    current: String,
+}
+
+impl RunningInstall {
+    fn finish(mut self, outcome: &InstallOutcome) {
+        if let Some(key) = self.key.take() {
+            self.source.runner_installs().finish(&key, outcome);
+        }
+    }
+}
+
+impl Drop for RunningInstall {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let outcome = Err(install_problem(
+                &self.current,
+                "the start that ran it was stopped",
+            ));
+            self.source.runner_installs().finish(&key, &outcome);
+        }
+    }
+}
+
+/// The problem a failed install action `id` refuses the start with.
+fn install_problem(id: &str, message: &str) -> Problem {
+    Problem {
+        requirement: install_requirement(id),
+        message: format!("install action {id} failed: {message}"),
+        hint: Some(
+            "fix the action and start again: verify runs once every install action of this \
+             runner succeeded"
+                .to_string(),
+        ),
+    }
+}
+
 impl ProjectProfiles {
     /// Checks the machine against the active profile of `project` before a start of `scope`.
     /// Resolves to `Ok` with no active profile, and to the problems that refuse the start
@@ -325,24 +441,30 @@ impl ProfileLaneSource {
                 return (!self.master_is_read(project)).then_some(Err(()));
             };
             let scripts = Scripts::read(self.profiles().store(), project, &inputs.slug);
-            // A participant labeled as one of the profile's runners starts by installing (once
-            // per profile in this process, until every action succeeded), then verifies; any
-            // other plans nothing and keeps today's behavior.
+            // A participant labeled as one of the profile's runners starts a run or a
+            // dispatcher by installing (once per profile and set of install actions in this
+            // process, until every action succeeded), then verifies; any other plans nothing and
+            // keeps today's behavior. A lane job or a firing never installs: it checks its
+            // requirements as any participant does.
             let plan = self.plan_for(&inputs.profile);
-            let actions = install_steps(&plan, &inputs.profile);
-            let install = (!actions.is_empty() && !self.runner_installed(project, &inputs.slug))
-                .then(|| {
-                    log::info!(
-                        "project profile: {project}: this runner installs {} action(s), then \
-                         verifies",
-                        actions.len()
-                    );
-                    let copy = match &scripts {
-                        Scripts::Confirmed(copy) => Some(copy.clone()),
-                        _ => None,
-                    };
-                    (inputs.slug.clone(), actions, copy)
-                });
+            let installs_here = matches!(scope, PreflightScope::Run | PreflightScope::Dispatcher);
+            let actions = if installs_here {
+                install_steps(&plan, &inputs.profile)
+            } else {
+                Vec::new()
+            };
+            let install = (!actions.is_empty()).then(|| {
+                let copy = match &scripts {
+                    Scripts::Confirmed(copy) => Some(copy.clone()),
+                    _ => None,
+                };
+                let key = (
+                    project.to_string(),
+                    inputs.slug.clone(),
+                    install_fingerprint(&actions, copy.as_deref()),
+                );
+                (key, actions, copy)
+            });
             let all = trusted_requirements(&inputs, &scripts);
             // A declared directory at a protected location refuses every start, whatever the
             // scope: no job could write it.
@@ -365,7 +487,7 @@ impl ProfileLaneSource {
             let budget = ProjectProfileSettings::try_get(cx)
                 .map_or(DEFAULT_BUDGET, |settings| settings.preflight_budget);
             let checker = self.checker(project, scripts, cx);
-            let install = install.map(|(slug, actions, copy)| {
+            let install = install.map(|(key, actions, copy)| {
                 let steps: Vec<RunnerInstall> = actions
                     .into_iter()
                     .map(|action| RunnerInstall {
@@ -375,7 +497,7 @@ impl ProfileLaneSource {
                         copy: copy.clone(),
                     })
                     .collect();
-                (slug, steps)
+                (key, steps)
             });
             Some(Ok((requirements, checker, budget, secrets, install)))
         });
@@ -391,25 +513,11 @@ impl ProfileLaneSource {
 
         // The runner's install actions, in order and outside the verify budget; the first that
         // fails refuses the start, and verify does not run.
-        if let Some((slug, steps)) = install {
-            let installer = self.installer();
-            for step in steps {
-                let id = step.action.id.clone();
-                if let Err(message) = installer.install(step).await {
-                    log::warn!("project profile: {project}: install action {id} failed: {message}");
-                    problems.push(Problem {
-                        requirement: install_requirement(&id),
-                        message: format!("install action {id} failed: {message}"),
-                        hint: Some(
-                            "fix the action and start again: verify runs once every install \
-                             action of this runner succeeded"
-                                .to_string(),
-                        ),
-                    });
-                    return Err(problems);
-                }
-            }
-            self.set_runner_installed(project, &slug);
+        if let Some((key, steps)) = install
+            && let Err(problem) = self.install_once(project, key, steps).await
+        {
+            problems.push(problem);
+            return Err(problems);
         }
 
         let sink = Sink::default();
@@ -443,6 +551,55 @@ impl ProfileLaneSource {
             Ok(())
         } else {
             Err(problems)
+        }
+    }
+
+    /// Runs the install `steps` of `key` once: not again after they all succeeded, and not a
+    /// second time alongside a start that is running them, whose outcome this one shares.
+    async fn install_once(
+        &self,
+        project: &str,
+        key: InstallKey,
+        steps: Vec<RunnerInstall>,
+    ) -> InstallOutcome {
+        let turn = self.runner_installs().begin(&key);
+        match turn {
+            InstallTurn::Done => Ok(()),
+            InstallTurn::Wait(outcome) => {
+                log::info!(
+                    "project profile: {project}: waits for the install of this runner that is \
+                     running"
+                );
+                outcome.await.unwrap_or_else(|_| {
+                    Err(install_problem("", "the start that ran it was stopped"))
+                })
+            }
+            InstallTurn::Run => {
+                log::info!(
+                    "project profile: {project}: this runner installs {} action(s), then verifies",
+                    steps.len()
+                );
+                let mut running = RunningInstall {
+                    source: self.clone(),
+                    key: Some(key),
+                    current: String::new(),
+                };
+                let installer = self.installer();
+                for step in steps {
+                    let id = step.action.id.clone();
+                    running.current = id.clone();
+                    if let Err(message) = installer.install(step).await {
+                        log::warn!(
+                            "project profile: {project}: install action {id} failed: {message}"
+                        );
+                        let outcome = Err(install_problem(&id, &message));
+                        running.finish(&outcome);
+                        return outcome;
+                    }
+                }
+                running.finish(&Ok(()));
+                Ok(())
+            }
         }
     }
 

@@ -56,7 +56,9 @@ use crate::applied::{self, AppliedLane, AppliedProject, AppliedRows, Master};
 use crate::commits::{At, CommitProfiles, OpenRepos, ProfileCommits, ProfileRepos, RepoMaster};
 use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::machine_facts::{MachineFacts, RealFacts};
-use crate::preflight::{PreflightScope, RealRunnerInstaller, RunnerInstaller, RunnerPlan};
+use crate::preflight::{
+    PreflightScope, RealRunnerInstaller, RunnerInstaller, RunnerInstalls, RunnerPlan,
+};
 use crate::profiles::{ActiveProfile, ProjectProfiles};
 use crate::secrets::{Resolved, SecretCache, SecretReader, SecretValue};
 use crate::timers::{RealRunner, SchedulerRunner};
@@ -171,9 +173,8 @@ struct Shared {
     runner_label: RwLock<Option<String>>,
     /// What runs a runner's install actions before its verify.
     installer: RwLock<Arc<dyn RunnerInstaller>>,
-    /// The (project, profile) pairs whose install actions all succeeded on this runner in this
-    /// process: they are not run again before each start.
-    runner_installed: Mutex<BTreeSet<(String, String)>>,
+    /// The runner installs of this process: the ones that succeeded and the ones running.
+    runner_installs: Mutex<RunnerInstalls>,
 }
 
 /// What a verify of one project runs over: the active profile at master and the lane
@@ -203,7 +204,7 @@ impl ProfileLaneSource {
             scheduler: RwLock::new(Arc::new(RealRunner)),
             runner_label: RwLock::new(None),
             installer: RwLock::new(Arc::new(RealRunnerInstaller)),
-            runner_installed: Mutex::new(BTreeSet::new()),
+            runner_installs: Mutex::new(RunnerInstalls::default()),
         }));
         // The profiles answer the environment facts from this source; a weak reference, as
         // this source holds the profiles.
@@ -256,21 +257,12 @@ impl ProfileLaneSource {
             .clone()
     }
 
-    /// Whether every install action of profile `slug` of `project` succeeded on this runner.
-    pub(crate) fn runner_installed(&self, project: &str, slug: &str) -> bool {
+    /// The runner installs of this process; never held across an await.
+    pub(crate) fn runner_installs(&self) -> std::sync::MutexGuard<'_, RunnerInstalls> {
         self.0
-            .runner_installed
+            .runner_installs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(&(project.to_string(), slug.to_string()))
-    }
-
-    pub(crate) fn set_runner_installed(&self, project: &str, slug: &str) {
-        self.0
-            .runner_installed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((project.to_string(), slug.to_string()));
     }
 
     /// What this participant runs for the active profile of `project`: its install actions, then

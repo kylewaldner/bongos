@@ -805,3 +805,109 @@ async fn a_participant_whose_label_does_not_match_runs_no_install_action(cx: &mu
     assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
     assert!(installer.ran().is_empty());
 }
+
+/// A runner's installer whose first action waits until the test opens its gate.
+struct GatedInstaller {
+    ran: std::sync::Mutex<Vec<String>>,
+    gate: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+}
+
+impl crate::preflight::RunnerInstaller for GatedInstaller {
+    fn install(
+        &self,
+        step: crate::preflight::RunnerInstall,
+    ) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        self.ran.lock().unwrap().push(step.action.id);
+        let gate = self.gate.lock().unwrap().take();
+        async move {
+            if let Some(gate) = gate {
+                gate.await.ok();
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+}
+
+#[gpui::test]
+async fn a_start_that_arrives_while_the_runner_installs_waits_for_that_install(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let (open, gate) = futures::channel::oneshot::channel();
+    let installer = Arc::new(GatedInstaller {
+        ran: std::sync::Mutex::new(Vec::new()),
+        gate: std::sync::Mutex::new(Some(gate)),
+    });
+    m.harness.source.set_installer(installer.clone());
+
+    let first = cx.update(|cx| m.harness.source.preflight(PROJECT, PreflightScope::Run, cx));
+    cx.run_until_parked();
+    let second = cx.update(|cx| {
+        m.harness
+            .source
+            .preflight(PROJECT, PreflightScope::Dispatcher, cx)
+    });
+    cx.run_until_parked();
+    // The first start is in its first action; the second does not start another install.
+    assert_eq!(*installer.ran.lock().unwrap(), ["first"]);
+
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(futures::executor::block_on(first), Ok(()));
+    assert_eq!(futures::executor::block_on(second), Ok(()));
+    assert_eq!(*installer.ran.lock().unwrap(), ["first", "second"]);
+}
+
+#[gpui::test]
+async fn a_lane_job_on_a_runner_runs_no_install_action(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = FakeInstaller::new(None, |_| {});
+    m.harness.source.set_installer(installer.clone());
+
+    // The lane's requirements are checked as on any participant, and nothing is installed.
+    assert_eq!(
+        preflight(&m, PreflightScope::Lane(lane("build", 1)), cx),
+        Ok(())
+    );
+    assert!(installer.ran().is_empty());
+
+    // A run installs, as the lane job left it to.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+}
+
+#[gpui::test]
+async fn an_edited_install_action_runs_again(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    let profile = desk_with_runner("\"mac\"");
+    m.activate(&profile);
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = FakeInstaller::new(None, |_| {});
+    m.harness.source.set_installer(installer.clone());
+
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+
+    // Master's profile now makes another folder in its second action.
+    let edited = profile
+        .replace("{home}/b", "{home}/c")
+        .replace('@', &m.root.to_string_lossy());
+    assert_ne!(edited, profile.replace('@', &m.root.to_string_lossy()));
+    m.harness.repos.commit("c2", files(&edited));
+    m.harness.repos.land("c2");
+    let read = cx.update(|cx| m.harness.source.read_master(PROJECT, cx));
+    cx.run_until_parked();
+    futures::executor::block_on(read);
+
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second", "first", "second"]);
+}
