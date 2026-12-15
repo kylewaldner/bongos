@@ -501,6 +501,19 @@ impl Dock {
             .position(|entry| entry.panel.to_any().downcast::<T>().is_ok())
     }
 
+    /// The panel whose view is of type `V`, whether or not `V` is a `Panel`.
+    pub fn panel_view<V: 'static>(&self) -> Option<Entity<V>> {
+        self.panel_entries
+            .iter()
+            .find_map(|entry| entry.panel.to_any().downcast::<V>().ok())
+    }
+
+    pub fn panel_index_for_view_type<V: 'static>(&self) -> Option<usize> {
+        self.panel_entries
+            .iter()
+            .position(|entry| entry.panel.to_any().downcast::<V>().is_ok())
+    }
+
     pub fn panel_index_for_persistent_name(&self, ui_name: &str, _cx: &App) -> Option<usize> {
         self.panel_entries
             .iter()
