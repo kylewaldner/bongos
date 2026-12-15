@@ -339,6 +339,12 @@ pub fn register(workspace: &mut Workspace) {
             }
         })
         .register_action(|workspace, _: &chat::TogglePromptEditor, window, cx| {
+            if let Some(chat_id) = crate::buffer::active_chat_or_prompts(workspace, cx) {
+                if let Err(message) = crate::buffer::toggle_prompts(&chat_id, window, cx) {
+                    show_toast(workspace, message.to_string(), cx);
+                }
+                return;
+            }
             let Some(session) = shown_session(workspace, cx) else {
                 return;
             };
@@ -457,6 +463,12 @@ fn shown_session(
 /// `chat: focus prompts`: the prompts pane of the chat shown, else the prompts file of the focused
 /// task as an ordinary buffer in the center.
 pub fn focus_prompts(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(chat_id) = crate::buffer::active_chat_or_prompts(workspace, cx) {
+        if let Err(message) = crate::buffer::focus_prompts_window(&chat_id, window, cx) {
+            show_toast(workspace, message.to_string(), cx);
+        }
+        return;
+    }
     let Some(panel) = enabled_panel(workspace, cx) else {
         return;
     };
