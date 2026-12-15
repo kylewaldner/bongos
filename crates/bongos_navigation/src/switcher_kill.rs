@@ -4,9 +4,15 @@
 //! switcher session, keeping its input and selected row, and asks one key: save, discard or
 //! cancel. Only a successful save closes the item, so no edit is lost; whatever the answer, the
 //! switcher then reopens where it was. The kept input and row live only in the reopened session.
+//!
+//! While `buffers.enabled` is on, an item that is a view of a live buffer is killed through the
+//! live buffer registry instead, which asks what the kill of that buffer calls for: the switcher
+//! stays open for a buffer that asks nothing, and otherwise closes and reopens around the question.
 
 use std::{collections::HashMap, rc::Rc};
 
+use bongos_buffers_core::live::{self, LiveBuffers};
+use bongos_buffers_model::{BufferId, KillCheck};
 use bongos_minibuffer::{ReadKey, SessionHandle, error, message, read_key};
 use gpui::{App, Context, Entity, EntityId, Global, WeakEntity, Window};
 use util::ResultExt as _;
@@ -113,6 +119,12 @@ pub fn kill(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
         refresh(&active, workspace, window, cx);
         return;
     };
+    if live::enabled(cx)
+        && let Some(id) = live::id_for_item(item.as_ref(), cx)
+    {
+        kill_live(&active, id, window, cx);
+        return;
+    }
     if crate::switcher::extensions::all(cx)
         .iter()
         .any(|extension| extension.kill(item.as_ref(), window, cx))
@@ -133,6 +145,46 @@ pub fn kill(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
                 refresh(&active, workspace, window, cx)
             })
             .ok();
+    })
+    .detach();
+}
+
+/// Kills live buffer `id` through the registry. A buffer whose kill asks a question closes the
+/// switcher first, keeping where it was, and reopens it once the kill is done; otherwise the
+/// switcher stays and lists the items again.
+fn kill_live(active: &Active, id: BufferId, window: &mut Window, cx: &mut Context<Workspace>) {
+    let asks = LiveBuffers::global(cx)
+        .and_then(|registry| registry.read(cx).kind(id))
+        .is_some_and(|kind| kind.kill_check(cx) != KillCheck::Clean);
+    let kept = asks.then(|| Kept {
+        input: active.handle.input(cx).unwrap_or_default(),
+        selection: active.handle.selected_index(cx).unwrap_or(0),
+    });
+    if asks {
+        active.handle.close(window, cx);
+    }
+    let this = cx.entity();
+    let killing = live::kill_many(vec![id], &this, window, cx);
+    let active = active.clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        killing.await.log_err();
+        match kept {
+            Some(kept) => {
+                cx.update(|window, cx| {
+                    if let Some(workspace) = workspace.upgrade() {
+                        switcher::start_with(&workspace, Some(kept), window, cx);
+                    }
+                })
+                .ok();
+            }
+            None => {
+                workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        refresh(&active, workspace, window, cx)
+                    })
+                    .ok();
+            }
+        }
     })
     .detach();
 }
