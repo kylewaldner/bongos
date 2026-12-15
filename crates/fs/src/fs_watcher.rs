@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     fs,
     ops::DerefMut,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, OnceLock},
     time::{Duration, Instant},
 };
@@ -684,12 +684,29 @@ struct WatcherRegistrationState {
 struct PathRegistrationState {
     watcher_ids: Vec<WatcherRegistrationId>,
     has_os_watcher: bool,
+    /// The canonical directory this registration resolves to, when it belongs
+    /// to an [`OsWatch`] group.
+    canonical: Option<PathBuf>,
+}
+
+/// One OS watch shared by every spelling (symlinked or otherwise) of the same
+/// directory. The OS reports events under `os_path`, the spelling the watch was
+/// made with, so events are rewritten for the other spellings.
+struct OsWatch {
+    os_path: Arc<SanitizedPath>,
+    spellings: Vec<(WatchKey, Arc<SanitizedPath>)>,
+}
+
+#[derive(Default)]
+struct OsWatches {
+    by_canonical: HashMap<PathBuf, OsWatch>,
+    canonical_by_os_path: HashMap<PathBuf, PathBuf>,
 }
 
 /// The registered watch paths for one watcher mode, keyed by [`WatchKey`] so that
 /// add (dedup), remove, and dispatch share a single notion of path identity.
 #[derive(Default)]
-struct WatchPaths(HashMap<WatchKey, PathRegistrationState>);
+struct WatchPaths(HashMap<WatchKey, PathRegistrationState>, OsWatches);
 
 impl WatchPaths {
     fn contains(&self, key: &WatchKey) -> bool {
@@ -709,6 +726,86 @@ impl WatchPaths {
 
     fn remove(&mut self, key: &WatchKey) {
         self.0.remove(key);
+    }
+
+    /// Adds a spelling to the group for `canonical`, creating the group (whose OS
+    /// watch uses this spelling) if there is none. Returns true if it joined an
+    /// existing group, meaning no OS watch call is needed.
+    fn join_os_watch(
+        &mut self,
+        canonical: &Path,
+        key: WatchKey,
+        path: Arc<SanitizedPath>,
+    ) -> bool {
+        if let Some(group) = self.1.by_canonical.get_mut(canonical) {
+            group.spellings.push((key, path));
+            return true;
+        }
+        self.1
+            .canonical_by_os_path
+            .insert(path.as_path().to_path_buf(), canonical.to_path_buf());
+        self.1.by_canonical.insert(
+            canonical.to_path_buf(),
+            OsWatch {
+                os_path: path.clone(),
+                spellings: vec![(key, path)],
+            },
+        );
+        false
+    }
+
+    /// Removes a spelling from its group. Returns the group's OS watch path if
+    /// that was the last spelling, so the caller can unwatch it.
+    fn leave_os_watch(&mut self, canonical: &Path, key: &WatchKey) -> Option<Arc<SanitizedPath>> {
+        let group = self.1.by_canonical.get_mut(canonical)?;
+        group.spellings.retain(|(existing, _)| existing != key);
+        if !group.spellings.is_empty() {
+            return None;
+        }
+        let group = self.1.by_canonical.remove(canonical)?;
+        self.1.canonical_by_os_path.remove(group.os_path.as_path());
+        Some(group.os_path)
+    }
+
+    /// For an event reported under a group's OS watch path, one copy of the
+    /// event per other spelling in the group, with paths rewritten to it.
+    fn spelling_rewrites(&self, event: &notify::Event) -> Vec<notify::Event> {
+        let mut rewrites = Vec::new();
+        if self.1.canonical_by_os_path.is_empty() {
+            return rewrites;
+        }
+        let mut seen: Vec<&PathBuf> = Vec::new();
+        for path in &event.paths {
+            for ancestor in path.ancestors() {
+                let Some(canonical) = self.1.canonical_by_os_path.get(ancestor) else {
+                    continue;
+                };
+                if seen.contains(&canonical) {
+                    continue;
+                }
+                seen.push(canonical);
+                let Some(group) = self.1.by_canonical.get(canonical) else {
+                    continue;
+                };
+                for (_, spelling) in &group.spellings {
+                    if spelling.as_path() == group.os_path.as_path() {
+                        continue;
+                    }
+                    let mut rewritten = event.clone();
+                    for path in &mut rewritten.paths {
+                        if let Ok(relative) = path.strip_prefix(group.os_path.as_path()) {
+                            *path = if relative.as_os_str().is_empty() {
+                                spelling.as_path().to_path_buf()
+                            } else {
+                                spelling.as_path().join(relative)
+                            };
+                        }
+                    }
+                    rewrites.push(rewritten);
+                }
+            }
+        }
+        rewrites
     }
 
     /// True if a recursive registration on a strict ancestor already covers
@@ -774,8 +871,14 @@ impl WatcherState {
         }
 
         let was_actually_watched = path_state.has_os_watcher;
+        let canonical = path_state.canonical.clone();
         path_registrations.remove(&registration_state.key);
 
+        if let Some(canonical) = canonical {
+            return path_registrations
+                .leave_os_watch(&canonical, &registration_state.key)
+                .map(|os_path| (os_path, registration_state.mode));
+        }
         was_actually_watched.then_some((registration_state.path, registration_state.mode))
     }
 }
@@ -818,16 +921,27 @@ impl GlobalWatcher {
     ) -> anyhow::Result<Option<WatcherRegistrationId>> {
         let path = SanitizedPath::from_arc(path);
         let key = WatchKey::for_registration(&path, case_insensitive);
+        // On inotify platforms every spelling of one directory shares a single
+        // watch, so they are grouped by the directory they resolve to.
+        let canonical = (mode == WatcherMode::Native
+            && cfg!(not(any(target_os = "windows", target_os = "macos"))))
+        .then(|| {
+            std::fs::canonicalize(path.as_path()).unwrap_or_else(|_| path.as_path().to_path_buf())
+        });
         let mut state = self.state.lock();
-        let (path_already_covered, path_already_registered) = {
+        let (path_already_covered, path_already_registered, joins_os_watch) = {
             let registrations_for_mode = state.path_registrations(mode);
-            (
-                registrations_for_mode.covered_by_recursive_ancestor(&path, mode),
-                registrations_for_mode.contains(&key),
-            )
+            let covered = registrations_for_mode.covered_by_recursive_ancestor(&path, mode);
+            let registered = registrations_for_mode.contains(&key);
+            let joins = !covered
+                && !registered
+                && canonical.as_ref().is_some_and(|canonical| {
+                    registrations_for_mode.1.by_canonical.contains_key(canonical)
+                });
+            (covered, registered, joins)
         };
 
-        if !path_already_covered && !path_already_registered {
+        if !path_already_covered && !path_already_registered && !joins_os_watch {
             if mode == WatcherMode::Native && state.is_native_watch_limit_cooldown_active() {
                 return Ok(None);
             }
@@ -847,6 +961,7 @@ impl GlobalWatcher {
         let id = state.last_registration;
         state.last_registration = WatcherRegistrationId(id.0 + 1);
 
+        let group_path = path.clone();
         let registration_state = WatcherRegistrationState {
             callback: Arc::new(cb),
             key: key.clone(),
@@ -854,14 +969,28 @@ impl GlobalWatcher {
             mode,
         };
         state.watchers.insert(id, registration_state);
-        state
-            .path_registrations(mode)
-            .entry(key)
-            .and_modify(|registration| registration.watcher_ids.push(id))
-            .or_insert_with(|| PathRegistrationState {
-                watcher_ids: vec![id],
-                has_os_watcher: !path_already_covered,
-            });
+        let registrations_for_mode = state.path_registrations(mode);
+        match registrations_for_mode.entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().watcher_ids.push(id);
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(PathRegistrationState {
+                    watcher_ids: vec![id],
+                    has_os_watcher: !path_already_covered,
+                    canonical: None,
+                });
+                if let Some(canonical) = canonical.filter(|_| !path_already_covered) {
+                    let joined =
+                        registrations_for_mode.join_os_watch(&canonical, key.clone(), group_path);
+                    let registration = registrations_for_mode
+                        .get_mut(&key)
+                        .expect("registration just inserted");
+                    registration.has_os_watcher = !joined;
+                    registration.canonical = Some(canonical);
+                }
+            }
+        }
 
         Ok(Some(id))
     }
@@ -900,7 +1029,7 @@ impl GlobalWatcher {
                     .watchers
                     .values()
                     .filter(|registration| registration.mode == mode)
-                    .map(|registration| registration.callback.clone())
+                    .map(|registration| (registration.callback.clone(), None))
                     .collect::<Vec<_>>();
                 log::warn!(
                     "filesystem watcher lost sync for {mode:?}; scheduling rescans for {} registrations",
@@ -919,15 +1048,38 @@ impl GlobalWatcher {
                 }
                 ids.sort_unstable_by_key(|id| id.0);
                 ids.dedup();
-                ids.into_iter()
-                    .filter_map(|id| state.watchers.get(&id))
-                    .map(|registration| registration.callback.clone())
-                    .collect::<Vec<_>>()
+                let mut callbacks = ids
+                    .iter()
+                    .filter_map(|id| state.watchers.get(id))
+                    .map(|registration| (registration.callback.clone(), None))
+                    .collect::<Vec<_>>();
+                // Events arrive under the spelling the OS watch was made with;
+                // callbacks registered under another spelling of the same
+                // directory get the event rewritten to their spelling.
+                for rewritten in path_registrations.spelling_rewrites(&event) {
+                    let mut rewritten_ids = Vec::new();
+                    for path in &rewritten.paths {
+                        let sanitized = SanitizedPath::new(path);
+                        path_registrations.watcher_ids_covering(sanitized, &mut rewritten_ids);
+                    }
+                    rewritten_ids.sort_unstable_by_key(|id| id.0);
+                    rewritten_ids.dedup();
+                    for id in rewritten_ids {
+                        if ids.contains(&id) {
+                            continue;
+                        }
+                        if let Some(registration) = state.watchers.get(&id) {
+                            callbacks
+                                .push((registration.callback.clone(), Some(rewritten.clone())));
+                        }
+                    }
+                }
+                callbacks
             }
         };
 
-        for callback in callbacks {
-            callback(&event);
+        for (callback, rewritten) in callbacks {
+            callback(rewritten.as_ref().unwrap_or(&event));
         }
     }
 
@@ -1308,6 +1460,82 @@ mod tests {
             move |_: &notify::Event| *fired.lock() += 1
         };
         (fired, cb)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_two_spellings_both_notified_and_survive_remove() {
+        let temp = tempfile::TempDir::new().expect("create temp dir");
+        let real = temp.path().canonicalize().expect("canonicalize").join("real");
+        std::fs::create_dir_all(real.join("inner")).expect("create real dir");
+        let link = temp.path().canonicalize().expect("canonicalize").join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+        let real_dir = real.join("inner");
+        let link_dir = link.join("inner");
+
+        let backend = Arc::new(Mutex::new(FakeWatchBackend::default()));
+        let watcher = test_watcher_with_backends(Some(backend.clone()), None);
+
+        let real_paths = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let link_paths = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let real_id = {
+            let real_paths = real_paths.clone();
+            watcher
+                .add(
+                    Arc::<Path>::from(real_dir.as_path()),
+                    WatcherMode::Native,
+                    false,
+                    move |event| real_paths.lock().extend(event.paths.iter().cloned()),
+                )
+                .expect("add real")
+                .expect("real registered")
+        };
+        let link_id = {
+            let link_paths = link_paths.clone();
+            watcher
+                .add(
+                    Arc::<Path>::from(link_dir.as_path()),
+                    WatcherMode::Native,
+                    false,
+                    move |event| link_paths.lock().extend(event.paths.iter().cloned()),
+                )
+                .expect("add link")
+                .expect("link registered")
+        };
+        assert_eq!(
+            backend.lock().watch_calls.len(),
+            1,
+            "both spellings are one inode, so one native watch call"
+        );
+
+        // The OS reports events under the first-registered spelling.
+        let os_event = real_dir.join("f.txt");
+        watcher.dispatch(
+            WatcherMode::Native,
+            Ok(modify_event(os_event.to_str().unwrap())),
+        );
+        assert_eq!(*real_paths.lock(), vec![os_event.clone()]);
+        let link_got = link_paths.lock().clone();
+        assert_eq!(
+            link_got,
+            vec![link_dir.join("f.txt")],
+            "the link-spelled callback gets an event under the link spelling"
+        );
+
+        watcher.remove(real_id);
+        assert!(
+            backend.lock().unwatch_calls.is_empty(),
+            "removing one spelling must not kill the shared native watch"
+        );
+        link_paths.lock().clear();
+        watcher.dispatch(
+            WatcherMode::Native,
+            Ok(modify_event(real_dir.join("g.txt").to_str().unwrap())),
+        );
+        assert_eq!(*link_paths.lock(), vec![link_dir.join("g.txt")]);
+
+        watcher.remove(link_id);
+        assert_eq!(backend.lock().unwatch_calls.len(), 1);
     }
 
     #[test]
