@@ -34,6 +34,7 @@ struct State {
     saves: Cell<usize>,
     kills: Cell<usize>,
     fail_kill: Cell<bool>,
+    fail_save: Cell<bool>,
 }
 
 struct TestKind(Rc<State>);
@@ -79,6 +80,9 @@ impl Item for TestView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if self.state.fail_save.get() {
+            return Task::ready(Err(anyhow!("the disk is full")));
+        }
         self.state.saves.set(self.state.saves.get() + 1);
         self.state.modified.set(false);
         Task::ready(Ok(()))
@@ -151,6 +155,7 @@ fn state(name: &'static str) -> Rc<State> {
         saves: Cell::new(0),
         kills: Cell::new(0),
         fail_kill: Cell::new(false),
+        fail_save: Cell::new(false),
     })
 }
 
@@ -333,7 +338,8 @@ async fn a_clean_buffer_dies_with_no_prompt(cx: &mut TestAppContext) {
     assert_eq!(shown(&pane, cx), Some(other_id));
 }
 
-/// A window showing a modified buffer `name` over another buffer, and the kill of it asked.
+/// A window showing a modified buffer `notes` over another buffer, the kill of it asked, and the
+/// messages of the echo area.
 async fn ask_about_modified(
     cx: &mut TestAppContext,
 ) -> (
@@ -343,8 +349,9 @@ async fn ask_about_modified(
     Rc<State>,
     BufferId,
     Task<Result<()>>,
+    Rc<RefCell<Vec<String>>>,
 ) {
-    let (params, _) = init_test(cx, true);
+    let (params, messages) = init_test(cx, true);
     let (window, workspace) = open_window(&params, cx).await;
     let pane = active_pane(&workspace, cx);
     let other_id = register(&state("other"), cx);
@@ -358,12 +365,12 @@ async fn ask_about_modified(
         prompt(&workspace, cx).as_deref(),
         Some(modified_question("notes").as_str())
     );
-    (window, workspace, pane, modified, id, kill)
+    (window, workspace, pane, modified, id, kill, messages)
 }
 
 #[gpui::test]
 async fn a_modified_buffer_asks_and_save_writes_it_before_the_kill(cx: &mut TestAppContext) {
-    let (window, workspace, pane, modified, id, kill) = ask_about_modified(cx).await;
+    let (window, workspace, pane, modified, id, kill, _) = ask_about_modified(cx).await;
     answer(window, "s", cx);
     kill.await.unwrap();
     assert_eq!(prompt(&workspace, cx), None);
@@ -375,7 +382,7 @@ async fn a_modified_buffer_asks_and_save_writes_it_before_the_kill(cx: &mut Test
 
 #[gpui::test]
 async fn a_modified_buffer_asks_and_discard_drops_it_unsaved(cx: &mut TestAppContext) {
-    let (window, workspace, pane, modified, id, kill) = ask_about_modified(cx).await;
+    let (window, workspace, pane, modified, id, kill, _) = ask_about_modified(cx).await;
     answer(window, "d", cx);
     kill.await.unwrap();
     assert_eq!(prompt(&workspace, cx), None);
@@ -387,7 +394,7 @@ async fn a_modified_buffer_asks_and_discard_drops_it_unsaved(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn a_modified_buffer_asks_and_cancel_keeps_it(cx: &mut TestAppContext) {
-    let (window, workspace, pane, modified, id, kill) = ask_about_modified(cx).await;
+    let (window, workspace, pane, modified, id, kill, _) = ask_about_modified(cx).await;
     // RET answers the default, which is cancel.
     answer(window, "enter", cx);
     kill.await.unwrap();
@@ -397,6 +404,62 @@ async fn a_modified_buffer_asks_and_cancel_keeps_it(cx: &mut TestAppContext) {
     assert!(alive(id, cx));
     assert!(modified.modified.get());
     assert_eq!(shown(&pane, cx), Some(id));
+}
+
+#[gpui::test]
+async fn a_save_that_fails_echoes_and_keeps_the_buffer(cx: &mut TestAppContext) {
+    let (window, workspace, pane, modified, id, kill, messages) = ask_about_modified(cx).await;
+    modified.fail_save.set(true);
+    answer(window, "s", cx);
+    kill.await.unwrap();
+    assert_eq!(prompt(&workspace, cx), None);
+    assert!(
+        messages
+            .borrow()
+            .contains(&"Could not save notes: the disk is full".to_string()),
+        "{:?}",
+        messages.borrow()
+    );
+    assert_eq!(modified.kills.get(), 0);
+    assert!(alive(id, cx));
+    assert!(modified.modified.get());
+    assert_eq!(shown(&pane, cx), Some(id));
+    assert!(!cx.update(|cx| live::is_killing(id, cx)));
+}
+
+#[gpui::test]
+async fn a_clean_buffer_edited_while_another_is_asked_about_is_asked_about_too(
+    cx: &mut TestAppContext,
+) {
+    let (params, _) = init_test(cx, true);
+    let (window, workspace) = open_window(&params, cx).await;
+    let first = state("first");
+    first.modified.set(true);
+    let second = state("second");
+    let ids = [register(&first, cx), register(&second, cx)];
+
+    let kill = start_kill(ids.to_vec(), &workspace, window, cx);
+    assert_eq!(
+        prompt(&workspace, cx).as_deref(),
+        Some(modified_question("first").as_str())
+    );
+    // Clean when the kill began, edited while the first question is open.
+    second.modified.set(true);
+    answer(window, "d", cx);
+    assert!(!alive(ids[0], cx));
+    assert_eq!(
+        prompt(&workspace, cx).as_deref(),
+        Some(modified_question("second").as_str()),
+        "the edited buffer is asked about before it is killed"
+    );
+    answer(window, "c", cx);
+    kill.await.unwrap();
+
+    assert_eq!(prompt(&workspace, cx), None);
+    assert!(alive(ids[1], cx));
+    assert!(second.modified.get());
+    assert_eq!([first.kills.get(), second.kills.get()], [1, 0]);
+    assert!(!cx.update(|cx| live::is_killing(ids[1], cx)));
 }
 
 #[gpui::test]
