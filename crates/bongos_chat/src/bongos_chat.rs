@@ -5,11 +5,13 @@
 //! with the scope rules of [`scope`] and the never-prompted cleanup of [`cleanup`]), the commands
 //! archive, restore, rename and delete, the offer to archive a finished task's chats
 //! ([`lifecycle`]), fork and fork to task ([`fork`]), the artifacts view with its stale marker
-//! ([`artifacts_view`]) and the session type files command ([`types_cmd`]). Everything is off
+//! ([`artifacts_view`]), the session type files command ([`types_cmd`]) and chat buffers, which
+//! show chats in windows while the buffer model is on ([`buffer`]). Everything is off
 //! while `chats.enabled` is false. The file formats and pure rules live in `bongos_chat_model`.
 
 mod actions;
 mod artifacts_view;
+mod buffer;
 #[cfg(unix)]
 mod channel_server;
 mod cleanup;
@@ -41,6 +43,10 @@ use gpui::{App, AppContext as _, Entity, Global};
 
 pub use actions::{action_types, chat, init_palette};
 pub use artifacts_view::{ROW_NOTE, STALE_LINE, artifacts_text, is_stale, stale_chat};
+pub use buffer::{
+    CHAT_BUFFER_CONTEXT, CHAT_MODE, ChatBuffer, ChatBufferView, ChatBufferViewEvent,
+    RUNNING_TURN_REASON,
+};
 #[cfg(unix)]
 pub use channel_server::{ChannelServer, MAX_SOCKET_PATH_BYTES, ReportHandler, SocketDirInputs};
 pub use cleanup::{Cleanup, KeepReason, cleanup_verdict};
@@ -175,6 +181,7 @@ pub fn init_in(
     cx: &mut App,
 ) {
     ChatsSettings::register(cx);
+    buffer::register_mode(cx);
     let health = cx.new(|cx| ChatHealth::new(env, cx));
     ChatHealth::set_global(health, cx);
     let Some(work) = WorkStore::global(cx) else {
@@ -249,6 +256,9 @@ impl ChatStore {
 
 #[cfg(test)]
 mod artifacts_tests;
+
+#[cfg(all(test, unix))]
+mod buffer_tests;
 
 #[cfg(all(test, unix))]
 mod channel_runtime_tests;

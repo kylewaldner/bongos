@@ -2429,7 +2429,14 @@ name = "bongos_chat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "bongos_chat_model",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_navigation",
+ "bongos_window",
  "bongos_work",
  "bongos_work_model",
  "collections",
@@ -2455,6 +2462,8 @@ dependencies = [
  "tempfile",
  "terminal",
  "terminal_view",
+ "theme",
+ "theme_settings",
  "ui",
  "util",
  "uuid",

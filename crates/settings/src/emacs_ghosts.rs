@@ -114,6 +114,12 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full prompts"],
     &["Workspace", "Pane", "ChatList"],
     &["Workspace", "Dock", "ChatPanel", "Terminal"],
+    &[
+        "Workspace",
+        "Pane",
+        "ChatBuffer major_mode=chat-mode",
+        "Terminal",
+    ],
     &["Workspace", "Dock", "WorkPanel"],
     &["Workspace", "Pane", "TaskDetailView"],
     &["Workspace", "Pane", "LandingView"],
