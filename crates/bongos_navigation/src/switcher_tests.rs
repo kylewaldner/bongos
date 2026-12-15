@@ -445,3 +445,306 @@ async fn switcher_confirm_on_a_terminal_in_a_closed_dock_opens_the_dock_and_focu
     assert_eq!(active_item(&dock_pane, cx), Some(terminal.entity_id()));
     assert!(focused, "the terminal has the focus");
 }
+
+mod live {
+    use std::{cell::Cell, rc::Rc, sync::Arc};
+
+    use anyhow::Result;
+    use bongos_buffers_core::live::{self, BufferKind};
+    use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+    use gpui::{AnyWindowHandle, SharedString, Task};
+    use workspace::item::ItemHandle;
+
+    use super::*;
+    use crate::switcher::LiveTarget;
+
+    /// A registry buffer of a made-up kind whose views are test items.
+    struct FakeKind {
+        name: &'static str,
+        mode: &'static str,
+        rule: ShowRule,
+        modified: bool,
+        process: bool,
+        views_made: Cell<usize>,
+        path: Option<project::ProjectPath>,
+    }
+
+    impl FakeKind {
+        fn new(name: &'static str, mode: &'static str, rule: ShowRule) -> Self {
+            Self {
+                name,
+                mode,
+                rule,
+                modified: false,
+                process: false,
+                views_made: Cell::new(0),
+                path: None,
+            }
+        }
+    }
+
+    impl BufferKind for FakeKind {
+        fn kind_name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn name(&self, _: &App) -> SharedString {
+            self.name.into()
+        }
+
+        fn major_mode(&self, _: &App) -> ModeName {
+            ModeName::new(self.mode)
+        }
+
+        fn show_rule(&self) -> ShowRule {
+            self.rule
+        }
+
+        fn new_view(
+            &self,
+            _: &Entity<Workspace>,
+            _: &mut Window,
+            cx: &mut App,
+        ) -> Option<Box<dyn ItemHandle>> {
+            self.views_made.set(self.views_made.get() + 1);
+            let name = self.name;
+            let item = cx.new(|cx| {
+                let mut item = TestItem::new(cx);
+                item.tab_descriptions = Some(vec![name]);
+                item
+            });
+            Some(Box::new(item))
+        }
+
+        fn kill_check(&self, _: &App) -> KillCheck {
+            if self.modified {
+                KillCheck::Modified
+            } else {
+                KillCheck::Clean
+            }
+        }
+
+        fn kill(&self, _: &mut Window, _: &mut App) -> Task<Result<()>> {
+            Task::ready(Ok(()))
+        }
+
+        fn has_live_process(&self, _: &App) -> bool {
+            self.process
+        }
+
+        fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
+            None
+        }
+
+        fn project_path(&self, _: &App) -> Option<project::ProjectPath> {
+            self.path.clone()
+        }
+    }
+
+    async fn live_setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
+        let (workspace, cx_visual) = setup(cx).await;
+        cx.update(|cx| {
+            bongos_buffers_core::init(cx);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.buffers.get_or_insert_default().enabled = Some(true);
+                });
+            });
+        });
+        (workspace, cx_visual)
+    }
+
+    fn register(kind: FakeKind, cx: &mut VisualTestContext) -> BufferId {
+        let kind: Rc<dyn BufferKind> = Rc::new(kind);
+        cx.update(|_, cx| live::register(kind, None, cx))
+            .expect("the registry is installed")
+    }
+
+    fn show(
+        id: BufferId,
+        workspace: &Entity<Workspace>,
+        pane: &Entity<Pane>,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.update(|window, cx| live::show(id, workspace, pane, window, cx));
+        cx.run_until_parked();
+    }
+
+    fn names(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+        rows(workspace, cx)
+            .iter()
+            .map(|row| row.primary.to_string())
+            .collect()
+    }
+
+    fn pane_items(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<EntityId> {
+        cx.read(|cx| pane.read(cx).items().map(|item| item.item_id()).collect())
+    }
+
+    fn shown_in(id: BufferId, cx: &mut VisualTestContext) -> Vec<AnyWindowHandle> {
+        cx.read(|cx| {
+            live::list(cx)
+                .into_iter()
+                .find(|row| row.id == id)
+                .map(|row| row.shown_in)
+                .unwrap_or_default()
+        })
+    }
+
+    #[gpui::test]
+    async fn switcher_lists_hidden_buffers_with_mode_dirty_and_live_marks(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = live_setup(cx).await;
+        let cx = &mut cx;
+        let mut terminal = FakeKind::new("shell", "term-mode", ShowRule::Moves);
+        terminal.process = true;
+        let mut file = FakeKind::new("notes.txt", "text-mode", ShowRule::Twice);
+        file.modified = true;
+        let file_id = register(file, cx);
+        let terminal_id = register(terminal, cx);
+
+        let rows = rows(&workspace, cx);
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.primary.as_ref() == name)
+                .unwrap_or_else(|| panic!("a row named {name}"))
+        };
+        assert_eq!(row("shell").kind.as_deref(), Some("◆ term-mode"));
+        assert_eq!(row("notes.txt").kind.as_deref(), Some("● text-mode"));
+        assert_eq!(shown_in(file_id, cx), [], "no pane holds the file");
+        assert_eq!(shown_in(terminal_id, cx), [], "no pane holds the terminal");
+    }
+
+    #[gpui::test]
+    async fn switcher_lists_registry_buffers_most_recent_first(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = live_setup(cx).await;
+        let cx = &mut cx;
+        let pane = active_pane(&workspace, cx);
+        let first = register(FakeKind::new("first", "m", ShowRule::Twice), cx);
+        register(FakeKind::new("second", "m", ShowRule::Twice), cx);
+        register(FakeKind::new("third", "m", ShowRule::Twice), cx);
+        assert_eq!(names(&workspace, cx), ["third", "second", "first"]);
+
+        show(first, &workspace, &pane, cx);
+        assert_eq!(names(&workspace, cx), ["first", "third", "second"]);
+    }
+
+    #[gpui::test]
+    async fn switcher_confirm_on_a_moving_buffer_shown_in_another_window_moves_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, mut visual_cx) = live_setup(cx).await;
+        let fs = project::FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let other: WindowHandle<MultiWorkspace> =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let other_workspace = other
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("the window holds a workspace");
+        let mut other_cx = VisualTestContext::from_window(other.into(), cx);
+        let cx = &mut visual_cx;
+        let other_pane = active_pane(&other_workspace, &mut other_cx);
+        let id = register(FakeKind::new("shell", "term-mode", ShowRule::Moves), cx);
+        show(id, &other_workspace, &other_pane, &mut other_cx);
+        let there = pane_items(&other_pane, &mut other_cx);
+        assert_eq!(there.len(), 1);
+        let other_window: AnyWindowHandle = other.into();
+        assert_eq!(shown_in(id, cx), [other_window]);
+
+        let pane = active_pane(&workspace, cx);
+        let handle = open_switcher(&workspace, cx);
+        cx.update(|window, cx| handle.set_input("shell", window, cx));
+        cx.run_until_parked();
+        confirm(cx);
+
+        assert_eq!(pane_items(&pane, cx).len(), 1, "the buffer is shown here");
+        assert_eq!(
+            pane_items(&other_pane, &mut other_cx),
+            [],
+            "and left the other window"
+        );
+        let here = cx.update(|window, _| window.window_handle());
+        assert_eq!(shown_in(id, cx), [here]);
+    }
+
+    #[gpui::test]
+    async fn switcher_confirm_on_a_buffer_shown_twice_adds_a_view(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = live_setup(cx).await;
+        let cx = &mut cx;
+        let panes = center_panes(&workspace, 2, cx);
+        let id = register(FakeKind::new("notes.txt", "text-mode", ShowRule::Twice), cx);
+        show(id, &workspace, &panes[0], cx);
+        add_item(&workspace, &panes[1], "Other.kt", false, cx);
+        let before = pane_items(&panes[0], cx);
+        assert_eq!(before.len(), 1);
+
+        let handle = open_switcher(&workspace, cx);
+        cx.update(|window, cx| handle.set_input("notes", window, cx));
+        cx.run_until_parked();
+        confirm(cx);
+
+        assert_eq!(pane_items(&panes[0], cx), before, "the first view stays");
+        let added = pane_items(&panes[1], cx);
+        assert_eq!(added.len(), 2, "a view joined the other item");
+        assert!(!added.contains(&before[0]), "it is a second view");
+    }
+
+    #[gpui::test]
+    async fn switcher_lists_a_hidden_file_buffer_once_though_its_path_is_in_the_history(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, mut cx) = live_setup(cx).await;
+        let cx = &mut cx;
+        let pane = active_pane(&workspace, cx);
+        let project_item = cx.update(|_, cx| {
+            workspace::item::test::TestProjectItem::new_in_worktree(
+                1,
+                "hidden.txt",
+                project::WorktreeId::from_usize(0),
+                cx,
+            )
+        });
+        let path = cx
+            .read(|cx| project_item.read(cx).project_path.clone())
+            .expect("the project item has a path");
+        let history_item = cx.update(|_, cx| {
+            cx.new(|cx| {
+                let mut item =
+                    TestItem::new(cx).with_project_items(std::slice::from_ref(&project_item));
+                item.buffer_kind = workspace::item::ItemBufferKind::Singleton;
+                item
+            })
+        });
+        cx.update(|_, cx| {
+            let weak: Arc<dyn workspace::item::WeakItemHandle + Send + Sync> =
+                Arc::new(history_item.downgrade());
+            pane.update(cx, |pane, cx| {
+                pane.nav_history_mut()
+                    .push::<()>(None, weak, false, None, cx)
+            });
+        });
+        let mut file = FakeKind::new("hidden.txt", "text-mode", ShowRule::Twice);
+        file.path = Some(path);
+        register(file, cx);
+
+        assert_eq!(names(&workspace, cx), ["hidden.txt"]);
+    }
+
+    #[gpui::test]
+    async fn switcher_input_narrows_registry_rows_by_name(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = live_setup(cx).await;
+        let cx = &mut cx;
+        register(FakeKind::new("alpha.txt", "m", ShowRule::Twice), cx);
+        let beta = register(FakeKind::new("beta.txt", "m", ShowRule::Twice), cx);
+        register(FakeKind::new("gamma.txt", "m", ShowRule::Twice), cx);
+
+        let handle = open_switcher(&workspace, cx);
+        cx.update(|window, cx| handle.set_input("beta", window, cx));
+        cx.run_until_parked();
+        let selected = cx.read(|cx| {
+            handle
+                .selected(cx)
+                .and_then(|value| value.downcast_ref::<LiveTarget>().map(|target| target.id))
+        });
+        assert_eq!(selected, Some(beta));
+    }
+}

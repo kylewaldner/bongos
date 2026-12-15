@@ -11,7 +11,10 @@
 //! and update panes and workspaces, so callers must not hold a lease on the workspace or panes
 //! passed in.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use anyhow::Result;
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
@@ -19,7 +22,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Entity, EntityId, EventEmitter, Global, SharedString,
     Subscription, Task, WeakEntity, Window, WindowId,
 };
-use project::Project;
+use project::{Project, ProjectPath};
 use settings::{Settings as _, SettingsStore};
 use workspace::{
     Pane, Toast, Workspace,
@@ -68,6 +71,10 @@ pub trait BufferKind {
     fn has_live_process(&self, cx: &App) -> bool;
     /// What a session saves to restore the buffer, or `None` when it is not restored.
     fn restore_record(&self, cx: &App) -> Option<RestoreRecord>;
+    /// The project path of the file the buffer holds, or `None` when it holds no file.
+    fn project_path(&self, _cx: &App) -> Option<ProjectPath> {
+        None
+    }
 }
 
 /// The strong view the registry keeps of a buffer in one OS window.
@@ -433,6 +440,19 @@ pub fn id_for_item(item: &dyn ItemHandle, cx: &App) -> Option<BufferId> {
     LiveBuffers::global(cx)?
         .read(cx)
         .id_for_item_id(item.item_id())
+}
+
+/// The project paths of the files the registry's buffers hold, shown and hidden.
+pub fn file_paths(cx: &App) -> HashSet<ProjectPath> {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return HashSet::default();
+    };
+    registry
+        .read(cx)
+        .entries
+        .values()
+        .filter_map(|entry| entry.kind.project_path(cx))
+        .collect()
 }
 
 /// Every buffer, shown and hidden, most recent first.
