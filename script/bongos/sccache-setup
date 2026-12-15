@@ -16,8 +16,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 version=v0.21.0
 sha256=178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  # sccache-$version-x86_64-unknown-linux-musl.tar.gz
-cargo_home="${CARGO_HOME:?CARGO_HOME is not set}"
-bin="$cargo_home/bin"
+# Not under CARGO_HOME/bin: rust-cache saves what is added there after its restore step into the dependency cache,
+# and the two programs would then be in every job's restored cache, the jobs that never turn sccache on included.
+bin="${SCCACHE_BIN_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache-bin}"
 scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache-setup.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 
@@ -39,4 +40,7 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     echo "SCCACHE_CACHE_SIZE=5G"
     echo "SCCACHE_IDLE_TIMEOUT=0"
   } >> "$GITHUB_ENV"
+fi
+if [ -n "${GITHUB_PATH:-}" ]; then
+  echo "$bin" >> "$GITHUB_PATH"
 fi
