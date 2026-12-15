@@ -14,10 +14,11 @@ mod surface_tests;
 
 use gpui::App;
 
-/// Installs the empty mode registry and the live buffer registry, whose hide hook and surface
-/// hooks follow the `buffers.enabled` setting, and its hidden dirty items hook, which stays.
+/// Installs the mode registry, keeping the modes crates initialized earlier registered, and the
+/// live buffer registry, whose hide hook and surface hooks follow the `buffers.enabled` setting,
+/// and its hidden dirty items hook, which stays.
 pub fn init(cx: &mut App) {
-    cx.set_global(modes::ModeRegistry::default());
+    cx.default_global::<modes::ModeRegistry>();
     live::init(cx);
     surface::init(cx);
 }

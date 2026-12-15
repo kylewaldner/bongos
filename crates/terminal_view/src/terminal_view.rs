@@ -1,3 +1,6 @@
+pub mod buffer;
+#[cfg(test)]
+mod buffer_tests;
 mod persistence;
 pub mod terminal_element;
 pub mod terminal_panel;
@@ -106,6 +109,7 @@ pub struct RenameTerminal;
 
 pub fn init(cx: &mut App) {
     terminal_panel::init(cx);
+    buffer::register_mode(cx);
 
     register_serializable_item::<TerminalView>(cx);
 
@@ -214,6 +218,10 @@ impl TerminalView {
         cx: &mut Context<Workspace>,
     ) {
         let local = action.local;
+        if buffer::buffers_enabled(cx) {
+            buffer::open_terminal_buffer(workspace, local, window, cx);
+            return;
+        }
         let working_directory = default_working_directory(workspace, cx);
         TerminalPanel::add_center_terminal(workspace, window, cx, move |project, cx| {
             if local {
@@ -390,6 +398,12 @@ impl TerminalView {
     /// on the terminal model, so it survives the view being closed and reopened.
     pub fn has_bell(&self, cx: &App) -> bool {
         self.terminal.read(cx).has_bell()
+    }
+
+    /// Whether the terminal's process ended. Read from the model, so an exit while no view
+    /// was attached shows in a view made later.
+    pub fn has_exited(&self, cx: &App) -> bool {
+        self.terminal.read(cx).has_exited()
     }
 
     pub fn custom_title(&self) -> Option<&str> {
@@ -1036,6 +1050,14 @@ impl TerminalView {
             dispatch_context.add("selection");
         }
 
+        if bongos_buffers_core::live::enabled(cx) {
+            bongos_buffers_core::modes::apply(
+                &mut dispatch_context,
+                &bongos_buffers_model::ModeName::new(buffer::TERMINAL_MODE),
+                &[],
+            );
+        }
+
         dispatch_context
     }
 
@@ -1559,6 +1581,10 @@ impl Item for TerminalView {
 
     fn telemetry_event_text(&self) -> Option<&'static str> {
         None
+    }
+
+    fn major_mode(&self, _cx: &App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new(buffer::TERMINAL_MODE))
     }
 
     fn handle_drop(

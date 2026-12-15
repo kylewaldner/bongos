@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use bongos_buffers_core::live::{self, BufferRow};
 use bongos_buffers_model::{KillCheck, ModeName, RestoreRecord};
+use bongos_window::actions::MoveBufferToPane;
 use editor::{Editor, MultiBuffer, MultiBufferOffset, PathKey, SelectionEffects};
 use gpui::{
     AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualContext as _,
@@ -32,6 +33,9 @@ async fn setup(cx: &mut TestAppContext) -> World {
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         command_palette_hooks::init(cx);
         editor::init(cx);
+        bongos_emacs::init(cx);
+        bongos_minibuffer::init(cx);
+        bongos_window::init(cx);
         bongos_buffers_core::init(cx);
         crate::init(cx);
         params
@@ -146,6 +150,49 @@ async fn a_second_pane_of_a_file_adds_no_entry(cx: &mut TestAppContext) {
         2
     );
     assert_eq!(world.rows().len(), 1);
+}
+
+#[gpui::test]
+async fn moving_a_file_to_a_window_that_shows_it_activates_that_tab(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let editor = world.open("a.kt").await;
+    let clone = world
+        .cx
+        .update(|window, cx| editor.clone_on_split(None, window, cx))
+        .await
+        .expect("the editor clones");
+    world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            workspace.split_item(SplitDirection::Right, clone.clone(), window, cx)
+        });
+    world.cx.run_until_parked();
+    // The second window shows b.kt over its tab of a.kt.
+    world.open("b.kt").await;
+    let panes = world
+        .workspace
+        .read_with(&world.cx, |w, _| w.panes().to_vec());
+    assert_eq!(panes.len(), 2);
+    let tabs = panes[1].read_with(&world.cx, |pane, _| pane.items_len());
+    assert_eq!(tabs, 2);
+    world.cx.update(|window, cx| {
+        let handle = gpui::Focusable::focus_handle(editor.read(cx), cx);
+        window.focus(&handle, cx);
+    });
+
+    world.cx.dispatch_action(MoveBufferToPane);
+    world.cx.run_until_parked();
+
+    let active = panes[1].read_with(&world.cx, |pane, _| pane.active_item().map(|i| i.item_id()));
+    assert_eq!(
+        active,
+        Some(clone.item_id()),
+        "the tab of the file is active"
+    );
+    let focused = world
+        .workspace
+        .read_with(&world.cx, |w, _| w.active_pane().clone());
+    assert_eq!(focused, panes[1]);
 }
 
 #[gpui::test]

@@ -980,6 +980,7 @@ impl TerminalBuilder {
                 window_id,
             },
             child_exited: None,
+            process_exited: false,
             keyboard_input_sent: false,
             keyboard_inputs: 0,
             has_bell: false,
@@ -990,6 +991,10 @@ impl TerminalBuilder {
             path_style,
             #[cfg(any(test, feature = "test-support"))]
             input_log: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_running_process: false,
+            #[cfg(any(test, feature = "test-support"))]
+            shutdowns: 0,
         };
 
         TerminalBuilder {
@@ -1207,6 +1212,7 @@ impl TerminalBuilder {
                     window_id,
                 },
                 child_exited: None,
+                process_exited: false,
                 keyboard_input_sent: false,
                 keyboard_inputs: 0,
                 has_bell: false,
@@ -1217,6 +1223,10 @@ impl TerminalBuilder {
                 path_style,
                 #[cfg(any(test, feature = "test-support"))]
                 input_log: Vec::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                simulated_running_process: false,
+                #[cfg(any(test, feature = "test-support"))]
+                shutdowns: 0,
             };
 
             if !activation_script.is_empty() && no_task {
@@ -1370,6 +1380,9 @@ pub struct Terminal {
     template: CopyTemplate,
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
+    /// Whether the terminal's process ended, with or without an exit status. Kept on the
+    /// model so an exit while no view is attached shows in a view made later.
+    process_exited: bool,
     keyboard_input_sent: bool,
     /// How many times [`Terminal::input`] wrote to the terminal.
     keyboard_inputs: u64,
@@ -1383,6 +1396,11 @@ pub struct Terminal {
     path_style: PathStyle,
     #[cfg(any(test, feature = "test-support"))]
     input_log: Vec<Vec<u8>>,
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_running_process: bool,
+    /// How many times [`Terminal::shut_down`] ran.
+    #[cfg(any(test, feature = "test-support"))]
+    shutdowns: usize,
 }
 
 struct CopyTemplate {
@@ -1795,6 +1813,38 @@ impl Terminal {
             self.has_bell = false;
             cx.notify();
         }
+    }
+
+    /// Whether the terminal's process ended, whether or not a view watched it end.
+    pub fn has_exited(&self) -> bool {
+        self.process_exited
+    }
+
+    /// The exit status of the terminal's child process, once it ended with one.
+    pub fn exit_status(&self) -> Option<ExitStatus> {
+        self.child_exited
+    }
+
+    /// Whether a child process runs in the terminal: a PTY terminal whose process has not
+    /// ended. A display-only terminal has no child.
+    pub fn has_running_process(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        let pty = self.is_pty() || self.simulated_running_process;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let pty = self.is_pty();
+        pty && !self.process_exited
+    }
+
+    /// Makes a display-only terminal report a running process until it exits.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_running_process(&mut self) {
+        self.simulated_running_process = true;
+    }
+
+    /// Handles a child exit as if the PTY reported it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_child_exit(&mut self, exit_status: ExitStatus, cx: &mut Context<Self>) {
+        self.process_event(TerminalBackendEvent::ChildExit(exit_status), cx);
     }
 
     pub fn total_lines(&self) -> usize {
@@ -2775,6 +2825,10 @@ impl Terminal {
         if let Some(e) = exit_status {
             self.child_exited = Some(e);
         }
+        if !self.process_exited {
+            self.process_exited = true;
+            cx.notify();
+        }
         self.complete_init_command_startup_handshake();
         let task = match &mut self.task {
             Some(task) => task,
@@ -2904,8 +2958,32 @@ fn task_summary(task: &TaskState, exit_status: Option<ExitStatus>) -> (bool, Str
     (success, task_line, command_line)
 }
 
-impl Drop for Terminal {
-    fn drop(&mut self) {
+impl Terminal {
+    /// Ends the terminal's process now, as dropping the terminal does, while views may still
+    /// hold the model: they show it exited and it reports no running process. Safe to call more
+    /// than once and on a display-only terminal.
+    pub fn shut_down(&mut self, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.shutdowns += 1;
+            self.simulated_running_process = false;
+        }
+        self.terminate_pty();
+        if !self.process_exited {
+            self.process_exited = true;
+            cx.notify();
+        }
+    }
+
+    /// How many times [`Terminal::shut_down`] ran.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shutdown_count(&self) -> usize {
+        self.shutdowns
+    }
+
+    /// Shuts the pty down and terminates its child, then kills the child shortly after, leaving
+    /// the terminal display-only. Does nothing when it is display-only already.
+    fn terminate_pty(&mut self) {
         if let TerminalType::Pty { pty_tx, info } =
             std::mem::replace(&mut self.terminal_type, TerminalType::DisplayOnly)
         {
@@ -2920,6 +2998,12 @@ impl Drop for Terminal {
                 })
                 .detach();
         }
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.terminate_pty();
     }
 }
 

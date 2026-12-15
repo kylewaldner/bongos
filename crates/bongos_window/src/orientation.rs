@@ -7,7 +7,7 @@ use util::ResultExt as _;
 use workspace::{Pane, SplitDirection, Workspace};
 
 use crate::actions::{SplitWindowHorizontallyInstead, SplitWindowVerticallyInstead};
-use crate::split::split_pane;
+use crate::split::split_pane_by_show_rule;
 
 const CENTER_ONLY: &str = "Pane commands act on the center panes";
 
@@ -59,7 +59,7 @@ fn arrange(
             Axis::Horizontal => SplitDirection::Right,
             Axis::Vertical => SplitDirection::Down,
         };
-        split_pane(workspace, current, direction, false, window, cx).detach();
+        split_pane_by_show_rule(workspace, current, direction, false, window, cx).detach();
         return;
     }
     let next = panes[(position + 1) % panes.len()].clone();
