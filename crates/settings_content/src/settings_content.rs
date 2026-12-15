@@ -359,6 +359,12 @@ pub struct SettingsContent {
     /// Settings for the settings editor: the screen that lists every setting and edits the
     /// settings file.
     pub settings_editor: Option<SettingsEditorSettingsContent>,
+
+    /// Settings for the shell environment: whether bongos takes the PATH and environment of
+    /// your login shell, and the folders put on PATH ahead of it.
+    #[schemars(extend("x-hidden" = "Nothing reads the shell environment settings yet, so changing them has no effect."))]
+    pub shell_environment: Option<ShellEnvironmentSettingsContent>,
+
     /// Settings for signed, verifiable person approvals of changes.
     #[schemars(extend("x-hidden" = "Signed approvals are always enforced, so the only setting here is removed and ignored."))]
     pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
@@ -1854,6 +1860,45 @@ pub struct SettingsEditorSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+}
+
+/// Settings for the shell environment.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ShellEnvironmentSettingsContent {
+    /// Use the PATH and environment of your login shell (run as a login shell in your home directory). Off keeps the environment bongos was started with.
+    ///
+    /// Default: true
+    pub inherit: Option<bool>,
+    /// Folders put on PATH ahead of the shell's, in this order; a missing folder is skipped.
+    ///
+    /// Default: []
+    pub extra_paths: Option<Vec<ExtraPathFolder>>,
+}
+
+/// A folder to put on PATH. It is a string in the settings file; `~` stands for the home
+/// directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ExtraPathFolder(pub String);
+
+// A manual `JsonSchema` impl keeps the folder kind on the item schema of the array, inline,
+// rather than behind a `$ref` the settings editor would have to follow.
+impl JsonSchema for ExtraPathFolder {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ExtraPathFolder".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "x-kind": "folder"
+        })
+    }
 }
 
 /// Settings for task notes.
