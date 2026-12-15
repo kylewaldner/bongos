@@ -246,7 +246,11 @@ pub(crate) fn show_chat_buffer(
         let Some(id) = chat_buffer(&chat_id, Some(project), cx) else {
             return;
         };
-        let pane = this.read(cx).active_pane().clone();
+        // Never a side window: opened from the Chats list, the active pane is the list's.
+        let preferred = this.read(cx).active_pane().clone();
+        let pane = this.update(cx, |workspace, cx| {
+            workspace.pane_for_open(preferred, window, cx)
+        });
         live::show(id, &this, &pane, window, cx);
         if shows_prompts(&chat_id, cx) {
             show_prompts_window(&chat_id, &this, false, window, cx);
