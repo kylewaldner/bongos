@@ -4,7 +4,8 @@
 //! most one strong view per OS window. Closing a tab only hides a listed buffer: the pane drops
 //! its handle and the registry keeps the view, so showing the buffer again in that window brings
 //! back the same view with its point. Closing an OS window drops that window's views, never the
-//! entry; only [`remove`] drops an entry.
+//! entry; a buffer with unsaved changes left with no view gets a hidden one in an open window.
+//! Only [`remove`] drops an entry.
 //!
 //! The registry is a gpui global holding an `Entity<LiveBuffers>`. Its functions take `&mut App`
 //! and update panes and workspaces, so callers must not hold a lease on the workspace or panes
@@ -260,8 +261,8 @@ impl LiveBuffers {
     }
 }
 
-/// Installs the registry, follows window closes and keeps the hide hook in step with
-/// `buffers.enabled`.
+/// Installs the registry and the hidden dirty items hook, follows window closes and keeps the
+/// hide hook in step with `buffers.enabled`.
 pub fn init(cx: &mut App) {
     let registry = cx.new(|_| LiveBuffers {
         entries: HashMap::new(),
@@ -276,6 +277,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalLiveBuffers(registry));
     cx.on_window_closed(|cx, window_id| window_closed(window_id, cx))
         .detach();
+    crate::quit::install(cx);
     sync_hook(cx);
     cx.observe_global::<SettingsStore>(sync_hook).detach();
 }
@@ -307,6 +309,45 @@ fn sync_hook(cx: &mut App) {
     } else {
         workspace::buffers::clear_hide_hook(cx);
     }
+}
+
+/// Every buffer with unsaved changes that no pane of any window shows, most recent first, each
+/// once, as one of the views the registry keeps of it.
+///
+/// Reads only the registry and the panes it watches, never a workspace, so a workspace may call
+/// it while it is being updated.
+pub fn hidden_dirty_views(cx: &App) -> Vec<Box<dyn ItemHandle>> {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return Vec::new();
+    };
+    let this = registry.read(cx);
+    let shown_items: Vec<EntityId> = this
+        .panes
+        .values()
+        .filter_map(|watched| watched.pane.upgrade())
+        .flat_map(|pane| {
+            pane.read(cx)
+                .items()
+                .map(|item| item.item_id())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut entries: Vec<&Entry> = this.entries.values().collect();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.recency));
+    let open_windows: Vec<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
+    entries
+        .into_iter()
+        .filter(|entry| entry.kind.kill_check(cx) == KillCheck::Modified)
+        .filter(|entry| !shown_items.iter().any(|item| entry.holds_item(*item)))
+        .filter_map(|entry| {
+            entry
+                .views
+                .iter()
+                .find(|view| open_windows.contains(&view.window.window_id()))
+                .or_else(|| entry.views.first())
+                .map(|view| view.item.boxed_clone())
+        })
+        .collect()
 }
 
 /// Subscribes to registry changes.
@@ -820,6 +861,62 @@ pub fn window_closed(window_id: WindowId, cx: &mut App) {
         dropped
     });
     drop(dropped);
+    // Also while `buffers.enabled` is off: a buffer kept from before it was turned off must not
+    // lose its last view, or the quit could no longer ask about it.
+    rehome_unsaved(&registry, cx);
+}
+
+/// Gives every buffer with unsaved changes that a closed window left with no view a hidden view
+/// in an open window, so it stays listed and quitting can still ask about it. A window that
+/// stays open comes before one whose close is under way, and one on the buffer's project before
+/// another; a window whose kind gives no view is passed over for the next. With no open window
+/// there is nowhere to keep one: only the last window's close (which asked about every hidden
+/// buffer) or the quit leaves none.
+fn rehome_unsaved(registry: &Entity<LiveBuffers>, cx: &mut App) {
+    let homeless: Vec<(BufferId, Rc<dyn BufferKind>, Option<WeakEntity<Project>>)> = registry
+        .read(cx)
+        .entries
+        .iter()
+        .filter(|(_, entry)| entry.views.is_empty() && entry.older_views.is_empty())
+        .filter(|(_, entry)| entry.kind.kill_check(cx) == KillCheck::Modified)
+        .map(|(id, entry)| (*id, entry.kind.clone(), entry.project.clone()))
+        .collect();
+    if homeless.is_empty() {
+        return;
+    }
+    let homes: Vec<(AnyWindowHandle, Entity<Workspace>, bool)> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| {
+            let multi_workspace = window.downcast::<workspace::MultiWorkspace>()?;
+            let workspace = multi_workspace.read(cx).ok()?.workspace().clone();
+            Some((window, workspace, workspace::window_is_closing(window, cx)))
+        })
+        .collect();
+    for (id, kind, project) in homeless {
+        let project = project.and_then(|project| project.upgrade());
+        let mut candidates = homes.clone();
+        candidates.sort_by_key(|(_, workspace, closing)| {
+            (
+                *closing,
+                Some(workspace.read(cx).project()) != project.as_ref(),
+            )
+        });
+        for (window, workspace, _) in candidates {
+            let item = window
+                .update(cx, |_, window, cx| kind.new_view(&workspace, window, cx))
+                .ok()
+                .flatten();
+            if let Some(item) = item {
+                let workspace = workspace.downgrade();
+                registry.update(cx, |this, cx| {
+                    this.set_held(id, window, workspace, None, item);
+                    cx.emit(LiveBuffersEvent::Changed(id));
+                });
+                break;
+            }
+        }
+    }
 }
 
 fn watch_pane(registry: &Entity<LiveBuffers>, pane: &Entity<Pane>, cx: &mut App) {

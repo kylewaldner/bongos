@@ -2,9 +2,9 @@ use anyhow::Result;
 use fs::Fs;
 
 use gpui::{
-    AnyView, App, Context, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Global, ManagedView, MouseButton, Pixels, Render, Subscription, Task, TaskExt, Tiling,
-    WeakEntity, Window, WindowId, actions, deferred, px,
+    AnyView, App, AsyncApp, AsyncWindowContext, Context, DragMoveEvent, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, Global, ManagedView, MouseButton, Pixels, Render,
+    Subscription, Task, TaskExt, Tiling, WeakEntity, Window, WindowId, actions, deferred, px,
 };
 pub use project::ProjectGroupKey;
 use project::{DisableAiSettings, Project};
@@ -560,19 +560,51 @@ impl MultiWorkspace {
 
     /// Closes the window as [`CloseWindow`] does, without asking the [`CloseWindowGuard`].
     pub fn close_window_unguarded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = crate::CloseOwner::Window(window.window_handle().window_id());
+        // Notes left by an earlier close of this window that did not end here.
+        crate::PendingHiddenDiscards::forget(owner, cx);
         cx.spawn_in(window, async move |this, cx| {
+            let result = Self::close_window_steps(this.clone(), cx).await;
+            // Whatever happened, this close is over: its notes go, and when the window stays,
+            // none of its workspaces is still being removed.
+            let removed = matches!(result, Ok(true));
+            let app: &AsyncApp = cx;
+            app.update(|cx| {
+                if !removed
+                    && let Ok(workspaces) = this.read_with(cx, |multi_workspace, _| {
+                        multi_workspace.workspaces().cloned().collect::<Vec<_>>()
+                    })
+                {
+                    for workspace in workspaces {
+                        workspace.update(cx, |workspace, _| workspace.cancel_removal());
+                    }
+                }
+                crate::PendingHiddenDiscards::forget(owner, cx);
+            });
+            result.map(|_| ())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Asks every workspace of the window to close and removes the window when all let it go.
+    /// Answers whether the window was removed.
+    async fn close_window_steps(
+        this: WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<bool> {
+        loop {
             let workspaces = this.update(cx, |multi_workspace, _cx| {
                 multi_workspace.workspaces().cloned().collect::<Vec<_>>()
             })?;
 
-            for workspace in workspaces {
+            for workspace in &workspaces {
                 let should_continue = workspace
                     .update_in(cx, |workspace, window, cx| {
                         workspace.prepare_to_close(CloseIntent::CloseWindow, window, cx)
                     })?
                     .await?;
                 if !should_continue {
-                    return anyhow::Ok(());
+                    return Ok(false);
                 }
             }
 
@@ -597,13 +629,26 @@ impl MultiWorkspace {
                 futures::future::join_all(flushes).await;
             }
 
-            cx.update(|window, _cx| {
-                window.remove_window();
+            // A workspace that left its hidden-buffer items unasked counted on another window
+            // to keep them. Checked in the same update that removes the window, so no close or
+            // quit can start in between: when no other window stays open any more, the window
+            // stays and its workspaces are asked again, this time about those items too.
+            let removed = cx.update(|window, cx| {
+                let kept = workspaces
+                    .iter()
+                    .any(|workspace| workspace.read(cx).kept_hidden_buffers());
+                if kept && !crate::another_window_stays_open(window.window_handle().window_id(), cx)
+                {
+                    false
+                } else {
+                    window.remove_window();
+                    true
+                }
             })?;
-
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+            if removed {
+                return Ok(true);
+            }
+        }
     }
 
     fn subscribe_to_workspace(

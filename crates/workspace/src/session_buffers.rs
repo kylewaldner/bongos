@@ -5,7 +5,9 @@
 //! (the default) every caller sees no buffers, so nothing changes. The buffer
 //! switcher can read the session's recency through it, and closing a window
 //! reads it so that unsaved edits held only by the session are never dropped
-//! without a prompt.
+//! without a prompt. A buffer the buffer layer also keeps hidden is asked about
+//! by the save prompt instead (see `buffers::hidden_dirty_items`), so a close
+//! asks about it once.
 
 use std::rc::Rc;
 
