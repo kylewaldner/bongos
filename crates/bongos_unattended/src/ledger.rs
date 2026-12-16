@@ -33,7 +33,7 @@ use bongos_unattended_model::ledger::{
 };
 use bongos_unattended_model::secrets::{self, SecretPatterns};
 use bongos_unattended_model::throughput::{self, Report, Window};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow_model::NodeKey;
 use bongos_workflow_model::record::{Event, RunState, RunToml, parse_log};
@@ -1081,7 +1081,7 @@ pub(crate) fn register(cx: &mut App) {
     bongos_workflow::tool_policy::LedgerRefusals::set(finished_refusals, cx);
     LedgerExporter::register();
     WriterParticipants::register(Rc::new(LedgerParticipant), cx);
-    let writers: Vec<String> = bongos_work::OpenProjectRepos::listed(cx)
+    let writers: Vec<String> = bongos_work_engine::project_repos::OpenProjectRepos::listed(cx)
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .filter(|repo| repo.state().and_then(|state| state.writer()).is_some())

@@ -12,7 +12,7 @@ use bongos_project_repo::{
     Git, Identity, LoadedProject, Location, MAIN_BRANCH, ProjectRepo, ProjectRepositorySettings,
     StateApplyHooks, StateHandle, StateStore,
 };
-use bongos_work::{WorkDirs, WorkSettings, WorkStore};
+use bongos_work_engine::{WorkDirs, WorkSettings, WorkStore};
 use fs::RealFs;
 use gpui::{Entity, TestAppContext, UpdateGlobal as _};
 use settings::{Settings as _, SettingsStore};
@@ -46,7 +46,6 @@ async fn enabled_store(
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
         cx.set_global(db::AppDatabase::test_new());
-        editor::init(cx);
         WorkSettings::register(cx);
         ProjectRepositorySettings::register(cx);
         SettingsStore::update_global(cx, |settings, cx| {
@@ -57,7 +56,7 @@ async fn enabled_store(
         });
     });
     let real = Arc::new(RealFs::new(None, cx.executor()));
-    cx.update(|cx| bongos_work::init(real, WorkDirs::for_test(base.join("work")), cx));
+    cx.update(|cx| bongos_work_engine::init(real, WorkDirs::for_test(base.join("work")), cx));
     let store = cx.update(|cx| WorkStore::global(cx).unwrap());
     (temp, base, store)
 }
@@ -102,8 +101,12 @@ async fn register(cx: &mut TestAppContext, base: &Path) -> (ProjectRepo, gpui::T
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
     let repo = ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer));
-    let registration =
-        cx.update(|cx| bongos_work::register_project_repo(LoadedProject::new(repo.clone()), cx));
+    let registration = cx.update(|cx| {
+        bongos_work_engine::project_repos::register_project_repo(
+            LoadedProject::new(repo.clone()),
+            cx,
+        )
+    });
     (repo, registration)
 }
 

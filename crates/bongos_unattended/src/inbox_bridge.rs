@@ -10,7 +10,7 @@
 //! transcript.
 //!
 //! The actions an item lists are registered with `InboxActions` by
-//! `inbox_bridge_window`: `decision-accept` and `decision-overturn` run the `decision`
+//! `bongos_unattended_ui`: `decision-accept` and `decision-overturn` run the `decision`
 //! commands, `answer` runs the `wait` command that lets the run go on, with the text a person
 //! types (a judge halt is passed instead). Each is sent to the writer of the item's project, as
 //! the commands of a window are.
@@ -33,8 +33,6 @@ use crate::decisions::DecisionStore;
 use crate::lane_waits::UNATTENDED_NAMESPACE;
 use crate::wait_engine::WaitCommand;
 
-pub use crate::inbox_bridge_window::register_actions;
-
 /// The source of the items; the inbox names a file after it.
 pub const SOURCE: &str = "unattended";
 /// The kind of the item of a decision a run took.
@@ -50,11 +48,12 @@ pub const ANSWER: &str = "answer";
 /// The prefix of the rows that keep an item to one.
 pub const POSTED_PREFIX: &str = "inboxed/";
 
-pub(crate) const PROJECT_FIELD: &str = "project";
-pub(crate) const DECISION_FIELD: &str = "decision";
-pub(crate) const RUN_FIELD: &str = "run";
-pub(crate) const KEY_FIELD: &str = "key";
-pub(crate) const ROW_FIELD: &str = "row";
+/// The extra fields of an item, which the actions of the item read.
+pub const PROJECT_FIELD: &str = "project";
+pub const DECISION_FIELD: &str = "decision";
+pub const RUN_FIELD: &str = "run";
+pub const KEY_FIELD: &str = "key";
+pub const ROW_FIELD: &str = "row";
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -220,7 +219,7 @@ pub fn post_once(
 
 /// Where items are delivered: the root of the inbox, while it is on.
 pub fn inbox_root(cx: &App) -> Option<PathBuf> {
-    let inbox = bongos_inbox::Inbox::global(cx)?;
+    let inbox = bongos_inbox_engine::Inbox::global(cx)?;
     let inbox = inbox.read(cx);
     inbox.is_enabled().then(|| inbox.dirs().root.clone())
 }

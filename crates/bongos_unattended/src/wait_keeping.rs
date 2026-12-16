@@ -42,7 +42,26 @@ use settings::Settings as _;
 use crate::UnattendedRunsSettings;
 use crate::lane_waits::UNATTENDED_NAMESPACE;
 
-pub use crate::wait_keeping_window::notify;
+/// How this process tells a person something, set by a process with windows (see
+/// [`set_notifier`]).
+#[derive(Clone, Copy)]
+struct Notifier(fn(&str, &str, &mut App));
+
+impl Global for Notifier {}
+
+/// Sets how [`notify`] tells a person: a process with windows shows a toast in one of them.
+pub fn set_notifier(notify: fn(&str, &str, &mut App), cx: &mut App) {
+    cx.set_global(Notifier(notify));
+}
+
+/// Tells a person through the notifier a process with windows set, else with a desktop
+/// notification.
+pub fn notify(title: &str, body: &str, cx: &mut App) {
+    match cx.try_global::<Notifier>().copied() {
+        Some(Notifier(notify)) => notify(title, body, cx),
+        None => bongos_lanes::notify::desktop(title, body),
+    }
+}
 
 /// The prefix of the rows of released holds (`released/<run id>/<wait key>`).
 pub const RELEASED_PREFIX: &str = "released/";

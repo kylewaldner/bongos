@@ -210,6 +210,7 @@ bongos_suggest.workspace = true
 bongos_supervision.workspace = true
 bongos_unattended.workspace = true
 bongos_unattended_model.workspace = true
+bongos_unattended_ui.workspace = true
 bongos_version.workspace = true
 bongos_work.workspace = true
 bongos_workflow.workspace = true

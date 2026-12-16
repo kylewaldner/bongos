@@ -32,7 +32,7 @@ use bongos_unattended_model::decisions::{
     render_markdown,
 };
 use bongos_unattended_model::secrets::{self, SecretPatterns};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_workflow::{NewDecision, WorkflowEngine};
 use chrono::{DateTime, Utc};

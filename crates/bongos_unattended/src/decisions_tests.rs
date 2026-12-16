@@ -2,6 +2,8 @@
 //! exporter, and overturns whose change waits for a person even with automatic rules on. Real
 //! git and real SQLite, each project in its own `TempDir`; times are fixed.
 
+#![cfg_attr(not(test), allow(dead_code, unused_imports))]
+
 use std::sync::Arc;
 
 use bongos_project_repo::{
@@ -145,7 +147,7 @@ pub(crate) fn project() -> Project {
     }
 }
 
-pub(crate) fn decision(id: &str, at: DateTime<Utc>) -> Decision {
+pub fn decision(id: &str, at: DateTime<Utc>) -> Decision {
     Decision {
         id: id.to_string(),
         question: "Which store should the ledger use?".to_string(),

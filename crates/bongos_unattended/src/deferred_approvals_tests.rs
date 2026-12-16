@@ -540,7 +540,7 @@ fn a_release_sent_by_a_peer_window_releases_through_the_hosts_releaser() {
 // A client window's release travels to the writer as `wait` `ReleaseDeferred` with the person.
 #[test]
 fn a_release_deferred_command_carries_the_run_and_the_person() {
-    let command = crate::wait_command::WaitCommand::ReleaseDeferred {
+    let command = crate::wait_engine::WaitCommand::ReleaseDeferred {
         run: "r1".to_string(),
         person: Some("ben".to_string()),
     };
@@ -550,7 +550,7 @@ fn a_release_deferred_command_carries_the_run_and_the_person() {
         serde_json::json!({ "verb": "release_deferred", "run": "r1", "person": "ben" })
     );
     assert_eq!(
-        serde_json::from_value::<crate::wait_command::WaitCommand>(payload).unwrap(),
+        serde_json::from_value::<crate::wait_engine::WaitCommand>(payload).unwrap(),
         command
     );
 }

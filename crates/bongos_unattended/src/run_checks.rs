@@ -687,14 +687,14 @@ impl Fingerprints for SystemFingerprints {
             return Task::ready(None);
         };
         let Some(tree) =
-            bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
+            bongos_work_engine::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
         else {
             return Task::ready(None);
         };
         let Some(task) = tree.task_by_id(task_id) else {
             return Task::ready(None);
         };
-        let Some(repo) = bongos_work::project_repo_of(task, cx) else {
+        let Some(repo) = bongos_work_engine::project_repo_of(task, cx) else {
             return Task::ready(None);
         };
         let state_record = repo
@@ -729,7 +729,7 @@ impl Fingerprints for SystemFingerprints {
 /// that has not read its first snapshot cannot tell (a reload re-enters runs before it has), which
 /// is an error so that the check waits; no store, or a disabled one, has no project.
 pub(crate) fn in_a_project(task_id: &str, cx: &App) -> Result<bool, String> {
-    let Some(store) = bongos_work::WorkStore::global(cx) else {
+    let Some(store) = bongos_work_engine::WorkStore::global(cx) else {
         return Ok(false);
     };
     let store = store.read(cx);
@@ -744,7 +744,7 @@ pub(crate) fn in_a_project(task_id: &str, cx: &App) -> Result<bool, String> {
     };
     Ok(tree
         .task_by_id(task_id)
-        .is_some_and(|task| bongos_work::project_repo_of(task, cx).is_some()))
+        .is_some_and(|task| bongos_work_engine::project_repo_of(task, cx).is_some()))
 }
 
 /// The evidence of a task the checks engine does not know: none owed when the task is in no

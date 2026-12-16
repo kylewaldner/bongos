@@ -2,6 +2,8 @@
 //! without a writer, restart and the snapshot's files. Real SQLite, each project in its own
 //! `TempDir`; times are fixed and the runs are synthetic.
 
+#![cfg_attr(not(test), allow(dead_code, unused_imports))]
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -53,7 +55,7 @@ pub(crate) fn location(temp: &TempDir) -> Location {
     location
 }
 
-pub(crate) fn writer(location: &Location) -> Arc<StateWriter> {
+pub fn writer(location: &Location) -> Arc<StateWriter> {
     Arc::new(StateStore::open_writer_with_hooks(location, &StateApplyHooks::new()).unwrap())
 }
 
