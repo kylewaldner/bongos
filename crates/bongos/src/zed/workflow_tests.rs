@@ -251,13 +251,13 @@ async fn every_workflow_action_is_covered(cx: &mut TestAppContext) {
     );
     // `workflow::Roll` and `workflow::RunTests` belong to supervision and are in its palette list.
     let supervision_workflow_actions = [
-        std::any::TypeId::of::<bongos_supervision::roll_command::workflow::Roll>(),
-        std::any::TypeId::of::<bongos_supervision::roll_command::workflow::RunTests>(),
+        std::any::TypeId::of::<bongos_supervision_ui::roll_command::workflow::Roll>(),
+        std::any::TypeId::of::<bongos_supervision_ui::roll_command::workflow::RunTests>(),
     ];
     assert!(
         supervision_workflow_actions
             .iter()
-            .all(|id| bongos_supervision::roll_command::action_types().contains(id))
+            .all(|id| bongos_supervision_ui::roll_command::action_types().contains(id))
     );
     assert_eq!(
         bongos_workflow_ui::action_types().len()

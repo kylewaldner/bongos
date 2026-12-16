@@ -28,20 +28,20 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::SupervisionSettings;
-use crate::declaration_edit::FileEdit;
-use crate::hand_off::OpenDecision;
 use crate::heal_command::HealCommand;
-use crate::sections::{OpenTarget, SectionsInput};
-use crate::sections_tests::{T0, active, alert, input};
 use crate::supervision_commands::{action_types, heal_log_text, parse_watch_add, toggled_wake};
-use crate::supervision_rows::SupervisionRows;
-use crate::supervision_source::{
-    SupervisionSource, declared_watchers, lane_counts, write_hand_off,
-};
 use crate::supervision_view::{
     ADD_COMPATIBILITY, Section, SupervisionView, SupervisionViewCommand, Target,
 };
+use bongos_supervision::SupervisionSettings;
+use bongos_supervision::declaration_edit::FileEdit;
+use bongos_supervision::hand_off::OpenDecision;
+use bongos_supervision::sections::{OpenTarget, SectionsInput};
+use bongos_supervision::supervision_rows::SupervisionRows;
+use bongos_supervision::supervision_source::{
+    SupervisionSource, declared_watchers, lane_counts, write_hand_off,
+};
+use bongos_supervision::test_support::{T0, active, alert, input};
 use bongos_supervision_model::estimate::{Estimate, EstimateSource};
 use bongos_supervision_model::snapshot::{
     AreaWait, Attention, Hold, HoldLevel, Lifecycle, Owner, OwnerState, Run, Snapshot, Timestamp,
@@ -519,8 +519,8 @@ fn the_commands_are_in_the_palette_only_while_supervision_is_on(cx: &mut TestApp
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
         command_palette_hooks::init(cx);
-        crate::init(cx);
-        crate::init_heal_palette(cx);
+        bongos_supervision::init(cx);
+        crate::init_palette(cx);
     });
     for (enabled, hidden_now) in [(false, true), (true, false)] {
         cx.update(|cx| {
@@ -669,7 +669,7 @@ fn lanes_are_counted_by_what_they_wait_on() {
 
 #[test]
 fn every_row_of_the_sections_names_what_enter_opens() {
-    let sections = crate::sections::SupervisionSections::build(&input(rows()));
+    let sections = bongos_supervision::sections::SupervisionSections::build(&input(rows()));
     let lines = crate::supervision_view::lines_of(&sections, false);
     for line in &lines {
         if let Some(Target::Open(target)) = &line.target {
@@ -988,7 +988,7 @@ async fn workflow_roll_shows_each_lanes_commit_and_the_lanes_still_waiting(
         note: String::new(),
     });
     // How long the waiting lane has waited is read against the clock the sections are built at.
-    let at_t0 = crate::sections::SupervisionSections::build(&SectionsInput {
+    let at_t0 = bongos_supervision::sections::SupervisionSections::build(&SectionsInput {
         now: T0,
         ..input(rows.clone())
     });

@@ -208,6 +208,7 @@ bongos_terraform.workspace = true
 bongos_undo_tree.workspace = true
 bongos_suggest.workspace = true
 bongos_supervision.workspace = true
+bongos_supervision_ui.workspace = true
 bongos_unattended.workspace = true
 bongos_unattended_model.workspace = true
 bongos_unattended_ui.workspace = true

@@ -816,7 +816,7 @@ fn main() {
         bongos_graph_ui::init_palette(cx);
         bongos_project_profile_ui::init_palette(cx);
         bongos_unattended_ui::init_palette(cx);
-        bongos_supervision::init_heal_palette(cx);
+        bongos_supervision_ui::init_palette(cx);
         bongos_emacs::init_palette(cx);
         bongos_review::init_palette(cx);
         bongos_diagram::init_palette(cx);
