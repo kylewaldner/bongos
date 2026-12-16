@@ -7,7 +7,7 @@
 
 use bongos_lanes_model::LaneId;
 use bongos_project_repo::ProjectRepo;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow_model::{ClearedBy, RunState};
 use gpui::{App, AppContext as _, Task};

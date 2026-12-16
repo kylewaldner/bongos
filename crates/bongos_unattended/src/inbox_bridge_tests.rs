@@ -224,7 +224,11 @@ fn enabled_inbox(cx: &mut TestAppContext, root: &Path) {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
         let fs = Arc::new(RealFs::new(None, executor));
-        bongos_inbox::init(bongos_inbox::InboxDirs::at(root.to_path_buf()), fs, cx);
+        bongos_inbox_engine::init(
+            bongos_inbox_engine::InboxDirs::at(root.to_path_buf()),
+            fs,
+            cx,
+        );
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
                 content.inbox.get_or_insert_default().enabled = Some(true);

@@ -59,7 +59,7 @@ use bongos_workflow_model::Failure;
 use bongos_workflow_model::record::RunToml;
 
 use bongos_engine_host::{WriterParticipant as _, WriterParticipants};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Global};
 use settings::{Settings as _, SettingsStore};
 

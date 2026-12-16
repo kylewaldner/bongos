@@ -8,7 +8,7 @@ use std::rc::Rc;
 use anyhow::{Result, anyhow, bail};
 use bongos_engine_host::{EngineAccess, EngineAccesses, HostCommands, HostHandler, MOVING_REFUSAL};
 use bongos_project_repo::PeerIdentity;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::{InstalledJudgePass, JudgePass, WorkflowEngine};
 use bongos_workflow_model::NodeKey;
 use gpui::{App, AppContext as _, Task};
@@ -265,9 +265,11 @@ fn access_for(task_id: Option<&str>, cx: &App) -> Option<EngineAccess> {
     let Some(task_id) = task_id else {
         return EngineAccesses::only(cx);
     };
-    let tree = bongos_work::WorkStore::global(cx)?.read(cx).snapshot()?;
+    let tree = bongos_work_engine::WorkStore::global(cx)?
+        .read(cx)
+        .snapshot()?;
     let task = tree.task_by_id(task_id)?;
-    let repo = bongos_work::project_repo_of(task, cx)?;
+    let repo = bongos_work_engine::project_repo_of(task, cx)?;
     EngineAccesses::get(&repo.location().id, cx)
 }
 

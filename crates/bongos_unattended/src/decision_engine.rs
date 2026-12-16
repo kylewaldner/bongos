@@ -20,7 +20,7 @@ use std::rc::Rc;
 use anyhow::{Result, anyhow, bail};
 use bongos_engine_host::{EngineAccess, HostCommands, HostHandler};
 use bongos_project_repo::{LandingResult, PeerIdentity, ProjectRepo};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::commands::Context as WorkContext;
 use chrono::Utc;
 use gpui::{App, AppContext as _, Task};

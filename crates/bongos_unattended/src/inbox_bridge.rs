@@ -219,7 +219,7 @@ pub fn post_once(
 
 /// Where items are delivered: the root of the inbox, while it is on.
 pub fn inbox_root(cx: &App) -> Option<PathBuf> {
-    let inbox = bongos_inbox::Inbox::global(cx)?;
+    let inbox = bongos_inbox_engine::Inbox::global(cx)?;
     let inbox = inbox.read(cx);
     inbox.is_enabled().then(|| inbox.dirs().root.clone())
 }

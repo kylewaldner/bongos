@@ -15,7 +15,7 @@ use bongos_engine_host::{
 };
 use bongos_project_repo::{ClientKind, LandingEvent, LoadedProject, MAIN_BRANCH};
 use bongos_unattended_model::decisions::DecisionStatus;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::store::{Project as WorkProject, Task, WorkTree};
 use bongos_work_model::{Kind, TaskFile, Todo, TodoState};
 use bongos_workflow::lifecycle::{Lifecycle, RunWorktrees, StartChecks, StartContext};
