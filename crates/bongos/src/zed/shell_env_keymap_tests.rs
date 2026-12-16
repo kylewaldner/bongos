@@ -41,11 +41,7 @@ async fn shell_environment_show_is_in_the_palette_and_unbound(cx: &mut TestAppCo
             .is_hidden(&Show)
     });
     assert!(!hidden, "shell environment: show is in the palette");
-    let registered = cx.update(|cx| {
-        cx.all_action_names()
-            .iter()
-            .any(|name| *name == "shell_environment::Show")
-    });
+    let registered = cx.update(|cx| cx.all_action_names().contains(&"shell_environment::Show"));
     assert!(registered, "shell_environment::Show is registered");
 
     for (profile, paths) in PROFILES {
