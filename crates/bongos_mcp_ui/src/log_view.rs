@@ -13,7 +13,7 @@ use ui::prelude::*;
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
 
-use crate::log::{McpLog, McpLogEvent};
+use bongos_mcp::{McpLog, McpLogEvent};
 use bongos_mcp_model::LogEntry;
 
 actions!(
@@ -382,7 +382,7 @@ pub fn register_show_log(workspace: &mut Workspace, log: McpLog, events: Receive
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PeerInfo, refused_entry};
+    use bongos_mcp::{PeerInfo, refused_entry};
     use bongos_mcp_model::{Clock, LogFlags, LogSession};
     use gpui::TestAppContext;
     use serde_json::json;
