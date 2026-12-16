@@ -71,6 +71,7 @@ pub mod deferred_approvals;
 pub mod engine_waits;
 pub mod env;
 pub mod inbox_bridge;
+pub mod inbox_bridge_window;
 pub mod judge;
 pub mod lane_waits;
 pub mod ledger;
@@ -80,6 +81,7 @@ pub mod mounts;
 pub mod participant;
 pub mod policy;
 pub mod prereq_waits;
+pub mod progress_engine;
 pub mod progress_report;
 pub mod project_default;
 pub mod routing;
@@ -93,8 +95,10 @@ pub mod trigger_waits;
 pub mod unattended_settings;
 pub mod usage_waits;
 pub mod wait_command;
+pub mod wait_engine;
 pub mod wait_graph_runs;
 pub mod wait_keeping;
+pub mod wait_keeping_window;
 pub mod waiting;
 
 pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
@@ -114,7 +118,8 @@ pub use prereq_waits::{
     ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
     WaitInfo,
 };
-pub use progress_report::{ProgressInput, ProgressInputs, ProgressReport};
+pub use progress_engine::{ProgressInput, ProgressInputs};
+pub use progress_report::ProgressReport;
 pub use routing::{RoutingSource, RoutingSources, RoutingTables};
 pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
@@ -175,9 +180,9 @@ pub fn init(cx: &mut App) {
     lane_waits::register(cx);
     prereq_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
-    wait_command::register_host_command(cx);
+    wait_engine::register_host_command(cx);
     decision_command::register_host_command(cx);
-    inbox_bridge::register_actions(cx);
+    inbox_bridge_window::register_actions(cx);
     throughput_command::declare_prefix(cx);
     progress_report::declare_prefix(cx);
     sync_registration(cx);

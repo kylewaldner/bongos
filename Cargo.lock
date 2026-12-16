@@ -4085,6 +4085,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_unattended_ui"
+version = "0.1.0"
+dependencies = [
+ "bongos_unattended",
+]
+
+[[package]]
 name = "bongos_undo_tree"
 version = "0.1.0"
 dependencies = [

@@ -38,11 +38,11 @@ use chrono::{DateTime, Utc};
 use gpui::{App, AppContext as _, Global, Task};
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
-use workspace::notifications::NotificationId;
-use workspace::{MultiWorkspace, Toast};
 
 use crate::UnattendedRunsSettings;
 use crate::lane_waits::UNATTENDED_NAMESPACE;
+
+pub use crate::wait_keeping_window::notify;
 
 /// The prefix of the rows of released holds (`released/<run id>/<wait key>`).
 pub const RELEASED_PREFIX: &str = "released/";
@@ -801,36 +801,11 @@ impl KeeperSources for SystemKeeperSources {
     }
 }
 
-/// A toast in the first window with a workspace, else a desktop notification.
 /// Tells a person through this process's keeper (so a test sees what was told), else through
 /// [`notify`].
 pub(crate) fn tell(title: &str, body: &str, cx: &mut App) {
     match keeper(cx) {
         Some(keeper) => keeper.0.sources.notify(title, body, cx),
         None => notify(title, body, cx),
-    }
-}
-
-pub fn notify(title: &str, body: &str, cx: &mut App) {
-    struct WaitNotice;
-    let message = format!("{title}: {body}");
-    let shown = cx
-        .windows()
-        .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
-        .any(|handle| {
-            handle
-                .update(cx, |multi_workspace, _, cx| {
-                    multi_workspace.workspace().update(cx, |workspace, cx| {
-                        workspace.show_toast(
-                            Toast::new(NotificationId::unique::<WaitNotice>(), message.clone()),
-                            cx,
-                        )
-                    })
-                })
-                .is_ok()
-        });
-    if !shown {
-        bongos_lanes::notify::desktop(title, body);
     }
 }
