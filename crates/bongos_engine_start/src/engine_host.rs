@@ -27,7 +27,7 @@ use bongos_engine_host::checkout::{
 };
 use bongos_engine_host::{
     ClientOptions, EngineHostProcess, HostProcessOptions, ReadExit, ReadModes, ReadProject,
-    host_log_path, take_host_writer,
+    host_log_path, is_newer_schema_refusal, take_host_writer,
 };
 use bongos_lanes::LanesSettings;
 use bongos_net::ProxySettings;
@@ -108,6 +108,20 @@ impl Exit {
         eprintln!("{}", self.message);
         process::exit(self.code)
     }
+}
+
+/// How the host ends when it is refused the writer. A state written by a newer bongos exits 1 at
+/// once, with the message alone. Started from a checkout, another engine on the same checkout is
+/// a thing this one lacks to run, like the rest of the checkout's readiness (exit 3).
+pub(crate) fn refusal(from_checkout: bool, message: String) -> Exit {
+    let code = if is_newer_schema_refusal(&message) {
+        1
+    } else if from_checkout {
+        checkout::NOT_READY_EXIT_CODE
+    } else {
+        1
+    };
+    Exit::new(code, message)
 }
 
 fn fail(code: i32, message: impl std::fmt::Display) -> ! {
@@ -512,13 +526,7 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
         Err(message) => {
             log::info!("refused: {message}");
             log::logger().flush();
-            // Started from a checkout, another engine on the same checkout is a thing this one
-            // lacks to run, like the rest of the checkout's readiness (exit 3).
-            let code = match checkout {
-                Some(_) => checkout::NOT_READY_EXIT_CODE,
-                None => 1,
-            };
-            fail(code, message);
+            refusal(checkout.is_some(), message).exit();
         }
     };
     log::info!("took the writer of {project_id}");
