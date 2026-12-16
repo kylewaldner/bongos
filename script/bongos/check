@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Gate 1: format (changed Rust files only), clippy on changed crates, hosts, licenses, .github holds only workflows/release.yml, no webrtc.
+# Gate 1: format (changed Rust files only), clippy on changed crates, hosts, licenses, .github holds only workflows/release.yml, no webrtc,
+# no UI crate in the headless binary's graph.
 # One line per check; the failing part of the output only for a check that fails. Full output is in
 # the log (script/bongos/tail-log check).
 #   BONGOS_FMT_ALL=1 checks the whole workspace with cargo fmt --all instead of the changed files.
@@ -118,5 +119,17 @@ no_webrtc() {
 if [ "$BONGOS_CHECK_NO_WEBRTC" = 1 ]; then
   run_check "no webrtc or livekit" no_webrtc
 fi
+
+run_check "headless excluded self-test" python3 "$here/fixtures/headless_excluded_test.py"
+
+# The headless binary's graph (unified features off, Linux target) must not contain any crate listed in
+# headless-excluded-crates. headless-excluded-check runs cargo tree itself and holds the rule: a
+# failing cargo tree, a missing list file or a stale first-party entry (a first-party name, meaning
+# `bongos`, `bongos_*`, a package declared under crates/ or a crates/<name> workspace member, whose
+# crates/<name>/Cargo.toml is missing) fails; a third-party name is matched against the tree only.
+headless_excluded() {
+  cargo_plain python3 "$here/headless-excluded-check" "$here/headless-excluded-crates" "$BONGOS_ROOT/crates"
+}
+run_check "headless graph" headless_excluded
 
 SUMMARY="all checks ok"
