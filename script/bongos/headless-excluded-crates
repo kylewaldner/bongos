@@ -3,6 +3,7 @@
 # `cargo tree -f '{p}'` prints them. script/bongos/check enforces it (headless_excluded); the rule for
 # first-party and third-party names is in script/bongos/headless-excluded-check.
 bongos
+bongos_work
 ui
 editor
 workspace

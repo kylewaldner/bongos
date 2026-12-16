@@ -14,7 +14,6 @@ mod authority_commands;
 mod backup_commands;
 mod blockers;
 mod changes;
-mod code_root;
 mod commands;
 mod convert_commands;
 mod detail;
@@ -52,10 +51,9 @@ pub(crate) use bongos_work_engine::{
     root_resolvers, seams, settings, start_hooks, store, wait_arrival, worktrees_engine,
 };
 
-use ::settings::Settings as _;
 pub use bongos_work_model as model;
 use fs::Fs;
-use gpui::{App, AppContext as _};
+use gpui::App;
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
@@ -65,8 +63,8 @@ pub use blockers::{
     BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
 };
 pub use bongos_setup_model::RepositoryHealth;
+pub use bongos_work_engine::code_root;
 pub use changes::CHANGES_INTERVAL;
-pub use code_root::code_root;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};
 pub use detail::{
@@ -102,7 +100,8 @@ pub use registry::{
     register_project_repo, register_project_repo_following,
 };
 pub use repositories::{default_kind, find_repository, merge_is_ship, resolve_repository};
-pub(crate) use root_engine::{GlobalWorkStore, clean_stale_conversions};
+#[cfg(test)]
+pub(crate) use root_engine::GlobalWorkStore;
 pub use root_engine::{WorkDirs, central_worktrees_dir};
 pub use root_resolvers::{WorktreeRootResolver, WorktreeRootResolvers};
 pub use seams::{
@@ -130,24 +129,16 @@ pub use worktrees::{
 };
 
 /// Registers the `work` settings and creates the global [`WorkStore`] and [`Focus`]. The store
-/// reads nothing until `work.enabled` is true.
+/// reads nothing until `work.enabled` is true. The window-free part is
+/// [`bongos_work_engine::init`]; the view hooks are installed before it, so the projects it opens
+/// see them.
 pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
-    WorkSettings::register(cx);
     install_view_hooks(cx);
-    bongos_project_repo::init(cx);
-    clean_stale_conversions(dirs.projects.clone(), cx);
+    bongos_work_engine::init(fs, dirs, cx);
     master_files::init(cx);
-    project_repos::follow_authority(cx);
-    let locations = dirs.locations.clone();
-    let store = cx.new(|cx| WorkStore::new(fs, dirs, cx));
-    cx.set_global(GlobalWorkStore(store));
     focus::init(cx);
     authority_commands::init(cx);
     rebase::observe_focus(cx);
-    if let Some(locations) = locations {
-        cx.spawn(async move |cx| oneoffs_engine::open_known_projects(locations, cx).await)
-            .detach();
-    }
 }
 
 /// Installs the hooks through which engine code reaches the views: the built-in row chips a

@@ -7,7 +7,10 @@ const ENGINE_MODULES: &[(&str, &str)] = &[
         "changes_engine",
         include_str!("../../bongos_work_engine/src/changes_engine.rs"),
     ),
-    ("code_root", include_str!("code_root.rs")),
+    (
+        "code_root",
+        include_str!("../../bongos_work_engine/src/code_root.rs"),
+    ),
     (
         "engine",
         include_str!("../../bongos_work_engine/src/engine.rs"),
