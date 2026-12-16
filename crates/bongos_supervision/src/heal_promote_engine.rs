@@ -58,7 +58,7 @@ pub fn promote_heal_of(row: &HealLogRow, dirs: &LayerDirs) -> (PromoteHeal, Stri
     )
 }
 
-/// What the person typed in answer to [`CHOICE_QUESTION`].
+/// What the person typed in answer to [`crate::heal_promote::CHOICE_QUESTION`].
 pub fn parse_choice(text: &str) -> Option<PromoteChoice> {
     match text.trim().to_lowercase().as_str() {
         "copy" | "c" => Some(PromoteChoice::Copy),
