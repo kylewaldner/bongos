@@ -14,18 +14,18 @@ use gpui::TestAppContext;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::dry_run::{DryRunInputs, dry_run_buffer, dry_run_text, idle_reasons};
-use crate::lane_control::{DispatcherPhase, LaneStatus, LanesStatus};
-use crate::lanes_rows::{RowFacts, lanes_view_rows};
-use crate::notify::{DesktopSink, GateNotifier};
-use crate::pick_extension::PickExtension;
-use crate::status_doc::{StatusFacts, status_doc_with};
-use crate::store::{read_state, write_state};
-use crate::summary::{
+use bongos_lanes::PickExtension;
+use bongos_lanes::WaitTextFormatters;
+use bongos_lanes::notify::{DesktopSink, GateNotifier};
+use bongos_lanes::test_support::{SINCE, writer};
+use bongos_lanes::{DispatcherPhase, LaneStatus, LanesStatus};
+use bongos_lanes::{DryRunInputs, dry_run_buffer, dry_run_text, idle_reasons};
+use bongos_lanes::{
     HandoverNote, KindCount, SummaryInputs, SummarySection, SummarySections, summary_text,
 };
-use crate::test_support::{SINCE, writer};
-use crate::wait_text::WaitTextFormatters;
+use bongos_lanes::{RowFacts, lanes_view_rows};
+use bongos_lanes::{StatusFacts, status_doc_with};
+use bongos_lanes::{read_state, write_state};
 
 fn leaf(id: &str, name: &str) -> PickTask {
     let mut task = PickTask::leaf(id);
@@ -523,7 +523,7 @@ fn the_summary_finds_steps_that_merge_or_deploy_without_a_gate() {
 
 #[test]
 fn the_summary_takes_counts_unattended_and_bound_from_their_layers() {
-    let table = crate::locations_tests::table(
+    let table = bongos_lanes::test_support::table(
         r#"schema = 1
 
 [[kind]]
@@ -541,7 +541,7 @@ rules = ["prepare"]
 workflow = "ship"
 "#,
     );
-    let profile = crate::locations_tests::FakeProfile {
+    let profile = bongos_lanes::test_support::FakeProfile {
         name: Some("fast-box".to_string()),
         counts: [("build".to_string(), 5)].into(),
         ..Default::default()
@@ -590,7 +590,7 @@ workflow = "ship"
 
 #[test]
 fn the_time_in_job_reads_from_the_given_clock() {
-    use crate::lanes_rows::time_in_job;
+    use bongos_lanes::time_in_job;
     let at = |text: &str| {
         chrono::DateTime::parse_from_rfc3339(text)
             .unwrap()
@@ -639,8 +639,7 @@ fn the_status_arrival_object_has_every_key_and_is_absent_without_a_graph() {
         run_lifecycle: &|_| None,
         waits_on_landing: &|_| false,
     };
-    let doc =
-        crate::status_doc::status_doc_with_arrivals(&status, &facts, &formatters, &stub_arrival);
+    let doc = bongos_lanes::status_doc_with_arrivals(&status, &facts, &formatters, &stub_arrival);
     assert_eq!(doc["schema"], "lanes-status 1");
     let arrival = doc["lanes"][0]["arrival"].as_object().unwrap();
     let mut keys: Vec<&str> = arrival.keys().map(String::as_str).collect();
@@ -660,8 +659,7 @@ fn the_status_arrival_object_has_every_key_and_is_absent_without_a_graph() {
             .unwrap()
             .contains_key("arrival")
     );
-    let unknown =
-        crate::status_doc::status_doc_with_arrivals(&status, &facts, &formatters, &|_| None);
+    let unknown = bongos_lanes::status_doc_with_arrivals(&status, &facts, &formatters, &|_| None);
     assert_eq!(unknown, plain);
 }
 
@@ -694,17 +692,10 @@ fn the_rows_append_the_arrival_to_a_waiting_lane_and_an_idle_lane_and_are_unchan
         exemption: &|_| String::new(),
     };
     let plain = lanes_view_rows(&status, &facts, Some(&dry), &formatters);
-    let with = crate::lanes_rows::lanes_view_rows_with(
-        &status,
-        &facts,
-        Some(&dry),
-        &formatters,
-        &stub_arrival,
-    );
+    let with =
+        bongos_lanes::lanes_view_rows_with(&status, &facts, Some(&dry), &formatters, &stub_arrival);
     let none =
-        crate::lanes_rows::lanes_view_rows_with(&status, &facts, Some(&dry), &formatters, &|_| {
-            None
-        });
+        bongos_lanes::lanes_view_rows_with(&status, &facts, Some(&dry), &formatters, &|_| None);
     assert_eq!(none, plain);
     let waiting = with.rows[0].reason.clone().unwrap();
     assert_eq!(
@@ -744,7 +735,7 @@ fn the_idle_reason_shows_the_worst_arrival_not_the_first() {
         _ => None,
     };
     let reason =
-        crate::dry_run::nothing_reason_with(&reasons, &WaitTextFormatters::default(), &arrivals);
+        bongos_lanes::nothing_reason_with(&reasons, &WaitTextFormatters::default(), &arrivals);
     assert_eq!(
         reason,
         "nothing eligible: 2 tasks wait for dependencies - cannot arrive: late is stuck \
@@ -764,8 +755,8 @@ fn the_dry_run_appends_the_arrival_under_each_waiting_task() {
     let formatters = WaitTextFormatters::default();
     let plain = dry_run_text(&fixture.graph, &dry, &[], &formatters);
     let with =
-        crate::dry_run::dry_run_text_with(&fixture.graph, &dry, &[], &formatters, &stub_arrival);
-    let none = crate::dry_run::dry_run_text_with(&fixture.graph, &dry, &[], &formatters, &|_| None);
+        bongos_lanes::dry_run_text_with(&fixture.graph, &dry, &[], &formatters, &stub_arrival);
+    let none = bongos_lanes::dry_run_text_with(&fixture.graph, &dry, &[], &formatters, &|_| None);
     assert_eq!(none, plain);
     assert!(
         with.contains(

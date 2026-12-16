@@ -300,7 +300,7 @@ pub fn forbidden_for(
             .tasks()
             .into_iter()
             .filter_map(|task| task.file.as_ref()?.worktree.as_deref())
-            .map(bongos_work::expand_home)
+            .map(bongos_work_engine::worktrees_engine::expand_home)
             .collect(),
         other_lanes: all
             .iter()

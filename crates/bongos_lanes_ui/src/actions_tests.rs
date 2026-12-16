@@ -11,13 +11,14 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::actions::{LastChoices, LastToast, PendingAdopt};
-use crate::dispatcher_tests::adopt_tests::TreeHarness;
-use crate::{
-    DROP_CHOICES, ENGINE_HOST_MESSAGE, Lanes, LanesHostSettings, LanesOnInterruption,
-    LanesOnLastWindowClose, LanesSettings, LanesToast, OFF_MESSAGE, ONE_PROJECT_MESSAGE,
-    WindowLanes, action_types,
+use bongos_lanes::test_support::TreeHarness;
+use bongos_lanes::{
+    Lanes, LanesHostSettings, LanesOnInterruption, LanesOnLastWindowClose, LanesSettings,
+    OFF_MESSAGE, WindowLanes,
 };
+
+use crate::actions::{LastChoices, LastToast, PendingAdopt};
+use crate::{DROP_CHOICES, ENGINE_HOST_MESSAGE, LanesToast, ONE_PROJECT_MESSAGE, action_types};
 
 const NAMES: &[&str] = &[
     "lanes::Show",
@@ -38,7 +39,7 @@ fn use_default_settings(cx: &mut TestAppContext) {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
         release_channel::init(semver::Version::new(0, 0, 0), cx);
-        crate::init(cx);
+        bongos_lanes::init(cx);
     });
 }
 
@@ -141,7 +142,7 @@ async fn workspace_with_actions(
 ) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
-        crate::init(cx);
+        bongos_lanes::init(cx);
         app_state
     });
     let project = Project::test(app_state.fs.clone(), [], cx).await;

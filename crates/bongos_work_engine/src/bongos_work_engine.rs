@@ -3,6 +3,7 @@
 //! move, one-off and project engines), the project opening seam, the worktree root resolvers, the
 //! task start hooks and the wait arrival lookups. Nothing here depends on a UI crate.
 
+pub mod blockers_engine;
 pub mod changes_engine;
 pub mod code_root;
 pub mod engine;
@@ -34,6 +35,7 @@ use ::settings::Settings as _;
 use fs::Fs;
 use gpui::{App, AppContext as _};
 
+pub use blockers_engine::{BlockerSource, BlockerSources, Standing};
 pub use code_root::code_root;
 pub use engine::KVP_NAMESPACE;
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
@@ -60,4 +62,9 @@ pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
         cx.spawn(async move |cx| oneoffs_engine::open_known_projects(locations, cx).await)
             .detach();
     }
+}
+
+/// This machine's engine id, kept in the state directory (made there the first time).
+pub fn this_engine() -> anyhow::Result<bongos_project_repo_model::authority::EngineId> {
+    bongos_authority::engine_id::load_or_create(paths::state_dir(), |name| std::env::var(name).ok())
 }

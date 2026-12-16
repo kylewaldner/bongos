@@ -9,8 +9,8 @@ use bongos_lanes_model::{
 };
 use bongos_project_repo::{
     AuthoritySystem, EngineEnvironment, Fresh, HandoffBundle, HandoffSide, LandingRoute,
-    LedgerAppend, LocalAuthority, Missing, RecordWrite, RefreshReport, RetryWaiter, SharedLocks,
-    SharedState, SharedWrites, StateError, Swapped, Versioned,
+    LedgerAppend, LocalAuthority, Missing, RecordWrite, RefreshReport, SharedLocks, SharedState,
+    SharedWrites, StateError, Swapped, Versioned,
 };
 use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
@@ -31,6 +31,7 @@ use crate::remote_claims::{
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
+use crate::test_support::InstantWaiter;
 
 type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
 
@@ -187,23 +188,6 @@ impl SharedState for FakeRemote {
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
         *self.ledger_reads.lock() += 1;
         Task::ready(Ok(self.ledgers.lock().clone()))
-    }
-}
-
-/// Never sleeps; records each delay.
-#[derive(Default)]
-pub(crate) struct InstantWaiter {
-    delays: Mutex<Vec<Duration>>,
-}
-
-impl RetryWaiter for InstantWaiter {
-    fn jitter(&self) -> f64 {
-        1.0
-    }
-
-    fn wait(&self, delay: Duration) -> Task<()> {
-        self.delays.lock().push(delay);
-        Task::ready(())
     }
 }
 
@@ -507,7 +491,7 @@ async fn of_two_lanes_picking_one_task_one_holds_it_and_the_other_re_picks(
     assert_eq!(swaps[0][0].key, tkey("t1"));
     assert_eq!(swaps[0][0].expected, None);
     assert_eq!(swaps[1][0].key, tkey("t2"));
-    assert_eq!(waiter.delays.lock().len(), 1);
+    assert_eq!(waiter.delays.lock().unwrap().len(), 1);
     assert_eq!(task_claim(&remote, "t1").unwrap().lane, Some(build(1)));
     assert_eq!(task_claim(&remote, "t2").unwrap().lane, Some(build(2)));
     assert_eq!(

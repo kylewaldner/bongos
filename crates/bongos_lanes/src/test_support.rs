@@ -1,11 +1,15 @@
+//! Test helpers of the lanes engine, shared with the lanes views' tests through the
+//! `test-support` feature.
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bongos_lanes_model::{
     Author, JobRecord, LaneId, LaneRecord, LaneState, LanesState, OwnerRecord, OwnerState,
     RunSubject, TaskId, WaitReason,
 };
-use bongos_project_repo::{Location, StateApplyHooks, StateStore, StateWriter};
+use bongos_project_repo::{Location, RetryWaiter, StateApplyHooks, StateStore, StateWriter};
 use bongos_project_repo_model::{DefinitionTree, RelPath};
 use futures::channel::oneshot;
 use gpui::{App, Task};
@@ -13,9 +17,12 @@ use tempfile::TempDir;
 
 use crate::hooks::{BeforeJob, JobEnd, JobHook, JobHookCx};
 
+pub use crate::dispatcher_tests::adopt_tests::TreeHarness;
+pub use crate::locations_tests::{FakeProfile, table};
+
 /// A writer over a state directory inside `root`, with its own hook registry, so tests never
 /// share the global one.
-pub(crate) fn writer(root: &TempDir) -> Arc<StateWriter> {
+pub fn writer(root: &TempDir) -> Arc<StateWriter> {
     let folder = root.path().join("project");
     let state = folder.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -33,11 +40,11 @@ pub(crate) fn writer(root: &TempDir) -> Arc<StateWriter> {
 }
 
 /// A pinned time; nothing here reads the clock.
-pub(crate) const SINCE: &str = "2026-03-01T10:00:00Z";
+pub const SINCE: &str = "2026-03-01T10:00:00Z";
 
 /// The lanes state where lane `build-1` owns the top-level task `feature` and runs `run-lane` on
 /// its leaf `leaf`, and lane `docs-1` is idle.
-pub(crate) fn lanes_state() -> LanesState {
+pub fn lanes_state() -> LanesState {
     let build = LaneId::new("build", 1);
     let mut running = LaneRecord::new(&build, LaneState::Running);
     running.job = Some(JobRecord {
@@ -228,4 +235,21 @@ pub(crate) fn tree_with(tasks: &[(&str, &str)]) -> DefinitionTree {
         ));
     }
     DefinitionTree::parse_files(files).expect("the fixture parses")
+}
+
+/// Never sleeps; records each delay.
+#[derive(Default)]
+pub(crate) struct InstantWaiter {
+    pub(crate) delays: Mutex<Vec<Duration>>,
+}
+
+impl RetryWaiter for InstantWaiter {
+    fn jitter(&self) -> f64 {
+        1.0
+    }
+
+    fn wait(&self, delay: Duration) -> Task<()> {
+        self.delays.lock().unwrap().push(delay);
+        Task::ready(())
+    }
 }

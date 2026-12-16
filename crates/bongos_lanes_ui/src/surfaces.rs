@@ -19,18 +19,18 @@ use language::Capability;
 use settings::Settings as _;
 use workspace::Workspace;
 
-use crate::LanesSettings;
 use crate::actions::{OFF_MESSAGE, ONE_PROJECT_MESSAGE, lanes, pick, show_toast};
-use crate::dispatcher::PROJECT_UNATTENDED;
-use crate::dry_run::{DryRunInputs, dry_run_buffer_in};
 use crate::lanes_view::{StoreLanes, show_lanes_view};
-use crate::profile::{LaneProfileSource, LaneProfiles};
-use crate::read_modes::{load, read_pick_state};
-use crate::roots::LaneTables;
-use crate::summary::{
+use bongos_lanes::LaneTables;
+use bongos_lanes::LanesSettings;
+use bongos_lanes::PROJECT_UNATTENDED;
+use bongos_lanes::read_modes::{load, read_pick_state};
+use bongos_lanes::{DryRunInputs, dry_run_buffer_in};
+use bongos_lanes::{
     HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySections,
     WorkflowSummary, summary_text,
 };
+use bongos_lanes::{LaneProfileSource, LaneProfiles};
 use bongos_workflow::ProjectUnattended;
 
 /// The title of the dry-run buffer.
@@ -222,12 +222,12 @@ pub fn summary_inputs(
         .kinds
         .iter()
         .map(|kind| match kind.unattended {
-            Some(unattended) => crate::summary::UnattendedChoice {
+            Some(unattended) => bongos_lanes::UnattendedChoice {
                 kind: kind.name.clone(),
                 unattended,
                 source: "lanes.toml".to_string(),
             },
-            None => crate::summary::UnattendedChoice {
+            None => bongos_lanes::UnattendedChoice {
                 kind: kind.name.clone(),
                 unattended: context
                     .project_unattended

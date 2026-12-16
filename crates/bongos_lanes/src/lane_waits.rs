@@ -27,7 +27,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use bongos_lanes_model::{LaneId, LaneRecord, LaneState, LanesState, WaitReason};
 use bongos_project_repo::{StateRead, StateTx};
-use bongos_work::{NeedsYou, NeedsYouRegistry, NeedsYouSource};
+use bongos_work_engine::registry_engine::NeedsYou;
+use bongos_work_engine::registry_engine::NeedsYouRegistry;
+use bongos_work_engine::registry_engine::NeedsYouSource;
 use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 

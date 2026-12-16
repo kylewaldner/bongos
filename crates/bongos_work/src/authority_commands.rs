@@ -11,7 +11,6 @@ use std::sync::Arc;
 use bongos_authority::commands::{
     self, Broke, Executed, Handoffs, LockSource, Prepared, RealHandoffs,
 };
-use bongos_authority::engine_id;
 use bongos_authority::github::GithubAuthority;
 use bongos_authority::handoff::HandoffConfig;
 use bongos_authority::locks::{LockView, RemoteLocks};
@@ -109,10 +108,7 @@ fn open_system(
     repo.authority(this_engine()?, settings)
 }
 
-/// This machine's engine id, kept in the state directory (made there the first time).
-pub fn this_engine() -> anyhow::Result<bongos_project_repo_model::authority::EngineId> {
-    engine_id::load_or_create(paths::state_dir(), |name| std::env::var(name).ok())
-}
+pub use bongos_work_engine::this_engine;
 
 /// Collects the attention items posted, to show where a person looks.
 #[derive(Default)]
