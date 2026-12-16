@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use bongos_checks::{SecondTree, SecondTreeLease, TaskTrees, TaskTreesRegistry};
 use bongos_lanes_model::table::Binding;
 use bongos_lanes_model::{EnvEdit, LaneId, OwnerState, TaskId, TokenError, TokenValues};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Global};
 
 use crate::create::lexical;

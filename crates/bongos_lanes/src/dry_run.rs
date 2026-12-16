@@ -11,7 +11,7 @@ use bongos_lanes_model::{
     AssignedWork, DryRun, LaneId, LaneTable, LanesState, PickGraph, PickOptions, PickOutcome,
     TaskId, WaitReason, Waiting, explain,
 };
-use bongos_work::ItemArrival;
+use bongos_work_engine::wait_arrival::ItemArrival;
 use gpui::App;
 
 use crate::pick_extension::{PickExtension, PickExtensions};
@@ -67,7 +67,7 @@ pub fn dry_run_buffer_in(inputs: &DryRunInputs, cx: &App) -> String {
         inputs,
         &PickExtensions::extensions(cx),
         &WaitTextFormatters::global(cx),
-        &|task| bongos_work::task_arrival(inputs.project, &task.0, cx),
+        &|task| bongos_work_engine::wait_arrival::task_arrival(inputs.project, &task.0, cx),
     )
 }
 

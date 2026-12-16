@@ -17,6 +17,7 @@ test-support = []
 
 [dependencies]
 anyhow.workspace = true
+bongos_authority.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_setup_model.workspace = true
@@ -30,6 +31,7 @@ git.workspace = true
 gpui.workspace = true
 log.workspace = true
 parking_lot.workspace = true
+paths.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 util.workspace = true

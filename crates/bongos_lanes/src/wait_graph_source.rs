@@ -284,7 +284,7 @@ impl EdgeSource for LanesEdgeSource {
         if !enabled(cx) || !LanesSettings::get_global(cx).enabled {
             return Task::ready(Ok(Facts::default()));
         }
-        let Some(repo) = bongos_work::OpenProjectRepos::listed(cx)
+        let Some(repo) = bongos_work_engine::project_repos::OpenProjectRepos::listed(cx)
             .into_iter()
             .map(|loaded| loaded.repo().clone())
             .find(|repo| repo.location().id == project)
@@ -400,7 +400,7 @@ pub fn sync_wait_graph_source(cx: &mut App) {
         );
     }
     if !shared.observing_tasks.get()
-        && let Some(store) = bongos_work::WorkStore::global(cx)
+        && let Some(store) = bongos_work_engine::WorkStore::global(cx)
     {
         shared.observing_tasks.set(true);
         cx.observe(&store, move |_, cx| poke_watched(&shared, cx))

@@ -26,7 +26,8 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::authority::{EngineId, LOCAL};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_work::{OpenProjectRepos, WorkStore};
+use bongos_work_engine::WorkStore;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::store::WorkTree;
 use bongos_workflow::worktrees::{Git, run_branch_name};
 use bongos_workflow::{RunStatus, WorkflowEngine};
@@ -375,7 +376,7 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
             waits_on_landing: &|_| true,
         },
         &crate::wait_text::WaitTextFormatters::global(cx),
-        &|task| bongos_work::task_arrival(&project, &task.0, cx),
+        &|task| bongos_work_engine::wait_arrival::task_arrival(&project, &task.0, cx),
     )
 }
 
@@ -571,7 +572,7 @@ pub fn window_lanes(cx: &mut App) -> Result<Rc<Lanes>> {
         repo,
         AuthoritySettings::try_get(cx),
         AuthoritySystems::global(),
-        bongos_work::this_engine,
+        bongos_work_engine::this_engine,
     )?;
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
@@ -734,7 +735,7 @@ pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<LanesAut
         repo,
         AuthoritySettings::try_get(cx),
         AuthoritySystems::global(),
-        bongos_work::this_engine,
+        bongos_work_engine::this_engine,
     )
 }
 

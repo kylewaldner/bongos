@@ -7,9 +7,11 @@ use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Task, TestAppContext};
 
+use bongos_lanes::LanesOnLastWindowClose;
+
 use crate::{
-    CloseFirst, CloseOutcome, LAST_WINDOW_CHOICES, LanesOnLastWindowClose, LastWindowAnswer,
-    LastWindowChoice, LastWindowClose, answer_of, close_first, close_last_window,
+    CloseFirst, CloseOutcome, LAST_WINDOW_CHOICES, LastWindowAnswer, LastWindowChoice,
+    LastWindowClose, answer_of, close_first, close_last_window,
 };
 
 /// Records what closing did, in order; its handover resolves when the test says.

@@ -1,24 +1,38 @@
-//! The views of lanes: the `lanes` actions, the lanes view with its sections, the last window
-//! close and the summary and dry run buffers. Callers outside the engine name them here, not
-//! through `bongos_lanes`.
+//! The views of lanes: the `lanes` actions and their palette filter, the lanes view with its
+//! sections, the last window close and the summary and dry run buffers. The engine,
+//! `bongos_lanes`, knows none of them; [`init`] registers what they need against it.
 
-pub use bongos_lanes::{actions, lanes_view, last_window, surfaces};
+pub mod actions;
+pub mod lanes_view;
+pub mod last_window;
+pub mod surfaces;
 
-pub use bongos_lanes::actions::{
+pub use actions::{
     AdoptArgs, AdoptPrompt, DROP_CHOICES, ENGINE_HOST_MESSAGE, LanesToast,
     NOTHING_TO_ADOPT_MESSAGE, ONE_PROJECT_MESSAGE, action_types, adopt_as_person, adopt_prompt,
     adoptable_tasks, init_palette, lanes, register, start_lanes_headless, task,
 };
-pub use bongos_lanes::lanes_view::{
+pub use lanes_view::{
     LanesSource, LanesView, LanesViewCommand, LanesViewSection, LanesViewSections, PointRow,
     SectionActions, SectionCommand, StoreLanes, show_lanes_view,
 };
-pub use bongos_lanes::last_window::{
+pub use last_window::{
     CloseFirst, CloseOutcome, LAST_WINDOW_CHOICES, LAST_WINDOW_DETAIL, LAST_WINDOW_QUESTION,
     LastWindowAnswer, LastWindowChoice, LastWindowClose, answer_of, close_first, close_last_window,
     close_window_after_lanes, live_runs_at_quit, settle_live_runs_at_quit,
 };
-pub use bongos_lanes::surfaces::{
+pub use surfaces::{
     DRY_RUN_TITLE, START_CHOICES, SUMMARY_TITLE, SummaryContext, open_text_buffer,
     startable_workflows, summarize_then_start, summary_inputs, ungated_steps,
 };
+
+#[cfg(test)]
+mod actions_tests;
+#[cfg(test)]
+mod area_exemption_view_tests;
+#[cfg(test)]
+mod lanes_view_surface_tests;
+#[cfg(test)]
+mod lanes_view_tests;
+#[cfg(test)]
+mod last_window_tests;

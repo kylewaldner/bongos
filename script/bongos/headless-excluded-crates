@@ -7,6 +7,7 @@ bongos_work
 bongos_chat
 bongos_workflow_ui
 bongos_checks_ui
+bongos_lanes_ui
 bongos_inbox
 ui
 editor

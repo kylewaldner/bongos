@@ -238,27 +238,27 @@ impl LanesHost for TreeHost {
 }
 
 /// Lanes over a [`TreeHost`]; the action tests drive `lanes: adopt` over it too.
-pub(crate) struct TreeHarness {
+pub struct TreeHarness {
     _root: TempDir,
     writer: Arc<StateWriter>,
     host: Rc<TreeHost>,
     engine: Rc<FakeEngine>,
-    pub(crate) lanes: Lanes,
+    pub lanes: Lanes,
     started: Option<LanesStarted>,
 }
 
 impl TreeHarness {
     /// The working tree of `build-<index>`.
-    pub(crate) fn lane_tip(&self, index: u32) -> PathBuf {
+    pub fn lane_tip(&self, index: u32) -> PathBuf {
         self.host.tip(index)
     }
 
     /// The runs the engine cancelled.
-    pub(crate) fn cancelled(&self) -> Vec<String> {
+    pub fn cancelled(&self) -> Vec<String> {
         self.engine.cancelled.borrow().clone()
     }
 
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let root = TempDir::new().unwrap();
         let writer = writer(&root);
         writer
@@ -297,11 +297,11 @@ impl TreeHarness {
             .unwrap()
     }
 
-    pub(crate) fn state(&self) -> bongos_lanes_model::LanesState {
+    pub fn state(&self) -> bongos_lanes_model::LanesState {
         self.writer.read(read_state).unwrap()
     }
 
-    pub(crate) fn history(&self, task: &str) -> Vec<String> {
+    pub fn history(&self, task: &str) -> Vec<String> {
         self.writer
             .read(|read| read.task(task))
             .unwrap()
@@ -338,7 +338,7 @@ impl TreeHarness {
     }
 
     /// `build-1` ran `a` in its tree, left work there and failed; returns the run.
-    pub(crate) async fn halted(&mut self, cx: &mut TestAppContext, leave_work: bool) -> String {
+    pub async fn halted(&mut self, cx: &mut TestAppContext, leave_work: bool) -> String {
         self.start(cx).await;
         let run = self.job_run(1);
         let tip = self.host.tip(1);

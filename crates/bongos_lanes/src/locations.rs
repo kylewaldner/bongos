@@ -57,7 +57,7 @@ impl LocationInputs {
             .try_global::<bongos_project_repo::RepositoryLocations>()
             .and_then(|locations| locations.location(project_id).cloned())
             .or_else(|| {
-                let path = bongos_work::WorkStore::global(cx)
+                let path = bongos_work_engine::WorkStore::global(cx)
                     .map(|store| store.read(cx).locations_path())
                     .unwrap_or_else(bongos_project_repo::RepositoryLocations::default_path);
                 bongos_project_repo::RepositoryLocations::load(path)
@@ -66,15 +66,15 @@ impl LocationInputs {
                     .cloned()
             })
             .ok_or_else(|| format!("project {project_id} has no location on this machine"))?;
-        let central = bongos_work::central_worktrees_dir(cx)
+        let central = bongos_work_engine::central_worktrees_dir(cx)
             .ok_or_else(|| "the central worktree directory is not known".to_string())?;
-        let settings = bongos_work::WorkSettings::get_global(cx);
+        let settings = bongos_work_engine::WorkSettings::get_global(cx);
         let repositories = settings
             .repositories
             .iter()
             .map(|repository| RepositoryPlace {
                 name: repository.name.clone(),
-                path: bongos_work::expand_home(&repository.path),
+                path: bongos_work_engine::worktrees_engine::expand_home(&repository.path),
                 template: repository
                     .worktree_root
                     .clone()

@@ -114,7 +114,7 @@ impl LanesHost for TestHost {
     }
 
     fn claim_waiter(&self, _cx: &App) -> Arc<dyn bongos_project_repo::RetryWaiter> {
-        Arc::new(crate::remote_claims_tests::InstantWaiter::default())
+        Arc::new(crate::test_support::InstantWaiter::default())
     }
 
     fn snapshot_after_job(&self, lane: &LaneId, run: &str, status: RunStatus, _cx: &mut App) {
