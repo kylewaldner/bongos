@@ -15,7 +15,7 @@ use outline_panel::{OutlinePanel, outline_panel_settings::OutlinePanelSettings};
 use project::{Fs, Project, ProjectEntryId, WorktreeId};
 use project_panel::{ProjectPanel, project_panel_settings::ProjectPanelSettings};
 use settings::{DockSide, Settings as _, SettingsStore};
-use workspace::{ModeName, Panel as _, Workspace, dock::PanelEvent};
+use workspace::{ModeName, Panel as _, ShowRule, Workspace, dock::PanelEvent};
 
 actions!(
     project_tree,
@@ -140,6 +140,7 @@ fn register_surfaces(cx: &mut App) {
             size: tree_size,
             constructor: Rc::new(make_project_tree),
             on_active: None,
+            show_rule: ShowRule::Moves,
         },
         cx,
     );
@@ -153,6 +154,7 @@ fn register_surfaces(cx: &mut App) {
             on_active: Some(Rc::new(|panel, active, window, cx| {
                 panel.set_active(active, window, cx)
             })),
+            show_rule: ShowRule::Moves,
         },
         cx,
     );
