@@ -4,6 +4,7 @@
 # first-party and third-party names is in script/bongos/headless-excluded-check.
 bongos
 bongos_work
+bongos_chat
 ui
 editor
 workspace

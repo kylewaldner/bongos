@@ -31,13 +31,11 @@ menu.workspace = true
 paths.workspace = true
 project.workspace = true
 settings.workspace = true
-task.workspace = true
 terminal.workspace = true
 terminal_view.workspace = true
 ui.workspace = true
 util.workspace = true
 uuid.workspace = true
-which.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
@@ -60,7 +58,3 @@ tempfile.workspace = true
 terminal = { workspace = true, features = ["test-support"] }
 terminal_view = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
-
-[target.'cfg(unix)'.dependencies]
-net.workspace = true
-nix = { workspace = true, features = ["socket", "user", "signal"] }

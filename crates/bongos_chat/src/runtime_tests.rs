@@ -1593,3 +1593,22 @@ async fn test_a_cli_without_mcp_config_gets_nothing_from_the_seam(cx: &mut TestA
     let settings = std::fs::read_to_string(dir.join(CLAUDE_SETTINGS_FILE)).unwrap();
     assert!(!settings.contains("permissions"), "{settings}");
 }
+
+#[gpui::test]
+async fn test_runtime_is_installed_as_the_chat_sessions_seam(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    cx.update(|cx| assert!(bongos_chat_engine::sessions::global(cx).is_none()));
+    // A chat record on the test task, not launched.
+    let id = h.request(Agent::Claude, "implement").record.id;
+    wait_for(cx, "the chat in the index", WITHIN * 10, |cx| {
+        h.store.read_with(cx, |store, _| store.find(&id).is_some())
+    })
+    .await;
+    cx.update(|cx| ChatRuntime::set_global(h.runtime.clone(), cx));
+    cx.update(|cx| {
+        let sessions = bongos_chat_engine::sessions::global(cx).expect("the runtime is installed");
+        assert_eq!(sessions.task_id(&id, cx).as_deref(), Some("t1"));
+        assert_eq!(sessions.task_id("no-such-chat", cx), None);
+        assert!(sessions.running_ids(cx).is_empty());
+    });
+}
