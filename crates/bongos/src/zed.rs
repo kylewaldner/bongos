@@ -1686,7 +1686,7 @@ fn open_about_window(cx: &mut App) {
         fn new(cx: &mut Context<Self>) -> Self {
             let release_channel = ReleaseChannel::global(cx);
             let release_channel_name = release_channel.display_name();
-            let full_version: SharedString = bongos_version::version_line().into();
+            let full_version: SharedString = bongos_version::fork_line().into();
 
             let debug = if cfg!(debug_assertions) {
                 "(debug)"
@@ -1694,7 +1694,7 @@ fn open_about_window(cx: &mut App) {
                 ""
             };
             let message: SharedString =
-                format!("{release_channel_name} {} {debug}", bongos_version::VERSION).into();
+                format!("{release_channel_name} {} {debug}", bongos_version::label()).into();
             let commit = AppCommitSha::try_global(cx)
                 .map(|sha| sha.full())
                 .filter(|commit| !commit.is_empty())

@@ -737,7 +737,7 @@ fn run() -> Result<()> {
         if cli::lanes_cli::is_lanes_word(words.first().map(String::as_str)) {
             let app = Detect::detect(None).context("Bundle detection")?;
             let version = release_channel::AppVersion::load(
-                env!("CARGO_PKG_VERSION"),
+                bongos_version::COMMITTED,
                 option_env!("ZED_BUILD_ID"),
                 option_env!("ZED_COMMIT_SHA")
                     .map(|sha| release_channel::AppCommitSha::new(sha.to_string())),
@@ -785,7 +785,8 @@ fn run() -> Result<()> {
     }
 
     if args.version {
-        println!("{}", bongos_version::version_line());
+        println!("{}", bongos_version::version_line("bongos"));
+        println!("{}", bongos_version::fork_line());
         return Ok(());
     }
 
