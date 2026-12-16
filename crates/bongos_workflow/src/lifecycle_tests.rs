@@ -1815,9 +1815,11 @@ mod engine_tests;
 mod env_waits_engine_tests;
 #[path = "gates_tests.rs"]
 mod gates_tests;
+#[path = "views/gates_tests.rs"]
+mod gates_view_tests;
 #[path = "outcomes_tests.rs"]
 mod outcomes_tests;
-#[path = "picker_tests.rs"]
+#[path = "views/picker_tests.rs"]
 mod picker_tests;
 #[path = "questions_engine_tests.rs"]
 mod questions_engine_tests;

@@ -32,7 +32,6 @@ pub mod merge_repos;
 pub mod model_routing;
 pub mod node_status;
 pub mod outcomes;
-pub mod picker;
 pub mod prereq_waits;
 pub mod process;
 pub mod project_sources;
@@ -61,6 +60,7 @@ pub mod summary;
 pub mod task_link;
 pub mod tool_policy;
 mod view_hooks;
+pub mod views;
 pub mod wait_arrival;
 pub mod workflow_tests;
 pub mod worktrees;
@@ -116,6 +116,7 @@ pub use summary::{
     SummaryLine, SummaryLines,
 };
 pub use view_hooks::ViewHooks;
+pub use views::picker;
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
 /// [`WorkflowEngine`]; while it is false nothing is read or written. Call before [`init_palette`].
@@ -154,15 +155,11 @@ fn init_test_job_roots() {
 }
 
 #[cfg(test)]
-mod actions_tests;
-#[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
 mod builtin_run_tests;
 #[cfg(test)]
 mod builtin_wait_tests;
-#[cfg(test)]
-mod commands_tests;
 #[cfg(test)]
 mod definitions_tests;
 #[cfg(test)]
