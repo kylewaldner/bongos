@@ -496,6 +496,6 @@ impl TaskWrites for StoreWrites {
     }
 
     fn merge_is_ship(&self, task: &Task, cx: &App) -> bool {
-        bongos_work::merge_is_ship(task, cx)
+        bongos_work::repositories_engine::merge_is_ship(task, cx)
     }
 }

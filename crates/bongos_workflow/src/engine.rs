@@ -28,7 +28,7 @@ use bongos_chat::{AgentCommand, ChatHealth, Health, HealthState};
 use bongos_project_repo::{
     ActivitySources, CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
 };
-use bongos_work::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
+use bongos_work::registry_engine::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::WORKFLOWS_DIR;
 use bongos_work_model::now;
@@ -459,7 +459,7 @@ impl Global for DecisionObservers {}
 /// The files folders of the open project repositories whose state this process reads as a
 /// client: another process holds their writer, and their runs.
 fn files_held_elsewhere(cx: &App) -> Vec<PathBuf> {
-    bongos_work::OpenProjectRepos::listed(cx)
+    bongos_work::project_repos::OpenProjectRepos::listed(cx)
         .iter()
         .map(|loaded| loaded.repo())
         .filter(|repo| {
