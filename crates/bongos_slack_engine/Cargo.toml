@@ -12,8 +12,21 @@ workspace = true
 path = "src/bongos_slack_engine.rs"
 doctest = false
 
+[features]
+test-support = [
+    "dep:anyhow",
+    "dep:tempfile",
+    "bongos_slack_model/test-support",
+    "gpui/test-support",
+    "settings/test-support",
+]
+
 [dependencies]
+anyhow = { workspace = true, optional = true }
 bongos_slack_model.workspace = true
+bongos_work.workspace = true
+bongos_workflow.workspace = true
+bongos_workflow_model.workspace = true
 chrono.workspace = true
 credentials_provider.workspace = true
 futures.workspace = true
@@ -25,6 +38,7 @@ scheduler.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
+tempfile = { workspace = true, optional = true }
 toml.workspace = true
 url.workspace = true
 zed_credentials_provider.workspace = true
@@ -35,3 +49,4 @@ bongos_slack_model = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

@@ -17,8 +17,8 @@ use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Su
 use language::{Buffer, Capability};
 
 use crate::connection;
-pub use crate::read_data::{ConversationEntry, conversation_entries, picker_entries};
-use crate::read_data::{MAX_USER_LOOKUPS, ask};
+pub use bongos_slack_engine::read_data::{ConversationEntry, conversation_entries, picker_entries};
+use bongos_slack_engine::read_data::{MAX_USER_LOOKUPS, ask};
 use crate::read_view::{
     LoadError, MessageLink, PAGE_SIZE, ReadView, row_of, thread_at, thread_parents,
     thread_transcript_of,

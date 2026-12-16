@@ -25,9 +25,10 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::service::{NOT_CONNECTED_MESSAGE, OFF_MESSAGE, Read};
-use crate::service_tests::{Fixture, set_enabled, setup};
+use crate::test_support::{Fixture, set_enabled, setup};
 use crate::workflow_node::{HostFiles, ProjectOf, SlackNodes, previous_try_warning};
-use crate::{allowed, connection};
+use crate::allowed_list as allowed;
+use crate::connection;
 
 const RUN: &str = "01890a5d-ac96-774b-bcce-b30200000001";
 const PROJECT: &str = "project-1";

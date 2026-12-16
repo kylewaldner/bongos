@@ -23,89 +23,13 @@ use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use gpui::{AsyncApp, TestAppContext};
 
-use crate::allowed;
+use crate::allowed_list as allowed;
+use crate::test_support::{FakeCredentials, TOKEN, auth_info};
 use crate::client::install_client_factory;
 use crate::connection::{
     self, ALLOWED_FILE, CONNECTION_FILE, CREDENTIAL_URL, CREDENTIAL_USER, ConnectError,
     DisconnectError, StoredKind,
 };
-
-pub(crate) const TOKEN: &str = "xoxp-1111-2222-TESTSECRET";
-
-type Local<'a, T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + 'a>>;
-
-#[derive(Default)]
-pub(crate) struct FakeCredentials {
-    pub(crate) entries: Mutex<HashMap<String, (String, Vec<u8>)>>,
-    pub(crate) fail_write: AtomicBool,
-    /// A failing write quotes the secret in its error, as a careless store might.
-    pub(crate) echo_secret: AtomicBool,
-    pub(crate) fail_delete: AtomicBool,
-    pub(crate) reads: AtomicUsize,
-    pub(crate) deletes: AtomicUsize,
-}
-
-impl FakeCredentials {
-    pub(crate) fn secret(&self) -> Option<(String, Vec<u8>)> {
-        self.entries.lock().unwrap().get(CREDENTIAL_URL).cloned()
-    }
-
-    pub(crate) fn store(&self, secret: &str) {
-        self.entries.lock().unwrap().insert(
-            CREDENTIAL_URL.to_string(),
-            (CREDENTIAL_USER.to_string(), secret.as_bytes().to_vec()),
-        );
-    }
-}
-
-impl CredentialsProvider for FakeCredentials {
-    fn read_credentials<'a>(
-        &'a self,
-        url: &'a str,
-        _: &'a AsyncApp,
-    ) -> Local<'a, Option<(String, Vec<u8>)>> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        async move { Ok(self.entries.lock().unwrap().get(url).cloned()) }.boxed_local()
-    }
-
-    fn write_credentials<'a>(
-        &'a self,
-        url: &'a str,
-        username: &'a str,
-        password: &'a [u8],
-        _: &'a AsyncApp,
-    ) -> Local<'a, ()> {
-        async move {
-            if self.fail_write.load(Ordering::SeqCst) {
-                if self.echo_secret.load(Ordering::SeqCst) {
-                    return Err(anyhow!(
-                        "keychain locked for {}",
-                        String::from_utf8_lossy(password)
-                    ));
-                }
-                return Err(anyhow!("keychain locked"));
-            }
-            self.entries
-                .lock()
-                .unwrap()
-                .insert(url.to_string(), (username.to_string(), password.to_vec()));
-            Ok(())
-        }
-        .boxed_local()
-    }
-
-    fn delete_credentials<'a>(&'a self, url: &'a str, _: &'a AsyncApp) -> Local<'a, ()> {
-        self.deletes.fetch_add(1, Ordering::SeqCst);
-        async move {
-            if self.fail_delete.load(Ordering::SeqCst) {
-                return Err(anyhow!("keychain locked"));
-            }
-            self.entries.lock().unwrap().remove(url);
-            Ok(())
-        }
-        .boxed_local()
-    }
-}
 
 /// An `auth.test` that waits for the gate before answering from the fake.
 struct GatedSlack {
@@ -174,17 +98,6 @@ struct Fixture {
 
 fn now() -> DateTime<Utc> {
     DateTime::from_timestamp(1_000_000, 0).unwrap()
-}
-
-pub(crate) fn auth_info(team_id: &str, scopes: &[&str]) -> AuthInfo {
-    AuthInfo {
-        team: "Acme".to_string(),
-        team_id: team_id.to_string(),
-        url: "https://acme.slack.com/".to_string(),
-        user: "kyle".to_string(),
-        user_id: UserId("U0001".to_string()),
-        scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
-    }
 }
 
 /// A temporary home with `home`, `data` and `config` directories; the Slack directory is in
