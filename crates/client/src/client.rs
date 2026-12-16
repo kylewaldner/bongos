@@ -20,7 +20,7 @@ use futures::{
     future::BoxFuture, stream::BoxStream,
 };
 use gpui::{App, AsyncApp, Entity, Global, Task, WeakEntity};
-use http_client::{HttpClient, HttpClientWithUrl, http, read_proxy_from_env};
+use http_client::{HttpClient, HttpClientWithUrl, http};
 use parking_lot::{Mutex, RwLock};
 use postage::watch;
 use proxy::connect_proxy_stream;
@@ -100,39 +100,7 @@ impl Settings for ClientSettings {
     }
 }
 
-#[derive(Deserialize, Default, RegisterSetting)]
-pub struct ProxySettings {
-    pub proxy: Option<String>,
-}
-
-impl ProxySettings {
-    pub fn proxy_url(&self) -> Option<Url> {
-        self.proxy
-            .as_deref()
-            .map(str::trim)
-            .filter(|input| !input.is_empty())
-            .and_then(|input| {
-                input
-                    .parse::<Url>()
-                    .inspect_err(|e| log::error!("Error parsing proxy settings: {}", e))
-                    .ok()
-            })
-            .or_else(read_proxy_from_env)
-    }
-}
-
-impl Settings for ProxySettings {
-    fn from_settings(content: &settings::SettingsContent) -> Self {
-        Self {
-            proxy: content
-                .proxy
-                .as_deref()
-                .map(str::trim)
-                .filter(|proxy| !proxy.is_empty())
-                .map(ToOwned::to_owned),
-        }
-    }
-}
+pub use bongos_net::ProxySettings;
 
 pub type MessageToClientHandler = Box<dyn Fn(&MessageToClient, &mut App) + Send + Sync + 'static>;
 
@@ -1571,6 +1539,24 @@ mod tests {
             ProxySettings::from_settings(&content).proxy.as_deref(),
             Some("http://127.0.0.1:10809")
         );
+    }
+
+    #[test]
+    fn test_proxy_settings_read_the_proxy_key_through_both_paths() {
+        assert_eq!(
+            std::any::TypeId::of::<ProxySettings>(),
+            std::any::TypeId::of::<bongos_net::ProxySettings>()
+        );
+
+        let mut content = SettingsContent::default();
+        content.proxy = Some(" http://127.0.0.1:10809 ".to_owned());
+        let through_client = ProxySettings::from_settings(&content);
+        let through_net = <bongos_net::ProxySettings as Settings>::from_settings(&content);
+        assert_eq!(
+            through_client.proxy.as_deref(),
+            Some("http://127.0.0.1:10809")
+        );
+        assert_eq!(through_net.proxy, through_client.proxy);
     }
 
     #[gpui::test(iterations = 10)]

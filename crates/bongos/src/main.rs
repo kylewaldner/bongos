@@ -1,10 +1,6 @@
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod engine_host;
-#[cfg(test)]
-mod engine_host_tests;
-mod watcher_host;
 mod zed;
 
 #[cfg(test)]
@@ -192,6 +188,10 @@ static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
+    bongos_engine_start::set_build_identity(
+        option_env!("ZED_BUILD_ID"),
+        option_env!("ZED_COMMIT_SHA"),
+    );
 
     // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
     // exits, before any settings, store or UI, because the agent CLI starts it for every call.
@@ -215,38 +215,11 @@ fn main() {
         return;
     }
 
-    // `bongos --chat-report <mode> ...` is a chat hook's reporter: it sends one report over the
-    // chat channel and exits 0, before any settings, logging, database or UI work.
-    #[cfg(not(target_os = "windows"))]
-    if let Some(words) = &args.chat_report {
-        if let Some((mode, rest)) = words.split_first() {
-            bongos_chat_model::channel::client::main(mode, rest);
-        }
-        process::exit(0);
-    }
-
-    // `bongos --slack <op> ...` is a chat agent's Slack bridge: it sends one request over the chat
-    // channel, prints the reply and exits, before any settings, logging, database or UI work.
-    #[cfg(not(target_os = "windows"))]
-    if let Some(words) = &args.slack {
-        process::exit(slack_bridge(words));
-    }
-
-    // `bongos --mcp-bridge` relays an agent's MCP stdio to the IDE's MCP socket, before any
-    // settings, logging, database or UI work.
-    #[cfg(not(target_os = "windows"))]
-    if args.mcp_bridge {
-        let data_dir_override =
-            bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
-        let custom = data_dir_override.is_some();
-        if let Some(dir) = &data_dir_override {
-            paths::set_custom_data_dir(dir);
-        }
-        process::exit(bongos_mcp_model::bridge::main(
-            paths::data_dir().clone(),
-            custom,
-        ));
-    }
+    // The re-entry modes: `--chat-report`, `--slack` and `--mcp-bridge` (before any settings,
+    // logging, database or UI work) and `--engine-host`, which never opens a window and is not
+    // the app's single instance. The engine host runs here, ahead of `--printenv` and the other
+    // early exits below, which keep the start for the app when they are given.
+    bongos_engine_start::reentry::run_if_invoked();
 
     #[cfg(target_os = "windows")]
     if args.record_etw_trace {
@@ -331,32 +304,8 @@ fn main() {
         return;
     }
 
-    // The engine host never opens a window and is not the app's single instance.
-    if let Some(project_id) = args.engine_host.clone() {
-        let project_id = match (project_id, args.checkout.clone()) {
-            (None, Some(checkout)) => engine_host::run_checkout(checkout, custom_data_dir),
-            (Some(project_id), None) => project_id,
-            (Some(_), Some(_)) => {
-                eprintln!("bongos engine host: give a project id or --checkout, not both");
-                process::exit(2);
-            }
-            (None, None) => {
-                eprintln!("bongos engine host: --engine-host needs a project id or --checkout");
-                process::exit(2);
-            }
-        };
-        let mode = match args.read.clone() {
-            Some(words) => engine_host::Mode::Read(words),
-            None if args.probe => engine_host::Mode::Probe,
-            None => engine_host::Mode::Host,
-        };
-        engine_host::run(project_id, mode, custom_data_dir);
-    }
-
     // The watcher host never opens a window either, and runs beside the app.
-    if let Some(project_id) = args.watcher_host.clone() {
-        watcher_host::run(project_id);
-    }
+    bongos_engine_start::reentry::run_watcher_host_if_invoked();
 
     if args.system_specs {
         let system_specs = system_specs::SystemSpecs::new_stateless(
@@ -370,7 +319,7 @@ fn main() {
         return;
     }
 
-    let file_errors = init_paths();
+    let file_errors = bongos_engine_start::init_paths();
     if !file_errors.is_empty() {
         files_not_created_on_launch(file_errors);
         return;
@@ -561,8 +510,8 @@ fn main() {
         handle_keymap_file_changes(user_keymap_file_rx, user_keymap_watcher, cx);
 
         let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
-        let http =
-            engine_host::guarded_http_client(&user_agent, cx).expect("could not start HTTP client");
+        let http = bongos_engine_start::engine_host::guarded_http_client(&user_agent, cx)
+            .expect("could not start HTTP client");
         cx.set_http_client(http);
 
         <dyn Fs>::set_global(fs.clone(), cx);
@@ -1708,26 +1657,6 @@ pub(crate) async fn restorable_workspace_locations(
     }
 }
 
-fn init_paths() -> HashMap<io::ErrorKind, Vec<&'static Path>> {
-    [
-        paths::config_dir(),
-        paths::extensions_dir(),
-        paths::languages_dir(),
-        paths::debug_adapters_dir(),
-        paths::database_dir(),
-        paths::logs_dir(),
-        paths::temp_dir(),
-        paths::hang_traces_dir(),
-    ]
-    .into_iter()
-    .fold(HashMap::default(), |mut errors, path| {
-        if let Err(e) = std::fs::create_dir_all(path) {
-            errors.entry(e.kind()).or_insert_with(Vec::new).push(path);
-        }
-        errors
-    })
-}
-
 pub(crate) static FORCE_CLI_MODE: LazyLock<bool> = LazyLock::new(|| {
     let env_var = std::env::var(FORCE_CLI_MODE_ENV_VAR_NAME).ok().is_some();
     unsafe { std::env::remove_var(FORCE_CLI_MODE_ENV_VAR_NAME) };
@@ -1748,40 +1677,6 @@ fn chat_channel_config() -> bongos_chat::ChannelConfig {
         }
     };
     bongos_chat::ChannelConfig { reporter }
-}
-
-/// `bongos --slack <op> ...`: sends the operation to the bongos that runs this chat, prints the
-/// answer and returns the exit status.
-#[cfg(not(target_os = "windows"))]
-fn slack_bridge(words: &[String]) -> i32 {
-    use bongos_chat_model::channel::report::ReplyError;
-    use bongos_chat_model::channel::request::{self, REPLY_WAIT, SendError};
-    use bongos_slack::model::bridge;
-
-    let (output, status) =
-        bridge::run_client(words, &|path| std::fs::read_to_string(path), &|body| {
-            request::send(
-                &|name| std::env::var(name).ok(),
-                bridge::KIND,
-                body,
-                REPLY_WAIT,
-            )
-            .map_err(|error| match error {
-                SendError::NoChannel => {
-                    "Not in a bongos chat: the chat channel is not in the environment".to_string()
-                }
-                SendError::Refused(ReplyError::UnknownRequest) => {
-                    "Slack is off in this bongos (slack.enabled)".to_string()
-                }
-                error => format!("Could not reach bongos: {error}"),
-            })
-        });
-    if status == 0 {
-        println!("{output}");
-    } else {
-        eprintln!("{output}");
-    }
-    status
 }
 
 /// How chat agents run the Slack bridge: this executable, then `--slack`.

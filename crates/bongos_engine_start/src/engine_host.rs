@@ -17,6 +17,7 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::{process, rc::Rc, sync::Arc};
 
 use anyhow::anyhow;
@@ -29,12 +30,12 @@ use bongos_engine_host::{
     host_log_path, take_host_writer,
 };
 use bongos_lanes::LanesSettings;
+use bongos_net::ProxySettings;
 use bongos_project_repo::{
     AuthoritySettings, ClientKind, Git, Location, RepositoryLocations, StateApplyHooks, StateStore,
     StateWriter,
 };
 use bongos_work::{OpenedProject, ProjectOpening};
-use client::ProxySettings;
 use fs::{Fs, RealFs};
 use gpui::{App, Task, UpdateGlobal as _};
 use gpui_tokio::Tokio;
@@ -44,6 +45,13 @@ use release_channel::{AppCommitSha, AppVersion};
 use reqwest_client::ReqwestClient;
 use settings::{Settings, SettingsStore};
 use util::rotating_log::RotatingLogFile;
+
+/// The name of the program that runs the engine host, as its messages name it.
+static PROGRAM: OnceLock<String> = OnceLock::new();
+
+fn program() -> &'static str {
+    PROGRAM.get().map_or("bongos", String::as_str)
+}
 
 /// The message naming the first setting the engine host needs that is off.
 fn first_setting_off(cx: &App) -> Option<&'static str> {
@@ -92,7 +100,7 @@ impl Exit {
     fn new(code: i32, message: impl std::fmt::Display) -> Self {
         Self {
             code,
-            message: format!("bongos engine host: {message}"),
+            message: format!("{} engine host: {message}", program()),
         }
     }
 
@@ -141,10 +149,7 @@ pub(crate) fn apply_user_settings(text: &str, path: &Path, cx: &mut App) -> Resu
 /// The application's HTTP client, as every bongos process builds it: reqwest with the `proxy`
 /// setting (else the environment's proxy) and `user_agent`, behind the guard that refuses Zed's
 /// hosts. Needs the Tokio runtime ([`gpui_tokio::init`]) and the settings.
-pub(crate) fn guarded_http_client(
-    user_agent: &str,
-    cx: &mut App,
-) -> anyhow::Result<Arc<dyn HttpClient>> {
+pub fn guarded_http_client(user_agent: &str, cx: &mut App) -> anyhow::Result<Arc<dyn HttpClient>> {
     let proxy_url = ProxySettings::get_global(cx).proxy_url();
     let http = {
         let _guard = Tokio::handle(cx).enter();
@@ -190,19 +195,25 @@ pub(crate) fn start(
     }
 }
 
+/// The version of this process: the committed version, so a host and a client built together
+/// agree on it.
+pub(crate) fn process_version() -> semver::Version {
+    let (build_id, commit_sha) = crate::build_identity();
+    AppVersion::load(
+        bongos_version::COMMITTED,
+        build_id,
+        commit_sha.map(|commit_sha| AppCommitSha::new(commit_sha.to_string())),
+    )
+}
+
 /// The paths and the version, before the headless app is made.
-fn init_process() -> semver::Version {
+fn init_process(program_name: &str) -> semver::Version {
+    PROGRAM.get_or_init(|| program_name.to_string());
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
         fail(1, format!("cannot create directories: {file_errors:?}"));
     }
-    let app_commit_sha =
-        option_env!("ZED_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));
-    AppVersion::load(
-        bongos_version::COMMITTED,
-        option_env!("ZED_BUILD_ID"),
-        app_commit_sha,
-    )
+    process_version()
 }
 
 /// Initializes the parts of the app the engine needs. `locations` is the record of project
@@ -266,9 +277,9 @@ fn exit_checkout(exit: CheckoutExit) -> ! {
 /// checkout at `checkout` and never returns. The checkout's `main` says the project's authority;
 /// what it lacks ends the process with [`checkout::NOT_READY_EXIT_CODE`] before any work is
 /// taken (see [`bongos_engine_host::checkout`]). `custom_data_dir` says the data directory was
-/// given with `--user-data-dir`.
-pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
-    let app_version = init_process();
+/// given with `--user-data-dir`. `program_name` is how the messages name the program.
+pub fn run_checkout(program_name: &str, checkout: PathBuf, custom_data_dir: bool) -> ! {
+    let app_version = init_process(program_name);
     let git = match Git::locate() {
         Ok(git) => git,
         Err(error) => fail(1, error),
@@ -309,9 +320,10 @@ pub fn run_checkout(checkout: PathBuf, custom_data_dir: bool) -> ! {
 }
 
 /// Starts the engine host for `project_id` and never returns. `custom_data_dir` says the data
-/// directory was given with `--user-data-dir`.
-pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
-    let app_version = init_process();
+/// directory was given with `--user-data-dir`. `program_name` is how the messages name the
+/// program.
+pub fn run(program_name: &str, project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
+    let app_version = init_process(program_name);
     let app = gpui_platform::headless();
     let app_db = db::AppDatabase::new();
     let fs = Arc::new(RealFs::new(None, app.background_executor()));
@@ -383,7 +395,7 @@ fn read(
     if !ReadModes::is_registered(name, cx) {
         return Err(Exit {
             code: 2,
-            message: format!("bongos: no read mode {name} is registered"),
+            message: format!("{}: no read mode {name} is registered", program()),
         });
     }
     let location = find_location(project_id, locations)?;
