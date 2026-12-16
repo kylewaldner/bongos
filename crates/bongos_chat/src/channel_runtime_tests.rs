@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use bongos_chat_engine::channel_test_support::{OK, exchange, inputs, refused, temp};
 use bongos_chat_model::channel::report::{
     self, AgentName, ChatId, Detail, Event, Report, SessionId, SessionSource, Token,
 };
@@ -20,7 +21,6 @@ use settings::{ChatAgentContent, SettingsStore};
 use tempfile::TempDir;
 
 use crate::channel_server::ChannelServer;
-use crate::channel_server_tests::{OK, exchange, inputs, refused, temp};
 use crate::runtime_tests::{
     Harness, STARTUP, WITHIN, active_writes, age_record, fixture, harness, record_active, wait_for,
     write,

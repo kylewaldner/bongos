@@ -106,11 +106,8 @@ pub fn set_context_extension(ext: impl ContextExtension + 'static, cx: &mut App)
 
 /// The installed extensions' sections for a launch, one per line break in registration order;
 /// `None` when there is none.
-pub(crate) fn extension_section(
-    chat_type: &str,
-    task_id: Option<&str>,
-    cx: &App,
-) -> Option<String> {
+#[doc(hidden)]
+pub fn extension_section(chat_type: &str, task_id: Option<&str>, cx: &App) -> Option<String> {
     let extensions: Vec<_> = cx
         .try_global::<GlobalContextExtensions>()?
         .0
@@ -208,7 +205,8 @@ pub fn has_launch_extras(cx: &App) -> bool {
 
 /// What the seam adds to a launch of `info`, or `None` when no seam is installed, the CLI takes no
 /// `--mcp-config`, or the seam says no (logged).
-pub(crate) fn launch_extras(
+#[doc(hidden)]
+pub fn launch_extras(
     info: &ChatLaunchInfo,
     caps: &Capabilities,
     cx: &mut App,
@@ -280,7 +278,8 @@ impl fmt::Display for LaunchError {
 impl std::error::Error for LaunchError {}
 
 /// A launch rendered in memory: the files to write and the command line to run.
-pub(crate) struct Prepared {
+#[doc(hidden)]
+pub struct Prepared {
     pub agent: Agent,
     /// The request's record with the session id the launch gives it.
     pub record: ChatRecord,
@@ -303,8 +302,9 @@ fn valid_id(id: &str) -> bool {
 
 /// Renders the launch of `request` under `runtime_root` (the chats runtime directory) for an agent
 /// run as `command` with `caps`. `home` is where `~/.bongos` is.
-#[cfg(test)]
-pub(crate) fn prepare(
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn prepare(
     request: &LaunchRequest,
     runtime_root: &Path,
     home: &Path,
@@ -317,7 +317,8 @@ pub(crate) fn prepare(
 /// [`prepare`] with the chat channel `channel`: its hooks go into the settings file and the
 /// adapter puts its socket, chat id and token in the environment. `None`, or a CLI that cannot take
 /// the settings file, gives today's launch.
-pub(crate) fn prepare_with_channel(
+#[doc(hidden)]
+pub fn prepare_with_channel(
     request: &LaunchRequest,
     runtime_root: &Path,
     home: &Path,
@@ -463,7 +464,8 @@ fn plugin_files(resolved: &ResolvedType) -> Vec<(PathBuf, String)> {
 /// Writes `files` into `dir`, a directory under `runtime_root`, replacing whatever an earlier
 /// launch left there. `runtime_root`, `dir` and every directory below it are `0700`; the files
 /// are `0600`.
-pub(crate) fn write_runtime_dir(
+#[doc(hidden)]
+pub fn write_runtime_dir(
     runtime_root: &Path,
     dir: &Path,
     files: &[(PathBuf, String)],
@@ -575,7 +577,8 @@ fn set_private(_path: &Path, _mode: u32) -> io::Result<()> {
 
 /// The terminal task that runs `program` (the CLI found on the terminal environment's `PATH`) as
 /// `spec` says. `base_env` is the terminal environment; the launch's own variables win over it.
-pub(crate) fn spawn_in_terminal(
+#[doc(hidden)]
+pub fn spawn_in_terminal(
     chat_id: &str,
     label: String,
     program: &Path,
