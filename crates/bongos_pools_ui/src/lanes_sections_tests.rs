@@ -20,7 +20,7 @@ use gpui::{
     Styled as _, TestAppContext, Window, div,
 };
 
-use crate::lanes_sections::{FactsSection, target_command};
+use crate::lanes_sections::FactsSection;
 use bongos_pools::Zone;
 use bongos_pools::lanes_sections::{
     POOLS_CONTEXT, PoolsViewSource, Row, SummaryPart, Target, ViewFacts, duration_text, guard_text,
