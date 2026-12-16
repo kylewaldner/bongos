@@ -280,6 +280,9 @@ pub mod work {
             AddRepository,
             /// Opens the Work panel, or closes it when it already has focus.
             TogglePanel,
+            /// Shows the Work view in a window on the left; with buffers off, opens the Work
+            /// panel or closes it when it already has focus.
+            Show,
             /// In the Work panel, goes up one level (to the group the shown tasks are in).
             Up,
             /// In the Work panel, expands the selected row to show its todos and artifacts, or

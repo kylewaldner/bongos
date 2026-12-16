@@ -42,6 +42,7 @@ mod start_hooks;
 mod status;
 mod store;
 mod structure;
+mod surface;
 mod text_views;
 mod verify_commands;
 mod view;
@@ -276,6 +277,8 @@ mod seam_tests;
 mod store_tests;
 #[cfg(test)]
 mod structure_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod top_level_tests;
 #[cfg(test)]
