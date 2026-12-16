@@ -166,20 +166,31 @@ async fn test_directory_environment_waits_for_shell_environment(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn test_directory_environment_waiting_then_off_never_captures(cx: &mut TestAppContext) {
+async fn test_directory_environment_ready_then_waiting_never_captures(cx: &mut TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
     set_settings(&[], "shell_hook", cx);
     let dir = tempfile::tempdir().unwrap();
     let global = cx.update(|cx| {
-        ShellEnvironment::for_test(state(1, EnvStatus::Waiting, &[], Env::default()), cx)
+        ShellEnvironment::for_test(state(1, EnvStatus::Ready, &[], Env::default()), cx)
     });
     let (probes, fakes) = probes(Ok(env(&[("PATH", "")])), HashMap::default());
     let environment = local_environment(probes, cx);
 
+    // The wait future was already resolved when the call spawned; the task then reads Waiting.
     let call = directory_environment(&environment, dir.path(), cx);
     global.update(cx, |global, cx| {
-        global.set_state(state(2, EnvStatus::Off, &[], env(&[("BASE", "1")])), cx)
+        global.set_state(state(2, EnvStatus::Waiting, &[], Env::default()), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fakes.captures.load(Ordering::SeqCst),
+        0,
+        "the shell ran while waiting"
+    );
+
+    global.update(cx, |global, cx| {
+        global.set_state(state(3, EnvStatus::Off, &[], env(&[("BASE", "1")])), cx)
     });
     let result = call.await.unwrap();
     assert_eq!(
