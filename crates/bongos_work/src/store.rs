@@ -49,22 +49,23 @@ use parking_lot::Mutex;
 use settings::{Settings as _, SettingsStore};
 use util::ResultExt as _;
 
-use crate::changes::ChangedCount;
+use crate::changes_engine::ChangedCount;
+use crate::engine::KVP_NAMESPACE;
 use crate::overview::{self, Inputs, RepositoryRow};
-use crate::rebase::{RebaseChecks, RebaseState};
+use crate::rebase_engine::{RebaseChecks, RebaseState};
 use crate::ref_watch::{GitDirInfo, RefWatches};
-use crate::registry::{DoneHoldRefreshers, DoneHolds};
+use crate::registry_engine::{DoneHoldRefreshers, DoneHolds};
 use crate::seams::{DefinitionWriter, DefinitionWriters, ProjectSources, WriteOutcome};
 use crate::settings::Repository;
 use crate::worktrees::Layout;
 use crate::{WorkDirs, WorkSettings};
 
 /// How long the watcher gathers events before delivering them.
-/// The key value store key (in [`crate::KVP_NAMESPACE`]) set once the notice about worktrees
+/// The key value store key (in [`KVP_NAMESPACE`]) set once the notice about worktrees
 /// left under the old `.bongos-worktrees` directories is dismissed.
 pub const OLD_WORKTREE_NOTICE_KEY: &str = "old_worktree_notice_dismissed";
 
-/// The key value store key (in [`crate::KVP_NAMESPACE`]) set once the notice explaining the
+/// The key value store key (in [`KVP_NAMESPACE`]) set once the notice explaining the
 /// conversion of old-format projects was shown.
 pub const CONVERSION_NOTICE_KEY: &str = "conversion_notice_shown";
 
@@ -262,7 +263,7 @@ fn read_notice_dismissed(cx: &gpui::App) -> bool {
 
 fn read_kvp_flag(key: &str, cx: &gpui::App) -> bool {
     KeyValueStore::global(cx)
-        .scoped(crate::KVP_NAMESPACE)
+        .scoped(KVP_NAMESPACE)
         .read(key)
         .log_err()
         .flatten()
@@ -428,7 +429,7 @@ impl WorkStore {
         self.old_worktree_notice_dismissed = true;
         let db = KeyValueStore::global(cx);
         db::write_and_log(cx, move || async move {
-            db.scoped(crate::KVP_NAMESPACE)
+            db.scoped(KVP_NAMESPACE)
                 .write(OLD_WORKTREE_NOTICE_KEY.to_string(), "true".to_string())
                 .await
         });
@@ -498,7 +499,7 @@ impl WorkStore {
         self.explaining_conversion = true;
         let db = KeyValueStore::global(cx);
         db::write_and_log(cx, move || async move {
-            db.scoped(crate::KVP_NAMESPACE)
+            db.scoped(KVP_NAMESPACE)
                 .write(CONVERSION_NOTICE_KEY.to_string(), "true".to_string())
                 .await
         });
