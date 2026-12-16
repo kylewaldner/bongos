@@ -12,8 +12,6 @@ mod actions;
 pub mod allowed;
 pub mod allowed_list;
 pub mod bridge_handler;
-pub mod client;
-pub mod connection;
 pub mod dump;
 pub mod message_link;
 pub mod post;
@@ -21,8 +19,6 @@ pub mod read_buffer;
 mod read_commands;
 pub mod read_data;
 pub mod read_view;
-pub mod service;
-mod settings;
 pub mod status_item;
 pub mod token_prompt;
 pub mod workflow_node;
@@ -34,9 +30,10 @@ use gpui::App;
 use workspace::Workspace;
 
 pub use actions::{action_types, init_palette, register, slack};
+pub use bongos_slack_engine::{
+    SlackError, SlackService, SlackSettings, SlackState, client, connection, service, settings,
+};
 pub use bongos_slack_model as model;
-pub use service::{SlackError, SlackService, SlackState};
-pub use settings::SlackSettings;
 pub use status_item::SlackStatusItem;
 
 /// Registers the `slack` settings, reads the connection state from `connection.toml` (the
@@ -86,8 +83,6 @@ mod actions_tests;
 mod allowed_tests;
 #[cfg(test)]
 mod bridge_handler_tests;
-#[cfg(test)]
-mod client_tests;
 #[cfg(test)]
 mod connection_tests;
 #[cfg(test)]
