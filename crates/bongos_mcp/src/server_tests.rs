@@ -14,7 +14,7 @@ use ::fs::RealFs;
 use bongos_chat_engine::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
 use bongos_chat_model::Agent;
 use bongos_mcp_model::{
-    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, host_socket_file_name,
+    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, TOOLS, host_socket_file_name,
     socket_file_name,
 };
 use bongos_work::{WorkDirs, WorkSettings, WorkStore, WorkStoreEvent};
@@ -878,6 +878,35 @@ async fn server_seams_render_configs_and_attribute_writes(cx: &mut TestAppContex
     assert_eq!(step_author.name, "ship");
     assert_eq!(step_author.run.as_deref(), Some("run-7"));
     assert_eq!(step_author.step.as_deref(), Some("work#1"));
+}
+
+#[gpui::test]
+async fn headless_server_socket_serves_the_tool_list(cx: &mut TestAppContext) {
+    // The engine host's server, built from this crate alone (no UI crate): a node of a run
+    // connects to the socket and lists the tools.
+    let env = Env::new(cx, true, true).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
+    let output = env.launch_node(cx, "run-1", "t-1").unwrap();
+    let (socket, token) = reach(&output.config);
+    let reply = off_thread(move || {
+        let mut client = Client::connect(&socket, &token, false).unwrap();
+        client.initialize();
+        client.request("tools/list", json!({}))
+    })
+    .await;
+    let names: Vec<&str> = reply["result"]["tools"]
+        .as_array()
+        .expect("a tool list")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"report_outcome"), "{reply}");
+    assert!(
+        names.len() >= 2 && names.iter().all(|name| TOOLS.iter().any(|spec| spec.name == *name)),
+        "{reply}"
+    );
+    drop(output);
 }
 
 #[gpui::test]
