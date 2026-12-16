@@ -288,20 +288,6 @@ fn the_start_command_replies_that_a_refused_run_waits(cx: &mut TestAppContext) {
     assert_eq!(message, waiting_line(&run));
 }
 
-#[gpui::test]
-fn the_start_toast_says_how_the_start_settled(_cx: &mut TestAppContext) {
-    use crate::views::picker::start_toast;
-    assert_eq!(
-        start_toast(Ok(StartOutcome::Started)),
-        "Workflow run started"
-    );
-    assert_eq!(
-        start_toast(Ok(StartOutcome::Waiting(waiting_line("r1")))),
-        waiting_line("r1")
-    );
-    assert_eq!(start_toast(Err("refused".to_string())), "refused");
-}
-
 /// An admission that records every key it was asked to admit.
 #[derive(Clone, Default)]
 struct Recording {

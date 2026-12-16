@@ -1,6 +1,6 @@
 //! Tests of the run view: what it shows of a run (and never of the worktree), the list and graph
-//! toggle, and the approve of a gate card. A child of the lifecycle tests, so it shares their
-//! world, definitions and scripted runner.
+//! toggle, and the approve of a gate card. A child of the view tests, so it shares the engine's
+//! test world, definitions and scripted runner.
 
 use std::sync::Arc;
 
@@ -9,69 +9,14 @@ use chrono::{DateTime, Duration, Utc};
 use gpui::{AppContext as _, Entity};
 
 use super::*;
-use crate::lifecycle::NOTHING_TO_ANSWER;
-use crate::run_view::{
+use crate::run_view::RunView;
+use bongos_workflow::lifecycle::NOTHING_TO_ANSWER;
+use bongos_workflow::run_view::{
     ALLOW_UNSANDBOXED_LABEL, Mode, STOP_LABEL, Snapshot, UNSANDBOXED_NOTE, dump, try_dir,
 };
-use crate::views::run_view::RunView;
+pub(super) use bongos_workflow::test_world::run_view::{engine_of, start, world};
 
 const MARKER: &str = "WORKTREE-MARKER-9f3a1";
-
-const GATED: &str = r#"
-schema = 1
-name = "gated"
-start = "work"
-
-[nodes.work]
-kind = "agent"
-prompt = "work.md"
-gate = { when = "before", question = "Go ahead?" }
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-pub(super) fn world() -> World {
-    let world = World::new();
-    write_definition(world.profile(), "gated", GATED);
-    world
-}
-
-pub(super) fn engine_of(world: &World, cx: &mut TestAppContext) -> WorkflowEngine {
-    cx.update(|cx| {
-        let store = SettingsStore::test(cx);
-        cx.set_global(store);
-        WorkflowsSettings::register(cx);
-    });
-    let worktrees = DirWorktrees {
-        root: world.root.join("runs"),
-        error: world.worktree_error.clone(),
-    };
-    let lifecycle = Lifecycle::new(
-        Box::new(FakeRunner::new()) as EngineRunner,
-        Box::new(worktrees),
-        world.settings(),
-    );
-    WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle)
-}
-
-pub(super) fn start(
-    engine: &WorkflowEngine,
-    world: &World,
-    workflow: &str,
-    cx: &mut TestAppContext,
-) -> String {
-    let run = cx
-        .update(|cx| engine.start_in(with_workflow(workflow), &world.tree, cx))
-        .unwrap();
-    for _ in 0..4 {
-        engine.lifecycle().tick();
-        cx.update(|cx| engine.publish(cx));
-    }
-    run
-}
 
 fn view(engine: &WorkflowEngine, run: &str, cx: &mut TestAppContext) -> Entity<RunView> {
     let engine = engine.clone();
@@ -168,7 +113,8 @@ fn the_dump_writes_the_text_of_the_view(cx: &mut TestAppContext) {
     let engine = engine_of(&world, cx);
     let run = start(&engine, &world, "two", cx);
     let data =
-        crate::run_view::RunData::of(&engine, &run, Limits::default().session_limit()).unwrap();
+        bongos_workflow::run_view::RunData::of(&engine, &run, Limits::default().session_limit())
+            .unwrap();
     let text = Snapshot::build(&data, None).text(Mode::List);
     let path = dump(&world.root.join("logs"), &text).unwrap();
     assert!(path.ends_with("workflow-run-view.txt"));
@@ -179,11 +125,20 @@ fn the_dump_writes_the_text_of_the_view(cx: &mut TestAppContext) {
 fn focusing_a_task_shows_its_active_run_only(cx: &mut TestAppContext) {
     let world = world();
     let engine = engine_of(&world, cx);
-    assert_eq!(crate::run_view::run_to_show(&engine, Some(LEAF)), None);
-    assert_eq!(crate::run_view::run_to_show(&engine, None), None);
+    assert_eq!(
+        bongos_workflow::run_view::run_to_show(&engine, Some(LEAF)),
+        None
+    );
+    assert_eq!(bongos_workflow::run_view::run_to_show(&engine, None), None);
     let run = start(&engine, &world, "gated", cx);
-    assert_eq!(crate::run_view::run_to_show(&engine, Some(LEAF)), Some(run));
-    assert_eq!(crate::run_view::run_to_show(&engine, Some("other")), None);
+    assert_eq!(
+        bongos_workflow::run_view::run_to_show(&engine, Some(LEAF)),
+        Some(run)
+    );
+    assert_eq!(
+        bongos_workflow::run_view::run_to_show(&engine, Some("other")),
+        None
+    );
 }
 
 const CHECKED: &str = r#"
@@ -209,15 +164,15 @@ kind = "failure"
 /// Answers one line for every key it is asked about, and remembers what it was asked.
 struct FixedStatus(std::rc::Rc<std::cell::RefCell<Vec<(String, NodeKey)>>>);
 
-impl crate::node_status::NodeStatusSource for FixedStatus {
+impl bongos_workflow::node_status::NodeStatusSource for FixedStatus {
     fn status(
         &self,
         run_id: &str,
         key: &NodeKey,
         _: &gpui::App,
-    ) -> Option<crate::node_status::NodeStatus> {
+    ) -> Option<bongos_workflow::node_status::NodeStatus> {
         self.0.borrow_mut().push((run_id.to_string(), key.clone()));
-        Some(crate::node_status::NodeStatus {
+        Some(bongos_workflow::node_status::NodeStatus {
             line: "tests: running part 2 of 3, 1 kept".to_string(),
             detail: Some("tests: waited 4m for test-slots".to_string()),
         })
@@ -231,7 +186,7 @@ fn a_running_node_shows_the_line_of_its_status_source(cx: &mut TestAppContext) {
     let engine = engine_of(&world, cx);
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     cx.update(|cx| {
-        crate::node_status::NodeStatusSources::register(
+        bongos_workflow::node_status::NodeStatusSources::register(
             "checks",
             std::rc::Rc::new(FixedStatus(asked.clone())),
             cx,
@@ -298,7 +253,7 @@ kind = "success"
         },
         Event::Halted,
     ]);
-    let data = crate::run_view::RunData {
+    let data = bongos_workflow::run_view::RunData {
         run: "run".to_string(),
         workflow: "single".to_string(),
         layer: "user".to_string(),
@@ -327,11 +282,11 @@ kind = "success"
 // Cancelling a built-in's start gate from the run view, `workflow: cancel gate` and the verb a
 // writer runs for another process.
 
-use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
-use crate::commands::{GATE_CANCELLED, NO_START_GATE};
-use crate::lifecycle::PERSON_ONLY_REFUSAL;
-use crate::remote::{WorkflowPayload, WorkflowVerb, execute};
-use crate::runtime::Finish;
+use bongos_workflow::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
+use bongos_workflow::commands::{GATE_CANCELLED, NO_START_GATE};
+use bongos_workflow::lifecycle::PERSON_ONLY_REFUSAL;
+use bongos_workflow::remote::{WorkflowPayload, WorkflowVerb, execute};
+use bongos_workflow::runtime::Finish;
 use bongos_workflow_model::FailureReason;
 use bongos_workflow_model::record::EndState;
 use gpui::BorrowAppContext as _;
@@ -506,7 +461,7 @@ fn the_cancel_gate_verb_is_refused_for_a_peer_without_a_person_and_runs_for_a_wi
 
 #[gpui::test]
 async fn workflow_cancel_gate_in_a_run_view_cancels_its_start_gate(cx: &mut TestAppContext) {
-    let (workspace, _, cx) = crate::views::actions_tests::workspace_with_actions(cx).await;
+    let (workspace, _, cx) = crate::actions_tests::workspace_with_actions(cx).await;
     cx.update(|_, cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
@@ -520,19 +475,14 @@ async fn workflow_cancel_gate_in_a_run_view_cancels_its_start_gate(cx: &mut Test
     cx.update(|_, cx| cx.set_global(engine.clone()));
     let run = start(&engine, &world, "asking", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        crate::views::run_view::show(engine.clone(), run.clone(), workspace, window, cx)
+        crate::run_view::show(engine.clone(), run.clone(), workspace, window, cx)
     });
     cx.run_until_parked();
 
     let action = cx.update(|_, cx| cx.build_action("workflow::CancelGate", None).unwrap());
     cx.update(|window, cx| window.dispatch_action(action, cx));
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        assert_eq!(
-            cx.global::<crate::views::actions::LastToast>().0,
-            GATE_CANCELLED
-        )
-    });
+    cx.update(|_, cx| assert_eq!(cx.global::<crate::actions::LastToast>().0, GATE_CANCELLED));
     tick(&engine, cx);
     assert_cancelled(&engine, &run, &node);
 
@@ -540,12 +490,7 @@ async fn workflow_cancel_gate_in_a_run_view_cancels_its_start_gate(cx: &mut Test
     let action = cx.update(|_, cx| cx.build_action("workflow::CancelGate", None).unwrap());
     cx.update(|window, cx| window.dispatch_action(action, cx));
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        assert_eq!(
-            cx.global::<crate::views::actions::LastToast>().0,
-            NO_START_GATE
-        )
-    });
+    cx.update(|_, cx| assert_eq!(cx.global::<crate::actions::LastToast>().0, NO_START_GATE));
 }
 
 /// One program node.
@@ -584,7 +529,7 @@ fn asked_run(cx: &mut TestAppContext) -> (WorkflowEngine, String, Entity<RunView
         cx.set_global(store);
         WorkflowsSettings::register(cx);
         // An unattended run is refused rather than asked, so the project default is off here.
-        crate::ProjectUnattended::set(|_, _| false, cx);
+        bongos_workflow::ProjectUnattended::set(|_, _| false, cx);
     });
     let mut runner = FakeRunner::new();
     runner.no_sandbox.insert("lint".to_string());
@@ -671,8 +616,8 @@ fn history_rows_show_the_time_of_the_fake_clock(cx: &mut TestAppContext) {
         .unwrap();
     let expected = format!(
         "sandbox answer: allowed to run without a sandbox by {} at {}",
-        crate::lifecycle::BY_PERSON,
-        crate::consent::rfc3339(fake_now())
+        bongos_workflow::lifecycle::BY_PERSON,
+        bongos_workflow::consent::rfc3339(fake_now())
     );
     let text = cx.update(|cx| view.read(cx).text());
     assert!(text.contains(&expected), "{text}");
@@ -716,7 +661,7 @@ kind = "success"
         .map(|event| serde_json::to_string(event).unwrap())
         .map(|line| serde_json::from_str::<Event>(&line).unwrap())
         .collect::<Vec<_>>();
-    let data = crate::run_view::RunData {
+    let data = bongos_workflow::run_view::RunData {
         run: "run".to_string(),
         workflow: "single".to_string(),
         layer: "user".to_string(),
@@ -780,7 +725,7 @@ kind = "success"
         .map(|event| serde_json::to_string(event).unwrap())
         .map(|line| serde_json::from_str::<Event>(&line).unwrap())
         .collect::<Vec<_>>();
-    let data = crate::run_view::RunData {
+    let data = bongos_workflow::run_view::RunData {
         run: "run".to_string(),
         workflow: "single".to_string(),
         layer: "user".to_string(),
@@ -804,7 +749,7 @@ kind = "success"
             .contains("unattended: on (project setting)")
     );
     let old = Snapshot::build(
-        &crate::run_view::RunData {
+        &bongos_workflow::run_view::RunData {
             unattended: None,
             ..data.clone()
         },
@@ -812,7 +757,7 @@ kind = "success"
     );
     assert!(old.text(Mode::List).contains("unattended: not recorded"));
     let started = Snapshot::build(
-        &crate::run_view::RunData {
+        &bongos_workflow::run_view::RunData {
             unattended: Some(UnattendedChoice {
                 value: false,
                 source: UnattendedSource::Start,

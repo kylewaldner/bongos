@@ -2007,7 +2007,7 @@ impl WorkflowEngine {
 
     /// Refuses a path that would let `run` go on while it is halted for an approval given in a
     /// verified window elsewhere ([`crate::DeferredApprovalHook`]).
-    pub(crate) fn refuse_deferred(&self, run: &str, cx: &App) -> Result<(), Refusal> {
+    pub fn refuse_deferred(&self, run: &str, cx: &App) -> Result<(), Refusal> {
         let run_dir = self.lifecycle().run_dir(run).map(Path::to_path_buf);
         crate::DeferredApprovalHook::refuse(run, run_dir.as_deref(), cx)
     }
@@ -3687,7 +3687,7 @@ impl StartChecks for AppChecks {
 /// The project layer of an old-format `task`: `<root>/projects/<project>/workflows`, where the
 /// project is the first folder of the task's directory under the projects folder. `None` for a
 /// new-format task or a task outside the work root.
-pub(crate) fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
+pub fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
     if task.definition.is_some() {
         return None;
     }

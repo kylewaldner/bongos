@@ -1,20 +1,25 @@
 //! The status bar item of workflows (D14): how many runs need Kyle, and the nodes now running.
 //! It sits beside the Work focus item and shows nothing while no run is active. What it shows is
-//! a [`Summary`] of [`crate::status_item`], which needs no window; the engine tells the item that
-//! runs changed with [`crate::status_item::changed`].
+//! a [`Summary`] of [`bongos_workflow::status_item`], which needs no window; the engine tells
+//! the item that runs changed with [`bongos_workflow::status_item::changed`].
 
 use gpui::{App, Context, IntoElement, ParentElement as _, Render, Subscription, Window, div};
 use ui::{ButtonCommon as _, Clickable as _, Tooltip, prelude::*};
 use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone, status_button};
 
-use crate::engine::WorkflowEngine;
-use crate::status_item::{Revision, Summary};
-use crate::views::actions::workflow;
+use crate::actions::workflow;
+use bongos_workflow::engine::WorkflowEngine;
+use bongos_workflow::status_item::{Revision, Summary};
 
-impl Summary {
+/// The tone of a [`Summary`]'s text.
+pub trait SummaryTone {
+    fn tone(&self) -> StatusTone;
+}
+
+impl SummaryTone for Summary {
     /// The tone of the text: a run that needs the user is a warning, anything else is normal
     /// system text.
-    pub fn tone(&self) -> StatusTone {
+    fn tone(&self) -> StatusTone {
         if self.needing > 0 {
             StatusTone::Warning
         } else {

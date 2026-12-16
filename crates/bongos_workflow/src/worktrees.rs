@@ -206,7 +206,7 @@ pub struct At<'a> {
 
 impl RunWorktree {
     /// The run worktree (or, for a branch's record, its branch worktree) as a job tree.
-    pub(crate) fn at(&self) -> At<'_> {
+    pub fn at(&self) -> At<'_> {
         At {
             git_dir: &self.git_dir,
             directory: &self.path,

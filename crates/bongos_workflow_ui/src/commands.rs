@@ -19,19 +19,19 @@ use std::path::{Path, PathBuf};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, OpenMode, OpenOptions, OpenVisible, Workspace};
 
-use crate::WorkflowsSettings;
-use crate::actions::OFF_MESSAGE;
-use crate::commands::{GATE_CANCELLED, NO_RUN, NO_START_GATE, NO_TASK};
-use crate::definitions::DefinitionError;
-use crate::engine::{EditTarget, WorkflowEngine};
-use crate::lifecycle::{ClearedRun, GateField, Refusal, RunId, RunStatus};
-use crate::remote::{
+use crate::actions::{show_toast, workflow};
+use bongos_workflow::WorkflowsSettings;
+use bongos_workflow::actions::OFF_MESSAGE;
+use bongos_workflow::commands::{GATE_CANCELLED, NO_RUN, NO_START_GATE, NO_TASK};
+use bongos_workflow::definitions::DefinitionError;
+use bongos_workflow::engine::{EditTarget, WorkflowEngine};
+use bongos_workflow::lifecycle::{ClearedRun, GateField, Refusal, RunId, RunStatus};
+use bongos_workflow::remote::{
     InstalledJudgePass, InstalledWorkflowRemote, JudgePass, WorkflowPayload, WorkflowRemote,
     WorkflowVerb,
 };
-use crate::shipped::TEMPLATES;
-use crate::views::actions::{show_toast, workflow};
-use crate::worktrees::{
+use bongos_workflow::shipped::TEMPLATES;
+use bongos_workflow::worktrees::{
     ClearPlan, ClearReport, FinishedRun, Git, GitError, apply_clear, plan_clear,
 };
 use settings::Settings as _;
@@ -166,7 +166,7 @@ fn register_run_commands(workspace: &mut Workspace) {
             show_toast(workspace, NO_TASK.to_string(), cx);
             return;
         };
-        crate::views::picker::run_picker(engine, task_id, workspace, window, cx);
+        crate::picker::run_picker(engine, task_id, workspace, window, cx);
     });
     on_run::<workflow::Pause>(workspace, |engine, run, workspace, _, cx| {
         let paused = engine.pause(&run, cx);
@@ -232,7 +232,7 @@ fn register_run_commands(workspace: &mut Workspace) {
     on_run::<workflow::Approve>(workspace, |engine, run, workspace, window, cx| {
         // A run halted for an approval given in a verified window: this window releases it.
         let person = PersonAtKeyboard::from_action(window, cx);
-        if let Some(released) = crate::DeferredApprovalHook::release(&run, person, cx) {
+        if let Some(released) = bongos_workflow::DeferredApprovalHook::release(&run, person, cx) {
             cx.spawn_in(window, async move |workspace, cx| {
                 let message = match released.await {
                     Ok(()) => "Approved; the run goes on".to_string(),
@@ -480,7 +480,7 @@ fn route_remote<A: Action>(
         show_toast(workspace, NO_TASK.to_string(), cx);
         return true;
     }
-    let in_view = crate::views::run_view::active_run(workspace, cx);
+    let in_view = crate::run_view::active_run(workspace, cx);
     if verb == WorkflowVerb::Resume
         && let Some(send) = InstalledJudgePass::get(cx)
         && let Some(run) = judge_halted_run(in_view.as_deref(), task_id.as_deref(), cx)
@@ -506,7 +506,7 @@ fn route_remote<A: Action>(
         });
         let person = PersonAtKeyboard::from_action(window, cx);
         if let Some(run) = run
-            && let Some(released) = crate::DeferredApprovalHook::release(&run, person, cx)
+            && let Some(released) = bongos_workflow::DeferredApprovalHook::release(&run, person, cx)
         {
             let sending = cx.spawn(async move |_, _| {
                 released.await?;
@@ -579,7 +579,8 @@ pub(crate) fn answer_consent(
     let Some(engine) = WorkflowEngine::ensure(cx) else {
         return;
     };
-    let answered = engine.answer_unsandboxed(&run, allowed, crate::lifecycle::BY_PERSON, cx);
+    let answered =
+        engine.answer_unsandboxed(&run, allowed, bongos_workflow::lifecycle::BY_PERSON, cx);
     let done = if allowed {
         "Allowed this run to go without a sandbox"
     } else {
@@ -640,7 +641,7 @@ pub(crate) fn on_run<A: Action>(
 ) {
     on::<A>(workspace, move |engine, workspace, window, cx| {
         // A run view in front is the run asked about; else the task at point.
-        let in_view = crate::views::run_view::active_run(workspace, cx);
+        let in_view = crate::run_view::active_run(workspace, cx);
         let at_point = bongos_work::task_at_point(workspace, window, cx);
         let run = match (in_view, at_point) {
             (Some(run), _) => Some(run),
