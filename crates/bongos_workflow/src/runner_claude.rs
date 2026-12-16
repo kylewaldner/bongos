@@ -309,7 +309,7 @@ impl ClaudeCli {
             HealthState::LoggedOut => {
                 return Err(refuse(fix_logged_out(Agent::Claude, &command.command)));
             }
-            HealthState::Unchecked | HealthState::Ready { .. } => {}
+            HealthState::Unchecked | HealthState::Waiting | HealthState::Ready { .. } => {}
         }
         let Some(caps) = health.caps.clone() else {
             return Err(refuse(format!(
