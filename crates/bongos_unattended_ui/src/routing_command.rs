@@ -7,15 +7,15 @@ use std::any::TypeId;
 use std::path::{Path, PathBuf};
 
 use bongos_project_repo::{ProjectRepositorySettings, fresh_name};
+use bongos_unattended::UnattendedRunsSettings;
+use bongos_unattended::routing::TEMPLATE;
 use bongos_work::OpenProjectRepos;
 use gpui::{Context, Window, actions};
 use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::UnattendedRunsSettings;
 use crate::decision_command::keyboard_context;
-use crate::routing::TEMPLATE;
 use crate::wait_command::OFF_MESSAGE;
 
 actions!(
@@ -75,7 +75,7 @@ fn add_table_action(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         show_toast(workspace, OFF_MESSAGE.to_string(), cx);
         return;
     }
@@ -135,5 +135,21 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         assert!(write_template(folder.path(), "../routing.toml").is_err());
         assert!(write_template(folder.path(), "/etc/routing.toml").is_err());
+    }
+
+    #[test]
+    fn a_landed_table_is_read_where_the_add_action_writes_it() {
+        let copy = tempfile::tempdir().expect("a folder");
+        let definitions = copy
+            .path()
+            .join(bongos_project_repo_model::layout::DEFINITIONS_DIR);
+        let written = write_template(&definitions, "routing/routing.toml")
+            .expect("written");
+        // The repository path the reader asks git for is the written file's path in the copy.
+        assert_eq!(
+            copy.path().join(bongos_unattended::routing::repository_path("routing/routing.toml")),
+            written
+        );
+        assert!(written.is_file());
     }
 }

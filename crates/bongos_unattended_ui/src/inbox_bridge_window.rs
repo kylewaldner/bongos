@@ -1,4 +1,4 @@
-//! The window half of the inbox bridge: the actions of the items [`crate::inbox_bridge`] posts.
+//! The window half of the inbox bridge: the actions of the items [`bongos_unattended::inbox_bridge`] posts.
 //! `decision-accept` and `decision-overturn` run the `decision` commands, `answer` runs the
 //! `wait` command that lets the run go on, with the text a person types (a judge halt is passed
 //! instead). Each is sent to the writer of the item's project, as the commands of a window are.
@@ -6,15 +6,14 @@
 use anyhow::Result;
 use bongos_engine_host::EngineAccesses;
 use bongos_inbox::{ActionOutcome, InboxActions, ItemRef};
-use bongos_work::OpenProjectRepos;
-use gpui::{App, Window};
-use workspace::Workspace;
-
-use crate::inbox_bridge::{
+use bongos_unattended::inbox_bridge::{
     ANSWER, DECISION_ACCEPT, DECISION_FIELD, DECISION_OVERTURN, KEY_FIELD, PROJECT_FIELD,
     ROW_FIELD, RUN_FIELD, answer_commands,
 };
-use crate::wait_engine::WaitCommand;
+use bongos_unattended::wait_engine::WaitCommand;
+use bongos_work::OpenProjectRepos;
+use gpui::{App, Window};
+use workspace::Workspace;
 
 // ---------------------------------------------------------------------------------------------
 // The actions
@@ -93,7 +92,7 @@ fn tell_result(result: gpui::Task<Result<String>>, window: &mut Window, cx: &mut
 }
 
 fn accept_decision(item: &ItemRef, window: &mut Window, cx: &mut App) -> ActionOutcome {
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         say(window, cx, crate::wait_command::OFF_MESSAGE);
         return ActionOutcome::Keep;
     }
@@ -111,7 +110,7 @@ fn accept_decision(item: &ItemRef, window: &mut Window, cx: &mut App) -> ActionO
 }
 
 fn overturn_decision(item: &ItemRef, window: &mut Window, cx: &mut App) -> ActionOutcome {
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         say(window, cx, crate::wait_command::OFF_MESSAGE);
         return ActionOutcome::Keep;
     }
@@ -124,7 +123,7 @@ fn overturn_decision(item: &ItemRef, window: &mut Window, cx: &mut App) -> Actio
     };
     let decision = repo
         .state()
-        .and_then(|state| crate::decisions::open_decisions(state).ok())
+        .and_then(|state| bongos_unattended::decisions::open_decisions(state).ok())
         .and_then(|open| open.into_iter().find(|decision| decision.id == id));
     let Some(decision) = decision else {
         say(
@@ -174,7 +173,7 @@ fn overturn_decision(item: &ItemRef, window: &mut Window, cx: &mut App) -> Actio
 }
 
 fn answer(item: &ItemRef, window: &mut Window, cx: &mut App) -> ActionOutcome {
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         say(window, cx, crate::wait_command::OFF_MESSAGE);
         return ActionOutcome::Keep;
     }

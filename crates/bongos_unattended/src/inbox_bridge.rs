@@ -48,11 +48,12 @@ pub const ANSWER: &str = "answer";
 /// The prefix of the rows that keep an item to one.
 pub const POSTED_PREFIX: &str = "inboxed/";
 
-pub(crate) const PROJECT_FIELD: &str = "project";
-pub(crate) const DECISION_FIELD: &str = "decision";
-pub(crate) const RUN_FIELD: &str = "run";
-pub(crate) const KEY_FIELD: &str = "key";
-pub(crate) const ROW_FIELD: &str = "row";
+/// The extra fields of an item, which the actions of the item read.
+pub const PROJECT_FIELD: &str = "project";
+pub const DECISION_FIELD: &str = "decision";
+pub const RUN_FIELD: &str = "run";
+pub const KEY_FIELD: &str = "key";
+pub const ROW_FIELD: &str = "row";
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

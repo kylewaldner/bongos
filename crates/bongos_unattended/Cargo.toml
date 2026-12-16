@@ -12,6 +12,17 @@ workspace = true
 path = "src/bongos_unattended.rs"
 doctest = false
 
+[features]
+# `test_support`: the engine's test fixtures, for the tests of `bongos_unattended_ui`.
+test-support = [
+    "dep:tempfile",
+    "bongos_project_repo/test-support",
+    "bongos_work_model/test-support",
+    "bongos_workflow/test-support",
+    "gpui/test-support",
+    "settings/test-support",
+]
+
 [dependencies]
 anyhow.workspace = true
 bongos_checks.workspace = true
@@ -50,6 +61,7 @@ serde_json.workspace = true
 sysinfo.workspace = true
 settings.workspace = true
 sha2.workspace = true
+tempfile = { workspace = true, optional = true }
 toml.workspace = true
 ui.workspace = true
 util.workspace = true

@@ -10,21 +10,23 @@
 //!
 //! The action is hidden from the command palette while `unattended_runs.enabled` is false.
 //!
-//! The summary and the run of the report are in [`crate::progress_engine`]; they are re-exported
+//! The summary and the run of the report are in [`bongos_unattended::progress_engine`]; they are re-exported
 //! here.
 
 use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{self, Meaning};
 use bongos_engine_host::EngineAccesses;
+use bongos_unattended::wait_engine::{OFF_MESSAGE, WaitCommand, send};
 use gpui::{Action as _, App, Context, Window, actions};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 use crate::throughput_command::ONE_PROJECT_MESSAGE;
-use crate::wait_engine::{OFF_MESSAGE, WaitCommand, send};
 
-pub use crate::progress_engine::{ProgressInput, ProgressInputs, build_summary, run_report};
+pub use bongos_unattended::progress_engine::{
+    ProgressInput, ProgressInputs, build_summary, run_report,
+};
 
 actions!(
     supervision,
@@ -86,7 +88,7 @@ fn progress_action(
     cx: &mut Context<Workspace>,
 ) {
     let prefix = prefix_arg::take(window, cx);
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     }

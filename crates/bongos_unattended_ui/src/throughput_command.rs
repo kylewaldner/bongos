@@ -6,6 +6,8 @@
 use std::any::TypeId;
 
 use bongos_emacs::prefix_arg::{self, Meaning};
+use bongos_unattended::UnattendedRunsSettings;
+use bongos_unattended::ledger::throughput_in;
 use bongos_unattended_model::throughput::Window;
 use bongos_work::OpenProjectRepos;
 use chrono::Utc;
@@ -14,8 +16,6 @@ use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::UnattendedRunsSettings;
-use crate::ledger::throughput_in;
 use crate::wait_command::OFF_MESSAGE;
 
 actions!(
@@ -67,7 +67,7 @@ fn throughput_action(
     cx: &mut Context<Workspace>,
 ) {
     let prefix = prefix_arg::take(window, cx);
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     }

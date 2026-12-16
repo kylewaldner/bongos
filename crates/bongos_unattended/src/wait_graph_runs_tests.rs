@@ -109,7 +109,6 @@ use gpui::{App, BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;
 
 use crate::env_tests::{PROJECT, run_id};
-use crate::ledger_view::wait_text;
 use crate::prereq_waits::{
     ArrivalClassifier as _, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, WaitInfo,
 };
@@ -419,23 +418,6 @@ fn a_failed_write_waits_for_the_next_publish(cx: &mut TestAppContext) {
     flaky.fail.set(false);
     reevaluate_published(&waits, cx);
     assert_eq!(world.cannot_arrive(1).len(), 1);
-}
-
-// The Waits tab shows the arrival and the chain when the graph has them, and nothing more with
-// the graph off.
-#[test]
-fn the_tab_row_shows_the_arrival_and_the_chain_only_when_the_graph_has_them() {
-    let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
-    let mut row = WaitingRow::for_you("r1", "work#1", WaitingKind::Prerequisite, "text".into(), "");
-    let plain = wait_text(&row, now);
-    assert!(!plain.contains("arrival"), "{plain}");
-    row.arrival = Some("will arrive: next the grammar".to_string());
-    row.chain = Some("the parser waits for the grammar".to_string());
-    let shown = wait_text(&row, now);
-    assert!(
-        shown.contains("(will arrive: next the grammar; the parser waits for the grammar)"),
-        "{shown}"
-    );
 }
 
 #[test]

@@ -3,6 +3,8 @@
 //! in a fresh temporary directory, and the clock is pinned and moved by hand. Nothing sleeps and
 //! no process starts.
 
+#![cfg_attr(not(test), allow(dead_code, unused_imports))]
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
@@ -42,7 +44,7 @@ use crate::mounts::{MountCheck, MountTable, expected_present, recorded_device};
 use crate::participant::{Asked, ProbeTarget, UnattendedParticipant, WaitProbes as _};
 use crate::usage_waits::UsageFacts;
 
-pub(crate) const PROJECT: &str = "project-1";
+pub const PROJECT: &str = "project-1";
 const GB: u64 = 1_000_000_000;
 /// The device of every path not on a mount of the fake table.
 const ROOT_DEVICE: u64 = 1;
@@ -83,7 +85,7 @@ pub(crate) fn base() -> DateTime<Utc> {
     DateTime::from_timestamp(2_000_000_000, 0).unwrap()
 }
 
-pub(crate) fn run_id(n: u32) -> String {
+pub fn run_id(n: u32) -> String {
     format!("01890a5d-ac96-774b-bcce-b302{n:08x}")
 }
 

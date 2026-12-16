@@ -24,6 +24,12 @@ use anyhow::{Result, anyhow};
 use bongos_engine_host::{EngineAccess, EngineAccesses};
 use bongos_lanes_model::short_run;
 use bongos_project_repo::ProjectRepo;
+use bongos_unattended::decisions::read_all;
+use bongos_unattended::inbox_bridge::answer_commands;
+use bongos_unattended::ledger::{jobs_in, samples_in, steps_in};
+use bongos_unattended::participant::ProbeTarget;
+use bongos_unattended::prereq_waits::UnattendedRuns;
+use bongos_unattended::waiting::{pending_first, waiting_in};
 use bongos_unattended_model::decisions::{Decision, DecisionStatus};
 use bongos_unattended_model::ledger::{JobRow, SampleRow, StepRow};
 use bongos_unattended_model::waiting::{
@@ -42,13 +48,7 @@ use workspace::item::{Item, ItemEvent};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::decision_command::{self, keyboard_context};
-use crate::decisions::read_all;
-use crate::inbox_bridge::answer_commands;
-use crate::ledger::{jobs_in, samples_in, steps_in};
-use crate::participant::ProbeTarget;
-use crate::prereq_waits::UnattendedRuns;
 use crate::wait_command::{self, OFF_MESSAGE, WaitCommand};
-use crate::waiting::{pending_first, waiting_in};
 
 /// The actions of the Ledger view. The keys are bound to them separately (in the key context
 /// `LedgerView`): `tab` and `backtab` to [`NextTab`] and [`PreviousTab`], `enter` to [`Open`], `e`,
@@ -794,7 +794,7 @@ impl LedgerView {
     }
 
     fn enabled(&mut self, cx: &mut Context<Self>) -> bool {
-        if crate::is_enabled(cx) {
+        if bongos_unattended::is_enabled(cx) {
             return true;
         }
         self.say(OFF_MESSAGE, cx);
@@ -1167,7 +1167,7 @@ fn show_action(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     }

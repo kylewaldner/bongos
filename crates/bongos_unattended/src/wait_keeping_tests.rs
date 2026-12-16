@@ -2,6 +2,8 @@
 //! runner: the pools and the notices are fakes, the rows are in a state store in a fresh
 //! temporary directory, and the clock is pinned and moved by hand. Nothing sleeps.
 
+#![cfg_attr(not(test), allow(dead_code, unused_imports))]
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
