@@ -599,6 +599,8 @@ fn main() {
             Arc::new(ProcessEnv),
             cx,
         );
+        // The notice observer finds the service the line above set.
+        bongos_shell_env_ui::init(cx);
         handle_keymap_file_changes(user_keymap_file_rx, user_keymap_watcher, cx);
 
         let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);

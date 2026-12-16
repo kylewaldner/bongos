@@ -66,6 +66,7 @@ fn update(state: &ShellEnvState, cx: &mut App) {
         return;
     }
     announced.0 = Some(state.generation);
+    log::info!("shell environment: notice shown: {message}");
     show_app_notification(id, cx, move |cx| {
         cx.new(|cx| MessageNotification::new(message.clone(), cx))
     });

@@ -187,6 +187,7 @@ bongos_scratch.workspace = true
 bongos_settings_editor.workspace = true
 bongos_setup.workspace = true
 bongos_shell_env.workspace = true
+bongos_shell_env_ui.workspace = true
 bongos_settings_import.workspace = true
 bongos_server_model.workspace = true
 bongos_mcp.workspace = true

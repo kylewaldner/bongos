@@ -21,6 +21,7 @@ fn show(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
         None => "The shell environment is not managed here; bongos uses the environment it was started with.\n"
             .to_string(),
     };
+    log::info!("shell environment: report shown:\n{text}");
     open_read_only_text(workspace, TITLE.to_string(), text, |_, _, _| {}, window, cx);
 }
 

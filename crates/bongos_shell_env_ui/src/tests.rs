@@ -206,3 +206,26 @@ async fn shell_env_ui_show_again_reads_the_new_state(cx: &mut TestAppContext) {
         "{text}"
     );
 }
+
+#[gpui::test]
+async fn shell_env_ui_init_after_the_service_exists_announces_its_failure(cx: &mut TestAppContext) {
+    // The order at startup: the service is set first, then `init` runs.
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        editor::init(cx);
+        app_state
+    });
+    let window = add_window(&app_state, cx).await;
+    let environment = cx.update(|cx| ShellEnvironment::for_test(failed(1), cx));
+    cx.run_until_parked();
+    assert_eq!(notices(&window, cx), 0);
+
+    cx.update(crate::init);
+    cx.run_until_parked();
+    assert_eq!(notices(&window, cx), 1);
+
+    set(&environment, state(2, EnvStatus::Ready), cx);
+    assert_eq!(notices(&window, cx), 0);
+    set(&environment, failed(3), cx);
+    assert_eq!(notices(&window, cx), 1);
+}
