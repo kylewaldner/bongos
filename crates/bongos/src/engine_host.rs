@@ -199,7 +199,7 @@ fn init_process() -> semver::Version {
     let app_commit_sha =
         option_env!("ZED_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));
     AppVersion::load(
-        env!("CARGO_PKG_VERSION"),
+        bongos_version::COMMITTED,
         option_env!("ZED_BUILD_ID"),
         app_commit_sha,
     )

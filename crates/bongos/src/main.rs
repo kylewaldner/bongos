@@ -323,10 +323,11 @@ fn main() {
     let version = option_env!("ZED_BUILD_ID");
     let app_commit_sha =
         option_env!("ZED_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));
-    let app_version = AppVersion::load(env!("CARGO_PKG_VERSION"), version, app_commit_sha.clone());
+    let app_version = AppVersion::load(bongos_version::COMMITTED, version, app_commit_sha.clone());
 
     if args.version {
-        println!("{}", bongos_version::version_line());
+        println!("{}", bongos_version::version_line("bongos"));
+        println!("{}", bongos_version::fork_line());
         return;
     }
 
