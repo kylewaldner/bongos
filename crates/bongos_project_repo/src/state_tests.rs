@@ -600,6 +600,42 @@ fn a_store_of_a_newer_schema_refuses_the_writer_and_stays_as_it_was() {
 }
 
 #[test]
+fn a_newer_store_with_a_hot_log_is_refused_without_rewriting_its_files() {
+    let root = TempDir::new().unwrap();
+    let source = TempDir::new().unwrap();
+    let location = location(&root);
+    let source_db = source.path().join("state.db");
+    let source_wal = wal_of(&source_db);
+    let live = sqlez::connection::Connection::open_file(source_db.to_str().unwrap());
+    live.select_row::<String>("PRAGMA journal_mode=WAL")
+        .unwrap()()
+    .unwrap();
+    live.exec("PRAGMA wal_autocheckpoint=0").unwrap()().unwrap();
+    live.exec("CREATE TABLE other (a TEXT)").unwrap()().unwrap();
+    live.exec("PRAGMA user_version=2").unwrap()().unwrap();
+    assert!(std::fs::metadata(&source_wal).unwrap().len() > 0);
+
+    // Copy the files while the writer is alive: the copy has a hot log and no `-shm`.
+    let path = location
+        .state
+        .join(bongos_project_repo_model::layout::STATE_DB_FILE);
+    std::fs::copy(&source_db, &path).unwrap();
+    std::fs::copy(&source_wal, wal_of(&path)).unwrap();
+    drop(live);
+    let db_before = std::fs::read(&path).unwrap();
+    let wal_before = std::fs::read(wal_of(&path)).unwrap();
+
+    match StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()) {
+        Err(OpenError::SchemaTooNew { found: 2, known: 1 }) => {}
+        Err(error) => panic!("expected SchemaTooNew, got {error}"),
+        Ok(_) => panic!("the writer opened a newer store"),
+    }
+
+    assert_eq!(std::fs::read(&path).unwrap(), db_before, "state.db");
+    assert_eq!(std::fs::read(wal_of(&path)).unwrap(), wal_before, "-wal");
+}
+
+#[test]
 fn a_reader_opens_a_store_of_a_newer_schema() {
     let root = TempDir::new().unwrap();
     let location = location(&root);

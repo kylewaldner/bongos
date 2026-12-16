@@ -167,7 +167,12 @@ pub enum OpenError {
 fn read_stamp(path: &Path) -> Result<u32> {
     let wal = PathBuf::from(format!("{}-wal", path.display()));
     if wal.metadata().is_ok_and(|wal| wal.len() > 0) {
-        let connection = open_connection(path)?;
+        // Read-only, so closing it never checkpoints the log into the file.
+        let uri = path
+            .to_str()
+            .with_context(|| format!("the state store path {} is not UTF-8", path.display()))?;
+        let connection = Connection::open_file_readonly(uri)
+            .with_context(|| format!("reading {}", path.display()))?;
         let stamp = connection.select_row::<i64>("PRAGMA user_version")?()?;
         return Ok(stamp.map_or(0, |stamp| u32::try_from(stamp).unwrap_or(u32::MAX)));
     }
