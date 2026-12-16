@@ -20,8 +20,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bongos_chat::ChannelServer;
-use bongos_chat::ContextExtension;
+use bongos_chat_engine::ChannelServer;
+use bongos_chat_engine::ContextExtension;
 use bongos_chat_model::channel::report::ChatId;
 use bongos_chat_model::channel::request::{Body, REPLY_WAIT, RequestKind, Value};
 use bongos_minibuffer::{Candidate, Outcome, Session, Source, open};
@@ -278,7 +278,7 @@ pub fn install_with(command: String, scope_of: ScopeOf, pending: PendingPosts, c
         scope_of,
         registered: false,
     });
-    bongos_chat::add_context_extension(SOURCE_NAME, SlackContext, cx);
+    bongos_chat_engine::add_context_extension(SOURCE_NAME, SlackContext, cx);
     NeedsYouRegistry::add_source(SOURCE_NAME, Rc::new(SlackNeedsYou), cx);
     sync_handler(cx);
     cx.observe_global::<SettingsStore>(sync_handler).detach();
@@ -353,16 +353,15 @@ fn answer_on_thread(sender: &mpsc::UnboundedSender<Job>, chat: ChatId, body: Bod
         })
 }
 
-/// The scope of `chat` from the chat store and the Work tree.
+/// The task `chat` belongs to, through the installed chat sessions; `None` (no session) when no
+/// chat runtime is installed.
+pub(crate) fn task_for_chat(chat: &ChatId, cx: &App) -> Option<String> {
+    bongos_chat_engine::sessions::task_id(chat.as_str(), cx)
+}
+
+/// The scope of `chat` from the chat sessions and the Work tree.
 fn chat_scope(chat: &ChatId, cx: &App) -> ChatScope {
-    let task_id = bongos_chat::ChatRuntime::global(cx).and_then(|runtime| {
-        runtime
-            .read(cx)
-            .store()
-            .read(cx)
-            .find(chat.as_str())
-            .and_then(|indexed| indexed.task_id.clone())
-    });
+    let task_id = task_for_chat(chat, cx);
     let project = task_id.as_deref().and_then(|id| {
         let tree = bongos_work::WorkStore::global(cx)?.read(cx).snapshot()?;
         let task = tree.task_by_id(id)?;
