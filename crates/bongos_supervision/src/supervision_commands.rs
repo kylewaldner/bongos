@@ -14,7 +14,7 @@ use std::rc::Rc;
 use bongos_supervision_model::heal::HealLogRow;
 use bongos_supervision_model::router;
 use bongos_supervision_model::router_delivery::format_time;
-use bongos_unattended::decision_command::{ONE_PROJECT_MESSAGE, keyboard_context};
+use bongos_unattended_ui::decision_command::{ONE_PROJECT_MESSAGE, keyboard_context};
 use gpui::{App, Context, Window, actions};
 use serde_json::Value;
 use settings::Settings as _;
