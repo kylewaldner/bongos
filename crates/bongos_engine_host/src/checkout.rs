@@ -29,8 +29,6 @@ use bongos_project_repo_model::layout::{
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
-use crate::socket::project_hex;
-
 /// The exit code of an engine that cannot run its project as the checkout says it must: the
 /// authority system lacks something, the remote cannot be reached, or a local project has no
 /// location record. A later start may succeed once what is missing is provided.
@@ -39,8 +37,7 @@ pub const NOT_READY_EXIT_CODE: i32 = 3;
 /// The exit code of any other failure to start from a checkout (it cannot be read).
 pub const FAILED_EXIT_CODE: i32 = 1;
 
-/// The folder of the state directory that holds the caches of engines started from checkouts.
-pub const CHECKOUT_CACHES_DIR: &str = "engine-checkouts";
+pub use bongos_engine_cli::{CHECKOUT_CACHES_DIR, checkout_cache_dir};
 
 /// The record, inside a checkout's cache directory, of the one location its engine opens.
 pub const CHECKOUT_RECORD_FILE: &str = LOCATIONS_FILE;
@@ -175,15 +172,6 @@ pub struct PreparedCheckout {
     pub record: PathBuf,
     /// The cache directory, `None` under the local authority (its state is the machine's).
     pub cache_dir: Option<PathBuf>,
-}
-
-/// The cache directory of the engine of `checkout`:
-/// `<state_dir>/engine-checkouts/<12 hex of the checkout's path>`. Every engine started from the
-/// same checkout shares it, and with it the state's `host.lock`.
-pub fn checkout_cache_dir(state_dir: &Path, checkout: &Path) -> PathBuf {
-    state_dir
-        .join(CHECKOUT_CACHES_DIR)
-        .join(project_hex(&checkout.to_string_lossy()))
 }
 
 /// The location of the project `project_id` in `checkout`, with its other parts in `cache_dir`.

@@ -734,7 +734,7 @@ fn run() -> Result<()> {
     #[cfg(unix)]
     {
         let words: Vec<String> = std::env::args().skip(1).collect();
-        if cli::lanes_cli::is_lanes_word(words.first().map(String::as_str)) {
+        if bongos_engine_cli::lanes_cli::is_lanes_word(words.first().map(String::as_str)) {
             let app = Detect::detect(None).context("Bundle detection")?;
             let version = release_channel::AppVersion::load(
                 bongos_version::COMMITTED,
@@ -742,11 +742,11 @@ fn run() -> Result<()> {
                 option_env!("ZED_COMMIT_SHA")
                     .map(|sha| release_channel::AppCommitSha::new(sha.to_string())),
             );
-            let env = cli::lanes_cli::RealEnv {
+            let env = bongos_engine_cli::lanes_cli::RealEnv {
                 program: app.path(),
                 bongos_version: version.to_string(),
             };
-            let outcome = cli::lanes_cli::execute(&words, &env);
+            let outcome = bongos_engine_cli::lanes_cli::execute(&words, &env);
             print!("{}", outcome.stdout);
             eprint!("{}", outcome.stderr);
             std::process::exit(outcome.code);
