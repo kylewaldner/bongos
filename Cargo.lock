@@ -4089,6 +4089,7 @@ dependencies = [
  "bongos_setup_model",
  "bongos_wait_graph",
  "bongos_wait_graph_model",
+ "bongos_work_engine",
  "bongos_work_model",
  "bongos_workflow_model",
  "chrono",
@@ -4119,6 +4120,20 @@ dependencies = [
  "which 6.0.3",
  "workspace",
  "zed_actions",
+]
+
+[[package]]
+name = "bongos_work_engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_project_repo",
+ "bongos_wait_graph",
+ "bongos_work_model",
+ "futures 0.3.32",
+ "gpui",
+ "serde_json",
+ "settings",
 ]
 
 [[package]]

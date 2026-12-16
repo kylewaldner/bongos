@@ -1,0 +1,23 @@
+[package]
+name = "bongos_work_engine"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_work_engine.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bongos_project_repo.workspace = true
+bongos_wait_graph.workspace = true
+bongos_work_model = { workspace = true, features = ["gpui"] }
+futures.workspace = true
+gpui.workspace = true
+serde_json.workspace = true
+settings.workspace = true
