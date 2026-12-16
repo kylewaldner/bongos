@@ -352,6 +352,18 @@ pub struct ProjectRef {
     pub folder: PathBuf,
     /// The project's state folder, where `host.json` lives.
     pub state: PathBuf,
+    /// The git checkout the project was named by (`--project <path>`), when it is not registered
+    /// on this machine: its engine host starts with `--checkout <path>`.
+    pub checkout: Option<PathBuf>,
+}
+
+/// A git checkout whose `main` holds a project's definitions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutInfo {
+    /// The checkout's real path (the one its engine hashes into its cache directory).
+    pub path: PathBuf,
+    /// The project id its `main`'s `definitions/project.toml` names.
+    pub id: String,
 }
 
 /// The process that holds a project's writer.
@@ -404,6 +416,14 @@ pub trait Env {
     /// `pools.enabled` of the user settings.
     fn pools_enabled(&self) -> bool;
     fn projects(&self) -> Result<Vec<ProjectRef>, String>;
+    /// The state directory of this machine, which holds the caches of checkout engines.
+    fn state_dir(&self) -> PathBuf;
+    /// The checkout at `dir`, when it is a directory holding a git checkout whose `main` has
+    /// `definitions/project.toml`.
+    fn checkout(&self, dir: &Path) -> Option<CheckoutInfo> {
+        let _ = dir;
+        None
+    }
     fn current_dir(&self) -> PathBuf;
     /// The live writer of the project, if any.
     fn writer(&self, project: &ProjectRef) -> Option<WriterInfo>;
@@ -955,10 +975,43 @@ fn lane_verb(verb: &'static str, lane: Option<String>, json: bool) -> Command {
     }
 }
 
+/// Whether `named` matches a registered project by id, folder or name.
+fn registered_match(named: &str, projects: &[ProjectRef], env: &dyn Env) -> bool {
+    let as_path = env.current_dir().join(named);
+    projects.iter().any(|project| {
+        project.id == named
+            || project.folder == as_path
+            || project.folder == Path::new(named)
+            || project.name == named
+    })
+}
+
+/// The project of the checkout `info`: its state is the checkout's cache directory.
+fn checkout_project(info: &CheckoutInfo, env: &dyn Env) -> ProjectRef {
+    ProjectRef {
+        id: info.id.clone(),
+        name: info.path.file_name().map_or_else(
+            || info.id.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        folder: info.path.clone(),
+        state: crate::checkout_cache_dir(&env.state_dir(), &info.path),
+        checkout: Some(info.path.clone()),
+    }
+}
+
 /// The project named by `--project`, else the one whose folder holds the current directory, else
 /// the only one.
 fn select_project(named: Option<&str>, env: &dyn Env) -> Result<ProjectRef, String> {
     let projects = env.projects()?;
+    // A path that names a checkout selects it unless a registered project matches first; this
+    // runs before the empty-machine refusal, so it works with nothing registered.
+    if let Some(named) = named
+        && !registered_match(named, &projects, env)
+        && let Some(info) = env.checkout(&env.current_dir().join(named))
+    {
+        return Ok(checkout_project(&info, env));
+    }
     if projects.is_empty() {
         return Err("no project is set up on this machine".to_string());
     }
@@ -1029,8 +1082,29 @@ fn select_project(named: Option<&str>, env: &dyn Env) -> Result<ProjectRef, Stri
     }
 }
 
+/// What a read word with no live writer says for a checkout project.
+const NO_CHECKOUT_ENGINE: &str =
+    "no engine runs for this checkout; start one with `lanes start --project <path>`";
+
+/// Whether `command` with no writer would run the app's read mode.
+fn reads_without_writer(command: &Command) -> bool {
+    match command {
+        Command::Read(_) => true,
+        Command::Extension {
+            no_writer: NoWriter::Read(_),
+            ..
+        } => true,
+        Command::LaneVerb { verb, .. } => matches!(*verb, "status" | "dry-run" | "pick"),
+        _ => false,
+    }
+}
+
 fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome {
     let writer = env.writer(project);
+    // A checkout has no state of its own to read: with no engine running there is nothing to show.
+    if writer.is_none() && project.checkout.is_some() && reads_without_writer(&command) {
+        return Outcome::fail(EXIT_REFUSED, NO_CHECKOUT_ENGINE);
+    }
     match command {
         Command::Start(payload) => {
             let attach = match &writer {
@@ -1549,8 +1623,8 @@ pub(crate) mod real {
     use serde_json::{Value, json};
 
     use super::{
-        Env, MOVING_REFUSAL, ProjectRef, ReadOutput, RequestError, Session, StartFailure,
-        WriterInfo,
+        CheckoutInfo, Env, MOVING_REFUSAL, ProjectRef, ReadOutput, RequestError, Session,
+        StartFailure, WriterInfo,
     };
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1592,9 +1666,6 @@ pub(crate) mod real {
 
     /// The record of project locations in the state directory.
     const LOCATIONS_FILE: &str = "project-repositories.toml";
-    /// The folder of the state directory with the caches of engines started from a checkout
-    /// (`bongos --engine-host --checkout`), each with its own record of the one project it runs.
-    const CHECKOUT_CACHES_DIR: &str = "engine-checkouts";
 
     /// The projects of the record at `path`; none when it does not exist.
     fn recorded_projects(path: &Path) -> Result<Vec<ProjectRef>, String> {
@@ -1616,6 +1687,7 @@ pub(crate) mod real {
                 id: location.id,
                 folder: location.folder,
                 state: location.state,
+                checkout: None,
             })
             .collect())
     }
@@ -1627,7 +1699,7 @@ pub(crate) mod real {
     /// skipped.
     pub(crate) fn machine_projects(state_dir: &Path) -> Result<Vec<ProjectRef>, String> {
         let mut projects = recorded_projects(&state_dir.join(LOCATIONS_FILE))?;
-        let mut caches = match std::fs::read_dir(state_dir.join(CHECKOUT_CACHES_DIR)) {
+        let mut caches = match std::fs::read_dir(state_dir.join(crate::CHECKOUT_CACHES_DIR)) {
             Ok(entries) => entries
                 .filter_map(|entry| Some(entry.ok()?.path()))
                 .collect::<Vec<_>>(),
@@ -1744,6 +1816,14 @@ pub(crate) mod real {
             machine_projects(paths::state_dir())
         }
 
+        fn state_dir(&self) -> PathBuf {
+            paths::state_dir().to_path_buf()
+        }
+
+        fn checkout(&self, dir: &Path) -> Option<CheckoutInfo> {
+            checkout_info(dir)
+        }
+
         fn current_dir(&self) -> PathBuf {
             std::env::current_dir().unwrap_or_default()
         }
@@ -1766,8 +1846,10 @@ pub(crate) mod real {
             reason: &str,
             hand_over: bool,
         ) -> Result<WriterInfo, StartFailure> {
-            let log =
-                paths::logs_dir().join(format!("engine-host-{}.log", project_hex(&project.id)));
+            let log = paths::logs_dir().join(format!(
+                "engine-host-{}.log",
+                crate::project_hex(&project.id)
+            ));
             start_host_process(
                 &self.program,
                 project,
@@ -1802,6 +1884,49 @@ pub(crate) mod real {
     pub(crate) fn live_writer(project: &ProjectRef) -> Option<WriterInfo> {
         let (file, live) = host_file(project)?;
         live.then(|| writer_of(&file))
+    }
+
+    /// The arguments that start the engine host of `project`: by id for a registered project, by
+    /// checkout path for a project named by one.
+    pub(crate) fn engine_host_args(project: &ProjectRef) -> Vec<std::ffi::OsString> {
+        let mut args = vec!["--engine-host".into()];
+        match &project.checkout {
+            Some(checkout) => {
+                args.push("--checkout".into());
+                args.push(checkout.into());
+            }
+            None => args.push((&project.id).into()),
+        }
+        args
+    }
+
+    /// The checkout at `dir`: its real path and the project id in `definitions/project.toml` on
+    /// its `main`, read with git. `None` when `dir` is no directory, git cannot read the file, or
+    /// the file names no id.
+    #[allow(clippy::disallowed_methods)]
+    pub(crate) fn checkout_info(dir: &Path) -> Option<CheckoutInfo> {
+        let path = std::fs::canonicalize(dir).ok()?;
+        if !path.is_dir() {
+            return None;
+        }
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&path)
+            .args(["show", "main:definitions/project.toml"])
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let table: toml::Table = String::from_utf8_lossy(&output.stdout).parse().ok()?;
+        match table.get("id") {
+            Some(toml::Value::String(id)) if !id.trim().is_empty() => Some(CheckoutInfo {
+                path,
+                id: id.trim().to_string(),
+            }),
+            _ => None,
+        }
     }
 
     /// Starts the engine host of `project` with `program` and returns once a writer is live.
@@ -1840,7 +1965,7 @@ pub(crate) mod real {
             .try_clone()
             .map_err(|error| failure(error.to_string()))?;
         let mut command = std::process::Command::new(program);
-        command.arg("--engine-host").arg(&project.id);
+        command.args(engine_host_args(project));
         let mut child = util::process::Child::spawn(
             command,
             Stdio::null(),
@@ -1878,17 +2003,6 @@ pub(crate) mod real {
             }
             std::thread::sleep(POLL);
         }
-    }
-
-    /// The first 12 hex digits of the SHA-256 of the project id, which name the host's log.
-    fn project_hex(project_id: &str) -> String {
-        use sha2::{Digest as _, Sha256};
-        let digest = Sha256::digest(project_id.as_bytes());
-        digest
-            .iter()
-            .take(6)
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
     }
 
     /// A connection to the project's socket.
