@@ -7,10 +7,10 @@ use bongos_workflow_model::layers::DEFINITION_FILE;
 
 use super::task_link_tests::linked;
 use super::*;
-use crate::picker::{Choice, Picker, Review, Row, candidates, todo_workflow};
 use crate::runner_claude::AgentDefaults;
 use crate::runner_program::ProgramSettings;
 use crate::summary::SandboxState;
+use crate::views::picker::{Choice, Picker, Review, Row, candidates, todo_workflow};
 
 /// Needs `task.pr`; an agent with its own model and mode, and a program with permissions.
 const REVIEWED_PR: &str = r#"
