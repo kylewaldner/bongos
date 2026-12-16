@@ -2634,11 +2634,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_engine_cli"
+version = "0.1.0"
+dependencies = [
+ "bongos_version",
+ "chrono",
+ "clap",
+ "libc",
+ "paths",
+ "serde",
+ "serde_json",
+ "serde_json_lenient",
+ "sha2",
+ "tempfile",
+ "toml 0.8.23",
+ "util",
+]
+
+[[package]]
 name = "bongos_engine_host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_checks",
+ "bongos_engine_cli",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_version",
@@ -2656,7 +2675,6 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
- "sha2",
  "tempfile",
  "toml 0.8.23",
  "util",
@@ -2675,7 +2693,7 @@ dependencies = [
  "bongos_confine",
  "bongos_engine_host",
  "bongos_graph",
- "bongos_inbox",
+ "bongos_inbox_engine",
  "bongos_lanes",
  "bongos_mcp",
  "bongos_mcp_model",
@@ -2830,10 +2848,9 @@ name = "bongos_inbox"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bongos_authority",
+ "bongos_inbox_engine",
  "bongos_inbox_model",
  "bongos_minibuffer",
- "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_work_model",
  "chrono",
@@ -2846,16 +2863,36 @@ dependencies = [
  "language",
  "log",
  "menu",
- "parking_lot",
  "paths",
  "project",
  "settings",
  "tempfile",
- "toml 0.8.23",
  "ui",
  "util",
  "workspace",
  "zed_actions",
+]
+
+[[package]]
+name = "bongos_inbox_engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_authority",
+ "bongos_inbox_model",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_work_model",
+ "chrono",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "parking_lot",
+ "settings",
+ "tempfile",
+ "toml 0.8.23",
+ "util",
 ]
 
 [[package]]
@@ -3969,6 +4006,7 @@ dependencies = [
  "bongos_supervision_model",
  "bongos_unattended",
  "bongos_unattended_model",
+ "bongos_unattended_ui",
  "bongos_wait_graph",
  "bongos_wait_graph_model",
  "bongos_work",
@@ -4103,6 +4141,13 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "bongos_unattended_ui"
+version = "0.1.0"
+dependencies = [
+ "bongos_unattended",
 ]
 
 [[package]]
@@ -4919,9 +4964,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "askpass",
+ "bongos_engine_cli",
  "bongos_server_model",
  "bongos_version",
- "chrono",
  "clap",
  "clap_complete",
  "clap_complete_nushell",
@@ -4933,7 +4978,6 @@ dependencies = [
  "exec",
  "fork",
  "ipc-channel",
- "libc",
  "parking_lot",
  "paths",
  "plist",
@@ -4941,10 +4985,7 @@ dependencies = [
  "release_channel",
  "serde",
  "serde_json",
- "serde_json_lenient",
- "sha2",
  "tempfile",
- "toml 0.8.23",
  "util",
  "walkdir",
  "windows 0.61.3",

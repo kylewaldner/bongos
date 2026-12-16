@@ -215,6 +215,7 @@ members = [
     "crates/bongos_diagram_model",
     "crates/bongos_diagram_share",
     "crates/bongos_inbox",
+    "crates/bongos_inbox_engine",
     "crates/bongos_inbox_model",
     "crates/bongos_java",
     "crates/bongos_kotlin",
@@ -251,6 +252,7 @@ members = [
     "crates/bongos_notes_model",
     "crates/bongos_notion",
     "crates/bongos_notion_model",
+    "crates/bongos_engine_cli",
     "crates/bongos_engine_host",
     "crates/bongos_engine_start",
     "crates/bongos_graph",
@@ -290,6 +292,7 @@ members = [
     "crates/bongos_workflow_ui",
     "crates/bongos_unattended",
     "crates/bongos_unattended_model",
+    "crates/bongos_unattended_ui",
     "crates/zed_actions",
     "crates/windows_resources",
     "crates/zed_credentials_provider",
@@ -541,9 +544,11 @@ bongos_confine = { path = "crates/bongos_confine" }
 bongos_diagram = { path = "crates/bongos_diagram" }
 bongos_diagram_model = { path = "crates/bongos_diagram_model" }
 bongos_diagram_share = { path = "crates/bongos_diagram_share" }
+bongos_engine_cli = { path = "crates/bongos_engine_cli" }
 bongos_engine_host = { path = "crates/bongos_engine_host" }
 bongos_engine_start = { path = "crates/bongos_engine_start" }
 bongos_inbox = { path = "crates/bongos_inbox" }
+bongos_inbox_engine = { path = "crates/bongos_inbox_engine" }
 bongos_inbox_model = { path = "crates/bongos_inbox_model" }
 bongos_java = { path = "crates/bongos_java" }
 bongos_kotlin = { path = "crates/bongos_kotlin" }
@@ -616,6 +621,7 @@ bongos_workflow_model = { path = "crates/bongos_workflow_model" }
 bongos_workflow_ui = { path = "crates/bongos_workflow_ui" }
 bongos_unattended = { path = "crates/bongos_unattended" }
 bongos_unattended_model = { path = "crates/bongos_unattended_model" }
+bongos_unattended_ui = { path = "crates/bongos_unattended_ui" }
 zed_actions = { path = "crates/zed_actions" }
 zed_credentials_provider = { path = "crates/zed_credentials_provider" }
 zed_env_vars = { path = "crates/zed_env_vars" }

@@ -498,3 +498,18 @@ fn the_environment_carries_the_runner_label_and_only_the_names_of_variables() {
     let unlabeled = environment_from([(RUNNER_LABEL_VARIABLE.to_string(), "  ".to_string())]);
     assert_eq!(unlabeled.runner_label, None);
 }
+
+#[test]
+fn the_cache_directory_is_the_one_the_command_line_names() {
+    let state = Path::new("/state");
+    let checkout = Path::new("/code/app");
+
+    assert_eq!(
+        checkout_cache_dir(state, checkout),
+        bongos_engine_cli::checkout_cache_dir(state, checkout)
+    );
+    assert_eq!(
+        crate::project_hex("/code/app"),
+        bongos_engine_cli::project_hex("/code/app")
+    );
+}

@@ -84,7 +84,7 @@ fn attach(repo: &ProjectRepo, cx: &mut App) {
         while let Some(StateEvent::Changed { namespaces, .. }) = events.next().await {
             for toast in toasts_of(&mut tracker, &namespaces, || alert_rows(&writer)) {
                 cx.update(|cx| {
-                    bongos_unattended::wait_keeping::notify(TOAST_TITLE, &toast.text, cx)
+                    bongos_unattended_ui::wait_keeping_window::notify(TOAST_TITLE, &toast.text, cx)
                 });
             }
         }

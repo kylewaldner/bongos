@@ -587,11 +587,11 @@ fn release_at_peer(
     name: &str,
     cx: &mut App,
 ) -> Task<Result<()>> {
-    let command = crate::wait_command::WaitCommand::ReleaseDeferred {
+    let command = crate::wait_engine::WaitCommand::ReleaseDeferred {
         run: run.to_string(),
         person: Some(name.to_string()),
     };
-    let sending = crate::wait_command::send(access, &command, cx);
+    let sending = crate::wait_engine::send(access, &command, cx);
     cx.spawn(async move |_| sending.await.map(|_| ()))
 }
 

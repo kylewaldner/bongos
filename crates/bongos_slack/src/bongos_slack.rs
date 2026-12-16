@@ -10,13 +10,16 @@
 
 mod actions;
 pub mod allowed;
+pub mod allowed_list;
 pub mod bridge_handler;
 pub mod client;
 pub mod connection;
 pub mod dump;
+pub mod message_link;
 pub mod post;
 pub mod read_buffer;
 mod read_commands;
+pub mod read_data;
 pub mod read_view;
 pub mod service;
 mod settings;
@@ -38,11 +41,12 @@ pub use status_item::SlackStatusItem;
 
 /// Registers the `slack` settings, reads the connection state from `connection.toml` (the
 /// credential store is not touched), installs the Slack client over the application's HTTP
-/// client and the Slack service, registers the workflow steps `slack-read` and `slack-post`, and
+/// client, the Slack service and the disconnect hook that deletes the state dump, registers the workflow steps `slack-read` and `slack-post`, and
 /// registers the action handlers on every workspace. Nothing here sends a request. Call once the
 /// HTTP client is set and before [`init_palette`].
 pub fn init(cx: &mut App) {
     let service = init_service(connection::default_dir(), cx);
+    connection::install_disconnect_hook(dump::remove_dump, cx);
     workflow_node::register(&service, None, cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| register(workspace))
         .detach();

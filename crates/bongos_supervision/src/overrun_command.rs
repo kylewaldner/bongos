@@ -10,7 +10,7 @@
 use std::any::TypeId;
 
 use bongos_supervision_model::overrun;
-use bongos_unattended::decision_command::keyboard_context;
+use bongos_unattended_ui::decision_command::keyboard_context;
 use gpui::{Context, Window, actions};
 use settings::Settings as _;
 use workspace::Workspace;

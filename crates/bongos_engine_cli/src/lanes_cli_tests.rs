@@ -30,6 +30,7 @@ struct Fake {
     misses: RefCell<Vec<String>>,
     projects: Vec<ProjectRef>,
     cwd: PathBuf,
+    checkouts: Vec<CheckoutInfo>,
     writer: Option<WriterInfo>,
     start: Result<WriterInfo, StartFailure>,
     read: Result<ReadOutput, String>,
@@ -45,6 +46,7 @@ fn project(id: &str, folder: &str) -> ProjectRef {
         name: folder.rsplit('/').next().unwrap().to_string(),
         folder: PathBuf::from(folder),
         state: PathBuf::from(format!("/state/{id}")),
+        checkout: None,
     }
 }
 
@@ -74,6 +76,7 @@ impl Fake {
             misses: RefCell::new(Vec::new()),
             projects: vec![project("p1", "/work/one")],
             cwd: PathBuf::from("/elsewhere"),
+            checkouts: Vec::new(),
             writer: None,
             start: Ok(host_writer()),
             read: Ok(ReadOutput {
@@ -126,6 +129,14 @@ impl Env for Fake {
 
     fn projects(&self) -> Result<Vec<ProjectRef>, String> {
         Ok(self.projects.clone())
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        PathBuf::from("/state")
+    }
+
+    fn checkout(&self, dir: &Path) -> Option<CheckoutInfo> {
+        self.checkouts.iter().find(|info| info.path == dir).cloned()
     }
 
     fn current_dir(&self) -> PathBuf {
@@ -1420,6 +1431,9 @@ mod socket {
         fn projects(&self) -> Result<Vec<ProjectRef>, String> {
             Ok(vec![self.project.clone()])
         }
+        fn state_dir(&self) -> PathBuf {
+            self.project.state.clone()
+        }
         fn current_dir(&self) -> PathBuf {
             self.project.folder.clone()
         }
@@ -1515,6 +1529,7 @@ fi
                 name: "one".to_string(),
                 folder: root.join("work"),
                 state: root.join("state"),
+                checkout: None,
             },
             program: script,
             log: root.join("host.log"),
@@ -1564,6 +1579,9 @@ fi
         }
         fn projects(&self) -> Result<Vec<ProjectRef>, String> {
             Ok(vec![project("p1", "/work/one")])
+        }
+        fn state_dir(&self) -> PathBuf {
+            PathBuf::from("/state")
         }
         fn current_dir(&self) -> PathBuf {
             PathBuf::from("/work/one")
@@ -1833,13 +1851,142 @@ fn the_projects_include_the_engines_started_from_a_checkout() {
                 name: "one".into(),
                 folder: "/projects/one".into(),
                 state: "/state/one".into(),
+                checkout: None,
             },
             ProjectRef {
                 id: "p2".into(),
                 name: "checkout".into(),
                 folder: "/runner/checkout".into(),
                 state: "/cache/aaaaaaaaaaaa/state".into(),
+                checkout: None,
             },
         ]
+    );
+}
+
+fn checkout_info(path: &str, id: &str) -> CheckoutInfo {
+    CheckoutInfo {
+        path: PathBuf::from(path),
+        id: id.to_string(),
+    }
+}
+
+fn checkout_machine() -> Fake {
+    let mut fake = Fake::new();
+    fake.projects.clear();
+    fake.cwd = PathBuf::from("/home/me");
+    fake.checkouts = vec![checkout_info("/code/app", "app-id")];
+    fake
+}
+
+#[test]
+fn a_checkout_path_selects_a_checkout_project_with_nothing_registered() {
+    let fake = checkout_machine();
+
+    let project = select_project(Some("/code/app"), &fake).unwrap();
+
+    assert_eq!(project.id, "app-id");
+    assert_eq!(project.name, "app");
+    assert_eq!(project.folder, PathBuf::from("/code/app"));
+    assert_eq!(project.checkout, Some(PathBuf::from("/code/app")));
+}
+
+#[test]
+fn a_relative_checkout_path_is_taken_from_the_current_directory() {
+    let mut fake = checkout_machine();
+    fake.cwd = PathBuf::from("/code");
+
+    let project = select_project(Some("app"), &fake).unwrap();
+
+    assert_eq!(project.id, "app-id");
+}
+
+#[test]
+fn a_registered_folder_wins_over_a_checkout() {
+    let mut fake = checkout_machine();
+    fake.projects = vec![project("registered", "/code/app")];
+
+    let project = select_project(Some("/code/app"), &fake).unwrap();
+
+    assert_eq!(project.id, "registered");
+    assert_eq!(project.checkout, None);
+}
+
+#[test]
+fn a_directory_that_is_not_a_checkout_keeps_todays_texts() {
+    let mut fake = checkout_machine();
+
+    assert_eq!(
+        select_project(Some("/code/other"), &fake),
+        Err("no project is set up on this machine".to_string())
+    );
+
+    fake.projects = vec![project("p1", "/work/one")];
+    let error = select_project(Some("/code/other"), &fake).unwrap_err();
+    assert!(
+        error.starts_with("no project /code/other; the projects are:"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_checkout_project_keeps_its_state_in_the_checkout_cache() {
+    let fake = checkout_machine();
+
+    let project = select_project(Some("/code/app"), &fake).unwrap();
+
+    assert_eq!(
+        project.state,
+        crate::checkout_cache_dir(Path::new("/state"), Path::new("/code/app"))
+    );
+    assert_eq!(
+        project.state,
+        Path::new("/state")
+            .join("engine-checkouts")
+            .join(crate::project_hex("/code/app"))
+    );
+}
+
+#[test]
+fn a_host_for_a_checkout_starts_with_the_checkout_path() {
+    let fake = checkout_machine();
+    let checkout = select_project(Some("/code/app"), &fake).unwrap();
+
+    let args = crate::lanes_cli::real::engine_host_args(&checkout);
+    assert_eq!(args, ["--engine-host", "--checkout", "/code/app"]);
+
+    let registered = crate::lanes_cli::real::engine_host_args(&project("p1", "/work/one"));
+    assert_eq!(registered, ["--engine-host", "p1"]);
+}
+
+#[test]
+fn a_read_word_with_no_writer_for_a_checkout_is_refused() {
+    let fake = checkout_machine();
+    let refusal =
+        "no engine runs for this checkout; start one with `lanes start --project <path>`\n";
+
+    for words in [
+        "lanes status --project /code/app",
+        "lanes dry-run --project /code/app",
+        "queue list --project /code/app",
+        "profile --project /code/app",
+    ] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{words}");
+        assert_eq!(outcome.stderr, refusal, "{words}");
+    }
+    assert_eq!(fake.log(), Vec::<String>::new());
+}
+
+#[test]
+fn a_start_word_for_a_checkout_starts_a_host() {
+    let fake = checkout_machine();
+
+    let outcome = fake.run("lanes start --project /code/app");
+
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    assert_eq!(
+        fake.log()[0],
+        "start_host app-id bongos lanes start hand_over=false"
     );
 }

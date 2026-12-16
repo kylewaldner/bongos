@@ -52,10 +52,10 @@ use futures::channel::mpsc;
 use gpui::{App, AsyncApp, Entity, WeakEntity};
 use serde_json::{Value, json};
 
-use crate::allowed;
+use crate::allowed_list;
 use crate::connection::{self, Connection};
-use crate::read_buffer::{ConversationEntry, conversation_entries, picker_entries};
-use crate::read_view::MessageLink;
+use crate::message_link::MessageLink;
+use crate::read_data::{ConversationEntry, conversation_entries, picker_entries};
 use crate::service::{
     Answer, NOT_CONNECTED_MESSAGE, OFF_MESSAGE, PostCheck, RECONNECT_MESSAGE, Read, SlackError,
     SlackService, SlackState,
@@ -794,7 +794,7 @@ impl SlackPostNode {
             return Ask::Send;
         }
         let allowed = (self.0.project_of)(start.binding)
-            .map(|project| allowed::load_in(&self.0.dir, &project))
+            .map(|project| allowed_list::load_in(&self.0.dir, &project))
             .unwrap_or_else(AllowedList::default);
         let entries = &shared.facts.conversations;
         let known = job.channel.known(entries);

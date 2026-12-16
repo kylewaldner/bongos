@@ -358,6 +358,50 @@ async fn disconnect_deletes_secret_allowed_and_connection(cx: &mut TestAppContex
     assert!(cx.update(|cx| connection::current(cx)).is_none());
 }
 
+thread_local! {
+    static HOOK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_hook_call(_: &gpui::App) {
+    HOOK_CALLS.with(|calls| calls.set(calls.get() + 1));
+}
+
+#[gpui::test]
+async fn disconnect_without_hook_still_clears_the_connection(cx: &mut TestAppContext) {
+    let fixture = setup(cx);
+    fixture.fake.push_auth_test(Ok(auth_info("T1", SCOPES)));
+    connect(TOKEN, cx).await.unwrap();
+    fs::write(
+        fixture.dir.join(ALLOWED_FILE),
+        "[projects.\"p1\"]\nconversations = [\"C1\"]\n",
+    )
+    .unwrap();
+
+    disconnect(cx).await.unwrap();
+
+    assert!(fixture.credentials.secret().is_none());
+    assert!(!fixture.dir.join(ALLOWED_FILE).exists());
+    assert!(!fixture.dir.join(CONNECTION_FILE).exists());
+    assert!(cx.update(|cx| connection::current(cx)).is_none());
+}
+
+#[gpui::test]
+async fn disconnect_calls_the_installed_hook(cx: &mut TestAppContext) {
+    let fixture = setup(cx);
+    HOOK_CALLS.with(|calls| calls.set(0));
+    cx.update(|cx| connection::install_disconnect_hook(count_hook_call, cx));
+    fixture.fake.push_auth_test(Ok(auth_info("T1", SCOPES)));
+    connect(TOKEN, cx).await.unwrap();
+    assert_eq!(HOOK_CALLS.with(|calls| calls.get()), 0);
+
+    disconnect(cx).await.unwrap();
+
+    assert_eq!(HOOK_CALLS.with(|calls| calls.get()), 1);
+    assert!(fixture.credentials.secret().is_none());
+    assert!(!fixture.dir.join(CONNECTION_FILE).exists());
+    assert!(cx.update(|cx| connection::current(cx)).is_none());
+}
+
 #[gpui::test]
 async fn failed_secret_delete_keeps_connection(cx: &mut TestAppContext) {
     let fixture = setup(cx);
