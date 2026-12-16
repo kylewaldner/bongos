@@ -7,7 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use sha2::{Digest as _, Sha256};
+pub use bongos_engine_cli::project_hex;
 
 /// The directory of every project's socket on this machine.
 pub fn default_hosts_dir() -> PathBuf {
@@ -18,14 +18,6 @@ pub fn default_hosts_dir() -> PathBuf {
 /// the id, so any id gives a short path.
 pub fn socket_path(hosts_dir: &Path, project_id: &str) -> PathBuf {
     hosts_dir.join(format!("{}.sock", project_hex(project_id)))
-}
-
-/// The first 12 hex digits of the SHA-256 of `project_id`, which name its socket and its engine
-/// host's log.
-pub fn project_hex(project_id: &str) -> String {
-    let digest = Sha256::digest(project_id.as_bytes());
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    hex[..12].to_string()
 }
 
 /// The engine host's log of project `project_id` in this machine's logs folder.

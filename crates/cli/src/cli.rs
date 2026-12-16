@@ -1,4 +1,3 @@
-pub mod lanes_cli;
 #[cfg(unix)]
 pub mod launch;
 
