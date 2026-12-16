@@ -60,7 +60,7 @@ pub const LANDING_MODE: &str = "landing";
 pub const FULL_MODE: &str = "full";
 
 /// Registers both built-ins over the app's open project repositories.
-pub fn register(projects: bongos_work::OpenProjectRepos, cx: &mut gpui::App) {
+pub fn register(projects: bongos_work_engine::project_repos::OpenProjectRepos, cx: &mut gpui::App) {
     let repos: RepoLookup = Arc::new(move |id: &str| {
         projects
             .list()
