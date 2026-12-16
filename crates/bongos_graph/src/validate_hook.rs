@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow_model::definition::{Definition, Scope};
 use bongos_workflow_model::{Diagnostic, Severity};
 

@@ -25,8 +25,8 @@ use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent};
 use workspace::{MultiWorkspace, OpenMode, Workspace};
 
-use crate::edits::app_projects;
 use crate::repository::{RefreshTrees, ShowTrees};
+use bongos_graph::edits::app_projects;
 
 /// What `repository: show trees` says while `graph_edits.enabled` is false.
 pub const OFF_MESSAGE: &str = "Graph edits are off (graph_edits.enabled)";
@@ -460,7 +460,7 @@ pub fn action_types() -> Vec<std::any::TypeId> {
 /// Registers `repository: show trees` on a workspace.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &ShowTrees, window, cx| {
-        if !crate::is_on() {
+        if !bongos_graph::is_on() {
             crate::rebalance_action::show_toast(workspace, OFF_MESSAGE, cx);
             return;
         }

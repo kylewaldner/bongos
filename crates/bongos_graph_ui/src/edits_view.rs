@@ -35,9 +35,9 @@ use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize};
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
 
-use crate::edits::{GRAPH_NAMESPACE, OpenProject, app_projects};
-use crate::rebalance_check::{REBALANCE_CHECK, rebalance_key, stamp_path};
-use crate::settings::GraphEditsSettings;
+use bongos_graph::GraphEditsSettings;
+use bongos_graph::edits::{GRAPH_NAMESPACE, OpenProject, app_projects};
+use bongos_graph::rebalance_check::{REBALANCE_CHECK, rebalance_key, stamp_path};
 
 actions!(
     graph,
@@ -585,7 +585,7 @@ pub fn show(
 /// Registers `graph: show edits` on a workspace.
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &ShowEdits, window, cx| {
-        if !crate::is_on() {
+        if !bongos_graph::is_on() {
             crate::rebalance_action::show_toast(workspace, OFF_MESSAGE, cx);
             return;
         }

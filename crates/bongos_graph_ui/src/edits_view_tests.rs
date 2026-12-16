@@ -13,16 +13,16 @@ use chrono::{Duration, TimeZone as _, Utc};
 use gpui::{AppContext as _, Focusable as _, TestAppContext};
 use serde_json::json;
 
-use crate::edits::OpenProject;
 use crate::edits_view::{
     EditRow, EditsView, RowState, SummaryCache, TaskIds, follow_up_of, load_rows, order_rows,
     projects_shown, task_ids,
 };
-use crate::rebalance_check_tests::{
+use bongos_graph::edits::OpenProject;
+use bongos_graph::rebalance_check_tests::{
     TABLE, change, complete, land, landed, project as rebalanced_project, row as rebalance_row,
     stamp_at_main,
 };
-use crate::test_support::*;
+use bongos_graph::test_support::*;
 
 fn row(id: &str, state: RowState, minutes: i64) -> EditRow {
     EditRow {

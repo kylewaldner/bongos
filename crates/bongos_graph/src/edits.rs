@@ -75,7 +75,7 @@ pub type ProjectList = Rc<dyn Fn(&App) -> Vec<OpenProject>>;
 /// The open projects of the app: `OpenProjectRepos` with the title of each one's shown definitions.
 pub fn app_projects() -> ProjectList {
     Rc::new(|cx: &App| {
-        bongos_work::OpenProjectRepos::listed(cx)
+        bongos_work_engine::project_repos::OpenProjectRepos::listed(cx)
             .into_iter()
             .map(|loaded| OpenProject {
                 repo: loaded.repo().clone(),
@@ -222,7 +222,7 @@ impl GraphEditSink for GraphEdits {
             let receipt = submit(request, &projects, &pending, now, cx).await;
             pending.borrow_mut().remove(&key);
             cx.update(|cx| {
-                bongos_work::NeedsYouRegistry::changed(cx);
+                bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
                 bongos_workflow::NodeStatusSources::changed(cx);
             });
             receipt
@@ -282,7 +282,7 @@ impl GraphEditSink for GraphEdits {
                 ending.borrow_mut().remove(&ended);
                 aborts.borrow_mut().remove(&ended);
                 cx.update(|cx| {
-                    bongos_work::NeedsYouRegistry::changed(cx);
+                    bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
                     bongos_workflow::NodeStatusSources::changed(cx);
                 });
                 result
@@ -774,7 +774,7 @@ async fn land_change(
         while let Some((change_id, _)) = events.next().await {
             if change_id == watched {
                 cx.update(|cx| {
-                    bongos_work::NeedsYouRegistry::changed(cx);
+                    bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
                     bongos_workflow::NodeStatusSources::changed(cx);
                 });
             }
@@ -1508,7 +1508,7 @@ pub(crate) async fn await_run_end(
         },
     );
     cx.update(|cx| {
-        bongos_work::NeedsYouRegistry::changed(cx);
+        bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
         bongos_workflow::NodeStatusSources::changed(cx);
     });
     let result = land_change(&project.repo, change_id, meta, cx).await;

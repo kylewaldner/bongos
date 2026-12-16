@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 
 use bongos_graph_model::repos::{REPOS_NAMESPACE, RepoWork, repo_key, task_repositories};
 use bongos_project_repo::StateWriter;
-use bongos_work::{
-    Repository, StartHookFailure, TaskStartHook, TaskStarted, exclude_for, expand_home,
-};
+use bongos_work_engine::settings::Repository;
+use bongos_work_engine::start_hooks::StartHookFailure;
+use bongos_work_engine::start_hooks::TaskStartHook;
+use bongos_work_engine::start_hooks::TaskStarted;
+use bongos_work_engine::worktrees_engine::exclude_for;
+use bongos_work_engine::worktrees_engine::expand_home;
 use bongos_work_model::worktree_path::{Configured, ResolveInput, TemplateLayer, resolve};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;

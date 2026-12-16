@@ -9,8 +9,8 @@ use gpui::TestAppContext;
 use serde_json::json;
 
 use crate::edits::GraphEdits;
-use crate::rebalance_action::{GRAPH_NAMESPACE, OFF_MESSAGE, register_host_command};
 use crate::rebalance_check::NO_ENGINE;
+use crate::rebalance_host::{GRAPH_NAMESPACE, OFF_MESSAGE, register_host_command};
 use crate::rebalance_run::{RebalanceBy, releases_snapshot};
 use bongos_workflow::RunStatus;
 

@@ -71,7 +71,7 @@ impl GraphRebalance {
         let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
             return Task::ready(Err(anyhow!(NO_ENGINE)));
         };
-        let Some(loaded) = bongos_work::OpenProjectRepos::listed(cx)
+        let Some(loaded) = bongos_work_engine::project_repos::OpenProjectRepos::listed(cx)
             .into_iter()
             .find(|loaded| loaded.repo().location().id == project_id)
         else {
