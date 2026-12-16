@@ -5,8 +5,8 @@ use bongos_inbox_model::format::{self, Item};
 use chrono::{TimeZone as _, Utc};
 use fs::RealFs;
 use futures::channel::mpsc;
-use futures::{FutureExt as _, StreamExt as _, select_biased};
-use gpui::{AppContext as _, Entity, Task, TestAppContext, UpdateGlobal as _};
+use futures::select_biased;
+use gpui::{Entity, Task, TestAppContext, UpdateGlobal as _};
 use std::path::Path;
 use std::time::Duration;
 
