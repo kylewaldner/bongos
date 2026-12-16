@@ -21,14 +21,14 @@ use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::WorkflowsSettings;
-use crate::actions::show_toast;
-use crate::commands::{VALIDATE_TITLE, open_report};
 use crate::definitions::{Report, check_parsed_in, definition_hash};
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{StartRequest, open_todo};
 use crate::runner_claude::AgentDefaults;
 use crate::runner_program::ProgramSettings;
 use crate::summary::{SandboxState, Summary, SummaryChoices, SummaryFacts, SummaryLines};
+use crate::views::actions::show_toast;
+use crate::views::commands::{VALIDATE_TITLE, open_report};
 
 /// One definition the picker offers.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -12,10 +12,11 @@ use settings::SettingsStore;
 use tempfile::TempDir;
 use workspace::Workspace;
 
-use crate::actions::{LastToast, OFF_MESSAGE};
-use crate::commands::VALIDATE_TITLE;
+use crate::actions::OFF_MESSAGE;
 use crate::engine::{EngineRoots, WorkflowEngine};
 use crate::remote::{InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb};
+use crate::views::actions::LastToast;
+use crate::views::commands::VALIDATE_TITLE;
 
 const BROKEN: &str = "schema = 1\n\
 name = \"broken\"\n\
@@ -49,7 +50,7 @@ fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
 
 async fn env(cx: &mut TestAppContext, enabled: bool) -> (Env, &mut VisualTestContext) {
     cx.update(editor::init);
-    let (workspace, app_state, cx) = crate::actions_tests::workspace_with_actions(cx).await;
+    let (workspace, app_state, cx) = crate::views::actions_tests::workspace_with_actions(cx).await;
     if enabled {
         set_enabled(cx, true);
     }
@@ -242,7 +243,7 @@ async fn nothing_is_read_or_written_while_off(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn no_engine_exists_while_off_and_one_is_made_on_demand_when_on(cx: &mut TestAppContext) {
-    let (workspace, _, cx) = crate::actions_tests::workspace_with_actions(cx).await;
+    let (workspace, _, cx) = crate::views::actions_tests::workspace_with_actions(cx).await;
     let _ = workspace;
     cx.update(|_, cx| {
         assert!(cx.try_global::<WorkflowEngine>().is_none(), "none at init");
@@ -301,11 +302,11 @@ use bongos_workflow_model::definition::{FieldType, ItemType};
 use serde_json::json;
 
 use crate::WorkflowsSettings;
-use crate::commands::{
+use crate::lifecycle::{ClearedRun, GateField, RunStatus};
+use crate::views::commands::{
     ENGINE_DUMP_FILE, LogsDir, apply_plan, approve_choices, finished_run, offer_removal,
     parse_field, plan_counts, plan_removal,
 };
-use crate::lifecycle::{ClearedRun, GateField, RunStatus};
 use crate::worktrees::{ClearPlan, FinishedRun, Git, RunWorktree, TaskCheckout, create_run};
 
 const TASK_BRANCH: &str = "task/add-login";

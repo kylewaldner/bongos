@@ -505,7 +505,7 @@ fn the_cancel_gate_verb_is_refused_for_a_peer_without_a_person_and_runs_for_a_wi
 
 #[gpui::test]
 async fn workflow_cancel_gate_in_a_run_view_cancels_its_start_gate(cx: &mut TestAppContext) {
-    let (workspace, _, cx) = crate::actions_tests::workspace_with_actions(cx).await;
+    let (workspace, _, cx) = crate::views::actions_tests::workspace_with_actions(cx).await;
     cx.update(|_, cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
