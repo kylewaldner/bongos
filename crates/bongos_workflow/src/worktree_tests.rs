@@ -1302,6 +1302,7 @@ async fn an_old_record_without_a_git_directory_is_filled_in(cx: &mut TestAppCont
         git_dir,
         loop_bound: None,
         trees: Vec::new(),
+        bongos_version: None,
     };
     let migrated = attempt_worktree(&attempt(None), &fixture.task).unwrap();
     assert_eq!(migrated, run);
@@ -1325,6 +1326,7 @@ async fn an_old_record_whose_git_file_names_an_untrusted_directory_refuses(
         branch: run.branch.clone(),
         git_dir: None,
         loop_bound: None,
+        bongos_version: None,
         trees: Vec::new(),
     };
     // A directory that is not under the repository's `worktrees/`.
@@ -1359,6 +1361,7 @@ async fn an_old_record_whose_worktree_is_gone_still_loads(cx: &mut TestAppContex
         worktree: gone.to_string_lossy().into_owned(),
         branch: "bongos/workflow-gone".to_string(),
         git_dir: None,
+        bongos_version: None,
         loop_bound: None,
         trees: Vec::new(),
     };

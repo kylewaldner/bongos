@@ -2810,3 +2810,25 @@ fn load_runs_loads_a_run_whose_log_ends_in_a_torn_terminated_line() {
     assert!(report.skipped.is_empty(), "{report:?}");
     assert!(lifecycle.state(&torn).is_some());
 }
+
+#[test]
+fn attempts_record_the_version_of_the_process_that_created_them() {
+    let mut world = World::new();
+    let worktrees = real_git(&mut world);
+    let mut lifecycle = Lifecycle::new(FakeRunner::new(), Box::new(worktrees), world.settings());
+    lifecycle.set_bongos_version("1.2.3");
+    lifecycle.runtime_mut().runner_mut().fail("work", 1);
+    let run = world.start(&mut lifecycle, with_workflow("two")).unwrap();
+    settle(&mut lifecycle);
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Failed));
+    let first = lifecycle.record(&run).unwrap().attempts[0].clone();
+    assert_eq!(first.bongos_version.as_deref(), Some("1.2.3"));
+
+    lifecycle.set_bongos_version("4.5.6");
+    lifecycle.restart(&run, &world.dirs, None).unwrap();
+    let attempts = &lifecycle.record(&run).unwrap().attempts;
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].bongos_version.as_deref(), Some("1.2.3"));
+    assert_eq!(attempts[1].bongos_version.as_deref(), Some("4.5.6"));
+}

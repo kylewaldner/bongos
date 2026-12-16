@@ -454,8 +454,50 @@ pub(crate) fn init_agent_health(cx: &mut App) {
     bongos_chat_engine::init_health(std::env::vars().collect(), cx);
 }
 
+/// The lines a starting process writes first: `starting <program> <label>`, then, when the project
+/// pins a release version other than `version`, `this project pins <pin>; this is <version>`.
+pub(crate) fn start_lines(
+    program: &str,
+    label: &str,
+    pin: Option<&str>,
+    version: &str,
+) -> Vec<String> {
+    let mut lines = vec![format!("starting {program} {label}")];
+    if let Some(pin) = pin.filter(|pin| *pin != version) {
+        lines.push(format!("this project pins {pin}; this is {version}"));
+    }
+    lines
+}
+
+/// The release version `project.toml` text pins, when it is readable and valid.
+pub(crate) fn pin_of(text: &str) -> Option<String> {
+    bongos_project_repo_model::release::parse(text)
+        .ok()
+        .flatten()
+        .map(|pin| pin.0)
+}
+
+/// The version pin of the project at `location`, `None` when there is none or its `project.toml`
+/// cannot be read.
+fn project_pin(location: &Location) -> Option<String> {
+    let path = location
+        .repository
+        .join(bongos_project_repo_model::layout::DEFINITIONS_DIR)
+        .join(bongos_project_repo_model::layout::PROJECT_FILE);
+    pin_of(&std::fs::read_to_string(path).ok()?)
+}
+
+/// Writes `lines` to standard error and to the log.
+fn write_start_lines(lines: &[String]) {
+    for line in lines {
+        eprintln!("{line}");
+        log::info!("{line}");
+    }
+}
+
 /// Sends this process's log to the project's engine host log, rotated at
-/// `lanes.host.log_max_bytes`.
+/// `lanes.host.log_max_bytes`. The first line it writes, here and to standard error, names the
+/// program and its version.
 fn init_log(project_id: &str, cx: &App) {
     let path = host_log_path(paths::logs_dir(), project_id);
     let max_bytes = LanesSettings::get_global(cx).host.log_max_bytes;
@@ -477,6 +519,12 @@ fn init_log(project_id: &str, cx: &App) {
         })
         .target(env_logger::Target::Pipe(Box::new(file)))
         .init();
+    write_start_lines(&start_lines(
+        program(),
+        &bongos_version::label(),
+        None,
+        bongos_version::version(),
+    ));
 }
 
 /// The location of project `project_id` in the record of project repositories.
@@ -505,6 +553,15 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
     let project_id = location.id.clone();
     let project_id = project_id.as_str();
     init_log(project_id, cx);
+    // The location is known only here, so the pin line is written here, right after the first.
+    if let Some(pin) = project_pin(&location) {
+        write_start_lines(&start_lines(
+            program(),
+            &bongos_version::label(),
+            Some(&pin),
+            bongos_version::version(),
+        )[1..]);
+    }
     init_agent_health(cx);
     log::info!(
         "engine host of {project_id} starting (pid {})",

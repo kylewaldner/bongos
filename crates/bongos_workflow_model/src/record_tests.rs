@@ -823,6 +823,7 @@ fn run_toml() -> RunToml {
                 git_dir: Some("/repo/.git/worktrees/1".to_string()),
                 loop_bound: Some(7),
                 trees: Vec::new(),
+                bongos_version: None,
             },
             Attempt {
                 n: 2,
@@ -834,6 +835,7 @@ fn run_toml() -> RunToml {
                 git_dir: None,
                 loop_bound: None,
                 trees: Vec::new(),
+                bongos_version: None,
             },
         ],
         test_mode: false,
@@ -1636,4 +1638,23 @@ fn a_healer_run_is_outside_the_run_limit_and_a_persons_run_is_under_it() {
     assert!(!StartedBy::Landing.counts_toward_run_limit());
     assert!(StartedBy::Person.counts_toward_run_limit());
     assert!(StartedBy::Host.counts_toward_run_limit());
+}
+
+#[test]
+fn an_attempt_without_a_version_omits_the_key_and_reads_back_none() {
+    let text = run_toml().to_toml();
+    assert!(!text.contains("bongos_version"), "{text}");
+    let run = RunToml::parse(&text).unwrap();
+    assert!(run.attempts.iter().all(|a| a.bongos_version.is_none()));
+}
+
+#[test]
+fn an_attempt_version_round_trips() {
+    let mut run = run_toml();
+    run.attempts[0].bongos_version = Some("0.4.7".to_string());
+    let text = run.to_toml();
+    assert!(text.contains("bongos_version = \"0.4.7\""), "{text}");
+    let back = RunToml::parse(&text).unwrap();
+    assert_eq!(back.attempts[0].bongos_version.as_deref(), Some("0.4.7"));
+    assert_eq!(back.attempts[1].bongos_version, None);
 }
