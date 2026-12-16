@@ -16,13 +16,15 @@ pub const STARTED_UNCHANGED_CHECK: &str = "started-unchanged";
 pub const SIZE_AND_KIND_CHECK: &str = "size-and-kind";
 pub const SECRETS_CHECK: &str = "secrets";
 pub const PROTECTED_CHANGES_CHECK: &str = "protected-changes";
+pub const RELEASE_PIN_CHECK: &str = "release-pin";
 
 /// The checks a `[[landing.checks]]` entry cannot disable.
-pub const CANNOT_DISABLE: [&str; 4] = [
+pub const CANNOT_DISABLE: [&str; 5] = [
     APPROVAL_CHECK,
     NO_STATE_CHECK,
     super::SCHEMA_CHECK,
     PROTECTED_CHANGES_CHECK,
+    RELEASE_PIN_CHECK,
 ];
 
 /// The keys a `[[landing.checks]]` entry may hold.
