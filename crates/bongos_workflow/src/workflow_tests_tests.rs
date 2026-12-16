@@ -312,7 +312,7 @@ fn a_case_whose_program_cannot_run_in_the_sandbox_gets_no_verdict() {
 }
 
 #[test]
-fn a_test_run_sends_no_notification_and_no_lane_sees_it() {
+fn a_test_run_notifies_no_one_and_no_lane_sees_it() {
     let world = World::new();
     let mut lifecycle = world.lifecycle();
     with_test_rules(&mut lifecycle);
@@ -344,7 +344,7 @@ fn a_test_run_sends_no_notification_and_no_lane_sees_it() {
 
     let active = lifecycle.active_runs();
     assert!(active.contains(&test));
-    assert_eq!(lifecycle.lane_runs(), vec![person.clone()]);
+    assert_eq!(lifecycle.lane_runs(), vec![person]);
 
     // A test run belongs to no lane and merges into nothing.
     let refusal = world
