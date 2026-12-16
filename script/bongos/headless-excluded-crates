@@ -1,0 +1,36 @@
+# binary: bongos_headless
+# Packages the headless binary's dependency graph must never contain, one package name per line, as
+# `cargo tree -f '{p}'` prints them. script/bongos/check enforces it (headless_excluded); the rule for
+# first-party and third-party names is in script/bongos/headless-excluded-check.
+bongos
+ui
+editor
+workspace
+project_panel
+picker
+menu
+theme
+theme_settings
+terminal_view
+terminal
+language
+project
+title_bar
+command_palette
+command_palette_hooks
+which_key
+file_icons
+ui_input
+markdown
+settings_ui
+search
+bongos_minibuffer
+bongos_emacs
+gpui_wgpu
+wgpu
+wayland-client
+x11rb
+xkbcommon
+ashpd
+zed-font-kit
+zed-scap

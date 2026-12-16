@@ -2730,6 +2730,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_headless"
+version = "0.1.0"
+dependencies = [
+ "bongos_version",
+]
+
+[[package]]
 name = "bongos_inbox"
 version = "0.1.0"
 dependencies = [
