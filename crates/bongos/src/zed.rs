@@ -6032,6 +6032,7 @@ mod tests {
                 "settings_editor",
                 "settings_profile_selector",
                 "setup",
+                "shell_environment",
                 "skill_creator",
                 "slack",
                 "snippets",
