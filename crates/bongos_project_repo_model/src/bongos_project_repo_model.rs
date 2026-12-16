@@ -10,6 +10,7 @@ pub mod convert;
 mod definitions;
 pub mod layout;
 pub mod moves;
+pub mod release;
 mod split;
 mod summary;
 
@@ -41,6 +42,8 @@ mod definitions_tests;
 mod layout_tests;
 #[cfg(test)]
 mod moves_tests;
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
