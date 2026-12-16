@@ -1,21 +1,28 @@
 //! The seam between the engine half of this crate (the store and what it needs, which name no UI
-//! crate) and the views. The engine modules are `changes_engine`, `rebase_engine`,
-//! `registry_engine`, `repositories_engine`, `overview` and this one; `engine_seam_tests` checks
-//! that none of them names a UI crate or a view module. The old modules (`changes`, `rebase`,
-//! `registry`, `repositories`, `focus`) re-export what moved, so every existing path still
-//! resolves.
+//! crate) and the views. The engine modules are `changes_engine`, `code_root`,
+//! `move_commands_engine`, `oneoffs_engine`, `opening`, `overview`, `project_repos`,
+//! `projects_engine`, `rebase_engine`, `ref_watch`, `registry_engine`, `repositories_engine`,
+//! `root_engine`, `root_resolvers`, `seams`, `settings`, `start_hooks`, `store`,
+//! `worktrees_engine` and this one; `engine_seam_tests` checks that none of them names a UI crate
+//! or a view module. `gpui` is not a UI crate here: the engine keeps its state in entities and
+//! globals and runs on gpui's executors. The old modules (`changes`, `move_commands`, `oneoffs`,
+//! `projects`, `rebase`, `registry`, `repositories`, `worktrees`, `focus` and the crate root)
+//! re-export what moved, so every existing path still resolves.
 //!
-//! Engine code still reaches into a view module (a module that names `workspace` or `ui`) here:
+//! Engine code reaches the views only through hooks the views install (`init` and `init_palette`
+//! run `install_view_hooks`); with none installed, each does nothing:
 //!
-//! - `store`, `overview`, `ref_watch`, `changes_engine` and `rebase_engine` name `worktrees`
-//!   (`Layout`, `expand_home`, `resolve_sha`, `common_git_dir`, `configured`, `normalize`, ...).
-//! - `project_repos` names `move_commands::{on_own_thread, resume_moves}`.
-//! - `project_repos` names `registry::RowChipsRegistry::changed` and the chip registrations
-//!   `registry::register_{pending,missing,master}_chips`; the chip sources name `project_repos`
-//!   back. Row chips stay in `registry` because `RowChipsSource::badges` returns `ui::Badge`.
-//! - `WorkStore::refresh_changed_files` is defined in `changes`: it asks the git store of an open
-//!   window first, then calls the engine's `WorkStore::count_changed_files`.
-//! - The crate root holds `WorkDirs`, `WorkStore::global` and `init` beside the view re-exports.
+//! - Opening a project repository registers the built-in row chips (pending marks, what is
+//!   missing on this machine, master warnings) through `registry_engine::register_builtin_chips`.
+//!   Row chips stay in `registry` because `RowChipsSource::badges` returns `ui::Badge`. The crate
+//!   root's `register_project_repo` and `register_project_repo_following` install the hook first,
+//!   so a repository registered without `init` still gets its chips.
+//! - `WorkStore::refresh_changed_files` asks the git store of an open window, through the hook
+//!   `changes` installs, before it runs git.
+//!
+//! No engine module names a view module any more. What stays in the crate root is `init`, which
+//! also wires up the views (`focus::init`, `master_files::init`, `authority_commands::init`,
+//! `rebase::observe_focus`), and the view re-exports.
 
 /// The key value store namespace of the Work view's UI state (D20).
 pub const KVP_NAMESPACE: &str = "bongos_work";

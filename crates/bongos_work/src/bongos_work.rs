@@ -29,12 +29,15 @@ mod master_files;
 mod modals;
 mod modes;
 mod move_commands;
+mod move_commands_engine;
 mod oneoffs;
+mod oneoffs_engine;
 mod open;
 mod overview;
 mod panel;
 mod project_repos;
 mod projects;
+mod projects_engine;
 mod rebase;
 mod rebase_engine;
 mod ref_watch;
@@ -43,6 +46,7 @@ mod registry_engine;
 mod repositories;
 mod repositories_engine;
 mod restore_commands;
+mod root_engine;
 mod seams;
 mod status;
 mod store;
@@ -53,8 +57,8 @@ mod view;
 mod wait_explain;
 mod working_copy_commands;
 mod worktrees;
+mod worktrees_engine;
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) use bongos_work_engine::{opening, root_resolvers, settings, start_hooks, wait_arrival};
@@ -62,7 +66,7 @@ pub(crate) use bongos_work_engine::{opening, root_resolvers, settings, start_hoo
 use ::settings::Settings as _;
 pub use bongos_work_model as model;
 use fs::Fs;
-use gpui::{App, AppContext as _, Entity, Global};
+use gpui::{App, AppContext as _};
 
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
@@ -94,8 +98,7 @@ pub use overview::{
 pub use panel::{WorkPanel, init_panel, task_at_point};
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, abandon_proposal, approve_and_watch,
-    approve_proposal, project_repo_of, register_project_repo, register_project_repo_following,
-    watch_landings,
+    approve_proposal, project_repo_of, watch_landings,
 };
 pub use projects::{
     OldFormatCreateError, create_old_format_project, create_request, locations_path,
@@ -107,8 +110,11 @@ pub use registry::{
     ActiveRun, ChatStartHook, ChatStartHooks, ChatStarted, DoneHoldRefresher, DoneHoldSource,
     DoneHolds, LiveModes, LiveModesRegistry, LiveModesSource, NeedsYou, NeedsYouRegistry,
     NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart, observe_view_opened,
+    register_project_repo, register_project_repo_following,
 };
 pub use repositories::{default_kind, find_repository, merge_is_ship, resolve_repository};
+pub(crate) use root_engine::{GlobalWorkStore, clean_stale_conversions};
+pub use root_engine::{WorkDirs, central_worktrees_dir};
 pub use root_resolvers::{WorktreeRootResolver, WorktreeRootResolvers};
 pub use seams::{
     ChangeId, DefinitionWriter, DefinitionWriters, ProjectSource, ProjectSources, WriteOutcome,
@@ -134,62 +140,11 @@ pub use worktrees::{
     make_branch, plan_branch_start, probe_writable, pull_request, start_task, start_task_headless,
 };
 
-/// Where the work tree lives. The app passes `~/.bongos`; tests pass a temporary directory, so no
-/// test touches the real home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkDirs {
-    pub root: PathBuf,
-    /// The central directory for worktrees: `<data_dir>/worktrees`.
-    pub worktrees: PathBuf,
-    /// The record of where this machine's project repositories are, which says which old-format
-    /// projects were converted. `None` reads no record: nothing counts as converted.
-    pub locations: Option<PathBuf>,
-    /// The folder project folders go in. `None` uses the `project_repository.projects_dir`
-    /// setting, else the data directory's `projects`.
-    pub projects: Option<PathBuf>,
-}
-
-impl WorkDirs {
-    /// `<home>/.bongos` and `<data_dir>/worktrees`.
-    pub fn new(home: &Path, data_dir: &Path) -> Self {
-        Self {
-            root: home.join(".bongos"),
-            worktrees: data_dir.join("worktrees"),
-            locations: Some(bongos_project_repo::RepositoryLocations::default_path()),
-            projects: None,
-        }
-    }
-
-    /// Dirs for a test: `worktrees`, `projects` and the `locations` record are siblings of `root`
-    /// (`central-worktrees`, `central-projects`, `central-locations.toml`), so nothing leaves the
-    /// temporary directory.
-    pub fn for_test(root: impl Into<PathBuf>) -> Self {
-        let root = root.into();
-        let worktrees = root.with_file_name("central-worktrees");
-        let projects = Some(root.with_file_name("central-projects"));
-        let locations = Some(root.with_file_name("central-locations.toml"));
-        Self {
-            root,
-            worktrees,
-            locations,
-            projects,
-        }
-    }
-}
-
-/// The central worktrees directory of the global store, once [`init`] has run.
-pub fn central_worktrees_dir(cx: &App) -> Option<PathBuf> {
-    WorkStore::global(cx).map(|store| store.read(cx).worktrees().to_path_buf())
-}
-
-struct GlobalWorkStore(Entity<WorkStore>);
-
-impl Global for GlobalWorkStore {}
-
 /// Registers the `work` settings and creates the global [`WorkStore`] and [`Focus`]. The store
 /// reads nothing until `work.enabled` is true.
 pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
     WorkSettings::register(cx);
+    install_view_hooks(cx);
     bongos_project_repo::init(cx);
     clean_stale_conversions(dirs.projects.clone(), cx);
     master_files::init(cx);
@@ -201,36 +156,18 @@ pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
     authority_commands::init(cx);
     rebase::observe_focus(cx);
     if let Some(locations) = locations {
-        cx.spawn(async move |cx| oneoffs::open_known_projects(locations, cx).await)
+        cx.spawn(async move |cx| oneoffs_engine::open_known_projects(locations, cx).await)
             .detach();
     }
 }
 
-/// Removes, once at startup, what conversions killed halfway left in the projects folder. A
-/// conversion still running in another process is left alone.
-fn clean_stale_conversions(projects: Option<PathBuf>, cx: &mut App) {
-    let settings = bongos_project_repo::ProjectRepositorySettings::get_global(cx);
-    if !settings.enabled {
-        return;
-    }
-    let projects = projects.unwrap_or_else(|| settings.projects_folder());
-    cx.background_spawn(async move {
-        for removed in bongos_project_repo::clean_stale_conversions(&projects) {
-            log::info!(
-                "removed what a stopped conversion left: {}",
-                removed.display()
-            );
-        }
-    })
-    .detach();
-}
-
-impl WorkStore {
-    /// The global store, once [`init`] has run.
-    pub fn global(cx: &App) -> Option<Entity<WorkStore>> {
-        cx.try_global::<GlobalWorkStore>()
-            .map(|global| global.0.clone())
-    }
+/// Installs the hooks through which engine code reaches the views: the built-in row chips a
+/// project repository registers when it opens, and the changed-file count of a worktree an open
+/// window has. `init` and `init_palette` run it, so a workspace built without `init` (in a test)
+/// has them too.
+pub(crate) fn install_view_hooks(cx: &mut App) {
+    registry::install_builtin_chips(cx);
+    changes::install_open_repository_count(cx);
 }
 
 #[cfg(test)]

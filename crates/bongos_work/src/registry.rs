@@ -8,11 +8,17 @@
 //! Adding or removing a chip source, and a source telling the registry its answer changed, notify
 //! the store, which emits an event. None of these calls may be made from inside an update of the
 //! store.
+//!
+//! A project repository that opens registers the built-in chips (pending marks, what is missing
+//! on this machine, master warnings) through a hook in `registry_engine`, which
+//! [`install_builtin_chips`] installs; [`register_project_repo`] installs it first.
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use gpui::{App, Context, Global, SharedString, Window};
+use bongos_project_repo::{LoadedProject, StateEvent};
+use gpui::{App, Context, Global, SharedString, Task, Window};
 use workspace::Workspace;
 
 use crate::WorkStore;
@@ -59,9 +65,7 @@ impl RowChipsRegistry {
 
     /// Tells the store that what a source reports changed.
     pub fn changed(cx: &mut App) {
-        if let Some(store) = WorkStore::global(cx) {
-            store.update(cx, |store, cx| store.live_modes_changed(cx));
-        }
+        crate::registry_engine::row_chips_changed(cx);
     }
 
     /// The chips of `task_id` across all sources, in the order the sources were added.
@@ -229,4 +233,36 @@ impl RowChipsSource for MasterChips {
 /// Registers the master warning chips; a change of a warning redraws them.
 pub(crate) fn register_master_chips(cx: &mut App) {
     RowChipsRegistry::add_source(MASTER_SOURCE, Rc::new(MasterChips), cx);
+}
+
+/// Registers the pending, missing and master chips, in that order. What a project repository
+/// opening runs, through the hook [`install_builtin_chips`] installs.
+fn register_builtin_chips(cx: &mut App) {
+    register_pending_chips(cx);
+    register_missing_chips(cx);
+    register_master_chips(cx);
+}
+
+/// Makes every project repository that opens register the built-in row chips. `init` runs it,
+/// and so do [`register_project_repo`] and [`register_project_repo_following`].
+pub(crate) fn install_builtin_chips(cx: &mut App) {
+    crate::registry_engine::set_builtin_chips(register_builtin_chips, cx);
+}
+
+/// [`crate::project_repos::register_project_repo`] with the built-in row chips installed first,
+/// so a repository registered without `init` (in a test, say) still shows them.
+pub fn register_project_repo(loaded: Arc<LoadedProject>, cx: &mut App) -> Task<()> {
+    install_builtin_chips(cx);
+    crate::project_repos::register_project_repo(loaded, cx)
+}
+
+/// [`crate::project_repos::register_project_repo_following`] with the built-in row chips
+/// installed first.
+pub fn register_project_repo_following(
+    loaded: Arc<LoadedProject>,
+    changes: Option<futures::channel::mpsc::UnboundedReceiver<StateEvent>>,
+    cx: &mut App,
+) -> Task<()> {
+    install_builtin_chips(cx);
+    crate::project_repos::register_project_repo_following(loaded, changes, cx)
 }

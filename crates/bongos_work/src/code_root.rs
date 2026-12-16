@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use bongos_work_model::store::WorkTree;
 
+use crate::repositories_engine::resolve_repository;
 use crate::settings::Repository;
-use crate::{expand_home, resolve_repository};
+use crate::worktrees_engine::expand_home;
 
 /// The code root of the task with `id`: its worktree (the task file's `worktree`, with `~`
 /// expanded) when that is an existing directory, else the path of its repository in

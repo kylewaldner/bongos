@@ -23,7 +23,7 @@ use fs::Fs;
 use crate::Stats;
 use crate::ref_watch::{GitDirInfo, git_dir_info};
 use crate::settings::Repository;
-use crate::worktrees::{
+use crate::worktrees_engine::{
     Layout, WORKTREES_DIR, configured, expand_home, inside_line, normalize, probe_writable,
 };
 
