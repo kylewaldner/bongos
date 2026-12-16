@@ -242,3 +242,35 @@ fn a_host_of_a_project_of_a_newer_schema_exits_one_with_one_line() {
     );
     assert_eq!(refusal(false, "held".to_string()).code, 1);
 }
+
+#[test]
+fn first_line_names_the_program_and_label() {
+    let lines = crate::engine_host::start_lines("bongos-headless", "0.4.7", None, "0.4.7");
+    assert_eq!(lines, ["starting bongos-headless 0.4.7"]);
+}
+
+#[test]
+fn pin_line_only_when_the_pin_differs() {
+    let same = crate::engine_host::start_lines("bongos", "0.4.7", Some("0.4.7"), "0.4.7");
+    assert_eq!(same.len(), 1);
+    let differs = crate::engine_host::start_lines("bongos", "0.4.7", Some("0.4.6"), "0.4.7");
+    assert_eq!(
+        differs,
+        [
+            "starting bongos 0.4.7",
+            "this project pins 0.4.6; this is 0.4.7"
+        ]
+    );
+}
+
+#[test]
+fn pin_of_ignores_missing_and_malformed_pins() {
+    use crate::engine_host::pin_of;
+    assert_eq!(
+        pin_of("[release]\nversion = \"0.4.6\"\n").as_deref(),
+        Some("0.4.6")
+    );
+    assert_eq!(pin_of(""), None);
+    assert_eq!(pin_of("[release]\nversion = \"v1\"\n"), None);
+    assert_eq!(pin_of("not = toml = at all"), None);
+}

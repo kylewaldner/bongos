@@ -1180,6 +1180,10 @@ pub struct Attempt {
     /// than the field read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trees: Vec<RepoTree>,
+    /// The version of the bongos process that created the attempt; set once and never changed.
+    /// `None` for records older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bongos_version: Option<String>,
 }
 
 /// The tree of one repository of a run: where it is and the branch it has out.
