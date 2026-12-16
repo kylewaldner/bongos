@@ -20,7 +20,7 @@ use gpui::TestAppContext;
 
 use crate::allowed;
 use crate::bridge_handler::{
-    ChatScope, PendingPosts, approve, context_section, handle, install_with, reject,
+    ChatScope, PendingPosts, approve, context_section, handle, install_with, reject, task_for_chat,
 };
 use crate::connection_tests::TOKEN;
 use crate::service_tests::{Fixture, set_enabled, setup};
@@ -474,4 +474,38 @@ async fn an_allowed_channel_of_another_project_does_not_let_a_post_through(
     assert!(reply.ok, "{}", reply.text);
     assert!(reply.text.contains("pending s2-1"), "{}", reply.text);
     assert!(posts(&fixture.fake).is_empty());
+}
+
+struct FakeSessions;
+
+impl bongos_chat_engine::ChatSessions for FakeSessions {
+    fn task_id(&self, chat_id: &str, _: &gpui::App) -> Option<String> {
+        (chat_id == "chat-1").then(|| TASK.to_string())
+    }
+
+    fn running_ids(&self, _: &gpui::App) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn observe(
+        &self,
+        _: Box<dyn Fn(&str, bool, &mut gpui::App) + 'static>,
+        _: &mut gpui::App,
+    ) -> gpui::Subscription {
+        gpui::Subscription::new(|| {})
+    }
+}
+
+#[gpui::test]
+fn task_for_chat_without_chat_sessions_is_no_session(cx: &mut TestAppContext) {
+    cx.update(|cx| assert_eq!(task_for_chat(&chat(), cx), None));
+}
+
+#[gpui::test]
+fn task_for_chat_reads_the_installed_chat_sessions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        bongos_chat_engine::sessions::set_global(std::sync::Arc::new(FakeSessions), cx);
+        assert_eq!(task_for_chat(&chat(), cx), Some(TASK.to_string()));
+        assert_eq!(task_for_chat(&ChatId::new("chat-2").unwrap(), cx), None);
+    });
 }

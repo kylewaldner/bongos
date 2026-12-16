@@ -179,12 +179,12 @@ fn the_engine_host_gets_a_real_http_client_and_the_slack_workflow_steps(cx: &mut
 fn the_engine_host_keeps_the_agent_cli_health(cx: &mut TestAppContext) {
     cx.update(|cx| {
         with_settings(None, cx);
-        assert!(bongos_chat::ChatHealth::global(cx).is_none());
+        assert!(bongos_chat_engine::ChatHealth::global(cx).is_none());
         init_agent_health(cx);
-        let health = bongos_chat::ChatHealth::global(cx).expect("the health is kept");
+        let health = bongos_chat_engine::ChatHealth::global(cx).expect("the health is kept");
         init_agent_health(cx);
         assert_eq!(
-            bongos_chat::ChatHealth::global(cx).map(|again| again.entity_id()),
+            bongos_chat_engine::ChatHealth::global(cx).map(|again| again.entity_id()),
             Some(health.entity_id())
         );
     });

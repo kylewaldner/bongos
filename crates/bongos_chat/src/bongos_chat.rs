@@ -33,20 +33,18 @@ use std::path::PathBuf;
 use bongos_chat_engine::channel_server;
 pub use bongos_chat_engine::model;
 use bongos_chat_engine::{health, launch};
-use bongos_work::WorkStore;
 use gpui::{App, AppContext as _, Entity, Global};
-use settings::Settings as _;
 
 pub use actions::{action_types, chat, init_palette};
 pub use artifacts_view::{ROW_NOTE, STALE_LINE, artifacts_text, is_stale, stale_chat};
 pub use bongos_chat_engine::{
     AgentCommand, CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ChatDirs,
-    ChatHealth, ChatHealthEvent, ChatLaunchExtras, ChatLaunchInfo, ChatStats, ChatStore,
-    ChatStoreEvent, ChatWriteError, ChatsSettings, ContextExtension, Health, HealthState,
-    HealthStats, IndexedChat, LaunchError, LaunchExtras, LaunchRequest, MIN_REFRESH_INTERVAL,
-    PLUGIN_DIR, PROBE_TIMEOUT, SYSTEM_FILE, add_context_extension, clear_launch_extras,
-    find_program, fix_logged_out, fix_login_unchecked, fix_not_found, fix_not_probed,
-    has_launch_extras, set_context_extension, set_launch_extras,
+    ChatHealth, ChatHealthEvent, ChatLaunchExtras, ChatLaunchInfo, ChatSessions, ChatStats,
+    ChatStore, ChatStoreEvent, ChatWriteError, ChatsSettings, ContextExtension, Health,
+    HealthState, HealthStats, IndexedChat, LaunchError, LaunchExtras, LaunchRequest,
+    MIN_REFRESH_INTERVAL, PLUGIN_DIR, PROBE_TIMEOUT, SYSTEM_FILE, add_context_extension,
+    clear_launch_extras, find_program, fix_logged_out, fix_login_unchecked, fix_not_found,
+    fix_not_probed, has_launch_extras, set_context_extension, set_launch_extras,
 };
 #[cfg(unix)]
 pub use bongos_chat_engine::{
@@ -125,36 +123,21 @@ pub fn init(dirs: ChatDirs, channel: ChannelConfig, cx: &mut App) {
     )
 }
 
-/// Registers the `chats` settings and creates the global [`ChatHealth`] alone, for a process
-/// that runs agents but no chats (the engine host with no window): the workflow engine reads its
-/// Claude check from it, and the agents' base environment from `env`. It probes only while
-/// `chats.enabled` is on, as in a window. Nothing happens when the health exists already.
-pub fn init_health(env: std::collections::BTreeMap<String, String>, cx: &mut App) {
-    if ChatHealth::global(cx).is_some() {
-        return;
-    }
-    ChatsSettings::register(cx);
-    let health = cx.new(|cx| ChatHealth::new(env, cx));
-    ChatHealth::set_global(health, cx);
-}
+pub use bongos_chat_engine::init_health;
 
 /// [`init`] with the home directory the agents keep their own files in and the environment added
 /// to the CLI probes and launches, for a test that runs fake CLIs without touching the real home.
+/// The engine half (settings, health and store) is `bongos_chat_engine::init`; this adds the
+/// runtime, which it installs as the [`bongos_chat_engine::ChatSessions`] seam.
 pub fn init_in(
     home: PathBuf,
     env: std::collections::BTreeMap<String, String>,
     dirs: ChatDirs,
     cx: &mut App,
 ) {
-    ChatsSettings::register(cx);
-    let health = cx.new(|cx| ChatHealth::new(env, cx));
-    ChatHealth::set_global(health, cx);
-    let Some(work) = WorkStore::global(cx) else {
-        log::error!("chats: the work store is missing; chats stay off");
+    let Some(store) = bongos_chat_engine::init(env, dirs, cx) else {
         return;
     };
-    let store = cx.new(|cx| ChatStore::new(work, dirs, cx));
-    ChatStore::set_global(store.clone(), cx);
     let runtime = cx.new(|cx| ChatRuntime::new(store.clone(), home, cx));
     live_modes::init(&runtime, &store, cx);
     lifecycle::init(&store, cx);
