@@ -27,7 +27,7 @@ use gpui::{Context, Task};
 use util::ResultExt as _;
 
 use crate::WorkStore;
-use crate::worktrees::common_git_dir;
+use crate::worktrees_engine::common_git_dir;
 
 /// How long the ref watcher gathers events before delivering them.
 pub const REF_WATCH_LATENCY: Duration = Duration::from_millis(100);

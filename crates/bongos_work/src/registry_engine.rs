@@ -401,3 +401,31 @@ impl WorkStore {
         cx.notify();
     }
 }
+
+/// Tells the store that what a row chip source reports changed, as `RowChipsRegistry::changed`
+/// does (row chips are in `registry`, since their sources may answer with view badges).
+pub(crate) fn row_chips_changed(cx: &mut App) {
+    if let Some(store) = WorkStore::global(cx) {
+        store.update(cx, |store, cx| store.live_modes_changed(cx));
+    }
+}
+
+/// What registers the built-in row chip sources (pending marks, what is missing on this machine,
+/// master warnings) when a project repository opens. `registry` installs it; with none
+/// installed, opening a repository registers no chips.
+#[derive(Clone, Copy)]
+struct BuiltinChips(fn(&mut App));
+
+impl Global for BuiltinChips {}
+
+/// Installs `register` as what registers the built-in row chips, replacing any earlier one.
+pub(crate) fn set_builtin_chips(register: fn(&mut App), cx: &mut App) {
+    cx.set_global(BuiltinChips(register));
+}
+
+/// Registers the built-in row chips through the installed hook, if there is one.
+pub(crate) fn register_builtin_chips(cx: &mut App) {
+    if let Some(BuiltinChips(register)) = cx.try_global::<BuiltinChips>().copied() {
+        register(cx);
+    }
+}

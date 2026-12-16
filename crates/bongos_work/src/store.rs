@@ -57,7 +57,7 @@ use crate::ref_watch::{GitDirInfo, RefWatches};
 use crate::registry_engine::{DoneHoldRefreshers, DoneHolds};
 use crate::seams::{DefinitionWriter, DefinitionWriters, ProjectSources, WriteOutcome};
 use crate::settings::Repository;
-use crate::worktrees::Layout;
+use crate::worktrees_engine::Layout;
 use crate::{WorkDirs, WorkSettings};
 
 /// How long the watcher gathers events before delivering them.

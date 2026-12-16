@@ -4,17 +4,35 @@
 /// Every engine module, with its source.
 const ENGINE_MODULES: &[(&str, &str)] = &[
     ("changes_engine", include_str!("changes_engine.rs")),
+    ("code_root", include_str!("code_root.rs")),
     ("engine", include_str!("engine.rs")),
+    (
+        "move_commands_engine",
+        include_str!("move_commands_engine.rs"),
+    ),
+    ("oneoffs_engine", include_str!("oneoffs_engine.rs")),
+    ("opening", include_str!("opening.rs")),
     ("overview", include_str!("overview.rs")),
+    ("project_repos", include_str!("project_repos.rs")),
+    ("projects_engine", include_str!("projects_engine.rs")),
     ("rebase_engine", include_str!("rebase_engine.rs")),
+    ("ref_watch", include_str!("ref_watch.rs")),
     ("registry_engine", include_str!("registry_engine.rs")),
     (
         "repositories_engine",
         include_str!("repositories_engine.rs"),
     ),
+    ("root_engine", include_str!("root_engine.rs")),
+    ("root_resolvers", include_str!("root_resolvers.rs")),
+    ("seams", include_str!("seams.rs")),
+    ("settings", include_str!("settings.rs")),
+    ("start_hooks", include_str!("start_hooks.rs")),
+    ("store", include_str!("store.rs")),
+    ("worktrees_engine", include_str!("worktrees_engine.rs")),
 ];
 
-/// Crates the engine may not depend on, besides any `bongos_*_ui` crate.
+/// Crates the engine may not depend on, besides any `bongos_*_ui` crate. `gpui` is allowed: the
+/// engine keeps its state in entities and globals.
 const DENIED_CRATES: &[&str] = &[
     "workspace",
     "ui",
@@ -28,15 +46,39 @@ const DENIED_CRATES: &[&str] = &[
 /// Modules of this crate that name a UI crate.
 const VIEW_MODULES: &[&str] = &[
     "actions",
+    "approval_key_commands",
+    "artifacts",
+    "attention",
+    "authority_commands",
+    "backup_commands",
     "changes",
     "commands",
+    "convert_commands",
+    "detail",
+    "filters",
     "focus",
+    "landing_commands",
+    "links",
+    "master_files",
     "modals",
+    "modes",
+    "move_commands",
+    "oneoffs",
+    "open",
     "panel",
+    "projects",
     "rebase",
     "registry",
     "repositories",
+    "restore_commands",
+    "status",
+    "structure",
+    "text_views",
+    "verify_commands",
     "view",
+    "wait_explain",
+    "working_copy_commands",
+    "worktrees",
 ];
 
 fn is_denied_crate(name: &str) -> bool {
@@ -63,18 +105,41 @@ fn path_roots(line: &str) -> Vec<&str> {
     roots
 }
 
+/// The first path segment of each top-level item of the `use` group `group` (the text after
+/// `{`), up to its closing `}`: `a::b, c::{d, e}, f}` gives `a`, `c` and `f`.
+fn group_roots(group: &str) -> Vec<&str> {
+    let mut roots = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (index, character) in group.char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' if depth == 0 => {
+                roots.push(&group[start..index]);
+                break;
+            }
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                roots.push(&group[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    roots
+        .into_iter()
+        .map(|item| item.trim().split("::").next().unwrap_or_default().trim())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
 /// The modules of this crate `line` names through `crate::name` or `crate::{name, ...}`.
 fn crate_modules(line: &str) -> Vec<&str> {
     let mut modules = Vec::new();
     for (index, _) in line.match_indices("crate::") {
         let rest = &line[index + "crate::".len()..];
         if let Some(group) = rest.strip_prefix('{') {
-            let group = group.split('}').next().unwrap_or_default();
-            modules.extend(
-                group
-                    .split(',')
-                    .map(|item| item.trim().split("::").next().unwrap_or_default().trim()),
-            );
+            modules.extend(group_roots(group));
         } else {
             let end = rest
                 .find(|character: char| !is_ident_char(character))
@@ -85,14 +150,42 @@ fn crate_modules(line: &str) -> Vec<&str> {
     modules
 }
 
-/// What `source` names that the engine may not, as `line: text` entries.
-fn violations(source: &str) -> Vec<String> {
-    let mut found = Vec::new();
+/// The code of `source` with comment lines left out, each `crate::{ ... }` group that spans
+/// lines joined onto its first line, with the number of that line.
+fn statements(source: &str) -> Vec<(usize, String)> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    let mut open = 0usize;
     for (number, line) in source.lines().enumerate() {
         let code = line.trim();
         if code.starts_with("//") {
             continue;
         }
+        let opened = code.matches('{').count();
+        let closed = code.matches('}').count();
+        match found.last_mut() {
+            Some((_, statement)) if open > 0 => {
+                statement.push(' ');
+                statement.push_str(code);
+                open = (open + opened).saturating_sub(closed);
+            }
+            _ => {
+                found.push((number, code.to_string()));
+                open = if code.contains("crate::{") {
+                    opened.saturating_sub(closed)
+                } else {
+                    0
+                };
+            }
+        }
+    }
+    found
+}
+
+/// What `source` names that the engine may not, as `line: text` entries.
+fn violations(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (number, code) in statements(source) {
+        let code = code.as_str();
         let used_crate = code
             .strip_prefix("use ")
             .or_else(|| code.strip_prefix("pub use "))
@@ -142,6 +235,14 @@ fn the_check_finds_every_kind_of_reference() {
         ("use crate::{WorkSettings, WorkStore};", &[]),
         ("/// Returns `ui::Badge` from `crate::view`.", &[]),
         ("use project_repo_model::Thing;", &[]),
+        ("use crate::{\n    WorkStore,\n    modals,\n};", &["modals"]),
+        (
+            "use crate::{\n    settings::Repository,\n    worktrees::{Layout, expand_home},\n};",
+            &["worktrees"],
+        ),
+        ("use crate::{seams::{A, B}, store::C};", &[]),
+        ("use crate::{seams::{A, B}, focus::C};", &["focus"]),
+        ("let crate_group = {\n    commands();\n};", &[]),
     ];
     for (line, expected) in cases {
         let found: Vec<String> = violations(line)
