@@ -7,7 +7,7 @@ use anyhow::Result;
 use bongos_project_profile_model::confirmation::Files;
 use bongos_project_profile_model::manifest::{EntryState, Manifest};
 use bongos_project_profile_model::plan::{InstallPlan, LineState, PlanMachine, Planned};
-use bongos_project_repo::{Location, StateApplyHooks, StateStore, StateWriter};
+use bongos_project_repo::{Location, StateWriter};
 use chrono::{DateTime, TimeZone as _, Utc};
 use zeroize::Zeroizing;
 
@@ -17,6 +17,7 @@ use crate::install::{Choices, InstallContext, Outcome, env_dir, plan_here, run};
 use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::machine_facts::{Job, MachineFacts};
 use crate::store::{STORE_DIR, Store};
+use crate::test_support::writer;
 
 const PROJECT: &str = "p1";
 const SLUG: &str = "desk";
@@ -154,7 +155,7 @@ struct Machine {
     command_timeout: Duration,
     writer: Option<Arc<StateWriter>>,
     timers: crate::timers::TimerSetup,
-    scheduler: Arc<timers_tests::FakeScheduler>,
+    scheduler: Arc<crate::test_support::FakeScheduler>,
     _dir: tempfile::TempDir,
 }
 
@@ -991,23 +992,6 @@ fn the_install_lock_of_a_killed_holder_never_blocks_the_next_install() {
     }
     let outcome = m.install(&Choices::default());
     assert!(outcome.succeeded(), "{}", outcome.report());
-}
-
-pub(crate) fn writer(root: &Path) -> Arc<StateWriter> {
-    let folder = root.join("project");
-    let state = folder.join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    let location = Location {
-        id: PROJECT.to_string(),
-        repository: folder.join("repository"),
-        working_copies: folder.join("working-copies"),
-        files: folder.join("files"),
-        state,
-        folder,
-        remote: None,
-        converted_from: None,
-    };
-    Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap())
 }
 
 #[test]

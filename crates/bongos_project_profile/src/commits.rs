@@ -18,7 +18,7 @@ use bongos_project_profile_model::confirmation::Files;
 use bongos_project_profile_model::{Profile, parse_profile};
 use bongos_project_repo::{ProjectRepo, RepoEvent, StateWriter};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use futures::FutureExt as _;
 use futures::channel::mpsc;
 use futures::future::{BoxFuture, Shared};

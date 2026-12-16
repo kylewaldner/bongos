@@ -26,7 +26,7 @@
 //! context with `Context::at_keyboard(PersonAtKeyboard::from_action(window, cx))`.
 
 use std::any::TypeId;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use bongos_lanes_ui::open_text_buffer;
@@ -41,15 +41,17 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::ProjectProfileSettings;
-use crate::authoring::{self, Folders};
-use crate::commits::CommitProfiles;
-use crate::install_view::{profile_choices, project_profile_install};
-use crate::lane_source::ProfileLaneSource;
+use crate::install_view::project_profile_install;
 use crate::problems_view::{ProblemsView, project_profile_problems};
-use crate::profiles::ProjectProfiles;
-use crate::verify::VerifyScope;
 use crate::view::project_profile_status;
+use bongos_project_profile::ProjectProfileSettings;
+use bongos_project_profile::authoring::{self, Folders};
+use bongos_project_profile::commits::CommitProfiles;
+use bongos_project_profile::dump::{OFF_MESSAGE, dump_of, dump_path, write_dump};
+use bongos_project_profile::install_review::profile_choices;
+use bongos_project_profile::lane_source::ProfileLaneSource;
+use bongos_project_profile::profiles::ProjectProfiles;
+use bongos_project_profile::verify::VerifyScope;
 
 pub mod project_profile {
     use gpui::actions;
@@ -92,14 +94,8 @@ pub mod project_profile {
     );
 }
 
-/// The toast an action shows while `project_profile.enabled` is false.
-pub const OFF_MESSAGE: &str = "Project profiles are off (project_profile.enabled)";
-
 /// The toast of an action with no single project repository open in the window.
 pub const ONE_PROJECT_MESSAGE: &str = "Open one project repository to use its project profile";
-
-/// The file `project profile: dump` writes in the logs folder.
-pub const DUMP_FILE: &str = "project-profile.txt";
 
 pub fn init(cx: &mut App) {
     // A prefix argument opens the install view in its show-only form.
@@ -130,14 +126,17 @@ fn watch_refusals(_workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     };
     let events = profiles.events();
     cx.spawn(async move |workspace, cx| {
-        crate::run_preflight::pump_refusals(events, |message| {
+        bongos_project_profile::run_preflight::pump_refusals(events, |message| {
             workspace
                 .update(cx, |workspace, cx| {
                     workspace.show_toast(
                         Toast::new(NotificationId::unique::<ProjectProfileToast>(), message)
-                            .on_click(crate::run_preflight::VERIFY_BUTTON, |window, cx| {
-                                window.dispatch_action(Box::new(project_profile::Verify), cx)
-                            }),
+                            .on_click(
+                                bongos_project_profile::run_preflight::VERIFY_BUTTON,
+                                |window, cx| {
+                                    window.dispatch_action(Box::new(project_profile::Verify), cx)
+                                },
+                            ),
                         cx,
                     )
                 })
@@ -239,11 +238,14 @@ fn verify_into_buffer(
     let Some((profiles, project)) = gate(workspace, cx) else {
         return;
     };
-    let title = format!("Project profile {}", crate::report::scope_title(&scope));
+    let title = format!(
+        "Project profile {}",
+        bongos_project_profile::report::scope_title(&scope)
+    );
     let verifying = profiles.verify(&project, scope, cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let report = verifying.await;
-        let text = crate::report::report_text(&project, &report);
+        let text = bongos_project_profile::report::report_text(&project, &report);
         workspace
             .update_in(cx, |workspace, window, cx| {
                 open_text_buffer(title, text, workspace, window, cx)
@@ -271,28 +273,6 @@ fn deep_verify_action(
     verify_into_buffer(workspace, VerifyScope::Deep, window, cx);
 }
 
-/// The file `project profile: dump` writes in `dir`.
-pub fn dump_path(dir: &Path) -> PathBuf {
-    dir.join(DUMP_FILE)
-}
-
-/// The dump of `project`, as [`crate::facts::dump_text`] writes it with the names of the
-/// secrets this process keeps for it.
-pub fn dump_of(profiles: &ProjectProfiles, project: &str, cx: &App) -> String {
-    let cached = crate::lane_source::global_source(cx)
-        .map(|source| source.cached_secret_names(project))
-        .unwrap_or_default();
-    crate::facts::dump_text(profiles, project, &cached)
-}
-
-/// Writes `text` to `path`, whole, making its folder first.
-pub fn write_dump(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    bongos_work_model::files::write_atomic(path, text.as_bytes())
-}
-
 fn dump_action(
     workspace: &mut Workspace,
     _: &project_profile::Dump,
@@ -304,7 +284,7 @@ fn dump_action(
     };
     let mut text = dump_of(&profiles, &project, cx);
     // The status view and the Lanes view section as text, so a script can read what they say.
-    let view = crate::lane_source::global_source(cx).map(|source| {
+    let view = bongos_project_profile::lane_source::global_source(cx).map(|source| {
         let section = crate::view::section_rows(&source, std::slice::from_ref(&project));
         (crate::view::Inputs::gather(&source, &project), section)
     });
@@ -343,7 +323,7 @@ fn install_action(
     let Some((_, project)) = gate(workspace, cx) else {
         return;
     };
-    let Some(source) = crate::lane_source::global_source(cx) else {
+    let Some(source) = bongos_project_profile::lane_source::global_source(cx) else {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     };
@@ -378,8 +358,8 @@ fn show_changes_action(
     let Some((_, project)) = gate(workspace, cx) else {
         return;
     };
-    let Some(inputs) = crate::lane_source::global_source(cx)
-        .and_then(|source| crate::changes::PlanInputs::of(&source, &project))
+    let Some(inputs) = bongos_project_profile::lane_source::global_source(cx)
+        .and_then(|source| bongos_project_profile::changes::PlanInputs::of(&source, &project))
     else {
         show_toast(workspace, crate::view::NO_ACTIVE, cx);
         return;
@@ -443,7 +423,7 @@ fn show_action(
     let Some((_, project)) = gate(workspace, cx) else {
         return;
     };
-    let Some(source) = crate::lane_source::global_source(cx) else {
+    let Some(source) = bongos_project_profile::lane_source::global_source(cx) else {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     };
@@ -516,7 +496,7 @@ fn new_action(
     let Some((profiles, project)) = gate(workspace, cx) else {
         return;
     };
-    let Some(source) = crate::lane_source::global_source(cx) else {
+    let Some(source) = bongos_project_profile::lane_source::global_source(cx) else {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     };
@@ -663,7 +643,7 @@ fn validate_action(
         authoring::Checked::WorkingCopy { name } => format!("working copy {name}"),
         authoring::Checked::Master => "master".to_string(),
     };
-    let rules = crate::current_rules(cx);
+    let rules = bongos_project_profile::current_rules(cx);
     let weak = cx.entity().downgrade();
     let validating = {
         let definitions = definitions.clone();
@@ -700,7 +680,7 @@ fn uninstall_action(
     let Some((_, project)) = gate(workspace, cx) else {
         return;
     };
-    let Some(source) = crate::lane_source::global_source(cx) else {
+    let Some(source) = bongos_project_profile::lane_source::global_source(cx) else {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     };
@@ -715,7 +695,7 @@ fn show_installed_action(
 ) {
     let enabled =
         ProjectProfiles::try_global(cx).is_some() && ProjectProfileSettings::get_global(cx).enabled;
-    let source = crate::lane_source::global_source(cx).filter(|_| enabled);
+    let source = bongos_project_profile::lane_source::global_source(cx).filter(|_| enabled);
     let Some(source) = source else {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
@@ -732,11 +712,11 @@ fn switch_action(
     let Some((_, project)) = gate(workspace, cx) else {
         return;
     };
-    let Some(source) = crate::lane_source::global_source(cx) else {
+    let Some(source) = bongos_project_profile::lane_source::global_source(cx) else {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     };
-    crate::switch::switch_command(source, project, window, cx);
+    crate::switch_command::switch_command(source, project, window, cx);
 }
 
 /// Registers the handlers of the actions on `workspace`.

@@ -340,7 +340,7 @@ pub async fn run(
 
 /// [`run`] for a caller that already holds the project's install lock (`_lock`): the replace
 /// flow runs the uninstall of the profile it replaces and the install after it under one lock.
-pub(crate) async fn run_held(
+pub async fn run_held(
     cx: &UninstallContext,
     shown: Option<&[UninstallLine]>,
     _lock: &InstallLock,
@@ -416,7 +416,7 @@ pub(crate) async fn run_held(
 
 /// Whether two plans are the same, ignoring the size text of a kept directory: a directory that
 /// is kept either way may grow between the view and the run.
-pub(crate) fn same_plan(shown: &[UninstallLine], now: &[UninstallLine]) -> bool {
+pub fn same_plan(shown: &[UninstallLine], now: &[UninstallLine]) -> bool {
     let plain = |line: &UninstallLine| {
         let mut line = line.clone();
         if line.text.starts_with("keep directory ")
@@ -660,7 +660,7 @@ async fn run_undo(script: &str, cx: &UninstallContext) -> LineEnd {
 }
 
 /// Line `step` of an uninstall as the views show it, with its mark.
-pub(crate) fn line_text(step: usize, line: &UninstallLine) -> String {
+pub fn line_text(step: usize, line: &UninstallLine) -> String {
     let mark = match &line.disposition {
         Disposition::Remove => String::new(),
         Disposition::Keep { why } => format!(" [kept: {why}]"),

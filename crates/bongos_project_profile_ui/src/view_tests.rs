@@ -11,12 +11,12 @@ use gpui::{
     AppContext as _, Empty, Entity, IntoElement, Render, TestAppContext, VisualTestContext,
 };
 
-use crate::definition_files::DefinitionFiles;
-use crate::install_view::{Options, Started, Target, start};
-use crate::lane_source_tests::{Harness, PROJECT, desk};
-use crate::store::Store;
-use crate::timers::{Exec, SchedulerRunner, TimerSetup};
 use crate::view::{self, ProjectProfileView};
+use bongos_project_profile::definition_files::DefinitionFiles;
+use bongos_project_profile::install_review::{Options, Started, Target, start};
+use bongos_project_profile::store::Store;
+use bongos_project_profile::test_support::{Harness, PROJECT, desk};
+use bongos_project_profile::timers::{Exec, SchedulerRunner, TimerSetup};
 
 const SLUG: &str = "desk";
 
@@ -86,7 +86,7 @@ impl Setup {
         DefinitionFiles::new([
             (
                 "lanes/lanes.toml".to_string(),
-                crate::lane_source_tests::LANES.to_string(),
+                bongos_project_profile::test_support::LANES.to_string(),
             ),
             (format!("profiles/{SLUG}/profile.toml"), profile),
             (
@@ -232,7 +232,7 @@ fn a_landed_change_to_an_installed_action_shows_one_action_differs_and_the_machi
     setup.master("c2", landed);
     setup.read_master(cx);
 
-    let inputs = crate::changes::PlanInputs::of(&setup.harness.source, PROJECT)
+    let inputs = bongos_project_profile::changes::PlanInputs::of(&setup.harness.source, PROJECT)
         .expect("the active project profile is read");
     let changes = inputs.changes();
     assert!(changes.installed);
@@ -275,7 +275,7 @@ fn show_changes_lists_the_diff_and_the_differing_actions(cx: &mut TestAppContext
     setup.master("c2", landed);
     setup.read_master(cx);
 
-    let changes = crate::changes::PlanInputs::of(&setup.harness.source, PROJECT)
+    let changes = bongos_project_profile::changes::PlanInputs::of(&setup.harness.source, PROJECT)
         .unwrap()
         .changes();
     assert!(matches!(changes.comparison, Comparison::Differs { .. }));
@@ -294,7 +294,7 @@ fn show_changes_lists_the_diff_and_the_differing_actions(cx: &mut TestAppContext
 
 #[test]
 fn nothing_to_apply_does_not_suggest_installing() {
-    let changes = crate::changes::Changes {
+    let changes = bongos_project_profile::changes::Changes {
         slug: "desk".to_string(),
         name: "Desk".to_string(),
         commit: "c1".to_string(),
@@ -311,11 +311,11 @@ fn nothing_to_apply_does_not_suggest_installing() {
 #[test]
 fn drift_counts_are_said_in_the_singular_and_the_plural() {
     assert_eq!(
-        crate::install::drift_text(1),
+        bongos_project_profile::install::drift_text(1),
         "changed since install: 1 action differs"
     );
     assert_eq!(
-        crate::install::drift_text(3),
+        bongos_project_profile::install::drift_text(3),
         "changed since install: 3 actions differ"
     );
 }
@@ -328,7 +328,7 @@ fn the_view_shows_each_effective_value_with_its_layer(cx: &mut TestAppContext) {
          \"approval.timeout\" = 1\n",
         desk(2, "on", 5)
     );
-    setup.master("c1", crate::lane_source_tests::files(&profile));
+    setup.master("c1", bongos_project_profile::test_support::files(&profile));
     setup.harness.point_at(SLUG);
     setup.read_master(cx);
 
@@ -358,7 +358,10 @@ fn the_view_with_no_active_project_profile_says_so(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_lanes_view_section_names_the_project_profile_and_the_last_refusal(cx: &mut TestAppContext) {
     let setup = Setup::new(cx);
-    setup.master("c1", crate::lane_source_tests::files(&desk(1, "on", 5)));
+    setup.master(
+        "c1",
+        bongos_project_profile::test_support::files(&desk(1, "on", 5)),
+    );
     setup.harness.point_at(SLUG);
     setup.read_master(cx);
     let rows = view::section_rows(&setup.harness.source, &[PROJECT.to_string()]);

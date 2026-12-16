@@ -47,7 +47,7 @@ use bongos_project_profile_model::requirements::{
 };
 use bongos_project_profile_model::tokens::{TokenScope, expand};
 use bongos_project_repo::{RepoEvent, StateEvent};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use credentials_provider::CredentialsProvider;
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, AsyncApp, Global, Task};
@@ -94,10 +94,7 @@ pub fn init(cx: &mut App) {
 /// A lane source that reads `repo`, a repository opened for reading only, in place of the
 /// repositories open in the process: what the command line runs against. It is not the app's
 /// source and registers nothing.
-pub(crate) fn read_source(
-    repo: bongos_project_repo::ProjectRepo,
-    cx: &App,
-) -> Option<ProfileLaneSource> {
+pub fn read_source(repo: bongos_project_repo::ProjectRepo, cx: &App) -> Option<ProfileLaneSource> {
     let profiles = ProjectProfiles::try_global(cx)?.clone();
     let commits = ProfileCommits::new(Arc::new(OpenRepos::fixed(repo)));
     profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
@@ -120,7 +117,7 @@ pub fn register(cx: &mut App) {
 
 /// Makes `source` the app's lane source, as [`init`] does, for the tests of what asks for it.
 #[cfg(test)]
-pub(crate) fn set_global_source(source: ProfileLaneSource, cx: &mut App) {
+pub fn set_global_source(source: ProfileLaneSource, cx: &mut App) {
     cx.set_global(LaneSourceGlobal {
         source,
         registered: true,
@@ -179,11 +176,11 @@ struct Shared {
 
 /// What a verify of one project runs over: the active profile at master and the lane
 /// locations as they apply now.
-pub(crate) struct VerifyInputs {
-    pub(crate) slug: String,
-    pub(crate) profile: Arc<Profile>,
-    pub(crate) scope: TokenScope,
-    pub(crate) applied: Applied,
+pub struct VerifyInputs {
+    pub slug: String,
+    pub profile: Arc<Profile>,
+    pub scope: TokenScope,
+    pub applied: Applied,
 }
 
 impl ProfileLaneSource {
@@ -249,7 +246,7 @@ impl ProfileLaneSource {
         *self.0.installer.write().unwrap_or_else(|e| e.into_inner()) = installer;
     }
 
-    pub(crate) fn installer(&self) -> Arc<dyn RunnerInstaller> {
+    pub fn installer(&self) -> Arc<dyn RunnerInstaller> {
         self.0
             .installer
             .read()
@@ -258,7 +255,7 @@ impl ProfileLaneSource {
     }
 
     /// The runner installs of this process; never held across an await.
-    pub(crate) fn runner_installs(&self) -> std::sync::MutexGuard<'_, RunnerInstalls> {
+    pub fn runner_installs(&self) -> std::sync::MutexGuard<'_, RunnerInstalls> {
         self.0
             .runner_installs
             .lock()
@@ -276,7 +273,7 @@ impl ProfileLaneSource {
     }
 
     /// The plan of this participant for `profile`.
-    pub(crate) fn plan_for(&self, profile: &Profile) -> RunnerPlan {
+    pub fn plan_for(&self, profile: &Profile) -> RunnerPlan {
         let label = self
             .0
             .runner_label
@@ -287,7 +284,7 @@ impl ProfileLaneSource {
     }
 
     /// What this source asks of the machine.
-    pub(crate) fn facts(&self) -> Arc<dyn MachineFacts> {
+    pub fn facts(&self) -> Arc<dyn MachineFacts> {
         self.0
             .facts
             .read()
@@ -296,12 +293,12 @@ impl ProfileLaneSource {
     }
 
     /// The home and host the tokens of every profile expand with.
-    pub(crate) fn machine_tokens(&self) -> &MachineTokens {
+    pub fn machine_tokens(&self) -> &MachineTokens {
         &self.0.machine
     }
 
     /// The profiles of `commit` of `project`, read once (off the main thread) and kept.
-    pub(crate) fn load_commit(
+    pub fn load_commit(
         &self,
         project: &str,
         commit: &str,
@@ -310,7 +307,7 @@ impl ProfileLaneSource {
         self.0.commits.load(project, commit, cx)
     }
 
-    pub(crate) fn scheduler(&self) -> Arc<dyn SchedulerRunner> {
+    pub fn scheduler(&self) -> Arc<dyn SchedulerRunner> {
         self.0
             .scheduler
             .read()
@@ -324,7 +321,7 @@ impl ProfileLaneSource {
     /// or what the writer already holds of the keychain). Nothing is read from master's live
     /// variables, so a timer's variables never reach a lane job and an edit of the profile that
     /// was not installed changes nothing.
-    pub(crate) fn timer_env(&self, project: &str, trigger: &str) -> Vec<EnvEdit> {
+    pub fn timer_env(&self, project: &str, trigger: &str) -> Vec<EnvEdit> {
         let Some(active) = self.active(project) else {
             return Vec::new();
         };
@@ -379,12 +376,12 @@ impl ProfileLaneSource {
         crate::timers::env_edits(&text, &resolve)
     }
 
-    pub(crate) fn profiles(&self) -> &ProjectProfiles {
+    pub fn profiles(&self) -> &ProjectProfiles {
         &self.0.profiles
     }
 
     /// The reader of `project`'s secrets from the sources a profile names.
-    pub(crate) fn secret_reader(&self, project: &str, cx: &App) -> SecretReader {
+    pub fn secret_reader(&self, project: &str, cx: &App) -> SecretReader {
         let credentials = self
             .0
             .credentials
@@ -415,7 +412,7 @@ impl ProfileLaneSource {
     /// writer's cache of `project`, replacing what it held. Does nothing unless this process
     /// keeps the project's rows (it is the writer); a resolution that a newer one or a drain
     /// overtook keeps nothing.
-    pub(crate) fn resolve_secrets(&self, project: &str, cx: &mut App) {
+    pub fn resolve_secrets(&self, project: &str, cx: &mut App) {
         let Some(ticket) = self.0.secrets.begin(project) else {
             return;
         };
@@ -464,14 +461,14 @@ impl ProfileLaneSource {
 
     /// Reads master's verified commit of `project` (and follows its new ones) when it is not
     /// read yet; resolves once it is read or failed.
-    pub(crate) fn read_master(&self, project: &str, cx: &mut App) -> Task<()> {
+    pub fn read_master(&self, project: &str, cx: &mut App) -> Task<()> {
         self.watch(project, cx);
         let commits = self.repos().verified_commit(project).into_iter().collect();
         self.read_all(project, commits, cx)
     }
 
     /// Whether master's verified commit is read.
-    pub(crate) fn master_is_read(&self, project: &str) -> bool {
+    pub fn master_is_read(&self, project: &str) -> bool {
         self.repos()
             .verified_commit(project)
             .is_some_and(|commit| matches!(self.0.commits.at(project, &commit), At::Read(_)))
@@ -479,7 +476,7 @@ impl ProfileLaneSource {
 
     /// The active profile at master and every lane location as it applies now: a lane's
     /// applied row when the writer keeps one, else master's locations for it.
-    pub(crate) fn verify_inputs(&self, project: &str) -> Option<VerifyInputs> {
+    pub fn verify_inputs(&self, project: &str) -> Option<VerifyInputs> {
         let (active, commit, at) = self.master_at(project)?;
         let profile = at.profiles.get(&active.slug)?.clone();
         let profile_at = ProfileAt {
@@ -536,7 +533,7 @@ impl ProfileLaneSource {
         })
     }
 
-    pub(crate) fn repos(&self) -> &Arc<dyn ProfileRepos> {
+    pub fn repos(&self) -> &Arc<dyn ProfileRepos> {
         self.0.commits.repos()
     }
 
@@ -593,10 +590,7 @@ impl ProfileLaneSource {
 
     /// The profiles of master's verified commit the active profile was read at; while that
     /// commit is not read, the one master was last answered from.
-    pub(crate) fn master_values(
-        &self,
-        project: &str,
-    ) -> Option<(ActiveProfile, Arc<CommitProfiles>)> {
+    pub fn master_values(&self, project: &str) -> Option<(ActiveProfile, Arc<CommitProfiles>)> {
         self.master_at(project).map(|(active, _, at)| (active, at))
     }
 
@@ -1003,7 +997,7 @@ impl ProfileLaneSource {
     /// preflight passes at once (no pointer, or a lane with no commit to read). Only the
     /// dispatcher and lane scopes read commits, and only here: a process that is not the
     /// writer reads none until something verifies.
-    pub(crate) fn before_preflight(
+    pub fn before_preflight(
         &self,
         project: &str,
         scope: &PreflightScope,
@@ -1079,7 +1073,7 @@ impl ProfileLaneSource {
     /// references is missing here and the lane waits rather than run with the variable unset.
     /// Empty in a process that does not keep the project's cache (not the writer), which sets
     /// no secret-backed variable either.
-    pub(crate) fn lane_secret_problems(
+    pub fn lane_secret_problems(
         &self,
         project: &str,
         lane: &LaneId,
@@ -1125,15 +1119,15 @@ impl ProfileLaneSource {
 }
 
 /// What a preflight waits for before it checks the machine.
-pub(crate) struct Before {
+pub struct Before {
     /// Resolves once the commits are read, or to the problems that stop the preflight.
-    pub(crate) read: Task<Result<(), Vec<Problem>>>,
+    pub read: Task<Result<(), Vec<Problem>>>,
     /// The commit a lane's job is pinned to.
-    pub(crate) pinned: Option<String>,
+    pub pinned: Option<String>,
 }
 
 /// The problem that keeps a lane waiting while its profile values cannot be read.
-pub(crate) fn unreadable(message: String) -> Problem {
+pub fn unreadable(message: String) -> Problem {
     Problem {
         requirement: "project profile".to_string(),
         message,

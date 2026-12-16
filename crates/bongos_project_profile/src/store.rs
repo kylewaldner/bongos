@@ -374,7 +374,7 @@ fn is_plain_name(text: &str) -> bool {
 }
 
 /// Creates `dir` and its missing parents with mode 0700, and makes `dir` itself 0700.
-pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
+pub fn create_private_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
