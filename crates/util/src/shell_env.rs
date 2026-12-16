@@ -19,6 +19,9 @@ const ENV_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// holds at most 1 MiB unless raised), so a process still writing cannot keep the pass going.
 #[cfg(unix)]
 const DRAIN_PASS_BYTES: usize = 1024 * 1024;
+/// How much `read_all` reads before it lets other futures run.
+#[cfg(unix)]
+const READ_YIELD_BYTES: usize = 64 * 1024;
 /// How long `capture` waits for the login shell.
 #[cfg(unix)]
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -511,15 +514,27 @@ enum Keep {
 
 /// Read `reader` to end of file into `output`, keeping the bytes `keep` says.
 /// Cancel-safe: whatever was read before a drop is in `output`.
+///
+/// A read of a pipe that always has data never returns `Pending`, so this yields every
+/// `READ_YIELD_BYTES`; otherwise a process that writes without end would keep whatever
+/// polls this (the shell's exit status, the deadline) from ever being polled.
 #[cfg(unix)]
 async fn read_all(mut reader: impl futures::AsyncRead + Unpin, output: &mut Vec<u8>, keep: Keep) {
     use futures::AsyncReadExt as _;
 
     let mut chunk = [0u8; 8192];
+    let mut since_yield = 0;
     loop {
+        if since_yield >= READ_YIELD_BYTES {
+            since_yield = 0;
+            futures_lite::future::yield_now().await;
+        }
         match reader.read(&mut chunk).await {
             Ok(0) => return,
-            Ok(read) => append_bounded(output, &chunk[..read], keep),
+            Ok(read) => {
+                since_yield += read;
+                append_bounded(output, &chunk[..read], keep);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return,
         }

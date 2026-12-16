@@ -341,11 +341,23 @@ printf 'after {"D":"after"} {}' >&0"#,
     }
 
     /// A process the shell leaves behind that writes to the environment fd without end must
-    /// not keep the capture reading after the shell exits.
+    /// not keep the capture reading after the shell exits, and must not keep the deadline from
+    /// being polled.
     #[test]
     fn capture_with_returns_while_leftover_process_keeps_writing() {
         let fixture = fixture("run \"$@\"\nyes >&0 &", &printf_block(BLOCK_JSON));
-        let (result, status) = fixture.run();
+        let guard_fired = Arc::new(AtomicBool::new(false));
+        // Hang guard only: the test fails below if this ended the capture.
+        #[allow(clippy::disallowed_methods)]
+        let deadline = {
+            let guard_fired = guard_fired.clone();
+            async move {
+                smol::Timer::after(Duration::from_secs(120)).await;
+                guard_fired.store(true, Ordering::SeqCst);
+            }
+        };
+        let (result, status) = smol::block_on(capture_with_status(fixture.spec(), deadline));
+        assert!(!guard_fired.load(Ordering::SeqCst), "hang guard fired");
         assert_eq!(result.unwrap(), block_map());
         assert_eq!(status.and_then(|status| status.code()), Some(0));
     }
