@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_work::{ActiveRun, LiveModesRegistry};
+use bongos_work::registry_engine::{ActiveRun, LiveModesRegistry};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{Kind, TaskFile, TodoState};
 use bongos_workflow_model::definition::AgentKind;

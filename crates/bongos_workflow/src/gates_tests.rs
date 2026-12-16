@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use bongos_work::NeedsYou;
+use bongos_work::registry_engine::NeedsYou;
 use bongos_work_model::rollup::rollup;
 use bongos_workflow_model::record::Lifecycle as RunLifecycle;
 use bongos_workflow_model::{Limits, parse};

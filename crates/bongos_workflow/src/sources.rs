@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use bongos_work::{LiveModes, LiveModesRegistry, LiveModesSource};
+use bongos_work::registry_engine::{LiveModes, LiveModesRegistry, LiveModesSource};
 use gpui::App;
 
 use crate::engine::WorkflowEngine;
