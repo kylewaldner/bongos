@@ -1,0 +1,367 @@
+//! Tests of item buffers on the live buffer registry.
+
+use anyhow::Result;
+use bongos_buffers_core::live::{self, BufferRow, LiveBuffers};
+use bongos_buffers_model::{BufferId, RestoreRecord, ShowRule};
+use gpui::{
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, Render, SharedString, TestAppContext, VisualTestContext, Window,
+};
+use project::{Project, search::SearchQuery};
+use search::ProjectSearchView;
+use serde_json::json;
+use settings::SettingsStore;
+use util::paths::PathMatcher;
+use workspace::{
+    AppState, MultiWorkspace, Pane, SaveIntent, SplitDirection, Workspace,
+    item::{Item, ItemHandle},
+};
+
+use super::{ItemRestorer, register_item_constructor, register_item_restorer, restore_item};
+
+/// An item that cannot split, like most items no step names.
+struct PlainItem {
+    focus_handle: FocusHandle,
+    label: String,
+}
+
+impl EventEmitter<()> for PlainItem {}
+
+impl Focusable for PlainItem {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for PlainItem {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+impl Item for PlainItem {
+    type Event = ();
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        self.label.clone().into()
+    }
+}
+
+struct World {
+    workspace: Entity<Workspace>,
+    cx: VisualTestContext,
+}
+
+/// A window on `/root` with `a.txt`, where buffers are on.
+async fn setup(cx: &mut TestAppContext, enabled: bool) -> World {
+    let params = cx.update(|cx| {
+        let params = AppState::test(cx);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        command_palette_hooks::init(cx);
+        editor::init(cx);
+        search::init(cx);
+        diagnostics::init(cx);
+        bongos_emacs::init(cx);
+        bongos_minibuffer::init(cx);
+        bongos_window::init(cx);
+        bongos_buffers_core::init(cx);
+        crate::init(cx);
+        params
+    });
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(enabled);
+                // An emptied window would show `*scratch*`, which these tests do not look at.
+                content.scratch_buffers.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    params
+        .fs
+        .as_fake()
+        .insert_tree("/root", json!({ "a.txt": "needle in a haystack\n" }))
+        .await;
+    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window holds a workspace");
+    let cx = VisualTestContext::from_window(window.into(), cx);
+    World { workspace, cx }
+}
+
+impl World {
+    fn rows(&mut self) -> Vec<BufferRow> {
+        self.cx.update(|_, cx| live::list(cx))
+    }
+
+    fn pane(&mut self) -> Entity<Pane> {
+        self.workspace
+            .read_with(&self.cx, |workspace, _| workspace.active_pane().clone())
+    }
+
+    fn split(&mut self) -> Entity<Pane> {
+        let pane = self.pane();
+        self.workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                workspace.split_pane(pane, SplitDirection::Right, window, cx)
+            })
+    }
+
+    fn add_plain(&mut self, label: &str) -> Entity<PlainItem> {
+        let label = label.to_string();
+        let item = self.cx.update(|_, cx| {
+            cx.new(|cx| PlainItem {
+                focus_handle: cx.focus_handle(),
+                label,
+            })
+        });
+        self.workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx)
+            });
+        self.cx.run_until_parked();
+        item
+    }
+
+    async fn open_search(&mut self) -> Entity<ProjectSearchView> {
+        let query = SearchQuery::text(
+            "needle",
+            false,
+            false,
+            false,
+            PathMatcher::default(),
+            PathMatcher::default(),
+            false,
+            None,
+        )
+        .expect("a valid query");
+        let task = self
+            .workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                ProjectSearchView::open_with_query(workspace, query, window, cx)
+            });
+        task.await;
+        self.cx.run_until_parked();
+        self.workspace
+            .read_with(&self.cx, |workspace, cx| {
+                workspace.items_of_type::<ProjectSearchView>(cx).next()
+            })
+            .expect("the search is open")
+    }
+
+    fn show(&mut self, id: BufferId, pane: &Entity<Pane>) {
+        let workspace = self.workspace.clone();
+        let pane = pane.clone();
+        self.cx
+            .update(|window, cx| live::show(id, &workspace, &pane, window, cx));
+        self.cx.run_until_parked();
+    }
+
+    fn rule(&mut self, id: BufferId) -> ShowRule {
+        self.cx.update(|_, cx| {
+            LiveBuffers::global(cx)
+                .and_then(|registry| registry.read(cx).kind(id))
+                .expect("the buffer is registered")
+                .show_rule()
+        })
+    }
+}
+
+fn items_of(pane: &Entity<Pane>, world: &World) -> Vec<gpui::EntityId> {
+    pane.read_with(&world.cx, |pane, _| {
+        pane.items().map(|item| item.item_id()).collect()
+    })
+}
+
+#[gpui::test]
+async fn project_search_registers_and_shows_twice(cx: &mut TestAppContext) {
+    let mut world = setup(cx, true).await;
+    let search = world.open_search().await;
+    let rows = world.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "item");
+    assert_eq!(rows[0].mode.as_str(), "project-search-view-mode");
+    let id = rows[0].id;
+    assert_eq!(world.rule(id), ShowRule::Twice);
+
+    let second = world.split();
+    world.show(id, &second);
+
+    let first = world.pane();
+    let shown: Vec<_> = world.workspace.read_with(&world.cx, |workspace, cx| {
+        workspace.items_of_type::<ProjectSearchView>(cx).collect()
+    });
+    assert_eq!(shown.len(), 2, "each window shows a view of the search");
+    assert!(shown.contains(&search));
+    assert_eq!(world.rows().len(), 1, "the second view adds no entry");
+    assert_eq!(items_of(&second, &world).len(), 1);
+    assert!(!items_of(&second, &world).contains(&search.item_id()));
+    let _ = first;
+}
+
+#[gpui::test]
+async fn diagnostics_is_listed_with_its_derived_mode(cx: &mut TestAppContext) {
+    let mut world = setup(cx, true).await;
+    world.cx.dispatch_action(diagnostics::Deploy);
+    world.cx.run_until_parked();
+    let rows = world.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "item");
+    assert_eq!(rows[0].mode.as_str(), "project-diagnostics-editor-mode");
+    assert!(rows[0].name.len() > 0);
+}
+
+#[gpui::test]
+async fn an_item_without_can_split_moves(cx: &mut TestAppContext) {
+    let mut world = setup(cx, true).await;
+    let item = world.add_plain("plain");
+    let rows = world.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].mode.as_str(), "plain-item-mode");
+    assert_eq!(rows[0].name.as_ref(), "plain");
+    let id = rows[0].id;
+    assert_eq!(world.rule(id), ShowRule::Moves);
+
+    let first = world.pane();
+    let second = world.split();
+    world.show(id, &second);
+
+    assert_eq!(items_of(&second, &world), vec![item.item_id()]);
+    assert!(items_of(&first, &world).is_empty(), "the one view moved");
+    assert_eq!(world.rows().len(), 1);
+}
+
+#[gpui::test]
+async fn a_closed_search_buffer_comes_back_with_its_results(cx: &mut TestAppContext) {
+    let mut world = setup(cx, true).await;
+    let search = world.open_search().await;
+    let matches = search.read_with(&world.cx, |view, cx| view.get_matches(cx).len());
+    assert_eq!(matches, 1);
+    let id = world.rows()[0].id;
+
+    let pane = world.pane();
+    let close = pane.update_in(&mut world.cx, |pane, window, cx| {
+        pane.close_item_by_id(search.item_id(), SaveIntent::Close, window, cx)
+    });
+    close.await.expect("the tab closes");
+    world.cx.run_until_parked();
+    assert!(items_of(&pane, &world).is_empty());
+    assert_eq!(world.rows().len(), 1, "closing the tab keeps the buffer");
+
+    world.show(id, &pane);
+
+    assert_eq!(items_of(&pane, &world), vec![search.item_id()]);
+    let matches = search.read_with(&world.cx, |view, cx| view.get_matches(cx).len());
+    assert_eq!(matches, 1, "the results are still there");
+}
+
+fn plain_constructor(
+    _: &Entity<Workspace>,
+    _: &mut Window,
+    cx: &mut App,
+) -> Option<Box<dyn ItemHandle>> {
+    let item = cx.new(|cx| PlainItem {
+        focus_handle: cx.focus_handle(),
+        label: String::new(),
+    });
+    Some(Box::new(item))
+}
+
+fn other_record(_: &dyn ItemHandle, _: &App) -> Option<serde_json::Value> {
+    Some(json!({ "note": 7 }))
+}
+
+fn other_restore(
+    payload: &serde_json::Value,
+    _: &Entity<Workspace>,
+    _: &mut Window,
+    cx: &mut App,
+) -> gpui::Task<Result<Box<dyn ItemHandle>>> {
+    let label = payload["note"].to_string();
+    let item = cx.new(|cx| PlainItem {
+        focus_handle: cx.focus_handle(),
+        label,
+    });
+    gpui::Task::ready(Ok(Box::new(item)))
+}
+
+#[gpui::test]
+async fn a_type_with_no_restorer_rebuilds_empty(cx: &mut TestAppContext) {
+    let mut world = setup(cx, true).await;
+    let item = world.add_plain("typed text");
+    let id = world.rows()[0].id;
+    let record = world
+        .cx
+        .update(|_, cx| {
+            LiveBuffers::global(cx)?
+                .read(cx)
+                .kind(id)?
+                .restore_record(cx)
+        })
+        .expect("an item records");
+    assert_eq!(
+        record,
+        RestoreRecord::Item {
+            kind: "plain-item-mode".into(),
+            payload: serde_json::Value::Null,
+        }
+    );
+
+    world.cx.update(|_, cx| {
+        register_item_constructor("plain-item-mode", plain_constructor, cx);
+    });
+    let workspace = world.workspace.clone();
+    let rebuilt = world
+        .cx
+        .update(|window, cx| restore_item(&record, &workspace, window, cx))
+        .await
+        .expect("the type rebuilds");
+    assert_ne!(rebuilt.item_id(), item.item_id());
+    let text = world.cx.update(|_, cx| rebuilt.tab_content_text(0, cx));
+    assert_eq!(text.as_ref(), "", "the item is empty");
+
+    // A type with a restorer records its payload and comes back from it.
+    world.cx.update(|_, cx| {
+        register_item_restorer(
+            "plain-item-mode",
+            ItemRestorer {
+                record: other_record,
+                restore: other_restore,
+            },
+            cx,
+        );
+    });
+    let record = world
+        .cx
+        .update(|_, cx| {
+            LiveBuffers::global(cx)?
+                .read(cx)
+                .kind(id)?
+                .restore_record(cx)
+        })
+        .expect("an item records");
+    assert_eq!(
+        record,
+        RestoreRecord::Item {
+            kind: "plain-item-mode".into(),
+            payload: json!({ "note": 7 }),
+        }
+    );
+    let rebuilt = world
+        .cx
+        .update(|window, cx| restore_item(&record, &workspace, window, cx))
+        .await
+        .expect("the restorer rebuilds");
+    let text = world.cx.update(|_, cx| rebuilt.tab_content_text(0, cx));
+    assert_eq!(text.as_ref(), "7");
+}
+
+#[gpui::test]
+async fn with_buffers_off_nothing_registers(cx: &mut TestAppContext) {
+    let mut world = setup(cx, false).await;
+    world.add_plain("plain");
+    world.open_search().await;
+    assert!(world.rows().is_empty());
+}
