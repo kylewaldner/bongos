@@ -33,7 +33,6 @@ mod move_commands_engine;
 mod oneoffs;
 mod oneoffs_engine;
 mod open;
-mod opening;
 mod overview;
 mod panel;
 mod project_repos;
@@ -48,23 +47,21 @@ mod repositories;
 mod repositories_engine;
 mod restore_commands;
 mod root_engine;
-mod root_resolvers;
 mod seams;
-mod settings;
-mod start_hooks;
 mod status;
 mod store;
 mod structure;
 mod text_views;
 mod verify_commands;
 mod view;
-mod wait_arrival;
 mod wait_explain;
 mod working_copy_commands;
 mod worktrees;
 mod worktrees_engine;
 
 use std::sync::Arc;
+
+pub(crate) use bongos_work_engine::{opening, root_resolvers, settings, start_hooks, wait_arrival};
 
 use ::settings::Settings as _;
 pub use bongos_work_model as model;
