@@ -38,7 +38,7 @@ use crate::test_support::{
 };
 
 /// One kind of two lanes that does not use areas.
-pub(crate) const TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 2\nareas = false\n";
+pub const TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 2\nareas = false\n";
 
 /// [`TABLE`] with `other` pinned to `build`.
 const PINNED: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 2\nareas = false\n\
@@ -48,9 +48,9 @@ const OFF: &str = "\n[rebalance]\non_landing = false\n";
 
 /// The rebalance check, counting what it does.
 #[derive(Default)]
-pub(crate) struct Counts {
-    pub(crate) amends: AtomicUsize,
-    pub(crate) amended: AtomicUsize,
+pub struct Counts {
+    pub amends: AtomicUsize,
+    pub amended: AtomicUsize,
     spent: Mutex<Duration>,
 }
 
@@ -99,7 +99,7 @@ fn project_toml(tables: &str) -> String {
 
 /// The test project with `extra` on master, the lanes folder known to its landings and the
 /// rebalance check, whose rows go to the project itself.
-pub(crate) fn project(root: &TempDir, extra: &[(&str, &str)]) -> (ProjectRepo, Arc<Counts>) {
+pub fn project(root: &TempDir, extra: &[(&str, &str)]) -> (ProjectRepo, Arc<Counts>) {
     let repo = project_with(root, extra);
     repo.add_definition_folder(LANES_FOLDER, validate_folder);
     let rows = repo.clone();
@@ -114,12 +114,12 @@ pub(crate) fn project(root: &TempDir, extra: &[(&str, &str)]) -> (ProjectRepo, A
     (repo, counts)
 }
 
-pub(crate) fn keyboard() -> WorkContext {
+pub fn keyboard() -> WorkContext {
     WorkContext::at_keyboard(PersonAtKeyboard::for_test())
 }
 
 /// A task under `run` with a size and an edge to its sibling `after`: nothing left to rebalance.
-pub(crate) fn complete(id: &str, after: &str) -> (String, String) {
+pub fn complete(id: &str, after: &str) -> (String, String) {
     (
         format!("tasks/run/tasks/{id}/task.toml"),
         task_toml(
@@ -131,7 +131,7 @@ pub(crate) fn complete(id: &str, after: &str) -> (String, String) {
 }
 
 /// A working copy of `repo` named `name` writing `files` (paths under `definitions/`).
-pub(crate) fn change(repo: &ProjectRepo, name: &str, files: &[(String, String)]) -> String {
+pub fn change(repo: &ProjectRepo, name: &str, files: &[(String, String)]) -> String {
     block_on(async {
         let copy = repo
             .create_working_copy(name, "work/", &keyboard().author, now())
@@ -154,32 +154,32 @@ fn request() -> LandRequest {
 }
 
 /// Lands `change_id` as the person at the keyboard.
-pub(crate) fn land(repo: &ProjectRepo, change_id: &str) -> LandingResult {
+pub fn land(repo: &ProjectRepo, change_id: &str) -> LandingResult {
     block_on(repo.land_as_person(change_id, request(), keyboard(), now())).unwrap()
 }
 
-pub(crate) fn landed(result: LandingResult) -> String {
+pub fn landed(result: LandingResult) -> String {
     match result {
         LandingResult::Landed { commit } => commit,
         other => panic!("expected a landing, got {other:?}"),
     }
 }
 
-pub(crate) fn main_commit(repo: &ProjectRepo) -> String {
+pub fn main_commit(repo: &ProjectRepo) -> String {
     git(repo, &["rev-parse", MAIN_BRANCH])
 }
 
 /// The stamp recorded on master, `None` when it has none.
-pub(crate) fn stamp_at_main(repo: &ProjectRepo) -> Option<StampFile> {
+pub fn stamp_at_main(repo: &ProjectRepo) -> Option<StampFile> {
     file_at_main(repo, &stamp_path()).map(|text| StampFile::parse(&text).unwrap())
 }
 
 /// The stamp of master's structure, as `lanes: accept graph` computes it.
-pub(crate) fn structure_at_main(repo: &ProjectRepo) -> StampFile {
+pub fn structure_at_main(repo: &ProjectRepo) -> StampFile {
     block_on(stamp_at(repo, &main_commit(repo))).unwrap()
 }
 
-pub(crate) fn row(repo: &ProjectRepo, digest: &str) -> Option<toml::Value> {
+pub fn row(repo: &ProjectRepo, digest: &str) -> Option<toml::Value> {
     let writer = repo.state().and_then(|state| state.writer()).unwrap();
     writer
         .read(|read| read.kv(GRAPH_NAMESPACE).get(&rebalance_key(digest)))
@@ -388,7 +388,7 @@ fn the_second_of_two_concurrent_changes_lands_with_the_stamp_of_both() {
 }
 
 /// What the picker says for the lane `build-1` on master, with master's stamp.
-pub(crate) fn pick_at_main(repo: &ProjectRepo) -> PickOutcome {
+pub fn pick_at_main(repo: &ProjectRepo) -> PickOutcome {
     let master = main_commit(repo);
     let tree =
         block_on(repo.load_work_tree_at(&TreeRef::Commit(CommitId(master.clone())))).unwrap();
@@ -409,7 +409,7 @@ pub(crate) fn pick_at_main(repo: &ProjectRepo) -> PickOutcome {
 }
 
 /// The stale graph text of `outcome`, if the picker refused for it.
-pub(crate) fn stale(outcome: &PickOutcome) -> Option<String> {
+pub fn stale(outcome: &PickOutcome) -> Option<String> {
     let PickOutcome::Nothing { reasons, .. } = outcome else {
         return None;
     };

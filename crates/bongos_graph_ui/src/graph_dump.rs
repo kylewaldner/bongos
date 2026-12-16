@@ -24,8 +24,8 @@ use bongos_workflow_model::layers::{self, DEFINITION_FILE};
 use bongos_workflow_model::{Layer, LayerDirs, parse};
 use gpui::{Context, Window, actions};
 
-use crate::edits::{GRAPH_NAMESPACE, app_projects};
-use crate::rebalance_check::{recorded_stamp, tree_at};
+use bongos_graph::edits::{GRAPH_NAMESPACE, app_projects};
+use bongos_graph::rebalance_check::{recorded_stamp, tree_at};
 
 actions!(
     graph,
@@ -440,8 +440,9 @@ pub(crate) fn dump_action(
     window: &mut Window,
     cx: &mut Context<workspace::Workspace>,
 ) {
-    use crate::rebalance_action::{OFF_MESSAGE, show_toast};
-    if !crate::is_on() {
+    use crate::rebalance_action::show_toast;
+    use bongos_graph::rebalance_host::OFF_MESSAGE;
+    if !bongos_graph::is_on() {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     }
