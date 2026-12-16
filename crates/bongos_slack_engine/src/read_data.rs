@@ -10,7 +10,7 @@ use gpui::{App, AsyncApp, Context, Entity, Task};
 use crate::service::{SlackError, SlackService};
 
 /// The most unknown users looked up for one page or one picker.
-pub(crate) const MAX_USER_LOOKUPS: usize = 50;
+pub const MAX_USER_LOOKUPS: usize = 50;
 
 /// How a conversation is named in the picker and the buffer title: `#name`, `@user` for a direct
 /// message and `@a, @b` for a group direct message.
@@ -96,7 +96,7 @@ pub fn conversation_entries(
 }
 
 /// Runs `f` on the service and waits for the task it returns.
-pub(crate) async fn ask<T: 'static>(
+pub async fn ask<T: 'static>(
     service: &Entity<SlackService>,
     cx: &mut AsyncApp,
     f: impl FnOnce(&mut SlackService, &mut Context<SlackService>) -> Task<Result<T, SlackError>>,

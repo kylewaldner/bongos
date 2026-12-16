@@ -15,7 +15,7 @@ use crate::post::{
 use crate::read_buffer::ConversationEntry;
 use crate::read_view::{ReadView, reply_destination, row_of, threads_shown};
 use crate::service::SlackError;
-use crate::service_tests::setup;
+use bongos_slack_engine::test_support::setup;
 
 fn channel() -> ConversationId {
     ConversationId("C0BUILDS".to_string())

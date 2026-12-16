@@ -79,7 +79,7 @@ pub type ProjectOf = Arc<dyn Fn(Option<&RunBinding>) -> Option<String> + Send + 
 /// The project of the run's task: the open project repository whose files hold the task's
 /// directory.
 pub fn task_project(cx: &mut App) -> ProjectOf {
-    let repos = bongos_work::OpenProjectRepos::global(cx);
+    let repos = bongos_work_engine::project_repos::OpenProjectRepos::global(cx);
     Arc::new(move |binding: Option<&RunBinding>| {
         let binding = binding?;
         repos

@@ -14,8 +14,8 @@ use bongos_slack_model::render::{self, Clock, RowRef, Transcript, UserNames};
 use bongos_slack_model::types::{ConversationId, Cursor, Destination, Message, Page, Ts};
 use bongos_slack_model::{ApiError, SlackApi};
 
-pub use crate::message_link::MessageLink;
-pub use crate::read_data::conversation_label;
+pub use bongos_slack_engine::message_link::MessageLink;
+pub use bongos_slack_engine::read_data::conversation_label;
 
 /// The messages of one history page.
 pub const PAGE_SIZE: usize = 50;

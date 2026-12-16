@@ -12,6 +12,7 @@ bongos_pools_ui
 bongos_graph_ui
 bongos_mcp_ui
 bongos_inbox
+bongos_slack
 ui
 editor
 workspace
