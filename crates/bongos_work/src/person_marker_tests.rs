@@ -22,9 +22,9 @@ const ALLOWED: &[&str] = &[
     // `task: edit checks` makes a working copy as the person who pressed the key.
     "bongos_checks_ui/src/actions.rs",
     // `lanes: accept graph` lands the graph stamp, and `lanes: adopt` records who adopted.
-    "bongos_lanes/src/actions.rs",
+    "bongos_lanes_ui/src/actions.rs",
     // Enter on "Start lanes" confirms what the summary's sections showed the person.
-    "bongos_lanes/src/surfaces.rs",
+    "bongos_lanes_ui/src/surfaces.rs",
     // Enter on Start of `workflow: run` confirms what the summary's lines showed the person.
     "bongos_workflow_ui/src/picker.rs",
     // The pool, queue and trigger actions run work as the person who pressed the key.
