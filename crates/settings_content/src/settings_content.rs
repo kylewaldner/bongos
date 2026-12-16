@@ -362,6 +362,7 @@ pub struct SettingsContent {
 
     /// Settings for the shell environment: whether bongos takes the PATH and environment of
     /// your login shell, and the folders put on PATH ahead of it.
+    #[schemars(extend("x-section" = "General"))]
     pub shell_environment: Option<ShellEnvironmentSettingsContent>,
 
     /// Settings for signed, verifiable person approvals of changes.

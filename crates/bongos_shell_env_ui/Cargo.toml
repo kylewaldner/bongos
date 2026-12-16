@@ -16,6 +16,7 @@ doctest = false
 bongos_shell_env.workspace = true
 bongos_work.workspace = true
 gpui.workspace = true
+log.workspace = true
 settings.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true

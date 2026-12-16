@@ -3757,6 +3757,7 @@ dependencies = [
  "bongos_work",
  "editor",
  "gpui",
+ "log",
  "project",
  "settings",
  "util",
