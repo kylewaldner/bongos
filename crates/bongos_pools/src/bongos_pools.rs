@@ -223,6 +223,8 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
     wait_graph_source::register(cx);
+    // A trigger's lanes start works with no window; the views' half may install its own.
+    LanesStarter::install_engine(cx);
 }
 
 /// Whether the folders, the landing check and the validation hook are registered in this app.

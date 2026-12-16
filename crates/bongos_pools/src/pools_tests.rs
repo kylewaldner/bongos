@@ -223,3 +223,21 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
     std::fs::remove_file(definitions.join("pools/pools.toml")).unwrap();
     assert!(workflow_reference_diagnostics(&definition, &dir).is_empty());
 }
+
+/// With no views installed, a trigger's lanes start goes to the engine's own starter, which
+/// answers that lanes are off here rather than that no starter is installed.
+#[gpui::test]
+async fn a_trigger_lanes_start_has_an_engine_starter_with_no_views(cx: &mut TestAppContext) {
+    use crate::{AppTriggerHost, TriggerHost as _};
+
+    use_default_settings(cx);
+    let starting = cx.update(|cx| {
+        assert!(cx.has_global::<crate::LanesStarter>());
+        AppTriggerHost {
+            project: "p1".to_string(),
+        }
+        .start_lanes("p1", None, cx)
+    });
+    let error = starting.await.unwrap_err();
+    assert_eq!(error, bongos_lanes::OFF_MESSAGE);
+}
