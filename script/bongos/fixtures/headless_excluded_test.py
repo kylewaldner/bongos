@@ -134,6 +134,17 @@ class HeadlessExcludedTest(unittest.TestCase):
         result, out = self.run_check()
         self.assertEqual(result, 0, out)
 
+    def test_empty_tree_with_exit_zero_fails(self):
+        result, out = self.run_check(tree="", code=0)
+        self.assertEqual(result, 1)
+        self.assertIn("bongos: cargo tree output does not contain bongos_headless", out)
+
+    def test_tree_without_the_binary_line_fails(self):
+        tree = "├── ui v0.1.0 (/x)\n└── bongos_version v0.1.0 (/y)\n"
+        result, out = self.run_check(tree=tree, code=0)
+        self.assertEqual(result, 1)
+        self.assertIn("bongos: cargo tree output does not contain bongos_headless", out)
+
     def test_failing_cargo_tree_fails(self):
         result, out = self.run_check(tree="error: package not found\n", code=101)
         self.assertEqual(result, 1)

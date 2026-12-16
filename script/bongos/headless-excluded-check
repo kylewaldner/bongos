@@ -120,6 +120,9 @@ def check(list_path, crates_dir, run_tree, run_inverse, out):
         out.write(tree)
         return 1
     present = set(tree_packages(tree))
+    if binary not in present:
+        out.write("bongos: cargo tree output does not contain %s\n" % binary)
+        return 1
     found = [name for name in names if name in present]
     for name in found:
         inverse = run_inverse(name, binary)
