@@ -27,6 +27,8 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]
+mod literal_scan_tests;
+#[cfg(test)]
 mod palette_tests;
 #[cfg(test)]
 mod view_tests;

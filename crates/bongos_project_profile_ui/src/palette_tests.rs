@@ -1,5 +1,5 @@
 use bongos_project_profile::ProjectProfileSettings;
-use gpui::TestAppContext;
+use gpui::{BorrowAppContext as _, TestAppContext};
 
 use crate::actions::project_profile;
 

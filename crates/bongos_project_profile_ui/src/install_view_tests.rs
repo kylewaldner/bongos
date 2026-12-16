@@ -16,13 +16,18 @@ use super::*;
 use bongos_project_profile::confirmation::CONFIRMED_FILE;
 use bongos_project_profile::definition_files::{DefinitionFiles, LEFT_OUT_LARGE, LEFT_OUT_LINK};
 use bongos_project_profile::exporter::{ACTIVE_KEY, INSTALLED_KEY, KV_NAMESPACE};
+use bongos_project_profile::install::Choices;
 use bongos_project_profile::install::Outcome;
-use bongos_project_profile::install_tests::timers_tests::{FakeScheduler, fake_adapter};
 use bongos_project_profile::machine_facts::Job as FactsJob;
+use bongos_project_profile::machine_facts::MachineFacts;
 use bongos_project_profile::store::INSTALL_LOCK_FILE;
+use bongos_project_profile::store::Store;
+use bongos_project_profile::test_support::{FakeScheduler, fake_adapter};
 use bongos_project_profile::test_support::{Harness, PROJECT};
+use bongos_project_profile::timers::TimerSetup;
 use bongos_project_profile::timers::{Exec, SchedulerRunner};
-use bongos_project_profile::verify::{RequirementResult, Status, VerifyReport, VerifyScope};
+use bongos_project_profile::verify::RequirementResult;
+use bongos_project_profile::verify::{Status, VerifyReport, VerifyScope};
 
 const SLUG: &str = "desk";
 const SECRET_VALUE: &str = "s3cr3t-value-never-shown";
@@ -1287,7 +1292,7 @@ fn installing_b_while_a_is_installed_shows_both_lists_asks_once_and_points_at_b(
     cx: &mut TestAppContext,
 ) {
     let setup = Setup::new(cx);
-    let state = bongos_project_profile::install_tests::writer(&setup.root);
+    let state = bongos_project_profile::test_support::writer(&setup.root);
     *setup.harness.repos.writer.lock().unwrap() = Some(state.clone());
     let scheduler = Arc::new(FakeScheduler::default());
     let files = setup.with_lab(PROFILE);
@@ -1457,7 +1462,7 @@ fn a_failing_line_of_a_replacement_stops_it_and_a_second_install_replans(cx: &mu
 #[gpui::test]
 fn a_replacement_is_refused_while_a_lane_of_the_project_runs(cx: &mut TestAppContext) {
     let setup = Setup::new(cx);
-    let state = bongos_project_profile::install_tests::writer(&setup.root);
+    let state = bongos_project_profile::test_support::writer(&setup.root);
     *setup.harness.repos.writer.lock().unwrap() = Some(state.clone());
     let scheduler = Arc::new(FakeScheduler::default());
     setup.master("c1", setup.with_lab(PROFILE));
