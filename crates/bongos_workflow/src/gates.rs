@@ -11,7 +11,7 @@
 
 use std::rc::Rc;
 
-use bongos_work::{NeedsYou, NeedsYouRegistry, NeedsYouSource};
+use bongos_work::registry_engine::{NeedsYou, NeedsYouRegistry, NeedsYouSource};
 use bongos_workflow_model::RunState;
 use bongos_workflow_model::record::{CapReached, ConsentPending, EndState};
 use gpui::App;

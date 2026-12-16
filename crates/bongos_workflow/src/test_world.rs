@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use bongos_work::{ActiveRun, WriteError};
+use bongos_work::WriteError;
+use bongos_work::registry_engine::ActiveRun;
 use bongos_work_model::commands::{Change, Context, Write};
 use bongos_work_model::store::{Project, Task, WorkTree};
 use bongos_work_model::{Kind, TaskFile, Todo, TodoState};
