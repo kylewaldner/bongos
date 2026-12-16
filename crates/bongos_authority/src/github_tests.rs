@@ -14,7 +14,8 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::DefinitionTree;
 use bongos_project_repo_model::authority::{
-    EngineId, LockRecord, Provenance, RecordKey, RetryPolicy, UnixSeconds,
+    EngineId, LockRecord, Provenance, RecordKey, RetryPolicy, STATE_SCHEMA,
+    UnixSeconds,
 };
 use bongos_work_model::ProjectFile;
 use chrono::{DateTime, Utc};
@@ -429,7 +430,7 @@ async fn readiness_lists_each_missing_thing(cx: &mut TestAppContext) {
     fixture.put_record(
         &RecordKey::Meta,
         RecordFile {
-            schema: 2,
+            schema: STATE_SCHEMA + 1,
             handoff: 1,
             body: "meta".to_string(),
         },
@@ -441,8 +442,12 @@ async fn readiness_lists_each_missing_thing(cx: &mut TestAppContext) {
     assert_eq!(
         whats(&missing),
         [
-            "the remote state was written by a newer bongos (schema 2) on remote `origin`",
-            "no credential can write refs/bongos on remote `origin`",
+            format!(
+                "the project's state was written by a newer bongos (schema {}; this bongos knows \
+                 schema {STATE_SCHEMA}) on remote `origin`",
+                STATE_SCHEMA + 1
+            ),
+            "no credential can write refs/bongos on remote `origin`".to_string(),
         ]
     );
 
