@@ -3743,6 +3743,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_shell_env_ui"
+version = "0.1.0"
+dependencies = [
+ "bongos_shell_env",
+ "bongos_work",
+ "editor",
+ "gpui",
+ "project",
+ "settings",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "bongos_slack"
 version = "0.1.0"
 dependencies = [
