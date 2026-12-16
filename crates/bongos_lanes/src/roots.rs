@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bongos_lanes_model::LaneTable;
-use bongos_work::{OpenProjectRepos, RootLayer, WorktreeRootResolver, WorktreeRootResolvers};
+use bongos_work_engine::overview::RootLayer;
+use bongos_work_engine::project_repos::OpenProjectRepos;
+use bongos_work_engine::root_resolvers::WorktreeRootResolver;
+use bongos_work_engine::root_resolvers::WorktreeRootResolvers;
 use bongos_work_model::worktree_path::Source;
 use gpui::{App, Global};
 use settings::Settings as _;
@@ -33,7 +36,7 @@ impl LaneTables {
             .tables
             .insert(project_id.into(), table.clone());
         if previous.as_deref() != Some(&*table)
-            && let Some(store) = bongos_work::WorkStore::global(cx)
+            && let Some(store) = bongos_work_engine::WorkStore::global(cx)
         {
             store.update(cx, |store, cx| store.refresh_root_layers(cx));
         }
@@ -44,7 +47,7 @@ impl LaneTables {
     }
 }
 
-/// The resolver registered with `bongos_work` by [`crate::init`].
+/// The resolver registered with `bongos_work_engine` by [`crate::init`].
 pub struct LaneRootResolver;
 
 impl WorktreeRootResolver for LaneRootResolver {
@@ -77,7 +80,7 @@ pub fn root_layer_of(project_id: &str, repo: &str, cx: &App) -> Option<RootLayer
     })
 }
 
-/// The [`bongos_work::RootLayerSource`] lanes register: the root of `repo` in the only open
+/// The [`bongos_work_engine::overview::RootLayerSource`] lanes register: the root of `repo` in the only open
 /// project. With no project open, or several, nothing is decided here and the screen shows the
 /// user's settings.
 pub fn open_project_root_layer(repo: &str, cx: &App) -> Option<RootLayer> {

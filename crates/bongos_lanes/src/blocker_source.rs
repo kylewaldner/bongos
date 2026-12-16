@@ -4,7 +4,8 @@
 //! has one, else the wait the owner's lane recorded or the owner's own state.
 
 use bongos_lanes_model::{LaneState, LanesState, OwnerState, RunSubject, TaskId};
-use bongos_work::{BlockerSource, Standing};
+use bongos_work_engine::BlockerSource;
+use bongos_work_engine::Standing;
 use bongos_workflow::WorkflowEngine;
 use gpui::App;
 

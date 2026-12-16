@@ -28,11 +28,11 @@ use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, 
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
 
-use crate::LanesSettings;
-use crate::lane_control::{LanesStatus, status_from_read};
-use crate::lanes_rows::{LanesViewRows, RowFacts, lanes_view_rows_with, time_in_job};
-use crate::read_modes::{load, read_pick_state};
-use crate::wait_text::{WaitTextFn, WaitTextFormatters};
+use bongos_lanes::LanesSettings;
+use bongos_lanes::read_modes::{load, read_pick_state};
+use bongos_lanes::{LanesStatus, status_from_read};
+use bongos_lanes::{LanesViewRows, RowFacts, lanes_view_rows_with, time_in_job};
+use bongos_lanes::{WaitTextFn, WaitTextFormatters};
 
 /// One feature's section of the Lanes view (pools, queues).
 pub trait LanesViewSection {
@@ -245,7 +245,7 @@ impl LanesSource for StoreLanes {
         let graph = bongos_lanes_model::from_work_tree(
             &tree,
             &self.repo.location().id,
-            &crate::host::live_facts(&tree, cx),
+            &bongos_lanes::live_facts(&tree, cx),
         )?;
         graph.task(task).map(|task| task.name.clone())
     }
@@ -257,7 +257,7 @@ impl LanesSource for StoreLanes {
                 bongos_lanes_model::from_work_tree(
                     &tree,
                     &self.repo.location().id,
-                    &crate::host::live_facts(&tree, cx),
+                    &bongos_lanes::live_facts(&tree, cx),
                 )
             });
         match graph {
@@ -272,7 +272,7 @@ impl LanesSource for StoreLanes {
 
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
         let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
-        crate::lanes_rows::run_lifecycle_text(&engine.lifecycle(), run)
+        bongos_lanes::run_lifecycle_text(&engine.lifecycle(), run)
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
@@ -689,7 +689,7 @@ impl Render for LanesView {
                 if let Some(in_job) = &lane.in_job {
                     text.push_str(&format!("  {in_job} in job"));
                 }
-                if let Some(runs_on) = crate::lanes_rows::runs_on_text(lane.runs_on.as_deref()) {
+                if let Some(runs_on) = bongos_lanes::runs_on_text(lane.runs_on.as_deref()) {
                     text.push_str(&format!("  {runs_on}"));
                 }
                 if let Some(reason) = &lane.reason {

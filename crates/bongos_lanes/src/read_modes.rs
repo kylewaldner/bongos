@@ -146,13 +146,13 @@ fn picking(
 
 /// What a dry run or a pick reads from the store: the lanes state and the dispatcher record,
 /// whose bound applies while its run has not ended.
-pub(crate) struct PickRead {
-    pub(crate) state: LanesState,
-    pub(crate) record: Option<DispatcherRecord>,
+pub struct PickRead {
+    pub state: LanesState,
+    pub record: Option<DispatcherRecord>,
 }
 
 /// Reads a [`PickRead`] in one read of the store.
-pub(crate) fn read_pick_state(read: &StateRead) -> Result<PickRead> {
+pub fn read_pick_state(read: &StateRead) -> Result<PickRead> {
     Ok(PickRead {
         state: read_state(read)?,
         record: read_dispatcher_record(read)?,
@@ -160,17 +160,17 @@ pub(crate) fn read_pick_state(read: &StateRead) -> Result<PickRead> {
 }
 
 /// What the picker reads besides the run state, at the commit the project shows.
-pub(crate) struct Loaded {
-    pub(crate) graph: bongos_lanes_model::PickGraph,
-    pub(crate) table: bongos_lanes_model::LaneTable,
+pub struct Loaded {
+    pub graph: bongos_lanes_model::PickGraph,
+    pub table: bongos_lanes_model::LaneTable,
     /// The options: after [`load`] only the waiting limit and the recorded stamp; a dry run or a
     /// pick sets the rest with [`Loaded::use_options_now`] before it asks the picker.
-    pub(crate) options: PickOptions,
+    pub options: PickOptions,
 }
 
 impl Loaded {
     /// Sets the options to those a pick in this process uses now (see [`options_now`]).
-    pub(crate) fn use_options_now(&mut self, read: &PickRead, project: &str, cx: &App) {
+    pub fn use_options_now(&mut self, read: &PickRead, project: &str, cx: &App) {
         self.options = options_now(self, read, project, cx);
     }
 }
@@ -239,7 +239,7 @@ pub(crate) fn current_options(
     options
 }
 
-pub(crate) async fn load(location: &Location, waiting_limit: usize) -> Result<Loaded> {
+pub async fn load(location: &Location, waiting_limit: usize) -> Result<Loaded> {
     let repo = read_only_repo(location)?;
     let commit = repo.shown_commit().await?.0;
     let tree = repo

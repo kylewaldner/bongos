@@ -30,28 +30,28 @@ floors = ["target"]
 
 /// A fake project profile: answers from its maps and records every location name asked.
 #[derive(Default)]
-pub(crate) struct FakeProfile {
-    pub(crate) name: Option<String>,
+pub struct FakeProfile {
+    pub name: Option<String>,
     /// `(lane, location name)` to path.
-    pub(crate) locations: HashMap<(String, String), PathBuf>,
-    pub(crate) worktree_root: Option<String>,
-    pub(crate) env: Vec<EnvEdit>,
-    pub(crate) floors: HashMap<String, u64>,
-    pub(crate) counts: HashMap<String, u32>,
+    pub locations: HashMap<(String, String), PathBuf>,
+    pub worktree_root: Option<String>,
+    pub env: Vec<EnvEdit>,
+    pub floors: HashMap<String, u64>,
+    pub counts: HashMap<String, u32>,
     /// Problems `verify_lane` resolves with, after a hop on the background executor.
-    pub(crate) verify_problems: Option<Vec<Problem>>,
-    pub(crate) asked: Mutex<Vec<String>>,
-    pub(crate) verified: Mutex<u32>,
+    pub verify_problems: Option<Vec<Problem>>,
+    pub asked: Mutex<Vec<String>>,
+    pub verified: Mutex<u32>,
 }
 
 impl FakeProfile {
-    pub(crate) fn at(mut self, lane: &str, name: &str, path: impl Into<PathBuf>) -> Self {
+    pub fn at(mut self, lane: &str, name: &str, path: impl Into<PathBuf>) -> Self {
         self.locations
             .insert((lane.to_string(), name.to_string()), path.into());
         self
     }
 
-    pub(crate) fn asked(&self) -> Vec<String> {
+    pub fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
 }
@@ -116,7 +116,7 @@ pub(crate) fn inputs(base: &Path) -> LocationInputs {
     }
 }
 
-pub(crate) fn table(text: &str) -> LaneTable {
+pub fn table(text: &str) -> LaneTable {
     let table = parse(text).unwrap();
     assert!(table.diagnostics.is_empty(), "{:?}", table.diagnostics);
     table

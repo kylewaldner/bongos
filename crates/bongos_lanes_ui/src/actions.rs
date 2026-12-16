@@ -14,13 +14,13 @@ use std::any::TypeId;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::host::LanesPayload;
 use anyhow::Result;
 use bongos_engine_host::{
     DrainChoice, DrainPrompt, EngineAccess, EngineAccesses, EngineHostProcess, EngineRuns,
     HandoverRequest, HandoverRuns as _, HostCommand, LanesVerb, ProgramSpawner,
     default_host_log_path, start_handover,
 };
+use bongos_lanes::LanesPayload;
 use bongos_lanes_model::{AdoptRefusal, Author, LaneId, LaneState, LanesState, OwnerState, TaskId};
 use bongos_project_repo::{ProjectRepo, ProjectRepositorySettings};
 use bongos_work_model::PersonAtKeyboard;
@@ -33,13 +33,13 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::LanesSettings;
-use crate::accept_graph::accept_graph;
-use crate::adopt::{AdoptRequest, Adopted};
-use crate::dispatcher::Lanes;
 use crate::lanes_view::LanesViewCommand;
-use crate::store::read_state;
-pub use crate::window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
+use bongos_lanes::Lanes;
+use bongos_lanes::LanesSettings;
+use bongos_lanes::accept_graph;
+use bongos_lanes::read_state;
+use bongos_lanes::{AdoptRequest, Adopted};
+pub use bongos_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 
 pub mod lanes {
     use gpui::actions;
@@ -101,7 +101,7 @@ pub fn action_types() -> Vec<TypeId> {
 }
 
 /// Hides the actions of lanes from the command palette while `lanes.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
+/// them while it is true. Call after `command_palette_hooks::init` and `bongos_lanes::init`.
 pub fn init_palette(cx: &mut App) {
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
@@ -912,7 +912,7 @@ fn start_within(
     } else {
         0
     };
-    let handover = crate::summary::HandoverNote {
+    let handover = bongos_lanes::HandoverNote {
         window_mode,
         runs_in_progress,
     };

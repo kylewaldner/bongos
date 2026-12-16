@@ -70,9 +70,11 @@ pub fn check_root(root: &Path) -> Result<(), CreateError> {
             root: root.to_path_buf(),
         });
     }
-    bongos_work::probe_writable(root).map_err(|error| CreateError::RootNotWritable {
-        root: root.to_path_buf(),
-        message: format!("{error:#}"),
+    bongos_work_engine::worktrees_engine::probe_writable(root).map_err(|error| {
+        CreateError::RootNotWritable {
+            root: root.to_path_buf(),
+            message: format!("{error:#}"),
+        }
     })
 }
 

@@ -23,15 +23,15 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::lane_control::{DispatcherPhase, LaneStatus, LanesStatus};
 use crate::lanes_view::{
     LanesSource, LanesView, LanesViewSection, LanesViewSections, PointRow, SectionActions,
     SectionCommand, StoreLanes, show_lanes_view,
 };
-use crate::notify::{DesktopSink, GateNotifier};
-use crate::store::write_state;
-use crate::test_support::{SINCE, lanes_state, writer};
-use crate::{LanesSettings, notify_open_gates};
+use bongos_lanes::notify::{DesktopSink, GateNotifier};
+use bongos_lanes::test_support::{SINCE, lanes_state, writer};
+use bongos_lanes::write_state;
+use bongos_lanes::{DispatcherPhase, LaneStatus, LanesStatus};
+use bongos_lanes::{LanesSettings, notify_open_gates};
 
 fn lane_status(index: u32, state: LaneState) -> LaneStatus {
     LaneStatus {

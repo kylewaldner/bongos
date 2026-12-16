@@ -11,11 +11,11 @@ use bongos_lanes_model::{
 use bongos_work_model::store::WorkTree;
 use gpui::TestAppContext;
 
-use crate::dry_run::{DryRunInputs, dry_run_buffer};
-use crate::host::{ParkedJobs, live_facts};
-use crate::lane_control::{DispatcherPhase, LaneStatus, LanesStatus};
-use crate::lanes_rows::{RowFacts, lanes_view_rows};
-use crate::wait_text::WaitTextFormatters;
+use bongos_lanes::WaitTextFormatters;
+use bongos_lanes::{DispatcherPhase, LaneStatus, LanesStatus};
+use bongos_lanes::{DryRunInputs, dry_run_buffer};
+use bongos_lanes::{ParkedJobs, live_facts};
+use bongos_lanes::{RowFacts, lanes_view_rows};
 
 const EXEMPTION_LINE: &str = "allowed in area `editor`: Modal minibuffer's step 5 waits for it";
 

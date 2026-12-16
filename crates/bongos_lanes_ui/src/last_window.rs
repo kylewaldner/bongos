@@ -27,7 +27,9 @@ use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{MultiWorkspace, Toast};
 
-use crate::{LanesOnLastWindowClose, LanesSettings, LanesToast};
+use bongos_lanes::{LanesOnLastWindowClose, LanesSettings};
+
+use crate::LanesToast;
 
 /// What closing a window does before it closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

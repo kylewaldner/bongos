@@ -2,7 +2,7 @@
 
 use bongos_lanes_model::{LaneId, LaneState, OwnerState, TaskId, WaitReason};
 
-use bongos_work::BlockerSource as _;
+use bongos_work_engine::BlockerSource as _;
 
 use crate::blocker_source::{LaneBlockers, standing_in};
 use crate::runs::LaneRuns;
