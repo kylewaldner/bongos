@@ -225,7 +225,7 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
 }
 
 /// With no views installed, a trigger's lanes start goes to the engine's own starter, which
-/// answers that lanes are off here rather than that no starter is installed.
+/// answers that the project is not open here rather than that no starter is installed.
 #[gpui::test]
 async fn a_trigger_lanes_start_has_an_engine_starter_with_no_views(cx: &mut TestAppContext) {
     use crate::{AppTriggerHost, TriggerHost as _};
@@ -239,5 +239,5 @@ async fn a_trigger_lanes_start_has_an_engine_starter_with_no_views(cx: &mut Test
         .start_lanes("p1", None, cx)
     });
     let error = starting.await.unwrap_err();
-    assert_eq!(error, bongos_lanes::OFF_MESSAGE);
+    assert_eq!(error.to_string(), "project p1 is not open in this process");
 }
