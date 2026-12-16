@@ -15,6 +15,8 @@ fn check_release_version(value: Option<&str>) -> Result<(), String> {
     if valid {
         Ok(())
     } else {
-        Err(format!("BONGOS_RELEASE_VERSION must be X.Y.Z, got `{value}`"))
+        Err(format!(
+            "BONGOS_RELEASE_VERSION must be X.Y.Z, got `{value}`"
+        ))
     }
 }

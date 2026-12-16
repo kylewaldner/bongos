@@ -163,7 +163,16 @@ mod tests {
         for ok in [None, Some(""), Some("0.4.7"), Some("10.20.300")] {
             assert_eq!(check_release_version(ok), Ok(()), "{ok:?}");
         }
-        for bad in ["v0.4.7", "0.4", "0.4.7-rc1", "0.4.7.1", "a.b.c", "0..1", " 0.4.7", "-1.0.0"] {
+        for bad in [
+            "v0.4.7",
+            "0.4",
+            "0.4.7-rc1",
+            "0.4.7.1",
+            "a.b.c",
+            "0..1",
+            " 0.4.7",
+            "-1.0.0",
+        ] {
             assert_eq!(
                 check_release_version(Some(bad)),
                 Err(format!("BONGOS_RELEASE_VERSION must be X.Y.Z, got `{bad}`")),
