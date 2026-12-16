@@ -1,0 +1,43 @@
+[package]
+name = "bongos_chat_engine"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_chat_engine.rs"
+doctest = false
+
+[features]
+test-support = ["dep:tempfile"]
+
+[dependencies]
+bongos_chat_model.workspace = true
+# The engine half of the work app under its old name, so the moved modules keep their imports.
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }
+bongos_work_model.workspace = true
+collections.workspace = true
+futures.workspace = true
+gpui.workspace = true
+log.workspace = true
+settings.workspace = true
+task.workspace = true
+tempfile = { workspace = true, optional = true }
+util.workspace = true
+uuid.workspace = true
+which.workspace = true
+
+[dev-dependencies]
+bongos_work_model = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+net.workspace = true
+nix = { workspace = true, features = ["socket", "user", "signal"] }

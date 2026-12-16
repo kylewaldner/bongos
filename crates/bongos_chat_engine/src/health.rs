@@ -100,7 +100,8 @@ pub struct HealthStats {
 }
 
 /// The user-facing name of an agent's CLI.
-pub(crate) fn agent_title(agent: Agent) -> &'static str {
+#[doc(hidden)]
+pub fn agent_title(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "Claude Code",
         Agent::Codex => "Codex",
@@ -167,7 +168,8 @@ pub fn find_program(command: &str, env: &BTreeMap<String, String>) -> Option<Pat
 
 /// How one probe ended.
 #[derive(Debug)]
-pub(crate) enum Probe {
+#[doc(hidden)]
+pub enum Probe {
     Done {
         status: i32,
         /// Standard output, or standard error when that is empty.
@@ -181,7 +183,8 @@ pub(crate) enum Probe {
 
 /// Runs `program args` with `env` added to the environment and no stdin, and kills it when it
 /// does not finish within `timeout`.
-pub(crate) async fn run_probe(
+#[doc(hidden)]
+pub async fn run_probe(
     program: &std::path::Path,
     args: &[String],
     env: &BTreeMap<String, String>,
@@ -404,13 +407,14 @@ impl ChatHealth {
         this
     }
 
-    /// The global store, once [`crate::init`] has run.
+    /// The global store, once `bongos_chat::init` has run.
     pub fn global(cx: &App) -> Option<Entity<ChatHealth>> {
         cx.try_global::<GlobalChatHealth>()
             .map(|global| global.0.clone())
     }
 
-    pub(crate) fn set_global(health: Entity<ChatHealth>, cx: &mut App) {
+    #[doc(hidden)]
+    pub fn set_global(health: Entity<ChatHealth>, cx: &mut App) {
         cx.set_global(GlobalChatHealth(health));
     }
 
