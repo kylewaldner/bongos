@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use bongos_confine::safe_git::linked_git_dir_from_record;
 use bongos_project_repo::CommitId;
-use bongos_work::ActiveRun;
+use bongos_work::registry_engine::ActiveRun;
 use bongos_work_model::derive::{self, Shape};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{TodoState, new_id, now};
