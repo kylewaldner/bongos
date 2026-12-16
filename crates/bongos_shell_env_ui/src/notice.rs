@@ -1,7 +1,7 @@
 //! The notice shown once per generation when the shell's environment could not be read.
 
 use bongos_shell_env::{EnvStatus, ShellEnvEvent, ShellEnvState, ShellEnvironment};
-use gpui::{App, Global};
+use gpui::{App, AppContext as _, Global};
 use workspace::notifications::{
     NotificationId, dismiss_app_notification, show_app_notification,
     simple_message_notification::MessageNotification,
@@ -21,10 +21,10 @@ pub(crate) fn message(state: &ShellEnvState) -> Option<String> {
     let EnvStatus::Failed(failure) = &state.status else {
         return None;
     };
-    let shell = state
-        .shell
-        .as_ref()
-        .map_or_else(|| "the login shell".to_string(), |s| s.display().to_string());
+    let shell = state.shell.as_ref().map_or_else(
+        || "the login shell".to_string(),
+        |s| s.display().to_string(),
+    );
     Some(format!(
         "Could not read the environment from {shell}: {}. bongos is using the environment it was started with.",
         failure.reason()
