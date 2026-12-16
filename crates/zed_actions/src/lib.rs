@@ -311,6 +311,18 @@ pub mod git {
     );
 }
 
+pub mod shell_environment {
+    use gpui::actions;
+
+    actions!(
+        shell_environment,
+        [
+            /// Opens a read-only buffer that reports the shell environment bongos uses.
+            Show
+        ]
+    );
+}
+
 pub mod toast {
     use gpui::actions;
 

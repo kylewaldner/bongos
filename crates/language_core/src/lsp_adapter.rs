@@ -37,8 +37,12 @@ pub enum BinaryStatus {
     None,
     CheckingForUpdate,
     Downloading,
+    /// The server waits for the shell environment before it starts.
+    WaitingForShellEnvironment,
     Starting,
     Stopping,
     Stopped,
-    Failed { error: String },
+    Failed {
+        error: String,
+    },
 }

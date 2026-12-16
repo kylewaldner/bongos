@@ -805,3 +805,81 @@ async fn save_with_nothing_staged_writes_nothing(cx: &mut TestAppContext) {
     assert!(!held(cx));
     assert!(!file.read_with(cx, |file, _| file.is_busy()));
 }
+
+fn applied(cx: &mut VisualTestContext) -> u64 {
+    cx.update(|_, cx| settings::SettingsApplied::get(cx))
+}
+
+#[gpui::test]
+async fn apply_with_staged_changes_bumps_the_applied_count_once(cx: &mut TestAppContext) {
+    let (_fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    stage_right(&file, cx);
+    assert_eq!(applied(cx), 0);
+
+    dispatch("settings::Apply", cx);
+
+    assert_eq!(close_position(cx).as_deref(), Some("Right"));
+    assert_eq!(applied(cx), 1);
+}
+
+#[gpui::test]
+async fn apply_with_nothing_staged_bumps_the_applied_count(cx: &mut TestAppContext) {
+    let (_fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    assert_eq!(staged_count(&file, cx), 0);
+
+    dispatch("settings::Apply", cx);
+
+    assert_eq!(applied(cx), 1);
+}
+
+#[gpui::test]
+async fn apply_with_no_editor_open_bumps_the_applied_count(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(Some(BASE), cx).await;
+    assert!(workspace.read_with(cx, |workspace, cx| {
+        workspace.item_of_type::<SettingsEditorView>(cx).is_none()
+    }));
+    write_outside(&fs, BASE, cx).await;
+    let before = applied(cx);
+
+    dispatch("settings::Apply", cx);
+
+    assert_eq!(applied(cx), before + 1);
+}
+
+#[gpui::test]
+async fn save_does_not_bump_the_applied_count(cx: &mut TestAppContext) {
+    let (_fs, workspace, cx) = harness(Some(BASE), cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    stage_right(&file, cx);
+
+    dispatch("settings::Save", cx);
+
+    assert!(held(cx));
+    assert_eq!(applied(cx), 0);
+}
+
+#[gpui::test]
+async fn a_failed_apply_write_does_not_bump_the_applied_count(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = harness(None, cx).await;
+    let (_view, file) = open_editor(&workspace, cx);
+    stage_right(&file, cx);
+    let config_dir = settings_path().parent().unwrap().to_path_buf();
+    fs.remove_dir(
+        &config_dir,
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    fs.insert_file(&config_dir, b"blocker".to_vec()).await;
+
+    cx.update(|_, cx| crate::header::apply(&file, fs.clone(), Vec::new(), cx));
+    settle(cx);
+
+    assert!(header(&file, cx).error.is_some());
+    assert_eq!(applied(cx), 0);
+}

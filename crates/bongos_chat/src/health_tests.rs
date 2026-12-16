@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bongos_chat_model::{Agent, AgentAdapter as _, Capabilities, ClaudeAdapter};
+use bongos_shell_env::{EnvStatus, ShellEnvState, ShellEnvironment};
 use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _};
 use settings::{ChatAgentContent, Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use crate::health::{Probe, run_probe};
+use crate::health::{FIX_WAITING, Probe, fix_not_found_in, run_probe};
 use crate::{
     ChatHealth, ChatHealthEvent, ChatsSettings, Health, HealthState, find_program, fix_logged_out,
     fix_not_found,
@@ -19,6 +20,9 @@ use crate::{
 
 /// A short timeout for the tests that expect a probe to hang.
 const SHORT_TIMEOUT: Duration = Duration::from_millis(400);
+
+/// A probe timeout that only a real hang reaches, for the tests whose probes must finish.
+const GENEROUS_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -71,6 +75,17 @@ fn setup(
     codex: &str,
     env: BTreeMap<String, String>,
 ) -> Setup {
+    setup_with_timeout(cx, enabled, claude, codex, env, SHORT_TIMEOUT)
+}
+
+fn setup_with_timeout(
+    cx: &mut TestAppContext,
+    enabled: bool,
+    claude: &str,
+    codex: &str,
+    env: BTreeMap<String, String>,
+    timeout: Duration,
+) -> Setup {
     cx.executor().allow_parking();
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
@@ -78,7 +93,7 @@ fn setup(
         ChatsSettings::register(cx);
     });
     set_settings(cx, enabled, claude, codex);
-    let health = cx.new(|cx| ChatHealth::with_timeout(env, SHORT_TIMEOUT, cx));
+    let health = cx.new(|cx| ChatHealth::with_timeout(env, timeout, cx));
     let events = Arc::new(Mutex::new(0));
     let subscription = cx.update(|cx| {
         let events = events.clone();
@@ -101,9 +116,10 @@ fn pump(cx: &mut TestAppContext, millis: u64) {
     cx.run_until_parked();
 }
 
-/// Waits until `rounds` probe rounds were started and none is running.
+/// Waits until `rounds` probe rounds were started and none is running. The bound is a hang guard
+/// only.
 async fn wait_round(cx: &mut TestAppContext, health: &Entity<ChatHealth>, rounds: usize) {
-    for _ in 0..200 {
+    for _ in 0..3000 {
         let done = health.read_with(cx, |health, _| {
             health.stats().rounds >= rounds && !health.is_probing()
         });
@@ -558,4 +574,131 @@ async fn test_unreadable_version_gives_every_fallback_quietly(cx: &mut TestAppCo
     assert_eq!(health.chat_caps, Some(Capabilities::default()));
     let shape = ClaudeAdapter::new("claude").shape(health.chat_caps.as_ref().unwrap());
     assert!(!shape.native_fork && !shape.skills_as_plugin && shape.context_in_system);
+}
+
+fn shell_state(status: EnvStatus, path: Option<&str>) -> ShellEnvState {
+    ShellEnvState {
+        generation: 1,
+        status,
+        shell: None,
+        path: Vec::new(),
+        vars: Arc::new(
+            path.map(|path| ("PATH".to_string(), path.to_string()))
+                .into_iter()
+                .collect(),
+        ),
+    }
+}
+
+fn install_shell_env(cx: &mut TestAppContext, state: ShellEnvState) -> Entity<ShellEnvironment> {
+    cx.update(|cx| ShellEnvironment::for_test(state, cx))
+}
+
+const MISSING: &str = "bongos-no-such-cli-for-health-test";
+
+/// The not-found fix of `MISSING` once the shell environment settled with `status`.
+async fn not_found_fix_with(cx: &mut TestAppContext, status: EnvStatus) -> String {
+    install_shell_env(cx, shell_state(status, Some("/nonexistent")));
+    let setup = setup_with_timeout(
+        cx,
+        true,
+        MISSING,
+        MISSING,
+        BTreeMap::new(),
+        GENEROUS_TIMEOUT,
+    );
+    wait_round(cx, &setup.health, 1).await;
+    let health = health_of(cx, &setup.health, Agent::Claude);
+    assert_eq!(health.state, HealthState::NotFound);
+    health.fix
+}
+
+#[gpui::test]
+async fn test_waiting_probes_nothing(cx: &mut TestAppContext) {
+    install_shell_env(cx, shell_state(EnvStatus::Waiting, None));
+    let (claude, codex) = fakes();
+    let setup = setup(cx, true, &claude, &codex, BTreeMap::new());
+    // A round is counted on the main thread the moment it would start, so once the effects ran
+    // there is nothing to wait for.
+    cx.run_until_parked();
+    let (rounds, probing) = setup
+        .health
+        .read_with(cx, |health, _| (health.stats().rounds, health.is_probing()));
+    assert_eq!((rounds, probing), (0, false));
+    for agent in [Agent::Claude, Agent::Codex] {
+        let health = health_of(cx, &setup.health, agent);
+        assert_eq!(health.state, HealthState::Waiting);
+        assert_eq!(health.fix, "Checking your shell environment...");
+        assert_eq!(health.fix, FIX_WAITING);
+    }
+}
+
+#[gpui::test]
+async fn test_ready_after_waiting_uses_the_new_path(cx: &mut TestAppContext) {
+    let environment = install_shell_env(cx, shell_state(EnvStatus::Waiting, None));
+    let setup = setup_with_timeout(
+        cx,
+        true,
+        "fake-claude",
+        "fake-codex",
+        BTreeMap::new(),
+        GENEROUS_TIMEOUT,
+    );
+    cx.run_until_parked();
+    assert_eq!(setup.health.read_with(cx, |h, _| h.stats().rounds), 0);
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures");
+    let ready = shell_state(EnvStatus::Ready, Some(fixtures.to_str().unwrap()));
+    environment.update(cx, |environment, cx| environment.set_state(ready, cx));
+    wait_round(cx, &setup.health, 1).await;
+    let claude = health_of(cx, &setup.health, Agent::Claude);
+    assert!(
+        matches!(claude.state, HealthState::Ready { .. }),
+        "{:?}",
+        claude.state
+    );
+}
+
+#[gpui::test]
+async fn test_off_adds_a_sentence_to_not_found(cx: &mut TestAppContext) {
+    let fix = not_found_fix_with(cx, EnvStatus::Off).await;
+    assert!(fix.ends_with(
+        " Shell environment inheritance is off; see the `shell_environment.inherit` setting."
+    ));
+    assert_eq!(
+        fix,
+        fix_not_found_in(Agent::Claude, MISSING, Some(&EnvStatus::Off))
+    );
+}
+
+#[gpui::test]
+async fn test_failed_adds_a_sentence_to_not_found(cx: &mut TestAppContext) {
+    let fix = not_found_fix_with(
+        cx,
+        EnvStatus::Failed(util::shell_env::CaptureFailure::NoShell),
+    )
+    .await;
+    assert!(fix.ends_with(
+        " Shell environment inheritance failed; see the `shell_environment.inherit` setting or run `shell environment: show`."
+    ));
+}
+
+#[gpui::test]
+async fn test_ready_adds_no_sentence_to_not_found(cx: &mut TestAppContext) {
+    let fix = not_found_fix_with(cx, EnvStatus::Ready).await;
+    assert_eq!(fix, fix_not_found(Agent::Claude, MISSING));
+}
+
+#[gpui::test]
+async fn test_waiting_is_offered(cx: &mut TestAppContext) {
+    install_shell_env(cx, shell_state(EnvStatus::Waiting, None));
+    let (claude, codex) = fakes();
+    let setup = setup(cx, true, &claude, &codex, BTreeMap::new());
+    let offered = setup.health.read_with(cx, |health, _| {
+        (
+            health.offered().count(),
+            health.all().iter().all(Health::is_offered),
+        )
+    });
+    assert_eq!(offered, (2, true));
 }

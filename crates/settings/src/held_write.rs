@@ -10,7 +10,7 @@ use futures::{FutureExt as _, channel::oneshot};
 use gpui::{App, AsyncApp};
 use util::ResultExt as _;
 
-use crate::SettingsStore;
+use crate::{SettingsApplied, SettingsStore};
 
 /// What a successful `write_user_text` does after writing the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +68,8 @@ impl SettingsStore {
                                 // which loads the same text and is harmless.
                                 Self::write_user_settings_file(&fs, new.clone()).await?;
                                 cx.update_global(|store: &mut SettingsStore, cx| {
-                                    store.load_written_user_text(&new, cx)
+                                    store.load_written_user_text(&new, cx);
+                                    SettingsApplied::bump(cx);
                                 });
                             }
                         }
@@ -99,7 +100,8 @@ impl SettingsStore {
                     let result = async {
                         let text = load_user_text(&fs).await?;
                         cx.update_global(|store: &mut SettingsStore, cx| {
-                            store.load_written_user_text(&text, cx)
+                            store.load_written_user_text(&text, cx);
+                            SettingsApplied::bump(cx);
                         });
                         anyhow::Ok(())
                     }

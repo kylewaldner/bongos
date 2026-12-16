@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bongos_chat_model::{Agent, Capabilities, ClaudeAdapter, Login, adapter_for};
+use bongos_shell_env::{EnvStatus, ShellEnvEvent, ShellEnvironment};
 use futures::future::{Either, select};
 use gpui::{App, AppContext as _, BackgroundExecutor, Entity, EventEmitter, Global, Task};
 use settings::{Settings as _, SettingsStore};
@@ -48,6 +49,9 @@ pub enum HealthState {
     LoggedOut,
     /// Not probed yet, or the CLI did not answer `--version` in time.
     Unchecked,
+    /// The shell environment is still being captured, so no CLI is probed yet: a `PATH` that is
+    /// not complete would report a CLI as not found.
+    Waiting,
 }
 
 /// What is known about one agent CLI.
@@ -71,6 +75,14 @@ impl Health {
     /// health never gets in the way of a chat that would work.
     pub fn is_offered(&self) -> bool {
         !matches!(self.state, HealthState::NotFound | HealthState::LoggedOut)
+        // Waiting is not a verdict.
+    }
+
+    fn waiting(agent: Agent) -> Self {
+        Self {
+            state: HealthState::Waiting,
+            ..Self::unchecked(agent, FIX_WAITING.to_string())
+        }
     }
 
     fn unchecked(agent: Agent, fix: String) -> Self {
@@ -107,8 +119,31 @@ pub(crate) fn agent_title(agent: Agent) -> &'static str {
     }
 }
 
+/// The fix of an agent while the shell environment is captured.
+pub const FIX_WAITING: &str = "Checking your shell environment...";
+
 /// The fix for a program that was not found.
 pub fn fix_not_found(agent: Agent, command: &str) -> String {
+    fix_not_found_in(agent, command, None)
+}
+
+/// As [`fix_not_found`], with what is known about the shell environment: when inheriting is off or
+/// failed, the sentence says so, since the `PATH` may be the reason.
+pub fn fix_not_found_in(agent: Agent, command: &str, shell: Option<&EnvStatus>) -> String {
+    let mut fix = fix_not_found_plain(agent, command);
+    match shell {
+        Some(EnvStatus::Off) => fix.push_str(
+            " Shell environment inheritance is off; see the `shell_environment.inherit` setting.",
+        ),
+        Some(EnvStatus::Failed(_)) => fix.push_str(
+            " Shell environment inheritance failed; see the `shell_environment.inherit` setting or run `shell environment: show`.",
+        ),
+        _ => {}
+    }
+    fix
+}
+
+fn fix_not_found_plain(agent: Agent, command: &str) -> String {
     let setting = format!("chats.agents.{}.command", agent.as_str());
     if is_path(command) {
         format!("{command} was not found; fix {setting}")
@@ -244,6 +279,7 @@ async fn probe_agent(
     agent: Agent,
     command: String,
     env: BTreeMap<String, String>,
+    shell: Option<EnvStatus>,
     cache: HashMap<CacheKey, Capabilities>,
     executor: BackgroundExecutor,
     timeout: Duration,
@@ -252,7 +288,7 @@ async fn probe_agent(
         Probed::plain(Health {
             agent,
             state: HealthState::NotFound,
-            fix: fix_not_found(agent, &command),
+            fix: fix_not_found_in(agent, &command, shell.as_ref()),
             caps: None,
             chat_caps: None,
         })
@@ -363,7 +399,10 @@ pub struct ChatHealth {
     last_round: Option<Instant>,
     probing: Option<Task<()>>,
     stats: HealthStats,
+    /// The status of the shell environment, when a service runs.
+    shell: Option<EnvStatus>,
     _settings: gpui::Subscription,
+    _shell: Option<gpui::Subscription>,
 }
 
 impl EventEmitter<ChatHealthEvent> for ChatHealth {}
@@ -385,20 +424,47 @@ impl ChatHealth {
         cx: &mut gpui::Context<Self>,
     ) -> Self {
         let settings = cx.observe_global::<SettingsStore>(|this, cx| this.sync(cx));
+        let shell_environment = ShellEnvironment::global(cx);
+        let shell = shell_environment
+            .as_ref()
+            .map(|environment| environment.read(cx).state().status.clone());
+        let shell_subscription = shell_environment.map(|environment| {
+            cx.subscribe(&environment, |this, environment, event, cx| {
+                let ShellEnvEvent::Changed { .. } = event;
+                let state = environment.read(cx).state().clone();
+                this.shell = Some(state.status);
+                let vars: BTreeMap<String, String> = state
+                    .vars
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                this.set_env(vars, cx);
+                this.refresh_now(cx);
+            })
+        });
+        let waiting = shell == Some(EnvStatus::Waiting);
         let mut this = Self {
             env,
             timeout,
             enabled: false,
             health: AGENTS
                 .iter()
-                .map(|agent| Health::unchecked(*agent, fix_not_probed(*agent)))
+                .map(|agent| {
+                    if waiting {
+                        Health::waiting(*agent)
+                    } else {
+                        Health::unchecked(*agent, fix_not_probed(*agent))
+                    }
+                })
                 .collect(),
             probed_commands: Vec::new(),
             cache: HashMap::new(),
             last_round: None,
             probing: None,
             stats: HealthStats::default(),
+            shell,
             _settings: settings,
+            _shell: shell_subscription,
         };
         this.sync(cx);
         this
@@ -472,6 +538,21 @@ impl ChatHealth {
     /// Probes again now, replacing a round that is running. Does nothing while chats are off.
     pub fn refresh_now(&mut self, cx: &mut gpui::Context<Self>) {
         if !self.enabled {
+            // Nothing probes; a wait that ended is not shown any more.
+            self.show_all(cx, |agent, health| {
+                if health.state == HealthState::Waiting {
+                    Some(Health::unchecked(agent, fix_not_probed(agent)))
+                } else {
+                    None
+                }
+            });
+            return;
+        }
+        if self.shell == Some(EnvStatus::Waiting) {
+            // Probing now would search an incomplete `PATH` and say "not found".
+            self.probing = None;
+            self.probed_commands.clear();
+            self.show_all(cx, |agent, _| Some(Health::waiting(agent)));
             return;
         }
         let commands = Self::commands(cx);
@@ -482,6 +563,7 @@ impl ChatHealth {
         self.last_round = Some(Instant::now());
         self.stats.rounds += 1;
         let env = self.env.clone();
+        let shell = self.shell.clone();
         let cache = self.cache.clone();
         let timeout = self.timeout;
         let executor = cx.background_executor().clone();
@@ -491,6 +573,7 @@ impl ChatHealth {
                     agent,
                     command,
                     env.clone(),
+                    shell.clone(),
                     cache.clone(),
                     executor.clone(),
                     timeout,
@@ -499,6 +582,24 @@ impl ChatHealth {
             let results = cx.background_spawn(futures::future::join_all(probes)).await;
             this.update(cx, |this, cx| this.apply(results, cx)).ok();
         }));
+    }
+
+    /// Replaces the health of every agent for which `replace` gives one; emits when one changed.
+    fn show_all(
+        &mut self,
+        cx: &mut gpui::Context<Self>,
+        replace: impl Fn(Agent, &Health) -> Option<Health>,
+    ) {
+        let mut changed = false;
+        for agent in AGENTS {
+            if let Some(health) = replace(agent, self.health(agent)) {
+                changed |= self.set_health(health);
+            }
+        }
+        if changed {
+            cx.emit(ChatHealthEvent::HealthChanged);
+            cx.notify();
+        }
     }
 
     fn commands(cx: &App) -> Vec<(Agent, String)> {

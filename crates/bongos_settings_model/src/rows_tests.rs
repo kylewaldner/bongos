@@ -311,3 +311,22 @@ fn defaults_prefer_the_default_file_then_schema_then_follows() {
         ]
     );
 }
+
+#[test]
+fn a_list_of_folder_strings_holds_one_folder_item_row() {
+    let root = schema(json!({
+        "folders": {
+            "type": "array",
+            "items": { "type": "string", "x-kind": "folder" }
+        }
+    }));
+    let all = rows(&root, &json!({}));
+    assert_eq!(all.len(), 1);
+
+    let Control::List { item } = &all[0].control else {
+        panic!("not a list: {:?}", all[0].control);
+    };
+    assert_eq!(item.len(), 1);
+    assert_eq!(item[0].path, path(vec![key("folders"), PathSegment::Item]));
+    assert_eq!(item[0].control, Control::Path { folder: true });
+}
