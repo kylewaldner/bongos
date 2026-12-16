@@ -1298,6 +1298,8 @@ pub struct Lifecycle<R: Runner> {
     gating: bool,
     /// The runs held for their start preflight, with what the start left to make.
     gated: BTreeMap<RunId, Gated>,
+    /// The version of this process, recorded on each attempt it creates; tests set another.
+    bongos_version: String,
 }
 
 /// A run held for its start preflight ([`Lifecycle::set_gating`]).
@@ -1428,7 +1430,14 @@ impl<R: Runner> Lifecycle<R> {
             clock: consent::system_clock(),
             gating: false,
             gated: BTreeMap::new(),
+            bongos_version: bongos_version::version().to_string(),
         }
+    }
+
+    /// Records `version` on the attempts this lifecycle creates from now on, instead of this
+    /// binary's own version.
+    pub fn set_bongos_version(&mut self, version: impl Into<String>) {
+        self.bongos_version = version.into();
     }
 
     /// Times the answers to sandbox asks by `clock` from now on.
@@ -4630,6 +4639,7 @@ impl<R: Runner> Lifecycle<R> {
                 .filter(|git_dir| !git_dir.is_empty()),
             loop_bound: Some(loop_bound),
             trees: entry.setup.trees.clone(),
+            bongos_version: Some(self.bongos_version.clone()),
         });
         entry.rev = 0;
         write_record(&entry.dir, &entry.record).map_err(Refusal::io)?;
