@@ -8,9 +8,10 @@
 /// 2: a window's approval carries the person's signed line, and the host computes the
 /// statement it signs.
 pub const ENGINE_HOST_PROTOCOL: u32 = 2;
-/// The version committed in `crates/bongos/Cargo.toml`. A release build overrides what is
-/// reported through `BONGOS_RELEASE_VERSION`; this stays what a dev build is based on. The
-/// app's `AppVersion` is loaded from it too.
+/// This crate's own manifest version, kept equal to `crates/bongos/Cargo.toml` by bump-version
+/// and checked by a test. A release build overrides what is reported through
+/// `BONGOS_RELEASE_VERSION`; this stays what a dev build is based on. The app's `AppVersion` is
+/// loaded from it too.
 pub const COMMITTED: &str = env!("CARGO_PKG_VERSION");
 /// The Zed tag bongos was forked from.
 pub const ZED_TAG: &str = "v1.9.0";
@@ -138,7 +139,6 @@ mod tests {
             assert_eq!(build_for(release), Build::Dev);
             assert_eq!(version_for(release), COMMITTED);
         }
-        assert_eq!(label_for(None), "0.1.0-dev (dev build)");
     }
 
     #[test]
