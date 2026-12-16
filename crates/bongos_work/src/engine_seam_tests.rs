@@ -3,34 +3,67 @@
 
 /// Every engine module, with its source.
 const ENGINE_MODULES: &[(&str, &str)] = &[
-    ("changes_engine", include_str!("changes_engine.rs")),
+    (
+        "changes_engine",
+        include_str!("../../bongos_work_engine/src/changes_engine.rs"),
+    ),
     ("code_root", include_str!("code_root.rs")),
-    ("engine", include_str!("engine.rs")),
+    (
+        "engine",
+        include_str!("../../bongos_work_engine/src/engine.rs"),
+    ),
     (
         "move_commands_engine",
-        include_str!("move_commands_engine.rs"),
+        include_str!("../../bongos_work_engine/src/move_commands_engine.rs"),
     ),
-    ("oneoffs_engine", include_str!("oneoffs_engine.rs")),
+    (
+        "oneoffs_engine",
+        include_str!("../../bongos_work_engine/src/oneoffs_engine.rs"),
+    ),
     (
         "opening",
         include_str!("../../bongos_work_engine/src/opening.rs"),
     ),
-    ("overview", include_str!("overview.rs")),
-    ("project_repos", include_str!("project_repos.rs")),
-    ("projects_engine", include_str!("projects_engine.rs")),
-    ("rebase_engine", include_str!("rebase_engine.rs")),
-    ("ref_watch", include_str!("ref_watch.rs")),
-    ("registry_engine", include_str!("registry_engine.rs")),
+    (
+        "overview",
+        include_str!("../../bongos_work_engine/src/overview.rs"),
+    ),
+    (
+        "project_repos",
+        include_str!("../../bongos_work_engine/src/project_repos.rs"),
+    ),
+    (
+        "projects_engine",
+        include_str!("../../bongos_work_engine/src/projects_engine.rs"),
+    ),
+    (
+        "rebase_engine",
+        include_str!("../../bongos_work_engine/src/rebase_engine.rs"),
+    ),
+    (
+        "ref_watch",
+        include_str!("../../bongos_work_engine/src/ref_watch.rs"),
+    ),
+    (
+        "registry_engine",
+        include_str!("../../bongos_work_engine/src/registry_engine.rs"),
+    ),
     (
         "repositories_engine",
-        include_str!("repositories_engine.rs"),
+        include_str!("../../bongos_work_engine/src/repositories_engine.rs"),
     ),
-    ("root_engine", include_str!("root_engine.rs")),
+    (
+        "root_engine",
+        include_str!("../../bongos_work_engine/src/root_engine.rs"),
+    ),
     (
         "root_resolvers",
         include_str!("../../bongos_work_engine/src/root_resolvers.rs"),
     ),
-    ("seams", include_str!("seams.rs")),
+    (
+        "seams",
+        include_str!("../../bongos_work_engine/src/seams.rs"),
+    ),
     (
         "settings",
         include_str!("../../bongos_work_engine/src/settings.rs"),
@@ -39,8 +72,14 @@ const ENGINE_MODULES: &[(&str, &str)] = &[
         "start_hooks",
         include_str!("../../bongos_work_engine/src/start_hooks.rs"),
     ),
-    ("store", include_str!("store.rs")),
-    ("worktrees_engine", include_str!("worktrees_engine.rs")),
+    (
+        "store",
+        include_str!("../../bongos_work_engine/src/store.rs"),
+    ),
+    (
+        "worktrees_engine",
+        include_str!("../../bongos_work_engine/src/worktrees_engine.rs"),
+    ),
 ];
 
 /// Crates the engine may not depend on, besides any `bongos_*_ui` crate. `gpui` is allowed: the

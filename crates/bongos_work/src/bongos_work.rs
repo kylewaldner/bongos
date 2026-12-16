@@ -14,12 +14,10 @@ mod authority_commands;
 mod backup_commands;
 mod blockers;
 mod changes;
-mod changes_engine;
 mod code_root;
 mod commands;
 mod convert_commands;
 mod detail;
-mod engine;
 mod filters;
 mod focus;
 mod landing_commands;
@@ -29,27 +27,15 @@ mod master_files;
 mod modals;
 mod modes;
 mod move_commands;
-mod move_commands_engine;
 mod oneoffs;
-mod oneoffs_engine;
 mod open;
-mod overview;
 mod panel;
-mod project_repos;
 mod projects;
-mod projects_engine;
 mod rebase;
-mod rebase_engine;
-mod ref_watch;
 mod registry;
-mod registry_engine;
 mod repositories;
-mod repositories_engine;
 mod restore_commands;
-mod root_engine;
-mod seams;
 mod status;
-mod store;
 mod structure;
 mod text_views;
 mod verify_commands;
@@ -57,11 +43,14 @@ mod view;
 mod wait_explain;
 mod working_copy_commands;
 mod worktrees;
-mod worktrees_engine;
 
 use std::sync::Arc;
 
-pub(crate) use bongos_work_engine::{opening, root_resolvers, settings, start_hooks, wait_arrival};
+pub(crate) use bongos_work_engine::{
+    changes_engine, engine, move_commands_engine, oneoffs_engine, opening, overview, project_repos,
+    projects_engine, rebase_engine, ref_watch, registry_engine, repositories_engine, root_engine,
+    root_resolvers, seams, settings, start_hooks, store, wait_arrival, worktrees_engine,
+};
 
 use ::settings::Settings as _;
 pub use bongos_work_model as model;
