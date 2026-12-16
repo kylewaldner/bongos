@@ -19,12 +19,17 @@ test-support = []
 collections.workspace = true
 futures.workspace = true
 gpui.workspace = true
+libc.workspace = true
+log.workspace = true
 settings.workspace = true
 settings_content.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+paths.workspace = true
 schemars.workspace = true
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
