@@ -695,6 +695,7 @@ fn main() {
             cx,
         );
         bongos_graph::init(cx);
+        bongos_graph_ui::init(cx);
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
         bongos_pools_ui::init(cx);
@@ -809,8 +810,8 @@ fn main() {
         bongos_lanes_ui::init_palette(cx);
         bongos_scratch::init_palette(cx);
         bongos_notes::init_palette(cx);
-        bongos_graph::init_palette(cx);
         bongos_pools_ui::init_palette(cx);
+        bongos_graph_ui::init_palette(cx);
         bongos_project_profile::init_palette(cx);
         bongos_unattended::init_palette(cx);
         bongos_supervision::init_heal_palette(cx);

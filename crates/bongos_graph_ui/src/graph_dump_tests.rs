@@ -11,14 +11,14 @@ use gpui::TestAppContext;
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use crate::edits::GRAPH_NAMESPACE;
 use crate::graph_dump::{
     DumpData, RebalanceRow, SECTIONS, StampData, SubmittedRow, declarations, dump_to, gather,
     render,
 };
-use crate::rebalance_check_tests::{change, complete, land, landed, project, stamp_at_main};
-use crate::settings::GraphEditsSettings;
-use crate::test_support::{PROJECT_TITLE, planner_text, project_with};
+use bongos_graph::GraphEditsSettings;
+use bongos_graph::edits::GRAPH_NAMESPACE;
+use bongos_graph::rebalance_check_tests::{change, complete, land, landed, project, stamp_at_main};
+use bongos_graph::test_support::{PROJECT_TITLE, planner_text, project_with};
 
 const SECRET: &str = "AKIAABCDEFGHIJKLMNOP";
 const PROMPT_LINE: &str = "PROMPT-LINE-ZEBRA do the thing";

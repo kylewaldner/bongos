@@ -17,7 +17,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::Author;
 use bongos_project_repo_model::ChangeMeta;
-use bongos_work::NeedsYouSource as _;
+use bongos_work_engine::registry_engine::NeedsYouSource as _;
 use bongos_workflow::NodeStatusSource as _;
 use bongos_workflow::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSink as _, SubmittedNote,
