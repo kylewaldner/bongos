@@ -1,8 +1,5 @@
 //! What the engine keeps of the workflow commands: the refusal messages the remote verbs share
-//! with them. The handlers live in [`crate::views::commands`], re-exported here under their old
-//! path.
-
-pub(crate) use crate::views::commands::*;
+//! with them. The handlers live in [`crate::views::commands`].
 
 /// The toast when a run command finds no run to act on.
 pub const NO_RUN: &str = "No workflow run here; select a task with an active run";

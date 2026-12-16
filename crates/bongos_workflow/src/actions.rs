@@ -4,7 +4,6 @@
 
 #[cfg(test)]
 pub(crate) use crate::views::actions::LastToast;
-pub(crate) use crate::views::actions::show_toast;
 pub use crate::views::actions::{
     WorkflowToast, action_types, init_palette, register, unattended_action_types, workflow,
 };
