@@ -123,7 +123,7 @@ pub fn unattended_action_types() -> Vec<TypeId> {
 /// shows them while it is true; those of unattended runs also need `unattended_runs.enabled`.
 /// Call after `command_palette_hooks::init` and [`crate::init`].
 pub fn init_palette(cx: &mut App) {
-    crate::view_hooks::install_views(cx);
+    crate::views::install_views(cx);
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
 }
@@ -169,7 +169,7 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
 
 /// Registers the handlers of the workflow actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    crate::runs_panel::register(workspace);
+    crate::views::runs_panel::register(workspace);
     crate::views::commands::register(workspace);
-    crate::run_view::register(workspace);
+    crate::views::run_view::register(workspace);
 }
