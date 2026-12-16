@@ -501,8 +501,20 @@ pub fn connect(
     })
 }
 
-/// Deletes the secret, then `allowed.toml`, then `connection.toml`. A failure to delete the
-/// secret stops there and keeps the connection.
+/// What a disconnect runs once the connection is over (see [`install_disconnect_hook`]).
+struct DisconnectHook(fn(&App));
+
+impl Global for DisconnectHook {}
+
+/// Has every later disconnect that ends the connection call `hook` after clearing it. The app's
+/// view side installs one that deletes the state dump; with none installed a disconnect only
+/// clears the connection. A second call replaces the first hook.
+pub fn install_disconnect_hook(hook: fn(&App), cx: &mut App) {
+    cx.set_global(DisconnectHook(hook));
+}
+
+/// Deletes the secret, then `allowed.toml`, then `connection.toml`, then runs the disconnect hook
+/// if one is installed. A failure to delete the secret stops there and keeps the connection.
 pub fn disconnect(cx: &mut App) -> Task<Result<(), DisconnectError>> {
     if state_mut(cx).busy {
         return Task::ready(Err(DisconnectError::AlreadyRunning));
@@ -532,8 +544,11 @@ pub fn disconnect(cx: &mut App) -> Task<Result<(), DisconnectError>> {
             if !matches!(result, Err(DisconnectError::SecretStore(_))) {
                 state.connection = None;
                 state.generation = next_generation();
-                // The dump may hold read-buffer transcripts of the workspace just left.
-                crate::dump::remove_dump(cx);
+                // The view side's dump may hold read-buffer transcripts of the workspace just
+                // left; its hook deletes it.
+                if let Some(hook) = cx.try_global::<DisconnectHook>().map(|hook| hook.0) {
+                    hook(cx);
+                }
             }
         });
         result

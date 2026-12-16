@@ -11,20 +11,20 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use bongos_slack_model::render::{Transcript, UserNames};
-use bongos_slack_model::types::{Conversation, ConversationId, Message, Page, Ts, UserId};
+use bongos_slack_model::render::Transcript;
+use bongos_slack_model::types::{ConversationId, Message, Page, Ts, UserId};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Subscription, Task};
 use language::{Buffer, Capability};
 
 use crate::connection;
+pub use crate::read_data::{ConversationEntry, conversation_entries, picker_entries};
+use crate::read_data::{MAX_USER_LOOKUPS, ask};
 use crate::read_view::{
-    LoadError, MessageLink, PAGE_SIZE, ReadView, conversation_label, row_of, thread_at,
-    thread_parents, thread_transcript_of,
+    LoadError, MessageLink, PAGE_SIZE, ReadView, row_of, thread_at, thread_parents,
+    thread_transcript_of,
 };
 use crate::service::{Answer, Read, SlackError, SlackService};
 
-/// The most unknown users looked up for one page or one picker.
-const MAX_USER_LOOKUPS: usize = 50;
 /// The most pages of one thread's replies that are read.
 const MAX_REPLY_PAGES: usize = 20;
 
@@ -48,63 +48,6 @@ impl From<SlackError> for SessionError {
     fn from(error: SlackError) -> Self {
         Self::Slack(error)
     }
-}
-
-/// One line of the conversation picker.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConversationEntry {
-    /// `#name`, `@user` or `@a, @b`.
-    pub label: String,
-    pub id: ConversationId,
-}
-
-/// The picker lines for `conversations`, ordered by label.
-pub fn picker_entries(conversations: &[Conversation], users: &UserNames) -> Vec<ConversationEntry> {
-    let mut entries: Vec<ConversationEntry> = conversations
-        .iter()
-        .map(|conversation| ConversationEntry {
-            label: conversation_label(conversation, users),
-            id: conversation.id.clone(),
-        })
-        .collect();
-    entries.sort_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.0.cmp(&b.id.0)));
-    entries
-}
-
-/// The conversation list for the picker, in picker order. The service rereads the list when its
-/// copy is older than five minutes (by its injected clock); the names of direct message partners
-/// not seen yet are looked up.
-pub fn conversation_entries(
-    service: Entity<SlackService>,
-    cx: &mut App,
-) -> Task<Result<Vec<ConversationEntry>, SlackError>> {
-    cx.spawn(async move |cx| {
-        let conversations = ask(&service, cx, |service, cx| service.conversation_list(cx)).await?;
-        let known = service.read_with(cx, |service, _| service.user_names());
-        let unknown: Vec<UserId> = conversations
-            .iter()
-            .filter_map(|conversation| conversation.user.clone())
-            .filter(|user| known.get(&user.0).is_none())
-            .take(MAX_USER_LOOKUPS)
-            .collect();
-        for user in unknown {
-            // A name that cannot be read leaves the id in the label.
-            ask(&service, cx, |service, cx| service.user(user, cx))
-                .await
-                .ok();
-        }
-        let users = service.read_with(cx, |service, _| service.user_names());
-        Ok(picker_entries(&conversations, &users))
-    })
-}
-
-/// Runs `f` on the service and waits for the task it returns.
-async fn ask<T: 'static>(
-    service: &Entity<SlackService>,
-    cx: &mut AsyncApp,
-    f: impl FnOnce(&mut SlackService, &mut Context<SlackService>) -> Task<Result<T, SlackError>>,
-) -> Result<T, SlackError> {
-    service.update(cx, |service, cx| f(service, cx)).await
 }
 
 /// Looks up the authors of `messages` that are not known yet, so the text shows their names.
