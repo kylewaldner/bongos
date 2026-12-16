@@ -244,6 +244,13 @@ pub(crate) fn show_chat_buffer(
     let chat_id = chat_id.to_string();
     window.defer(cx, move |window, cx| {
         let Some(id) = chat_buffer(&chat_id, Some(project), cx) else {
+            let message = format!(
+                "Could not show {}: buffers are not available",
+                chat_name(&chat_id, cx)
+            );
+            this.update(cx, |workspace, cx| {
+                crate::send::show_toast(workspace, message, cx)
+            });
             return;
         };
         // Never a side window: opened from the Chats list, the active pane is the list's.
@@ -341,6 +348,66 @@ pub(crate) fn active_chat_or_prompts(workspace: &Workspace, cx: &App) -> Option<
     }
     let item = workspace.active_item(cx)?;
     chat_of_item(item.as_ref(), cx).or_else(|| chat_of_prompts_item(item.as_ref(), cx))
+}
+
+/// The chat of the chat buffer shown in the most recent window of `workspace`: the active window
+/// first, then the others in their order.
+fn recent_chat_buffer(workspace: &Workspace, cx: &App) -> Option<String> {
+    let active = workspace.active_pane().clone();
+    std::iter::once(&active)
+        .chain(workspace.panes().iter().filter(|pane| **pane != active))
+        .find_map(|pane| chat_of_item(pane.read(cx).active_item()?.as_ref(), cx))
+}
+
+/// The chat the active window of `workspace` shows, as a chat buffer or as its prompts buffer,
+/// else the chat shown in the most recent window that has one. With buffers off, the chat the
+/// Chats panel shows.
+pub fn shown_chat(workspace: &Workspace, cx: &App) -> Option<String> {
+    if !buffers_enabled(cx) {
+        return crate::panel::panel_shown_chat(workspace, cx);
+    }
+    if !ChatsSettings::get_global(cx).enabled {
+        return None;
+    }
+    active_chat_or_prompts(workspace, cx).or_else(|| recent_chat_buffer(workspace, cx))
+}
+
+/// The prompts editor of the active window and its chat, when the active item is the prompts
+/// buffer of a chat. With buffers off, the editor of the Chats panel's prompts pane and its chat,
+/// while that pane has focus.
+pub fn focused_prompts(
+    workspace: &Workspace,
+    window: &Window,
+    cx: &App,
+) -> Option<(Entity<editor::Editor>, String)> {
+    if !buffers_enabled(cx) {
+        return crate::panel::panel_focused_prompts(workspace, window, cx);
+    }
+    active_prompts(workspace, cx)
+}
+
+/// The chat whose prompts buffer `editor` is, when it is the prompts editor the chat views show
+/// (the one of the active window while buffers are on, the panel's pane while they are off).
+pub fn prompts_chat(
+    workspace: &Workspace,
+    editor: &Entity<editor::Editor>,
+    cx: &App,
+) -> Option<String> {
+    if !buffers_enabled(cx) {
+        return crate::panel::panel_prompts_chat(workspace, editor, cx);
+    }
+    active_prompts(workspace, cx)
+        .and_then(|(active, chat_id)| (active == *editor).then_some(chat_id))
+}
+
+/// The active item as a prompts editor with its chat, while buffers are on.
+fn active_prompts(workspace: &Workspace, cx: &App) -> Option<(Entity<editor::Editor>, String)> {
+    if !ChatsSettings::get_global(cx).enabled {
+        return None;
+    }
+    let item = workspace.active_item(cx)?;
+    let chat_id = chat_of_prompts_item(item.as_ref(), cx)?;
+    Some((item.act_as::<editor::Editor>(cx)?, chat_id))
 }
 
 fn focus_pane(pane: &Entity<Pane>, window: &mut Window, cx: &mut App) {

@@ -80,6 +80,9 @@ pub struct SurfaceSpec<V> {
     pub constructor: SurfaceConstructor<V>,
     /// Told when the surface is shown and hidden.
     pub on_active: Option<OnActive<V>>,
+    /// What showing the surface in a second pane does: `Moves` takes its one view there,
+    /// `Twice` makes a new view (from the constructor) for that pane.
+    pub show_rule: ShowRule,
 }
 
 /// A view type whose surface items can be saved with the workspace and restored. The
@@ -399,6 +402,19 @@ impl<V: 'static> SurfaceBuffer<V> {
         self.view.borrow().clone()
     }
 
+    /// Whether a pane shows a view of the buffer.
+    fn is_shown(&self, cx: &App) -> bool {
+        self.id.get().is_some_and(|id| {
+            LiveBuffers::global(cx).is_some_and(|registry| {
+                registry
+                    .read(cx)
+                    .held_views(id)
+                    .iter()
+                    .any(|view| view.pane.is_some())
+            })
+        })
+    }
+
     fn is_alive(&self, cx: &App) -> bool {
         self.view.borrow().is_some()
             && self.id.get().is_some_and(|id| {
@@ -421,16 +437,20 @@ impl<V: Render + Focusable> BufferKind for SurfaceBuffer<V> {
     }
 
     fn show_rule(&self) -> ShowRule {
-        ShowRule::Moves
+        self.spec.show_rule
     }
 
     fn new_view(
         &self,
-        _: &Entity<Workspace>,
-        _: &mut Window,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
         cx: &mut App,
     ) -> Option<Box<dyn ItemHandle>> {
-        let view = self.view()?;
+        let mut view = self.view()?;
+        if self.spec.show_rule == ShowRule::Twice && self.is_shown(cx) {
+            // The buffer's own view is in a pane: this pane gets one of its own.
+            view = (self.spec.constructor)(workspace.downgrade(), window, cx)?;
+        }
         let item = cx.new(|_| {
             SurfaceItem::new(
                 view,

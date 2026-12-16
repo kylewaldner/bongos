@@ -57,7 +57,7 @@ use crate::cleanup::{Cleanup, cleanup_verdict};
 use crate::health::agent_title;
 use crate::launch::extension_section;
 use crate::live_modes::is_open;
-use crate::panel::{NO_CHAT, enabled_panel};
+use crate::panel::NO_CHAT;
 use crate::scope::{ChatScope, project_repositories, resolve_scope};
 use crate::send::show_toast;
 use crate::{
@@ -1135,13 +1135,10 @@ fn cycle(step: isize, workspace: &mut Workspace, window: &mut Window, cx: &mut C
     if !chats_on(workspace, cx) {
         return;
     }
-    let Some(panel) = enabled_panel(workspace, cx) else {
-        return;
-    };
     let Some(tree) = ready(workspace, cx) else {
         return;
     };
-    let shown = panel.read(cx).shown_chat().map(str::to_string);
+    let shown = crate::buffer::shown_chat(workspace, cx);
     let task_id = bongos_work::focused(&tree, cx).or_else(|| {
         let runtime = ChatRuntime::global(cx)?;
         let store = runtime.read(cx).store().read(cx);
@@ -1178,14 +1175,7 @@ fn close(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
     if !chats_on(workspace, cx) {
         return;
     }
-    let Some(chat_id) = active_chat_buffer(workspace, cx).or_else(|| {
-        let panel = enabled_panel(workspace, cx)?;
-        let shown = panel.read(cx).shown_chat().map(str::to_string);
-        if shown.is_none() {
-            show_toast(workspace, NO_CHAT.to_string(), cx);
-        }
-        shown
-    }) else {
+    let Some(chat_id) = shown_chat(workspace, cx) else {
         return;
     };
     let Some(runtime) = ChatRuntime::global(cx) else {
@@ -1357,26 +1347,12 @@ pub(crate) fn delete_chat(chat_id: &str, cx: &mut App) -> Task<Result<(), String
     })
 }
 
-/// The chat of the active chat buffer while the buffer model is on, if the active item is one.
-pub(crate) fn active_chat_buffer(workspace: &Workspace, cx: &App) -> Option<String> {
-    if !crate::buffer::buffers_enabled(cx) {
-        return None;
-    }
-    let item = workspace.active_item(cx)?;
-    crate::buffer::chat_of_item(item.as_ref(), cx)
-}
-
-/// The chat of the active chat buffer, else the chat the Chats panel shows; a toast says why
-/// neither.
+/// The chat the active window shows (see [`crate::buffer::shown_chat`]); a toast says why none.
 pub(crate) fn shown_chat(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<String> {
     if !chats_on(workspace, cx) {
         return None;
     }
-    if let Some(chat_id) = active_chat_buffer(workspace, cx) {
-        return Some(chat_id);
-    }
-    let panel = enabled_panel(workspace, cx)?;
-    let shown = panel.read(cx).shown_chat().map(str::to_string);
+    let shown = crate::buffer::shown_chat(workspace, cx);
     if shown.is_none() {
         show_toast(workspace, NO_CHAT.to_string(), cx);
     }

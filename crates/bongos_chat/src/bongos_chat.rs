@@ -45,7 +45,7 @@ pub use actions::{action_types, chat, init_palette};
 pub use artifacts_view::{ROW_NOTE, STALE_LINE, artifacts_text, is_stale, stale_chat};
 pub use buffer::{
     CHAT_BUFFER_CONTEXT, CHAT_MODE, ChatBuffer, ChatBufferView, ChatBufferViewEvent,
-    RUNNING_TURN_REASON,
+    RUNNING_TURN_REASON, focused_prompts, prompts_chat, shown_chat,
 };
 #[cfg(unix)]
 pub use channel_server::{ChannelServer, MAX_SOCKET_PATH_BYTES, ReportHandler, SocketDirInputs};

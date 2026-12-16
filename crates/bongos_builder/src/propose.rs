@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use bongos_builder_model::{Choices, LiveSet, diff, next_number, parse, print_with};
-use bongos_chat::{ChatPanel, ChatStore, SendOptions};
+use bongos_chat::{ChatStore, SendOptions};
 use bongos_work::WorkStore;
 use bongos_work::model::layout::{PROPOSALS_DIR, proposal_file};
 use bongos_work::model::store::WorkTree;
@@ -116,8 +116,7 @@ pub(crate) async fn write_next(
 
 /// The chat the Chats panel of `workspace` shows and its task, when that chat is on a task.
 fn shown_chat_task(workspace: &Workspace, cx: &App) -> Option<(String, String)> {
-    let panel = workspace.panel::<ChatPanel>(cx)?;
-    let chat_id = panel.read(cx).shown_chat()?.to_string();
+    let chat_id = bongos_chat::shown_chat(workspace, cx)?;
     let store = ChatStore::global(cx)?;
     let task_id = store.read(cx).find(&chat_id)?.task_id.clone()?;
     Some((chat_id, task_id))

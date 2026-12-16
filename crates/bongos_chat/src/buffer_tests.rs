@@ -824,5 +824,208 @@ async fn a_chat_only_chat_shows_one_window(cx: &mut TestAppContext) {
     assert_eq!(world.prompts_rows(), 0, "no prompts buffer is opened");
 }
 
+/// Selects the prompts window of the dual chat on show and returns its editor.
+fn focus_prompts_editor(world: &mut World) -> Entity<editor::Editor> {
+    let (pane, editor) = world
+        .center_panes()
+        .into_iter()
+        .find_map(|pane| {
+            let editor = pane.read_with(&world.cx, |pane, cx| {
+                pane.active_item()?.act_as::<editor::Editor>(cx)
+            })?;
+            Some((pane, editor))
+        })
+        .expect("a window shows the prompts editor");
+    world
+        .cx
+        .update(|window, cx| pane.update(cx, |pane, cx| pane.focus_active_item(window, cx)));
+    world.cx.run_until_parked();
+    editor
+}
+
+impl World {
+    fn shown_chat(&mut self) -> Option<String> {
+        self.workspace
+            .read_with(&self.cx, |workspace, cx| crate::shown_chat(workspace, cx))
+    }
+
+    fn focused_prompts(&mut self) -> Option<(Entity<editor::Editor>, String)> {
+        let workspace = self.workspace.clone();
+        self.cx
+            .update(|window, cx| crate::focused_prompts(workspace.read(cx), window, cx))
+    }
+
+    fn prompts_chat(&mut self, editor: &Entity<editor::Editor>) -> Option<String> {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            crate::prompts_chat(workspace, editor, cx)
+        })
+    }
+}
+
+#[gpui::test]
+async fn a_focused_prompts_buffer_sends_to_its_chat(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let (record, view) = show_dual_chat(&mut world, "Sending chat").await;
+    world.focus_chat(&view);
+    assert_eq!(
+        world.focused_prompts(),
+        None,
+        "the chat buffer is not prompts"
+    );
+    let editor = focus_prompts_editor(&mut world);
+    // `chat: send region` sends to the chat this names.
+    let (found, chat_id) = world
+        .focused_prompts()
+        .expect("the prompts buffer is focused");
+    assert_eq!(found, editor);
+    assert_eq!(chat_id, record.id);
+}
+
+#[gpui::test]
+async fn attach_names_the_chat_of_a_prompts_buffer(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let (record, _view) = show_dual_chat(&mut world, "Attached chat").await;
+    let editor = focus_prompts_editor(&mut world);
+    assert_eq!(
+        world.prompts_chat(&editor).as_deref(),
+        Some(record.id.as_str())
+    );
+    let other = world
+        .cx
+        .update(|window, cx| cx.new(|cx| editor::Editor::single_line(window, cx)));
+    assert_eq!(
+        world.prompts_chat(&other),
+        None,
+        "another editor names no chat"
+    );
+}
+
+#[gpui::test]
+async fn the_shown_chat_follows_chat_buffers_and_carries_its_task(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    assert_eq!(world.shown_chat(), None, "no chat is shown");
+    let (record, view) = show_dual_chat(&mut world, "Proposing chat").await;
+    // The chat buffer, then its prompts buffer, name the chat; the chat is on its task.
+    world.focus_chat(&view);
+    assert_eq!(world.shown_chat().as_deref(), Some(record.id.as_str()));
+    focus_prompts_editor(&mut world);
+    assert_eq!(world.shown_chat().as_deref(), Some(record.id.as_str()));
+    let task = world.store.read_with(&world.cx, |store, _| {
+        store.find(&record.id).and_then(|chat| chat.task_id.clone())
+    });
+    assert_eq!(task.as_deref(), Some("t1"));
+}
+
+#[gpui::test]
+async fn the_shown_chat_is_the_most_recent_one_when_the_active_window_has_none(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(true, cx).await;
+    let record = world.record("Elsewhere chat").await;
+    world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    let chat_pane = world.active_pane();
+    // `C-x 3` copies nothing: the new window shows another buffer than the chat.
+    let other = world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            workspace.split_pane(
+                chat_pane.clone(),
+                workspace::SplitDirection::Right,
+                window,
+                cx,
+            )
+        });
+    world.cx.run_until_parked();
+    assert_ne!(world.active_pane(), chat_pane);
+    assert_eq!(world.active_pane(), other);
+    assert_eq!(world.shown_chat().as_deref(), Some(record.id.as_str()));
+}
+
+#[gpui::test]
+async fn chat_resume_of_a_hidden_chat_shows_its_buffer(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let record = world.record("Hidden chat").await;
+    world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    let pane = world.active_pane();
+    let view = world.active_chat_view(&pane).expect("the chat is shown");
+    world.cx.update(|window, cx| live::hide(&view, window, cx));
+    world.cx.run_until_parked();
+    assert!(world.chat_view_in(&pane).is_none(), "the chat is hidden");
+
+    let id = record.id.clone();
+    let opened = world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            crate::open_chat(&id, workspace, window, cx)
+        });
+    opened.await.unwrap();
+    world.cx.run_until_parked();
+    let pane = world.active_pane();
+    assert!(
+        world.chat_view_in(&pane).is_some(),
+        "its buffer is shown again"
+    );
+    assert_eq!(world.chat_rows(), 1, "no second chat buffer");
+}
+
+#[gpui::test]
+async fn with_buffers_off_every_lookup_reads_the_panel(cx: &mut TestAppContext) {
+    let mut world = setup(false, cx).await;
+    let record = world.record("Panel lookups").await;
+    world.run(&record, false);
+    assert_eq!(world.shown_chat(), None);
+    assert!(world.reveal(&record.id));
+    let panel = world.panel();
+    let from_panel = panel.read_with(&world.cx, |panel, _| panel.shown_chat().map(str::to_string));
+    assert_eq!(from_panel.as_deref(), Some(record.id.as_str()));
+    assert_eq!(world.shown_chat(), from_panel);
+    let focused = world
+        .cx
+        .update(|window, cx| panel.read(cx).focused_prompts(window, cx));
+    assert_eq!(world.focused_prompts(), focused);
+    let session_editor = panel.read_with(&world.cx, |panel, cx| {
+        panel
+            .session()
+            .and_then(|session| session.read(cx).prompts_editor(cx))
+    });
+    if let Some(editor) = session_editor {
+        assert_eq!(
+            world.prompts_chat(&editor).as_deref(),
+            Some(record.id.as_str())
+        );
+    }
+    let other = world
+        .cx
+        .update(|window, cx| cx.new(|cx| editor::Editor::single_line(window, cx)));
+    assert_eq!(world.prompts_chat(&other), None);
+}
+
+#[gpui::test]
+async fn chat_focus_prompts_selects_the_prompts_window_of_a_chat_buffer(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let (record, view) = show_dual_chat(&mut world, "Focused chat").await;
+    world.focus_chat(&view);
+    assert_eq!(world.focused_prompts(), None);
+    world.dispatch("chat::FocusPrompts");
+    let (_, chat_id) = world
+        .focused_prompts()
+        .expect("the prompts window has focus");
+    assert_eq!(chat_id, record.id);
+
+    // A hidden prompts window is shown first, and the layout is recorded.
+    world.focus_chat(&view);
+    world.dispatch("chat::TogglePromptEditor");
+    assert_eq!(world.center_panes().len(), 1);
+    world.focus_chat(&view);
+    world.dispatch("chat::FocusPrompts");
+    assert_eq!(world.center_panes().len(), 2, "the prompts window is back");
+    let (_, chat_id) = world
+        .focused_prompts()
+        .expect("the prompts window has focus");
+    assert_eq!(chat_id, record.id);
+}
+
 #[path = "list_surface_tests.rs"]
 mod list_surface;

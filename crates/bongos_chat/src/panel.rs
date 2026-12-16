@@ -228,6 +228,35 @@ impl ChatPanel {
     }
 }
 
+/// The chat the Chats panel of `workspace` shows.
+pub(crate) fn panel_shown_chat(workspace: &Workspace, cx: &App) -> Option<String> {
+    let panel = workspace.panel::<ChatPanel>(cx)?;
+    panel.read(cx).shown_chat().map(str::to_string)
+}
+
+/// The focused prompts editor of the Chats panel of `workspace` and its chat.
+pub(crate) fn panel_focused_prompts(
+    workspace: &Workspace,
+    window: &Window,
+    cx: &App,
+) -> Option<(Entity<Editor>, String)> {
+    workspace
+        .panel::<ChatPanel>(cx)?
+        .read(cx)
+        .focused_prompts(window, cx)
+}
+
+/// The chat of the Chats panel of `workspace`, when `editor` is the editor of its prompts pane.
+pub(crate) fn panel_prompts_chat(
+    workspace: &Workspace,
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> Option<String> {
+    let session = workspace.panel::<ChatPanel>(cx)?.read(cx).session()?;
+    let session = session.read(cx);
+    (session.prompts_editor(cx).as_ref() == Some(editor)).then(|| session.chat_id().to_string())
+}
+
 impl Render for ChatPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.session() {
