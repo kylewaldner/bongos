@@ -1213,7 +1213,7 @@ fn run_alias_action(
             start_within(workspace, options, window, cx)
         }
         RunTarget::Project => start_within(workspace, StartOptions::default(), window, cx),
-        RunTarget::Leaf => window.dispatch_action(Box::new(bongos_workflow::workflow::Run), cx),
+        RunTarget::Leaf => window.dispatch_action(Box::new(bongos_workflow_ui::workflow::Run), cx),
     }
 }
 
@@ -1293,7 +1293,7 @@ pub(crate) fn carry_out_view_command(
                 .cloned();
             match engine {
                 Some(engine) => {
-                    bongos_workflow::run_view::show(engine, run.clone(), workspace, window, cx)
+                    bongos_workflow_ui::run_view::show(engine, run.clone(), workspace, window, cx)
                 }
                 None => open_run_record(workspace, run, window, cx),
             }

@@ -285,6 +285,7 @@ members = [
     "crates/bongos_wait_graph",
     "crates/bongos_wait_graph_model",
     "crates/bongos_workflow_model",
+    "crates/bongos_workflow_ui",
     "crates/bongos_unattended",
     "crates/bongos_unattended_model",
     "crates/zed_actions",
@@ -608,6 +609,7 @@ bongos_supervision_model = { path = "crates/bongos_supervision_model" }
 bongos_wait_graph = { path = "crates/bongos_wait_graph" }
 bongos_wait_graph_model = { path = "crates/bongos_wait_graph_model" }
 bongos_workflow_model = { path = "crates/bongos_workflow_model" }
+bongos_workflow_ui = { path = "crates/bongos_workflow_ui" }
 bongos_unattended = { path = "crates/bongos_unattended" }
 bongos_unattended_model = { path = "crates/bongos_unattended_model" }
 zed_actions = { path = "crates/zed_actions" }

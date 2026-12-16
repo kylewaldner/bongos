@@ -647,7 +647,7 @@ fn main() {
             |id, workspace, window, cx| {
                 workspace
                     .update(cx, |workspace, cx| {
-                        bongos_workflow::run_view::focus_run(id, workspace, window, cx)
+                        bongos_workflow_ui::run_view::focus_run(id, workspace, window, cx)
                     })
                     .ok();
             },
@@ -802,7 +802,7 @@ fn main() {
         bongos_linear::init_palette(cx);
         bongos_slack::init_palette(cx);
         bongos_notion::init_palette(cx);
-        bongos_workflow::init_palette(cx);
+        bongos_workflow_ui::init_palette(cx);
         bongos_checks::init_palette(cx);
         bongos_lanes::init_palette(cx);
         bongos_scratch::init_palette(cx);

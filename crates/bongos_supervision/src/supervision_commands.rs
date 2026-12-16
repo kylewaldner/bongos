@@ -426,7 +426,7 @@ fn toggle_mute_action(
     let Some(source) = source_or_toast(workspace, cx) else {
         return;
     };
-    let Some(run) = bongos_workflow::run_view::active_run(workspace, cx) else {
+    let Some(run) = bongos_workflow_ui::run_view::active_run(workspace, cx) else {
         show_toast(workspace, NO_RUN_MESSAGE, cx);
         return;
     };

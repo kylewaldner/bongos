@@ -480,7 +480,7 @@ fn route_remote<A: Action>(
         show_toast(workspace, NO_TASK.to_string(), cx);
         return true;
     }
-    let in_view = crate::run_view::active_run(workspace, cx);
+    let in_view = crate::views::run_view::active_run(workspace, cx);
     if verb == WorkflowVerb::Resume
         && let Some(send) = InstalledJudgePass::get(cx)
         && let Some(run) = judge_halted_run(in_view.as_deref(), task_id.as_deref(), cx)
@@ -640,7 +640,7 @@ pub(crate) fn on_run<A: Action>(
 ) {
     on::<A>(workspace, move |engine, workspace, window, cx| {
         // A run view in front is the run asked about; else the task at point.
-        let in_view = crate::run_view::active_run(workspace, cx);
+        let in_view = crate::views::run_view::active_run(workspace, cx);
         let at_point = bongos_work::task_at_point(workspace, window, cx);
         let run = match (in_view, at_point) {
             (Some(run), _) => Some(run),

@@ -1,6 +1,6 @@
 //! What the status bar item of workflows (D14) shows: how many runs need Kyle, and the nodes now
 //! running ([`Summary`]), and the revision the engine bumps whenever runs change ([`changed`]).
-//! The item itself, [`WorkflowStatus`], lives in [`crate::views::status_item`], re-exported here;
+//! The item itself, [`WorkflowStatus`], lives in [`crate::views::status_item`];
 //! with [`crate::ViewHooks`] installed a change also runs the views' `changed` hook.
 
 use gpui::{App, Global};
@@ -8,7 +8,6 @@ use gpui::{App, Global};
 use crate::gates;
 use crate::lifecycle::Lifecycle;
 use crate::runtime::Runner;
-pub use crate::views::status_item::WorkflowStatus;
 
 /// What the item shows.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

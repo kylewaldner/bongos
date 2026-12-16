@@ -7,9 +7,10 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
+use crate::WorkflowsSettings;
 use crate::actions::OFF_MESSAGE;
 use crate::views::actions::LastToast;
-use crate::{WorkflowToast, WorkflowsSettings, action_types};
+use crate::views::actions::{WorkflowToast, action_types};
 use command_palette_hooks::CommandPaletteFilter;
 
 const NAMES: &[&str] = &[
@@ -90,7 +91,7 @@ fn default_settings_are_on(cx: &mut TestAppContext) {
 async fn the_sandbox_commands_are_hidden_while_workflows_are_off(cx: &mut TestAppContext) {
     cx.update(|cx| command_palette_hooks::init(cx));
     use_default_settings(cx);
-    cx.update(crate::init_palette);
+    cx.update(crate::views::actions::init_palette);
     let names = [
         "workflow::AllowUnsandboxedOnce",
         "workflow::RefuseUnsandboxed",
@@ -108,7 +109,7 @@ async fn the_sandbox_commands_are_hidden_while_workflows_are_off(cx: &mut TestAp
 async fn actions_are_shown_by_default_and_hidden_while_set_off(cx: &mut TestAppContext) {
     cx.update(|cx| command_palette_hooks::init(cx));
     use_default_settings(cx);
-    cx.update(crate::init_palette);
+    cx.update(crate::views::actions::init_palette);
 
     assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
     for name in NAMES {
@@ -150,7 +151,7 @@ pub(crate) async fn workspace_with_actions(
         .unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     workspace.update_in(cx, |workspace, window, cx| {
-        crate::register(workspace);
+        crate::views::actions::register(workspace);
         window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx)
     });
     cx.run_until_parked();
@@ -203,7 +204,7 @@ fn set_unattended(cx: &mut TestAppContext, enabled: bool) {
 async fn the_tool_policy_command_is_shown_while_unattended_runs_are_on(cx: &mut TestAppContext) {
     cx.update(|cx| command_palette_hooks::init(cx));
     use_default_settings(cx);
-    cx.update(crate::init_palette);
+    cx.update(crate::views::actions::init_palette);
     let name = "workflow::ToolPolicy";
     assert!(
         !NAMES.contains(&name),
