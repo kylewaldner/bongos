@@ -194,7 +194,7 @@ fn stderr_tail(stderr: &[u8]) -> String {
 }
 
 /// The path of this executable, to run as `<path> --printenv` inside the login shell.
-fn current_printenv_path() -> Result<PathBuf> {
+pub fn current_printenv_path() -> Result<PathBuf> {
     let mut path =
         std::env::current_exe().context("Failed to determine current bongos executable path.")?;
     if cfg!(target_os = "linux")

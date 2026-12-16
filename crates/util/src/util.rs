@@ -255,61 +255,6 @@ Error: Running bongos as root or via sudo is unsupported.
     }
 }
 
-#[cfg(unix)]
-fn load_shell_from_passwd() -> Result<()> {
-    let buflen = match unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) } {
-        n if n < 0 => 1024,
-        n => n as usize,
-    };
-    let mut buffer = Vec::with_capacity(buflen);
-
-    let mut pwd: std::mem::MaybeUninit<libc::passwd> = std::mem::MaybeUninit::uninit();
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-
-    let uid = unsafe { libc::getuid() };
-    let status = unsafe {
-        libc::getpwuid_r(
-            uid,
-            pwd.as_mut_ptr(),
-            buffer.as_mut_ptr() as *mut libc::c_char,
-            buflen,
-            &mut result,
-        )
-    };
-    anyhow::ensure!(!result.is_null(), "passwd entry for uid {} not found", uid);
-
-    // SAFETY: If `getpwuid_r` doesn't error, we have the entry here.
-    let entry = unsafe { pwd.assume_init() };
-
-    anyhow::ensure!(
-        status == 0,
-        "call to getpwuid_r failed. uid: {}, status: {}",
-        uid,
-        status
-    );
-    anyhow::ensure!(
-        entry.pw_uid == uid,
-        "passwd entry has different uid ({}) than getuid ({}) returned",
-        entry.pw_uid,
-        uid,
-    );
-
-    let shell = unsafe { std::ffi::CStr::from_ptr(entry.pw_shell).to_str().unwrap() };
-    let should_set_shell = std::env::var("SHELL").map_or(true, |shell_env| {
-        shell_env != shell && !std::path::Path::new(&shell_env).exists()
-    });
-
-    if should_set_shell {
-        log::info!(
-            "updating SHELL environment variable to value from passwd entry: {:?}",
-            shell,
-        );
-        unsafe { std::env::set_var("SHELL", shell) };
-    }
-
-    Ok(())
-}
-
 /// Returns a path for the zed cli executable, this function
 /// should be called from the zed executable, not zed-cli.
 pub fn get_zed_cli_path() -> Result<PathBuf> {
@@ -349,40 +294,6 @@ pub fn get_zed_cli_path() -> Result<PathBuf> {
                 possible_locations.join(", ")
             )
         })
-}
-
-#[cfg(unix)]
-pub async fn load_login_shell_environment() -> Result<()> {
-    use anyhow::Context as _;
-
-    load_shell_from_passwd().log_err();
-
-    // If possible, we want to `cd` in the user's `$HOME` to trigger programs
-    // such as direnv, asdf, mise, ... to adjust the PATH. These tools often hook
-    // into shell's `cd` command (and hooks) to manipulate env.
-    // We do this so that we get the env a user would have when spawning a shell
-    // in home directory.
-    for (name, value) in shell_env::capture(get_system_shell(), &[], paths::home_dir())
-        .await
-        .with_context(|| format!("capturing environment with {:?}", get_system_shell()))?
-    {
-        // Skip SHLVL to prevent it from polluting Zed's process environment.
-        // The login shell used for env capture increments SHLVL, and if we propagate it,
-        // terminals spawned by Zed will inherit it and increment again, causing SHLVL
-        // to start at 2 instead of 1 (and increase by 2 on each reload).
-        if name == "SHLVL" {
-            continue;
-        }
-        unsafe { std::env::set_var(&name, &value) };
-    }
-
-    log::info!(
-        "set environment variables from shell:{}, path:{}",
-        std::env::var("SHELL").unwrap_or_default(),
-        std::env::var("PATH").unwrap_or_default(),
-    );
-
-    Ok(())
 }
 
 /// Configures the process to start a new session, to prevent interactive shells from taking control
