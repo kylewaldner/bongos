@@ -555,12 +555,14 @@ fn host(location: Location, checkout: Option<String>, cx: &mut App) {
     init_log(project_id, cx);
     // The location is known only here, so the pin line is written here, right after the first.
     if let Some(pin) = project_pin(&location) {
-        write_start_lines(&start_lines(
-            program(),
-            &bongos_version::label(),
-            Some(&pin),
-            bongos_version::version(),
-        )[1..]);
+        write_start_lines(
+            &start_lines(
+                program(),
+                &bongos_version::label(),
+                Some(&pin),
+                bongos_version::version(),
+            )[1..],
+        );
     }
     init_agent_health(cx);
     log::info!(
