@@ -2834,7 +2834,12 @@ impl Terminal {
         cx: &mut Context<Terminal>,
     ) {
         if let Some(tx) = &self.completion_tx {
-            tx.try_send(exit_status).ok();
+            // One message reaches one receiver, and each `wait_for_completed_task` waits on its
+            // own clone of the receiver, so every receiver gets a copy; the task's own receiver
+            // keeps one for a later `wait_for_completed_task`.
+            for _ in 0..tx.receiver_count().max(1) {
+                tx.try_send(exit_status).ok();
+            }
         }
         if let Some(e) = exit_status {
             self.child_exited = Some(e);

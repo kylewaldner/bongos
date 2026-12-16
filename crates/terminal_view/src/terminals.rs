@@ -2,13 +2,17 @@
 //! The terminal panel serves them while buffers are off. While buffers are enabled terminal
 //! buffers serve them and a new workspace gets no terminal panel.
 
-use std::{path::PathBuf, process::ExitStatus, rc::Rc};
+use std::{path::PathBuf, process::ExitStatus, rc::Rc, sync::Arc};
 
 use anyhow::{Context as _, Result, anyhow};
 use bongos_buffers_core::live::{self, LiveBuffers};
 use bongos_buffers_model::BufferId;
-use collections::HashMap;
-use futures::{channel::oneshot, future::join_all};
+use collections::{HashMap, HashSet};
+use futures::{
+    FutureExt as _,
+    channel::oneshot,
+    future::{Shared, join_all},
+};
 use gpui::{
     App, AsyncWindowContext, Context, Entity, EntityId, Global, Task, TaskExt as _, WeakEntity,
     Window,
@@ -104,19 +108,67 @@ pub fn terminal_views(workspace: &Workspace, cx: &App) -> Vec<Entity<TerminalVie
 
 /// While buffers are off, loads the terminal panel and adds it to `workspace`. While they are
 /// enabled the workspace gets no panel.
+///
+/// Callers that ask while a load of the same workspace is running wait for that load, so the
+/// panel's saved terminals are restored once.
 pub async fn load_panel(
     workspace: WeakEntity<Workspace>,
     mut cx: AsyncWindowContext,
 ) -> Result<()> {
-    if cx.update(|_, cx| buffer::buffers_enabled(cx))? {
-        return Ok(());
+    let load = cx.update(|window, cx| -> Result<Option<PanelLoad>> {
+        if buffer::buffers_enabled(cx) {
+            return Ok(None);
+        }
+        let entity = workspace.upgrade().context("the workspace is gone")?;
+        if panel(entity.read(cx), cx).is_some() {
+            return Ok(None);
+        }
+        let key = entity.entity_id();
+        if let Some(load) = cx
+            .try_global::<PanelLoads>()
+            .and_then(|loads| loads.0.get(&key))
+        {
+            return Ok(Some(load.clone()));
+        }
+        let workspace = workspace.clone();
+        let window_cx = window.to_async(cx);
+        // Spawned on the app, not the window, so the entry goes even when the window closes.
+        let load = cx
+            .spawn(async move |cx| {
+                let result = add_loaded_panel(workspace, window_cx)
+                    .await
+                    .map_err(Arc::new);
+                cx.update(|cx| {
+                    cx.default_global::<PanelLoads>().0.remove(&key);
+                });
+                result
+            })
+            .shared();
+        cx.default_global::<PanelLoads>()
+            .0
+            .insert(key, load.clone());
+        Ok(Some(load))
+    })??;
+    if let Some(load) = load {
+        load.await.map_err(|error| anyhow!("{error:#}"))?;
     }
-    if workspace.read_with(&cx, |workspace, cx| panel(workspace, cx).is_some())? {
-        return Ok(());
-    }
+    Ok(())
+}
+
+type PanelLoad = Shared<Task<Result<(), Arc<anyhow::Error>>>>;
+
+/// The terminal panel load running for each workspace.
+#[derive(Default)]
+struct PanelLoads(HashMap<EntityId, PanelLoad>);
+
+impl Global for PanelLoads {}
+
+async fn add_loaded_panel(
+    workspace: WeakEntity<Workspace>,
+    mut cx: AsyncWindowContext,
+) -> Result<()> {
     let loaded = TerminalPanel::load(workspace.clone(), cx.clone()).await?;
     workspace.update_in(&mut cx, |workspace, window, cx| {
-        // Another load may have finished first.
         if panel(workspace, cx).is_none() {
             workspace.add_panel(loaded, window, cx)
         }
@@ -259,19 +311,21 @@ pub fn spawn_task(
         .iter()
         .map(|(_, buffer)| buffer.terminal())
         .collect();
+    let workspace_entity = workspace.clone();
     let workspace = workspace.downgrade();
     let deferred_key = key.clone();
-    let deferred = window.spawn(cx, async move |cx| {
-        let waits = cx.update(|_, cx| {
+    let mut window_cx = window.to_async(cx);
+    // Spawned on the app, not the window, so the spawn removes its entry even when its window
+    // closed while it waited.
+    let deferred = cx.spawn(async move |cx| {
+        let waits = cx.update(|cx| {
             others
                 .iter()
                 .map(|terminal| terminal.read(cx).wait_for_completed_task(cx))
                 .collect::<Vec<_>>()
         });
-        if let Ok(waits) = waits {
-            join_all(waits).await;
-        }
-        let spawned = cx.update(|window, cx| {
+        join_all(waits).await;
+        let spawned = window_cx.update(|window, cx| {
             let workspace = workspace.upgrade().context("the workspace is gone")?;
             // The user may have killed the buffer of the last run while this one waited.
             anyhow::Ok(if task.use_new_terminal || !buffer_is_live(id, cx) {
@@ -285,22 +339,42 @@ pub fn spawn_task(
             Ok(Err(error)) | Err(error) => Err(error),
         };
         tx.send(result).ok();
-        cx.update(|_, cx| finish_deferred(&deferred_key, generation, cx))
-            .ok();
+        cx.update(|cx| finish_deferred(&deferred_key, generation, cx));
     });
-    cx.default_global::<DeferredTasks>()
-        .tasks
-        .insert(key, (generation, deferred));
+    let workspace_id = key.0;
+    let deferred_tasks = cx.default_global::<DeferredTasks>();
+    deferred_tasks.tasks.insert(key, (generation, deferred));
+    if deferred_tasks.watched.insert(workspace_id) {
+        cx.observe_release(&workspace_entity, move |_, cx| {
+            forget_deferred(workspace_id, cx)
+        })
+        .detach();
+    }
     cx.spawn(async move |_| rx.await?)
 }
 
 /// The spawns of tasks waiting for the earlier runs of the same task in the same workspace to
 /// end. A new spawn of a task drops, and so cancels, the one it replaces; a spawn removes its own
-/// entry when it is done.
+/// entry when it is done, and a released workspace drops its entries.
 #[derive(Default)]
 struct DeferredTasks {
     next_generation: u64,
     tasks: HashMap<(EntityId, TaskId), (u64, Task<()>)>,
+    /// The workspaces whose release drops their entries.
+    watched: HashSet<EntityId>,
+}
+
+fn forget_deferred(workspace_id: EntityId, cx: &mut App) {
+    if !cx.has_global::<DeferredTasks>() {
+        return;
+    }
+    let deferred = cx.global_mut::<DeferredTasks>();
+    deferred.watched.remove(&workspace_id);
+    let dropped: Vec<_> = deferred
+        .tasks
+        .extract_if(|(owner, _), _| *owner == workspace_id)
+        .collect();
+    drop(dropped);
 }
 
 impl Global for DeferredTasks {}

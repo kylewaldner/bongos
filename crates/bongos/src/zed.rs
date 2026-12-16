@@ -102,6 +102,9 @@ mod server_restore_tests;
 mod supervision_keymap_tests;
 #[cfg(test)]
 mod supervision_view_keymap_tests;
+pub(crate) mod surfaces;
+#[cfg(test)]
+mod surfaces_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
@@ -542,6 +545,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
 }
 
 pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
+    surfaces::init(cx);
     // Re-checked when the settings change and when the server's session turns on or off, since
     // the session can stay on after `server.enabled` turned off.
     let on_close_subscription =
@@ -1030,6 +1034,15 @@ fn show_software_emulation_warning_if_needed(
 
 fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<anyhow::Result<()>> {
     cx.spawn_in(window, async move |workspace_handle, cx| {
+        // While buffers are enabled the project tree and the outline are surface buffers, made
+        // hidden here, and neither panel is added.
+        let buffers_enabled = cx.update(|_, cx| bongos_buffers_core::live::enabled(cx))?;
+        if buffers_enabled {
+            let workspace = workspace_handle.upgrade().context("workspace dropped")?;
+            cx.update(|window, cx| {
+                bongos_buffers_core::surface::create_hidden(&workspace, window, cx)
+            })?;
+        }
         let project_panel = ProjectPanel::load(workspace_handle.clone(), cx.clone());
         let outline_panel = OutlinePanel::load(workspace_handle.clone(), cx.clone());
         // While buffers are enabled terminals are buffers and there is no terminal panel.
@@ -1052,9 +1065,21 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             }
         }
 
+        let tree_and_outline = {
+            let workspace_handle = workspace_handle.clone();
+            let cx = cx.clone();
+            async move {
+                if !buffers_enabled {
+                    futures::join!(
+                        add_panel_when_ready(project_panel, workspace_handle.clone(), cx.clone()),
+                        add_panel_when_ready(outline_panel, workspace_handle, cx),
+                    );
+                }
+            }
+        };
+
         futures::join!(
-            add_panel_when_ready(project_panel, workspace_handle.clone(), cx.clone()),
-            add_panel_when_ready(outline_panel, workspace_handle.clone(), cx.clone()),
+            tree_and_outline,
             terminal_panel.map(|result| result.context("failed to load panel").log_err()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
@@ -1450,22 +1475,6 @@ fn register_actions(
         .register_action(open_project_settings_file)
         .register_action(open_project_tasks_file)
         .register_action(open_project_debug_tasks_file)
-        .register_action(
-            |workspace: &mut Workspace,
-             _: &zed_actions::project_panel::ToggleFocus,
-             window: &mut Window,
-             cx: &mut Context<Workspace>| {
-                workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
-            },
-        )
-        .register_action(
-            |workspace: &mut Workspace,
-             _: &outline_panel::ToggleFocus,
-             window: &mut Window,
-             cx: &mut Context<Workspace>| {
-                workspace.toggle_panel_focus::<OutlinePanel>(window, cx);
-            },
-        )
         .register_action(
             |workspace: &mut Workspace,
              _: &terminal_panel::ToggleFocus,
@@ -4224,15 +4233,9 @@ mod tests {
             expected_entry_path: &RelPath,
             cx: &App,
         ) {
-            let project_panel = [
-                workspace.left_dock().read(cx).panel::<ProjectPanel>(),
-                workspace.right_dock().read(cx).panel::<ProjectPanel>(),
-                workspace.bottom_dock().read(cx).panel::<ProjectPanel>(),
-            ]
-            .into_iter()
-            .find_map(std::convert::identity)
-            .expect("found no project panels")
-            .read(cx);
+            let project_panel = workspace::buffers::surface::<ProjectPanel>(workspace, cx)
+                .expect("found no project panels")
+                .read(cx);
             let (selected_worktree, selected_entry) = project_panel
                 .selected_entry(cx)
                 .expect("project panel should have a selected entry");
@@ -6055,6 +6058,7 @@ mod tests {
                 "project_profile_status",
                 "project_search",
                 "project_symbols",
+                "project_tree",
                 "projects",
                 "prompts",
                 "proposal",

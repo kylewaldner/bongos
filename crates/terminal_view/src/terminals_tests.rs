@@ -368,3 +368,83 @@ async fn a_rerun_waiting_on_a_killed_buffer_gets_a_new_buffer(cx: &mut TestAppCo
     let status = rerun.await.expect("the rerun was not cancelled");
     assert!(status.expect("the rerun ran").success());
 }
+
+#[gpui::test]
+async fn every_waiter_hears_a_task_end(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let run = world.spawn(build_task());
+    let terminal = world.shown_terminal();
+    let (first, second) = world.cx.update(|_, cx| {
+        let terminal = terminal.read(cx);
+        (
+            terminal.wait_for_completed_task(cx),
+            terminal.wait_for_completed_task(cx),
+        )
+    });
+
+    world.exit(&terminal);
+
+    assert!(
+        first
+            .await
+            .expect("the first waiter hears the end")
+            .success()
+    );
+    assert!(
+        second
+            .await
+            .expect("the second waiter hears the end")
+            .success()
+    );
+    let status = run.await.expect("the spawn was not cancelled");
+    assert!(status.expect("the task ran").success());
+}
+
+#[gpui::test]
+async fn a_rerun_waiting_in_a_closed_window_leaves_no_entry(cx: &mut TestAppContext) {
+    let world = setup(true, cx).await;
+    let World {
+        workspace,
+        cx: mut window_cx,
+    } = world;
+    let concurrent = SpawnInTerminal {
+        allow_concurrent_runs: true,
+        use_new_terminal: true,
+        ..build_task()
+    };
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let spawn = window_cx
+            .update(|window, cx| terminals::spawn_task(&workspace, &concurrent, window, cx));
+        window_cx.run_until_parked();
+        let terminal = spawn.await.expect("the concurrent run spawns");
+        runs.push(terminal.upgrade().expect("the run's terminal lives"));
+    }
+    let rerun =
+        window_cx.update(|window, cx| terminals::spawn_task(&workspace, &build_task(), window, cx));
+    window_cx.run_until_parked();
+    assert_eq!(
+        window_cx.update(|_, cx| terminals::deferred_spawn_count(cx)),
+        1,
+        "the rerun waits for the older runs"
+    );
+
+    window_cx.update(|window, _| window.remove_window());
+    window_cx.run_until_parked();
+    let app: &mut TestAppContext = &mut window_cx;
+    for terminal in &runs {
+        app.update(|cx| {
+            terminal.update(cx, |terminal, cx| {
+                terminal.simulate_child_exit(ExitStatus::default(), cx)
+            })
+        });
+    }
+    app.run_until_parked();
+
+    assert_eq!(
+        app.update(|cx| terminals::deferred_spawn_count(cx)),
+        0,
+        "the rerun of the closed window left no entry"
+    );
+    assert!(rerun.await.is_err(), "the closed window got no rerun");
+}

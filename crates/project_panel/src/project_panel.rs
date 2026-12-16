@@ -456,11 +456,18 @@ impl FoldedAncestors {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
+        // A workspace whose docks hold no project panel shows the panel as a surface instead.
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-            workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
+            if workspace.panel::<ProjectPanel>(cx).is_some() {
+                workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
+            } else {
+                workspace::buffers::show_surface::<ProjectPanel>(workspace, true, window, cx);
+            }
         });
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
-            if !workspace.toggle_panel_focus::<ProjectPanel>(window, cx) {
+            if workspace.panel::<ProjectPanel>(cx).is_none() {
+                workspace::buffers::show_surface::<ProjectPanel>(workspace, true, window, cx);
+            } else if !workspace.toggle_panel_focus::<ProjectPanel>(window, cx) {
                 workspace.close_panel::<ProjectPanel>(window, cx);
             }
         });
@@ -492,7 +499,7 @@ pub fn init(cx: &mut App) {
         });
 
         workspace.register_action(|workspace, action: &CollapseAllEntries, window, cx| {
-            if let Some(panel) = workspace.panel::<ProjectPanel>(cx) {
+            if let Some(panel) = workspace::buffers::surface::<ProjectPanel>(workspace, cx) {
                 panel.update(cx, |panel, cx| {
                     panel.collapse_all_entries(action, window, cx);
                 });
@@ -500,8 +507,9 @@ pub fn init(cx: &mut App) {
         });
 
         workspace.register_action(|workspace, action: &Rename, window, cx| {
-            workspace.open_panel::<ProjectPanel>(window, cx);
-            if let Some(panel) = workspace.panel::<ProjectPanel>(cx) {
+            if let Some(panel) =
+                workspace::buffers::show_surface::<ProjectPanel>(workspace, false, window, cx)
+            {
                 panel.update(cx, |panel, cx| {
                     if let Some(first_marked) = panel.marked_entries.first() {
                         let first_marked = *first_marked;
@@ -514,8 +522,9 @@ pub fn init(cx: &mut App) {
         });
 
         workspace.register_action(|workspace, action: &Duplicate, window, cx| {
-            workspace.open_panel::<ProjectPanel>(window, cx);
-            if let Some(panel) = workspace.panel::<ProjectPanel>(cx) {
+            if let Some(panel) =
+                workspace::buffers::show_surface::<ProjectPanel>(workspace, false, window, cx)
+            {
                 panel.update(cx, |panel, cx| {
                     panel.duplicate(action, window, cx);
                 });
@@ -523,7 +532,7 @@ pub fn init(cx: &mut App) {
         });
 
         workspace.register_action(|workspace, action: &Delete, window, cx| {
-            if let Some(panel) = workspace.panel::<ProjectPanel>(cx) {
+            if let Some(panel) = workspace::buffers::surface::<ProjectPanel>(workspace, cx) {
                 panel.update(cx, |panel, cx| panel.delete(action, window, cx));
             }
         });
@@ -533,7 +542,7 @@ pub fn init(cx: &mut App) {
         // `git_ui`) so that `git_ui` does not need to depend on
         // `project_panel`, which would create a dependency cycle.
         workspace.register_action_renderer(|div, workspace, window, cx| {
-            let Some(panel) = workspace.panel::<ProjectPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<ProjectPanel>(workspace, cx) else {
                 return div;
             };
             if !panel.read(cx).focus_handle(cx).contains_focused(window, cx) {
@@ -546,7 +555,9 @@ pub fn init(cx: &mut App) {
             div.capture_action(move |_: &git::FileHistory, window, cx| {
                 workspace
                     .update(cx, |workspace, cx| {
-                        let Some(panel) = workspace.panel::<ProjectPanel>(cx) else {
+                        let Some(panel) =
+                            workspace::buffers::surface::<ProjectPanel>(workspace, cx)
+                        else {
                             return;
                         };
                         let Some(project_path) = panel.read(cx).selected_entry_project_path(cx)
@@ -632,7 +643,24 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
-        let project = workspace.project().clone();
+        Self::new_detached(
+            workspace.weak_handle(),
+            workspace.project().clone(),
+            workspace.app_state().fs.clone(),
+            window,
+            cx,
+        )
+    }
+
+    /// Makes a panel for `workspace` without reading it, so a panel can be made while the
+    /// workspace is being updated. The panel opens its entries in the workspace.
+    pub fn new_detached(
+        workspace_handle: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        fs: Arc<dyn Fs>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let git_store = project.read(cx).git_store().clone();
         let path_style = project.read(cx).path_style(cx);
         let project_panel = cx.new(|cx| {
@@ -847,7 +875,7 @@ impl ProjectPanel {
             let mut this = Self {
                 project: project.clone(),
                 hover_scroll_task: None,
-                fs: workspace.app_state().fs.clone(),
+                fs,
                 focus_handle,
                 rendered_entries_len: 0,
                 folded_directory_drag_target: None,
@@ -858,7 +886,7 @@ impl ProjectPanel {
                 filename_editor,
                 clipboard: None,
                 _dragged_entry_destination: None,
-                workspace: workspace.weak_handle(),
+                workspace: workspace_handle.clone(),
                 diagnostics: Default::default(),
                 diagnostic_counts: Default::default(),
                 diagnostic_summary_update: Task::ready(()),
@@ -879,29 +907,63 @@ impl ProjectPanel {
                     unfolded_dir_ids: Default::default(),
                 },
                 update_visible_entries_task: Default::default(),
-                undo_manager: UndoManager::new(workspace.weak_handle(), weak_project_panel, &cx),
+                undo_manager: UndoManager::new(workspace_handle.clone(), weak_project_panel, &cx),
             };
             this.update_visible_entries(None, false, false, window, cx);
 
             this
         });
 
-        cx.subscribe_in(&project_panel, window, {
-            let project_panel = project_panel.downgrade();
-            move |workspace, _, event, window, cx| match event {
-                &Event::OpenedEntry {
-                    entry_id,
-                    focus_opened_item,
-                    allow_preview,
-                } => {
-                    if let Some(worktree) = project.read(cx).worktree_for_entry(entry_id, cx)
-                        && let Some(entry) = worktree.read(cx).entry_for_id(entry_id) {
-                            let file_path = entry.path.clone();
-                            let worktree_id = worktree.read(cx).id();
-                            let entry_id = entry.id;
-                            let is_via_ssh = project.read(cx).is_via_remote_server();
+        window
+            .subscribe(
+                &project_panel,
+                cx,
+                move |project_panel, event, window, cx| {
+                    let project_panel = project_panel.downgrade();
+                    workspace_handle
+                        .update(cx, |workspace, cx| {
+                            Self::handle_entry_event(
+                                workspace,
+                                &project,
+                                path_style,
+                                project_panel,
+                                event,
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
+                },
+            )
+            .detach();
 
-                            workspace
+        project_panel
+    }
+
+    fn handle_entry_event(
+        workspace: &mut Workspace,
+        project: &Entity<Project>,
+        path_style: PathStyle,
+        project_panel: WeakEntity<Self>,
+        event: &Event,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        match event {
+            &Event::OpenedEntry {
+                entry_id,
+                focus_opened_item,
+                allow_preview,
+            } => {
+                if let Some(worktree) = project.read(cx).worktree_for_entry(entry_id, cx)
+                    && let Some(entry) = worktree.read(cx).entry_for_id(entry_id)
+                {
+                    let file_path = entry.path.clone();
+                    let worktree_id = worktree.read(cx).id();
+                    let entry_id = entry.id;
+                    let is_via_ssh = project.read(cx).is_via_remote_server();
+
+                    workspace
                                 .open_path_preview(
                                     ProjectPath {
                                         worktree_id,
@@ -931,48 +993,49 @@ impl ProjectPanel {
                                     }
                                 });
 
-                            if let Some(project_panel) = project_panel.upgrade() {
-                                // Always select and mark the entry, regardless of whether it is opened or not.
-                                project_panel.update(cx, |project_panel, _| {
-                                    let entry = SelectedEntry { worktree_id, entry_id };
-                                    project_panel.marked_entries.clear();
-                                    project_panel.marked_entries.push(entry);
-                                    project_panel.selection = Some(entry);
-                                });
-                                if !focus_opened_item {
-                                    let focus_handle = project_panel.read(cx).focus_handle.clone();
-                                    window.focus(&focus_handle, cx);
-                                }
-                            }
+                    if let Some(project_panel) = project_panel.upgrade() {
+                        // Always select and mark the entry, regardless of whether it is opened or not.
+                        project_panel.update(cx, |project_panel, _| {
+                            let entry = SelectedEntry {
+                                worktree_id,
+                                entry_id,
+                            };
+                            project_panel.marked_entries.clear();
+                            project_panel.marked_entries.push(entry);
+                            project_panel.selection = Some(entry);
+                        });
+                        if !focus_opened_item {
+                            let focus_handle = project_panel.read(cx).focus_handle.clone();
+                            window.focus(&focus_handle, cx);
                         }
+                    }
                 }
-                &Event::SplitEntry {
-                    entry_id,
-                    allow_preview,
-                    split_direction,
-                } => {
-                    if let Some(worktree) = project.read(cx).worktree_for_entry(entry_id, cx)
-                        && let Some(entry) = worktree.read(cx).entry_for_id(entry_id) {
-                            workspace
-                                .split_path_preview(
-                                    ProjectPath {
-                                        worktree_id: worktree.read(cx).id(),
-                                        path: entry.path.clone(),
-                                    },
-                                    allow_preview,
-                                    split_direction,
-                                    window, cx,
-                                )
-                                .detach_and_log_err(cx);
-                        }
-                }
-
-                _ => {}
             }
-        })
-        .detach();
+            &Event::SplitEntry {
+                entry_id,
+                allow_preview,
+                split_direction,
+            } => {
+                if let Some(worktree) = project.read(cx).worktree_for_entry(entry_id, cx)
+                    && let Some(entry) = worktree.read(cx).entry_for_id(entry_id)
+                {
+                    workspace
+                        .split_path_preview(
+                            ProjectPath {
+                                worktree_id: worktree.read(cx).id(),
+                                path: entry.path.clone(),
+                            },
+                            allow_preview,
+                            split_direction,
+                            window,
+                            cx,
+                        )
+                        .detach_and_log_err(cx);
+                }
+            }
 
-        project_panel
+            _ => {}
+        }
     }
 
     pub async fn load(
@@ -7394,6 +7457,28 @@ impl Panel for ProjectPanel {
 }
 
 impl ProjectPanel {
+    /// The directories expanded in each worktree.
+    pub fn expanded_dir_ids(&self) -> HashMap<WorktreeId, Vec<ProjectEntryId>> {
+        self.state.expanded_dir_ids.clone()
+    }
+
+    /// Expands the directories `expanded_dir_ids` names, as [`Self::expanded_dir_ids`] gave
+    /// them, and collapses every other directory of those worktrees.
+    pub fn restore_expanded_dir_ids(
+        &mut self,
+        mut expanded_dir_ids: HashMap<WorktreeId, Vec<ProjectEntryId>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for ids in expanded_dir_ids.values_mut() {
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        self.state.expanded_dir_ids = expanded_dir_ids;
+        self.update_visible_entries(None, false, false, window, cx);
+        cx.notify();
+    }
+
     pub fn select_path_for_test(&mut self, project_path: ProjectPath, cx: &App) {
         let Some(worktree) = self
             .project
