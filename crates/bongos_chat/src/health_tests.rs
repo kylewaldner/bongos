@@ -21,6 +21,9 @@ use crate::{
 /// A short timeout for the tests that expect a probe to hang.
 const SHORT_TIMEOUT: Duration = Duration::from_millis(400);
 
+/// A probe timeout that only a real hang reaches, for the tests whose probes must finish.
+const GENEROUS_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("test-fixtures")
@@ -72,6 +75,17 @@ fn setup(
     codex: &str,
     env: BTreeMap<String, String>,
 ) -> Setup {
+    setup_with_timeout(cx, enabled, claude, codex, env, SHORT_TIMEOUT)
+}
+
+fn setup_with_timeout(
+    cx: &mut TestAppContext,
+    enabled: bool,
+    claude: &str,
+    codex: &str,
+    env: BTreeMap<String, String>,
+    timeout: Duration,
+) -> Setup {
     cx.executor().allow_parking();
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
@@ -79,7 +93,7 @@ fn setup(
         ChatsSettings::register(cx);
     });
     set_settings(cx, enabled, claude, codex);
-    let health = cx.new(|cx| ChatHealth::with_timeout(env, SHORT_TIMEOUT, cx));
+    let health = cx.new(|cx| ChatHealth::with_timeout(env, timeout, cx));
     let events = Arc::new(Mutex::new(0));
     let subscription = cx.update(|cx| {
         let events = events.clone();
@@ -102,9 +116,10 @@ fn pump(cx: &mut TestAppContext, millis: u64) {
     cx.run_until_parked();
 }
 
-/// Waits until `rounds` probe rounds were started and none is running.
+/// Waits until `rounds` probe rounds were started and none is running. The bound is a hang guard
+/// only.
 async fn wait_round(cx: &mut TestAppContext, health: &Entity<ChatHealth>, rounds: usize) {
-    for _ in 0..200 {
+    for _ in 0..3000 {
         let done = health.read_with(cx, |health, _| {
             health.stats().rounds >= rounds && !health.is_probing()
         });
@@ -584,7 +599,14 @@ const MISSING: &str = "bongos-no-such-cli-for-health-test";
 /// The not-found fix of `MISSING` once the shell environment settled with `status`.
 async fn not_found_fix_with(cx: &mut TestAppContext, status: EnvStatus) -> String {
     install_shell_env(cx, shell_state(status, Some("/nonexistent")));
-    let setup = setup(cx, true, MISSING, MISSING, BTreeMap::new());
+    let setup = setup_with_timeout(
+        cx,
+        true,
+        MISSING,
+        MISSING,
+        BTreeMap::new(),
+        GENEROUS_TIMEOUT,
+    );
     wait_round(cx, &setup.health, 1).await;
     let health = health_of(cx, &setup.health, Agent::Claude);
     assert_eq!(health.state, HealthState::NotFound);
@@ -596,7 +618,9 @@ async fn test_waiting_probes_nothing(cx: &mut TestAppContext) {
     install_shell_env(cx, shell_state(EnvStatus::Waiting, None));
     let (claude, codex) = fakes();
     let setup = setup(cx, true, &claude, &codex, BTreeMap::new());
-    pump(cx, 50);
+    // A round is counted on the main thread the moment it would start, so once the effects ran
+    // there is nothing to wait for.
+    cx.run_until_parked();
     let (rounds, probing) = setup
         .health
         .read_with(cx, |health, _| (health.stats().rounds, health.is_probing()));
@@ -612,8 +636,15 @@ async fn test_waiting_probes_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_ready_after_waiting_uses_the_new_path(cx: &mut TestAppContext) {
     let environment = install_shell_env(cx, shell_state(EnvStatus::Waiting, None));
-    let setup = setup(cx, true, "fake-claude", "fake-codex", BTreeMap::new());
-    pump(cx, 20);
+    let setup = setup_with_timeout(
+        cx,
+        true,
+        "fake-claude",
+        "fake-codex",
+        BTreeMap::new(),
+        GENEROUS_TIMEOUT,
+    );
+    cx.run_until_parked();
     assert_eq!(setup.health.read_with(cx, |h, _| h.stats().rounds), 0);
 
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures");
