@@ -8,7 +8,7 @@ use bongos_mcp_model::{TOOLS, ToolSpec};
 use gpui::{Context, actions};
 use workspace::Workspace;
 
-use crate::server::McpService;
+use bongos_mcp::McpService;
 
 actions!(
     mcp,
@@ -121,7 +121,7 @@ pub fn register(workspace: &mut Workspace) {
             Some(service) => service.update(cx, |service, _| setup_report(service)),
             None => format!(
                 "The MCP setup is not available: {}\n",
-                crate::server::SERVER_OFF
+                bongos_mcp::server::SERVER_OFF
             ),
         };
         show_text(text, SETUP_TITLE, cx);
@@ -131,8 +131,8 @@ pub fn register(workspace: &mut Workspace) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::McpSettings;
     use crate::status::tests::test_options;
+    use bongos_mcp::McpSettings;
     use gpui::{Entity, TestAppContext, UpdateGlobal as _};
     use settings::{Settings as _, SettingsStore};
     use std::os::unix::fs::PermissionsExt as _;
@@ -197,6 +197,6 @@ mod tests {
     fn show_setup_says_when_the_server_is_off(cx: &mut TestAppContext) {
         let (_dir, service) = service(cx, false);
         let text = service.update(cx, |service, _| setup_report(service));
-        assert!(text.contains(crate::server::SERVER_OFF));
+        assert!(text.contains(bongos_mcp::server::SERVER_OFF));
     }
 }

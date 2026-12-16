@@ -7,7 +7,7 @@ use ui::{ButtonCommon as _, Clickable as _, Tooltip, prelude::*};
 use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone, status_button};
 
 use crate::log_view::ShowLog;
-use crate::server::{McpService, ServerStatus};
+use bongos_mcp::{McpService, ServerStatus};
 
 /// What the item shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,9 +111,10 @@ impl StatusItemView for McpStatus {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::McpSettings;
-    use crate::listener::{SystemPeerCheck, current_uid};
-    use crate::server::{LogChoice, ServerOptions};
+    use bongos_mcp::McpSettings;
+    use bongos_mcp::SystemPeerCheck;
+    use bongos_mcp::listener::current_uid;
+    use bongos_mcp::{LogChoice, ServerOptions};
     use bongos_mcp_model::{SocketDirInputs, SystemClock};
     use gpui::{TestAppContext, UpdateGlobal as _};
     use settings::{Settings as _, SettingsStore};
@@ -160,7 +161,7 @@ pub(crate) mod tests {
             exe: PathBuf::from("/opt/bongos/bin/bongos"),
             clock: Arc::new(SystemClock),
             peer_check: Arc::new(SystemPeerCheck),
-            server: crate::listener::ServerConfig::new(current_uid()),
+            server: bongos_mcp::listener::ServerConfig::new(current_uid()),
             node_seam: Arc::new(|_| {}),
             chat_seam: false,
             log: LogChoice::Memory,

@@ -849,9 +849,9 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
         let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
         #[cfg(unix)]
-        bongos_mcp::register_workspace(workspace, cx);
+        bongos_mcp_ui::register_workspace(workspace, cx);
         #[cfg(unix)]
-        let mcp_status = cx.new(bongos_mcp::status::McpStatus::new);
+        let mcp_status = cx.new(bongos_mcp_ui::status::McpStatus::new);
         let prompts_mode_line = cx.new(|_| bongos_prompts::PromptsModeLine::new());
         let inbox_badge = cx.new(bongos_inbox::InboxBadge::new);
 
@@ -3919,7 +3919,7 @@ mod tests {
                 }
                 #[cfg(unix)]
                 assert_eq!(
-                    status_bar.slot_of_item::<bongos_mcp::status::McpStatus>(),
+                    status_bar.slot_of_item::<bongos_mcp_ui::status::McpStatus>(),
                     Some(StatusSlot::Mcp)
                 );
                 // The three dock button rows share one type, so check them by slot.

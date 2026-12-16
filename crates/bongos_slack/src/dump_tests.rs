@@ -8,9 +8,9 @@ use bongos_slack_model::types::{Conversation, ConversationId, ConversationKind, 
 use gpui::TestAppContext;
 
 use crate::bridge_handler::{ChatScope, PendingPosts, handle, install_with};
-use crate::connection_tests::TOKEN;
 use crate::dump::{DUMP_FILE, render, write_into};
-use crate::service_tests::setup;
+use bongos_slack_engine::test_support::TOKEN;
+use bongos_slack_engine::test_support::setup;
 
 fn team() -> Page<Conversation> {
     Page {
