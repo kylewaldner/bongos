@@ -110,6 +110,13 @@ impl WorkPanel {
         this
     }
 
+    /// What the view does when it is shown, as a panel opened in the dock or as a surface.
+    pub(crate) fn shown(&mut self, cx: &mut Context<Self>) {
+        self.rebuild(cx);
+        self.refresh_changes(cx);
+        cx.defer(crate::registry::view_opened);
+    }
+
     /// Reads the store and builds the level again, keeping the selection when its row is still
     /// there.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -684,9 +691,7 @@ impl Panel for WorkPanel {
 
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
         if active {
-            self.rebuild(cx);
-            self.refresh_changes(cx);
-            cx.defer(crate::registry::view_opened);
+            self.shown(cx);
         }
     }
 
@@ -708,8 +713,7 @@ pub fn task_at_point(workspace: &Workspace, window: &Window, cx: &App) -> Option
     if in_details.is_some() {
         return in_details;
     }
-    let selected = workspace
-        .panel::<WorkPanel>(cx)
+    let selected = work_view(workspace, cx)
         .filter(|panel| panel.focus_handle(cx).contains_focused(window, cx))
         .and_then(|panel| panel.read(cx).task_at_selection().map(str::to_string));
     selected
@@ -729,7 +733,19 @@ pub fn init_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 
 fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let enabled = WorkSettings::get_global(cx).enabled;
-    match (enabled, workspace.panel::<WorkPanel>(cx)) {
+    // While buffers are on the Work view is a surface buffer, made hidden here, and there is no
+    // panel.
+    let buffers = buffers_enabled(cx);
+    if buffers {
+        crate::surface::register_work_surface(cx);
+        if enabled {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                bongos_buffers_core::surface::create_hidden(&this, window, cx)
+            });
+        }
+    }
+    match (enabled && !buffers, workspace.panel::<WorkPanel>(cx)) {
         (true, None) => {
             let weak = cx.entity().downgrade();
             let fs = workspace.app_state().fs.clone();
@@ -744,12 +760,44 @@ fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
 pub fn register(workspace: &mut Workspace) {
     workspace
         .register_action(|w, _: &work::TogglePanel, window, cx| toggle_panel(w, window, cx))
+        .register_action(|w, _: &work::Show, window, cx| show_work(w, window, cx))
         .register_action(|w, _: &work::Up, _, cx| with_panel(w, cx, |panel, cx| panel.up(cx)))
         .register_action(|w, _: &work::ToggleRow, _, cx| {
             with_panel(w, cx, |panel, cx| panel.toggle_row(cx))
         });
     #[cfg(debug_assertions)]
     workspace.register_action(|w, _: &work::DumpView, _, cx| dump_view(w, cx));
+}
+
+/// Whether the Work view is a buffer: `buffers.enabled` is on and the live buffer registry is
+/// installed.
+pub(crate) fn buffers_enabled(cx: &App) -> bool {
+    bongos_buffers_core::live::enabled(cx)
+        && bongos_buffers_core::live::LiveBuffers::global(cx).is_some()
+}
+
+/// The Work view of `workspace`: the surface while buffers are on (shown or hidden), else the
+/// panel.
+pub(crate) fn work_view(workspace: &Workspace, cx: &App) -> Option<gpui::Entity<WorkPanel>> {
+    workspace::buffers::surface::<WorkPanel>(workspace, cx)
+}
+
+/// `work: show`: shows the Work view in a window on the left while buffers are on; with buffers
+/// off it is `work: toggle panel`.
+fn show_work(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if !buffers_enabled(cx) {
+        // Dispatched once this update of the workspace is over.
+        window.defer(cx, |window, cx| {
+            window.dispatch_action(Box::new(work::TogglePanel), cx)
+        });
+        return;
+    }
+    let enabled = WorkStore::global(cx).is_some_and(|store| store.read(cx).is_enabled());
+    if !enabled {
+        show_toast(workspace, WriteError::Off.to_string(), cx);
+        return;
+    }
+    workspace::buffers::show_surface::<WorkPanel>(workspace, true, window, cx);
 }
 
 /// `work: toggle panel`. The panel opens while the tree is still loading, so this only needs the
@@ -772,7 +820,7 @@ pub(crate) fn with_panel(
     if ready(workspace, cx).is_none() {
         return;
     }
-    match workspace.panel::<WorkPanel>(cx) {
+    match work_view(workspace, cx) {
         Some(panel) => panel.update(cx, then),
         None => show_toast(workspace, "The Work panel is not open".to_string(), cx),
     }
@@ -799,7 +847,7 @@ fn dump_view(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     if ready(workspace, cx).is_none() {
         return;
     }
-    let Some(panel) = workspace.panel::<WorkPanel>(cx) else {
+    let Some(panel) = work_view(workspace, cx) else {
         show_toast(workspace, "The Work panel is not open".to_string(), cx);
         return;
     };

@@ -271,7 +271,7 @@ fn filter_todo(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     let Some(tree) = ready(workspace, cx) else {
         return;
     };
-    let Some(panel) = workspace.panel::<crate::WorkPanel>(cx) else {
+    let Some(panel) = crate::panel::work_view(workspace, cx) else {
         show_toast(workspace, "The Work panel is not open".to_string(), cx);
         return;
     };
@@ -303,7 +303,7 @@ fn filter_kind(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     if ready(workspace, cx).is_none() {
         return;
     }
-    let Some(panel) = workspace.panel::<crate::WorkPanel>(cx) else {
+    let Some(panel) = crate::panel::work_view(workspace, cx) else {
         show_toast(workspace, "The Work panel is not open".to_string(), cx);
         return;
     };
@@ -339,7 +339,7 @@ fn toggle_graph(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     if ready(workspace, cx).is_none() {
         return;
     }
-    let Some(panel) = workspace.panel::<crate::WorkPanel>(cx) else {
+    let Some(panel) = crate::panel::work_view(workspace, cx) else {
         show_toast(workspace, "The Work panel is not open".to_string(), cx);
         return;
     };
