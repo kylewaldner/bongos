@@ -14,10 +14,12 @@ mod authority_commands;
 mod backup_commands;
 mod blockers;
 mod changes;
+mod changes_engine;
 mod code_root;
 mod commands;
 mod convert_commands;
 mod detail;
+mod engine;
 mod filters;
 mod focus;
 mod landing_commands;
@@ -35,9 +37,12 @@ mod panel;
 mod project_repos;
 mod projects;
 mod rebase;
+mod rebase_engine;
 mod ref_watch;
 mod registry;
+mod registry_engine;
 mod repositories;
+mod repositories_engine;
 mod restore_commands;
 mod root_resolvers;
 mod seams;
@@ -257,6 +262,8 @@ mod cross_edge_command_tests;
 mod detail_tests;
 #[cfg(test)]
 mod done_hold_tests;
+#[cfg(test)]
+mod engine_seam_tests;
 #[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
