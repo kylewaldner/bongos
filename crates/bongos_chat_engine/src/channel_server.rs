@@ -155,7 +155,8 @@ fn prepare_dir(dir: &Path, uid: u32) -> Result<(), String> {
 
 /// Binds the socket in the first usable directory, after sweeping that directory's stale sockets.
 /// Returns the socket path and the bound listener, or every rule's reason for refusing.
-pub(crate) fn open_socket(inputs: &SocketDirInputs) -> Result<(PathBuf, StdUnixListener), String> {
+#[doc(hidden)]
+pub fn open_socket(inputs: &SocketDirInputs) -> Result<(PathBuf, StdUnixListener), String> {
     let mut causes = Vec::new();
     for candidate in inputs.candidates() {
         match candidate.and_then(|dir| bind_in(&dir, inputs)) {
@@ -205,7 +206,8 @@ fn secure_socket(path: &Path, uid: u32) -> Result<(), String> {
 }
 
 /// The pid in a socket file name `chat-<pid>.sock`, or `None` for any other name.
-pub(crate) fn socket_pid(name: &str) -> Option<i32> {
+#[doc(hidden)]
+pub fn socket_pid(name: &str) -> Option<i32> {
     let digits = name.strip_prefix("chat-")?.strip_suffix(".sock")?;
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -215,7 +217,8 @@ pub(crate) fn socket_pid(name: &str) -> Option<i32> {
 
 /// Whether a process `pid` exists (`kill(pid, 0)` does not answer `ESRCH`; a process of another
 /// user answers `EPERM` and counts as alive).
-pub(crate) fn pid_alive(pid: i32) -> bool {
+#[doc(hidden)]
+pub fn pid_alive(pid: i32) -> bool {
     !matches!(
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
         Err(nix::errno::Errno::ESRCH)
@@ -224,7 +227,8 @@ pub(crate) fn pid_alive(pid: i32) -> bool {
 
 /// Removes every `chat-<pid>.sock` in `dir` whose process is gone, and the one named after
 /// `own_pid`. Live sockets and other names are kept. Returns the removed paths.
-pub(crate) fn sweep_stale(dir: &Path, own_pid: u32) -> Vec<PathBuf> {
+#[doc(hidden)]
+pub fn sweep_stale(dir: &Path, own_pid: u32) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -246,12 +250,14 @@ pub(crate) fn sweep_stale(dir: &Path, own_pid: u32) -> Vec<PathBuf> {
 
 /// Whether a connection whose peer has uid `peer` (`None` when it could not be read) may talk to a
 /// server running as `own`.
-pub(crate) fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
+#[doc(hidden)]
+pub fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
     peer == Some(own)
 }
 
 /// Reads the uid of a connection's peer (replaced by tests that play another user).
-pub(crate) type PeerUid = fn(&UnixStream) -> nix::Result<u32>;
+#[doc(hidden)]
+pub type PeerUid = fn(&UnixStream) -> nix::Result<u32>;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
@@ -287,7 +293,8 @@ fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
 }
 
 /// Whether two tokens are equal, comparing every byte whatever the first difference is.
-pub(crate) fn tokens_match(expected: &str, given: &str) -> bool {
+#[doc(hidden)]
+pub fn tokens_match(expected: &str, given: &str) -> bool {
     let (expected, given) = (expected.as_bytes(), given.as_bytes());
     if expected.len() != given.len() {
         return false;
@@ -649,8 +656,9 @@ impl ChannelServer {
     }
 
     /// Replaces how the peer's uid is read, for servers started from now on.
-    #[cfg(test)]
-    pub(crate) fn set_peer_uid(&mut self, peer_uid: PeerUid) {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn set_peer_uid(&mut self, peer_uid: PeerUid) {
         self.peer_uid = peer_uid;
     }
 
@@ -664,19 +672,21 @@ impl ChannelServer {
         self.write_timeout = timeout;
     }
 
-    /// The global server, once [`crate::init`] has run.
+    /// The global server, once `bongos_chat::init` has run.
     pub fn global(cx: &App) -> Option<Entity<ChannelServer>> {
         cx.try_global::<GlobalChannelServer>()
             .map(|global| global.0.clone())
     }
 
-    pub(crate) fn set_global(server: Entity<ChannelServer>, cx: &mut App) {
+    #[doc(hidden)]
+    pub fn set_global(server: Entity<ChannelServer>, cx: &mut App) {
         cx.set_global(GlobalChannelServer(server));
     }
 }
 
 /// Creates the global server over the process's real directories, stopped on quit.
-pub(crate) fn init(cx: &mut App) -> Entity<ChannelServer> {
+#[doc(hidden)]
+pub fn init(cx: &mut App) -> Entity<ChannelServer> {
     let server = cx.new(|cx| ChannelServer::new(SocketDirInputs::from_env(), cx));
     let weak = server.downgrade();
     cx.on_app_quit(move |cx| {

@@ -11,13 +11,12 @@ use bongos_work::{WorkDirs, WorkSettings, WorkStore};
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::{self, Context};
 use bongos_work_model::layout;
-use command_palette_hooks::CommandPaletteFilter;
 use fs::RealFs;
 use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use crate::{ChatDirs, ChatStore, ChatWriteError, ChatsSettings, chat, init_palette};
+use crate::{ChatDirs, ChatStore, ChatWriteError, ChatsSettings};
 
 /// Long enough for the watcher latency, a reload and slack on a loaded machine.
 const SETTLE: Duration = Duration::from_millis(1000);
@@ -422,54 +421,5 @@ async fn nothing_indexes_or_seeds_while_disabled(cx: &mut TestAppContext) {
     set_chats_enabled(cx, false);
     setup.chats.read_with(cx, |store, _| {
         assert!(store.index().is_empty());
-    });
-}
-
-#[gpui::test]
-async fn actions_are_hidden_while_disabled(cx: &mut TestAppContext) {
-    let setup = setup(cx, false);
-    cx.update(|cx| {
-        command_palette_hooks::init(cx);
-        init_palette(cx);
-    });
-    let hidden = |cx: &mut TestAppContext| {
-        cx.update(|cx| {
-            let filter = CommandPaletteFilter::try_global(cx).unwrap();
-            [
-                filter.is_hidden(&chat::New),
-                filter.is_hidden(&chat::TogglePanel),
-                filter.is_hidden(&chat::SendRegion),
-                filter.is_hidden(&chat::ToggleAllTasks),
-            ]
-        })
-    };
-    assert_eq!(hidden(cx), [true; 4]);
-    set_chats_enabled(cx, true);
-    assert_eq!(hidden(cx), [false; 4]);
-    set_chats_enabled(cx, false);
-    assert_eq!(hidden(cx), [true; 4]);
-    drop(setup);
-}
-
-/// Chats are on in the default settings, so nothing needs to set `chats.enabled` and the actions
-/// are shown; only a user who sets it false hides them.
-#[gpui::test]
-async fn chats_are_enabled_by_default(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        let settings = SettingsStore::test(cx);
-        cx.set_global(settings);
-        ChatsSettings::register(cx);
-        command_palette_hooks::init(cx);
-        init_palette(cx);
-        assert!(ChatsSettings::get_global(cx).enabled);
-        let filter = CommandPaletteFilter::try_global(cx).unwrap();
-        assert!(!filter.is_hidden(&chat::New));
-        assert!(!filter.is_hidden(&chat::TogglePanel));
-    });
-    set_chats_enabled(cx, false);
-    cx.update(|cx| {
-        assert!(!ChatsSettings::get_global(cx).enabled);
-        let filter = CommandPaletteFilter::try_global(cx).unwrap();
-        assert!(filter.is_hidden(&chat::New));
     });
 }

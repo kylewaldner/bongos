@@ -1,4 +1,4 @@
-//! `ChatHealth` against the fake CLIs in `test-fixtures/`, which are real programs: the probes run
+//! `ChatHealth` against the fake CLIs in `bongos_chat/test-fixtures/`, which are real programs: the probes run
 //! as real processes, so these tests allow parking, as the store tests do.
 
 use std::collections::BTreeMap;
@@ -20,9 +20,10 @@ use crate::{
 /// A short timeout for the tests that expect a probe to hang.
 const SHORT_TIMEOUT: Duration = Duration::from_millis(400);
 
+/// The fake CLIs live with the chat tests that run them in a terminal, in `bongos_chat`.
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("test-fixtures")
+        .join("../bongos_chat/test-fixtures")
         .join(name)
 }
 

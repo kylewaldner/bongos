@@ -190,7 +190,8 @@ impl ChatStore {
     /// `App::shutdown` blocks on without running main-thread tasks): the reply comes straight from
     /// the writer, through a channel that wakes whoever awaits it. The write counter of
     /// [`ChatStore::stats`] does not count it.
-    pub(crate) fn update_reply(
+    #[doc(hidden)]
+    pub fn update_reply(
         &mut self,
         path: PathBuf,
         change: impl FnOnce(&mut ChatRecord) -> bongos_chat_model::Result<()> + Send + 'static,
@@ -469,7 +470,8 @@ fn update_now(
 }
 
 /// `~` or `~/...` under the home directory; any other path as written.
-pub(crate) fn expand_home(dir: &str) -> PathBuf {
+#[doc(hidden)]
+pub fn expand_home(dir: &str) -> PathBuf {
     if dir == "~" {
         return util::paths::home_dir().clone();
     }
