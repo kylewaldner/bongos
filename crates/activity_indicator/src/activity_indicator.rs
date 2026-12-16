@@ -487,6 +487,7 @@ impl ActivityIndicator {
         // Show any language server installation info.
         let mut downloading = SmallVec::<[_; 3]>::new();
         let mut checking_for_update = SmallVec::<[_; 3]>::new();
+        let mut waiting_for_shell_env = SmallVec::<[_; 3]>::new();
         let mut health_messages = SmallVec::<[_; 3]>::new();
         for status in &self.statuses {
             match &status.status {
@@ -494,6 +495,9 @@ impl ActivityIndicator {
                     BinaryStatus::Starting | BinaryStatus::Stopping,
                 ) => {}
                 LanguageServerStatusUpdate::Binary(BinaryStatus::Stopped) => {}
+                LanguageServerStatusUpdate::Binary(BinaryStatus::WaitingForShellEnvironment) => {
+                    waiting_for_shell_env.push(status.name.clone());
+                }
                 LanguageServerStatusUpdate::Binary(BinaryStatus::CheckingForUpdate) => {
                     checking_for_update.push(status.name.clone());
                 }
@@ -539,6 +543,21 @@ impl ActivityIndicator {
                     this.dismiss_message(&DismissMessage, window, cx)
                 })),
                 tooltip_message: None,
+            });
+        }
+
+        if !waiting_for_shell_env.is_empty() {
+            return Some(Content {
+                kind: ActivityKind::Download,
+                message: "Waiting for the shell environment...".to_string(),
+                on_click: None,
+                tooltip_message: Some(
+                    waiting_for_shell_env
+                        .iter()
+                        .map(|name| name.as_ref())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
             });
         }
 

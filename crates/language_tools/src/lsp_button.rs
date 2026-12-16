@@ -339,6 +339,7 @@ impl LanguageServerState {
                     BinaryStatus::None => None,
                     BinaryStatus::CheckingForUpdate
                     | BinaryStatus::Downloading
+                    | BinaryStatus::WaitingForShellEnvironment
                     | BinaryStatus::Starting => Some((Color::Modified, "Starting…")),
                     BinaryStatus::Stopping | BinaryStatus::Stopped => {
                         Some((Color::Disabled, "Stopped"))
@@ -1121,7 +1122,7 @@ impl LspButton {
                         can_restart_all = false;
                         can_stop_all = false;
                     }
-                    BinaryStatus::Starting => {
+                    BinaryStatus::WaitingForShellEnvironment | BinaryStatus::Starting => {
                         can_restart_all = false;
                         can_stop_all = false;
                     }
