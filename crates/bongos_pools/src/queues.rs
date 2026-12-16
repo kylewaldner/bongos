@@ -1088,7 +1088,7 @@ impl Queues {
     }
 }
 
-pub(crate) fn state_name(state: ItemState) -> &'static str {
+pub fn state_name(state: ItemState) -> &'static str {
     match state {
         ItemState::Open => "open",
         ItemState::Claimed => "claimed",

@@ -8,6 +8,7 @@ bongos_chat
 bongos_workflow_ui
 bongos_checks_ui
 bongos_lanes_ui
+bongos_pools_ui
 bongos_graph_ui
 bongos_inbox
 ui

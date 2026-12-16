@@ -9,13 +9,10 @@ use std::sync::Arc;
 
 use bongos_engine_host::WriterParticipant as _;
 use bongos_pools_model::{ProfileSchedule, Schedule, TimeOfDay};
-use bongos_project_repo::{Git, Identity, LoadedProject, MAIN_BRANCH, ProjectRepo, StateHandle};
-use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_work::OpenProjectRepos;
+use bongos_project_repo::ProjectRepo;
 use bongos_workflow::RunStatus;
 use futures::StreamExt as _;
 use gpui::{App, TestAppContext};
-use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::checks::PoolsForChecks;
@@ -25,8 +22,8 @@ use crate::triggers_tests::{
     utc_zone,
 };
 use crate::{
-    FireOutcome, Firing, FiringKind, PoolsProfileSource, PoolsSettings, TRIGGERS_FILE, TriggerBook,
-    TriggerEvent, TriggerEvents, WAKE_AT_MOST,
+    FireOutcome, Firing, FiringKind, PoolsProfileSource, TRIGGERS_FILE, TriggerBook, TriggerEvent,
+    TriggerEvents, WAKE_AT_MOST,
 };
 
 fn stamp_of(offset: chrono::Duration) -> Option<String> {
@@ -341,62 +338,7 @@ async fn trigger_project(root: &std::path::Path, triggers: &str) -> ProjectRepo 
     project_with(root, &[(TRIGGERS_FILE, triggers)]).await
 }
 
-/// A project `p` whose one commit, the verified one, has `files` in its definitions.
-pub(crate) async fn project_with(root: &std::path::Path, files: &[(&str, &str)]) -> ProjectRepo {
-    let location = crate::broker_tests::location(root, "p");
-    let definitions = location.repository.join(DEFINITIONS_DIR);
-    let project = ("project.toml", "schema = 1\nid = \"p\"\ntitle = \"P\"\n");
-    for (path, text) in std::iter::once(&project).chain(files) {
-        let path = definitions.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    std::fs::create_dir_all(&location.files).unwrap();
-    let git = Git::locate().expect("git is installed").isolated();
-    git.init_repo(&location.repository, MAIN_BRANCH)
-        .await
-        .unwrap();
-    git.commit_all(&location.repository, "create", &Identity::default())
-        .await
-        .unwrap();
-    let commit = git
-        .rev_parse(&location.repository, MAIN_BRANCH)
-        .await
-        .unwrap();
-    let writer = crate::store_test_support::writer(&location);
-    writer
-        .transact(|tx| tx.set_verified_commit(&commit, Arc::new(crate::lanes_tests::definitions())))
-        .unwrap();
-    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
-}
-
-/// Pools on, the machine store in `machine`, and `repo` the only open project.
-pub(crate) fn use_pools_settings(
-    cx: &mut TestAppContext,
-    machine: &std::path::Path,
-    repo: &ProjectRepo,
-) {
-    cx.update(|cx| {
-        let store = SettingsStore::test(cx);
-        cx.set_global(store);
-        PoolsSettings::register(cx);
-        PoolsSettings::override_global(
-            PoolsSettings {
-                enabled: true,
-                machine_store_dir: Some(machine.to_path_buf()),
-                poll_interval: std::time::Duration::from_millis(250),
-                lock_timeout: std::time::Duration::from_secs(5),
-                mixed_head: std::time::Duration::from_secs(5),
-                guard_interval: std::time::Duration::from_secs(5),
-                guard_settle: std::time::Duration::from_secs(5),
-                guard_script_timeout: std::time::Duration::from_secs(30),
-                max_hold: None,
-            },
-            cx,
-        );
-        OpenProjectRepos::list_for_test(LoadedProject::new(repo.clone()), cx);
-    });
-}
+pub(crate) use crate::test_support::{project_with, use_pools_settings};
 
 // A real writer start (the pinned verified commit's `triggers/triggers.toml`) opens the broker
 // and starts the project's scheduler, whose first sweep fires the due slot; its starts go to the

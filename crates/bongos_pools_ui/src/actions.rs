@@ -36,15 +36,17 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{MultiWorkspace, Toast, Workspace};
 
-use crate::PoolsSettings;
-use crate::hooks::{HOOKS_NAMESPACE, HookRecord};
-use crate::lanes_sections::{POOL_RELEASE, PoolsViewSource, QUEUE_SHOW, TRIGGER_SHOW, queue_names};
 use crate::queue_view::{HostQueueSource, QueueView, QueueViewEvent, show_queue_view};
-use crate::shows::{
+use bongos_pools::PoolsSettings;
+use bongos_pools::hooks::{HOOKS_NAMESPACE, HookRecord};
+use bongos_pools::lanes_sections::{
+    POOL_RELEASE, PoolsViewSource, QUEUE_SHOW, TRIGGER_SHOW, queue_names,
+};
+use bongos_pools::triggers::TRIGGERS_COMMANDS;
+use bongos_pools::{
     HoldFacts, holds_of, hook_show_text, next_slots, pools_dump_text, release_question,
     trigger_show_text,
 };
-use crate::triggers::TRIGGERS_COMMANDS;
 
 pub mod pool {
     use gpui::actions;
@@ -234,7 +236,7 @@ fn source_of(
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> Option<Arc<dyn PoolsViewSource>> {
-    let source = crate::view_source(cx);
+    let source = bongos_pools::view_source(cx);
     if source.is_none() {
         show_toast(workspace, OFF_MESSAGE, cx);
     }
@@ -348,7 +350,8 @@ fn with_facts(
     source: &Arc<dyn PoolsViewSource>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-    then: impl FnOnce(crate::ViewFacts, &mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    then: impl FnOnce(bongos_pools::ViewFacts, &mut Workspace, &mut Window, &mut Context<Workspace>)
+    + 'static,
 ) {
     let loading = source.load(cx);
     cx.spawn_in(window, async move |workspace, cx| {
@@ -420,7 +423,7 @@ fn item_label(item: &Item) -> String {
         item.queue,
         item.seq,
         fields,
-        crate::queues::state_name(item.state)
+        bongos_pools::queues::state_name(item.state)
     )
 }
 
@@ -436,7 +439,7 @@ fn pick_item(
     let what = what.to_string();
     request(
         access,
-        crate::host_commands::QUEUE_NAMESPACE,
+        bongos_pools::host_commands::QUEUE_NAMESPACE,
         json!({ "verb": "list" }),
         window,
         cx,
@@ -499,7 +502,7 @@ pub(crate) fn requeue_item(
             });
             send_and_say(
                 &access,
-                crate::host_commands::QUEUE_NAMESPACE,
+                bongos_pools::host_commands::QUEUE_NAMESPACE,
                 payload,
                 window,
                 cx,
@@ -548,7 +551,7 @@ pub(crate) fn close_item(
                 });
                 send_and_say(
                     &access,
-                    crate::host_commands::QUEUE_NAMESPACE,
+                    bongos_pools::host_commands::QUEUE_NAMESPACE,
                     payload,
                     window,
                     cx,
@@ -634,7 +637,7 @@ fn ask_fields(
         });
         send_and_say(
             &access,
-            crate::host_commands::QUEUE_NAMESPACE,
+            bongos_pools::host_commands::QUEUE_NAMESPACE,
             payload,
             window,
             cx,
@@ -811,7 +814,7 @@ fn release_hold(
         return;
     };
     let status = access.extension(
-        crate::host_commands::POOL_NAMESPACE,
+        bongos_pools::host_commands::POOL_NAMESPACE,
         json!({ "verb": "status" }),
         cx,
     );
@@ -892,7 +895,7 @@ fn confirm_release(
         });
         send_and_say(
             &access,
-            crate::host_commands::POOL_NAMESPACE,
+            bongos_pools::host_commands::POOL_NAMESPACE,
             payload,
             window,
             cx,
