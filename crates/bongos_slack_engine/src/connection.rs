@@ -289,7 +289,7 @@ pub fn check_scopes(granted: &[String]) -> Result<(), ConnectError> {
 }
 
 /// The connection state of the application.
-pub(crate) struct SlackConnection {
+pub struct SlackConnection {
     dir: PathBuf,
     connection: Option<Connection>,
     /// A connect or a disconnect is running.
