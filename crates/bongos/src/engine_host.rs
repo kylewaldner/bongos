@@ -23,6 +23,9 @@ use bongos_lanes::LanesSettings;
 use bongos_project_repo::{
     ClientKind, Location, RepositoryLocations, StateApplyHooks, StateStore, StateWriter,
 };
+use bongos_shell_env::{
+    CaptureDriver, EnvSink, LoginShellDriver, ProcessEnv, ServiceHooks, StartEnv,
+};
 use bongos_work::{OpenedProject, ProjectOpening};
 use client::ProxySettings;
 use fs::{Fs, RealFs};
@@ -108,14 +111,40 @@ pub(crate) enum Started {
 
 /// Reads the user settings file once; a missing file counts as empty.
 pub(crate) fn load_user_settings(cx: &mut App) {
-    let path = paths::settings_file();
+    if let Err(exit) = load_user_settings_from(paths::settings_file(), cx) {
+        exit.exit();
+    }
+}
+
+/// Reads the user settings file at `path` once; a missing file counts as empty.
+pub(crate) fn load_user_settings_from(path: &Path, cx: &mut App) -> Result<(), Exit> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
-        Err(error) => fail(1, format!("cannot read {}: {error}", path.display())),
+        Err(error) => {
+            return Err(Exit::new(
+                1,
+                format!("cannot read {}: {error}", path.display()),
+            ));
+        }
     };
-    if let Err(exit) = apply_user_settings(&text, path, cx) {
-        exit.exit();
+    apply_user_settings(&text, path, cx)
+}
+
+/// Starts the shell environment service of a host, so the nodes it launches get the login
+/// shell's PATH. The probe and the read modes start none: they exit before a node could run.
+/// Call once the user settings are loaded. A failed capture is logged by the service and
+/// leaves the environment the process was started with.
+pub(crate) fn init_shell_environment(
+    mode: &Mode,
+    start: StartEnv,
+    driver: Arc<dyn CaptureDriver>,
+    sink: Arc<dyn EnvSink>,
+    hooks: ServiceHooks,
+    cx: &mut App,
+) {
+    if matches!(mode, Mode::Host) {
+        bongos_shell_env::init_with(start, driver, sink, hooks, cx);
     }
 }
 
@@ -182,7 +211,7 @@ pub(crate) fn start(
 
 /// Starts the engine host for `project_id` and never returns. `custom_data_dir` says the data
 /// directory was given with `--user-data-dir`.
-pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
+pub fn run(project_id: String, mode: Mode, custom_data_dir: bool, start_env: StartEnv) -> ! {
     let file_errors = crate::init_paths();
     if !file_errors.is_empty() {
         fail(1, format!("cannot create directories: {file_errors:?}"));
@@ -205,6 +234,14 @@ pub fn run(project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
         gpui_tokio::init(cx);
         settings::init(cx);
         load_user_settings(cx);
+        init_shell_environment(
+            &mode,
+            start_env,
+            Arc::new(LoginShellDriver),
+            Arc::new(ProcessEnv),
+            ServiceHooks::system(),
+            cx,
+        );
         let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
         if let Err(exit) = init_network(&user_agent, bongos_slack::connection::default_dir(), cx) {
             exit.exit();

@@ -2027,6 +2027,7 @@ dependencies = [
  "bongos_settings_editor",
  "bongos_settings_import",
  "bongos_setup",
+ "bongos_shell_env",
  "bongos_slack",
  "bongos_suggest",
  "bongos_supervision",

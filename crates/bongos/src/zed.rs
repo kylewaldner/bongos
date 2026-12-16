@@ -3093,7 +3093,7 @@ pub(crate) fn eager_load_active_theme(fs: Arc<dyn Fs>, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use assets::Assets;
     use collections::HashSet;

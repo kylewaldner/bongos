@@ -257,6 +257,64 @@ fn path_folders(vars: &EnvMap) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// The [`CaptureDriver`] that starts the login shell and runs `bongos --printenv` in it.
+pub struct LoginShellDriver;
+
+impl CaptureDriver for LoginShellDriver {
+    #[cfg(unix)]
+    fn capture(
+        &self,
+        shell: PathBuf,
+        directory: PathBuf,
+        deadline: BoxFuture<'static, ()>,
+    ) -> BoxFuture<'static, Result<EnvMap, CaptureFailure>> {
+        let printenv = match util::shell_env::current_printenv_path() {
+            Ok(printenv) => printenv,
+            Err(error) => {
+                return futures::future::ready(Err(CaptureFailure::NotRun {
+                    error: format!("{error:#}"),
+                }))
+                .boxed();
+            }
+        };
+        let spec = util::shell_env::CaptureSpec {
+            shell,
+            args: Vec::new(),
+            directory,
+            printenv,
+        };
+        async move {
+            util::shell_env::capture_with(spec, deadline)
+                .await
+                .map_err(|failure| match failure {
+                    // The deadline is the service's, so the time it allowed is the one to report.
+                    CaptureFailure::TimedOut { .. } => CaptureFailure::TimedOut {
+                        after: CAPTURE_TIMEOUT,
+                    },
+                    failure => failure,
+                })
+        }
+        .boxed()
+    }
+
+    #[cfg(not(unix))]
+    fn capture(
+        &self,
+        shell: PathBuf,
+        directory: PathBuf,
+        _deadline: BoxFuture<'static, ()>,
+    ) -> BoxFuture<'static, Result<EnvMap, CaptureFailure>> {
+        async move {
+            util::shell_env::capture(&shell, &[], &directory)
+                .await
+                .map_err(|error| CaptureFailure::NotRun {
+                    error: format!("{error:#}"),
+                })
+        }
+        .boxed()
+    }
+}
+
 /// The login shell: `SHELL` when it names a file that exists, else the shell of the passwd entry,
 /// else `SHELL` as it is.
 pub(crate) fn login_shell(

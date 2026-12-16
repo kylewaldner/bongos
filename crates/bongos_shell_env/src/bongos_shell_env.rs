@@ -16,7 +16,7 @@ pub use merge::{EnvChange, EnvMap, PER_SHELL, StartEnv, diff, merge};
 pub use process_env::ProcessEnv;
 #[cfg(any(test, feature = "test-support"))]
 pub use process_env::RecordingEnv;
-pub use service::{CAPTURE_TIMEOUT, ServiceHooks, init, init_with, passwd_shell};
+pub use service::{CAPTURE_TIMEOUT, LoginShellDriver, ServiceHooks, init, init_with, passwd_shell};
 pub use settings::ShellEnvSettings;
 pub use state::{
     CaptureDriver, EnvSink, EnvStatus, ShellEnvEvent, ShellEnvState, ShellEnvironment,
