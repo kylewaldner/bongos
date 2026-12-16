@@ -74,7 +74,7 @@ pub type FileAtCommit = Rc<dyn Fn(&ProjectRepo, &str, &str) -> Option<String>>;
 
 /// The path in the repository of a table named relative to the definitions folder, as the
 /// `routing::AddTable` action writes it.
-pub(crate) fn repository_path(table: &str) -> PathBuf {
+pub fn repository_path(table: &str) -> PathBuf {
     Path::new(DEFINITIONS_DIR).join(table)
 }
 

@@ -6,13 +6,15 @@
 //! through `EngineAccess::extension`, and writes nothing itself.
 //!
 //! The host command, its handler and the sending of a command are in
-//! [`crate::decision_engine`]; they are re-exported here.
+//! [`bongos_unattended::decision_engine`]; they are re-exported here.
 
 use std::any::TypeId;
 
 use anyhow::Result;
 use bongos_engine_host::{EngineAccess, EngineAccesses};
 use bongos_project_repo::ProjectRepo;
+use bongos_unattended::decisions::open_decisions;
+use bongos_unattended::wait_engine::OFF_MESSAGE;
 use bongos_unattended_model::decisions::{Decision, DecisionStatus};
 use bongos_work::OpenProjectRepos;
 use bongos_work_model::PersonAtKeyboard;
@@ -21,10 +23,7 @@ use gpui::{App, Context, Task, Window, actions};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::decisions::open_decisions;
-use crate::wait_engine::OFF_MESSAGE;
-
-pub use crate::decision_engine::{
+pub use bongos_unattended::decision_engine::{
     DECISION_NAMESPACE, DecisionCommand, accept_decision, overturn_decision, register_host_command,
     send, start_overturn,
 };
@@ -79,7 +78,7 @@ fn gate(
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> Option<(ProjectRepo, EngineAccess, Vec<Decision>)> {
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         show_toast(workspace, OFF_MESSAGE, cx);
         return None;
     }

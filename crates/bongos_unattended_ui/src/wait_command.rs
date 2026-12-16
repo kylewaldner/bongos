@@ -10,11 +10,12 @@
 //! run of the project waiting on the environment. It is hidden from the command palette while
 //! `unattended_runs.enabled` is false.
 //!
-//! The commands and their handler are in [`crate::wait_engine`]; they are re-exported here.
+//! The commands and their handler are in [`bongos_unattended::wait_engine`]; they are re-exported here.
 
 use std::any::TypeId;
 
 use bongos_engine_host::EngineAccesses;
+use bongos_unattended::participant::ProbeTarget;
 use bongos_work::OpenProjectRepos;
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, Context, Window, actions};
@@ -22,9 +23,7 @@ use settings::SettingsStore;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::participant::ProbeTarget;
-
-pub use crate::wait_engine::{
+pub use bongos_unattended::wait_engine::{
     BY_COMMAND_LINE, OFF_MESSAGE, WAIT_NAMESPACE, WaitCommand, answer, attested_name,
     explain_reply, pass_judge, passed_text, register_host_command, send, send_judge_pass, unblock,
 };
@@ -53,14 +52,14 @@ pub fn action_types() -> Vec<TypeId> {
 }
 
 /// Hides the actions from the command palette while `unattended_runs.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
+/// them while it is true. Call after `command_palette_hooks::init` and `bongos_unattended::init`.
 pub fn init_palette(cx: &mut App) {
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
 }
 
 fn sync_palette(cx: &mut App) {
-    let enabled = crate::is_enabled(cx);
+    let enabled = bongos_unattended::is_enabled(cx);
     let types = action_types();
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
@@ -126,7 +125,7 @@ fn probe_now_action(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if !crate::is_enabled(cx) {
+    if !bongos_unattended::is_enabled(cx) {
         show_toast(workspace, OFF_MESSAGE, cx);
         return;
     }

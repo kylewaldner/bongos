@@ -10,6 +10,12 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_project_repo::{Git, Location, ProjectRepo, StateHandle, StateStore, StateWriter};
+use bongos_unattended::UnattendedRunsSettings;
+use bongos_unattended::participant::ProbeTarget;
+use bongos_unattended::test_support::{
+    NOBODY, PROJECT, SESSION, decision, ledger_writer, run_id, work, world,
+};
+use bongos_unattended::waiting::replace_waiting;
 use bongos_unattended_model::decisions::{
     DECISIONS_NAMESPACE, Decision, DecisionStatus, decision_key,
 };
@@ -33,17 +39,11 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::UnattendedRunsSettings;
-use crate::decisions_tests::decision;
-use crate::env_tests::{PROJECT, run_id};
 use crate::ledger_view::{
     Asker, LedgerSource, LedgerView, LedgerViewCommand, StoreLedger, Tab, ledger_view,
-    show_ledger_view,
+    show_ledger_view, wait_text,
 };
-use crate::participant::ProbeTarget;
-use crate::prereq_waits_tests::{NOBODY, SESSION, work, world};
 use crate::wait_command::WaitCommand;
-use crate::waiting::replace_waiting;
 
 fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
@@ -421,7 +421,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let root = TempDir::new().unwrap();
     let location = location(&root);
-    let writer = crate::ledger_tests::writer(&location);
+    let writer = ledger_writer(&location);
     seed(&writer);
     Fixture {
         _root: root,
@@ -827,4 +827,21 @@ async fn an_unreachable_remote_is_worded_on_the_ledger_and_local_adds_nothing(
             Some("remote unreachable, showing cache from 3m ago")
         );
     });
+}
+
+// The Waits tab shows the arrival and the chain when the graph has them, and nothing more with
+// the graph off.
+#[test]
+fn the_tab_row_shows_the_arrival_and_the_chain_only_when_the_graph_has_them() {
+    let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let mut row = WaitingRow::for_you("r1", "work#1", WaitingKind::Prerequisite, "text".into(), "");
+    let plain = wait_text(&row, now);
+    assert!(!plain.contains("arrival"), "{plain}");
+    row.arrival = Some("will arrive: next the grammar".to_string());
+    row.chain = Some("the parser waits for the grammar".to_string());
+    let shown = wait_text(&row, now);
+    assert!(
+        shown.contains("(will arrive: next the grammar; the parser waits for the grammar)"),
+        "{shown}"
+    );
 }
