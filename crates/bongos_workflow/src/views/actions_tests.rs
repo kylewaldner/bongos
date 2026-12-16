@@ -7,7 +7,8 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::actions::{LastToast, OFF_MESSAGE};
+use crate::actions::OFF_MESSAGE;
+use crate::views::actions::LastToast;
 use crate::{WorkflowToast, WorkflowsSettings, action_types};
 use command_palette_hooks::CommandPaletteFilter;
 
