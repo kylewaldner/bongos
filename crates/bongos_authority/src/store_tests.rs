@@ -459,14 +459,16 @@ async fn a_record_of_a_newer_schema_is_never_written_over(cx: &mut TestAppContex
     assert_eq!(
         error,
         StateError::SchemaTooNew {
-            found: STATE_SCHEMA + 1
+            found: STATE_SCHEMA + 1,
+            known: STATE_SCHEMA
         }
     );
     assert_eq!(
         error.to_string(),
         format!(
-            "the remote state was written by a newer bongos (schema {}); update this bongos",
-            STATE_SCHEMA + 1
+            "the project's state was written by a newer bongos (schema {}; this bongos knows schema {}); install a newer release",
+            STATE_SCHEMA + 1,
+            STATE_SCHEMA
         )
     );
     assert_eq!(fixture.remote_value(&task("t1")), Some(newer));

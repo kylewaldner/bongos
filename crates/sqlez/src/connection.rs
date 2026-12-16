@@ -57,6 +57,12 @@ impl Connection {
         Self::open(uri, true).unwrap_or_else(|_| Self::open_memory(Some(uri)))
     }
 
+    /// Opens the existing database at `path` read-only. Closing it never checkpoints or
+    /// deletes the write-ahead log, so the files are left as they were.
+    pub fn open_file_readonly(path: &str) -> Result<Self> {
+        Self::open_with_flags(path, true, SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_READONLY)
+    }
+
     pub fn open_memory(uri: Option<&str>) -> Self {
         if let Some(uri) = uri {
             let in_memory_path = format!("file:{}?mode=memory&cache=shared", uri);
