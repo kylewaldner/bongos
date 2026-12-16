@@ -3625,7 +3625,9 @@ impl AppChecks {
                 let health = health.health(agent);
                 let verdict = match health.state {
                     HealthState::NotFound | HealthState::LoggedOut => Err(health.fix.clone()),
-                    HealthState::Ready { .. } | HealthState::Unchecked => Ok(()),
+                    HealthState::Ready { .. } | HealthState::Unchecked | HealthState::Waiting => {
+                        Ok(())
+                    }
                 };
                 agents.insert(kind, verdict);
             }
