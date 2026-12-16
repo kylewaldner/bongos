@@ -234,13 +234,22 @@ fn shell_env_loaded(settled: Shared<Task<()>>, cx: &App) -> oneshot::Receiver<()
     loaded_rx
 }
 
+/// `start` without the variables bongos removes from its own environment at startup (the CLI's
+/// flag, which [`FORCE_CLI_MODE`] removes after the start environment is taken). The shell
+/// environment service sets every variable of the start environment that is missing, so a
+/// removed one left in would come back and every terminal would inherit it.
+fn without_consumed_vars(mut start: StartEnv) -> StartEnv {
+    start.0.remove(FORCE_CLI_MODE_ENV_VAR_NAME);
+    start
+}
+
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
     // Taken before anything below sets a variable, so the shell environment service can tell
     // the variables bongos was started with from the ones it changes.
-    let start_env = StartEnv::capture();
+    let start_env = without_consumed_vars(StartEnv::capture());
 
     // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
     // exits, before any settings, store or UI, because the agent CLI starts it for every call.

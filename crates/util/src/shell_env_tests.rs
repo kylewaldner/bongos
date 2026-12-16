@@ -340,6 +340,74 @@ printf 'after {"D":"after"} {}' >&0"#,
         watcher.join().unwrap();
     }
 
+    /// Dropping the capture future mid-capture kills the shell's whole process group. The fake
+    /// shell holds the write end of the `alive` fifo and starts a background process that
+    /// inherits it, then both block on a fifo nobody writes. The test drops the future once the
+    /// shell says it started; the reader of `alive` sees end of file only when every process
+    /// holding it is gone.
+    #[test]
+    fn dropping_capture_kills_shell_process_group() {
+        let fixture = fixture("", &printf_block(BLOCK_JSON));
+        let fifo = fixture.dir.path().join("fifo");
+        let ready = fixture.dir.path().join("ready");
+        let alive = fixture.dir.path().join("alive");
+        for path in [&fifo, &ready, &alive] {
+            let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        }
+        write_shell_script(
+            &fixture,
+            &format!(
+                "set +m\nexec 3> '{alive}'\nread y < '{fifo}' &\necho started > '{ready}'\nread x < '{fifo}'\nrun \"$@\"",
+                alive = alive.display(),
+                fifo = fifo.display(),
+                ready = ready.display(),
+            ),
+        );
+
+        let (fire, fired) = futures::channel::oneshot::channel::<()>();
+        let (gone_tx, gone_rx) = std::sync::mpsc::channel::<std::io::Result<Vec<u8>>>();
+        let watcher = std::thread::spawn(move || {
+            use std::io::Read as _;
+            // Opening a fifo blocks until the fake shell opens its other end.
+            let mut alive = std::fs::File::open(&alive).unwrap();
+            let started = std::fs::read_to_string(&ready).unwrap();
+            assert_eq!(started.trim(), "started");
+            fire.send(()).unwrap();
+            let mut rest = Vec::new();
+            let read = alive.read_to_end(&mut rest).map(|_| rest);
+            gone_tx.send(read).ok();
+        });
+
+        let dropped_by_test = smol::block_on(async {
+            let capture = Box::pin(capture_with_status(
+                fixture.spec(),
+                futures::future::pending::<()>(),
+            ));
+            // Hang guard only: the test fails below if this, not the test, ended the wait.
+            #[allow(clippy::disallowed_methods)]
+            let hang_guard = std::pin::pin!(smol::Timer::after(Duration::from_secs(120)));
+            let started = futures::future::select(fired, hang_guard);
+            match futures::future::select(capture, started).await {
+                futures::future::Either::Left((result, _)) => {
+                    panic!("capture finished before the drop: {result:?}")
+                }
+                futures::future::Either::Right((started, capture)) => {
+                    drop(capture);
+                    matches!(started, futures::future::Either::Left((Ok(()), _)))
+                }
+            }
+        });
+        assert!(dropped_by_test, "hang guard fired before the shell started");
+
+        // Hang guard only: end of file arrives as soon as the group is killed.
+        let gone = gone_rx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the shell's process group outlived the dropped capture");
+        assert_eq!(gone.unwrap(), Vec::<u8>::new());
+        watcher.join().unwrap();
+    }
+
     /// A process the shell leaves behind that writes to the environment fd without end must
     /// not keep the capture reading after the shell exits, and must not keep the deadline from
     /// being polled.
