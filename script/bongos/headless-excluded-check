@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Fails when the headless binary's dependency graph contains a crate the exclusion list names.
+
+Usage: headless-excluded-check <list file> <crates dir>
+
+The list file's first line is `# binary: <package>`; every other line is a package name, a `#`
+comment or blank. The graph is `cargo tree -p <package> --target x86_64-unknown-linux-gnu
+-e normal,build --locked --prefix none -f '{p}'`, so the caller runs this with unified features off
+(cargo_plain in lib.sh) to see the graph the binary really builds with.
+
+First-party and third-party names: a listed name is first-party when it is `bongos` or starts with
+`bongos_`, when a `crates/*/Cargo.toml` declares a package of that name, or when the workspace
+manifest (`<crates dir>/../Cargo.toml`) lists `crates/<name>` as a member. A first-party name whose
+`crates/<name>/Cargo.toml` is missing is a stale entry and fails the check (the crate was removed or
+renamed, so the list no longer guards it). Every other name is third-party and is matched against the
+tree only: it may be absent from the tree and from the lockfile.
+
+Standard library only. The fixture script/bongos/fixtures/headless_excluded_test.py tests check()
+over canned cargo tree output.
+"""
+import glob
+import os
+import re
+import subprocess
+import sys
+
+TARGET = "x86_64-unknown-linux-gnu"
+BINARY_LINE = re.compile(r"^#\s*binary:\s*(\S+)\s*$")
+PACKAGE_NAME = re.compile(r'^name\s*=\s*"([^"]+)"\s*$')
+
+
+def read_list(path):
+    """Returns (binary package, listed names). Raises OSError or ValueError."""
+    with open(path) as handle:
+        lines = handle.read().splitlines()
+    if not lines:
+        raise ValueError("%s is empty" % path)
+    match = BINARY_LINE.match(lines[0].strip())
+    if not match:
+        raise ValueError("the first line of %s must be `# binary: <package>`" % path)
+    names = []
+    for line in lines[1:]:
+        line = line.strip()
+        if line and not line.startswith("#"):
+            names.append(line)
+    return match.group(1), names
+
+
+def first_party_names(crates_dir):
+    """Package names declared under crates/, plus the crates/<dir> members of the workspace."""
+    names = set()
+    for manifest in glob.glob(os.path.join(crates_dir, "*", "Cargo.toml")):
+        in_package = False
+        with open(manifest) as handle:
+            for line in handle:
+                line = line.strip()
+                if line.startswith("["):
+                    in_package = line == "[package]"
+                    continue
+                match = PACKAGE_NAME.match(line)
+                if in_package and match:
+                    names.add(match.group(1))
+                    break
+    workspace = os.path.join(os.path.dirname(os.path.abspath(crates_dir)), "Cargo.toml")
+    if os.path.isfile(workspace):
+        with open(workspace) as handle:
+            names.update(re.findall(r'"crates/([^"/]+)"', handle.read()))
+    return names
+
+
+def is_first_party(name, known):
+    return name == "bongos" or name.startswith("bongos_") or name in known
+
+
+def tree_packages(tree):
+    """Package names of `cargo tree --prefix none -f '{p}'` lines (`ui v0.1.0 (/path)` gives `ui`)."""
+    for line in tree.splitlines():
+        words = line.split()
+        if words:
+            yield words[0]
+
+
+def parent_in(inverse):
+    """The first direct dependent in `cargo tree -i --prefix depth -f '{p}'` output."""
+    for line in inverse.splitlines():
+        match = re.match(r"^1(\S+)", line.strip())
+        if match:
+            return match.group(1)
+    return "unknown"
+
+
+def check(list_path, crates_dir, run_tree, run_inverse, out):
+    """Returns 0 when the graph is clean, 1 otherwise; messages go to `out`.
+
+    run_tree(binary) returns (exit code, output) of the forward cargo tree; run_inverse(crate, binary)
+    returns the output of the inverse one (`--prefix depth`), only called for a crate found in the tree.
+    """
+    try:
+        binary, names = read_list(list_path)
+    except (OSError, ValueError) as error:
+        out.write("bongos: cannot read the headless exclusion list: %s\n" % error)
+        return 1
+    known = first_party_names(crates_dir)
+    stale = [
+        name
+        for name in names
+        if is_first_party(name, known)
+        and not os.path.isfile(os.path.join(crates_dir, name, "Cargo.toml"))
+    ]
+    if stale:
+        for name in stale:
+            out.write(
+                "bongos: %s lists the first-party crate %s, but crates/%s/Cargo.toml is missing\n"
+                % (list_path, name, name)
+            )
+        return 1
+    code, tree = run_tree(binary)
+    if code != 0:
+        out.write("bongos: cargo tree failed\n")
+        out.write(tree)
+        return 1
+    present = set(tree_packages(tree))
+    found = [name for name in names if name in present]
+    for name in found:
+        inverse = run_inverse(name, binary)
+        out.write(
+            "bongos: the headless binary's graph contains %s (via %s)\n" % (name, parent_in(inverse))
+        )
+        out.write(inverse if inverse.endswith("\n") or not inverse else inverse + "\n")
+    return 1 if found else 0
+
+
+def cargo_tree_args(binary):
+    return [
+        "cargo", "tree", "-p", binary, "--target", TARGET, "-e", "normal,build", "--locked",
+    ]
+
+
+def run_tree(binary):
+    result = subprocess.run(
+        cargo_tree_args(binary) + ["--prefix", "none", "-f", "{p}"],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+def run_inverse(crate, binary):
+    result = subprocess.run(
+        cargo_tree_args(binary) + ["-i", crate, "--prefix", "depth", "-f", "{p}"],
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout + result.stderr
+
+
+def main(argv):
+    if len(argv) != 3:
+        sys.stderr.write("usage: headless-excluded-check <list file> <crates dir>\n")
+        return 2
+    return check(argv[1], argv[2], run_tree, run_inverse, sys.stdout)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
