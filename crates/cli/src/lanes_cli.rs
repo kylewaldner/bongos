@@ -1590,6 +1590,63 @@ pub(crate) mod real {
         moving: Option<serde::de::IgnoredAny>,
     }
 
+    /// The record of project locations in the state directory.
+    const LOCATIONS_FILE: &str = "project-repositories.toml";
+    /// The folder of the state directory with the caches of engines started from a checkout
+    /// (`bongos --engine-host --checkout`), each with its own record of the one project it runs.
+    const CHECKOUT_CACHES_DIR: &str = "engine-checkouts";
+
+    /// The projects of the record at `path`; none when it does not exist.
+    fn recorded_projects(path: &Path) -> Result<Vec<ProjectRef>, String> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("reading {}: {error}", path.display())),
+        };
+        let record: Record = toml::from_str(&text)
+            .map_err(|error| format!("reading {}: {error}", path.display()))?;
+        Ok(record
+            .projects
+            .into_iter()
+            .map(|location| ProjectRef {
+                name: location.folder.file_name().map_or_else(
+                    || location.id.clone(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                id: location.id,
+                folder: location.folder,
+                state: location.state,
+            })
+            .collect())
+    }
+
+    /// The projects of this machine under `state_dir`: those of its record of locations, then
+    /// those of the engines started from a checkout (`engine-checkouts/<hex>/`), whose state lives
+    /// in their cache, so a command reaches a checkout engine's writer as any other. A project the
+    /// machine's record already lists keeps that record's entry; an unreadable checkout record is
+    /// skipped.
+    pub(crate) fn machine_projects(state_dir: &Path) -> Result<Vec<ProjectRef>, String> {
+        let mut projects = recorded_projects(&state_dir.join(LOCATIONS_FILE))?;
+        let mut caches = match std::fs::read_dir(state_dir.join(CHECKOUT_CACHES_DIR)) {
+            Ok(entries) => entries
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .collect::<Vec<_>>(),
+            Err(_) => Vec::new(),
+        };
+        caches.sort();
+        for cache in caches {
+            let Ok(found) = recorded_projects(&cache.join(LOCATIONS_FILE)) else {
+                continue;
+            };
+            for project in found {
+                if !projects.iter().any(|known| known.id == project.id) {
+                    projects.push(project);
+                }
+            }
+        }
+        Ok(projects)
+    }
+
     /// The user's settings file; a key it does not set is on, as in the default settings, where
     /// `lanes`, `work` and `project_repository` are enabled.
     fn user_settings() -> Value {
@@ -1684,27 +1741,7 @@ pub(crate) mod real {
         }
 
         fn projects(&self) -> Result<Vec<ProjectRef>, String> {
-            let path = paths::state_dir().join("project-repositories.toml");
-            let text = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(error) => return Err(format!("reading {}: {error}", path.display())),
-            };
-            let record: Record = toml::from_str(&text)
-                .map_err(|error| format!("reading {}: {error}", path.display()))?;
-            Ok(record
-                .projects
-                .into_iter()
-                .map(|location| ProjectRef {
-                    name: location.folder.file_name().map_or_else(
-                        || location.id.clone(),
-                        |name| name.to_string_lossy().into_owned(),
-                    ),
-                    id: location.id,
-                    folder: location.folder,
-                    state: location.state,
-                })
-                .collect())
+            machine_projects(paths::state_dir())
         }
 
         fn current_dir(&self) -> PathBuf {

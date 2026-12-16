@@ -6,6 +6,8 @@ mod decision_command_tests;
 #[cfg(test)]
 mod decisions_tests;
 #[cfg(test)]
+mod deferred_approvals_tests;
+#[cfg(test)]
 mod env_tests;
 #[cfg(test)]
 mod inbox_bridge_tests;
@@ -65,6 +67,7 @@ use settings::{Settings as _, SettingsStore};
 
 pub mod decision_command;
 pub mod decisions;
+pub mod deferred_approvals;
 pub mod engine_waits;
 pub mod env;
 pub mod inbox_bridge;
@@ -102,7 +105,9 @@ pub use decisions::{
 pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
-pub use ledger::{Ledger, LedgerExporter, LedgerParticipant, Rebuild, open_jobs, open_waits};
+pub use ledger::{
+    Ledger, LedgerExporter, LedgerParticipant, Rebuild, ledger_for_repo, open_jobs, open_waits,
+};
 pub use ledger_view::{LedgerSource, LedgerView, LedgerViewCommand, StoreLedger, show_ledger_view};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use prereq_waits::{
@@ -162,6 +167,7 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
     StartRefusalPolicy::set(start_refusal, cx);
+    deferred_approvals::register(cx);
     project_default::register(cx);
     routing::register(cx);
     summary_choice::register(cx);
@@ -270,6 +276,7 @@ fn observe_run_waits(cx: &mut App) {
                 ledger::run_changed(&run, cx);
                 engine_waits::keep_run(&run, cx);
                 prereq_waits::run_changed(&run, cx);
+                deferred_approvals::run_changed(&run, cx);
             }
         });
     });

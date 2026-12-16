@@ -48,6 +48,7 @@ mod prepare;
 mod profile;
 mod read_modes;
 mod recovery;
+pub mod remote_claims;
 mod roots;
 mod runs;
 mod scope;
@@ -108,8 +109,10 @@ pub use gate_notify::{notify_open_gates, observe_gates};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{
     HOST_PREFIX, HostDispatcher, LanesPayload, ParkedJobs, ParkedSource, ProjectLanesHost,
-    WINDOW_PREFIX, dispatcher_running, drain_dispatcher, ensure_window_lanes, live_facts,
-    live_facts_on_disk, pick_now_in, register_host,
+    WINDOW_PREFIX, dispatcher_running, drain_dispatcher, ensure_window_lanes,
+    lanes_host_with_authority, live_facts, live_facts_on_disk, pick_now_in, project_authority,
+    project_authority_from, project_authority_with, register_host, remote_authority,
+    remote_authority_with, window_lanes,
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,
@@ -157,6 +160,9 @@ pub use profile::{LaneProfileSource, LaneProfiles};
 pub use recovery::{
     HOST_STOPPED, INTERRUPTIONS_PREFIX, InterruptionRecord, RECOVERY_RETRY, Recovered,
     interruption_policy, read_interruption, recover,
+};
+pub use remote_claims::{
+    ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, RemoteAuthority,
 };
 pub use roots::{LaneRootResolver, LaneTables};
 pub use runs::{LaneActivity, LaneLiveSource, LaneRuns, OwnedScope, SOURCE_NAME};
@@ -266,6 +272,8 @@ mod last_window_tests;
 mod locations_tests;
 #[cfg(test)]
 mod prepare_tests;
+#[cfg(test)]
+mod remote_claims_tests;
 #[cfg(test)]
 mod roots_tests;
 #[cfg(test)]

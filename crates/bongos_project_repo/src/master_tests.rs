@@ -446,6 +446,50 @@ fn a_lane_landing_during_the_split_waits_and_resumes_after_the_resolve() {
 }
 
 #[test]
+fn a_checkout_naming_a_remote_authority_records_its_main_as_verified_once() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project_with_hooks(&root, &StateApplyHooks::new());
+    assert_eq!(verified(&repo), None);
+
+    // Under the local authority a commit made outside landing stays an outside change.
+    outside_document(&repo, "note.md", "an edit made with git");
+    assert_eq!(block_on(repo.verify_main_when_unverified()).unwrap(), None);
+    assert_eq!(verified(&repo), None);
+
+    // A main that names a remote authority (a checkout of a handed-over project) is recorded.
+    let project = run_git(&repo, &["show", "main:definitions/project.toml"]);
+    let remote = block_on(outside_commit(
+        repo.git().clone(),
+        repo.location().repository.clone(),
+        vec![(
+            "definitions/project.toml".to_string(),
+            format!(
+                "{project}\n[authority]\nsystem = \"github\"\nhandoff = 1\n\
+                 remote = \"https://example.invalid/project.git\"\n"
+            ),
+        )],
+        "hand over to github".to_string(),
+    ));
+    assert!(matches!(
+        block_on(repo.check_master()).unwrap(),
+        MasterStatus::Outside(_)
+    ));
+    assert_eq!(
+        block_on(repo.verify_main_when_unverified()).unwrap(),
+        Some(remote.clone())
+    );
+    assert_eq!(verified(&repo).as_deref(), Some(remote.as_str()));
+    assert_eq!(repo.authority_record().unwrap().system, "github");
+    assert!(repo.outside_change().unwrap().is_none());
+    assert_eq!(block_on(repo.check_master()).unwrap(), MasterStatus::Clean);
+
+    // Recorded once: a later call leaves the verified commit alone.
+    outside_document(&repo, "later.md", "a later edit");
+    assert_eq!(block_on(repo.verify_main_when_unverified()).unwrap(), None);
+    assert_eq!(verified(&repo).as_deref(), Some(remote.as_str()));
+}
+
+#[test]
 fn an_outside_commit_before_the_first_landing_is_outside_not_adopted() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project_with_hooks(&root, &StateApplyHooks::new());
@@ -483,5 +527,51 @@ fn an_outside_commit_before_the_first_landing_is_outside_not_adopted() {
     assert_eq!(
         run_git(&repo, &["rev-parse", &format!("{commit}^")]),
         outside
+    );
+}
+
+#[test]
+fn an_adoption_cut_short_before_its_ref_move_is_completed_by_the_next_check() {
+    let root = TempDir::new().unwrap();
+    let (repo, _) = landed_project(&root, &StateApplyHooks::new());
+    let before = verified(&repo).unwrap();
+    // The remote main the adoption reached: a commit on the verified one that main is not at.
+    let adopted = outside_document(&repo, "note.md", "landed by another engine");
+    run_git(&repo, &["update-ref", "refs/heads/main", &before]);
+    // The adoption's state transaction committed, and the process stopped before main moved.
+    let definitions = Arc::new(
+        block_on(crate::load_definition_tree(
+            repo.git(),
+            &repo.location().repository,
+            &crate::TreeRef::Commit(crate::CommitId(adopted.clone())),
+        ))
+        .unwrap(),
+    );
+    let in_flight = crate::landing::InFlight {
+        change_id: crate::master::ADOPTION_IN_FLIGHT.to_string(),
+        commit: adopted.clone(),
+        old: before,
+    };
+    let text = toml::to_string(&in_flight).unwrap();
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| {
+            tx.set_verified_commit(&adopted, definitions.clone())?;
+            tx.set_meta(crate::landing::LANDING_IN_FLIGHT_KEY, &text)
+        })
+        .unwrap();
+
+    assert_eq!(block_on(repo.check_master()).unwrap(), MasterStatus::Clean);
+    assert_eq!(
+        main_commit(&repo),
+        adopted,
+        "main follows the verified commit"
+    );
+    assert_eq!(verified(&repo).as_deref(), Some(adopted.as_str()));
+    assert_eq!(repo.in_flight().unwrap(), None);
+    assert_eq!(
+        repo.outside_change().unwrap(),
+        None,
+        "no outside change is recorded"
     );
 }

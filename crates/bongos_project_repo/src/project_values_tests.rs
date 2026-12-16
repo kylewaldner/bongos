@@ -1,10 +1,15 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use bongos_project_repo_model::DefinitionTree;
+use bongos_project_repo_model::authority::RetryPolicy;
 use bongos_work_model::ProjectFile;
 use tempfile::TempDir;
 
-use crate::project_values::{PUSH_RETRY_MIN_KEY, QUEUE_LIMIT_KEY};
+use crate::project_values::{
+    PUSH_RETRY_MIN_KEY, QUEUE_LIMIT_KEY, STATE_RETRY_BASE_DELAY_KEY, STATE_RETRY_MAX_DELAY_KEY,
+    STATE_RETRY_MAX_KEY,
+};
 use crate::snapshot_tests::{project, writer};
 use crate::{
     OVERRIDABLE_PROJECT_KEYS, ProjectValueOverride, ProjectValueOverrides, SNAPSHOT_INTERVAL_KEY,
@@ -164,5 +169,115 @@ fn a_nonsense_interval_falls_back_to_at_least_a_minute() {
         table.insert("snapshot_interval_minutes".to_string(), value.clone());
         project_file(&repo, table);
         assert_eq!(repo.snapshot_interval_minutes(), expected, "{value}");
+    }
+}
+
+/// Gives the project's `project.toml` the `[state]` table `table`.
+fn state_table(repo: &crate::ProjectRepo, table: toml::Table) {
+    let mut project = ProjectFile::new("Invoicing");
+    project
+        .extra
+        .insert("state".to_string(), toml::Value::Table(table));
+    writer(repo).set_definitions(Arc::new(DefinitionTree {
+        project: Some(project),
+        ..DefinitionTree::default()
+    }));
+}
+
+#[test]
+fn a_project_with_no_retry_values_uses_the_user_default() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    let user = RetryPolicy {
+        max: 3,
+        base_delay: Duration::from_millis(50),
+        max_delay: Duration::from_millis(900),
+    };
+    assert_eq!(repo.retry_policy(&user), user);
+    assert_eq!(
+        repo.retry_policy(&RetryPolicy::default()),
+        RetryPolicy::default()
+    );
+}
+
+#[test]
+fn a_project_retry_value_wins_over_the_user_default() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    state_table(
+        &repo,
+        toml::toml! {
+            retry_max = 9
+            retry_base_delay_ms = 10
+        },
+    );
+    let policy = repo.retry_policy(&RetryPolicy::default());
+    assert_eq!(policy.max, 9);
+    assert_eq!(policy.base_delay, Duration::from_millis(10));
+    assert_eq!(policy.max_delay, RetryPolicy::default().max_delay);
+    assert_eq!(
+        repo.project_value(STATE_RETRY_MAX_KEY).source,
+        ValueSource::ProjectFile
+    );
+}
+
+#[test]
+fn an_override_wins_over_project_toml_for_a_retry_value() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    state_table(&repo, toml::toml! { retry_max = 9 });
+    let overrides = Arc::new(ProjectValueOverrides::new());
+    overrides.register(fixed("lane", STATE_RETRY_MAX_KEY, toml::Value::Integer(1)));
+    repo.use_value_overrides(overrides);
+    assert_eq!(repo.retry_policy(&RetryPolicy::default()).max, 1);
+}
+
+#[test]
+fn a_malformed_retry_value_falls_back_to_the_user_default() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    let user = RetryPolicy::default();
+    for (key, value) in [
+        ("retry_max", toml::Value::String("many".to_string())),
+        ("retry_max", toml::Value::Integer(-1)),
+        ("retry_base_delay_ms", toml::Value::Integer(0)),
+        (
+            "retry_base_delay_ms",
+            toml::Value::String("soon".to_string()),
+        ),
+        ("retry_max_delay_ms", toml::Value::Integer(-7)),
+        ("retry_max_delay_ms", toml::Value::Integer(i64::MAX)),
+    ] {
+        let mut table = toml::Table::new();
+        table.insert(key.to_string(), value.clone());
+        state_table(&repo, table);
+        assert_eq!(repo.retry_policy(&user), user, "{key} = {value}");
+    }
+}
+
+#[test]
+fn a_project_max_delay_below_its_base_delay_is_raised_to_the_base() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root);
+    state_table(
+        &repo,
+        toml::toml! {
+            retry_base_delay_ms = 800
+            retry_max_delay_ms = 100
+        },
+    );
+    let policy = repo.retry_policy(&RetryPolicy::default());
+    assert_eq!(policy.base_delay, Duration::from_millis(800));
+    assert_eq!(policy.max_delay, Duration::from_millis(800));
+}
+
+#[test]
+fn the_retry_keys_are_overridable() {
+    for key in [
+        STATE_RETRY_MAX_KEY,
+        STATE_RETRY_BASE_DELAY_KEY,
+        STATE_RETRY_MAX_DELAY_KEY,
+    ] {
+        assert!(OVERRIDABLE_PROJECT_KEYS.contains(&key), "{key}");
     }
 }

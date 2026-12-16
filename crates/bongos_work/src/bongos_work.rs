@@ -8,6 +8,9 @@ mod approval_key_commands;
 mod approval_rows;
 mod artifacts;
 mod attention;
+#[cfg(test)]
+mod authority_command_tests;
+mod authority_commands;
 mod backup_commands;
 mod blockers;
 mod changes;
@@ -62,6 +65,7 @@ use gpui::{App, AppContext as _, Entity, Global};
 pub use actions::{artifact, project, task, task_detail, todo, work};
 pub use artifacts::focused;
 pub use attention::NeedsYouPill;
+pub use authority_commands::this_engine;
 pub use blockers::{
     BLOCKERS_TITLE, BlockerSource, BlockerSources, Standing, blockers_text, blockers_text_with,
 };
@@ -111,7 +115,7 @@ pub use settings::{DEFAULT_BRANCH_TEMPLATE, Repository, WorkSettings};
 pub use start_hooks::{
     StartHookFailure, TaskStartHook, TaskStartHooks, TaskStarted, failure_message,
 };
-pub use status::{FocusStatus, breadcrumb};
+pub use status::{FocusStatus, SourceNoteStatus, breadcrumb};
 pub use store::{
     CONVERSION_EXPLANATION, CONVERSION_NOTICE_KEY, ConversionNotice, ConvertedOld, ECHO_TTL,
     MAX_RETRIES, OLD_WORKTREE_NOTICE_KEY, Stats, WATCH_LATENCY, WorkCommand, WorkStore,
@@ -187,10 +191,12 @@ pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
     bongos_project_repo::init(cx);
     clean_stale_conversions(dirs.projects.clone(), cx);
     master_files::init(cx);
+    project_repos::follow_authority(cx);
     let locations = dirs.locations.clone();
     let store = cx.new(|cx| WorkStore::new(fs, dirs, cx));
     cx.set_global(GlobalWorkStore(store));
     focus::init(cx);
+    authority_commands::init(cx);
     rebase::observe_focus(cx);
     if let Some(locations) = locations {
         cx.spawn(async move |cx| oneoffs::open_known_projects(locations, cx).await)

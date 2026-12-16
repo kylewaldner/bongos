@@ -273,6 +273,10 @@ pub struct SettingsContent {
     /// Settings for project repositories: a project's definitions kept in a git repository.
     pub project_repository: Option<ProjectRepositorySettingsContent>,
 
+    /// Settings for project authority: who may write a project's state, and how a refused
+    /// write is retried.
+    pub project_authority: Option<ProjectAuthoritySettingsContent>,
+
     /// Settings for chat sessions: agent CLIs run in terminals and recorded under a task's
     /// `chats/` directory.
     pub chats: Option<ChatsSettingsContent>,
@@ -1589,6 +1593,42 @@ pub struct ProjectRepositoryLayoutContent {
     /// Default: "{folder}/files"
     #[schemars(extend("x-kind" = "template"))]
     pub files: Option<String>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ProjectAuthoritySettingsContent {
+    /// Whether project authority is on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// How many times a refused write is retried; a project's `state.retry_max` wins.
+    ///
+    /// Default: 5
+    pub retry_max: Option<u32>,
+    /// The ceiling of the first wait before a retry, in milliseconds; it doubles for each
+    /// further retry. A project's `state.retry_base_delay_ms` wins.
+    ///
+    /// Default: 200
+    pub retry_base_delay_ms: Option<u32>,
+    /// The ceiling no wait exceeds, in milliseconds. A project's `state.retry_max_delay_ms` wins.
+    ///
+    /// Default: 5000
+    pub retry_max_delay_ms: Option<u32>,
+    /// How many seconds after a fetch of the remote state a value still counts as read from the
+    /// remote; older values are shown as read from the cache.
+    ///
+    /// Default: 10
+    pub fresh_seconds: Option<u64>,
+    /// How many seconds pass between two automatic refreshes of the cache from the remote.
+    ///
+    /// Default: 60
+    pub refresh_interval_seconds: Option<u64>,
+    /// How many remote writes (pushes, lock renewals among them) this machine starts in any
+    /// sliding minute; a write over it waits for the window and is never dropped.
+    ///
+    /// Default: 6
+    pub max_writes_per_minute: Option<u32>,
 }
 
 #[with_fallible_options]

@@ -543,3 +543,20 @@ fn toml_records_parse_with_unknown_fields() {
             .unwrap();
     assert_eq!(l.id(), lane("build", 2));
 }
+
+#[test]
+fn a_lane_record_without_runs_on_reads_and_writes_as_before() {
+    let text =
+        "kind = \"build\"\nindex = 2\nstate = \"idle\"\njobs_done = 0\npause_requested = false\n";
+    let l: LaneRecord = toml::from_str(text).unwrap();
+    assert_eq!(l.runs_on, None);
+    assert_eq!(l, LaneRecord::new(&lane("build", 2), LaneState::Idle));
+    let written = toml::to_string(&l).unwrap();
+    assert!(!written.contains("runs_on"), "{written}");
+
+    let mut remote = l;
+    remote.runs_on = Some("laptop".to_string());
+    let written = toml::to_string(&remote).unwrap();
+    let back: LaneRecord = toml::from_str(&written).unwrap();
+    assert_eq!(back.runs_on.as_deref(), Some("laptop"));
+}

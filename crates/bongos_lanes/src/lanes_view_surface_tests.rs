@@ -44,6 +44,7 @@ fn lane_status(index: u32, state: LaneState) -> LaneStatus {
         asked: None,
         job: None,
         jobs_done: 0,
+        runs_on: None,
     }
 }
 
@@ -777,4 +778,67 @@ async fn explain_on_a_section_row_asks_for_the_item_it_names(cx: &mut TestAppCon
     cx.run_until_parked();
     let key = cx.update(|_, cx| bongos_wait_graph::take_explain_request(cx));
     assert_eq!(key.as_deref(), Some("request:1.2/3"));
+}
+
+/// A source under a remote authority: it words its note from the unix time the view hands it.
+struct RemoteSource {
+    status: LanesStatus,
+    cache_from: u64,
+}
+
+impl LanesSource for RemoteSource {
+    fn status(&self, _cx: &App) -> Result<LanesStatus> {
+        Ok(self.status.clone())
+    }
+
+    fn source_note(&self, now: u64, _cx: &App) -> Option<String> {
+        bongos_project_repo_model::authority::source_note(
+            &bongos_project_repo_model::authority::Provenance::Cache {
+                at: Some(self.cache_from),
+            },
+            Some(Some(self.cache_from)),
+            now,
+        )
+    }
+}
+
+#[gpui::test]
+async fn an_unreachable_remote_is_worded_on_the_view_and_a_remote_lane_shows_where_it_runs(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let mut status = working_status("leaf");
+    status.lanes[0].runs_on = Some("laptop".to_string());
+    let now = clock_at("2026-03-01T10:12:30Z");
+    let source = Rc::new(RemoteSource {
+        status,
+        cache_from: now.timestamp() as u64 - 180,
+    });
+    let view = open_view_with_clock(source, now, &workspace, cx);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let rows = view.rows().unwrap();
+        assert_eq!(
+            rows.source_note.as_deref(),
+            Some("remote unreachable, showing cache from 3m ago")
+        );
+        assert_eq!(rows.rows[0].runs_on.as_deref(), Some("laptop"));
+        assert_eq!(rows.rows[1].runs_on, None);
+    });
+}
+
+#[gpui::test]
+async fn nothing_is_added_to_the_view_under_local_authority(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let source = Rc::new(LiveSource {
+        status: std::cell::RefCell::new(working_status("leaf")),
+        changes: Default::default(),
+    });
+    let view = open_view_with_clock(source, clock_at("2026-03-01T10:12:30Z"), &workspace, cx);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let rows = view.rows().unwrap();
+        assert_eq!(rows.source_note, None);
+        assert!(rows.rows.iter().all(|row| row.runs_on.is_none()));
+    });
 }

@@ -22,9 +22,10 @@ use bongos_lanes_model::{
     RunSubject, StampFile, TaskId, TokenValues, WaitReason, from_work_tree, parse, short_run,
 };
 use bongos_project_repo::{
-    ChangeFilter, ChangeState, LandingEvent, LandingResult, PeerIdentity, PersonClaim, ProjectRepo,
-    RepoEvent, SnapshotReason,
+    AuthoritySettings, AuthoritySystems, ChangeFilter, ChangeState, LandingEvent, LandingResult,
+    PeerIdentity, PersonClaim, ProjectRepo, RepoEvent, SnapshotReason,
 };
+use bongos_project_repo_model::authority::{EngineId, LOCAL};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work::{OpenProjectRepos, WorkStore};
 use bongos_work_model::store::WorkTree;
@@ -56,6 +57,7 @@ use crate::locations::{LocationInputs, check_lanes};
 use crate::prepare::{PrepareRequest, system_free_space};
 use crate::profile::LaneProfiles;
 use crate::read_modes::{Pick, load, pick_answer, read_pick_state};
+use crate::remote_claims::{LanesAuthority, RemoteAuthority};
 use crate::staleness::PinnedTree;
 use crate::store::read_state;
 use crate::task_trees::LaneTaskTrees;
@@ -199,9 +201,7 @@ fn handle(
     if matches!(verb, LanesVerb::DryRun | LanesVerb::Pick) {
         return read_pick(verb, &payload, cx);
     }
-    let lanes = ensure_window_lanes(cx).ok_or_else(|| {
-        anyhow!("lanes need exactly one project repository open here, with its writer")
-    })?;
+    let lanes = window_lanes(cx)?;
     match verb {
         LanesVerb::Adopt => {
             let request = AdoptRequest {
@@ -537,17 +537,43 @@ fn sole_writer_repo(cx: &App) -> Result<ProjectRepo> {
 /// The lanes of the only project this process holds the writer of, made on first use and kept in
 /// [`WindowLanes`]. `None` with no such project or while workflows are off.
 pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
+    match window_lanes(cx) {
+        Ok(lanes) => Some(lanes),
+        Err(error) => {
+            log::error!("lanes: {error:#}");
+            None
+        }
+    }
+}
+
+/// [`ensure_window_lanes`], saying why when there are no lanes: no sole writer, workflows off, or
+/// a project authority that could not be opened (the lanes never run under a local fallback).
+pub fn window_lanes(cx: &mut App) -> Result<Rc<Lanes>> {
     if let Some(lanes) = cx
         .try_global::<WindowLanes>()
         .and_then(|window_lanes| window_lanes.0.clone())
     {
-        return Some(lanes);
+        return Ok(lanes);
     }
-    let repo = sole_writer_repo(cx).ok()?;
-    let writer = repo.state()?.writer()?.clone();
-    let engine = WorkflowEngine::ensure(cx)?;
+    let no_writer =
+        || anyhow!("lanes need exactly one project repository open here, with its writer");
+    let repo = sole_writer_repo(cx).map_err(|_| no_writer())?;
+    let writer = repo
+        .state()
+        .and_then(|state| state.writer())
+        .ok_or_else(no_writer)?
+        .clone();
+    let engine =
+        WorkflowEngine::ensure(cx).ok_or_else(|| anyhow!("workflows are off, so lanes are off"))?;
     let policy = JobDefinitionPolicies::current_for(&repo.location().id, cx);
-    let mut project_host = ProjectLanesHost::new(repo);
+    // A window and a headless engine host open the project's authority alike, so under a remote
+    // authority their lanes claim each task there before they start it.
+    let mut project_host = lanes_host_with_authority(
+        repo,
+        AuthoritySettings::try_get(cx),
+        AuthoritySystems::global(),
+        bongos_work::this_engine,
+    )?;
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
     }
@@ -560,7 +586,43 @@ pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
         writer,
     }));
     cx.set_global(WindowLanes(Some(lanes.clone())));
-    Some(lanes)
+    Ok(lanes)
+}
+
+/// The lanes host of `repo` with its project's authority open (`settings` is `None` where the
+/// authority settings are not registered). A project whose authority is not `local` and cannot
+/// be opened here (an unknown system, a failing open, no engine id, no settings) is refused: its
+/// lanes would claim tasks where no other engine sees the claims. With project authority off
+/// (`project_authority.enabled`) the lanes keep their claims locally, as the stores do.
+pub fn lanes_host_with_authority(
+    repo: ProjectRepo,
+    settings: Option<&AuthoritySettings>,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<ProjectLanesHost> {
+    let mut host = ProjectLanesHost::new(repo);
+    let refused = |error: anyhow::Error| {
+        anyhow!(
+            "the lanes do not start: the project's authority could not be opened, and they never \
+             fall back to local claims under a shared authority: {error:#}"
+        )
+    };
+    match settings {
+        Some(settings) if !settings.enabled => {}
+        Some(settings) => host
+            .open_project_authority(settings, systems, engine)
+            .map_err(refused)?,
+        None => {
+            let record = host.repo.authority_record()?;
+            if record.system != LOCAL {
+                return Err(refused(anyhow!(
+                    "the authority settings are not loaded for system `{}`",
+                    record.system
+                )));
+            }
+        }
+    }
+    Ok(host)
 }
 
 /// What the app tells the lanes of one project repository: its table and stamp at a commit, its
@@ -573,6 +635,9 @@ pub struct ProjectLanesHost {
     loaded: Rc<RefCell<HashMap<String, AtCommit>>>,
     /// How [`LanesHost::host_id`] names this process: [`WINDOW_PREFIX`] or [`HOST_PREFIX`].
     pub id_prefix: &'static str,
+    /// The project's authority, once [`Self::open_authority`] opened it; `None` writes lane
+    /// claims in the lanes transaction.
+    pub authority: Option<LanesAuthority>,
 }
 
 /// The prefix of a window's host id.
@@ -608,13 +673,141 @@ impl ProjectLanesHost {
             repo,
             loaded: Rc::default(),
             id_prefix: WINDOW_PREFIX,
+            authority: None,
         }
+    }
+
+    /// Opens the project's authority for the engine `engine` (`ProjectRepo::authority`) with the
+    /// project's retry policy, so the dispatcher writes lane claims the way that authority says.
+    pub fn open_authority(&mut self, engine: EngineId, settings: &AuthoritySettings) -> Result<()> {
+        self.open_authority_with(engine, settings, AuthoritySystems::global())
+    }
+
+    /// [`Self::open_authority`] from `systems`.
+    pub fn open_authority_with(
+        &mut self,
+        engine: EngineId,
+        settings: &AuthoritySettings,
+        systems: &AuthoritySystems,
+    ) -> Result<()> {
+        let system = self.repo.authority_with(engine, settings, systems)?;
+        let retry = self.repo.retry_policy(&settings.retry_default);
+        self.authority = Some(LanesAuthority { system, retry });
+        Ok(())
+    }
+
+    /// Opens the project's authority from `systems` for this machine's engine (`engine` reads
+    /// its id) when the project names one other than `local`, so its lanes claim their tasks
+    /// where that authority keeps the shared state. A local project opens nothing and asks for
+    /// no engine id: its lanes keep their claims in the lanes transaction, as before.
+    pub fn open_project_authority(
+        &mut self,
+        settings: &AuthoritySettings,
+        systems: &AuthoritySystems,
+        engine: impl FnOnce() -> Result<EngineId>,
+    ) -> Result<()> {
+        if self.repo.authority_record()?.system == LOCAL {
+            return Ok(());
+        }
+        self.open_authority_with(engine()?, settings, systems)
     }
 
     fn table_path() -> String {
         format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}")
     }
+}
 
+/// The remote side of `repo`'s authority for this machine's engine, for the stores that live on
+/// it (the project pools, the ledger's engine ref): `None` under a local authority or while
+/// project authority is off. An error when the project names a shared authority that cannot be
+/// opened here (or the authority settings are not loaded): the stores then do not start, as the
+/// lanes do not, rather than keep local marks no other engine sees. See [`remote_authority_with`].
+pub fn remote_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<RemoteAuthority>> {
+    Ok(project_authority(repo, cx)?.and_then(|authority| authority.remote()))
+}
+
+/// `repo`'s authority for this machine's engine, as [`remote_authority`] opens it, whatever side
+/// its shared state writes on: for what asks the system itself (whether approvals are given
+/// here). `None` under a local authority or while project authority is off; an error when a
+/// shared authority cannot be opened (see [`project_authority_from`]).
+pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<LanesAuthority>> {
+    project_authority_from(
+        repo,
+        AuthoritySettings::try_get(cx),
+        AuthoritySystems::global(),
+        bongos_work::this_engine,
+    )
+}
+
+/// [`project_authority`] with `settings` `None` where the authority settings are not registered.
+/// A project whose authority is not `local` and cannot be opened (an unknown system, a failing
+/// open, no engine id, no settings) is refused, never treated as local.
+pub fn project_authority_from(
+    repo: &ProjectRepo,
+    settings: Option<&AuthoritySettings>,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<LanesAuthority>> {
+    let refused = |error: anyhow::Error| {
+        anyhow!(
+            "the authority of project {} could not be opened, and its shared stores never fall \
+             back to local marks: {error:#}",
+            repo.location().id
+        )
+    };
+    match settings {
+        Some(settings) => project_authority_with(repo, settings, systems, engine).map_err(refused),
+        None => {
+            let record = repo.authority_record()?;
+            if record.system == LOCAL {
+                Ok(None)
+            } else {
+                Err(refused(anyhow!(
+                    "the authority settings are not loaded for system `{}`",
+                    record.system
+                )))
+            }
+        }
+    }
+}
+
+/// [`remote_authority`] from `systems`, with `engine` reading this machine's engine id. A project
+/// whose authority is `local` opens nothing and reads no engine id. The system the project
+/// already opened (the lanes open it the same way) is used while its record is the project's,
+/// without reading the engine id again; otherwise it is opened as
+/// [`ProjectLanesHost::open_project_authority`] does.
+pub fn remote_authority_with(
+    repo: &ProjectRepo,
+    settings: &AuthoritySettings,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<RemoteAuthority>> {
+    Ok(project_authority_with(repo, settings, systems, engine)?
+        .and_then(|authority| authority.remote()))
+}
+
+/// [`project_authority`] from `systems`, opened as [`remote_authority_with`] says.
+pub fn project_authority_with(
+    repo: &ProjectRepo,
+    settings: &AuthoritySettings,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<LanesAuthority>> {
+    let record = repo.authority_record()?;
+    if record.system == LOCAL || !settings.enabled {
+        return Ok(None);
+    }
+    let retry = repo.retry_policy(&settings.retry_default);
+    if let Some(system) = repo.opened_authority()
+        && *system.record() == record
+    {
+        return Ok(Some(LanesAuthority { system, retry }));
+    }
+    let system = repo.authority_with(engine()?, settings, systems)?;
+    Ok(Some(LanesAuthority { system, retry }))
+}
+
+impl ProjectLanesHost {
     /// The task's repository checkout and branch, from the work tree.
     fn task_repository(
         &self,
@@ -645,6 +838,10 @@ impl LanesHost for ProjectLanesHost {
 
     fn is_repository_project(&self) -> bool {
         true
+    }
+
+    fn authority(&self) -> Option<LanesAuthority> {
+        self.authority.clone()
     }
 
     /// The project repository's events: a landed definition change or a new accepted stamp moves

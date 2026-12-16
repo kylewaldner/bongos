@@ -6,6 +6,7 @@
 
 mod access;
 mod attach;
+pub mod checkout;
 mod checks;
 mod client;
 mod commands;
@@ -72,6 +73,8 @@ pub fn init(cx: &mut gpui::App) {
     install_workflow_remote(cx);
 }
 
+#[cfg(test)]
+mod checkout_tests;
 #[cfg(test)]
 mod engine_host_tests;
 #[cfg(test)]

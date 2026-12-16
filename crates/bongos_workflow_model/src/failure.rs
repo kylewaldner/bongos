@@ -97,6 +97,8 @@ pub enum FailureReason {
     MountMissing,
     /// The network is unavailable.
     NetworkUnavailable,
+    /// The shared remote of the project cannot be reached.
+    RemoteUnreachable,
     /// A pool never became available within the wait's hold limit. Distinct from `PoolRefused`.
     PoolUnavailable,
     /// The node said it had done its work but the claim could not be verified.
@@ -126,7 +128,7 @@ pub enum FailureReason {
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 46] = [
+    pub const ALL: [FailureReason; 47] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -162,6 +164,7 @@ impl FailureReason {
         Self::DiskBelowFloor,
         Self::MountMissing,
         Self::NetworkUnavailable,
+        Self::RemoteUnreachable,
         Self::PoolUnavailable,
         Self::ClaimNotVerified,
         Self::NoProgress,
@@ -213,6 +216,7 @@ impl FailureReason {
             Self::DiskBelowFloor => "disk below floor",
             Self::MountMissing => "mount missing",
             Self::NetworkUnavailable => "network unavailable",
+            Self::RemoteUnreachable => "remote unreachable",
             Self::PoolUnavailable => "pool unavailable",
             Self::ClaimNotVerified => "claim not verified",
             Self::NoProgress => "no progress",
@@ -284,6 +288,7 @@ impl FailureReason {
             | Self::DiskBelowFloor
             | Self::MountMissing
             | Self::NetworkUnavailable
+            | Self::RemoteUnreachable
             | Self::PoolUnavailable
             | Self::PolicyUnenforced => FailureClass::Environment,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an

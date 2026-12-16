@@ -15,6 +15,7 @@ pub mod builtin_wait;
 mod commands;
 pub mod completion;
 pub mod consent;
+pub mod deferred_approval;
 pub mod definitions;
 pub mod dispatch;
 mod dispatch_agent;
@@ -76,6 +77,7 @@ pub use admission::{
 pub use bongos_workflow_model::record::RepoTree;
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
+pub use deferred_approval::{DeferredApprovalHook, DeferredRefusal, DeferredRelease};
 pub use definitions::{ValidationHook, ValidationHooks};
 pub use engine::{
     EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, StartOutcome,

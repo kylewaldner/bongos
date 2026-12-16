@@ -163,6 +163,9 @@ pub(crate) struct Engine {
     pub(crate) clock: Mutex<Option<Clock>>,
     /// Snapshots, pushes, thinning and the run record copy.
     pub(crate) backup: crate::backup::BackupEngine,
+    /// The authority system last opened for this project ([`crate::ProjectRepo::authority`]),
+    /// which the backup asks before it snapshots or pushes.
+    pub(crate) authority: Mutex<Option<std::sync::Arc<dyn crate::AuthoritySystem>>>,
     #[cfg(test)]
     pub(crate) probe: Mutex<Option<crate::landing::Probe>>,
 }

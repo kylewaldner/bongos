@@ -130,6 +130,8 @@ pub struct ViewRow {
     pub members: Vec<ViewRow>,
     /// Shown under its expanded group.
     pub member: bool,
+    /// The item's target is a path or a process of this machine, so it is never published.
+    pub machine_only: bool,
 }
 
 impl ViewRow {
@@ -144,6 +146,12 @@ impl ViewRow {
                 .filter_map(|member| member.item.clone())
                 .collect(),
         }
+    }
+
+    /// What to add to the row under a remote authority (`remote`): "this machine only" on a
+    /// `machine_only` item, nothing otherwise and nothing under local authority.
+    pub fn machine_only_note(&self, remote: bool) -> Option<&'static str> {
+        bongos_project_repo_model::authority::machine_only_note(self.machine_only, remote)
     }
 
     /// The second line as text: `project · type · source`.
@@ -205,7 +213,13 @@ pub fn view_rows_hiding(
         let extra = items
             .get(&(row.unique.as_str(), row.inode))
             .map_or(&[][..], |item| item.extra.as_slice());
-        item_row(row, extra)
+        let machine_only = items
+            .get(&(row.unique.as_str(), row.inode))
+            .is_some_and(|item| bongos_inbox_model::remote::machine_only(item));
+        ViewRow {
+            machine_only,
+            ..item_row(row, extra)
+        }
     };
     snapshot
         .rows_hiding(filter, &|_| false, &|entry| hidden.contains(&entry.unique))
@@ -242,6 +256,7 @@ fn item_row(row: ItemRow, extra: &[(String, String)]) -> ViewRow {
         item: Some((row.unique, row.inode)),
         members: Vec::new(),
         member: false,
+        machine_only: false,
     }
 }
 
@@ -259,6 +274,7 @@ fn group_row(group: GroupRow, members: Vec<ViewRow>) -> ViewRow {
         kind: group.label(),
         source: String::new(),
         summary: group.summary,
+        machine_only: false,
     }
 }
 
@@ -358,6 +374,7 @@ mod tests {
             source: String::new(),
             members: Vec::new(),
             member: false,
+            machine_only: false,
         };
         assert_eq!(row(Duration::seconds(5)).age(now), "now");
         assert_eq!(row(Duration::minutes(3)).age(now), "3m");
@@ -390,6 +407,7 @@ mod tests {
             source: "overnight-refactor".into(),
             members: Vec::new(),
             member: false,
+            machine_only: false,
         };
         assert_eq!(
             row.second_line(),

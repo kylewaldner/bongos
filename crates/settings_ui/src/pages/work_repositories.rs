@@ -7,11 +7,16 @@ use serde_json::json;
 use ui::{Divider, prelude::*};
 
 use crate::SettingsWindow;
-use crate::page_data::{WORK_EDIT_WORKTREE_ROOT, run_action_in_original_window};
+use crate::page_data::{
+    PROJECT_SHOW_AUTHORITY, WORK_EDIT_WORKTREE_ROOT, run_action_in_original_window,
+};
 
 /// The notice shown while some repository still has tasks under the old worktree directory.
 pub(crate) const OLD_WORKTREE_NOTICE: &str =
     "Existing worktrees in .bongos-worktrees are left where they are; new tasks use the new root.";
+
+/// The line before the authority button; the action is hidden until `project_authority.enabled`.
+pub(crate) const AUTHORITY_LINE: &str = "Where a project's shared state lives is shown by project: authority (needs project_authority.enabled).";
 
 pub(crate) fn render_work_repositories_page(
     settings_window: &SettingsWindow,
@@ -55,6 +60,7 @@ pub(crate) fn render_work_repositories_page(
             .size(LabelSize::Small)
             .color(Color::Muted),
         )
+        .child(render_authority_line(cx))
         .when(rows.is_empty(), |this| {
             this.child(
                 Label::new("No repositories yet. Add one with Add Repository on the Work page.")
@@ -65,6 +71,33 @@ pub(crate) fn render_work_repositories_page(
             rows.into_iter()
                 .enumerate()
                 .map(|(index, row)| render_row(index, row, cx)),
+        )
+        .into_any_element()
+}
+
+/// The line naming `project: authority`, with a button that runs it in the original window.
+fn render_authority_line(cx: &mut Context<SettingsWindow>) -> AnyElement {
+    h_flex()
+        .id("work-authority-line")
+        .justify_between()
+        .gap_2()
+        .child(
+            Label::new(AUTHORITY_LINE)
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .child(
+            Button::new("show-authority", "Show authority")
+                .label_size(LabelSize::Small)
+                .on_click(cx.listener(|settings_window, _, window, cx| {
+                    run_action_in_original_window(
+                        settings_window,
+                        window,
+                        cx,
+                        PROJECT_SHOW_AUTHORITY,
+                        None,
+                    );
+                })),
         )
         .into_any_element()
 }

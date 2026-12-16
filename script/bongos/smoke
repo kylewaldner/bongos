@@ -53,6 +53,12 @@ cleanup() {
       kill "$pid" 2>/dev/null || true
     fi
   done
+  # A background job a scenario left running (a headless engine) would make `wait` hang: it and
+  # its children are stopped too.
+  for pid in $(jobs -p); do
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+  done
   wait 2>/dev/null || true
   if [ "$rc" != 0 ]; then
     echo "bongos: smoke FAILED (exit $rc); output in $RUN"

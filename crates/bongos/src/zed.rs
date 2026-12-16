@@ -845,6 +845,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
+        let source_note = cx.new(bongos_work::SourceNoteStatus::refreshing);
         let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
         let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
         let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
@@ -877,6 +878,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             );
             status_bar.add_item(StatusSlot::NeedsYou, needs_you_pill, window, cx);
             status_bar.add_item(StatusSlot::Task, work_focus, window, cx);
+            status_bar.add_item(StatusSlot::SourceNote, source_note, window, cx);
             status_bar.add_item(StatusSlot::Workflow, workflow_status, window, cx);
             status_bar.add_item(StatusSlot::Suggest, suggest_status, window, cx);
             status_bar.add_item(StatusSlot::Slack, slack_status, window, cx);
@@ -3848,6 +3850,10 @@ pub(crate) mod tests {
                     (
                         status_bar.slot_of_item::<bongos_slack::SlackStatusItem>(),
                         StatusSlot::Slack,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::SourceNoteStatus>(),
+                        StatusSlot::SourceNote,
                     ),
                     (
                         status_bar.slot_of_item::<bongos_prompts::PromptsModeLine>(),
