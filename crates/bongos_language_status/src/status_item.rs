@@ -196,9 +196,10 @@ impl LanguageStatusItem {
                 self.state.stopped(name);
                 None
             }
-            BinaryStatus::None | BinaryStatus::CheckingForUpdate | BinaryStatus::Starting => {
-                self.state.succeeded(name)
-            }
+            BinaryStatus::None
+            | BinaryStatus::CheckingForUpdate
+            | BinaryStatus::WaitingForShellEnvironment
+            | BinaryStatus::Starting => self.state.succeeded(name),
         };
         if let Some(line) = line {
             self.write_log(&line, cx);
