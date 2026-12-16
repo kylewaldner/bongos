@@ -97,9 +97,11 @@ actions!(
         ToggleActiveEditorPin,
         /// Unfolds the selected directory.
         UnfoldDirectory,
-        /// Toggles the outline panel.
+        /// Toggles the outline panel. While buffers are enabled it only shows the outline,
+        /// focused, in its side window.
         Toggle,
-        /// Toggles focus on the outline panel.
+        /// Toggles focus on the outline panel. While buffers are enabled it only shows the
+        /// outline, focused, in its side window.
         ToggleFocus,
     ]
 );
@@ -652,17 +654,18 @@ struct SerializedOutlinePanel {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        // A workspace whose docks hold no outline panel shows the panel as a surface instead.
+        // A workspace whose docks hold no outline panel shows the panel as a surface while buffers
+        // are enabled, and loads the panel into its dock on first use while they are off.
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             if workspace.panel::<OutlinePanel>(cx).is_some() {
                 workspace.toggle_panel_focus::<OutlinePanel>(window, cx);
             } else {
-                workspace::buffers::show_surface::<OutlinePanel>(workspace, true, window, cx);
+                workspace::buffers::focus_or_load_panel(workspace, OutlinePanel::load, window, cx);
             }
         });
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
             if workspace.panel::<OutlinePanel>(cx).is_none() {
-                workspace::buffers::show_surface::<OutlinePanel>(workspace, true, window, cx);
+                workspace::buffers::focus_or_load_panel(workspace, OutlinePanel::load, window, cx);
             } else if !workspace.toggle_panel_focus::<OutlinePanel>(window, cx) {
                 workspace.close_panel::<OutlinePanel>(window, cx);
             }

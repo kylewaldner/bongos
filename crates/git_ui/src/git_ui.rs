@@ -40,7 +40,7 @@ pub mod created_worktrees;
 pub mod file_diff_view;
 pub mod git_graph;
 pub mod git_panel;
-mod git_panel_settings;
+pub mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 pub mod multi_diff_view;
@@ -153,7 +153,9 @@ pub fn init(cx: &mut App) {
         if !project.is_via_collab() {
             workspace.register_action(
                 |workspace, _: &zed_actions::git::CreatePullRequest, window, cx| {
-                    if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
+                    if let Some(panel) =
+                        workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+                    {
                         panel.update(cx, |panel, cx| {
                             panel.create_pull_request(window, cx);
                         });
@@ -161,7 +163,8 @@ pub fn init(cx: &mut App) {
                 },
             );
             workspace.register_action(|workspace, _: &git::Fetch, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+                let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+                else {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
@@ -169,7 +172,8 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::FetchFrom, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+                let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+                else {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
@@ -177,7 +181,8 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::Push, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+                let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+                else {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
@@ -185,7 +190,8 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::PushTo, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+                let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+                else {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
@@ -193,7 +199,8 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::ForcePush, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+                let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+                else {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
@@ -201,7 +208,8 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::Pull, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+                let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+                else {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
@@ -209,7 +217,8 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+                let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+                else {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
@@ -218,7 +227,8 @@ pub fn init(cx: &mut App) {
             });
         }
         workspace.register_action(|workspace, action: &git::StashAll, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+            else {
                 return;
             };
             panel.update(cx, |panel, cx| {
@@ -226,7 +236,8 @@ pub fn init(cx: &mut App) {
             });
         });
         workspace.register_action(|workspace, action: &git::StashPop, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+            else {
                 return;
             };
             panel.update(cx, |panel, cx| {
@@ -234,7 +245,8 @@ pub fn init(cx: &mut App) {
             });
         });
         workspace.register_action(|workspace, action: &git::StashApply, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+            else {
                 return;
             };
             panel.update(cx, |panel, cx| {
@@ -242,7 +254,8 @@ pub fn init(cx: &mut App) {
             });
         });
         workspace.register_action(|workspace, action: &git::StageAll, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+            else {
                 return;
             };
             panel.update(cx, |panel, cx| {
@@ -250,7 +263,8 @@ pub fn init(cx: &mut App) {
             });
         });
         workspace.register_action(|workspace, action: &git::UnstageAll, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+            else {
                 return;
             };
             panel.update(cx, |panel, cx| {
@@ -258,7 +272,8 @@ pub fn init(cx: &mut App) {
             });
         });
         workspace.register_action(|workspace, _: &git::Uncommit, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+            else {
                 return;
             };
             panel.update(cx, |panel, cx| {
@@ -266,7 +281,8 @@ pub fn init(cx: &mut App) {
             })
         });
         workspace.register_action(|workspace, _action: &git::Init, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+            else {
                 return;
             };
             panel.update(cx, |panel, cx| {
@@ -274,7 +290,8 @@ pub fn init(cx: &mut App) {
             });
         });
         workspace.register_action(|workspace, _action: &git::Clone, window, cx| {
-            let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+            let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx)
+            else {
                 return;
             };
 
@@ -308,7 +325,7 @@ fn open_modified_files(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+    let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx) else {
         return;
     };
     let modified_paths: Vec<_> = panel.update(cx, |panel, cx| {
@@ -428,7 +445,7 @@ fn rename_current_branch(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+    let Some(panel) = workspace::buffers::surface::<git_panel::GitPanel>(workspace, cx) else {
         return;
     };
     let current_branch: Option<String> = panel.update(cx, |panel, cx| {
@@ -452,7 +469,7 @@ fn rename_current_branch(
 }
 
 fn copy_branch_name(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    let Some(panel) = workspace.panel::<GitPanel>(cx) else {
+    let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) else {
         return;
     };
     let branch_name = panel.update(cx, |panel, cx| {
