@@ -673,6 +673,7 @@ fn main() {
         bongos_notion::init_client(cx);
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
+        bongos_checks_ui::init(cx);
         bongos_review::init(cx);
         bongos_diagram::init(cx);
         bongos_suggest::init(fs.clone(), cx);
@@ -803,7 +804,7 @@ fn main() {
         bongos_slack::init_palette(cx);
         bongos_notion::init_palette(cx);
         bongos_workflow_ui::init(cx);
-        bongos_checks::init_palette(cx);
+        bongos_checks_ui::init_palette(cx);
         bongos_lanes_ui::init_palette(cx);
         bongos_scratch::init_palette(cx);
         bongos_notes::init_palette(cx);

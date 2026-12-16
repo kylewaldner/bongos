@@ -343,7 +343,7 @@ pub(crate) struct Preflight {
 /// The rows to run, in order: every judged row, or those named, in the order of the set with a
 /// check an `or_accepted` names moved to right after the check that names it. `Err` when the
 /// task has no checks or `only` names a check it does not have.
-pub(crate) fn plan_rows(task: &TaskChecks, only: Option<&[String]>) -> Result<Vec<Row>, Refusal> {
+pub fn plan_rows(task: &TaskChecks, only: Option<&[String]>) -> Result<Vec<Row>, Refusal> {
     let judged = task.set.judged();
     if task.set.applicability != Applicability::Checks || judged.is_empty() {
         return Err(Refusal::NoChecks {
@@ -381,7 +381,7 @@ pub(crate) fn plan_rows(task: &TaskChecks, only: Option<&[String]>) -> Result<Ve
 }
 
 /// Every record of the task, oldest key first; none when its project has no state store.
-pub(crate) fn task_records(task: &TaskChecks) -> Vec<EvidenceRecord> {
+pub fn task_records(task: &TaskChecks) -> Vec<EvidenceRecord> {
     task.writer()
         .and_then(|writer| {
             writer
@@ -514,6 +514,17 @@ impl ChecksEngine {
     pub fn has_checks(&self, task_id: &str, cx: &App) -> bool {
         self.task(task_id, cx)
             .is_some_and(|task| plan_rows(&task, None).is_ok())
+    }
+
+    /// The rows [`Self::preflight`] would run, for the views that only name them.
+    pub fn preflight_rows(
+        &self,
+        task_id: &str,
+        only: Option<&[String]>,
+        cx: &App,
+    ) -> Result<Vec<Row>, Refusal> {
+        self.preflight(task_id, only, cx)
+            .map(|preflight| preflight.rows)
     }
 
     /// Why a run of `only` (or every check) of `task_id` would be refused, if it would.

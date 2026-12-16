@@ -9,8 +9,9 @@ use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::actions::{LastToast, NO_TASKS_MESSAGE, OFF_MESSAGE};
-use crate::command_logic::NO_TASK_MESSAGE;
-use crate::{ChecksToast, TaskChecksSettings, action_types};
+use crate::{ChecksToast, action_types};
+use bongos_checks::TaskChecksSettings;
+use bongos_checks::command_logic::NO_TASK_MESSAGE;
 
 const NAMES: &[&str] = &[
     "task::RunChecks",
@@ -29,6 +30,7 @@ fn use_default_settings(cx: &mut TestAppContext) {
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
         release_channel::init(semver::Version::new(0, 0, 0), cx);
+        bongos_checks::init(cx);
         crate::init(cx);
     });
 }
@@ -111,6 +113,7 @@ async fn workspace_with_actions(
 ) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
+        bongos_checks::init(cx);
         crate::init(cx);
         app_state
     });

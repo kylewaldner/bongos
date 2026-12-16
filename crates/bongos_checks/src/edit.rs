@@ -9,7 +9,7 @@ use crate::definitions::{CHECKS_FOLDER, SETS_FOLDER};
 
 /// The file to edit, relative to `definitions/`: the named set `set` when the checks come from
 /// one, else the `task.toml` in the task's `folder` (none for the top of the project).
-pub(crate) fn edit_target(folder: Option<&Path>, set: Option<&str>) -> PathBuf {
+pub fn edit_target(folder: Option<&Path>, set: Option<&str>) -> PathBuf {
     match set {
         Some(set) => Path::new(CHECKS_FOLDER)
             .join(SETS_FOLDER)
@@ -20,7 +20,7 @@ pub(crate) fn edit_target(folder: Option<&Path>, set: Option<&str>) -> PathBuf {
 
 /// The 0-based line of the first `checks` table in `text` (`[checks]`, `[checks.x]` or
 /// `[[checks.check]]`); 0 when there is none, so the file opens at its top.
-pub(crate) fn checks_table_row(text: &str) -> u32 {
+pub fn checks_table_row(text: &str) -> u32 {
     text.lines()
         .position(|line| {
             let line = line.trim();

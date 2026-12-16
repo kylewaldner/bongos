@@ -1,0 +1,29 @@
+//! The views of task checks: the `task` actions of checks and their palette filter, the Checks
+//! section of a task's details tab, and the row chip of a held task. The engine, `bongos_checks`,
+//! knows none of them; [`init`] registers them against it.
+
+mod actions;
+pub mod holds;
+mod section_source;
+
+pub use actions::{ChecksToast, action_types, init_palette, register, task};
+pub use holds::ChecksChips;
+
+/// The views' init: registers the Checks section source and the chip of held tasks. Call after
+/// `bongos_checks::init`, which creates the engine and the holds they read, and before
+/// [`init_palette`].
+pub fn init(cx: &mut gpui::App) {
+    if let Some(engine) = bongos_checks::ChecksEngine::global(cx) {
+        section_source::init(&engine, cx);
+    }
+    holds::init(cx);
+}
+
+#[cfg(test)]
+mod actions_tests;
+#[cfg(test)]
+mod holds_tests;
+#[cfg(test)]
+mod host_window_tests;
+#[cfg(test)]
+mod section_source_tests;

@@ -1992,6 +1992,7 @@ dependencies = [
  "bongos_builder",
  "bongos_chat",
  "bongos_checks",
+ "bongos_checks_ui",
  "bongos_confine",
  "bongos_diagram",
  "bongos_emacs",
@@ -2435,18 +2436,16 @@ dependencies = [
  "bongos_confine",
  "bongos_project_repo",
  "bongos_project_repo_model",
- "bongos_work",
+ "bongos_work_engine",
  "bongos_work_model",
  "bongos_workflow",
  "bongos_workflow_model",
  "chrono",
- "command_palette_hooks",
  "futures 0.3.32",
  "gpui",
  "libc",
  "log",
  "paths",
- "project",
  "regex",
  "release_channel",
  "sandbox",
@@ -2460,11 +2459,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.17",
  "toml 0.8.23",
- "ui",
  "util",
  "uuid",
  "which 6.0.3",
- "workspace",
 ]
 
 [[package]]
@@ -2479,6 +2476,30 @@ dependencies = [
  "sha2",
  "thiserror 2.0.17",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "bongos_checks_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_checks",
+ "bongos_checks_model",
+ "bongos_project_repo",
+ "bongos_work",
+ "bongos_work_model",
+ "command_palette_hooks",
+ "gpui",
+ "paths",
+ "project",
+ "release_channel",
+ "semver",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "toml 0.8.23",
+ "ui",
+ "workspace",
 ]
 
 [[package]]
@@ -7840,7 +7861,6 @@ name = "fs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "ashpd",
  "async-channel 2.5.0",
  "async-tar",
  "async-trait",

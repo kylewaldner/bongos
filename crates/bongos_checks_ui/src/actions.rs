@@ -25,12 +25,14 @@ use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
 
-use crate::TaskChecksSettings;
-use crate::command_logic::{NO_TASK_MESSAGE, Target, choose_target, report_message, write_dump};
-use crate::edit::{checks_table_row, edit_target};
-use crate::engine::{ChecksEngine, Refusal, RunChecksRequest, plan_rows, task_records};
-use crate::host::{ChecksAccess, ChecksCommand, ChecksReply, checks_access};
-use crate::output_view::{latest_per_check, read_output, view_text};
+use bongos_checks::TaskChecksSettings;
+use bongos_checks::command_logic::{
+    NO_TASK_MESSAGE, Target, choose_target, report_message, write_dump,
+};
+use bongos_checks::edit::{checks_table_row, edit_target};
+use bongos_checks::engine::{ChecksEngine, Refusal, RunChecksRequest, plan_rows, task_records};
+use bongos_checks::host::{ChecksAccess, ChecksCommand, ChecksReply, checks_access};
+use bongos_checks::output_view::{latest_per_check, read_output, view_text};
 
 /// New actions in the `task` namespace, shared with the work tree's, the builder's, Linear's and
 /// Zed's task runner; no name collides.
@@ -79,7 +81,7 @@ pub fn action_types() -> Vec<TypeId> {
 
 /// Hides the actions of task checks from the command palette while `task_checks.enabled` is
 /// false and shows them while it is true. Call after `command_palette_hooks::init` and
-/// [`crate::init`].
+/// [`bongos_checks::init`].
 pub fn init_palette(cx: &mut App) {
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
@@ -341,13 +343,10 @@ fn run_check(
     let rows = if matches!(checks_access(cx), Some(ChecksAccess::Forwarded(_))) {
         match engine.read(cx).task(&id, cx) {
             Some(task) => plan_rows(&task, None),
-            None => Err(crate::engine::Refusal::NoChecks { task: id.clone() }),
+            None => Err(Refusal::NoChecks { task: id.clone() }),
         }
     } else {
-        engine
-            .read(cx)
-            .preflight(&id, None, cx)
-            .map(|preflight| preflight.rows)
+        engine.read(cx).preflight_rows(&id, None, cx)
     };
     let names = match rows {
         Ok(rows) => rows

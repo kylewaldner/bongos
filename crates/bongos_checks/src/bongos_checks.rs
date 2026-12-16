@@ -14,14 +14,13 @@
 //! `[[landing.checks]]`, run by the engine with master's copy of its scripts, and the approval
 //! hook over loosened checks of started tasks.
 
-mod actions;
 mod base_tree;
 mod changed_files;
 pub mod command_logic;
 mod completion;
 pub mod decider;
 mod definitions;
-mod edit;
+pub mod edit;
 pub mod engine;
 mod evidence_store;
 mod exporter;
@@ -31,7 +30,7 @@ pub mod host;
 pub mod landing;
 pub mod live;
 mod output;
-mod output_view;
+pub mod output_view;
 pub mod owed;
 mod pin;
 pub mod pools;
@@ -39,8 +38,7 @@ pub mod process;
 mod retained;
 mod retention;
 pub mod run;
-mod section_source;
-mod settings;
+pub mod settings;
 pub mod task_git;
 mod task_source;
 mod task_tree;
@@ -49,7 +47,6 @@ mod trees;
 mod work_tree;
 pub mod workflow_node;
 
-pub use actions::{ChecksToast, action_types, init_palette, register, task};
 pub use changed_files::{ChangedFiles, ChangedFilesError, ChangedSet, changed_files};
 pub use completion::ChecksCompletionHook;
 pub use decider::{CHECKING_TREE, CLOSING_CHECKS, NO_TREE, OPEN_CHILDREN, missing_reason};
@@ -66,8 +63,8 @@ pub use evidence_store::{
 };
 pub use exporter::{ChecksExporter, EXPORT_NAMESPACE};
 pub use holds::{
-    CHECKING, CHECKS_CHIPS_SOURCE, CHECKS_HOLD_SOURCE, ChecksChips, ChecksHoldSource, ChecksHolds,
-    owing_tasks, owing_tasks_in, read_hold_rows, read_holds,
+    CHECKING, CHECKS_HOLD_SOURCE, ChecksHoldSource, ChecksHolds, owing_tasks, owing_tasks_in,
+    read_hold_rows, read_holds,
 };
 pub use host::{
     CHECKS_NAMESPACE, ChecksAccess, ChecksCommand, ChecksForwarder, ChecksForwarderRegistry,
@@ -112,7 +109,6 @@ pub fn init(cx: &mut gpui::App) {
     definitions::register(cx);
     let engine = ChecksEngine::install(ChecksEngine::for_app(cx), cx);
     decider::init(engine.clone(), cx);
-    section_source::init(&engine, cx);
     completion::register(cx);
     landing::register(&engine, cx);
     workflow_node::ChecksNode::register(&engine, cx);
@@ -126,8 +122,6 @@ pub fn init(cx: &mut gpui::App) {
     }
 }
 
-#[cfg(test)]
-mod actions_tests;
 #[cfg(test)]
 mod base_run_tests;
 #[cfg(test)]

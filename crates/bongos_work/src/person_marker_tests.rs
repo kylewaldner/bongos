@@ -20,7 +20,7 @@ const ALLOWED: &[&str] = &[
     "bongos_project_repo/src/commands.rs",
     "bongos_project_repo/src/landing_view.rs",
     // `task: edit checks` makes a working copy as the person who pressed the key.
-    "bongos_checks/src/actions.rs",
+    "bongos_checks_ui/src/actions.rs",
     // `lanes: accept graph` lands the graph stamp, and `lanes: adopt` records who adopted.
     "bongos_lanes/src/actions.rs",
     // Enter on "Start lanes" confirms what the summary's sections showed the person.
