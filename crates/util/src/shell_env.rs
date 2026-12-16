@@ -257,7 +257,7 @@ pub struct CaptureSpec {
 
 /// Capture the login shell's environment as `spec` describes, giving up when `deadline`
 /// completes first. On a timeout the shell's process group is killed and the shell reaped
-/// before this returns.
+/// before this returns. Dropping the future before it completes also kills the group.
 #[cfg(unix)]
 pub async fn capture_with(
     spec: CaptureSpec,
@@ -417,6 +417,11 @@ async fn capture_with_status(
         Ok(child) => child,
         Err(error) => return (Err(not_run(error)), None),
     };
+    // Declared after `child`, so it is dropped first: the group is killed before the dropped
+    // child goes to smol's reaper, while the shell's pid cannot yet have been reused.
+    let mut kill_group = KillGroupOnDrop {
+        pgid: Some(child.id() as libc::pid_t),
+    };
     let mut stderr = child.stderr.take();
 
     let mut env_output = Vec::new();
@@ -437,16 +442,24 @@ async fn capture_with_status(
     };
 
     match finished {
-        Some(Ok(status)) => (
-            capture_outcome(&env_output, status, &stderr_output),
-            Some(status),
-        ),
-        Some(Err(error)) => (
-            Err(CaptureFailure::Unreadable {
-                detail: format!("waiting for the shell failed: {error}"),
-            }),
-            child.status().await.ok(),
-        ),
+        Some(Ok(status)) => {
+            // The shell has been reaped, so its pid may already belong to another process.
+            kill_group.disarm();
+            (
+                capture_outcome(&env_output, status, &stderr_output),
+                Some(status),
+            )
+        }
+        Some(Err(error)) => {
+            let status = child.status().await.ok();
+            kill_group.disarm();
+            (
+                Err(CaptureFailure::Unreadable {
+                    detail: format!("waiting for the shell failed: {error}"),
+                }),
+                status,
+            )
+        }
         None => {
             // The shell is a session leader, so its process group id is its pid. Killing the
             // group also stops whatever it started that still runs, even when the shell itself
@@ -457,12 +470,42 @@ async fn capture_with_status(
                 libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
             }
             let status = child.status().await.ok();
+            kill_group.disarm();
             (
                 Err(CaptureFailure::TimedOut {
                     after: started.elapsed(),
                 }),
                 status,
             )
+        }
+    }
+}
+
+/// Kills the shell's process group when a capture is dropped before the shell was reaped (a
+/// newer capture replaced it, or the app quit), so a shell hung in an rc file does not outlive
+/// it. smol does not kill a dropped child; it only hands it to its reaper, which reaps the
+/// killed shell.
+#[cfg(unix)]
+struct KillGroupOnDrop {
+    pgid: Option<libc::pid_t>,
+}
+
+#[cfg(unix)]
+impl KillGroupOnDrop {
+    /// Called once the shell has been reaped, after which its pid may name another process.
+    fn disarm(&mut self) {
+        self.pgid = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for KillGroupOnDrop {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.pgid {
+            // The shell is a session leader, so its process group id is its pid.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
         }
     }
 }

@@ -12,7 +12,7 @@ use std::{
 
 use bongos_shell_env::{
     CaptureDriver, EnvMap, EnvSink as _, EnvStatus, RecordingEnv, ServiceHooks, ShellEnvSettings,
-    ShellEnvironment, StartEnv,
+    ShellEnvironment, StartEnv, diff, merge,
 };
 use futures::{
     FutureExt as _,
@@ -27,7 +27,7 @@ use util::shell_env::CaptureFailure;
 use workspace::MultiWorkspace;
 
 use crate::engine_host::{Mode, init_shell_environment, load_user_settings_from};
-use crate::{shell_env_loaded, start_shell_environment_with};
+use crate::{shell_env_loaded, start_shell_environment_with, without_consumed_vars};
 
 /// A driver whose captures stay pending until the test answers them.
 #[derive(Default)]
@@ -142,6 +142,22 @@ fn env(vars: &[(&str, &str)]) -> EnvMap {
     vars.iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .collect()
+}
+
+/// The CLI's flag, which startup removes from the process, is not in the start environment, so
+/// the service's changes never set it again for terminals to inherit.
+#[test]
+fn start_env_leaves_out_the_force_cli_mode_flag() {
+    let start = without_consumed_vars(StartEnv::from_map(env(&[
+        (cli::FORCE_CLI_MODE_ENV_VAR_NAME, "1"),
+        ("PATH", "/usr/bin"),
+    ])));
+    assert_eq!(start, StartEnv::from_map(env(&[("PATH", "/usr/bin")])));
+
+    // The process after startup: the flag removed, nothing else changed.
+    let current = env(&[("PATH", "/usr/bin")]);
+    let target = merge(&start, Some(&env(&[("PATH", "/usr/bin")])), &[], &|_| true);
+    assert_eq!(diff(&current, &target, &start), Vec::new());
 }
 
 fn status(cx: &TestAppContext) -> EnvStatus {
