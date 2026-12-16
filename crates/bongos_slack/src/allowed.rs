@@ -8,16 +8,16 @@ use bongos_minibuffer::{Candidate, Outcome, Session, Source, open};
 use gpui::{App, Context, Window};
 use workspace::Workspace;
 
-pub use crate::allowed_list::{
+use crate::connection;
+use crate::service::SlackService;
+use crate::token_prompt::{offer_connect, show_error, show_toast};
+pub use bongos_slack_engine::allowed_list::{
     AllowedWriteError, add_in, allow_in, allowed_entries, disallow_in, load, load_in, names_in,
     person_of, remove_in,
 };
 #[cfg(test)]
-pub(crate) use crate::allowed_list::{add_with, remove_with};
-use crate::connection;
-use crate::read_data::{ConversationEntry, conversation_entries, picker_entries};
-use crate::service::SlackService;
-use crate::token_prompt::{offer_connect, show_error, show_toast};
+pub(crate) use bongos_slack_engine::allowed_list::{add_with, remove_with};
+use bongos_slack_engine::read_data::{ConversationEntry, conversation_entries, picker_entries};
 
 /// The host name of the Slack prompts in the minibuffer.
 const HOST: &str = "slack";

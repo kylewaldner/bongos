@@ -22,7 +22,7 @@ use crate::connection::{ALLOWED_FILE, allowed_path, default_dir, write_atomic};
 use crate::read_data::ConversationEntry;
 
 /// Writes a file of a directory in one step (see [`write_atomic`]).
-pub(crate) type WriteFile = fn(&Path, &str, &[u8]) -> io::Result<()>;
+pub type WriteFile = fn(&Path, &str, &[u8]) -> io::Result<()>;
 
 #[derive(Default, Deserialize, Serialize)]
 struct AllowedFile {
@@ -133,7 +133,7 @@ pub fn add_in(
 }
 
 /// [`add_in`], writing through `write`.
-pub(crate) fn add_with(
+pub fn add_with(
     dir: &Path,
     project: &str,
     conversation: &ConversationId,
@@ -168,7 +168,7 @@ pub fn remove_in(
 }
 
 /// [`remove_in`], writing through `write`.
-pub(crate) fn remove_with(
+pub fn remove_with(
     dir: &Path,
     project: &str,
     conversation: &ConversationId,

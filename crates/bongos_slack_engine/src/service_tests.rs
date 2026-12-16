@@ -2,102 +2,22 @@
 //! executor's clock: every wait is virtual time, advanced by the test, never slept.
 
 use std::cell::RefCell;
-use std::fs;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bongos_slack_model::fake::{Call, FakeSlack};
-use bongos_slack_model::render::FixedOffset;
 use bongos_slack_model::scopes::SCOPES;
 use bongos_slack_model::types::{
     Conversation, ConversationId, ConversationKind, Message, Page, Ts, UserId,
 };
-use bongos_slack_model::{
-    AllowedList, ApiError, Destination, Origin, PostedMessage, SlackApi, SlackToken, User,
-};
+use bongos_slack_model::{ApiError, Destination, Origin, PostedMessage, User};
 use chrono::{DateTime, Utc};
-use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext};
-use settings::{Settings as _, SettingsStore};
+use gpui::TestAppContext;
 
-use crate::SlackSettings;
-use crate::client::install_client_factory;
-use crate::connection::{self, Connection};
-use crate::connection_tests::{FakeCredentials, TOKEN, auth_info};
-use crate::service::{
-    Answer, MAY_NOT_HAVE_BEEN_SENT, NOT_CONNECTED_MESSAGE, OFF_MESSAGE, RECONNECT_MESSAGE, Read,
-    SlackError, SlackService, SlackState,
-};
-use crate::status_item::{Shown, SlackStatusItem, StatusFacts, status_text};
-
-/// One hour east of UTC, so the local time differs from UTC.
-pub(crate) const ZONE: FixedOffset = FixedOffset(3600);
-
-pub(crate) struct Fixture {
-    _root: tempfile::TempDir,
-    pub(crate) dir: PathBuf,
-    credentials: Arc<FakeCredentials>,
-    pub(crate) fake: FakeSlack,
-    pub(crate) service: Entity<SlackService>,
-}
-
-pub(crate) fn set_enabled(enabled: bool, cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.slack.get_or_insert_default().enabled = Some(enabled)
-            });
-        });
-    });
-}
-
-/// A connected service (unless `connected` is false) with `slack.enabled` on, the token in the
-/// in-memory store and the fake as the client.
-pub(crate) fn setup(connected: bool, cx: &mut TestAppContext) -> Fixture {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("slack");
-    if connected {
-        let connection = Connection::new(
-            &auth_info("T1", SCOPES),
-            SlackToken::parse(TOKEN).unwrap().kind(),
-            DateTime::<Utc>::from_timestamp(1_000_000, 0).unwrap(),
-        );
-        connection::write_connection(&dir, &connection).unwrap();
-    }
-    let credentials = Arc::new(FakeCredentials::default());
-    if connected {
-        credentials.store(TOKEN);
-    }
-    let fake = FakeSlack::new();
-    let service = cx.update(|cx| {
-        let store = SettingsStore::new(cx, &settings::default_settings());
-        cx.set_global(store);
-        SlackSettings::register(cx);
-        connection::install(dir.clone(), cx);
-        connection::install_credentials_provider(credentials.clone(), cx);
-        let client = fake.clone();
-        install_client_factory(
-            Arc::new(move |_: &SlackToken| Arc::new(client.clone()) as Arc<dyn SlackApi>),
-            cx,
-        );
-        let clock = cx
-            .background_executor()
-            .scheduler_executor()
-            .scheduler()
-            .clock();
-        SlackService::install(clock, Arc::new(ZONE), cx)
-    });
-    set_enabled(true, cx);
-    Fixture {
-        _root: root,
-        dir,
-        credentials,
-        fake,
-        service,
-    }
-}
+use crate::connection;
+use crate::service::{Answer, MAY_NOT_HAVE_BEEN_SENT, Read, SlackError};
+use crate::test_support::{Fixture, TOKEN, auth_info, setup};
 
 fn channel(id: &str) -> ConversationId {
     ConversationId(id.to_string())
@@ -141,10 +61,6 @@ fn call(
         .update(cx, |service, cx| service.call(read, cx))
 }
 
-fn shown(cx: &mut TestAppContext) -> Shown {
-    cx.update(|cx| Shown::of(cx))
-}
-
 fn history_calls(fake: &FakeSlack) -> Vec<ConversationId> {
     fake.calls()
         .into_iter()
@@ -175,80 +91,6 @@ fn track<T: 'static>(task: gpui::Task<T>, cx: &mut TestAppContext) -> Landing<T>
 /// The answer of a tracked task if it has finished, without waiting.
 fn finished<T>(landing: &Landing<T>) -> Option<T> {
     landing.borrow_mut().take()
-}
-
-#[gpui::test]
-async fn not_connected_makes_no_call(cx: &mut TestAppContext) {
-    let fixture = setup(false, cx);
-
-    let error = call(&fixture, history("C1"), cx).await.unwrap_err();
-    assert_eq!(error, SlackError::NotConnected);
-    assert_eq!(error.to_string(), NOT_CONNECTED_MESSAGE);
-    let error = fixture
-        .service
-        .update(cx, |service, cx| {
-            service.post(
-                Destination::parse("C1").unwrap(),
-                "hello".to_string(),
-                Origin::User,
-                cx,
-            )
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error, SlackError::NotConnected);
-    assert_eq!(shown(cx), Shown::Nothing);
-    assert!(fixture.fake.calls().is_empty(), "a request was made");
-    assert_eq!(fixture.credentials.reads.load(Ordering::SeqCst), 0);
-
-    // Off: no request even with a connection.
-    let off = setup(true, cx);
-    set_enabled(false, cx);
-    let error = call(&off, history("C1"), cx).await.unwrap_err();
-    assert_eq!(error, SlackError::Off);
-    assert_eq!(error.to_string(), OFF_MESSAGE);
-    assert_eq!(shown(cx), Shown::Nothing);
-    assert!(off.fake.calls().is_empty(), "a request was made while off");
-    assert_eq!(off.credentials.reads.load(Ordering::SeqCst), 0);
-}
-
-#[gpui::test]
-async fn rate_limit_of_ten_seconds_shows_waiting_then_repeats_once(cx: &mut TestAppContext) {
-    let fixture = setup(true, cx);
-    fixture.fake.push_history(Err(limited(10)));
-    fixture.fake.push_history(Ok(page("after the wait")));
-    let item = cx.new(SlackStatusItem::new);
-
-    let task = call(&fixture, history("C1"), cx);
-    let task = track(task, cx);
-    cx.run_until_parked();
-
-    assert_eq!(history_calls(&fixture.fake).len(), 1);
-    assert_eq!(shown(cx), Shown::Waiting(Duration::from_secs(10)));
-    assert_eq!(shown(cx).text().as_deref(), Some("Slack: waiting"));
-    assert_eq!(shown(cx).tooltip(), "Slack asked to wait, 10 s left");
-    assert!(item.read_with(cx, |item, _| item.is_ticking()));
-
-    cx.executor().advance_clock(Duration::from_secs(4));
-    cx.run_until_parked();
-    assert!(finished(&task).is_none(), "the read did not wait");
-    assert_eq!(shown(cx).tooltip(), "Slack asked to wait, 6 s left");
-    assert_eq!(history_calls(&fixture.fake).len(), 1);
-
-    cx.executor().advance_clock(Duration::from_secs(6));
-    cx.run_until_parked();
-    let answer = finished(&task).expect("the read finished after the wait");
-    assert_eq!(answer, Ok(Answer::Messages(page("after the wait"))));
-    assert_eq!(
-        history_calls(&fixture.fake),
-        vec![channel("C1"), channel("C1")]
-    );
-    assert_eq!(shown(cx), Shown::Workspace("Acme".to_string()));
-    assert_eq!(shown(cx).text().as_deref(), Some("Slack: Acme"));
-    assert!(
-        !item.read_with(cx, |item, _| item.is_ticking()),
-        "the repaint timer runs after the wait"
-    );
 }
 
 #[gpui::test]
@@ -469,87 +311,6 @@ async fn posts_run_in_order_and_repeat_only_after_rate_limit(cx: &mut TestAppCon
     );
 }
 
-#[gpui::test]
-async fn revoked_token_shows_reconnect(cx: &mut TestAppContext) {
-    let fixture = setup(true, cx);
-    fixture.fake.push_history(Err(ApiError::Unauthorized {
-        reason: "token_revoked".to_string(),
-    }));
-
-    let error = call(&fixture, history("C1"), cx).await.unwrap_err();
-    cx.run_until_parked();
-
-    assert_eq!(error.to_string(), RECONNECT_MESSAGE);
-    assert_eq!(shown(cx), Shown::Reconnect);
-    assert_eq!(shown(cx).text().as_deref(), Some("Slack: reconnect"));
-    assert!(matches!(
-        fixture
-            .service
-            .read_with(cx, |service, cx| service.state(cx)),
-        SlackState::Reconnect(_)
-    ));
-    // Every later caller gets the same, with no request.
-    let error = call(&fixture, history("C2"), cx).await.unwrap_err();
-    assert_eq!(error, SlackError::Reconnect);
-    assert_eq!(history_calls(&fixture.fake).len(), 1);
-}
-
-#[gpui::test]
-async fn missing_secret_at_first_use_shows_reconnect(cx: &mut TestAppContext) {
-    let fixture = setup(true, cx);
-    fixture.credentials.entries.lock().unwrap().clear();
-
-    let error = call(&fixture, history("C1"), cx).await.unwrap_err();
-    cx.run_until_parked();
-
-    assert_eq!(error, SlackError::Reconnect);
-    assert_eq!(shown(cx), Shown::Reconnect);
-    assert!(fixture.fake.calls().is_empty());
-}
-
-#[gpui::test]
-async fn status_text_never_holds_the_token(cx: &mut TestAppContext) {
-    let fixture = setup(true, cx);
-    fixture.fake.push_history(Err(limited(30)));
-    let _task = call(&fixture, history("C1"), cx);
-    cx.run_until_parked();
-    fs::write(
-        fixture.dir.join(connection::ALLOWED_FILE),
-        "[projects.\"p1\"]\nconversations = [\"C9\"]\n",
-    )
-    .unwrap();
-
-    let waiting = cx.update(|cx| crate::status_item::current_status_text(Some("p1"), cx));
-    assert!(waiting.contains("Workspace: Acme"));
-    assert!(waiting.contains("Token: user token, slack token (hidden)"));
-    assert!(waiting.contains("Allowed channels of project p1: C9"));
-    assert!(waiting.contains("Slack asked to wait, 30 s left"));
-
-    let state = fixture
-        .service
-        .read_with(cx, |service, cx| service.state(cx));
-    let connection = match &state {
-        SlackState::Connected(connection) => connection.clone(),
-        other => panic!("not connected: {other:?}"),
-    };
-    let reconnect = SlackState::Reconnect(connection);
-    let mut texts = vec![waiting, format!("{state:?}"), format!("{reconnect:?}")];
-    for state in [&state, &reconnect, &SlackState::NotConnected] {
-        texts.push(status_text(&StatusFacts {
-            enabled: true,
-            state,
-            wait: None,
-            project: None,
-            allowed: &AllowedList::default(),
-        }));
-    }
-    for text in texts {
-        assert!(!text.contains(TOKEN), "the status shows the token");
-        assert!(!text.contains("xoxp-"), "the status shows a token");
-        assert!(!text.contains("TESTSECRET"), "the status shows the token");
-    }
-}
-
 fn post_to_c1(
     fixture: &Fixture,
     text: &str,
@@ -628,35 +389,6 @@ async fn second_longer_rate_limit_during_a_wait_extends_the_shared_wait(cx: &mut
     assert!(finished(&first).expect("first finished").is_ok());
     assert!(finished(&second).expect("second finished").is_ok());
     assert_eq!(history_calls(&fixture.fake).len(), 4);
-}
-
-#[gpui::test]
-async fn unauthorized_post_moves_to_reconnect_and_queued_post_makes_no_request(
-    cx: &mut TestAppContext,
-) {
-    let fixture = setup(true, cx);
-    fixture.fake.push_post(Err(ApiError::Unauthorized {
-        reason: "token_revoked".to_string(),
-    }));
-    fixture.fake.push_post(Ok(posted()));
-
-    let first = track(post_to_c1(&fixture, "one", cx), cx);
-    let second = track(post_to_c1(&fixture, "two", cx), cx);
-    cx.run_until_parked();
-
-    assert_eq!(finished(&first), Some(Err(SlackError::Reconnect)));
-    assert_eq!(finished(&second), Some(Err(SlackError::Reconnect)));
-    assert_eq!(posts(&fixture.fake), vec!["one".to_string()]);
-    assert_eq!(shown(cx), Shown::Reconnect);
-    assert!(matches!(
-        fixture
-            .service
-            .read_with(cx, |service, cx| service.state(cx)),
-        SlackState::Reconnect(_)
-    ));
-    let later = post_to_c1(&fixture, "three", cx).await.unwrap_err();
-    assert_eq!(later.to_string(), RECONNECT_MESSAGE);
-    assert_eq!(posts(&fixture.fake), vec!["one".to_string()]);
 }
 
 #[gpui::test]

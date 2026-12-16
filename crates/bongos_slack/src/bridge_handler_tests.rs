@@ -22,8 +22,8 @@ use crate::allowed;
 use crate::bridge_handler::{
     ChatScope, PendingPosts, approve, context_section, handle, install_with, reject, task_for_chat,
 };
-use crate::connection_tests::TOKEN;
-use crate::service_tests::{Fixture, set_enabled, setup};
+use bongos_slack_engine::test_support::TOKEN;
+use bongos_slack_engine::test_support::{Fixture, set_enabled, setup};
 
 const PROJECT: &str = "proj";
 const TASK: &str = "task-1";
