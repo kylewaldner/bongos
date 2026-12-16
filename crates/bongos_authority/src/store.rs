@@ -66,7 +66,10 @@ impl RecordFile {
     /// written by a newer bongos. Schema 1 is the first, so nothing older needs changing yet.
     fn upgraded(self) -> Result<RecordFile, StateError> {
         if self.schema > STATE_SCHEMA {
-            return Err(StateError::SchemaTooNew { found: self.schema });
+            return Err(StateError::SchemaTooNew {
+                found: self.schema,
+                known: STATE_SCHEMA,
+            });
         }
         Ok(RecordFile {
             schema: STATE_SCHEMA,

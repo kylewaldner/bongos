@@ -11,7 +11,7 @@ use gpui::{App, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 
 use crate::engine_host::{
-    Exit, Mode, Started, apply_user_settings, init_agent_health, init_network, start,
+    Exit, Mode, Started, apply_user_settings, init_agent_health, init_network, refusal, start,
 };
 
 const SETTINGS: [&str; 4] = ["work", "project_repository", "workflows", "lanes"];
@@ -188,4 +188,57 @@ fn the_engine_host_keeps_the_agent_cli_health(cx: &mut TestAppContext) {
             Some(health.entity_id())
         );
     });
+}
+
+/// A project whose `state.db` is stamped with a newer schema than this bongos knows: only the
+/// stamp matters, so the file is a bare header.
+fn project_of_a_newer_schema(root: &Path) -> bongos_project_repo::Location {
+    let folder = root.join("project");
+    let state = folder.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let mut header = vec![0u8; 100];
+    header[60..64].copy_from_slice(&2u32.to_be_bytes());
+    std::fs::write(state.join("state.db"), header).unwrap();
+    bongos_project_repo::Location {
+        id: "project-1".to_string(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        files: folder.join("files"),
+        state,
+        folder,
+        remote: None,
+        converted_from: None,
+    }
+}
+
+// A host given a project written by a newer bongos says so in one line and exits 1 at once, with
+// no wait for the open timeout, also when started from a checkout (which otherwise exits 3).
+#[test]
+fn a_host_of_a_project_of_a_newer_schema_exits_one_with_one_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let location = project_of_a_newer_schema(temp.path());
+    let message = match bongos_engine_host::open_host_writer(
+        &location,
+        &bongos_project_repo::StateApplyHooks::new(),
+    ) {
+        Err(message) => message,
+        Ok(_) => panic!("the host took the writer of a newer project"),
+    };
+    assert!(bongos_engine_host::is_newer_schema_refusal(&message));
+    for from_checkout in [false, true] {
+        let exit = refusal(from_checkout, message.clone());
+        assert_eq!(exit.code, 1);
+        assert!(exit.message.ends_with(
+            "the project's state was written by a newer bongos (schema 2; this bongos knows \
+             schema 1); install a newer release"
+        ));
+        assert_eq!(exit.message.lines().count(), 1);
+    }
+    // Another refusal keeps its code.
+    let other = refusal(true, "an engine host for p is already running".to_string());
+    assert_eq!(
+        other.code,
+        bongos_engine_host::checkout::NOT_READY_EXIT_CODE
+    );
+    assert_eq!(refusal(false, "held".to_string()).code, 1);
 }

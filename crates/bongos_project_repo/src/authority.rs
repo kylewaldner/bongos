@@ -333,8 +333,10 @@ pub enum StateError {
         "the authority of this project was handed over (handoff {theirs}, this bongos has {ours}); reopen the project"
     )]
     HandedOver { ours: u64, theirs: u64 },
-    #[error("the remote state was written by a newer bongos (schema {found}); update this bongos")]
-    SchemaTooNew { found: u32 },
+    #[error(
+        "the project's state was written by a newer bongos (schema {found}; this bongos knows schema {known}); install a newer release"
+    )]
+    SchemaTooNew { found: u32, known: u32 },
     #[error("the remote cannot be reached: {0}")]
     RemoteUnreachable(String),
     #[error("the remote refused the write: {0}")]
