@@ -25,7 +25,7 @@ use bongos_engine_host::{HostCommands, MOVING_REFUSAL};
 use bongos_lanes_model::short_run;
 use bongos_pools_model::{Action, Item, ItemState, On, PoolTable, TriggerDecl};
 use bongos_project_repo::{PeerIdentity, ProjectRepositorySettings, StateWriter};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Task};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};

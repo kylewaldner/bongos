@@ -676,6 +676,24 @@ pub trait TriggerHost {
     }
 }
 
+/// How a trigger's `dispatcher` action starts a project's lanes with no person and no window to
+/// ask: the views' half of the app installs it with [`LanesStarter::install`]; a process with none
+/// installed refuses the start.
+#[derive(Clone)]
+pub struct LanesStarter(Rc<dyn Fn(&str, Option<bool>, &mut App) -> Task<Result<String>>>);
+
+impl Global for LanesStarter {}
+
+impl LanesStarter {
+    /// Installs `start`, which resolves with the answer of the start.
+    pub fn install(
+        start: impl Fn(&str, Option<bool>, &mut App) -> Task<Result<String>> + 'static,
+        cx: &mut App,
+    ) {
+        cx.set_global(LanesStarter(Rc::new(start)));
+    }
+}
+
 /// The app's project repositories as the project's locations name them.
 pub struct AppTriggerHost {
     pub project: String,
@@ -707,7 +725,12 @@ impl TriggerHost for AppTriggerHost {
         unattended: Option<bool>,
         cx: &mut App,
     ) -> Task<Result<(), String>> {
-        let starting = bongos_lanes_ui::start_lanes_headless(project, unattended, cx);
+        let Some(starter) = cx.try_global::<LanesStarter>().cloned() else {
+            return Task::ready(Err(
+                "lanes cannot be started from a process with no lanes start installed".to_string(),
+            ));
+        };
+        let starting = (starter.0)(project, unattended, cx);
         cx.spawn(async move |_| match starting.await {
             Ok(answer) => {
                 log::info!("triggers: the lanes: {answer}");
