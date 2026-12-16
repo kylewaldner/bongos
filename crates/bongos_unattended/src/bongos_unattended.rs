@@ -2,7 +2,7 @@
 //! on without a person.
 
 #[cfg(test)]
-mod decision_command_tests;
+mod decision_engine_tests;
 #[cfg(test)]
 mod decisions_tests;
 #[cfg(test)]
@@ -44,7 +44,7 @@ mod trigger_waits_tests;
 #[cfg(test)]
 mod usage_waits_tests;
 #[cfg(test)]
-mod wait_command_tests;
+mod wait_engine_tests;
 #[cfg(test)]
 mod wait_graph_runs_tests;
 #[cfg(test)]
@@ -66,6 +66,7 @@ use gpui::{App, Global};
 use settings::{Settings as _, SettingsStore};
 
 pub mod decision_command;
+pub mod decision_engine;
 pub mod decisions;
 pub mod deferred_approvals;
 pub mod engine_waits;
@@ -101,7 +102,7 @@ pub mod wait_keeping;
 pub mod wait_keeping_window;
 pub mod waiting;
 
-pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
+pub use decision_engine::{DECISION_NAMESPACE, DecisionCommand};
 pub use decisions::{
     DecisionStore, DecisionsExporter, OverturnChange, OverturnedDecisionHook, Overturner,
     land_overturn, overturn,
@@ -181,7 +182,8 @@ pub fn init(cx: &mut App) {
     prereq_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
     wait_engine::register_host_command(cx);
-    decision_command::register_host_command(cx);
+    decision_engine::register_host_command(cx);
+    wait_keeping::set_notifier(wait_keeping_window::notify, cx);
     inbox_bridge_window::register_actions(cx);
     throughput_command::declare_prefix(cx);
     progress_report::declare_prefix(cx);

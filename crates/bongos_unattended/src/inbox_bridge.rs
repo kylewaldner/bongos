@@ -10,7 +10,7 @@
 //! transcript.
 //!
 //! The actions an item lists are registered with `InboxActions` by
-//! `inbox_bridge_window`: `decision-accept` and `decision-overturn` run the `decision`
+//! `bongos_unattended_ui`: `decision-accept` and `decision-overturn` run the `decision`
 //! commands, `answer` runs the `wait` command that lets the run go on, with the text a person
 //! types (a judge halt is passed instead). Each is sent to the writer of the item's project, as
 //! the commands of a window are.
@@ -32,8 +32,6 @@ use gpui::App;
 use crate::decisions::DecisionStore;
 use crate::lane_waits::UNATTENDED_NAMESPACE;
 use crate::wait_engine::WaitCommand;
-
-pub use crate::inbox_bridge_window::register_actions;
 
 /// The source of the items; the inbox names a file after it.
 pub const SOURCE: &str = "unattended";

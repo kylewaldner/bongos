@@ -37,11 +37,11 @@ use serde_json::Value;
 use settings::Settings as _;
 use tempfile::TempDir;
 
-use crate::decision_command::{
+use crate::decision_engine::{
     DECISION_NAMESPACE, DecisionCommand, register_host_command as register_decisions, send,
 };
 use crate::decisions_tests::{Project, decision, now, project};
-use crate::wait_command::{
+use crate::wait_engine::{
     BY_COMMAND_LINE, WAIT_NAMESPACE, WaitCommand, register_host_command as register_wait,
 };
 use crate::wait_participant_tests::enable;
@@ -619,7 +619,7 @@ async fn a_held_question_is_answered_over_the_host_command(
         person: Some("ana".to_string()),
     };
     let answer = client_cx
-        .update(|cx| crate::wait_command::send(&shell, &command, cx))
+        .update(|cx| crate::wait_engine::send(&shell, &command, cx))
         .await
         .unwrap();
     assert_eq!(
@@ -666,7 +666,7 @@ async fn a_blocked_step_is_unblocked_over_the_host_command(
         person: Some("ana".to_string()),
     };
     let answer = client_cx
-        .update(|cx| crate::wait_command::send(&window, &command, cx))
+        .update(|cx| crate::wait_engine::send(&window, &command, cx))
         .await
         .unwrap();
     assert_eq!(answer, format!("Let the step work#1 of run {run} go on"));
@@ -714,7 +714,7 @@ async fn a_prerequisite_wait_is_answered_over_the_host_command(
     let window = connect(&project, ClientKind::Window, client_cx);
     let refused = client_cx
         .update(|cx| {
-            crate::wait_command::send(
+            crate::wait_engine::send(
                 &window,
                 &WaitCommand::Unblock {
                     run: run.clone(),
@@ -736,7 +736,7 @@ async fn a_prerequisite_wait_is_answered_over_the_host_command(
         person: Some("ana".to_string()),
     };
     let answer = client_cx
-        .update(|cx| crate::wait_command::send(&window, &command, cx))
+        .update(|cx| crate::wait_engine::send(&window, &command, cx))
         .await
         .unwrap();
     assert_eq!(
@@ -827,7 +827,7 @@ async fn a_judge_halt_is_passed_over_the_host_command_only_for_an_attested_perso
 
     let shell = connect(&project, ClientKind::Cli, client_cx);
     let refused = client_cx
-        .update(|cx| crate::wait_command::send(&shell, &command, cx))
+        .update(|cx| crate::wait_engine::send(&shell, &command, cx))
         .await
         .unwrap_err();
     assert!(
@@ -846,10 +846,10 @@ async fn a_judge_halt_is_passed_over_the_host_command_only_for_an_attested_perso
 
     let window = connect(&project, ClientKind::Window, client_cx);
     let answer = client_cx
-        .update(|cx| crate::wait_command::send(&window, &command, cx))
+        .update(|cx| crate::wait_engine::send(&window, &command, cx))
         .await
         .unwrap();
-    assert_eq!(answer, crate::wait_command::passed_text(&run));
+    assert_eq!(answer, crate::wait_engine::passed_text(&run));
     assert_eq!(passes(&run, cx), ["ana"]);
     let state = engine.lifecycle().state(&run).unwrap();
     assert!(state.pre_passed);
@@ -862,7 +862,7 @@ async fn a_judge_halt_is_passed_over_the_host_command_only_for_an_attested_perso
 
     // Passed once: a second pass finds no judge halt.
     let again = client_cx
-        .update(|cx| crate::wait_command::send(&window, &command, cx))
+        .update(|cx| crate::wait_engine::send(&window, &command, cx))
         .await
         .unwrap_err();
     assert!(
@@ -877,12 +877,9 @@ async fn a_judge_halt_is_passed_over_the_host_command_only_for_an_attested_perso
 fn only_a_peer_that_may_attest_a_person_is_believed() {
     let ours = bongos_engine_host::local_identity().unwrap();
     assert!(ours.may_attest_person());
+    assert_eq!(crate::wait_engine::attested_name(Some("ana"), &ours), "ana");
     assert_eq!(
-        crate::wait_command::attested_name(Some("ana"), &ours),
-        "ana"
-    );
-    assert_eq!(
-        crate::wait_command::attested_name(None, &ours),
+        crate::wait_engine::attested_name(None, &ours),
         BY_COMMAND_LINE
     );
 }

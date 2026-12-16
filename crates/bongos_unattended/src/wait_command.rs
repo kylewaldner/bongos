@@ -24,7 +24,6 @@ use workspace::{Toast, Workspace};
 
 use crate::participant::ProbeTarget;
 
-pub(crate) use crate::wait_engine::serving_project;
 pub use crate::wait_engine::{
     BY_COMMAND_LINE, OFF_MESSAGE, WAIT_NAMESPACE, WaitCommand, answer, attested_name,
     explain_reply, pass_judge, passed_text, register_host_command, send, send_judge_pass, unblock,

@@ -19,7 +19,7 @@ use settings::SettingsStore;
 use tempfile::TempDir;
 
 use crate::participant::{ProbeTarget, UnattendedParticipant};
-use crate::wait_command::{OFF_MESSAGE, WAIT_NAMESPACE, WaitCommand, register_host_command, send};
+use crate::wait_engine::{OFF_MESSAGE, WAIT_NAMESPACE, WaitCommand, register_host_command, send};
 use crate::wait_participant_tests::{FakeProbes, enable};
 use crate::{RECHECK_INTERVAL, register_participant};
 
@@ -208,7 +208,7 @@ fn explain_replies_with_the_text_and_the_structure() {
         )],
         ..GraphSnapshot::default()
     };
-    let reply = crate::wait_command::explain_reply(Some(&snapshot), "task:t1", 31_000);
+    let reply = crate::wait_engine::explain_reply(Some(&snapshot), "task:t1", 31_000);
     let message = reply["message"].as_str().unwrap();
     assert!(message.starts_with("Task one\n"), "{message}");
     assert!(message.contains("Ends at: a person"), "{message}");
@@ -220,6 +220,6 @@ fn explain_replies_with_the_text_and_the_structure() {
     assert_eq!(explain["chain"][0]["label"], "Task one");
     assert_eq!(explain["cycle_breakers"], json!([]));
 
-    let off = crate::wait_command::explain_reply(None, "task:t1", 31_000);
+    let off = crate::wait_engine::explain_reply(None, "task:t1", 31_000);
     assert_eq!(off["explain"]["off"], true);
 }

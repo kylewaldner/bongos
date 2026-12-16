@@ -288,7 +288,7 @@ async fn a_decision_reaches_the_file_the_tab_one_notification_and_one_inbox_item
 // the run's only one.
 #[test]
 fn answer_tries_the_question_then_the_blocked_step_with_the_same_text() {
-    use crate::wait_command::WaitCommand;
+    use crate::wait_engine::WaitCommand;
     let [answer, unblock] = answer_commands("run-7", Some("build#1"), "yes", "Ann");
     assert_eq!(
         answer,
