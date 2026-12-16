@@ -29,10 +29,11 @@ use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, 
 use workspace::Workspace;
 use workspace::item::{Item as WorkspaceItem, ItemEvent};
 
-use crate::lanes_sections::{PoolsViewSource, duration_text};
-use crate::queues::state_name;
-use crate::triggers::parse_stamp;
-use crate::{QueuesSettings, queue};
+use crate::queue;
+use bongos_pools::QueuesSettings;
+use bongos_pools::lanes_sections::{PoolsViewSource, duration_text};
+use bongos_pools::queues::state_name;
+use bongos_pools::triggers::parse_stamp;
 
 /// The key context of the view.
 pub const QUEUE_VIEW_CONTEXT: &str = "QueueView";
@@ -73,7 +74,7 @@ pub struct HostQueueSource {
 impl QueueSource for HostQueueSource {
     fn load(&self, queue: &str, cx: &mut App) -> Task<Result<QueueData>> {
         let listing = self.access.extension(
-            crate::host_commands::QUEUE_NAMESPACE,
+            bongos_pools::host_commands::QUEUE_NAMESPACE,
             json!({ "verb": "list", "queue": queue }),
             cx,
         );

@@ -20,15 +20,16 @@ use gpui::{
     Styled as _, TestAppContext, Window, div,
 };
 
-use crate::lanes_sections::{
-    FactsSection, POOLS_CONTEXT, PoolsViewSource, Row, SummaryPart, Target, ViewFacts,
-    duration_text, guard_text, hook_summary, pool_rows, pool_summary, queue_rows, queue_summary,
-    trigger_rows, trigger_summary,
+use crate::lanes_sections::{FactsSection, target_command};
+use bongos_pools::Zone;
+use bongos_pools::lanes_sections::{
+    POOLS_CONTEXT, PoolsViewSource, Row, SummaryPart, Target, ViewFacts, duration_text, guard_text,
+    hook_summary, pool_rows, pool_summary, queue_rows, queue_summary, trigger_rows,
+    trigger_summary,
 };
-use crate::machine_store::{MachineFile, PoolMeta};
-use crate::trigger_scheduler::Zone;
-use crate::triggers::{FiringResult, TriggerRecord};
-use crate::{Declaration, DefinitionTexts, ProjectRef};
+use bongos_pools::triggers::{FiringResult, TriggerRecord};
+use bongos_pools::{Declaration, DefinitionTexts, ProjectRef};
+use bongos_pools::{MachineFile, PoolMeta};
 
 pub(crate) fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
@@ -604,10 +605,13 @@ fn need_modes_show_in_the_summary() {
         count: Some(2),
     };
     assert_eq!(
-        crate::lanes_sections::need_text(&exclusive),
+        bongos_pools::lanes_sections::need_text(&exclusive),
         "gpu x2 exclusive"
     );
-    assert_eq!(crate::lanes_sections::need_text(&need("jobs")), "jobs");
+    assert_eq!(
+        bongos_pools::lanes_sections::need_text(&need("jobs")),
+        "jobs"
+    );
 }
 
 #[gpui::test]

@@ -30,7 +30,7 @@ use bongos_lanes_model::{LaneId, LaneState};
 use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
 use bongos_project_repo::{ProjectRepo, RepoEvent, StateEvent, StateWriter};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use futures::future::LocalBoxFuture;
 use futures::{FutureExt as _, Stream, StreamExt as _};

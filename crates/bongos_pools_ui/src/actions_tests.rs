@@ -22,21 +22,22 @@ use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::actions::{LastChoices, LastPrompt, LastToast};
-use crate::broker_tests::{START, World, ask, lease, need, pool, watch};
 use crate::lanes_sections_tests::{
     LANES, QUEUES, TRIGGERS, at, facts, item, jobs_facts, now, texts,
 };
 use crate::queue_view::{QueueData, QueueLine, queue_lines};
-use crate::shows::{
+use crate::{
+    ActionsClock, OFF_MESSAGE, PoolsToast, RELEASE_CHOICES, action_types, hook, init_palette,
+    pool as pool_actions, queue, trigger,
+};
+use bongos_pools::PoolsSettings;
+use bongos_pools::store_test_support::host;
+use bongos_pools::test_support::{START, World, ask, lease, need, pool, watch};
+use bongos_pools::test_support::{project_with, use_pools_settings};
+use bongos_pools::triggers::{FiringKind, FiringResult, HistoryEntry, TriggerRecord};
+use bongos_pools::{
     HoldFacts, effective_lines, holds_of, hook_show_text, next_slots, pools_dump_text,
     release_question, trigger_show_text,
-};
-use crate::store_test_support::host;
-use crate::trigger_scheduler_tests::{project_with, use_pools_settings};
-use crate::triggers::{FiringKind, FiringResult, HistoryEntry, TriggerRecord};
-use crate::{
-    ActionsClock, OFF_MESSAGE, PoolsSettings, PoolsToast, RELEASE_CHOICES, Registration,
-    action_types, hook, init_palette, pool as pool_actions, queue, trigger,
 };
 
 const NAMES: &[&str] = &[
@@ -194,16 +195,13 @@ async fn pool_release_asks_and_then_frees_the_next_waiter(cx: &mut TestAppContex
     world.advance(cx, Duration::from_secs(90));
 
     let (_workspace, cx) = pools_window(cx, &repo, root.path()).await;
-    let checks = crate::PoolsForChecks::new();
+    let checks = bongos_pools::PoolsForChecks::new();
     checks.insert(a.broker.clone());
     let started = at("2023-11-14T22:13:20Z");
     assert_eq!(started.timestamp_millis(), START as i64);
     cx.update(|_, cx| {
-        crate::host_commands::register(cx);
-        cx.set_global(Registration {
-            checks: Some(checks),
-            ..Default::default()
-        });
+        bongos_pools::host_commands::register(cx);
+        bongos_pools::set_pools_for_checks_for_test(checks, cx);
         EngineAccesses::set("p", EngineAccess::Local(repo.clone()), cx);
         let later = started + chrono::Duration::seconds(90);
         cx.set_global(ActionsClock(Rc::new(move || later)));
@@ -481,7 +479,7 @@ fn hook_show_lists_each_lane_kinds_hooks_with_the_last_run_and_the_output_tail()
     let records = BTreeMap::from([
         (
             "build-1/before_job".to_string(),
-            crate::hooks::HookRecord {
+            bongos_pools::hooks::HookRecord {
                 started: "2026-03-01T09:59:50Z".to_string(),
                 ended: "2026-03-01T09:59:55Z".to_string(),
                 exit: Some(3),
@@ -491,7 +489,7 @@ fn hook_show_lists_each_lane_kinds_hooks_with_the_last_run_and_the_output_tail()
         ),
         (
             "docs-1/before_job".to_string(),
-            crate::hooks::HookRecord {
+            bongos_pools::hooks::HookRecord {
                 started: "2026-03-01T09:00:00Z".to_string(),
                 ended: "2026-03-01T09:00:01Z".to_string(),
                 exit: Some(0),

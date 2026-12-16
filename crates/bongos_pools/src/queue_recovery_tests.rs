@@ -22,7 +22,7 @@ use bongos_project_repo::{
     StateWriter,
 };
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::RunStatus;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
