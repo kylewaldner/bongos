@@ -32,7 +32,6 @@ use bongos_unattended::UnattendedRunsSettings;
 use bongos_unattended::mounts::{MountCheck, SystemMounts, expected_present};
 use bongos_workflow::process::{ProcessRecord, record_alive};
 use fs::{Fs, RealFs};
-use release_channel::{AppCommitSha, AppVersion};
 use settings::Settings;
 use util::rotating_log::RotatingLogFile;
 
@@ -147,13 +146,7 @@ pub fn run(project_id: String) -> ! {
     if !file_errors.is_empty() {
         fail(1, format!("cannot create directories: {file_errors:?}"));
     }
-    let app_commit_sha =
-        option_env!("ZED_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));
-    let app_version = AppVersion::load(
-        bongos_version::COMMITTED,
-        option_env!("ZED_BUILD_ID"),
-        app_commit_sha,
-    );
+    let app_version = crate::engine_host::process_version();
     let version = format!(
         "{}.{}.{}",
         app_version.major, app_version.minor, app_version.patch
