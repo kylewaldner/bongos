@@ -19,7 +19,9 @@ use anyhow::Result;
 use bongos_approvals_model::{
     ApprovalGrant, ApprovalSigner as _, AuthorKind, GrantScope, SignError, SignedGrant,
 };
-use bongos_project_repo::{APPROVAL_GRANTS_NAMESPACE, ProjectRepo, RepoCommand};
+use bongos_project_repo::{
+    APPROVAL_GRANTS_NAMESPACE, APPROVALS_DEFERRED, ProjectRepo, RepoCommand,
+};
 use bongos_work_model::PersonAtKeyboard;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use futures::FutureExt as _;
@@ -60,6 +62,12 @@ impl Clock for SystemClock {
 pub trait GrantHost: Send + Sync {
     /// Sends one `AddGrant` or `RevokeGrant`; `now` is the clock's now.
     fn send(&self, command: RepoCommand, now: DateTime<Utc>) -> BoxFuture<'static, Result<()>>;
+
+    /// Whether approvals are given on this engine; while they are not (the project's authority
+    /// gives them in a verified window elsewhere) no grant is signed or sent.
+    fn approvals_here(&self) -> bool {
+        true
+    }
 }
 
 impl GrantHost for ProjectRepo {
@@ -75,6 +83,10 @@ impl GrantHost for ProjectRepo {
             }
         }
         .boxed()
+    }
+
+    fn approvals_here(&self) -> bool {
+        ProjectRepo::approvals_here(self)
     }
 }
 
@@ -153,6 +165,9 @@ pub enum GrantError {
     Sign(String),
     #[error("the host did not take the grant: {0}")]
     Send(String),
+    /// The project's authority gives approvals elsewhere.
+    #[error("{APPROVALS_DEFERRED}")]
+    Deferred,
 }
 
 impl From<TrustError> for GrantError {
@@ -167,7 +182,8 @@ impl From<TrustError> for GrantError {
 /// `project: grant approval`: signs the grant `request` asks for with the key of its approver in
 /// `store`, dated at `clock`'s now, and sends it as one `AddGrant`. Refused outside a window; with
 /// no key for the approver it offers pairing and signs and sends nothing. A failed send is
-/// returned and nothing is kept.
+/// returned and nothing is kept. While the project's authority gives approvals elsewhere it is
+/// refused ([`GrantError::Deferred`]) before anything is signed or sent.
 pub async fn grant_approval(
     _person: PersonAtKeyboard,
     kind: ProcessKind,
@@ -179,6 +195,9 @@ pub async fn grant_approval(
 ) -> Result<SignedGrant, GrantError> {
     if kind != ProcessKind::Window {
         return Err(GrantError::NotAWindow);
+    }
+    if !host.approvals_here() {
+        return Err(GrantError::Deferred);
     }
     if matches!(&request.scope, GrantScope::Changes(changes) if changes.is_empty()) {
         return Err(GrantError::EmptyScope);

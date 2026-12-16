@@ -562,3 +562,78 @@ async fn open_file_opens_a_read_only_editor_tab(cx: &mut TestAppContext) {
         "the file is unchanged"
     );
 }
+
+#[gpui::test]
+async fn a_machine_only_item_says_so_under_a_remote_authority_and_nothing_is_added_under_local(
+    cx: &mut TestAppContext,
+) {
+    let (env, mut win) = setup(cx).await;
+    let mut local = item("log of this machine");
+    local.source = "agent/log".to_string();
+    local.created = fixed_now() - Duration::minutes(1);
+    local.target = Some("/home/me/build.log".to_string());
+    maildir::deliver(&env.root, &local).unwrap();
+    deliver(&env, "shared", 2);
+    env.wait_unread(cx, 2).await;
+    let view = open_view(&mut win);
+
+    let notes = |win: &Win, view: &Entity<InboxView>| {
+        view.read_with(&win.cx, |view, _| {
+            let rows = view.rows();
+            (
+                view.source_note().map(str::to_string),
+                (0..rows.len())
+                    .map(|index| (rows[index].summary.clone(), view.row_note(index)))
+                    .collect::<Vec<_>>(),
+            )
+        })
+    };
+    // Local authority: no line and no note on any row.
+    let (line, rows) = notes(&win, &view);
+    assert_eq!(line, None);
+    assert!(rows.iter().all(|(_, note)| note.is_none()), "{rows:?}");
+
+    // Remote authority: the machine-only item says so, the shared one does not.
+    view.update(&mut win.cx, |view, cx| {
+        view.set_source_note(Some("remote, 3m ago".to_string()), cx)
+    });
+    let (line, rows) = notes(&win, &view);
+    assert_eq!(line.as_deref(), Some("remote, 3m ago"));
+    assert_eq!(
+        rows,
+        [
+            ("log of this machine".to_string(), Some("this machine only")),
+            ("shared".to_string(), None)
+        ]
+    );
+}
+
+#[gpui::test]
+async fn the_view_reads_its_source_note_from_the_app_at_the_inbox_clock(cx: &mut TestAppContext) {
+    let (_env, mut win) = setup(cx).await;
+    let view = open_view(&mut win);
+    let note = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    win.cx.update(|_, cx| {
+        let note = note.clone();
+        set_source_note_source(
+            move |now, _| {
+                note.borrow()
+                    .as_ref()
+                    .map(|text| format!("{text} at {now}"))
+            },
+            cx,
+        );
+    });
+    let read =
+        |win: &mut Win| view.read_with(&win.cx, |view, _| view.source_note().map(str::to_string));
+
+    // Local authority: the source answers nothing.
+    view.update(&mut win.cx, |view, cx| view.rebuild(cx));
+    assert_eq!(read(&mut win), None);
+
+    // Remote authority: the line carries the unix time of the inbox clock, the fixed one.
+    *note.borrow_mut() = Some("remote".to_string());
+    view.update(&mut win.cx, |view, cx| view.rebuild(cx));
+    let at = fixed_now().timestamp();
+    assert_eq!(read(&mut win), Some(format!("remote at {at}")));
+}

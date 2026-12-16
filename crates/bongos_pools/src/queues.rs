@@ -61,9 +61,10 @@ use bongos_project_repo_model::checks::compile_secret_patterns;
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::record::{EndState, Lifecycle};
 use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
-use gpui::App;
+use gpui::{App, Global};
 
 use crate::lanes::{ArrivedCheck, ArrivedFirst};
+use crate::remote_queues::RemoteQueueStore;
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
 pub const QUEUE_WORK: &str = "queue";
@@ -172,13 +173,13 @@ fn put_item(tx: &mut StateTx, item: &Item) -> Result<()> {
 
 /// Reopens in `tx`, with no attempt, every item that trigger `trigger` claimed for run `run`:
 /// a firing whose reserved run never started gives its item back as a claim of a lane that never
-/// started its job does. Returns their sequence numbers; an item no longer claimed by that run is
+/// started its job does. Returns the items reopened; an item no longer claimed by that run is
 /// left alone.
 pub(crate) fn reopen_trigger_claims(
     tx: &mut StateTx,
     trigger: &str,
     run: &str,
-) -> Result<Vec<u64>> {
+) -> Result<Vec<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
     let mut reopened = Vec::new();
     for mut item in items {
@@ -192,7 +193,7 @@ pub(crate) fn reopen_trigger_claims(
         item.state = ItemState::Open;
         item.claim = None;
         put_item(tx, &item)?;
-        reopened.push(item.seq);
+        reopened.push(item);
     }
     Ok(reopened)
 }
@@ -238,6 +239,110 @@ pub(crate) fn claim_for_trigger(
         queue.name
     );
     Ok(Some(item))
+}
+
+/// [`claim_for_trigger`] under a remote authority, its first half: the oldest eligible item of
+/// `queue` is taken on the remote for this engine (so no other engine, lane or trigger takes it),
+/// with the store `writer` writes read for the eligibility. An item whose local copy has a
+/// refused start is skipped, as a pull skips it. The swap is a network write, so this runs before
+/// the claim's transaction, never inside it; [`keep_remote_trigger_claim`] then writes the claimed
+/// copy in that transaction, and a taken item the transaction does not keep is given back with
+/// [`give_back_remote_take`].
+///
+/// The swap is still awaited on the calling thread: the firing's claim is synchronous.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take_remote_for_trigger(
+    writer: &StateWriter,
+    store: &RemoteQueueStore,
+    queue: &QueueDecl,
+    queues: &[QueueDecl],
+    master: &bongos_project_repo_model::DefinitionTree,
+    trigger: &str,
+    run: &str,
+) -> Result<Option<Item>> {
+    let (refused, claimed) = writer.read(|read| {
+        let kv = read.kv(QUEUES_NAMESPACE);
+        let refused: BTreeSet<String> = read_items(&kv, &queue.name)?
+            .into_iter()
+            .filter(|item| item.refused.is_some())
+            .map(|item| item.id)
+            .collect();
+        let claimed: BTreeSet<String> = claimed_tasks(&read_all_items(&kv)?, queues)
+            .into_keys()
+            .collect();
+        Ok((refused, claimed))
+    })?;
+    let taken = futures::executor::block_on(store.take_where(
+        &queue.name,
+        ClaimBy::Trigger(trigger.to_string()),
+        run,
+        |item| {
+            !refused.contains(&item.id)
+                && match item.task(queue) {
+                    None => true,
+                    Some(task) => master.task(task).is_some() && !claimed.contains(task),
+                }
+        },
+    ))?;
+    if let Some(item) = &taken {
+        log::info!(
+            "queues: trigger {trigger} takes item {} of {} on the remote",
+            item.seq,
+            queue.name
+        );
+    }
+    Ok(taken)
+}
+
+/// Writes in `tx` the claimed copy of `item`, which [`take_remote_for_trigger`] took on the
+/// remote: its settling stays local until [`settle_remote_copy`] settles it on the remote.
+pub(crate) fn keep_remote_trigger_claim(tx: &mut StateTx, item: &Item) -> Result<()> {
+    put_item(tx, item)
+}
+
+/// Gives back on the remote `item`, which [`take_remote_for_trigger`] took for a claim that was
+/// not recorded: it is open again with no holder, for any engine to take. A remote that cannot be
+/// written is logged.
+pub(crate) fn give_back_remote_take(store: &RemoteQueueStore, item: &Item) {
+    let open = Item {
+        state: ItemState::Open,
+        claim: None,
+        ..item.clone()
+    };
+    if let Err(error) = futures::executor::block_on(store.settle(&open)) {
+        log::error!(
+            "queues: giving back item {} of {} on the remote: {error:#}",
+            item.seq,
+            item.queue
+        );
+    }
+}
+
+/// Under a remote authority (`store`), settles on the remote the item whose local copy `item`
+/// was just settled ([`RemoteQueueStore::settle`]); nothing without a store or an item. A remote
+/// that cannot be written is logged: the copy is settled all the same.
+pub(crate) async fn settle_remote_copy(store: Option<&RemoteQueueStore>, item: Option<&Item>) {
+    let (Some(store), Some(item)) = (store, item) else {
+        return;
+    };
+    if let Err(error) = store.settle(item).await {
+        log::error!(
+            "queues: settling item {} of {} on the remote: {error:#}",
+            item.seq,
+            item.queue
+        );
+    }
+}
+
+/// [`settle_remote_copy`] of each of `items`, from synchronous code: each swap is awaited here,
+/// so a reopened item is takeable on the remote before the next evaluation.
+pub(crate) fn settle_remote_copies(store: Option<&RemoteQueueStore>, items: &[Item]) {
+    if store.is_none() {
+        return;
+    }
+    for item in items {
+        futures::executor::block_on(settle_remote_copy(store, Some(item)));
+    }
 }
 
 /// How the run of an item a trigger claimed changed, for [`settle_trigger_claim`].
@@ -372,8 +477,8 @@ pub(crate) fn trigger_claim_runs(read: &StateRead) -> Result<Vec<String>> {
 /// Reopens in `tx` the item `item` (its id) that a trigger claimed for run `run`, whose start was
 /// refused for `reason`: no attempt, the claim cleared and `refused` set, so no consumer or pull
 /// takes it again until something [`clear_refused`] names changes (a new verified commit, a run of
-/// `workflow` ending, a requeue, a pulling lane leaving `Waiting`). Whether it was reopened; an
-/// item no longer claimed by that run is left alone.
+/// `workflow` ending, a requeue, a pulling lane leaving `Waiting`). The item reopened; `None` for
+/// an item no longer claimed by that run, which is left alone.
 pub(crate) fn refuse_trigger_claim(
     tx: &mut StateTx,
     item: &str,
@@ -381,7 +486,7 @@ pub(crate) fn refuse_trigger_claim(
     reason: &str,
     workflow: Option<String>,
     now: &str,
-) -> Result<bool> {
+) -> Result<Option<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
     let Some(mut item) = items.into_iter().find(|candidate| {
         candidate.id == item
@@ -391,7 +496,7 @@ pub(crate) fn refuse_trigger_claim(
                 .as_ref()
                 .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
     }) else {
-        return Ok(false);
+        return Ok(None);
     };
     item.state = ItemState::Open;
     item.claim = None;
@@ -406,7 +511,7 @@ pub(crate) fn refuse_trigger_claim(
         item.seq,
         item.queue
     );
-    Ok(true)
+    Ok(Some(item))
 }
 
 /// The `ended.why` of an item a trigger's firing that reserved `run` consumed with no run of its
@@ -418,13 +523,13 @@ fn consumed_why(run: &str) -> String {
 
 /// Ends in `tx`, as `Done`, the item `item` (its id) that a trigger claimed for run `run`, when
 /// the firing did its action with no run (a `push` or `dispatcher` action): that action consumed
-/// it. Whether it was ended; an item no longer claimed by that run is left alone.
+/// it. The item ended; `None` for an item no longer claimed by that run, which is left alone.
 pub(crate) fn consume_trigger_claim(
     tx: &mut StateTx,
     item: &str,
     run: &str,
     now: &str,
-) -> Result<bool> {
+) -> Result<Option<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
     let Some(mut item) = items.into_iter().find(|candidate| {
         candidate.id == item
@@ -434,7 +539,7 @@ pub(crate) fn consume_trigger_claim(
                 .as_ref()
                 .is_some_and(|claim| claim.run == run && matches!(claim.by, ClaimBy::Trigger(_)))
     }) else {
-        return Ok(false);
+        return Ok(None);
     };
     let by = match item.claim.as_ref().map(|claim| &claim.by) {
         Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
@@ -454,7 +559,7 @@ pub(crate) fn consume_trigger_claim(
         item.queue,
         short_run(run)
     );
-    Ok(true)
+    Ok(Some(item))
 }
 
 /// Reopens in `tx`, with `refused` set for `reason` and no attempt, the item that trigger
@@ -735,14 +840,82 @@ pub struct QueuesParts {
     pub now: Clock,
 }
 
+/// The remote queue stores of the projects whose authority is remote, by project. A project
+/// with no entry keeps its queues in its own store. Clones share the entries.
+#[derive(Clone, Default)]
+pub struct RemoteQueues(Arc<Mutex<BTreeMap<String, Arc<RemoteQueueStore>>>>);
+
+impl Global for RemoteQueues {}
+
+impl RemoteQueues {
+    /// From now on `project`'s queues are `store`'s, or its own store's again with `None`.
+    pub fn set(&self, project: &str, store: Option<Arc<RemoteQueueStore>>) {
+        let mut stores = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match store {
+            Some(store) => {
+                stores.insert(project.to_string(), store);
+            }
+            None => {
+                stores.remove(project);
+            }
+        }
+    }
+
+    pub fn get(&self, project: &str) -> Option<Arc<RemoteQueueStore>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(project)
+            .cloned()
+    }
+}
+
 /// The queues of one project this process is the writer of.
 pub struct Queues {
     parts: QueuesParts,
+    remote: Option<Arc<RemoteQueueStore>>,
 }
 
 impl Queues {
     pub fn new(parts: QueuesParts) -> Queues {
-        Queues { parts }
+        Queues {
+            parts,
+            remote: None,
+        }
+    }
+
+    /// Queues whose pushes go to `remote` (see [`Queues::push_shared`]) when it is given.
+    pub fn with_remote(mut self, remote: Option<Arc<RemoteQueueStore>>) -> Queues {
+        self.remote = remote;
+        self
+    }
+
+    /// [`Queues::push`] on a project whose queues are on the remote authority: the checks are the
+    /// same, and the item lands in the remote queue, never in this process's store.
+    pub async fn push_shared(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        by: &str,
+    ) -> Result<Item, PushRefused> {
+        let Some(remote) = &self.remote else {
+            return self.push(queue, fields, unattended, by);
+        };
+        self.check_push(queue, &fields)?;
+        let item = remote
+            .enqueue_with(queue, &bongos_work_model::new_id(), fields, unattended, by)
+            .await
+            .map_err(|error| PushRefused::Store(format!("{error:#}")))?;
+        log::info!(
+            "queues: {by} pushed item {} onto {queue} of {} on the remote",
+            item.seq,
+            self.parts.project
+        );
+        Ok(item)
     }
 
     /// Pushes an item with `fields` (by name, as text) onto `queue`, by `by`; see the module
@@ -962,6 +1135,8 @@ pub struct QueuePulls {
     /// Each project's lane table, as its last pick gave it: the lanes an exhausted item of a
     /// `stop` queue stops are those whose kind pulls from it.
     tables: Mutex<BTreeMap<String, Arc<LaneTable>>>,
+    /// The projects whose items are taken from the remote authority's queues.
+    remotes: RemoteQueues,
 }
 
 /// The `queues` settings the settling of a job end reads.
@@ -990,7 +1165,14 @@ impl QueuePulls {
             claims: None,
             limits: Mutex::new(QueueLimits::default()),
             tables: Mutex::new(BTreeMap::new()),
+            remotes: RemoteQueues::default(),
         }
+    }
+
+    /// Takes the items of the projects in `remotes` from their remote queues.
+    pub fn with_remotes(mut self, remotes: RemoteQueues) -> QueuePulls {
+        self.remotes = remotes;
+        self
     }
 
     pub fn limits(&self) -> QueueLimits {
@@ -1174,10 +1356,15 @@ impl QueuePulls {
         queue: &QueueDecl,
         queues: &[QueueDecl],
     ) -> Result<Option<Assignment>> {
+        let remote = self.remotes.get(&context.project);
         let read = tx.as_read();
         let kv = read.kv(QUEUES_NAMESPACE);
-        let items = read_items(&kv, &queue.name)?;
-        if !items.iter().any(Item::is_takeable) {
+        // Under a remote authority the items are not in this store: the take below reads them.
+        let items = match remote {
+            Some(_) => Vec::new(),
+            None => read_items(&kv, &queue.name)?,
+        };
+        if remote.is_none() && !items.iter().any(Item::is_takeable) {
             return Ok(None);
         }
         if let Err(reason) = instance_room(tx, &entry.workflow) {
@@ -1198,7 +1385,20 @@ impl QueuePulls {
             })
             .collect();
         let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
+        // Under a remote authority a refused start stays on this engine's copy of the item
+        // ([`RemoteQueueStore::settle`]): the item is skipped here while its copy is refused.
+        let refused: BTreeSet<String> = match remote {
+            Some(_) => read_items(&kv, &queue.name)?
+                .into_iter()
+                .filter(|item| item.refused.is_some())
+                .map(|item| item.id)
+                .collect(),
+            None => BTreeSet::new(),
+        };
         let mut eligible = |item: &Item| -> bool {
+            if refused.contains(&item.id) {
+                return false;
+            }
             let Some(task) = item.task(queue) else {
                 return true;
             };
@@ -1209,17 +1409,39 @@ impl QueuePulls {
                 && !claimed.contains_key(task)
                 && task_active_run(task).is_none()
         };
-        let Some(item) = oldest_takeable(&items, &mut eligible) else {
-            return Ok(None);
-        };
-        let mut claimed_item = item.clone();
         let run = bongos_work_model::new_id();
-        claimed_item.state = ItemState::Claimed;
-        claimed_item.claim = Some(Claim {
-            by: ClaimBy::Lane(lane.to_string()),
-            run: run.clone(),
-            since: (self.now)(),
-        });
+        let claimed_item = match &remote {
+            None => {
+                let Some(item) = oldest_takeable(&items, &mut eligible) else {
+                    return Ok(None);
+                };
+                let mut claimed_item = item.clone();
+                claimed_item.state = ItemState::Claimed;
+                claimed_item.claim = Some(Claim {
+                    by: ClaimBy::Lane(lane.to_string()),
+                    run: run.clone(),
+                    since: (self.now)(),
+                });
+                claimed_item
+            }
+            // The pick is one synchronous transaction of the lanes, so the swap that takes the
+            // item is still awaited here, inside it: moving it out needs the lanes' pick to
+            // take its extensions' remote steps before its transaction. A trigger's claim does
+            // its swap before its transaction. The copy written below keeps the item's settling
+            // local.
+            Some(store) => {
+                let taken = futures::executor::block_on(store.take_where(
+                    &queue.name,
+                    ClaimBy::Lane(lane.to_string()),
+                    &run,
+                    &mut eligible,
+                ))?;
+                let Some(taken) = taken else {
+                    return Ok(None);
+                };
+                taken
+            }
+        };
         let task = claimed_item.task(queue).map(TaskId::new);
         // A job with no task has no task branch: it runs on a run branch of the entry's
         // repository from its base, merged into its `merge_into` at success.
@@ -1367,6 +1589,7 @@ impl QueuePulls {
             }
         };
         put_item(tx, &item)?;
+        self.settle_remote(transaction_project().as_deref(), &item);
         log::info!(
             "queues: item {} of {} is {:?} after run {short} ({change:?})",
             item.seq,
@@ -1374,6 +1597,24 @@ impl QueuePulls {
             item.state
         );
         Ok(after)
+    }
+
+    /// Under a remote authority, settles on the remote the item whose copy `item` this engine has
+    /// just settled ([`RemoteQueueStore::settle`]). A remote that cannot be written is logged:
+    /// the copy is settled all the same. Called after the transaction by a reconcile and a
+    /// cancel; a job's change still calls it inside the lanes' transaction, as the next pick
+    /// (in the same turn) takes the reopened item again.
+    fn settle_remote(&self, project: Option<&str>, item: &Item) {
+        let Some(store) = project.and_then(|project| self.remotes.get(project)) else {
+            return;
+        };
+        if let Err(error) = futures::executor::block_on(store.settle(item)) {
+            log::error!(
+                "queues: settling item {} of {} on the remote: {error:#}",
+                item.seq,
+                item.queue
+            );
+        }
     }
 }
 
@@ -1443,7 +1684,9 @@ impl QueuePulls {
             return Ok(reconciled);
         }
         let now = (self.now)();
+        let mut settled = Vec::new();
         writer.transact(|tx| {
+            settled.clear();
             let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
             for (id, run, end) in &ends {
                 let Some(mut item) = items
@@ -1502,12 +1745,18 @@ impl QueuePulls {
                     item.queue,
                     item.state
                 );
+                settled.push(item);
             }
             if marked {
                 tx.kv(QUEUES_NAMESPACE).delete(RECONCILE_KEY)?;
             }
             Ok(())
         })?;
+        // Under a remote authority each item settled here is settled on the remote too, so an
+        // item whose run ended while nothing watched it is not held there for good.
+        for item in &settled {
+            self.settle_remote(Some(project), item);
+        }
         Ok(reconciled)
     }
 
@@ -1526,7 +1775,7 @@ impl QueuePulls {
     ) -> Result<Option<Item>> {
         let now = (self.now)();
         let end = TriggerRunEnd::Cancelled { failure };
-        writer.transact(|tx| {
+        let settled = writer.transact(|tx| {
             settle_unheld_lane_claim(
                 tx,
                 run,
@@ -1535,7 +1784,11 @@ impl QueuePulls {
                 |queue| self.max_attempts(Some(project), queue),
                 &now,
             )
-        })
+        })?;
+        if let Some(item) = &settled {
+            self.settle_remote(Some(project), item);
+        }
+        Ok(settled)
     }
 
     /// How the claim of `item` on `run` settles, from the run's record; a failed run is closed

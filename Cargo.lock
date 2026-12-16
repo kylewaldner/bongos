@@ -1986,6 +1986,7 @@ dependencies = [
  "audio",
  "bongos_app",
  "bongos_approvals",
+ "bongos_authority",
  "bongos_avy",
  "bongos_buffers",
  "bongos_builder",
@@ -2228,6 +2229,31 @@ dependencies = [
  "futures 0.3.32",
  "ring",
  "thiserror 2.0.17",
+]
+
+[[package]]
+name = "bongos_authority"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_approvals_model",
+ "bongos_lanes_model",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_work_model",
+ "bongos_workflow_model",
+ "chrono",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "toml 0.8.23",
+ "util",
+ "uuid",
 ]
 
 [[package]]
@@ -2708,8 +2734,11 @@ name = "bongos_inbox"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_authority",
  "bongos_inbox_model",
  "bongos_minibuffer",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
  "bongos_work_model",
  "chrono",
  "command_palette_hooks",
@@ -2726,6 +2755,7 @@ dependencies = [
  "project",
  "settings",
  "tempfile",
+ "toml 0.8.23",
  "ui",
  "util",
  "workspace",
@@ -2739,7 +2769,9 @@ dependencies = [
  "chrono",
  "libc",
  "log",
+ "serde",
  "tempfile",
+ "toml 0.8.23",
  "uuid",
 ]
 
@@ -2864,6 +2896,7 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "parking_lot",
  "project",
  "release_channel",
  "semver",
@@ -4048,6 +4081,8 @@ dependencies = [
  "anyhow",
  "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_authority",
+ "bongos_emacs",
  "bongos_minibuffer",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -4055,6 +4090,7 @@ dependencies = [
  "bongos_wait_graph",
  "bongos_wait_graph_model",
  "bongos_work_model",
+ "bongos_workflow_model",
  "chrono",
  "command_palette_hooks",
  "db",

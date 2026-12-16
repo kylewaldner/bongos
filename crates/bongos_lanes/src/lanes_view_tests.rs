@@ -220,6 +220,7 @@ fn status_with_pool_wait() -> LanesStatus {
         asked: None,
         job: None,
         jobs_done: 0,
+        runs_on: None,
     };
     waiting.asked = Some("approve the merge of Usage events".to_string());
     LanesStatus {
@@ -315,6 +316,7 @@ fn the_rows_have_a_header_idle_reason_and_a_needs_you_listing() {
             asked: None,
             job: None,
             jobs_done: 0,
+            runs_on: None,
         });
     }
     let rows = lanes_view_rows(
@@ -684,6 +686,7 @@ fn the_rows_append_the_arrival_to_a_waiting_lane_and_an_idle_lane_and_are_unchan
         asked: None,
         job: None,
         jobs_done: 0,
+        runs_on: None,
     });
     let facts = RowFacts {
         goal: &|_| None,

@@ -345,6 +345,12 @@ pub struct LaneRecord {
     pub stop_requested: Option<StopCause>,
     #[serde(default)]
     pub bound: Option<Bound>,
+    /// Where the lane's jobs run: the engine id that claimed its task on a remote authority, or
+    /// a runner label. `None` (a record written before this field, or a lane whose shared state
+    /// is written in the project's own transaction) runs on this engine; the field is left out
+    /// of a written record then, so such records are written as they always were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<String>,
 }
 
 impl LaneRecord {
@@ -359,6 +365,7 @@ impl LaneRecord {
             pause_requested: false,
             stop_requested: None,
             bound: None,
+            runs_on: None,
         }
     }
 

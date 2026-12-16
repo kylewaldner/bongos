@@ -19,6 +19,17 @@ pub trait StateExporter: Send + Sync + 'static {
 
     /// Replaces the feature's state with the files of a snapshot.
     fn import(&self, tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> Result<()>;
+
+    /// Adds to the feature's state the records of `files` (in the snapshot's layout) it lacks,
+    /// leaving everything it has as it is. An exporter that cannot merge refuses, which is the
+    /// default.
+    fn import_missing(&self, tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> Result<()> {
+        let _ = (tx, files);
+        anyhow::bail!(
+            "the {} state cannot take records without being replaced",
+            self.namespace()
+        )
+    }
 }
 
 /// Reports work running against a project (runs, lanes), which a restore refuses to replace.

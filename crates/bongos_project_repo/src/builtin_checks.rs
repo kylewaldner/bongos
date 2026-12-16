@@ -1,18 +1,20 @@
 //! The facts of a change that the checks read (both trees' files and parsed definitions, the
 //! changed files with their contents, the change summary), and the built-in in-queue checks
-//! 1 to 4 and 6 to 8 run over them. The checks themselves are pure and live in
-//! `bongos_project_repo_model::checks`; this reads git once per tree and feeds them.
+//! 1 to 4 and 6 to 8, and `protected-changes`, run over them. The checks themselves are pure and
+//! live in `bongos_project_repo_model::checks` (and [`crate::protected`]); this reads git once
+//! per tree and feeds them.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
+use bongos_project_repo_model::authority::parse_handoff_trailer;
 use bongos_project_repo_model::checks::{
-    CheckOutcome, FileFacts, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
-    SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, SizeLimits,
-    StagedTodoMove, Stamp, StartedInput, approval_policy_problems, compile_secret_patterns,
-    landing_declaration_problems, no_cycle, no_state, references_in, schema_problems, secrets,
-    size_and_kind, started_unchanged,
+    CheckOutcome, FileFacts, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
+    REFERENCES_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK,
+    SizeLimits, StagedTodoMove, Stamp, StartedInput, approval_policy_problems,
+    compile_secret_patterns, landing_declaration_problems, no_cycle, no_state, references_in,
+    schema_problems, secrets, size_and_kind, started_unchanged,
 };
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR,
@@ -24,6 +26,7 @@ use bongos_project_repo_model::{
 
 use crate::git::{Git, TreeEntry};
 use crate::landing_checks::CheckRegistry;
+use crate::protected::{ProtectedInput, judged_kind, protected_changes};
 use crate::state_ops::StateOp;
 
 /// One tree as the checks read it.
@@ -40,6 +43,14 @@ pub(crate) struct TreeFacts {
 impl TreeFacts {
     pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|entry| entry.path.as_str())
+    }
+
+    /// The text of `project.toml`, when the tree has one.
+    pub(crate) fn project_text(&self) -> Option<String> {
+        self.files
+            .iter()
+            .find(|(path, _)| path.as_str() == PROJECT_FILE)
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
     }
 
     /// The parsed definitions, or empty ones when they do not parse.
@@ -118,6 +129,8 @@ pub(crate) struct ChangeFacts {
     pub(crate) new: TreeFacts,
     pub(crate) changed: Vec<ChangedFile>,
     pub(crate) summary: ChangeSummary,
+    /// The handoff the newest `Bongos-Handoff` trailer of the change's commits names.
+    pub(crate) handoff_trailer: Option<u64>,
 }
 
 impl ChangeFacts {
@@ -182,12 +195,25 @@ impl ChangeFacts {
         let summary = summarize(&master.definitions_or_empty(), &new.definitions_or_empty())
             .with_files(files)
             .with_author(author.clone());
+        // The messages of the change's own commits, newest first, each ended by a NUL.
+        let messages = git
+            .run(
+                repository,
+                &[
+                    "log",
+                    "--format=%B%x00",
+                    &format!("{master_commit}..{treeish}"),
+                ],
+            )
+            .await?;
+        let handoff_trailer = messages.split('\0').find_map(parse_handoff_trailer);
         Ok(Self {
             master_commit: master_commit.to_string(),
             master,
             new,
             changed,
             summary,
+            handoff_trailer,
         })
     }
 
@@ -265,6 +291,8 @@ pub(crate) struct BuiltinInput<'a> {
     pub(crate) staged_moves: &'a [StagedTodoMove],
     pub(crate) size_limits: SizeLimits,
     pub(crate) secret_patterns: &'a [String],
+    /// Whether project authority is on (the `project_authority.enabled` setting).
+    pub(crate) authority_enabled: bool,
 }
 
 /// The paths under `definitions/` check 1 allows besides the known ones: the stamp files of
@@ -408,6 +436,20 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
             ),
             Err(error) => CheckOutcome::no_verdict(error),
         },
+        PROTECTED_CHANGES_CHECK => {
+            let master_project = facts.master.project_text();
+            let new_project = facts.new.project_text();
+            protected_changes(&ProtectedInput {
+                master_project: master_project.as_deref(),
+                new_project: new_project.as_deref(),
+                author: judged_kind(
+                    facts.summary.author.as_ref().map(Author::kind),
+                    input.meta.author.kind(),
+                ),
+                trailer: facts.handoff_trailer,
+                authority_enabled: input.authority_enabled,
+            })
+        }
         other => CheckOutcome::no_verdict(format!("{other} is not a built-in check")),
     }
 }

@@ -1,20 +1,26 @@
 //! Master against the verified commit: what the ref watch and every landing check before they
 //! go on, the recovery of a landing a crash interrupted, the adoption of an approved outside
-//! commit, and the resolution of a split master. `main` only ever fast-forwards: nothing here
-//! moves it backwards, adopts a commit that is not a fast-forward, or resets state.
+//! commit, the adoption of a remote main that is the truth (an authority whose landings go
+//! through its remote), and the resolution of a split master. `main` only ever fast-forwards:
+//! nothing here moves it backwards, adopts a commit that is not a fast-forward, or resets state.
 //!
 //! "Ours" is always a hash the state store recorded (the verified commit, the landing in
 //! flight, a resolution), never a trailer: an outside commit that carries `Bongos-` trailers is
 //! still an outside commit.
 
+use std::collections::{BTreeSet, HashMap};
+
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_project_repo_model::PersonAtKeyboard;
+use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, RecordKey, refs};
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::adoption::{adoption_row, record_adoption};
 use crate::approval::{NEEDS_A_WINDOW, PersonGrant};
+use crate::authority::{AUTHORITY_NAMESPACE, FetchedMain, RemoteMain};
 use crate::changes::ChangeState;
 use crate::create::{MAIN_BRANCH, ProjectRepo};
 use crate::git::{CommitId, Identity, TreeRef};
@@ -37,6 +43,34 @@ pub const NOT_A_LANDING: &str =
 /// Why landings are refused while an outside change waits for approval.
 pub const UNAPPROVED_OUTSIDE_CHANGE: &str =
     "master has an unapproved outside change; approve or reset it";
+
+/// Who holds the landing lock while the remote main is adopted.
+const ADOPTION_HOLDER: &str = "adoption of the remote main";
+/// The name an adoption's marker of a move in flight carries; it is not a change.
+pub(crate) const ADOPTION_IN_FLIGHT: &str = "remote main adoption";
+/// How a landing on a remote main begins its answer while the adoption of the remote main is
+/// held before an `[authority]` change that no handoff ref confirms; the commit follows.
+pub const UNCONFIRMED_AUTHORITY_CHANGE: &str =
+    "the remote main changes [authority] without a handoff ref at";
+
+/// What [`ProjectRepo::adopt_remote_main`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Adoption {
+    /// Main, the verified commit and the remote main already agree (or the remote has no main).
+    Unchanged,
+    /// Local main, the verified commit and the verified definitions moved to `commit`.
+    Adopted { commit: String },
+    /// `commit` changes `[authority]` without a matching handoff ref, so the adoption stopped
+    /// at its parent, `at` (which may be where main already was). Adopting again once the handoff
+    /// ref is recorded goes on past it.
+    Held { at: String, commit: String },
+    /// `main` is not a fast-forward of the verified commit: the remote main, or this machine's
+    /// main. Nothing moved.
+    Rewritten { main: String, verified: String },
+    /// Not adopted now, for `reason` (the landing lock is held, a landing is in flight, master
+    /// is split); a later landing or refresh adopts.
+    Deferred { reason: String },
+}
 
 /// Master was changed outside bongos while `change_id` was landing. The state is at
 /// `verified`; `main` is `main`; before the landing both were `old`.
@@ -186,6 +220,49 @@ pub fn outside_ref(commit: &str) -> String {
     format!("refs/bongos/outside/{commit}")
 }
 
+/// The `[authority]` table of one commit's project file, as far as it reads.
+#[derive(PartialEq)]
+enum AuthorityTable {
+    /// The table; `None` when the file has none (or there is no file).
+    Read(Option<toml::Value>),
+    /// The file does not parse; its bytes.
+    Unreadable(Vec<u8>),
+}
+
+impl AuthorityTable {
+    fn read(bytes: Option<Vec<u8>>) -> Self {
+        let Some(bytes) = bytes else {
+            return AuthorityTable::Read(None);
+        };
+        match std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+        {
+            Some(root) => AuthorityTable::Read(root.get(AUTHORITY_NAMESPACE).cloned()),
+            None => AuthorityTable::Unreadable(bytes),
+        }
+    }
+
+    fn record(&self) -> Option<AuthorityRecord> {
+        match self {
+            AuthorityTable::Read(None) => Some(AuthorityRecord::default()),
+            AuthorityTable::Read(Some(toml::Value::Table(table))) => {
+                AuthorityRecord::from_table(table).ok()
+            }
+            AuthorityTable::Read(Some(_)) | AuthorityTable::Unreadable(_) => None,
+        }
+    }
+
+    /// Whether this table, changed from `old`, names a higher handoff number whose handoff ref
+    /// is among `recorded`.
+    fn confirmed_after(&self, old: &AuthorityTable, recorded: &BTreeSet<u64>) -> bool {
+        match (old.record(), self.record()) {
+            (Some(old), Some(new)) => new.handoff > old.handoff && recorded.contains(&new.handoff),
+            _ => false,
+        }
+    }
+}
+
 fn read_toml<T: for<'de> Deserialize<'de>>(text: Option<String>, what: &str) -> Result<Option<T>> {
     text.map(|text| toml::from_str(&text).with_context(|| format!("reading {what}")))
         .transpose()
@@ -286,6 +363,7 @@ impl ProjectRepo {
             }
         }
         // Before anything landed, master is bongos' first commit.
+        let recorded = self.verified_commit()?.map(|commit| commit.0);
         let verified = self.shown_commit().await?.0;
         if main == verified {
             if self.outside_change()?.is_some()
@@ -316,9 +394,385 @@ impl ProjectRepo {
         };
         if let Ok(writer) = self.writer_or_error() {
             let text = toml::to_string(&outside).context("serializing the outside change")?;
-            writer.transact(|tx| tx.set_meta(OUTSIDE_CHANGE_KEY, &text))?;
+            let written = writer.transact(|tx| {
+                // A verified commit recorded meanwhile (a landing, an adoption, a checkout's
+                // main) decides again: this comparison was made against the old one.
+                if tx.verified_commit()? != recorded {
+                    return Ok(false);
+                }
+                tx.set_meta(OUTSIDE_CHANGE_KEY, &text)?;
+                Ok(true)
+            })?;
+            if !written {
+                return Box::pin(self.check_master_as(holder)).await;
+            }
         }
         Ok(MasterStatus::Outside(outside))
+    }
+
+    /// When the state has no verified commit yet and this machine's `main` names a remote
+    /// authority (not `local`) and passes the deterministic checks, records `main` as the
+    /// verified commit with its definitions, as adding an existing project does. Run before the
+    /// authority is opened: the authority is read from the verified definitions, so an engine
+    /// started from a checkout of such a project (a fresh state) would otherwise open it as
+    /// local, its lanes would refuse for want of a verified commit, and every commit since the
+    /// project's first would read as an outside change. Answers the commit recorded, or `None`
+    /// when one was recorded already, `main` names the local authority (a commit made outside
+    /// landing stays an outside change there), or `main` has problems.
+    pub async fn verify_main_when_unverified(&self) -> Result<Option<String>> {
+        if self.verified_commit()?.is_some() {
+            return Ok(None);
+        }
+        let writer = self.writer_or_error()?;
+        let repository = &self.location.repository;
+        let main = self.git.rev_parse(repository, MAIN_BRANCH).await?;
+        if !self.schema_problems_at(&main).await?.is_empty() {
+            return Ok(None);
+        }
+        let definitions = std::sync::Arc::new(
+            load_definition_tree(
+                &self.git,
+                repository,
+                &TreeRef::Commit(CommitId(main.clone())),
+            )
+            .await?,
+        );
+        if crate::authority::authority_of(&definitions)?.system == LOCAL {
+            return Ok(None);
+        }
+        let recorded = writer.transact(|tx| {
+            // Read again inside the transaction: one recorded meanwhile wins.
+            if tx.verified_commit()?.is_some() {
+                return Ok(false);
+            }
+            tx.set_verified_commit(&main, definitions.clone())?;
+            if tx.meta(OUTSIDE_CHANGE_KEY)?.is_some() {
+                tx.delete_meta(OUTSIDE_CHANGE_KEY)?;
+            }
+            Ok(true)
+        })?;
+        if !recorded {
+            return Ok(None);
+        }
+        self.engine.emit_repo(RepoEvent::VerifiedCommitChanged {
+            commit: main.clone(),
+        });
+        Ok(Some(main))
+    }
+
+    /// Adopts the fetched remote main of an authority whose landings go through its remote (the
+    /// `main` token proves it): the remote main is the truth there, so what other engines landed
+    /// is not an outside change. Local main, the verified commit and the verified definitions
+    /// fast-forward to it in one state transaction (with the marker of a move in flight, so a
+    /// crash before the ref moved is completed like a landing's), and no outside change is
+    /// recorded; one recorded before is cleared.
+    ///
+    /// The new first-parent commits are walked oldest first, and the adoption stops at the
+    /// parent of the first one that changes `[authority]` without the handoff ref of its new,
+    /// higher handoff number (`state/v1/handoff/<n>`, fetched or local). Once that ref is
+    /// recorded, adopting again goes on past it. A change that a later commit of the line
+    /// reverts (a later commit names the authority it replaced again) holds nothing, and a
+    /// confirmed handoff after it is adopted. A remote main that is not a fast-forward of the
+    /// verified commit adopts nothing ([`Adoption::Rewritten`]). Runs under the landing lock; while
+    /// another holds it, nothing is adopted now.
+    pub async fn adopt_remote_main(
+        &self,
+        fetched: &FetchedMain,
+        _main: &RemoteMain,
+    ) -> Result<Adoption> {
+        let Some(remote) = fetched.main.clone() else {
+            return Ok(Adoption::Unchanged);
+        };
+        let writer = self.writer_or_error()?;
+        if let Err(error) = self.take_lock_for(ADOPTION_HOLDER) {
+            return Ok(Adoption::Deferred {
+                reason: format!("{error:#}"),
+            });
+        }
+        let adopted = self.adopt_locked(&writer, &remote).await;
+        self.release_lock(ADOPTION_HOLDER);
+        let (adopted, moved) = adopted?;
+        if let Some(commit) = moved {
+            self.engine
+                .emit_repo(RepoEvent::VerifiedCommitChanged { commit });
+        }
+        Ok(adopted)
+    }
+
+    /// Fetches the remote main of the project's opened authority and adopts it
+    /// ([`Self::adopt_remote_main`]); `None` when changes land through this engine's queue.
+    pub async fn adopt_fetched_remote_main(&self) -> Result<Option<Adoption>> {
+        let Some((remote, token)) = self.remote_landing() else {
+            return Ok(None);
+        };
+        let fetched = remote
+            .fetch(&token)
+            .await
+            .map_err(|error| anyhow!("fetching the remote main: {error}"))?;
+        self.adopt_remote_main(&fetched, &token).await.map(Some)
+    }
+
+    /// [`Self::adopt_remote_main`] under the landing lock: the adoption and, when the verified
+    /// commit moved, the commit it moved to.
+    async fn adopt_locked(
+        &self,
+        writer: &StateWriter,
+        remote: &str,
+    ) -> Result<(Adoption, Option<String>)> {
+        if self.in_flight()?.is_some() && self.split_master()?.is_none() {
+            // A landing (or an adoption) a crash or a failed ref move left is completed first.
+            self.check_master_as(Some(ADOPTION_HOLDER)).await?;
+        }
+        if self.split_master()?.is_some() {
+            return Ok((
+                Adoption::Deferred {
+                    reason: MASTER_IS_SPLIT.to_string(),
+                },
+                None,
+            ));
+        }
+        if self.in_flight()?.is_some() {
+            return Ok((
+                Adoption::Deferred {
+                    reason: "a landing is still in flight".to_string(),
+                },
+                None,
+            ));
+        }
+        let repository = &self.location.repository;
+        let recorded = writer.read(|read| read.verified_commit())?;
+        let verified = self.shown_commit().await?.0;
+        let main = self.git.rev_parse(repository, MAIN_BRANCH).await?;
+        if remote == verified && main == verified {
+            return Ok((Adoption::Unchanged, None));
+        }
+        if !self.reaches(&verified, remote).await? {
+            return Ok((
+                Adoption::Rewritten {
+                    main: remote.to_string(),
+                    verified,
+                },
+                None,
+            ));
+        }
+        // This machine's main is the verified commit, or a commit between it and the remote
+        // main (one a crash or a `git pull` left there).
+        if !self.reaches(&verified, &main).await? || !self.reaches(&main, remote).await? {
+            return Ok((Adoption::Rewritten { main, verified }, None));
+        }
+        let (mut target, held) = self.adoptable_tip(&verified, remote).await?;
+        // A first-parent walk can leave the verified commit's line (through a merge); nothing
+        // past the verified commit is adopted then.
+        if target != verified && !self.reaches(&verified, &target).await? {
+            target = verified.clone();
+        }
+        // Main is never moved backwards: past the held commit already, it stays for the
+        // confirmation.
+        if !self.reaches(&main, &target).await? {
+            target = verified.clone();
+        }
+        let adopted = |at: &str| match &held {
+            Some(commit) => Adoption::Held {
+                at: at.to_string(),
+                commit: commit.clone(),
+            },
+            None => Adoption::Adopted {
+                commit: at.to_string(),
+            },
+        };
+        if target == verified {
+            let adoption = match &held {
+                Some(_) => adopted(&verified),
+                None => Adoption::Unchanged,
+            };
+            return Ok((adoption, None));
+        }
+
+        if target != verified {
+            self.ensure_definitions(writer, &verified).await?;
+        }
+        let definitions = std::sync::Arc::new(
+            load_definition_tree(
+                &self.git,
+                repository,
+                &TreeRef::Commit(CommitId(target.clone())),
+            )
+            .await?,
+        );
+        let in_flight = InFlight {
+            change_id: ADOPTION_IN_FLIGHT.to_string(),
+            commit: target.clone(),
+            old: main.clone(),
+        };
+        let in_flight_text =
+            toml::to_string(&in_flight).context("serializing the adoption in flight")?;
+        writer.transact(|tx| {
+            // Read again inside the transaction: a landing that committed first wins.
+            if tx.verified_commit()? != recorded {
+                bail!("the verified commit moved while the remote main was adopted");
+            }
+            if target != verified {
+                tx.set_verified_commit(&target, definitions.clone())?;
+            }
+            if tx.meta(OUTSIDE_CHANGE_KEY)?.is_some() {
+                tx.delete_meta(OUTSIDE_CHANGE_KEY)?;
+            }
+            if main != target {
+                tx.set_meta(LANDING_IN_FLIGHT_KEY, &in_flight_text)?;
+            }
+            Ok(())
+        })?;
+        let moved = (target != verified).then(|| target.clone());
+        if main != target {
+            match self.move_main(repository, &target, &main).await {
+                RefMove::Moved => self.finish_checkout(writer, &in_flight).await?,
+                // The marker stays: the next `check_master` records the split, or completes
+                // the move.
+                RefMove::Split { main: now, error } => {
+                    bail!("master moved to {now} while the remote main was adopted: {error}")
+                }
+                RefMove::Unknown(error) => {
+                    bail!("moving master to the remote main {target}: {error}")
+                }
+            }
+        }
+        log::info!("adopted the remote main up to {target}");
+        Ok((adopted(&target), moved))
+    }
+
+    /// The last commit of the first-parent line from `verified` (exclusive) to `remote` that
+    /// can be adopted, and the commit that stopped the walk: the first one that changes
+    /// `[authority]` without the handoff ref of its new, higher handoff number, unless a later
+    /// commit of the line names the authority again that the change replaced (a reverted
+    /// change). Each commit is compared with the last confirmed authority, so a confirmed
+    /// handoff after a reverted change is adopted.
+    async fn adoptable_tip(
+        &self,
+        verified: &str,
+        remote: &str,
+    ) -> Result<(String, Option<String>)> {
+        let repository = &self.location.repository;
+        let mut line = self
+            .git
+            .rev_list_first_parent(repository, &format!("{verified}..{remote}"))
+            .await?;
+        line.reverse();
+        let mut commits: Vec<String> = Vec::new();
+        for listed in &line {
+            for commit in std::iter::once(&listed.id).chain(listed.parents.first()) {
+                if !commits.contains(commit) {
+                    commits.push(commit.clone());
+                }
+            }
+        }
+        let objects: Vec<String> = commits
+            .iter()
+            .map(|commit| format!("{commit}:{DEFINITIONS_DIR}/{PROJECT_FILE}"))
+            .collect();
+        let texts = self.git.cat_file_batch(repository, &objects).await?;
+        let tables: HashMap<&str, AuthorityTable> = commits
+            .iter()
+            .zip(texts)
+            .map(|(commit, text)| (commit.as_str(), AuthorityTable::read(text)))
+            .collect();
+        let recorded = self.recorded_handoffs().await?;
+        let mut tip = verified.to_string();
+        // The table of the last confirmed authority, which each commit is compared with.
+        let mut trusted: Option<&AuthorityTable> = None;
+        // The first unconfirmed change away from `trusted` (its parent, then itself), until a
+        // later commit names `trusted` again, which reverts it.
+        let mut pending: Option<(String, String)> = None;
+        for listed in &line {
+            let held = |tip: String, commit: &str| match pending.clone() {
+                Some((parent, commit)) => (parent, Some(commit)),
+                None => (tip, Some(commit.to_string())),
+            };
+            let Some(parent) = listed.parents.first() else {
+                return Ok(held(tip, &listed.id));
+            };
+            let (Some(old), Some(new)) =
+                (tables.get(parent.as_str()), tables.get(listed.id.as_str()))
+            else {
+                return Ok(held(tip, &listed.id));
+            };
+            let base = *trusted.get_or_insert(old);
+            if base == new {
+                pending = None;
+            } else if pending.is_none() {
+                if new.confirmed_after(base, &recorded) {
+                    trusted = Some(new);
+                } else {
+                    pending = Some((parent.clone(), listed.id.clone()));
+                }
+            }
+            tip = listed.id.clone();
+        }
+        Ok(match pending {
+            Some((parent, commit)) => (parent, Some(commit)),
+            None => (tip, None),
+        })
+    }
+
+    /// The handoff numbers `commit` changes `[authority]` from and to (its first parent's, then
+    /// its own); `None` when either table cannot be read. A project without the table names 0.
+    pub async fn authority_handoff_change(&self, commit: &str) -> Result<Option<(u64, u64)>> {
+        let objects = [
+            format!("{commit}^:{DEFINITIONS_DIR}/{PROJECT_FILE}"),
+            format!("{commit}:{DEFINITIONS_DIR}/{PROJECT_FILE}"),
+        ];
+        let mut texts = self
+            .git
+            .cat_file_batch(&self.location.repository, &objects)
+            .await?
+            .into_iter()
+            .map(|text| AuthorityTable::read(text).record());
+        let (Some(Some(old)), Some(Some(new))) = (texts.next(), texts.next()) else {
+            return Ok(None);
+        };
+        Ok(Some((old.handoff, new.handoff)))
+    }
+
+    /// The handoff numbers whose `state/v1/handoff/<n>` ref this repository has, fetched from
+    /// the remote or its own.
+    async fn recorded_handoffs(&self) -> Result<BTreeSet<u64>> {
+        let state = format!("{}state/", refs::PREFIX);
+        let mirrored = format!("{}state/", refs::MIRROR_PREFIX);
+        let listed = self
+            .git
+            .run(
+                &self.location.repository,
+                &["for-each-ref", "--format=%(refname)", &state, &mirrored],
+            )
+            .await?;
+        Ok(listed
+            .lines()
+            .filter_map(|name| {
+                let name = match name.strip_prefix(refs::MIRROR_PREFIX) {
+                    Some(rest) => format!("{}{rest}", refs::PREFIX),
+                    None => name.to_string(),
+                };
+                match RecordKey::parse_ref(&name)? {
+                    RecordKey::Handoff(n) => Some(n),
+                    _ => None,
+                }
+            })
+            .collect())
+    }
+
+    /// Whether `ancestor` is `descendant` or one of its ancestors. Unlike [`Git::is_ancestor`],
+    /// a git failure is an error rather than "no".
+    ///
+    /// [`Git::is_ancestor`]: crate::Git::is_ancestor
+    async fn reaches(&self, ancestor: &str, descendant: &str) -> Result<bool> {
+        let not = format!("^{descendant}");
+        let count = self
+            .git
+            .run(
+                &self.location.repository,
+                &["rev-list", "--count", ancestor, &not, "--"],
+            )
+            .await?;
+        Ok(count.trim() == "0")
     }
 
     /// Run once when the project opens, after the writer and before the loader: empties the

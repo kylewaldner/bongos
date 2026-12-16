@@ -61,6 +61,14 @@ pub(crate) struct TestHost {
     /// An ahead job's landings resolve only when the test sends what they came to.
     pub(crate) landing_gated: Cell<bool>,
     landing_gates: RefCell<Vec<(String, oneshot::Sender<AheadLanding>)>>,
+    /// The project's authority, when a test gives it one.
+    pub(crate) authority: RefCell<Option<crate::remote_claims::LanesAuthority>>,
+    /// The graph is not loaded: every snapshot answers none.
+    pub(crate) no_graph: Cell<bool>,
+    /// Runs once at the next graph snapshot, as another writer of the store would.
+    pub(crate) on_graph: RefCell<Option<Box<dyn FnOnce(&StateWriter)>>>,
+    /// What `now` answers instead of [`SINCE`], when a test moves the clock.
+    pub(crate) now: RefCell<Option<String>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -101,6 +109,14 @@ impl LanesHost for TestHost {
         gpui::Task::ready(self.staleness.borrow().clone())
     }
 
+    fn authority(&self) -> Option<crate::remote_claims::LanesAuthority> {
+        self.authority.borrow().clone()
+    }
+
+    fn claim_waiter(&self, _cx: &App) -> Arc<dyn bongos_project_repo::RetryWaiter> {
+        Arc::new(crate::remote_claims_tests::InstantWaiter::default())
+    }
+
     fn snapshot_after_job(&self, lane: &LaneId, run: &str, status: RunStatus, _cx: &mut App) {
         self.snapshots
             .borrow_mut()
@@ -139,6 +155,13 @@ impl LanesHost for TestHost {
     }
 
     fn graph(&self, _cx: &App) -> Option<PickGraph> {
+        if self.no_graph.get() {
+            return None;
+        }
+        let hook = self.on_graph.borrow_mut().take();
+        if let Some(hook) = hook {
+            hook(&self.writer);
+        }
         let left = self.writes_on_graph.get();
         if left > 0 {
             self.writes_on_graph.set(left - 1);
@@ -161,7 +184,10 @@ impl LanesHost for TestHost {
     }
 
     fn now(&self) -> String {
-        SINCE.to_string()
+        self.now
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| SINCE.to_string())
     }
 
     fn reevaluate_interval(&self, _cx: &App) -> Duration {
@@ -238,7 +264,7 @@ pub(crate) struct FakeEngine {
     pub(crate) unloaded: RefCell<BTreeSet<String>>,
     limits: BTreeMap<String, u32>,
     /// The next job start is refused with this.
-    refuse: RefCell<Option<Refusal>>,
+    pub(crate) refuse: RefCell<Option<Refusal>>,
     observers: RefCell<Vec<Rc<Observer>>>,
     /// Every end of the dispatcher's run.
     ends: RefCell<Vec<(String, RunEnd, String)>>,
@@ -452,6 +478,10 @@ fn harness_of(
         snapshots: RefCell::new(Vec::new()),
         landing_gated: Cell::new(false),
         landing_gates: RefCell::new(Vec::new()),
+        authority: RefCell::new(None),
+        no_graph: Cell::new(false),
+        on_graph: RefCell::new(None),
+        now: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {
@@ -509,13 +539,13 @@ impl Harness {
             .unwrap_or_else(|| panic!("no lane works on {task}"))
     }
 
-    fn set_run(&self, task: &str, status: RunStatus, cx: &mut TestAppContext) {
+    pub(crate) fn set_run(&self, task: &str, status: RunStatus, cx: &mut TestAppContext) {
         let run = self.run_of(task);
         cx.update(|cx| self.engine.set(&run, status, cx));
         cx.run_until_parked();
     }
 
-    fn update_graph(&self, f: impl FnOnce(&mut Vec<PickTask>)) {
+    pub(crate) fn update_graph(&self, f: impl FnOnce(&mut Vec<PickTask>)) {
         let graph = self.host.graph.borrow().clone();
         let top = graph.top().to_vec();
         let mut tasks: Vec<PickTask> = graph.walk().cloned().collect();
@@ -1153,6 +1183,27 @@ async fn an_environment_refusal_leaves_the_lane_waiting(cx: &mut TestAppContext)
     assert_eq!(harness.lane("build", 1).state, LaneState::Running);
 }
 
+// A project held back (restored, or its remote out of reach) leaves the lane waiting, not halted.
+#[gpui::test]
+async fn a_held_project_leaves_the_lane_waiting(cx: &mut TestAppContext) {
+    let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+    *harness.engine.refuse.borrow_mut() = Some(Refusal::new(
+        RefusalKind::Held,
+        "This project is being restored, so no workflow work starts in it.",
+        "Try again when the restore is over.",
+    ));
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Waiting);
+    assert!(matches!(lane.reason, Some(WaitReason::Environment(_))));
+    assert_eq!(
+        harness.state().owners[&TaskId::new("a")].state,
+        OwnerState::Active
+    );
+}
+
 // Any other refusal halts the lane and its task with the refusal's text.
 #[gpui::test]
 async fn another_refusal_halts_the_lane_and_its_task(cx: &mut TestAppContext) {
@@ -1501,7 +1552,7 @@ mod lane_control_tests;
 pub(crate) mod adopt_tests;
 
 #[path = "counts_tests.rs"]
-mod counts_tests;
+pub(crate) mod counts_tests;
 #[path = "job_hooks_tests.rs"]
 mod job_hooks_tests;
 

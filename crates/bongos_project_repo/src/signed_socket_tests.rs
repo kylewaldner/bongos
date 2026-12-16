@@ -13,7 +13,8 @@ use tempfile::TempDir;
 
 use crate::approval::LANDING_GOES_ON;
 use crate::approval_tests::{
-    commit, engine_request, land_now, landing, until_event, waits_for_a_person, waits_for_approval,
+    ApprovalsElsewhere, commit, engine_request, handoff_copy, land_now, landing, until_event,
+    waits_for_a_person, waits_for_approval,
 };
 use crate::host_boundary::RESTORE_NEEDS_A_WINDOW;
 use crate::test_support::{
@@ -232,6 +233,109 @@ fn a_window_land_of_a_change_already_waiting_for_approval_in_the_host_approves_i
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
     assert!(rows[0].signed.is_some());
+}
+
+// Under an authority that gives approvals elsewhere, a handoff's definitions change landed from
+// a window that does not hold the writer lands: the host's landing of it waits for approval, the
+// window's `land_handoff_as_person` meets it, and the host reads the change as a handoff's and
+// takes the window's signed `PersonLand` approval, so the landing goes on.
+#[test]
+fn a_window_handoff_lands_through_the_host_while_approvals_are_deferred() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let author = person();
+    let copy = handoff_copy(&host, "amber-otter-0001", &author);
+    let window = window(&host);
+    ApprovalsElsewhere::open(&host);
+    ApprovalsElsewhere::open(&window);
+    let before = main_commit(&host);
+    let mut events = host.landing_events();
+    let mut landing = landing(&host, &copy.change_id, engine_request("hand over", &author));
+    let result = block_on(async {
+        until_event(
+            &mut landing,
+            &mut events,
+            &copy.change_id,
+            waits_for_approval,
+        )
+        .await;
+        let again = window
+            .land_handoff_as_person(
+                &copy.change_id,
+                request("hand over", &author),
+                keyboard(),
+                start(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            again,
+            LandingResult::NoVerdict {
+                reason: LANDING_GOES_ON.to_string()
+            }
+        );
+        landing.await.unwrap()
+    });
+    landed(result);
+    assert_ne!(main_commit(&host), before);
+    let rows = host.approvals(&copy.change_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
+    assert!(rows[0].signed.is_some());
+}
+
+// Under an authority that gives approvals elsewhere, the host refuses the land approval of an
+// ordinary change from a window, whatever the window believes: a window that still thinks
+// approvals are here lands, the host's landing waits for approval, and the window's signed
+// `PersonLand` approval is refused with the deferred message; a land approval or an approve
+// sent straight to the host is refused too. No row is written and master stays.
+#[test]
+fn the_host_refuses_a_window_land_approval_of_an_ordinary_change_while_deferred() {
+    let root = TempDir::new().unwrap();
+    let host = host(&root);
+    let author = person();
+    let copy = new_copy(&host, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    commit(&host, &copy, "add alpha");
+    let window = window(&host);
+    ApprovalsElsewhere::open(&host);
+    let before = main_commit(&host);
+
+    let error = block_on(window.land_as_person(
+        &copy.change_id,
+        request("land it", &author),
+        keyboard(),
+        start(),
+    ))
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+        "{error:#}"
+    );
+    assert!(host.approvals(&copy.change_id).unwrap().is_empty());
+
+    for basis in [ApprovalBasis::PersonLand, ApprovalBasis::PersonApprove] {
+        let error = block_on(HostBoundary::new(host.clone()).accept_now(
+            RepoCommand::Approve {
+                change_id: copy.change_id.clone(),
+                person: PersonClaim {
+                    name: author.name.clone(),
+                },
+                basis,
+                signed: None,
+            },
+            &verified_window(),
+            start(),
+        ))
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+            "{basis:?}: {error:#}"
+        );
+    }
+    assert!(host.approvals(&copy.change_id).unwrap().is_empty());
+    block_on(host.abandon_now(&copy.change_id, start())).unwrap();
+    assert_eq!(main_commit(&host), before);
 }
 
 #[test]

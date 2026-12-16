@@ -63,6 +63,8 @@ pub struct LaneRow {
     pub reason: Option<String>,
     /// The area-order exemptions the dry run applies to the lane's next pick, one line each.
     pub allowed: Vec<String>,
+    /// Where the lane's jobs run, when not on this engine.
+    pub runs_on: Option<String>,
 }
 
 /// A lane waiting on a person.
@@ -85,6 +87,9 @@ pub struct LanesViewRows {
     pub table_commit: Option<String>,
     pub rows: Vec<LaneRow>,
     pub needs_you: Vec<NeedsYouRow>,
+    /// Where the rows come from and how old they are, under a remote authority; `None` under
+    /// local authority. Filled by the view.
+    pub source_note: Option<String>,
 }
 
 fn dispatcher_name(phase: Option<DispatcherPhase>) -> &'static str {
@@ -174,6 +179,7 @@ pub fn lanes_view_rows_with(
                     })
                     .map(|exemptions| exemptions.iter().map(|e| (facts.exemption)(e)).collect())
                     .unwrap_or_default(),
+                runs_on: lane.runs_on.clone(),
             }
         })
         .collect();
@@ -195,7 +201,13 @@ pub fn lanes_view_rows_with(
         table_commit: status.table_commit.clone(),
         rows,
         needs_you,
+        source_note: None,
     }
+}
+
+/// The text of a lane row's "runs on" part, `None` for a lane that runs on this engine.
+pub fn runs_on_text(runs_on: Option<&str>) -> Option<String> {
+    runs_on.map(|runs_on| format!("runs on {runs_on}"))
 }
 
 /// How long a job that started at `started` (RFC 3339) has run at `now`: "45s", "12m" or "1h 05m".

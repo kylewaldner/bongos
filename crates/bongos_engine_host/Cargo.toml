@@ -32,6 +32,7 @@ settings.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
@@ -39,4 +40,3 @@ bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
-toml.workspace = true

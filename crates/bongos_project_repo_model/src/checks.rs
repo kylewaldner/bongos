@@ -23,8 +23,9 @@ pub use approval::{
     person_line, rollback_opinion,
 };
 pub use declared::{
-    APPROVAL_CHECK, CANNOT_DISABLE, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
-    SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, landing_declaration_problems,
+    APPROVAL_CHECK, CANNOT_DISABLE, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
+    REFERENCES_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK,
+    landing_declaration_problems,
 };
 pub use live::{HoldReason, LiveFacts, LiveSource, MoveHold, state_is_started};
 pub use no_cycle::dep_graph;

@@ -597,3 +597,317 @@ async fn a_run_or_firing_is_refused_while_master_is_not_read(cx: &mut TestAppCon
     healthy(&m);
     assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
 }
+
+fn runner_profile(extra: &str) -> bongos_project_profile_model::Profile {
+    let text = format!(
+        "schema = 1\nname = \"Runner\"\n[[install]]\nid = \"first\"\nmake_directory = [\"{{home}}/a\"]\n\
+         [[install]]\nid = \"second\"\nmake_directory = [\"{{home}}/b\"]\n{extra}\n"
+    );
+    bongos_project_profile_model::parse_profile("profile.toml", &text)
+        .unwrap_or_else(|problem| panic!("{problem}"))
+}
+
+#[test]
+fn a_matching_runner_label_runs_install_then_verify() {
+    use crate::preflight::{RunnerPlan, RunnerStep};
+    let profile = runner_profile("[runner]\nlabels = [\"linux-x64\", \"mac\"]");
+    let plan = RunnerPlan::for_participant(&profile, Some("mac"));
+    assert!(plan.runs_verify);
+    assert_eq!(
+        plan.steps,
+        [
+            RunnerStep::Install("first".into()),
+            RunnerStep::Install("second".into()),
+            RunnerStep::Verify
+        ]
+    );
+}
+
+#[test]
+fn a_mismatched_or_missing_label_and_no_runner_table_run_no_verify() {
+    use crate::preflight::RunnerPlan;
+    let profile = runner_profile("[runner]\nlabels = [\"linux-x64\"]");
+    assert_eq!(
+        RunnerPlan::for_participant(&profile, Some("mac")),
+        RunnerPlan::default()
+    );
+    assert_eq!(
+        RunnerPlan::for_participant(&profile, None),
+        RunnerPlan::default()
+    );
+    let plain = runner_profile("");
+    assert_eq!(
+        RunnerPlan::for_participant(&plain, Some("linux-x64")),
+        RunnerPlan::default()
+    );
+}
+
+#[test]
+fn a_bad_runner_label_is_refused_naming_file_and_line() {
+    let text = "schema = 1\nname = \"Runner\"\n[runner]\nlabels = [\n  \"bad label\",\n]\n";
+    let profile = bongos_project_profile_model::parse_profile("profile.toml", text)
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    let rules = bongos_project_profile_model::validate::Rules::with_defaults(Vec::new());
+    let found = bongos_project_profile_model::validate("profile.toml", &profile, &rules);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].to_string().starts_with("profile.toml line 5:"));
+}
+
+/// `DESK` with two install actions and the runner labels `labels`.
+fn desk_with_runner(labels: &str) -> String {
+    format!(
+        "{DESK}\n[runner]\nlabels = [{labels}]\n\
+         [[install]]\nid = \"first\"\nmake_directory = [\"{{home}}/a\"]\n\
+         [[install]]\nid = \"second\"\nmake_directory = [\"{{home}}/b\"]\n"
+    )
+}
+
+#[gpui::test]
+async fn a_participant_whose_label_matches_the_profile_plans_install_then_verify(
+    cx: &mut TestAppContext,
+) {
+    use crate::preflight::RunnerStep;
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"mac\", \"linux-x64\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+
+    // The preflight reads master and plans with the participant's label.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    let plan = m.harness.source.runner_plan(PROJECT);
+    assert!(plan.runs_verify);
+    assert_eq!(
+        plan.steps,
+        [
+            RunnerStep::Install("first".into()),
+            RunnerStep::Install("second".into()),
+            RunnerStep::Verify
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_participant_whose_label_does_not_match_the_profile_plans_nothing(
+    cx: &mut TestAppContext,
+) {
+    use crate::preflight::RunnerPlan;
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"linux-x64\""));
+
+    // No label at all, then a label no runner label equals.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(m.harness.source.runner_plan(PROJECT), RunnerPlan::default());
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    assert_eq!(m.harness.source.runner_plan(PROJECT), RunnerPlan::default());
+}
+
+/// A runner's installer that records the actions it ran, fails the one named `fails`, and runs
+/// `then` after each action that succeeded.
+struct FakeInstaller {
+    ran: std::sync::Mutex<Vec<String>>,
+    fails: Option<String>,
+    then: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+impl FakeInstaller {
+    fn new(fails: Option<&str>, then: impl Fn(&str) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            ran: std::sync::Mutex::new(Vec::new()),
+            fails: fails.map(str::to_string),
+            then: Box::new(then),
+        })
+    }
+
+    fn ran(&self) -> Vec<String> {
+        self.ran.lock().unwrap().clone()
+    }
+}
+
+impl crate::preflight::RunnerInstaller for FakeInstaller {
+    fn install(
+        &self,
+        step: crate::preflight::RunnerInstall,
+    ) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        let id = step.action.id;
+        self.ran.lock().unwrap().push(id.clone());
+        if self.fails.as_deref() == Some(id.as_str()) {
+            return futures::future::ready(Err("exited with 1".to_string())).boxed();
+        }
+        (self.then)(&id);
+        futures::future::ready(Ok(())).boxed()
+    }
+}
+
+/// An installer whose last action, `second`, makes the machine of `DESK` healthy: verify passes
+/// only when it runs after the install actions.
+fn mounting_installer(m: &Machine, fails: Option<&str>) -> Arc<FakeInstaller> {
+    let facts = m.facts.clone();
+    let root = m.root.clone();
+    FakeInstaller::new(fails, move |id| {
+        if id != "second" {
+            return;
+        }
+        let fast = root.join("fast");
+        std::fs::create_dir_all(fast.join("lanes/build-1/target")).unwrap();
+        facts.mounts.lock().unwrap().push(fast.clone());
+        facts.devices.lock().unwrap().push((fast, 2));
+    })
+}
+
+#[gpui::test]
+async fn a_runner_runs_its_install_actions_in_order_then_verifies(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    m.activate(&desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    // The drive is only there once the install actions ran, so verify ran after them.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+
+    // Once every action succeeded they are not run again before the next start.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+}
+
+#[gpui::test]
+async fn a_failing_install_action_stops_the_install_and_blocks_verify(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    m.activate(&desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = mounting_installer(&m, Some("first"));
+    m.harness.source.set_installer(installer.clone());
+
+    let problems = preflight(&m, PreflightScope::Run, cx).unwrap_err();
+
+    // The later action never ran, and neither did verify (which would name the drive).
+    assert_eq!(installer.ran(), ["first"]);
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    let failed = problem_of(&problems, &crate::preflight::install_requirement("first"));
+    assert_eq!(failed.message, "install action first failed: exited with 1");
+
+    // A failed install is tried again at the next start.
+    let _ = preflight(&m, PreflightScope::Run, cx).unwrap_err();
+    assert_eq!(installer.ran(), ["first", "first"]);
+}
+
+#[gpui::test]
+async fn a_participant_whose_label_does_not_match_runs_no_install_action(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"linux-x64\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert!(installer.ran().is_empty());
+}
+
+/// A runner's installer whose first action waits until the test opens its gate.
+struct GatedInstaller {
+    ran: std::sync::Mutex<Vec<String>>,
+    gate: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+}
+
+impl crate::preflight::RunnerInstaller for GatedInstaller {
+    fn install(
+        &self,
+        step: crate::preflight::RunnerInstall,
+    ) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        self.ran.lock().unwrap().push(step.action.id);
+        let gate = self.gate.lock().unwrap().take();
+        async move {
+            if let Some(gate) = gate {
+                gate.await.ok();
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+}
+
+#[gpui::test]
+async fn a_start_that_arrives_while_the_runner_installs_waits_for_that_install(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let (open, gate) = futures::channel::oneshot::channel();
+    let installer = Arc::new(GatedInstaller {
+        ran: std::sync::Mutex::new(Vec::new()),
+        gate: std::sync::Mutex::new(Some(gate)),
+    });
+    m.harness.source.set_installer(installer.clone());
+
+    let first = cx.update(|cx| m.harness.source.preflight(PROJECT, PreflightScope::Run, cx));
+    cx.run_until_parked();
+    let second = cx.update(|cx| {
+        m.harness
+            .source
+            .preflight(PROJECT, PreflightScope::Dispatcher, cx)
+    });
+    cx.run_until_parked();
+    // The first start is in its first action; the second does not start another install.
+    assert_eq!(*installer.ran.lock().unwrap(), ["first"]);
+
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(futures::executor::block_on(first), Ok(()));
+    assert_eq!(futures::executor::block_on(second), Ok(()));
+    assert_eq!(*installer.ran.lock().unwrap(), ["first", "second"]);
+}
+
+#[gpui::test]
+async fn a_lane_job_on_a_runner_runs_no_install_action(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_runner("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = FakeInstaller::new(None, |_| {});
+    m.harness.source.set_installer(installer.clone());
+
+    // The lane's requirements are checked as on any participant, and nothing is installed.
+    assert_eq!(
+        preflight(&m, PreflightScope::Lane(lane("build", 1)), cx),
+        Ok(())
+    );
+    assert!(installer.ran().is_empty());
+
+    // A run installs, as the lane job left it to.
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+}
+
+#[gpui::test]
+async fn an_edited_install_action_runs_again(cx: &mut TestAppContext) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    let profile = desk_with_runner("\"mac\"");
+    m.activate(&profile);
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = FakeInstaller::new(None, |_| {});
+    m.harness.source.set_installer(installer.clone());
+
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second"]);
+
+    // Master's profile now makes another folder in its second action.
+    let edited = profile
+        .replace("{home}/b", "{home}/c")
+        .replace('@', &m.root.to_string_lossy());
+    assert_ne!(edited, profile.replace('@', &m.root.to_string_lossy()));
+    m.harness.repos.commit("c2", files(&edited));
+    m.harness.repos.land("c2");
+    let read = cx.update(|cx| m.harness.source.read_master(PROJECT, cx));
+    cx.run_until_parked();
+    futures::executor::block_on(read);
+
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+    assert_eq!(installer.ran(), ["first", "second", "first", "second"]);
+}

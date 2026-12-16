@@ -15,9 +15,15 @@ pub const REFERENCES_CHECK: &str = "references";
 pub const STARTED_UNCHANGED_CHECK: &str = "started-unchanged";
 pub const SIZE_AND_KIND_CHECK: &str = "size-and-kind";
 pub const SECRETS_CHECK: &str = "secrets";
+pub const PROTECTED_CHANGES_CHECK: &str = "protected-changes";
 
 /// The checks a `[[landing.checks]]` entry cannot disable.
-pub const CANNOT_DISABLE: [&str; 3] = [APPROVAL_CHECK, NO_STATE_CHECK, super::SCHEMA_CHECK];
+pub const CANNOT_DISABLE: [&str; 4] = [
+    APPROVAL_CHECK,
+    NO_STATE_CHECK,
+    super::SCHEMA_CHECK,
+    PROTECTED_CHANGES_CHECK,
+];
 
 /// The keys a `[[landing.checks]]` entry may hold.
 const ENTRY_KEYS: [&str; 5] = ["name", "applies", "phase", "run", "enabled"];

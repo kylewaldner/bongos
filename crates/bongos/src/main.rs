@@ -332,6 +332,18 @@ fn main() {
 
     // The engine host never opens a window and is not the app's single instance.
     if let Some(project_id) = args.engine_host.clone() {
+        let project_id = match (project_id, args.checkout.clone()) {
+            (None, Some(checkout)) => engine_host::run_checkout(checkout, custom_data_dir),
+            (Some(project_id), None) => project_id,
+            (Some(_), Some(_)) => {
+                eprintln!("bongos engine host: give a project id or --checkout, not both");
+                process::exit(2);
+            }
+            (None, None) => {
+                eprintln!("bongos engine host: --engine-host needs a project id or --checkout");
+                process::exit(2);
+            }
+        };
         let mode = match args.read.clone() {
             Some(words) => engine_host::Mode::Read(words),
             None if args.probe => engine_host::Mode::Probe,
@@ -664,6 +676,13 @@ fn main() {
             |cx| bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()),
             cx,
         );
+        bongos_inbox::set_source_note_source(
+            |now, cx| match bongos_work::OpenProjectRepos::listed(cx).as_slice() {
+                [loaded] => loaded.repo().source_note(now),
+                _ => None,
+            },
+            cx,
+        );
         bongos_inbox::InboxActions::set_task_focus(
             |id, workspace, window, cx| {
                 workspace
@@ -708,6 +727,7 @@ fn main() {
         bongos_diagram::init(cx);
         bongos_suggest::init(fs.clone(), cx);
         bongos_lanes::init(cx);
+        bongos_authority::init(cx);
         bongos_scratch::init(cx);
         bongos_mcp::init(
             bongos_mcp::McpDirs {
@@ -1865,9 +1885,21 @@ struct Args {
     #[arg(long, hide = true)]
     dump_all_actions: bool,
 
-    /// Runs a headless host of the workflow engine for one project, with no window.
-    #[arg(long, hide = true, value_name = "PROJECT_ID")]
-    engine_host: Option<String>,
+    /// Runs a headless host of the workflow engine for one project, with no window: the project
+    /// with this id, or (given no id) the project of the checkout named by `--checkout`.
+    #[arg(long, hide = true, value_name = "PROJECT_ID", num_args = 0..=1)]
+    engine_host: Option<Option<String>>,
+
+    /// With `--engine-host` and no project id, the checkout of the project's repository whose
+    /// `main` says where the project's state lives. Exits 3 when the project cannot run there.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PATH",
+        requires = "engine_host",
+        conflicts_with_all = ["probe", "read"]
+    )]
+    checkout: Option<PathBuf>,
 
     /// Runs the watchers of one project over its writer's snapshot, with no window.
     #[arg(

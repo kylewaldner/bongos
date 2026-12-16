@@ -20,6 +20,7 @@ pub enum StatusSlot {
     NeedsYou,
     Inbox,
     Task,
+    SourceNote,
     Workflow,
     PromptsMode,
     KeyHint,
@@ -97,12 +98,13 @@ pub const TASK_MIN_WIDTH: Pixels = px(230.);
 pub const STATUS_DIVIDER_HEIGHT: Pixels = px(14.);
 
 impl StatusSlot {
-    pub const ALL: [StatusSlot; 30] = [
+    pub const ALL: [StatusSlot; 31] = [
         StatusSlot::LeftDock,
         StatusSlot::BottomDock,
         StatusSlot::NeedsYou,
         StatusSlot::Inbox,
         StatusSlot::Task,
+        StatusSlot::SourceNote,
         StatusSlot::Workflow,
         StatusSlot::PromptsMode,
         StatusSlot::KeyHint,
@@ -135,7 +137,7 @@ impl StatusSlot {
         match self {
             LeftDock | BottomDock => StatusGroup::Docks,
             NeedsYou | Inbox => StatusGroup::Attention,
-            Task | Workflow | PromptsMode => StatusGroup::Task,
+            Task | SourceNote | Workflow | PromptsMode => StatusGroup::Task,
             KeyHint | ExtensionBuild | ExtensionOffer | KotlinServer | LanguageServer
             | LspServers | Activity | Mcp | Suggest | Slack | Diagnostics | Search
             | MergeConflict | FileName | VimMode | Toolchain | Encoding | LineEnding
@@ -154,6 +156,7 @@ impl StatusSlot {
             NeedsYou => "needs-you",
             Inbox => "inbox",
             Task => "task",
+            SourceNote => "source-note",
             Workflow => "workflow",
             PromptsMode => "prompts-mode",
             KeyHint => "key-hint",

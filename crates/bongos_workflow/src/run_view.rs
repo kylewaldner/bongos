@@ -1208,7 +1208,13 @@ impl RunView {
                             .child(
                                 Button::new(("run-view-approve", index), "Approve")
                                     .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        // Halted for an approval given in a verified window:
+                                        // `workflow: approve` releases it.
+                                        if this.engine.refuse_deferred(&this.run, cx).is_err() {
+                                            window.dispatch_action(Box::new(workflow::Approve), cx);
+                                            return;
+                                        }
                                         if let Err(message) = this.approve_gate(&key, cx) {
                                             log::warn!(
                                                 "workflows: approve from the run view: {message}"

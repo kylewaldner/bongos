@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_engine_host::{EngineHostProcess, HostEvent, WriterHosts};
 use bongos_lanes::{
-    JobEngine, LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables, LanesSettings,
+    ExecutorWaiter, JobEngine, LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables,
+    LanesSettings, RemoteAuthority,
 };
 use bongos_lanes_model::{LaneId, LaneState};
 use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
@@ -51,8 +52,9 @@ use crate::triggers::{
     TriggerQueues, Triggers, TriggersParts, system_trigger_clock,
 };
 use crate::{
-    DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
-    StoreContext, TRIGGERS_FILE, TriggersSettings,
+    DEFAULT_LOCK_EXPIRY_SECONDS, DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectPools,
+    ProjectRef, ProjectStore, QUEUES_FILE, RemotePoolStore, RemoteQueueStore, RemoteTriggerMarks,
+    SecondsClock, StoreContext, TRIGGERS_FILE, TriggersSettings,
 };
 
 /// The projects whose start waits for their repository to be listed as open.
@@ -285,6 +287,18 @@ impl WriterParticipant for PoolsParticipant {
             return;
         };
         cx.default_global::<RetriedStarts>().0.remove(project);
+        // Under a remote authority the project pools' holds, its queues and its triggers' marks
+        // live there, so every engine of the project counts against the same sizes, takes from
+        // the same queues and fires a due time once. A shared authority that cannot be opened
+        // starts no broker, queues or triggers: they never run on local marks no other engine
+        // sees.
+        let remote = match bongos_lanes::remote_authority(&repo, cx) {
+            Ok(remote) => remote,
+            Err(error) => {
+                log::error!("pools: no broker for project {project}: {error:#}");
+                return;
+            }
+        };
         let settings = PoolsSettings::get_global(cx).clone();
         // The machine's sizes and guard figures for the project's pools.
         let profile = PoolsProfiles::get(cx);
@@ -324,7 +338,14 @@ impl WriterParticipant for PoolsParticipant {
             watch_cancelled_claims(queues.clone(), cx);
             keep_queue_book(repo.clone(), queues, cx);
         }
-        let triggers = self.triggers_of(&project, writer.as_ref(), cx);
+        let remote_queues = remote
+            .clone()
+            .map(|remote| Arc::new(remote_queue_store(remote, &background)));
+        if let Some(remotes) = cx.try_global::<crate::queues::RemoteQueues>().cloned() {
+            remotes.set(&project, remote_queues.clone());
+        }
+        let triggers =
+            self.triggers_of(&project, writer.as_ref(), remote.clone(), remote_queues, cx);
         let start_cx = cx.to_async();
         cx.foreground_executor()
             .spawn(async move {
@@ -334,6 +355,7 @@ impl WriterParticipant for PoolsParticipant {
                     repo.clone(),
                     settings.clone(),
                     profile.clone(),
+                    remote,
                     foreground,
                     background,
                 );
@@ -432,6 +454,8 @@ impl PoolsParticipant {
         &self,
         project: &str,
         writer: Option<&Arc<StateWriter>>,
+        remote: Option<RemoteAuthority>,
+        remote_queues: Option<Arc<RemoteQueueStore>>,
         cx: &App,
     ) -> Option<(TriggerBook, MakeTriggers)> {
         let wiring = self.triggers.clone()?;
@@ -460,6 +484,7 @@ impl PoolsParticipant {
         let project = project.to_string();
         let foreground = cx.foreground_executor().clone();
         let background = cx.background_executor().clone();
+        let background_for_marks = background.clone();
         let book = wiring.book.clone();
         let queues = self.queues.as_ref().map(|(queue_book, _)| {
             let pulls = self.pulls.clone();
@@ -492,6 +517,18 @@ impl PoolsParticipant {
             if let Some(queues) = queues {
                 triggers.set_queues(queues);
             }
+            if let Some(store) = remote_queues {
+                triggers.set_remote_queues(store);
+            }
+            if let Some(remote) = remote {
+                triggers.set_remote_marks(Arc::new(RemoteTriggerMarks::new(
+                    remote.engine,
+                    remote.state,
+                    system_seconds(),
+                    remote.retry,
+                    Arc::new(ExecutorWaiter::new(background_for_marks)),
+                )));
+            }
             triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
             triggers
         });
@@ -506,10 +543,13 @@ fn title(definitions: &std::path::Path) -> Option<String> {
     table.get("title")?.as_str().map(str::to_string)
 }
 
+/// The broker of `repo`'s pools: its project pools in the project's state store, or on the remote
+/// authority when `remote` is given; its machine pools in the machine store either way.
 async fn open_broker(
     repo: ProjectRepo,
     settings: PoolsSettings,
     profile: Option<Rc<dyn PoolsProfileSource>>,
+    remote: Option<RemoteAuthority>,
     foreground: gpui::ForegroundExecutor,
     background: gpui::BackgroundExecutor,
 ) -> Result<Rc<PoolBroker>> {
@@ -554,20 +594,75 @@ async fn open_broker(
         &location.id,
         profile.as_deref(),
     );
-    let broker = Rc::new(PoolBroker::new(BrokerParts {
-        project,
-        project_store: Arc::new(project_store),
-        machine: Some(machine),
-        readers: Arc::new(SystemGuardReaders),
-        definitions,
-        disk_root: location.folder.clone(),
-        timing: BrokerTiming::from_settings(&settings),
-        foreground,
-        background,
-        keep: pin.map(|pin| Box::new(pin) as Box<dyn std::any::Any>),
-    }));
+    let project_store = Arc::new(project_store);
+    let project_pools = match remote {
+        None => ProjectPools::Local(project_store.clone()),
+        Some(remote) => ProjectPools::Remote(Arc::new(remote_pool_store(
+            remote,
+            project_store.context().clone(),
+            &background,
+        ))),
+    };
+    let broker = Rc::new(PoolBroker::with_project_pools(
+        BrokerParts {
+            project,
+            project_store,
+            machine: Some(machine),
+            readers: Arc::new(SystemGuardReaders),
+            definitions,
+            disk_root: location.folder.clone(),
+            timing: BrokerTiming::from_settings(&settings),
+            foreground,
+            background,
+            keep: pin.map(|pin| Box::new(pin) as Box<dyn std::any::Any>),
+        },
+        project_pools,
+    ));
     broker.declare(project_configs, machine_configs).await?;
     Ok(broker)
+}
+
+/// The project pools of this engine's dispatcher on `remote`, transacting as `context` (this
+/// process and its clock). Another engine's holds show as stale after
+/// [`DEFAULT_LOCK_EXPIRY_SECONDS`] without a change to its ledger ref; no setting changes that yet.
+pub(crate) fn remote_pool_store(
+    remote: RemoteAuthority,
+    context: StoreContext,
+    background: &gpui::BackgroundExecutor,
+) -> RemotePoolStore {
+    RemotePoolStore::new(
+        remote.engine,
+        remote.state,
+        context,
+        remote.retry,
+        Arc::new(ExecutorWaiter::new(background.clone())),
+        DEFAULT_LOCK_EXPIRY_SECONDS,
+    )
+}
+
+/// The queues of this engine on `remote`. Another engine's items show as stale after
+/// [`DEFAULT_LOCK_EXPIRY_SECONDS`], as its pool holds do.
+pub(crate) fn remote_queue_store(
+    remote: RemoteAuthority,
+    background: &gpui::BackgroundExecutor,
+) -> RemoteQueueStore {
+    RemoteQueueStore::new(
+        remote.engine,
+        remote.state,
+        system_seconds(),
+        remote.retry,
+        Arc::new(ExecutorWaiter::new(background.clone())),
+        DEFAULT_LOCK_EXPIRY_SECONDS,
+    )
+}
+
+/// The wall clock in Unix seconds.
+fn system_seconds() -> SecondsClock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
+    })
 }
 
 /// The texts of a commit's definitions that this feature reads.

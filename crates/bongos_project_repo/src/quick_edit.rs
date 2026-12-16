@@ -317,6 +317,11 @@ impl ProjectRepo {
         now: DateTime<Utc>,
     ) -> Result<QuickEditStarted> {
         let writer = self.writer_or_error()?;
+        // A person's edit carries its approval: refused, before a branch is made, while
+        // approvals are given elsewhere.
+        if grant.is_some() {
+            self.refuse_deferred_approval()?;
+        }
         let prepared = self.prepare_quick_edit(edit, now).await?;
         // Everything that can fail runs before the one transaction that writes the row, the
         // staged state, the record and the approval: a failure leaves nothing open.

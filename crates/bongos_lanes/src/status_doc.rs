@@ -165,6 +165,7 @@ mod tests {
                 extension: None,
             }),
             jobs_done: 2,
+            runs_on: None,
         }
     }
 

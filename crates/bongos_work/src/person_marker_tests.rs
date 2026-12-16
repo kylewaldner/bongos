@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 /// The files, relative to the workspace's `crates/` directory, that may call `from_action`.
 const ALLOWED: &[&str] = &[
     "bongos_work/src/commands.rs",
+    // `project: authority` confirms a stopped handoff as the person who pressed the button.
+    "bongos_work/src/authority_commands.rs",
     "bongos_work/src/structure.rs",
     "bongos_builder/src/apply.rs",
     "bongos_builder/src/plan.rs",

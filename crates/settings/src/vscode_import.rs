@@ -227,6 +227,7 @@ impl VsCodeSettings {
             prompts: None,
             task_builder: None,
             project_repository: None,
+            project_authority: None,
             linear: None,
             slack: None,
             notion: None,

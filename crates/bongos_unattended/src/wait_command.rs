@@ -85,6 +85,14 @@ pub enum WaitCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
     },
+    /// Release `run`, halted in the writer's engine for an approval given in a verified window,
+    /// for `person`, a client window's `workflow: approve`: believed only from a peer that may
+    /// attest a person (`Releaser::Peer`). A run not so halted is approved as `approve` would.
+    ReleaseDeferred {
+        run: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
     /// Build the progress report of the project's ledger over the last `hours` (with none, since
     /// the last report) and answer with its text as the message.
     ProgressReport {
@@ -181,8 +189,13 @@ fn handle(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Task<Result<Valu
     let command = (|| {
         let command = serde_json::from_value::<WaitCommand>(payload)
             .map_err(|error| anyhow!("reading the wait command: {error}"))?;
-        // `explain` depends on `wait_graph.enabled`, which it reports itself.
-        if !matches!(command, WaitCommand::Explain { .. }) && !crate::is_enabled(cx) {
+        // `explain` depends on `wait_graph.enabled`, which it reports itself; a release is a
+        // client window's `workflow: approve`, which works with unattended runs off too.
+        if !matches!(
+            command,
+            WaitCommand::Explain { .. } | WaitCommand::ReleaseDeferred { .. }
+        ) && !crate::is_enabled(cx)
+        {
             bail!(OFF_MESSAGE);
         }
         Ok(command)
@@ -250,6 +263,11 @@ fn handle(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Task<Result<Valu
             let now = (bongos_wait_graph::system_clock())();
             explain_reply(snapshot.as_deref(), &item, now)
         })),
+        WaitCommand::ReleaseDeferred { run, person } => {
+            let released =
+                crate::deferred_approvals::release_for_peer(&run, person.as_deref(), peer, cx);
+            cx.background_spawn(async move { Ok(json!({ "message": released.await? })) })
+        }
         WaitCommand::PassJudge { run, person } => Task::ready(
             pass_judge(&run, person.as_deref(), peer, cx)
                 .map(|message| json!({ "message": message })),

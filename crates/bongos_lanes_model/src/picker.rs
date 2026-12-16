@@ -120,6 +120,11 @@ pub struct PickOptions {
     pub waiting_limit: Option<usize>,
     /// The recorded graph stamp (`stamp.toml`); `None` turns the stamp check (rule 1) off.
     pub stamp: Option<StampFile>,
+    /// Owner tasks a claim on the project's remote authority passed over (a lane holds them, or
+    /// they cannot be claimed), each with what a lane waiting on it shows ([`WaitReason::Held`]
+    /// with who holds it, or why it cannot be claimed): a free lane does not take them. Empty
+    /// under a local authority.
+    pub claimed_elsewhere: BTreeMap<TaskId, WaitReason>,
 }
 
 /// A change to an owner record that an assignment implies. The pick stays pure; the
@@ -361,6 +366,30 @@ pub fn pick(
     picker.pick(state, lane)
 }
 
+/// The owner tasks `lane` could take now, best ranked first, each once: the tasks the eligible
+/// leaves of [`pick`] give the lane (rules 1 to 7). A lane under a remote authority asks to claim
+/// them in this order, so a task another engine holds gives way to the next one.
+pub fn claim_candidates(
+    graph: &PickGraph,
+    state: &LanesState,
+    table: &LaneTable,
+    lane: &LaneId,
+    opts: &PickOptions,
+) -> Vec<TaskId> {
+    let Ok(evaluation) = Picker::new(graph, table, opts).evaluate(state, lane) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    evaluation
+        .eligible
+        .into_iter()
+        .filter_map(|ranked| ranked.value.owner_change)
+        .filter(|change| change.lane.as_ref() == Some(lane) && change.to != OwnerState::Done)
+        .map(|change| change.task)
+        .filter(|task| seen.insert(task.clone()))
+        .collect()
+}
+
 /// The dry run: [`pick`] for every lane in index order against a scratch copy of the state, so
 /// a later lane sees an earlier lane's hypothetical claim. A paused, stopped or halted lane's
 /// outcome is listed but its claim is not applied. Writes nothing.
@@ -558,10 +587,14 @@ pub fn table_lanes(table: &LaneTable, opts: &PickOptions) -> Vec<LaneId> {
 }
 
 fn effective_count(table: &LaneTable, opts: &PickOptions, kind: &str) -> Option<u32> {
+    count_of(table, &opts.counts, kind)
+}
+
+fn count_of(table: &LaneTable, counts: &BTreeMap<String, u32>, kind: &str) -> Option<u32> {
     if !table.kinds.iter().any(|declared| declared.name == kind) {
         return None;
     }
-    opts.counts.get(kind).copied().or_else(|| {
+    counts.get(kind).copied().or_else(|| {
         table
             .kinds
             .iter()
@@ -573,7 +606,14 @@ fn effective_count(table: &LaneTable, opts: &PickOptions, kind: &str) -> Option<
 
 /// Whether the lane still exists: its kind is declared and its index is within the count.
 fn lane_exists(table: &LaneTable, opts: &PickOptions, lane: &LaneId) -> bool {
-    effective_count(table, opts, &lane.kind).is_some_and(|count| lane.index <= count)
+    lane_in_table(table, &opts.counts, lane)
+}
+
+/// Whether `lane` exists by `table` and the effective `counts` (a kind not listed uses the
+/// table's count), as the picker decides it: a stopped or ahead owner naming a lane that does
+/// not exist may be taken by any lane.
+pub fn lane_in_table(table: &LaneTable, counts: &BTreeMap<String, u32>, lane: &LaneId) -> bool {
+    count_of(table, counts, &lane.kind).is_some_and(|count| lane.index <= count)
 }
 
 /// Whether the lane can take work: it has no record yet, or its record is not paused, stopped or
@@ -975,6 +1015,15 @@ impl<'a> Picker<'a> {
         } else {
             Some(self.claim(state, lane, leaf)?)
         };
+        // A claim on the remote passed the task over: a free lane leaves it.
+        if !owned
+            && let Some(reason) = self
+                .opts
+                .claimed_elsewhere
+                .get(&owner_key(self.graph, self.table, &leaf.id))
+        {
+            return Err(reason.clone());
+        }
         self.check_bound(leaf, owned)?;
         let path = self.graph.path(&leaf.id);
         for step in path.iter().rev() {

@@ -314,6 +314,20 @@ pub enum RestoreOutcome {
     },
     /// Work runs in the project; nothing changed.
     Refused { activity: Vec<String> },
+    /// Under an authority that keeps the state on its remote: every record of the remote was
+    /// imported; `changed` names (by ref) the records whose value changed.
+    Imported { changed: Vec<String> },
+}
+
+impl From<crate::RemoteRestore> for RestoreOutcome {
+    fn from(restore: crate::RemoteRestore) -> Self {
+        match restore {
+            crate::RemoteRestore::Refused { activity } => RestoreOutcome::Refused { activity },
+            crate::RemoteRestore::Imported(report) => RestoreOutcome::Imported {
+                changed: report.changed.iter().map(|key| key.ref_name()).collect(),
+            },
+        }
+    }
 }
 
 /// A snapshot read and checked, ready to import.
@@ -1489,6 +1503,11 @@ impl ProjectRepo {
         source: &RestoreSource,
         now: DateTime<Utc>,
     ) -> Result<RestoreOutcome> {
+        // Under a system that backs nothing up, snapshots are not the state: it restores from
+        // where it keeps the state (see [`ProjectRepo::restore_from_authority`]).
+        if let crate::BackupMode::Off { sentence } = self.backup_mode() {
+            bail!("{sentence}; restore imports the state from the authority's remote instead");
+        }
         let activity = self.activity();
         if !activity.is_empty() {
             return Ok(RestoreOutcome::Refused { activity });

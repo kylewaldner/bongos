@@ -8,8 +8,11 @@
 //! is false again they report nothing, and the lane table refuses its keys again.
 //!
 //! The pool stores ([`ProjectStore`], [`MachineStore`], [`transact_mixed`]) keep the tables the
-//! grant rule works on. The [`PoolBroker`] of each project this process is the writer of drives
-//! them; it is opened, drained and restarted by the [`PoolsParticipant`] and served to the task
+//! grant rule works on; under a remote authority the project pools' holds live on the remote
+//! instead ([`RemotePoolStore`], which the broker then uses through [`ProjectPools`]), and so may
+//! the queues' items ([`RemoteQueueStore`]) and the triggers' last-fired marks
+//! ([`RemoteTriggerMarks`]), which nothing uses yet. The
+//! [`PoolBroker`] of each project this process is the writer of drives them; it is opened, drained and restarted by the [`PoolsParticipant`] and served to the task
 //! checks as [`PoolsForChecks`], both registered once `pools.enabled` is on. The same brokers
 //! serve the workflow nodes' `needs` ([`PoolsNodes`], set as the engine's node admission, with the
 //! validator of a node's `needs` and the status source of its waiting keys), and the lane jobs'
@@ -40,12 +43,17 @@ mod machine_store;
 mod mixed;
 pub mod nodes;
 mod participant;
+mod project_pools;
 mod project_store;
 pub mod queue_view;
 pub mod queues;
 mod queues_exporter;
 mod read_modes;
 mod references;
+mod remote_ledgers;
+pub mod remote_pools;
+pub mod remote_queues;
+pub mod remote_triggers;
 pub mod run_release;
 mod settings;
 mod shows;
@@ -111,11 +119,13 @@ pub use machine_store::{
 };
 pub use mixed::{
     MachineHalfUnwritten, MixedTransacted, transact_mixed, transact_mixed_in_background,
+    transact_mixed_remote,
 };
 pub use nodes::{PoolsNodeAdmission, PoolsNodes, node_needs, validate_node_needs, wait_line};
 pub use participant::{
     Notices, PoolsParticipant, host_notice, keeps_broker_on_start, pool_configs,
 };
+pub use project_pools::ProjectPools;
 pub use project_store::{
     POOL_KEY_PREFIX, POOLS_NAMESPACE, ProjectPoolsReader, ProjectStore, TABLE_KEY,
     read_project_table,
@@ -123,8 +133,9 @@ pub use project_store::{
 pub use queues::{
     CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, PushRefused, QUEUE_WORK, QueueBook, QueueClaims,
     QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls, Queues, QueuesParts,
-    RECONCILE_KEY, Reconciled, clear_refused, clear_refused_in, exhausted_text, item_unattended,
-    read_all_items, read_items, system_clock, take_exhausted_notices, unattended_source,
+    RECONCILE_KEY, Reconciled, RemoteQueues, clear_refused, clear_refused_in, exhausted_text,
+    item_unattended, read_all_items, read_items, system_clock, take_exhausted_notices,
+    unattended_source,
 };
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{
@@ -132,6 +143,14 @@ pub use references::{
     ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER, WorkflowText, items_may_lack_task,
     read_inputs, reference_problems,
 };
+pub use remote_pools::{
+    DEFAULT_LOCK_EXPIRY_SECONDS, HoldView, PoolRecord, PoolView, RemoteHold, RemotePoolStore,
+    RemotePoolsView,
+};
+pub use remote_queues::{
+    ItemView, QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, SecondsClock, queue_key,
+};
+pub use remote_triggers::{MarkOutcome, RemoteFire, RemoteTriggerMarks, TriggerMark, trigger_key};
 pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use shows::{
@@ -240,7 +259,13 @@ fn sync_registration(cx: &mut App) {
     });
     let book = QueueBook::default();
     let claims = QueueClaims::default();
-    let pulls = Arc::new(QueuePulls::new(book.clone(), system_clock()).with_claims(claims.clone()));
+    let remote_queues = RemoteQueues::default();
+    cx.set_global(remote_queues.clone());
+    let pulls = Arc::new(
+        QueuePulls::new(book.clone(), system_clock())
+            .with_claims(claims.clone())
+            .with_remotes(remote_queues),
+    );
     let queue_events = QueueEvents::default();
     cx.set_global(queue_events.clone());
     let trigger_book = TriggerBook::default();
@@ -593,6 +618,18 @@ mod queue_recovery_tests;
 mod queues_tests;
 #[cfg(test)]
 mod references_tests;
+#[cfg(test)]
+mod remote_authority_tests;
+#[cfg(test)]
+mod remote_broker_tests;
+#[cfg(test)]
+mod remote_pools_tests;
+#[cfg(test)]
+mod remote_queues_tests;
+#[cfg(test)]
+mod remote_test_support;
+#[cfg(test)]
+mod remote_triggers_tests;
 #[cfg(test)]
 mod store_test_support;
 #[cfg(test)]
