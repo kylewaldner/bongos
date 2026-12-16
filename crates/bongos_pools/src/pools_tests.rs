@@ -239,5 +239,5 @@ async fn a_trigger_lanes_start_has_an_engine_starter_with_no_views(cx: &mut Test
         .start_lanes("p1", None, cx)
     });
     let error = starting.await.unwrap_err();
-    assert_eq!(error.to_string(), "project p1 is not open in this process");
+    assert_eq!(error, "project p1 is not open in this process");
 }
