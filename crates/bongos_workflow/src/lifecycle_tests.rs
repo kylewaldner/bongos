@@ -1825,9 +1825,9 @@ mod picker_tests;
 mod questions_engine_tests;
 #[path = "run_end_tests.rs"]
 mod run_end_tests;
-#[path = "run_view_tests.rs"]
+#[path = "views/run_view_tests.rs"]
 mod run_view_tests;
-#[path = "runs_panel_tests.rs"]
+#[path = "views/runs_panel_tests.rs"]
 mod runs_panel_tests;
 #[path = "start_preflight_tests.rs"]
 mod start_preflight_tests;

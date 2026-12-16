@@ -1,7 +1,7 @@
 //! The seam between the engine and the views of workflows. The engine reports that runs changed,
 //! that the open run views must read again, and that the focus must be watched; the views, when
-//! their init installed [`ViewHooks`], do the drawing side of each. With none installed (the
-//! headless binary installs none) each call does nothing.
+//! their init ([`crate::views::install_views`]) installed [`ViewHooks`], do the drawing side of
+//! each. With none installed (the headless binary installs none) each call does nothing.
 
 use std::rc::Rc;
 
@@ -58,24 +58,5 @@ impl ViewHooks {
         if let Some(hook) = hook {
             hook(engine, cx);
         }
-    }
-}
-
-/// The view half's init: installs the hooks that refresh the run views and watch the focus. When
-/// the engine already exists, the focus is watched at once. Does nothing when hooks are installed.
-pub(crate) fn install_views(cx: &mut App) {
-    if ViewHooks::is_installed(cx) {
-        return;
-    }
-    ViewHooks::install(
-        ViewHooks {
-            changed: None,
-            refresh_views: Some(Rc::new(crate::run_view::refresh_open_views)),
-            observe_focus: Some(Rc::new(crate::run_view::watch_focus)),
-        },
-        cx,
-    );
-    if let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() {
-        ViewHooks::call_observe_focus(&engine, cx);
     }
 }
