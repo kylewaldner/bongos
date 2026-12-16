@@ -270,15 +270,27 @@ impl ProjectEnvironment {
                     // With inheriting off the shell never runs: the base is the start.
                     let mut off_base: Option<HashMap<String, String>> = None;
                     let mut extras: Vec<PathBuf> = Vec::new();
-                    if let Some((global, settled)) = global.zip(settled) {
-                        settled.await;
-                        global.read_with(cx, |environment, cx| {
-                            let state = environment.state();
-                            if state.status == EnvStatus::Off {
-                                off_base = Some((*state.vars).clone());
+                    if let Some((global, mut settled)) = global.zip(settled) {
+                        // The state read after the wait decides: if it is waiting again,
+                        // wait for that wait too.
+                        loop {
+                            settled.await;
+                            let next = global.read_with(cx, |environment, cx| {
+                                let state = environment.state();
+                                if state.status == EnvStatus::Waiting {
+                                    return Some(environment.settled());
+                                }
+                                if state.status == EnvStatus::Off {
+                                    off_base = Some((*state.vars).clone());
+                                }
+                                extras = extra_folders(&global, cx);
+                                None
+                            });
+                            match next {
+                                Some(next) => settled = next,
+                                None => break,
                             }
-                            extras = extra_folders(&global, cx);
-                        });
+                        }
                     }
                     let mut shell_env = match cx
                         .background_spawn(load_directory_shell_environment(
