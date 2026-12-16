@@ -28,17 +28,18 @@ use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::derive::{self, Shape};
 use bongos_work_model::store::WorkTree;
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{App, AppContext as _, Context, Global, Task, Window};
+use gpui::{App, AppContext as _, Context, Task, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 use crate::LanesSettings;
-use crate::accept_graph::{Accepted, accept_graph};
+use crate::accept_graph::accept_graph;
 use crate::adopt::{AdoptRequest, Adopted};
 use crate::dispatcher::Lanes;
 use crate::lanes_view::LanesViewCommand;
 use crate::store::read_state;
+pub use crate::window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 
 pub mod lanes {
     use gpui::actions;
@@ -126,10 +127,7 @@ pub struct LanesToast;
 pub(crate) struct LastToast(pub String);
 
 #[cfg(test)]
-impl Global for LastToast {}
-
-/// The toast a command shows while `lanes.enabled` is false.
-pub const OFF_MESSAGE: &str = "Lanes are off (lanes.enabled)";
+impl gpui::Global for LastToast {}
 
 /// The toast a command shows while lanes are on: the engine host runs them.
 pub const ENGINE_HOST_MESSAGE: &str =
@@ -287,22 +285,6 @@ fn register_host_command<A: gpui::Action>(workspace: &mut Workspace, verb: Lanes
     );
 }
 
-/// The toast of an accept.
-pub fn accepted_message(result: &Result<Accepted>) -> String {
-    match result {
-        Ok(Accepted::Landed { commit, .. }) => format!(
-            "Task graph accepted: the stamp landed in {}",
-            &commit[..commit.len().min(12)]
-        ),
-        Ok(Accepted::Unchanged { .. }) => "The task graph is already accepted".to_string(),
-        Ok(Accepted::Landing { change_id, .. }) => format!(
-            "Accepting the task graph: its landing runs on (change {change_id}); if it waits, \
-             approve it with project: approve"
-        ),
-        Err(error) => format!("Could not accept the task graph: {error:#}"),
-    }
-}
-
 /// What the minibuffer asks for `lanes: adopt` of a task: one of the free lanes (idle and owning
 /// nothing), then the reason, which may not be empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,26 +397,19 @@ pub(crate) fn sole_project(cx: &App) -> Option<(ProjectRepo, EngineAccess)> {
     Some((repo, access))
 }
 
-/// The lanes this window reaches, when it reaches them. Without them (and without an engine host
-/// to ask), `lanes: adopt` says the lanes run in the engine host.
-#[derive(Default)]
-pub struct WindowLanes(pub Option<Rc<Lanes>>);
-
-impl Global for WindowLanes {}
-
 /// The choices of the last list `lanes: adopt` opened, for tests.
 #[cfg(test)]
 pub(crate) struct LastChoices(pub Vec<String>);
 
 #[cfg(test)]
-impl Global for LastChoices {}
+impl gpui::Global for LastChoices {}
 
 /// The last adopt `lanes: adopt` started, until its result is shown, for tests to wait on.
 #[cfg(test)]
 pub(crate) struct PendingAdopt(pub Option<Task<()>>);
 
 #[cfg(test)]
-impl Global for PendingAdopt {}
+impl gpui::Global for PendingAdopt {}
 
 /// The toast of `lanes: adopt` with no stopped or halted task.
 pub const NOTHING_TO_ADOPT_MESSAGE: &str = "No stopped or halted task to adopt";
@@ -450,23 +425,6 @@ pub fn adoptable_tasks(state: &LanesState) -> Vec<TaskId> {
         .filter(|(_, owner)| matches!(owner.state, OwnerState::Stopped | OwnerState::Halted))
         .map(|(task, _)| task.clone())
         .collect()
-}
-
-/// The toast of an adopt: what moved, or the refusal.
-pub fn adopted_message(result: &Result<Adopted>) -> String {
-    match result {
-        Ok(adopted) => {
-            let mut message = match &adopted.from {
-                Some(from) => format!("{} adopted by {} from {from}", adopted.task, adopted.lane),
-                None => format!("{} adopted by {}", adopted.task, adopted.lane),
-            };
-            if adopted.dropped_work {
-                message.push_str("; the unreadable old work was dropped");
-            }
-            message
-        }
-        Err(error) => format!("{error:#}"),
-    }
 }
 
 pub(crate) fn pick(

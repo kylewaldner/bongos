@@ -89,7 +89,7 @@ fn throughput_action(
         .ledger_throughput_kinds
         .clone();
     match state.read(|read| throughput_in(read, window_of, &kinds, now)) {
-        Ok(report) => bongos_lanes::open_text_buffer(
+        Ok(report) => bongos_lanes_ui::open_text_buffer(
             TITLE.to_string(),
             report.render(),
             workspace,

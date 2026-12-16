@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bongos_lanes::open_text_buffer;
+use bongos_lanes_ui::open_text_buffer;
 use bongos_project_profile_model::parse_profile;
 use editor::Editor;
 use gpui::{

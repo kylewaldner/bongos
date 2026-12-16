@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-use bongos_lanes::{LanesViewSection as _, SectionActions, SectionCommand, SummarySection as _};
+use bongos_lanes::SummarySection as _;
+use bongos_lanes_ui::{LanesViewSection as _, SectionActions, SectionCommand};
 use bongos_pools_model::{
     GuardCheck, GuardReading, GuardValue, Hold, Holder, HolderLabel, HolderPath, HostRef, Item,
     ItemState, Level, Need, NeedMode, OwnerKey, PoolKind, PoolState, PoolTable, RequestId, Stamp,

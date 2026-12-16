@@ -551,7 +551,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
     // the server is on the process outlives its windows, the runs keep running, and the window
     // closes as usual.
     cx.set_global(bongos_server::survival::close_window_guard(
-        bongos_lanes::close_window_after_lanes,
+        bongos_lanes_ui::close_window_after_lanes,
     ));
     bongos_server::quit::set_host(
         std::rc::Rc::new(AppQuitHost {
@@ -829,7 +829,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_checks::register(workspace);
         bongos_review::register(workspace);
         bongos_diagram::register(workspace);
-        bongos_lanes::register(workspace);
+        bongos_lanes_ui::register(workspace);
         bongos_scratch::register(workspace);
         bongos_notes::register(workspace);
         bongos_graph::register(workspace);
@@ -1968,7 +1968,7 @@ impl bongos_server::QuitHost for AppQuitHost {
     }
 
     fn live_runs(&self, cx: &mut App) -> Vec<String> {
-        bongos_lanes::live_runs_at_quit(cx)
+        bongos_lanes_ui::live_runs_at_quit(cx)
     }
 
     fn settle_runs(
@@ -1976,10 +1976,10 @@ impl bongos_server::QuitHost for AppQuitHost {
         window: Option<gpui::AnyWindowHandle>,
         cx: &mut App,
     ) -> Task<bongos_server::quit::RunsSettled> {
-        let settling = bongos_lanes::settle_live_runs_at_quit(window, cx);
+        let settling = bongos_lanes_ui::settle_live_runs_at_quit(window, cx);
         cx.spawn(async move |_| match settling.await {
-            bongos_lanes::CloseOutcome::Close => bongos_server::quit::RunsSettled::Proceed,
-            bongos_lanes::CloseOutcome::StayOpen(message) => {
+            bongos_lanes_ui::CloseOutcome::Close => bongos_server::quit::RunsSettled::Proceed,
+            bongos_lanes_ui::CloseOutcome::StayOpen(message) => {
                 bongos_server::quit::RunsSettled::Cancel(message)
             }
         })

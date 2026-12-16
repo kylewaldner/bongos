@@ -19,7 +19,7 @@
 //! `on_interruption` decides whether an interrupted lane run is resumed once or waits.
 
 mod accept_graph;
-mod actions;
+pub mod actions;
 mod adopt;
 mod blocker_source;
 mod create;
@@ -39,8 +39,8 @@ mod lane_git;
 mod lane_tree;
 mod lane_waits;
 mod lanes_rows;
-mod lanes_view;
-mod last_window;
+pub mod lanes_view;
+pub mod last_window;
 mod locations;
 pub mod notify;
 mod pick_extension;
@@ -57,10 +57,11 @@ mod staleness;
 mod status_doc;
 mod store;
 mod summary;
-mod surfaces;
+pub mod surfaces;
 mod task_trees;
 mod wait_graph_source;
 mod wait_text;
+mod window_lanes;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -74,9 +75,8 @@ pub use accept_graph::{
 };
 pub use actions::{
     AdoptArgs, AdoptPrompt, DROP_CHOICES, ENGINE_HOST_MESSAGE, LanesToast,
-    NOTHING_TO_ADOPT_MESSAGE, OFF_MESSAGE, ONE_PROJECT_MESSAGE, WindowLanes, accepted_message,
-    action_types, adopt_as_person, adopt_prompt, adoptable_tasks, adopted_message, init_palette,
-    lanes, register, start_lanes_headless, task,
+    NOTHING_TO_ADOPT_MESSAGE, ONE_PROJECT_MESSAGE, action_types, adopt_as_person, adopt_prompt,
+    adoptable_tasks, init_palette, lanes, register, start_lanes_headless, task,
 };
 pub use adopt::{AdoptRequest, Adopted, LeftWork};
 /// The writers' participants live in the engine host, which drains them at a handover; lanes
@@ -193,6 +193,7 @@ pub use task_trees::{
 };
 pub use wait_graph_source::{LanesEdgeSource, sync_wait_graph_source};
 pub use wait_text::{WaitTextFn, WaitTextFormatters};
+pub use window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 
 /// Registers the settings, the `lanes` definition folder and the prompt check, the `lanes` state
 /// exporter, the live and activity sources, and the `lane-run-scope` approval hook, all over one

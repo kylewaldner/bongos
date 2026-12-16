@@ -6,9 +6,8 @@
 //!
 //! Starting the dispatcher and the commands that need it (`start`, `pick`) belong to the engine
 //! host process, not to a window: a window that holds the writer hands it over to an engine host
-//! on `lanes: start` (see `actions.rs`), and answers another process's `start` that they run
-//! there. The engine host keeps the dispatcher it started in [`HostDispatcher`] until its run
-//! ends.
+//! on `lanes: start`, and answers another process's `start` that they run there. The engine host
+//! keeps the dispatcher it started in [`HostDispatcher`] until its run ends.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -41,7 +40,6 @@ use settings::Settings as _;
 
 use crate::LanesSettings;
 use crate::accept_graph::{accept_graph_for_peer, file_at, read_stamp};
-use crate::actions::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 use crate::adopt::{AdoptRequest, LeftWork};
 use crate::definitions::{LANES_FILE, LANES_FOLDER};
 use crate::dispatcher::{
@@ -61,6 +59,7 @@ use crate::remote_claims::{LanesAuthority, RemoteAuthority};
 use crate::staleness::PinnedTree;
 use crate::store::read_state;
 use crate::task_trees::LaneTaskTrees;
+use crate::window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 
 /// What a `lanes:` command carries besides its verb.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,7 +492,7 @@ pub(crate) fn running_dispatcher(cx: &App) -> Option<Dispatcher> {
 /// happens when none runs here.
 pub fn pick_now_in(project: &str, cx: &mut App) {
     let window = cx
-        .try_global::<crate::actions::WindowLanes>()
+        .try_global::<WindowLanes>()
         .and_then(|lanes| lanes.0.clone())
         .and_then(|lanes| lanes.dispatcher());
     let found = running_dispatcher(cx)

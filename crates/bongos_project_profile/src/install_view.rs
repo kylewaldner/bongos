@@ -1967,7 +1967,7 @@ impl ProfileInstallView {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    bongos_lanes::open_text_buffer(title, text, workspace, window, cx)
+                    bongos_lanes_ui::open_text_buffer(title, text, workspace, window, cx)
                 })
                 .ok();
         });
