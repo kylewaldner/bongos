@@ -126,7 +126,7 @@ pub async fn load_panel(
         let key = entity.entity_id();
         if let Some(load) = cx
             .try_global::<PanelLoads>()
-            .and_then(|loads| loads.0.get(&key))
+            .and_then(|loads| loads.running.get(&key))
         {
             return Ok(Some(load.clone()));
         }
@@ -139,14 +139,14 @@ pub async fn load_panel(
                     .await
                     .map_err(Arc::new);
                 cx.update(|cx| {
-                    cx.default_global::<PanelLoads>().0.remove(&key);
+                    cx.default_global::<PanelLoads>().running.remove(&key);
                 });
                 result
             })
             .shared();
-        cx.default_global::<PanelLoads>()
-            .0
-            .insert(key, load.clone());
+        let loads = cx.default_global::<PanelLoads>();
+        loads.running.insert(key, load.clone());
+        loads.started += 1;
         Ok(Some(load))
     })??;
     if let Some(load) = load {
@@ -159,7 +159,11 @@ type PanelLoad = Shared<Task<Result<(), Arc<anyhow::Error>>>>;
 
 /// The terminal panel load running for each workspace.
 #[derive(Default)]
-struct PanelLoads(HashMap<EntityId, PanelLoad>);
+struct PanelLoads {
+    running: HashMap<EntityId, PanelLoad>,
+    /// How many loads were started, for tests.
+    started: usize,
+}
 
 impl Global for PanelLoads {}
 
@@ -400,6 +404,20 @@ fn finish_deferred(key: &(EntityId, TaskId), generation: u64, cx: &mut App) {
 /// Whether the registry still holds the buffer `id`.
 fn buffer_is_live(id: BufferId, cx: &App) -> bool {
     LiveBuffers::global(cx).is_some_and(|registry| registry.read(cx).kind(id).is_some())
+}
+
+/// The terminal panel loads running and the number started.
+#[cfg(test)]
+pub(crate) fn panel_loads(cx: &App) -> (usize, usize) {
+    cx.try_global::<PanelLoads>()
+        .map_or((0, 0), |loads| (loads.running.len(), loads.started))
+}
+
+/// The workspaces whose release drops their waiting spawns.
+#[cfg(test)]
+pub(crate) fn deferred_watched_count(cx: &App) -> usize {
+    cx.try_global::<DeferredTasks>()
+        .map_or(0, |deferred| deferred.watched.len())
 }
 
 #[cfg(test)]
