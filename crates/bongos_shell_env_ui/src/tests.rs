@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use bongos_shell_env::{EnvStatus, ShellEnvSettings, ShellEnvState, ShellEnvironment};
 use editor::Editor;
-use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, WindowHandle};
+use gpui::{Entity, Focusable as _, TestAppContext, WindowHandle};
 use project::Project;
 use util::shell_env::CaptureFailure;
 use workspace::notifications::{NotificationId, dismiss_app_notification};
@@ -95,7 +95,9 @@ async fn shell_env_ui_failed_shows_one_notice_per_window(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-async fn shell_env_ui_a_second_change_of_one_generation_shows_no_second_notice(cx: &mut TestAppContext) {
+async fn shell_env_ui_a_second_change_of_one_generation_shows_no_second_notice(
+    cx: &mut TestAppContext,
+) {
     let app_state = init_app(cx);
     let window = add_window(&app_state, cx).await;
     let environment = cx.update(|cx| ShellEnvironment::for_test(state(1, EnvStatus::Ready), cx));
@@ -131,7 +133,10 @@ async fn shell_env_ui_ready_dismisses_the_notice(cx: &mut TestAppContext) {
 
 #[test]
 fn shell_env_ui_report_lists_shell_status_folders_and_path() {
-    let ready = report(&state(1, EnvStatus::Ready), &settings(true, &["/opt/tools"]));
+    let ready = report(
+        &state(1, EnvStatus::Ready),
+        &settings(true, &["/opt/tools"]),
+    );
     assert_eq!(
         ready,
         "Shell: /bin/zsh\nInherit: on\nStatus: ready\nExtra folders:\n  /opt/tools\nPATH:\n  /opt/tools\n  /usr/bin\n"
@@ -168,7 +173,8 @@ async fn shell_env_ui_show_opens_a_read_only_buffer(cx: &mut TestAppContext) {
     let editor = workspace
         .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
         .expect("the report is the active item");
-    let (text, read_only) = editor.read_with(cx, |editor, cx| (editor.text(cx), editor.read_only(cx)));
+    let (text, read_only) =
+        editor.read_with(cx, |editor, cx| (editor.text(cx), editor.read_only(cx)));
     assert!(read_only);
     assert!(text.contains("Status: ready"), "{text}");
 }
@@ -195,5 +201,8 @@ async fn shell_env_ui_show_again_reads_the_new_state(cx: &mut TestAppContext) {
         .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
         .expect("the report is the active item");
     let text = editor.read_with(cx, |editor, cx| editor.text(cx));
-    assert!(text.contains("Status: failed: no login shell was found"), "{text}");
+    assert!(
+        text.contains("Status: failed: no login shell was found"),
+        "{text}"
+    );
 }
