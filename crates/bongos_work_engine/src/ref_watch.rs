@@ -40,7 +40,8 @@ const REF_FILES: [&str; 4] = ["packed-refs", "HEAD", "FETCH_HEAD", "ORIG_HEAD"];
 
 /// A repository's common git dir, canonicalized, and whether it needs the slow poll.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GitDirInfo {
+#[doc(hidden)]
+pub struct GitDirInfo {
     pub(crate) common_dir: PathBuf,
     pub(crate) slow_poll: bool,
 }
@@ -64,7 +65,8 @@ pub(crate) async fn git_dir_info(
 /// Whether a change at `relative` (a path under the common git dir) can move a ref: anything
 /// under `refs/` or `reftable/`, and `packed-refs`, `HEAD`, `FETCH_HEAD` and `ORIG_HEAD`. Lock
 /// files, `index`, `objects/` and the rest cannot.
-pub(crate) fn names_a_ref(relative: &Path) -> bool {
+#[doc(hidden)]
+pub fn names_a_ref(relative: &Path) -> bool {
     if relative
         .file_name()
         .is_some_and(|name| name.to_string_lossy().ends_with(".lock"))
@@ -137,7 +139,8 @@ pub(crate) struct RefDirs {
 impl RefDirs {
     /// Watches the ref directories of `common_dir` with `watcher`, which already watches the
     /// dir itself. Blocking file system calls: run it on the background executor.
-    pub(crate) fn new(common_dir: PathBuf, watcher: Arc<dyn Watcher>) -> Self {
+    #[doc(hidden)]
+    pub fn new(common_dir: PathBuf, watcher: Arc<dyn Watcher>) -> Self {
         let mut dirs = Self {
             common_dir,
             watcher,
@@ -162,7 +165,8 @@ impl RefDirs {
 
     /// Whether `batch` touches a ref. A rescan always counts. Brings the watched directories up
     /// to date when one appeared or went away.
-    pub(crate) fn handle(&mut self, batch: &[PathEvent]) -> bool {
+    #[doc(hidden)]
+    pub fn handle(&mut self, batch: &[PathEvent]) -> bool {
         let mut matters = false;
         let mut resync = false;
         for event in batch {
@@ -199,7 +203,8 @@ struct RefWatch {
 
 impl RefWatches {
     /// The watched common git dirs, each with whether it is on the slow poll.
-    pub(crate) fn watched(&self) -> BTreeMap<PathBuf, bool> {
+    #[doc(hidden)]
+    pub fn watched(&self) -> BTreeMap<PathBuf, bool> {
         self.watches
             .iter()
             .map(|(dir, watch)| (dir.clone(), watch.slow_poll))

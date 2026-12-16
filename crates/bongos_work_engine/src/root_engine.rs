@@ -57,13 +57,15 @@ pub fn central_worktrees_dir(cx: &App) -> Option<PathBuf> {
     WorkStore::global(cx).map(|store| store.read(cx).worktrees().to_path_buf())
 }
 
-pub(crate) struct GlobalWorkStore(pub(crate) Entity<WorkStore>);
+#[doc(hidden)]
+pub struct GlobalWorkStore(pub Entity<WorkStore>);
 
 impl Global for GlobalWorkStore {}
 
 /// Removes, once at startup, what conversions killed halfway left in the projects folder. A
 /// conversion still running in another process is left alone.
-pub(crate) fn clean_stale_conversions(projects: Option<PathBuf>, cx: &mut App) {
+#[doc(hidden)]
+pub fn clean_stale_conversions(projects: Option<PathBuf>, cx: &mut App) {
     let settings = bongos_project_repo::ProjectRepositorySettings::get_global(cx);
     if !settings.enabled {
         return;

@@ -4135,12 +4135,22 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_setup_model",
  "bongos_wait_graph",
  "bongos_work_model",
+ "chrono",
+ "db",
+ "fs",
  "futures 0.3.32",
+ "git",
  "gpui",
+ "log",
+ "parking_lot",
  "serde_json",
  "settings",
+ "util",
+ "which 6.0.3",
 ]
 
 [[package]]

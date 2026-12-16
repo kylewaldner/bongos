@@ -163,12 +163,14 @@ pub(crate) struct DoneHoldRefreshers(
 impl Global for DoneHoldRefreshers {}
 
 impl DoneHoldRefreshers {
-    pub(crate) fn global(cx: &mut App) -> Self {
+    #[doc(hidden)]
+    pub fn global(cx: &mut App) -> Self {
         cx.default_global::<Self>().clone()
     }
 
     /// Calls every refresher, in the order they were added.
-    pub(crate) fn refresh(&self) {
+    #[doc(hidden)]
+    pub fn refresh(&self) {
         let refreshers: Vec<_> = self
             .0
             .lock()
@@ -287,7 +289,8 @@ pub fn observe_view_opened(cx: &mut App, f: impl Fn(&mut App) + 'static) {
 }
 
 /// Tells the observers of [`observe_view_opened`]. Does nothing with none.
-pub(crate) fn view_opened(cx: &mut App) {
+#[doc(hidden)]
+pub fn view_opened(cx: &mut App) {
     let observers: Vec<_> = cx
         .try_global::<ViewOpenedObservers>()
         .map(|observers| observers.0.clone())
@@ -404,7 +407,8 @@ impl WorkStore {
 
 /// Tells the store that what a row chip source reports changed, as `RowChipsRegistry::changed`
 /// does (row chips are in `registry`, since their sources may answer with view badges).
-pub(crate) fn row_chips_changed(cx: &mut App) {
+#[doc(hidden)]
+pub fn row_chips_changed(cx: &mut App) {
     if let Some(store) = WorkStore::global(cx) {
         store.update(cx, |store, cx| store.live_modes_changed(cx));
     }
@@ -419,12 +423,14 @@ struct BuiltinChips(fn(&mut App));
 impl Global for BuiltinChips {}
 
 /// Installs `register` as what registers the built-in row chips, replacing any earlier one.
-pub(crate) fn set_builtin_chips(register: fn(&mut App), cx: &mut App) {
+#[doc(hidden)]
+pub fn set_builtin_chips(register: fn(&mut App), cx: &mut App) {
     cx.set_global(BuiltinChips(register));
 }
 
 /// Registers the built-in row chips through the installed hook, if there is one.
-pub(crate) fn register_builtin_chips(cx: &mut App) {
+#[doc(hidden)]
+pub fn register_builtin_chips(cx: &mut App) {
     if let Some(BuiltinChips(register)) = cx.try_global::<BuiltinChips>().copied() {
         register(cx);
     }

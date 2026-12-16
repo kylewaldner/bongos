@@ -178,7 +178,8 @@ pub fn old_root_tasks(tree: &WorkTree, repositories: &[Repository]) -> Vec<Vec<O
 }
 
 /// Everything [`compute`] needs, copied out of the store so it can run on another thread.
-pub(crate) struct Inputs {
+#[doc(hidden)]
+pub struct Inputs {
     pub(crate) repositories: Vec<Repository>,
     pub(crate) layout: Layout,
     pub(crate) tree: Option<Arc<WorkTree>>,
@@ -228,7 +229,8 @@ pub(crate) async fn compute(
 /// The row of `repository`. Probes the file system for the writability of the root. `layer` is
 /// the root a layer above the user's settings decided, if one did: its template and label are the
 /// row's, and the preview and problem are computed from it.
-pub(crate) fn row(
+#[doc(hidden)]
+pub fn row(
     repository: &Repository,
     layout: &Layout,
     layer: Option<&RootLayer>,
@@ -318,7 +320,8 @@ fn is_writable_directory(directory: &Path) -> bool {
 }
 
 /// The text `work: dump repositories` writes: the counters of `stats`, then every row.
-pub(crate) fn dump_text(rows: &[RepositoryRow], stats: &Stats) -> String {
+#[doc(hidden)]
+pub fn dump_text(rows: &[RepositoryRow], stats: &Stats) -> String {
     let mut text = String::new();
     let Stats {
         loads,

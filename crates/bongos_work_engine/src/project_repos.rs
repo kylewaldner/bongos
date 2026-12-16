@@ -59,7 +59,8 @@ impl OpenProjectRepos {
 }
 
 /// Every project repository registered with [`register_project_repo`].
-pub(crate) fn open_repos(cx: &App) -> Vec<Arc<LoadedProject>> {
+#[doc(hidden)]
+pub fn open_repos(cx: &App) -> Vec<Arc<LoadedProject>> {
     cx.try_global::<OpenProjectRepos>()
         .map(OpenProjectRepos::list)
         .unwrap_or_default()
@@ -86,7 +87,8 @@ impl gpui::Global for MasterWarnings {}
 
 /// Records the master warning of the repository `repo_id` (`None` once master is clean again)
 /// and redraws the row chips when it changed.
-pub(crate) fn note_master_warning(repo_id: &str, warning: Option<String>, cx: &mut App) {
+#[doc(hidden)]
+pub fn note_master_warning(repo_id: &str, warning: Option<String>, cx: &mut App) {
     let warnings = &mut cx.default_global::<MasterWarnings>().0;
     let changed = match warning {
         Some(warning) => {
@@ -103,7 +105,8 @@ pub(crate) fn note_master_warning(repo_id: &str, warning: Option<String>, cx: &m
 }
 
 /// The master warning of the open repository `task` belongs to, if it has one.
-pub(crate) fn master_warning_of(task: &WorkTask, cx: &App) -> Option<String> {
+#[doc(hidden)]
+pub fn master_warning_of(task: &WorkTask, cx: &App) -> Option<String> {
     let warnings = cx.try_global::<MasterWarnings>()?;
     if warnings.0.is_empty() {
         return None;
@@ -120,7 +123,8 @@ fn authority_enabled(cx: &App) -> bool {
 
 /// Sets whether project authority is on in the land options of `repo`, so every landing of it
 /// (a job's as well as a person's) reads the setting, whatever else its options hold.
-pub(crate) fn apply_authority(repo: &ProjectRepo, enabled: bool) {
+#[doc(hidden)]
+pub fn apply_authority(repo: &ProjectRepo, enabled: bool) {
     let options = repo.land_options();
     if options.authority_enabled != enabled {
         repo.set_land_options(LandOptions {
@@ -140,13 +144,15 @@ fn sync_authority(cx: &mut App) {
 
 /// Keeps `project_authority.enabled` in the land options of every open project repository on
 /// every change of the settings ([`register_project_repo`] sets it when a repository opens).
-pub(crate) fn follow_authority(cx: &mut App) {
+#[doc(hidden)]
+pub fn follow_authority(cx: &mut App) {
     cx.observe_global::<settings::SettingsStore>(sync_authority)
         .detach();
 }
 
 /// Makes `loaded` known to the commands on working copies and to the handling of master files.
-pub(crate) fn note_open_repo(loaded: &Arc<LoadedProject>, cx: &mut App) {
+#[doc(hidden)]
+pub fn note_open_repo(loaded: &Arc<LoadedProject>, cx: &mut App) {
     let repos = OpenProjectRepos::global(cx);
     let mut list = repos.0.lock();
     list.retain(|known| known.repo().location().id != loaded.repo().location().id);
@@ -289,7 +295,8 @@ pub fn watch_landings(cx: &App) -> LandingWatch {
 
 /// Whether `event` is an approval wait of `change_id` announced before the approval that made
 /// the change's approval rows number `rows` was written: one that saw fewer rows.
-pub(crate) fn is_passed_wait(event: &(String, LandingEvent), change_id: &str, rows: usize) -> bool {
+#[doc(hidden)]
+pub fn is_passed_wait(event: &(String, LandingEvent), change_id: &str, rows: usize) -> bool {
     event.0 == change_id
         && matches!(&event.1, LandingEvent::Waiting { reason, approvals }
             if reason.starts_with("waiting for approval") && *approvals < rows)

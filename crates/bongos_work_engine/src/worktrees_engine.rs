@@ -46,7 +46,8 @@ pub const REVIEW_HEAD_FILE: &str = "bongos-review-head";
 const FALLBACK_BASE: &str = "main";
 
 /// Whether a leaf of `kind` works in a worktree. A `document` or `other` leaf never does.
-pub(crate) fn gets_worktree(kind: Kind) -> bool {
+#[doc(hidden)]
+pub fn gets_worktree(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::PrShip | Kind::PrMerge | Kind::Spike | Kind::Babysit | Kind::Review
@@ -55,7 +56,8 @@ pub(crate) fn gets_worktree(kind: Kind) -> bool {
 
 /// How the worktree's branch comes to be.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Branch {
+#[doc(hidden)]
+pub enum Branch {
     /// A new branch cut from `base`, or from the repository's default branch when `None`.
     New { name: String, base: Option<String> },
     /// The head of PR `number` of the GitHub repository `github` (`owner/name`), fetched from
@@ -69,7 +71,8 @@ pub(crate) enum Branch {
 
 /// What `task: start` does for one task, decided from the tree and the settings alone.
 #[derive(Clone, Debug)]
-pub(crate) struct Request {
+#[doc(hidden)]
+pub struct Request {
     id: String,
     repository: Repository,
     /// The repository's primary checkout, with `~` expanded.
@@ -96,16 +99,18 @@ pub(crate) struct Request {
 /// Where the worktrees of `task: start` go besides the repository's own settings: the default
 /// template, the home directory and the central directory.
 #[derive(Clone, Debug)]
-pub(crate) struct Layout {
+#[doc(hidden)]
+pub struct Layout {
     /// `work.default_worktree_root`; `None` is the central directory.
-    pub(crate) default_root: Option<String>,
-    pub(crate) home: PathBuf,
-    pub(crate) central: PathBuf,
+    pub default_root: Option<String>,
+    pub home: PathBuf,
+    pub central: PathBuf,
 }
 
 /// Where a request's worktree came from, and where it goes when its parent is not writable.
 #[derive(Clone, Debug)]
-pub(crate) struct Location {
+#[doc(hidden)]
+pub struct Location {
     source: Source,
     /// The central path to fall back to, or why there is none; `None` when the worktree is
     /// already in the central directory.
@@ -114,8 +119,9 @@ pub(crate) struct Location {
 
 impl Request {
     /// The name of the new branch, when the request cuts one.
-    #[cfg(test)]
-    pub(crate) fn new_branch_name(&self) -> Option<&str> {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn new_branch_name(&self) -> Option<&str> {
         match &self.branch {
             Branch::New { name, .. } => Some(name),
             Branch::PullRequest { .. } => None,
@@ -123,19 +129,22 @@ impl Request {
     }
 
     /// The path the worktree is planned at.
-    #[cfg(test)]
-    pub(crate) fn worktree(&self) -> &Path {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn worktree(&self) -> &Path {
         self.worktree.as_deref().expect("a worktree is planned")
     }
 
     /// Where the worktree's root came from.
-    #[cfg(test)]
-    pub(crate) fn source(&self) -> &Source {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn source(&self) -> &Source {
         &self.location.source
     }
 
     /// The request with its branch made by `branch` instead.
-    pub(crate) fn on_branch(self, branch: Branch) -> Self {
+    #[doc(hidden)]
+    pub fn on_branch(self, branch: Branch) -> Self {
         Self { branch, ..self }
     }
 
@@ -147,8 +156,9 @@ impl Request {
     }
 
     /// The request with its root set by `source` instead.
-    #[cfg(test)]
-    pub(crate) fn with_source(mut self, source: Source) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_source(mut self, source: Source) -> Self {
         self.location.source = source;
         self
     }
@@ -184,21 +194,24 @@ impl Request {
 
 /// What the task should be started with, or the message of the toast that refuses or reports
 /// instead. A babysit task gets its PRs to choose from.
-pub(crate) enum Plan {
+#[doc(hidden)]
+pub enum Plan {
     Ready(Request),
     ChoosePullRequest { request: Request, urls: Vec<String> },
 }
 
 /// The open project repository the task `id` belongs to, for the start hooks.
-pub(crate) fn project_of(tree: &WorkTree, id: &str, cx: &gpui::App) -> Option<ProjectRepo> {
+#[doc(hidden)]
+pub fn project_of(tree: &WorkTree, id: &str, cx: &gpui::App) -> Option<ProjectRepo> {
     let place = Place::locate(tree, id).ok()?;
     crate::project_repos::project_repo_of(place.task, cx)
 }
 
 /// Decides what `task: start` does for the task `id`, or why it does nothing, from the settings
 /// alone.
-#[cfg(test)]
-pub(crate) fn plan(
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn plan(
     tree: &WorkTree,
     id: &str,
     repositories: &[Repository],
@@ -214,7 +227,8 @@ pub(crate) type RootOverride<'a> = &'a dyn Fn(&str, &str) -> Option<(String, Sou
 /// Decides what `task: start` does for the task `id`, or why it does nothing. `root_override` is
 /// asked first for the root of a project task's repository; a root it gives from a source that
 /// does not fall back (the project, a profile, a lane) never moves to the central directory.
-pub(crate) fn plan_with(
+#[doc(hidden)]
+pub fn plan_with(
     tree: &WorkTree,
     id: &str,
     repositories: &[Repository],
@@ -435,7 +449,8 @@ fn parent_branch(parent: &Task) -> Option<String> {
     parent.file.as_ref()?.branch.clone()
 }
 
-pub(crate) fn pull_request_urls(file: &TaskFile) -> Vec<String> {
+#[doc(hidden)]
+pub fn pull_request_urls(file: &TaskFile) -> Vec<String> {
     let Some(result) = &file.result else {
         return Vec::new();
     };
@@ -462,7 +477,8 @@ pub fn pull_request(url: &str) -> Option<(String, u64)> {
 
 /// Whether the remote `url` (HTTPS, SSH or a path) names the GitHub repository `github`
 /// (`owner/name`).
-pub(crate) fn remote_names(url: &str, github: &str) -> bool {
+#[doc(hidden)]
+pub fn remote_names(url: &str, github: &str) -> bool {
     let url = url.trim().trim_end_matches('/');
     let url = url.strip_suffix(".git").unwrap_or(url).to_lowercase();
     let github = github.to_lowercase();
@@ -472,10 +488,8 @@ pub(crate) fn remote_names(url: &str, github: &str) -> bool {
 
 /// The template that decides where `repository`'s worktrees go: its own `worktree_root`, else
 /// the default root, else `None` for the central directory.
-pub(crate) fn configured<'a>(
-    repository: &'a Repository,
-    layout: &'a Layout,
-) -> Option<Configured<'a>> {
+#[doc(hidden)]
+pub fn configured<'a>(repository: &'a Repository, layout: &'a Layout) -> Option<Configured<'a>> {
     repository
         .worktree_root
         .as_deref()
@@ -525,18 +539,20 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 }
 
 /// Everything besides the task that decides where its worktree goes.
-pub(crate) struct Spot<'a> {
+#[doc(hidden)]
+pub struct Spot<'a> {
     /// The winning template, or `None` for the central directory.
-    pub(crate) template: Option<Configured<'a>>,
-    pub(crate) repository: &'a Repository,
-    pub(crate) layout: &'a Layout,
+    pub template: Option<Configured<'a>>,
+    pub repository: &'a Repository,
+    pub layout: &'a Layout,
 }
 
 /// The worktree path of the task `id` with `slug` at `spot`, with `-2`, `-3` and so on added to
 /// the slug while another task's recorded worktree is there (slugs are unique only among
 /// siblings). Also returns that number, 1 when nothing was added. Refuses with the message of
 /// the toast when the template is invalid or the path too long.
-pub(crate) fn worktree_spot(
+#[doc(hidden)]
+pub fn worktree_spot(
     spot: &Spot,
     slug: &str,
     id: &str,
@@ -582,7 +598,8 @@ pub(crate) fn worktree_spot(
 /// The names other tasks of a repository took: the slug and worktree folder name of each task
 /// that records a worktree, and the branch it records.
 #[derive(Default)]
-pub(crate) struct Taken {
+#[doc(hidden)]
+pub struct Taken {
     names: Vec<String>,
     branches: Vec<String>,
 }
@@ -665,7 +682,8 @@ fn start_branch_name(template: &str, slug: &str, file: &TaskFile, ancestors: &[&
 /// The branch from `template`: `{slug}` becomes `slug` and `{linear}` the Linear id. Without a
 /// Linear id, the separators `{linear}` leaves dangling go too, and an empty name falls back to
 /// the slug.
-pub(crate) fn branch_name(template: &str, slug: &str, linear: Option<&str>) -> String {
+#[doc(hidden)]
+pub fn branch_name(template: &str, slug: &str, linear: Option<&str>) -> String {
     let expanded = template
         .replace("{slug}", slug)
         .replace("{linear}", linear.unwrap_or(""));
@@ -687,7 +705,8 @@ pub(crate) fn branch_name(template: &str, slug: &str, linear: Option<&str>) -> S
 /// The git dir every worktree of the repository at `repository` shares: `.git` when it is a
 /// directory; for a linked worktree (a `.git` file naming its own git dir), the directory that
 /// git dir's `commondir` file names.
-pub(crate) fn common_git_dir(repository: &Path) -> Result<PathBuf> {
+#[doc(hidden)]
+pub fn common_git_dir(repository: &Path) -> Result<PathBuf> {
     let dot_git = repository.join(".git");
     let metadata = std::fs::metadata(&dot_git)
         .with_context(|| format!("{} is not a git repository", repository.display()))?;
@@ -711,7 +730,8 @@ pub(crate) fn common_git_dir(repository: &Path) -> Result<PathBuf> {
 
 /// Adds `line` to the common git dir's `info/exclude` unless it is there, creating the file and
 /// `info/` when missing. `.gitignore` is never touched.
-pub(crate) fn ensure_excluded(repository: &Path, line: &str) -> Result<()> {
+#[doc(hidden)]
+pub fn ensure_excluded(repository: &Path, line: &str) -> Result<()> {
     let info = common_git_dir(repository)?.join("info");
     let exclude = info.join("exclude");
     let mut text = match std::fs::read_to_string(&exclude) {
@@ -734,7 +754,8 @@ pub(crate) fn ensure_excluded(repository: &Path, line: &str) -> Result<()> {
 
 /// The `info/exclude` line for a worktree inside the checkout `repository`: its top directory
 /// there, like `/worktrees/`. `None` for a worktree outside the checkout.
-pub(crate) fn inside_line(repository: &Path, worktree: &Path) -> Option<String> {
+#[doc(hidden)]
+pub fn inside_line(repository: &Path, worktree: &Path) -> Option<String> {
     let inside = normalize(worktree);
     let relative = inside.strip_prefix(normalize(repository)).ok()?;
     match relative.components().next()? {
@@ -794,7 +815,8 @@ pub struct StartRecord {
 
 /// A start that was recorded: the record (its `after_start` still empty) and the start hooks,
 /// already running, which resolve with what a failed hook says.
-pub(crate) struct Recorded {
+#[doc(hidden)]
+pub struct Recorded {
     pub record: StartRecord,
     pub hooks: gpui::Task<Option<String>>,
 }
@@ -805,7 +827,8 @@ pub(crate) struct Recorded {
 /// as the start is recorded, with the hooks as a second awaitable. The setup command is the
 /// caller's. Needs no window: `cx` is the context of any entity. Resolves with the
 /// record, or the message of why the start did not happen or was not recorded.
-pub(crate) fn start_planned<T: 'static>(
+#[doc(hidden)]
+pub fn start_planned<T: 'static>(
     request: Request,
     project: Option<ProjectRepo>,
     ctx: model::Context,
@@ -937,7 +960,8 @@ pub fn start_task_headless<T: 'static>(
 }
 
 /// The toast of a worktree made: where, or that it fell back to the central directory.
-pub(crate) fn started_message(started: &StartedWorktree) -> String {
+#[doc(hidden)]
+pub fn started_message(started: &StartedWorktree) -> String {
     match &started.fallback {
         Some(parent) => {
             format!("Worktree created in the central directory; {parent} is not writable.")
@@ -1240,7 +1264,8 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
 }
 
 /// The branch-only form of a `task: start` plan: no worktree.
-pub(crate) fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart, String> {
+#[doc(hidden)]
+pub fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart, String> {
     match planned? {
         Plan::Ready(request) if matches!(request.branch, Branch::PullRequest { .. }) => Err(
             format!("{} starts on a PR's head; start it by hand", request.id),
@@ -1323,7 +1348,8 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
 /// The path to make the worktree at: the planned one when its parent can be made and written,
 /// else the central one, with the planned parent as the fallback to report. Refuses when the
 /// planned path is already central, there is no central path, or its parent fails too.
-pub(crate) fn writable_spot(
+#[doc(hidden)]
+pub fn writable_spot(
     request: &Request,
     planned_parent: impl Fn() -> String,
 ) -> Result<(PathBuf, Option<String>)> {
@@ -1371,7 +1397,8 @@ async fn resolve_base(repository: &dyn GitRepository, base: Option<String>) -> S
 }
 
 /// The default branch git found, else `main`.
-pub(crate) fn default_or_fallback(found: Result<Option<SharedString>>) -> String {
+#[doc(hidden)]
+pub fn default_or_fallback(found: Result<Option<SharedString>>) -> String {
     match found {
         Ok(Some(branch)) => branch.to_string(),
         Ok(None) => FALLBACK_BASE.to_string(),

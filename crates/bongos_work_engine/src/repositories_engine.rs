@@ -69,7 +69,8 @@ pub fn default_kind(
 /// The status line of `work: edit worktree root` for `text` typed as the root of `repository`:
 /// the template error as the parser words it, or where new worktrees would go. Empty text falls
 /// back to `default_root`, then to the central directory `central`.
-pub(crate) fn worktree_root_status(
+#[doc(hidden)]
+pub fn worktree_root_status(
     text: &str,
     repository: &Repository,
     default_root: Option<&str>,

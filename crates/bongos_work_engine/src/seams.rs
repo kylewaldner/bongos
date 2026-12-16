@@ -90,7 +90,8 @@ impl ProjectSources {
     }
 
     /// Every source's projects, in registration order.
-    pub(crate) fn projects(&self) -> Vec<Project> {
+    #[doc(hidden)]
+    pub fn projects(&self) -> Vec<Project> {
         let sources: Vec<_> = self.0.lock().clone();
         sources
             .iter()
@@ -145,11 +146,8 @@ impl DefinitionWriters {
     }
 
     /// The first writer that owns `change`.
-    pub(crate) fn owner(
-        &self,
-        tree: &WorkTree,
-        change: &Change,
-    ) -> Option<Arc<dyn DefinitionWriter>> {
+    #[doc(hidden)]
+    pub fn owner(&self, tree: &WorkTree, change: &Change) -> Option<Arc<dyn DefinitionWriter>> {
         let writers: Vec<_> = self.0.lock().clone();
         writers.into_iter().find(|writer| writer.owns(tree, change))
     }
