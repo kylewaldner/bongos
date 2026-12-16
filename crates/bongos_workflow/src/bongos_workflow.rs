@@ -60,6 +60,7 @@ pub mod status_item;
 pub mod summary;
 pub mod task_link;
 pub mod tool_policy;
+mod view_hooks;
 pub mod wait_arrival;
 pub mod workflow_tests;
 pub mod worktrees;
@@ -110,6 +111,7 @@ pub use start_preflight::{
 };
 pub use start_refusal::{OnRefusal, RefusalChoice, StartRefusalPolicy};
 pub use status_item::WorkflowStatus;
+pub use view_hooks::ViewHooks;
 pub use summary::{
     ChoiceReader, ChoiceWriter, StartChoice, StartPreview, SummaryChoices, SummaryFacts,
     SummaryLine, SummaryLines,
@@ -217,5 +219,7 @@ mod start_gate_tests;
 mod test_mode_tests;
 #[cfg(test)]
 mod verify_runtime_tests;
+#[cfg(test)]
+mod view_hooks_tests;
 #[cfg(test)]
 mod worktree_tests;
