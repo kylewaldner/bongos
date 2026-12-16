@@ -36,7 +36,7 @@ use settings::Settings as _;
 use crate::SupervisionSettings;
 use crate::declaration_edit::{FileEdit, write_into_copy};
 use crate::hand_off::{self, HandOffInput, OpenDecision};
-use crate::heal_command::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
+use crate::heal_command_engine::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
 use crate::heal_hub::HealHubGlobal;
 use crate::roll_rollout::Agreement;
 use crate::sections::{DeclaredWatcher, LaneCounts, SectionsInput, SupervisionSections};

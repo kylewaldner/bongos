@@ -897,7 +897,7 @@ fn definitions_at(repo: &ProjectRepo, commit: &str) -> FileSet {
 
 /// The files of the working copy `copy`'s definitions.
 fn definitions_in(copy: &Path) -> FileSet {
-    crate::heal_promote_command::read_tree(&copy.join(DEFINITIONS_DIR))
+    crate::heal_promote_engine::read_tree(&copy.join(DEFINITIONS_DIR))
 }
 
 /// How each changed path differs between `master` and `change`.
@@ -1009,7 +1009,7 @@ impl DefinitionBounds {
             return decl.clone();
         }
         let dirs = bongos_workflow::landing::resolver_dirs()?;
-        let (_, dir) = crate::heal_promote_command::origin_of(workflow, &dirs)?;
+        let (_, dir) = crate::heal_promote_engine::origin_of(workflow, &dirs)?;
         let text = std::fs::read_to_string(dir.join("workflow.toml")).ok()?;
         bongos_workflow_model::definition::parse(&text).ok()?.heal
     }
@@ -1440,7 +1440,7 @@ impl HealFailures for EngineFailures {
             .filter(|(record, _)| record.layer != "project")
             .and_then(|(record, _)| {
                 let dirs = bongos_workflow::landing::resolver_dirs()?;
-                crate::heal_promote_command::origin_of(&record.workflow, &dirs).map(|(_, dir)| dir)
+                crate::heal_promote_engine::origin_of(&record.workflow, &dirs).map(|(_, dir)| dir)
             });
         HealFailure {
             text,
@@ -1802,7 +1802,7 @@ impl HealCheckWork for RepoHealCheck {
             })
             .map(|heal| {
                 bongos_workflow::landing::resolver_dirs()
-                    .and_then(|dirs| crate::heal_promote_command::origin_of(&heal.workflow, &dirs))
+                    .and_then(|dirs| crate::heal_promote_engine::origin_of(&heal.workflow, &dirs))
                     .and_then(|(_, dir)| Some(dir.file_name()?.to_string_lossy().into_owned()))
                     .unwrap_or(heal.workflow)
             });

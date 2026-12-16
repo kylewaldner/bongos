@@ -15,6 +15,7 @@ pub mod hand_off;
 pub mod heal_approval;
 pub mod heal_check;
 pub mod heal_command;
+pub mod heal_command_engine;
 pub mod heal_coordinator;
 pub mod heal_exporter;
 pub mod heal_guard;
@@ -26,6 +27,7 @@ pub mod heal_notes;
 pub mod heal_overrun;
 pub mod heal_promote;
 mod heal_promote_command;
+pub mod heal_promote_engine;
 pub mod heal_recovery;
 pub mod heal_rerun;
 pub mod heal_rows;
@@ -160,7 +162,8 @@ pub use heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
     register_heal_hooks,
 };
-pub use heal_command::{HealCommand, apply_with, init_palette as init_heal_palette};
+pub use heal_command::init_palette as init_heal_palette;
+pub use heal_command_engine::{HealCommand, apply_with};
 pub use heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 pub use heal_exporter::HealExporter;
 pub use heal_guard::{HealGuard, register_heal_guard};

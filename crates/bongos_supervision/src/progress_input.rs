@@ -7,7 +7,7 @@ use bongos_project_repo::StateRead;
 use bongos_supervision_model::router_delivery::format_time;
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_unattended::ledger::jobs_in;
-use bongos_unattended::progress_report::ProgressInputs;
+use bongos_unattended::progress_engine::ProgressInputs;
 use bongos_unattended_model::progress;
 use chrono::DateTime;
 use gpui::App;
