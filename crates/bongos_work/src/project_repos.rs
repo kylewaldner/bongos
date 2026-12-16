@@ -98,7 +98,7 @@ pub(crate) fn note_master_warning(repo_id: &str, warning: Option<String>, cx: &m
         None => warnings.remove(repo_id).is_some(),
     };
     if changed {
-        crate::registry::RowChipsRegistry::changed(cx);
+        crate::registry_engine::row_chips_changed(cx);
     }
 }
 
@@ -485,7 +485,8 @@ impl DefinitionWriter for RepoWriter {
 /// transaction that names a task or a namespace in the tree refreshes the store (a write to
 /// `checks.live` alone does not), after loading the definitions again when the verified commit
 /// moved, and every change of the repository's refs compares master with the verified commit.
-/// The returned task does that until dropped.
+/// The returned task does that until dropped. The built-in row chips are registered through the
+/// hook `registry` installs (`crate::register_project_repo` installs it first).
 pub fn register_project_repo(loaded: Arc<LoadedProject>, cx: &mut App) -> Task<()> {
     register_project_repo_following(loaded, None, cx)
 }
@@ -520,9 +521,7 @@ pub fn register_project_repo_following(
         }),
         cx,
     );
-    crate::registry::register_pending_chips(cx);
-    crate::registry::register_missing_chips(cx);
-    crate::registry::register_master_chips(cx);
+    crate::registry_engine::register_builtin_chips(cx);
     let source = Arc::new(RepoSource {
         name,
         loaded: loaded.clone(),
@@ -554,8 +553,8 @@ pub fn register_project_repo_following(
                     .map(|loaded| loaded.repo().clone())
                     .collect()
             });
-            drop(crate::move_commands::on_own_thread(move || {
-                futures::executor::block_on(crate::move_commands::resume_moves(&repos, Utc::now()));
+            drop(crate::move_commands_engine::on_own_thread(move || {
+                futures::executor::block_on(crate::move_commands_engine::resume_moves(&repos, Utc::now()));
             }));
         }
         let Some(mut events) = events else {
