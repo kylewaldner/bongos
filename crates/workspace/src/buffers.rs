@@ -74,14 +74,20 @@ pub fn hidden_dirty_items(cx: &App) -> Vec<Box<dyn ItemHandle>> {
 type FindSurface = Rc<dyn Fn(&Workspace, &App) -> Option<AnyView>>;
 type ShowSurface =
     Rc<dyn Fn(&mut Workspace, bool, &mut Window, &mut Context<Workspace>) -> Option<AnyView>>;
+type EnsureSurface =
+    Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) -> Option<AnyView>>;
 type CloseSurface = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
-/// How a buffer layer finds, shows and closes the surface of one view type.
-/// The answers are type-erased; `surface`, `show_surface` and `close_surface`
-/// downcast them to the view type the hook was set for.
+/// How a buffer layer finds, makes, shows and closes the surface of one view
+/// type. The answers are type-erased; `surface`, `ensure_surface`,
+/// `show_surface` and `close_surface` downcast them to the view type the hook
+/// was set for.
 #[derive(Clone)]
 pub struct SurfaceHook {
     pub find: FindSurface,
+    /// Makes the surface, hidden, when the workspace has none (it was killed
+    /// or never made), and answers it without showing it.
+    pub ensure: EnsureSurface,
     pub show: ShowSurface,
     pub close: CloseSurface,
 }
@@ -116,13 +122,83 @@ fn surface_hook<V: 'static>(cx: &App) -> Option<SurfaceHook> {
 }
 
 /// The view of type `V` the workspace shows as a surface. With a hook set for
-/// `V` the hook answers; otherwise the docks are searched for a panel of that
-/// type.
+/// `V` the hook answers first; the docks are searched for a panel of that type
+/// when it has no surface, or with no hook.
 pub fn surface<V: 'static>(workspace: &Workspace, cx: &App) -> Option<Entity<V>> {
-    match surface_hook::<V>(cx) {
-        Some(hook) => (hook.find)(workspace, cx)?.downcast::<V>().ok(),
-        None => workspace.dock_view::<V>(cx),
+    surface_hook::<V>(cx)
+        .and_then(|hook| (hook.find)(workspace, cx))
+        .and_then(|view| view.downcast::<V>().ok())
+        .or_else(|| workspace.dock_view::<V>(cx))
+}
+
+/// Like [`surface`], but while a hook is set for `V` and the workspace has no
+/// surface of that type and no docked panel, the surface is made, hidden.
+pub fn ensure_surface<V: 'static>(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Entity<V>> {
+    if let Some(view) = surface::<V>(workspace, cx) {
+        return Some(view);
     }
+    let hook = surface_hook::<V>(cx)?;
+    (hook.ensure)(workspace, window, cx)?.downcast::<V>().ok()
+}
+
+/// Runs `f` with the panel of type `P`, for actions that work through the
+/// panel without showing it. The panel is the workspace's surface or docked
+/// panel; while a surface hook answers for `P` and there is neither, the
+/// surface is made hidden; with no hook and no docked panel, the panel is
+/// loaded with `load` and added to the docks (unless one was added meanwhile)
+/// first, unshown. Nothing runs when the panel cannot be had.
+pub fn with_panel<P, F, Fut>(
+    workspace: &mut Workspace,
+    load: F,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    f: impl FnOnce(&mut Workspace, Entity<P>, &mut Window, &mut Context<Workspace>) + 'static,
+) where
+    P: crate::Panel,
+    F: FnOnce(WeakEntity<Workspace>, AsyncWindowContext) -> Fut + 'static,
+    Fut: Future<Output = anyhow::Result<Entity<P>>> + 'static,
+{
+    if let Some(panel) = ensure_surface::<P>(workspace, window, cx) {
+        f(workspace, panel, window, cx);
+        return;
+    }
+    if has_surface_hook::<P>(cx) {
+        return;
+    }
+    load_panel(load, window, cx, f);
+}
+
+/// Loads the panel of type `P` with `load`, adds it to the docks unless one was
+/// added meanwhile, and runs `f` with the docked panel.
+fn load_panel<P, F, Fut>(
+    load: F,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    f: impl FnOnce(&mut Workspace, Entity<P>, &mut Window, &mut Context<Workspace>) + 'static,
+) where
+    P: crate::Panel,
+    F: FnOnce(WeakEntity<Workspace>, AsyncWindowContext) -> Fut + 'static,
+    Fut: Future<Output = anyhow::Result<Entity<P>>> + 'static,
+{
+    cx.spawn_in(window, async move |workspace, cx| {
+        let loaded = load(workspace.clone(), cx.clone()).await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            // Another load may have added a panel first.
+            let panel = match workspace.panel::<P>(cx) {
+                Some(panel) => panel,
+                None => {
+                    workspace.add_panel(loaded.clone(), window, cx);
+                    loaded
+                }
+            };
+            f(workspace, panel, window, cx);
+        })
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Shows the surface of type `V`, focusing it when `focus` is set. Without a
@@ -171,17 +247,9 @@ pub fn focus_or_load_panel<P, F, Fut>(
         show_surface::<P>(workspace, true, window, cx);
         return;
     }
-    cx.spawn_in(window, async move |workspace, cx| {
-        let panel = load(workspace.clone(), cx.clone()).await?;
-        workspace.update_in(cx, |workspace, window, cx| {
-            // Another load may have added a panel first.
-            if workspace.panel::<P>(cx).is_none() {
-                workspace.add_panel(panel, window, cx);
-            }
-            workspace.focus_panel::<P>(window, cx);
-        })
-    })
-    .detach_and_log_err(cx);
+    load_panel(load, window, cx, |workspace, _: Entity<P>, window, cx| {
+        workspace.focus_panel::<P>(window, cx);
+    });
 }
 
 /// Closes the surface of type `V`. Without a hook this closes the dock
@@ -273,6 +341,7 @@ mod surface_tests {
             set_surface_hook::<TestPanel>(
                 SurfaceHook {
                     find: Rc::new(move |_, _| Some(find_other.clone().into())),
+                    ensure: Rc::new(|_, _, _| None),
                     show: Rc::new(move |_, _, _, _| Some(show_other.clone().into())),
                     close: Rc::new(move |_, _, _| closes.set(closes.get() + 1)),
                 },
@@ -291,6 +360,84 @@ mod surface_tests {
         cx.update(|_, cx| clear_surface_hook::<TestPanel>(cx));
         let found = workspace.read_with(cx, |workspace, cx| surface::<TestPanel>(workspace, cx));
         assert_eq!(found, Some(panel));
+    }
+
+    #[gpui::test]
+    async fn test_surface_falls_back_to_docks_and_ensure_makes_one(cx: &mut TestAppContext) {
+        let (workspace, panel, cx) = workspace_with_panel(cx).await;
+        let made = cx.new(|cx| TestPanel::new(DockPosition::Left, 102, cx));
+        let surface_made = Rc::new(Cell::new(false));
+        cx.update(|_, cx| {
+            let (find_made, ensure_made) = (made.clone(), made.clone());
+            let (find_flag, ensure_flag) = (surface_made.clone(), surface_made.clone());
+            set_surface_hook::<TestPanel>(
+                SurfaceHook {
+                    find: Rc::new(move |_, _| {
+                        find_flag.get().then(|| find_made.clone().into())
+                    }),
+                    ensure: Rc::new(move |_, _, _| {
+                        ensure_flag.set(true);
+                        Some(ensure_made.clone().into())
+                    }),
+                    show: Rc::new(|_, _, _, _| None),
+                    close: Rc::new(|_, _, _| {}),
+                },
+                cx,
+            );
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            // No surface yet: the docked panel answers, and ensuring makes nothing.
+            assert_eq!(surface::<TestPanel>(workspace, cx), Some(panel.clone()));
+            assert_eq!(
+                ensure_surface::<TestPanel>(workspace, window, cx),
+                Some(panel.clone())
+            );
+            assert!(!surface_made.get());
+            workspace.remove_panel(&panel, window, cx);
+            // Neither a surface nor a docked panel: ensuring makes the surface.
+            assert_eq!(surface::<TestPanel>(workspace, cx), None);
+            assert_eq!(
+                ensure_surface::<TestPanel>(workspace, window, cx),
+                Some(made.clone())
+            );
+            assert_eq!(surface::<TestPanel>(workspace, cx), Some(made.clone()));
+        });
+        cx.update(|_, cx| clear_surface_hook::<TestPanel>(cx));
+    }
+
+    #[gpui::test]
+    async fn test_with_panel_loads_one_docked_panel_without_a_hook(cx: &mut TestAppContext) {
+        crate::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let runs = Rc::new(Cell::new(0));
+        workspace.update_in(cx, |workspace, window, cx| {
+            for _ in 0..2 {
+                let runs = runs.clone();
+                with_panel(
+                    workspace,
+                    |workspace, mut cx| async move {
+                        workspace.update_in(&mut cx, |_, _, cx| {
+                            cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx))
+                        })
+                    },
+                    window,
+                    cx,
+                    move |_, _: Entity<TestPanel>, _, _| runs.set(runs.get() + 1),
+                );
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(runs.get(), 2);
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(workspace.panel::<TestPanel>(cx).is_some());
+            assert!(!workspace.right_dock().read(cx).is_open(), "loaded unshown");
+            let panel = workspace.panel::<TestPanel>(cx).expect("the loaded panel");
+            workspace.remove_panel(&panel, window, cx);
+            assert!(workspace.panel::<TestPanel>(cx).is_none(), "one panel was added");
+        });
     }
 
     #[gpui::test]

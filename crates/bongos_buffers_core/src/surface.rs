@@ -529,6 +529,8 @@ struct Surfaces {
     watched: HashSet<EntityId>,
     side_handler: Option<SideHandler>,
     hooks_installed: bool,
+    /// Set while a surface is made because it was asked for, not ahead of use.
+    on_demand: bool,
 }
 
 impl Global for Surfaces {}
@@ -700,13 +702,27 @@ fn forget_workspace(workspace: EntityId, cx: &mut App) {
     drop(made);
 }
 
+/// Whether the surface being made was asked for (to be shown, restored or used) rather than made
+/// hidden ahead of use by [`create_hidden`]. A constructor may decline to make a view ahead of use
+/// while still making one that is asked for.
+pub fn made_on_demand(cx: &App) -> bool {
+    cx.try_global::<Surfaces>()
+        .is_some_and(|surfaces| surfaces.on_demand)
+}
+
 /// The workspace's surface buffer of type `V`, made again when it was killed.
 fn ensure<V: Render + Focusable>(
     workspace: &Entity<Workspace>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<(BufferId, Rc<SurfaceBuffer<V>>)> {
-    alive::<V>(workspace.entity_id(), cx).or_else(|| make::<V>(workspace, window, cx))
+    if let Some(alive) = alive::<V>(workspace.entity_id(), cx) {
+        return Some(alive);
+    }
+    let before = std::mem::replace(&mut cx.default_global::<Surfaces>().on_demand, true);
+    let made = make::<V>(workspace, window, cx);
+    cx.default_global::<Surfaces>().on_demand = before;
+    made
 }
 
 fn create_hidden_of<V: Render + Focusable>(
@@ -777,6 +793,11 @@ fn install_hook<V: Render + Focusable>(cx: &mut App) {
         SurfaceHook {
             find: Rc::new(|workspace, cx| {
                 let (_, buffer) = alive::<V>(workspace.weak_handle().entity_id(), cx)?;
+                buffer.view().map(AnyView::from)
+            }),
+            ensure: Rc::new(|_, window, cx| {
+                let workspace = cx.entity();
+                let (_, buffer) = ensure::<V>(&workspace, window, cx)?;
                 buffer.view().map(AnyView::from)
             }),
             show: Rc::new(|_, focus, window, cx| {

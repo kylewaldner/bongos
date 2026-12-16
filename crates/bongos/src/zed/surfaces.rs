@@ -284,14 +284,16 @@ fn make_outline(
 }
 
 /// Takes the git panel the workspace's setup loaded, with its saved state and subscriptions.
-/// While that load runs no panel is made; once it is done, or for a surface made again after a
-/// kill, a new panel is made.
+/// While that load runs no panel is made ahead of use, but one asked for (shown, or used by a git
+/// action) is made new and the loaded one is dropped when it arrives; once the load is done, or
+/// for a surface made again after a kill, a new panel is made.
 fn make_git(
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<GitPanel>> {
     let (project, fs) = parts(&workspace, cx)?;
+    let on_demand = surface::made_on_demand(cx);
     let parts = cx
         .default_global::<Surfaces>()
         .workspaces
@@ -299,7 +301,7 @@ fn make_git(
     let (loaded, loading) = (parts.loaded_git.take(), parts.git_loading);
     let panel = match loaded {
         Some(panel) => panel,
-        None if loading => return None,
+        None if loading && !on_demand => return None,
         None => GitPanel::new_detached(workspace.clone(), project, fs, window, cx),
     };
     show_on_activate(&panel, workspace, window, cx);
