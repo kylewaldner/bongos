@@ -2372,8 +2372,6 @@ dependencies = [
  "language",
  "log",
  "menu",
- "net",
- "nix 0.29.0",
  "paths",
  "project",
  "release_channel",
@@ -2381,14 +2379,12 @@ dependencies = [
  "rpc",
  "semver",
  "settings",
- "task",
  "tempfile",
  "terminal",
  "terminal_view",
  "ui",
  "util",
  "uuid",
- "which 6.0.3",
  "workspace",
 ]
 
@@ -2651,7 +2647,7 @@ dependencies = [
  "anyhow",
  "bongos_approvals",
  "bongos_authority",
- "bongos_chat",
+ "bongos_chat_engine",
  "bongos_chat_model",
  "bongos_checks",
  "bongos_confine",
@@ -3133,7 +3129,7 @@ dependencies = [
 name = "bongos_mcp"
 version = "0.1.0"
 dependencies = [
- "bongos_chat",
+ "bongos_chat_engine",
  "bongos_chat_model",
  "bongos_mcp_model",
  "bongos_notes_model",
@@ -3847,7 +3843,7 @@ name = "bongos_slack"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bongos_chat",
+ "bongos_chat_engine",
  "bongos_chat_model",
  "bongos_minibuffer",
  "bongos_slack_model",

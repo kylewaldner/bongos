@@ -433,7 +433,7 @@ fn finish_read(exit: &ReadExit) -> ! {
 /// its CLI checked instead of failing at once as not checked yet. The agents and programs keep
 /// this process's environment as their base, as they did before the health was kept.
 pub(crate) fn init_agent_health(cx: &mut App) {
-    bongos_chat::init_health(std::env::vars().collect(), cx);
+    bongos_chat_engine::init_health(std::env::vars().collect(), cx);
 }
 
 /// Sends this process's log to the project's engine host log, rotated at

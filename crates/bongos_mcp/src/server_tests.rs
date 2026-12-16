@@ -11,7 +11,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use ::fs::RealFs;
-use bongos_chat::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
+use bongos_chat_engine::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
 use bongos_chat_model::Agent;
 use bongos_mcp_model::{
     Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, host_socket_file_name,
@@ -401,7 +401,7 @@ async fn server_off_has_no_socket_token_or_seams(cx: &mut TestAppContext) {
     // No socket, log or token directory was made.
     assert!(!data.exists());
     assert!(env.node_slot.lock().is_empty());
-    cx.update(|cx| assert!(!bongos_chat::has_launch_extras(cx)));
+    cx.update(|cx| assert!(!bongos_chat_engine::has_launch_extras(cx)));
     let token = env.service.update(cx, |service, _| service.manual_token());
     assert_eq!(token.unwrap_err(), SERVER_OFF);
     assert_eq!(
@@ -419,12 +419,12 @@ async fn server_off_has_no_socket_token_or_seams(cx: &mut TestAppContext) {
         .service
         .update(cx, |service, _| service.manual_token())
         .unwrap();
-    cx.update(|cx| assert!(bongos_chat::has_launch_extras(cx)));
+    cx.update(|cx| assert!(bongos_chat_engine::has_launch_extras(cx)));
     set_enabled(cx, false);
     env.status_becomes(cx, ServerStatus::Off).await;
     assert!(!socket.exists());
     assert_eq!(*env.node_slot.lock(), vec![true, false]);
-    cx.update(|cx| assert!(!bongos_chat::has_launch_extras(cx)));
+    cx.update(|cx| assert!(!bongos_chat_engine::has_launch_extras(cx)));
     env.service.read_with(cx, |service, _| {
         assert!(service.registry().lookup(manual.expose_secret()).is_none());
         assert!(service.socket_path().is_none());
@@ -447,7 +447,7 @@ async fn server_start_failure_is_down_and_seams_answer_the_reason(cx: &mut TestA
     assert!(reason.contains("open to other users"), "{reason}");
     // The chat seam is installed and answers the reason: the chat runtime logs it and launches
     // the chat without the server.
-    cx.update(|cx| assert!(bongos_chat::has_launch_extras(cx)));
+    cx.update(|cx| assert!(bongos_chat_engine::has_launch_extras(cx)));
     assert_eq!(
         env.launch_chat(cx, "c-1", Some("t-1")).err().unwrap(),
         reason
@@ -888,7 +888,7 @@ async fn server_engine_host_node_reports_to_its_own_engine(cx: &mut TestAppConte
         .await;
     cx.update(|cx| {
         cx.set_global(WorkflowEngine::new(LayerDirs::default()));
-        assert!(!bongos_chat::has_launch_extras(cx));
+        assert!(!bongos_chat_engine::has_launch_extras(cx));
     });
     assert_eq!(*env.node_slot.lock(), vec![true]);
     let socket = env.socket(cx);
@@ -1017,4 +1017,37 @@ async fn server_stop_reports_the_status(cx: &mut TestAppContext) {
             reason: SERVER_STOPPED.to_string()
         }
     );
+}
+
+struct FakeSessions(Vec<String>);
+
+impl ChatSessions for FakeSessions {
+    fn task_id(&self, _: &str, _: &App) -> Option<String> {
+        None
+    }
+
+    fn running_ids(&self, _: &App) -> Vec<String> {
+        self.0.clone()
+    }
+
+    fn observe(&self, _: Box<dyn Fn(&str, bool, &mut App) + 'static>, _: &mut App) -> Subscription {
+        Subscription::new(|| {})
+    }
+}
+
+#[gpui::test]
+fn running_chats_without_chat_sessions_is_no_session(cx: &mut TestAppContext) {
+    cx.update(|cx| assert!(running_chats(cx).is_none()));
+}
+
+#[gpui::test]
+fn running_chats_reads_the_installed_chat_sessions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        bongos_chat_engine::sessions::set_global(
+            Arc::new(FakeSessions(vec!["chat-1".to_string()])),
+            cx,
+        );
+        let (_, live) = running_chats(cx).expect("sessions are installed");
+        assert_eq!(live, HashSet::from(["chat-1".to_string()]));
+    });
 }
