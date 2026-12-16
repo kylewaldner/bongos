@@ -2,8 +2,8 @@
 //! run order comes first; `g` switches to the graph, drawn with boxes and edges painted on a
 //! canvas. Above them the header (workflow, layer, todo, state, time, cost, caps used); below, the
 //! gate cards, the outcomes and a detail pane for the selected node. What it shows is a
-//! [`Snapshot`] of [`crate::run_view`], which needs no window; the engine reaches the view only
-//! through [`crate::ViewHooks`] and the paths [`crate::run_view`] re-exports.
+//! [`Snapshot`] of [`bongos_workflow::run_view`], which needs no window; the engine reaches the
+//! view only through [`bongos_workflow::ViewHooks`].
 
 use bongos_work::Focus;
 use bongos_workflow_model::layout::{GraphLayout, LayoutNode, Status};
@@ -21,19 +21,19 @@ use ui::{
 use workspace::item::{Item, ItemEvent};
 use workspace::{MultiWorkspace, OpenOptions, OpenVisible, Workspace};
 
-use crate::WorkflowsSettings;
-use crate::actions::OFF_MESSAGE;
-use crate::engine::WorkflowEngine;
-use crate::lifecycle::{RunId, RunStatus};
-use crate::run_view::{
+use crate::actions::{show_toast, workflow};
+use crate::commands::{on, on_run, open_report, open_worktree};
+use bongos_workflow::WorkflowsSettings;
+use bongos_workflow::actions::OFF_MESSAGE;
+use bongos_workflow::engine::WorkflowEngine;
+use bongos_workflow::lifecycle::{RunId, RunStatus};
+use bongos_workflow::run_view::{
     ALLOW_UNSANDBOXED_LABEL, Mode, NO_LOG, RunData, STOP_LABEL, Selection, Snapshot,
     TOOL_POLICY_OFF, dump, format_cost, format_ms, log_target, no_such_run, refresh_views,
     run_to_show, unattended_text,
 };
-use crate::views::actions::{show_toast, workflow};
-use crate::views::commands::{on, on_run, open_report, open_worktree};
-use crate::wait_arrival;
-use crate::worktrees::Git;
+use bongos_workflow::wait_arrival;
+use bongos_workflow::worktrees::Git;
 
 /// The views to refresh when the engine publishes.
 #[derive(Default)]
@@ -97,7 +97,7 @@ impl RunView {
 
     /// Reads the run again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let limit = crate::WorkflowsSettings::get_global(cx)
+        let limit = bongos_workflow::WorkflowsSettings::get_global(cx)
             .limits
             .session_limit();
         let arrival = wait_arrival::read(&self.engine, &self.run, cx);
@@ -166,9 +166,12 @@ impl RunView {
     }
 
     fn answer_unsandboxed(&mut self, allowed: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        let answered =
-            self.engine
-                .answer_unsandboxed(&self.run, allowed, crate::lifecycle::BY_PERSON, cx);
+        let answered = self.engine.answer_unsandboxed(
+            &self.run,
+            allowed,
+            bongos_workflow::lifecycle::BY_PERSON,
+            cx,
+        );
         self.refresh(cx);
         answered.map_err(|refusal| refusal.to_string())
     }
@@ -184,7 +187,7 @@ impl RunView {
         };
         let run = self.run.clone();
         workspace.update(cx, |workspace, cx| {
-            crate::views::commands::answer_consent(workspace, run, allowed, window, cx)
+            crate::commands::answer_consent(workspace, run, allowed, window, cx)
         });
     }
 
@@ -280,7 +283,7 @@ impl RunView {
             .children(snapshot.refusal.as_ref().map(|problems| {
                 v_flex()
                     .child(
-                        Label::new(crate::start_preflight::cancelled_text(problems))
+                        Label::new(bongos_workflow::start_preflight::cancelled_text(problems))
                             .color(Color::Error),
                     )
                     .children(
@@ -790,7 +793,7 @@ fn watch_engine<T>(cx: &mut Context<T>) {
     if cx.has_global::<RunViews>() {
         return;
     }
-    crate::views::install_views(cx);
+    crate::install_hooks(cx);
     cx.set_global(RunViews::default());
     WorkflowEngine::observe(cx, |_, cx| refresh_views(cx));
 }
@@ -887,7 +890,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
 }
 
 /// `workflow: tool policy`: the tool-call policy of the run in a read-only buffer
-/// ([`crate::tool_policy::report`]), read from its tries' `policy.json`, the refusals of finished tries from the ledger's rows and
+/// ([`bongos_workflow::tool_policy::report`]), read from its tries' `policy.json`, the refusals of finished tries from the ledger's rows and
 /// those of running tries from `policy.jsonl`.
 fn show_tool_policy(
     engine: WorkflowEngine,
@@ -912,9 +915,9 @@ fn show_tool_policy(
         show_toast(workspace, no_such_run(&run), cx);
         return;
     };
-    let finished = crate::tool_policy::LedgerRefusals::read(&run, cx);
-    let tries = crate::tool_policy::read_tries(&definition, &state, &attempt, &finished);
-    let text = crate::tool_policy::report(&run, &tries);
+    let finished = bongos_workflow::tool_policy::LedgerRefusals::read(&run, cx);
+    let tries = bongos_workflow::tool_policy::read_tries(&definition, &state, &attempt, &finished);
+    let text = bongos_workflow::tool_policy::report(&run, &tries);
     open_report(format!("Tool policy {run}"), text, workspace, window, cx);
 }
 
@@ -992,7 +995,7 @@ fn open_for_focus(engine: &WorkflowEngine, task: &str, cx: &mut App) {
     });
 }
 
-/// The view half of [`crate::run_view::observe_focus`]: opens the run view of the task that gets
+/// The view half of [`bongos_workflow::run_view::observe_focus`]: opens the run view of the task that gets
 /// the focus.
 pub(crate) fn watch_focus(engine: &WorkflowEngine, cx: &mut App) {
     let Some(focus) = Focus::global(cx) else {

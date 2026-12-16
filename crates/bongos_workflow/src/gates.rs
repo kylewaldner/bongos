@@ -1,7 +1,7 @@
 //! Gates and what they tell the app (D14, D15): the `workflows` [`NeedsYouSource`] (a leaf with a
 //! branch at a gate, a failed run, an interrupted run or a run held on a check without a verdict
 //! needs Kyle, and feature 03 rolls that up through every ancestor). The toasts, one with an
-//! "Open run" action per gate or failure, live in [`crate::views::gates`].
+//! "Open run" action per gate or failure, are the views' [`crate::ViewHooks::on_event`].
 //!
 //! A gate itself is two events in the run log: the runtime appends `GateOpened` the moment the
 //! scheduler offers it, which sets that branch waiting on Kyle (the other branches of a fan-out
@@ -69,7 +69,7 @@ pub fn reasons(state: &RunState) -> Vec<String> {
 }
 
 /// The node a pending sandbox ask names: the first key it holds.
-pub(crate) fn pending_node(pending: &ConsentPending) -> &str {
+pub fn pending_node(pending: &ConsentPending) -> &str {
     pending.keys.first().map_or("", |key| key.node.as_str())
 }
 
@@ -123,7 +123,8 @@ impl NeedsYouSource for WorkflowNeedsYou {
     }
 }
 
-/// Registers the `workflows` needs-you source over `engine` and the toasts.
+/// Registers the `workflows` needs-you source over `engine`, and hands each event to the views
+/// (the toasts) and then to the status item.
 pub fn register(engine: &WorkflowEngine, cx: &mut App) {
     NeedsYouRegistry::add_source(
         crate::sources::SOURCE_NAME,
@@ -134,6 +135,7 @@ pub fn register(engine: &WorkflowEngine, cx: &mut App) {
     );
     let engine = engine.clone();
     WorkflowEngine::observe(cx, move |event, cx| {
-        crate::views::gates::on_event(&engine, event, cx)
+        crate::view_hooks::ViewHooks::call_on_event(&engine, event, cx);
+        crate::status_item::changed(cx);
     });
 }

@@ -2,15 +2,14 @@
 //! their definition; a definition with no `tests/` folder is untested; a case with scripted
 //! results runs as a project-subject test run on a scratch copy of its fixture and passes, one with
 //! the wrong `expect.end` fails naming the mismatch; a live case is skipped for a heal; a case
-//! whose program node cannot run in the OS sandbox gets no verdict; a test run sends no
-//! notification and no lane sees it, and never lands anything. A child of the lifecycle tests: their world, scripted runner
+//! whose program node cannot run in the OS sandbox gets no verdict; a test run needs no one
+//! and no lane sees it, and never lands anything. A child of the lifecycle tests: their world, scripted runner
 //! and real git isolated from the real configuration.
 
 use super::*;
 use crate::gates::needs_you;
 use crate::test_mode_tests::TEST_RULES;
 use crate::tool_policy::TestModeRules;
-use crate::views::gates::{Announced, run_notices};
 use crate::workflow_tests::{
     CaseFile, CaseRun, CaseVerdict, Discovery, ExpectedEnd, TESTS_DIR, discover, run_case,
 };
@@ -339,9 +338,6 @@ fn a_test_run_sends_no_notification_and_no_lane_sees_it() {
     assert!(lifecycle.is_test_run(&test));
     assert!(!lifecycle.is_test_run(&person));
 
-    let mut announced = Announced::default();
-    assert_eq!(run_notices(&lifecycle, &mut announced, &test), Vec::new());
-    assert_eq!(run_notices(&lifecycle, &mut announced, &person).len(), 1);
     // The person's run asks for them; the test run asks nothing.
     let asking = needs_you(&lifecycle);
     assert_eq!(asking.len(), 1, "{asking:?}");

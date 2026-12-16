@@ -1,8 +1,8 @@
 //! What the run view (D20) shows of a run, which needs no window. What a [`Snapshot`] holds comes
 //! from the run's record (state, definition, logs of the nodes), and [`Snapshot::text`] is the
-//! debug dump. The view itself, [`RunView`], and its commands live in [`crate::views::run_view`];
-//! re-exported here; the engine asks the open views to read again ([`refresh_views`]) and to
-//! watch the focus ([`observe_focus`]) through [`crate::ViewHooks`].
+//! debug dump. The view itself and its commands are views, outside this crate; the engine asks
+//! the open views to read again ([`refresh_views`]) and to watch the focus ([`observe_focus`])
+//! through [`crate::ViewHooks`].
 //!
 //! The view never shows what is in the worktree: no file contents and no diffs. Reading code is
 //! `workflow: show run diff` or `workflow: open run worktree`, a deliberate step.
@@ -721,11 +721,11 @@ pub fn log_file(attempt: &Path, key: &NodeKey, try_number: u32) -> Option<PathBu
         .find(|path| path.exists())
 }
 
-pub(crate) fn format_cost(cost: f64) -> String {
+pub fn format_cost(cost: f64) -> String {
     format!("${cost:.2}")
 }
 
-pub(crate) fn format_ms(ms: u64) -> String {
+pub fn format_ms(ms: u64) -> String {
     let seconds = ms / 1000;
     match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
         (0, 0, seconds) => format!("{seconds}s"),
@@ -740,7 +740,7 @@ pub fn no_such_run(id: &str) -> String {
 }
 
 /// Reads every open run view's run again.
-pub(crate) fn refresh_views(cx: &mut App) {
+pub fn refresh_views(cx: &mut App) {
     crate::view_hooks::ViewHooks::call_refresh_views(cx);
 }
 
@@ -760,7 +760,7 @@ pub const NO_LOG: &str = "The run has no log yet";
 
 /// The file `workflow: open logs` opens: the log of the selected node's last try, else of the
 /// last try that started.
-pub(crate) fn log_target(
+pub fn log_target(
     engine: &WorkflowEngine,
     run: &str,
     selected: Option<&Selection>,

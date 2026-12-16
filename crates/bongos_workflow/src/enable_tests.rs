@@ -61,7 +61,6 @@ fn enabling_by_default_starts_nothing_and_changes_no_task(cx: &mut TestAppContex
         cx.set_global(linked.engine.clone());
         crate::sources::register(&linked.engine, cx);
         crate::gates::register(&linked.engine, cx);
-        crate::views::install_views(cx);
         crate::run_view::observe_focus(&linked.engine, cx);
     });
 

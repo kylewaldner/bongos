@@ -12,7 +12,7 @@ use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
 
-use crate::WorkflowsSettings;
+use bongos_workflow::WorkflowsSettings;
 
 /// Actions in the `workflow` namespace.
 pub mod workflow {
@@ -121,9 +121,9 @@ pub fn unattended_action_types() -> Vec<TypeId> {
 
 /// Hides the workflow actions from the command palette while `workflows.enabled` is false and
 /// shows them while it is true; those of unattended runs also need `unattended_runs.enabled`.
-/// Call after `command_palette_hooks::init` and [`crate::init`].
+/// Call after `command_palette_hooks::init` and [`bongos_workflow::init`].
 pub fn init_palette(cx: &mut App) {
-    crate::views::install_views(cx);
+    crate::install_hooks(cx);
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
 }
@@ -169,7 +169,7 @@ pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Co
 
 /// Registers the handlers of the workflow actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    crate::views::runs_panel::register(workspace);
-    crate::views::commands::register(workspace);
-    crate::views::run_view::register(workspace);
+    crate::runs_panel::register(workspace);
+    crate::commands::register(workspace);
+    crate::run_view::register(workspace);
 }

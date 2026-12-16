@@ -3,8 +3,8 @@
 //! and the outcomes. The task, project and state filters cycle with `t`, `p` and `s` (`c` clears
 //! them); `enter` opens the run view. The panel exists only while `workflows.enabled` is true:
 //! [`init_panel`] adds and removes it as the setting changes. What the rows hold and how they are
-//! filtered and sorted is [`RunRow`] and [`Filters`] of [`crate::runs_panel`], which need no
-//! window.
+//! filtered and sorted is [`RunRow`] and [`Filters`] of [`bongos_workflow::runs_panel`], which
+//! need no window.
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
@@ -16,14 +16,14 @@ use ui::{Color, IconName, Label, LabelCommon as _, LabelSize, h_flex, prelude::*
 use workspace::Workspace;
 use workspace::dock::{DockPosition, Panel, PanelEvent};
 
-use crate::WorkflowsSettings;
-use crate::actions::OFF_MESSAGE;
-use crate::engine::WorkflowEngine;
-use crate::lifecycle::{RunId, RunStatus};
-use crate::run_view::{format_cost, format_ms, unattended_text};
-use crate::runs_panel::{Filters, RunRow, cap_label};
-use crate::views::actions::{show_toast, workflow};
-use crate::wait_arrival;
+use crate::actions::{show_toast, workflow};
+use bongos_workflow::WorkflowsSettings;
+use bongos_workflow::actions::OFF_MESSAGE;
+use bongos_workflow::engine::WorkflowEngine;
+use bongos_workflow::lifecycle::{RunId, RunStatus};
+use bongos_workflow::run_view::{format_cost, format_ms, unattended_text};
+use bongos_workflow::runs_panel::{Filters, RunRow, cap_label};
+use bongos_workflow::wait_arrival;
 
 /// The key under which the dock remembers the panel.
 const PANEL_KEY: &str = "RunsPanel";
@@ -46,7 +46,7 @@ impl RunsPanel {
             focus_handle: cx.focus_handle(),
             filters: Filters::default(),
             selected: None,
-            _subscription: crate::views::status_item::observe_changes(cx, |_, cx| cx.notify()),
+            _subscription: crate::status_item::observe_changes(cx, |_, cx| cx.notify()),
         }
     }
 
@@ -144,7 +144,7 @@ impl RunsPanel {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    crate::views::run_view::show(engine, run, workspace, window, cx)
+                    crate::run_view::show(engine, run, workspace, window, cx)
                 })
                 .ok();
         });
