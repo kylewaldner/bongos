@@ -20,13 +20,13 @@ const ALLOWED: &[&str] = &[
     "bongos_project_repo/src/commands.rs",
     "bongos_project_repo/src/landing_view.rs",
     // `task: edit checks` makes a working copy as the person who pressed the key.
-    "bongos_checks/src/actions.rs",
+    "bongos_checks_ui/src/actions.rs",
     // `lanes: accept graph` lands the graph stamp, and `lanes: adopt` records who adopted.
     "bongos_lanes/src/actions.rs",
     // Enter on "Start lanes" confirms what the summary's sections showed the person.
     "bongos_lanes/src/surfaces.rs",
     // Enter on Start of `workflow: run` confirms what the summary's lines showed the person.
-    "bongos_workflow/src/views/picker.rs",
+    "bongos_workflow_ui/src/picker.rs",
     // The pool, queue and trigger actions run work as the person who pressed the key.
     "bongos_pools/src/actions.rs",
     // `y` and `A` of `project profile: install` confirm the profile the view showed the person.
@@ -36,7 +36,7 @@ const ALLOWED: &[&str] = &[
     // `decision: accept` and `decision: overturn` act as the person who pressed the key.
     "bongos_unattended/src/decision_command.rs",
     // `workflow: resume` of a judge-halted run passes the judge as the person who pressed the key.
-    "bongos_workflow/src/views/commands.rs",
+    "bongos_workflow_ui/src/commands.rs",
     // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
     "bongos_notes/src/commands.rs",
     // `notes: move to project` and `notes: move to task` move the note as the person who chose it.
