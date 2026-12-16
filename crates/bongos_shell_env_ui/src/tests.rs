@@ -208,9 +208,7 @@ async fn shell_env_ui_show_again_reads_the_new_state(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn shell_env_ui_init_after_the_service_exists_announces_its_failure(
-    cx: &mut TestAppContext,
-) {
+async fn shell_env_ui_init_after_the_service_exists_announces_its_failure(cx: &mut TestAppContext) {
     // The order at startup: the service is set first, then `init` runs.
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
