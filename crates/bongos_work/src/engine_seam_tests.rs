@@ -11,7 +11,10 @@ const ENGINE_MODULES: &[(&str, &str)] = &[
         include_str!("move_commands_engine.rs"),
     ),
     ("oneoffs_engine", include_str!("oneoffs_engine.rs")),
-    ("opening", include_str!("opening.rs")),
+    (
+        "opening",
+        include_str!("../../bongos_work_engine/src/opening.rs"),
+    ),
     ("overview", include_str!("overview.rs")),
     ("project_repos", include_str!("project_repos.rs")),
     ("projects_engine", include_str!("projects_engine.rs")),
@@ -23,10 +26,19 @@ const ENGINE_MODULES: &[(&str, &str)] = &[
         include_str!("repositories_engine.rs"),
     ),
     ("root_engine", include_str!("root_engine.rs")),
-    ("root_resolvers", include_str!("root_resolvers.rs")),
+    (
+        "root_resolvers",
+        include_str!("../../bongos_work_engine/src/root_resolvers.rs"),
+    ),
     ("seams", include_str!("seams.rs")),
-    ("settings", include_str!("settings.rs")),
-    ("start_hooks", include_str!("start_hooks.rs")),
+    (
+        "settings",
+        include_str!("../../bongos_work_engine/src/settings.rs"),
+    ),
+    (
+        "start_hooks",
+        include_str!("../../bongos_work_engine/src/start_hooks.rs"),
+    ),
     ("store", include_str!("store.rs")),
     ("worktrees_engine", include_str!("worktrees_engine.rs")),
 ];

@@ -46,12 +46,12 @@ impl ProjectOpening {
         cx.set_global(Self { opener, served });
     }
 
-    pub(crate) fn opener(cx: &App) -> Option<ProjectOpener> {
+    pub fn opener(cx: &App) -> Option<ProjectOpener> {
         cx.try_global::<Self>()
             .map(|opening| opening.opener.clone())
     }
 
-    pub(crate) fn served(loaded: &Arc<LoadedProject>, cx: &mut App) {
+    pub fn served(loaded: &Arc<LoadedProject>, cx: &mut App) {
         let served = cx
             .try_global::<Self>()
             .and_then(|opening| opening.served.clone());
@@ -62,7 +62,7 @@ impl ProjectOpening {
 }
 
 /// Opens `location` as the process's writer.
-pub(crate) fn open_as_writer(location: &Location) -> Result<OpenedProject> {
+pub fn open_as_writer(location: &Location) -> Result<OpenedProject> {
     Ok(OpenedProject::Writer(Arc::new(StateStore::open_writer(
         location,
     )?)))
