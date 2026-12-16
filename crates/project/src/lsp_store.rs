@@ -740,6 +740,7 @@ impl LocalLspStore {
         {
             let settings = settings.clone();
             let languages = self.languages.clone();
+            let shell_env_wait = shell_env_wait(cx);
             return cx.background_spawn(async move {
                 if let Some(mut wait_until_worktree_trust) = wait_until_worktree_trust {
                     let already_trusted =  *wait_until_worktree_trust.borrow();
@@ -761,6 +762,10 @@ impl LocalLspStore {
                     languages
                         .update_lsp_binary_status(adapter.name(), BinaryStatus::Starting);
                 }
+                report_shell_env_wait(shell_env_wait, |status| {
+                    languages.update_lsp_binary_status(adapter.name(), status)
+                })
+                .await;
                 let mut env = delegate.shell_env().await;
                 env.extend(settings.env.unwrap_or_default());
                 env.extend(adapter.adapter.forced_env());
@@ -864,6 +869,11 @@ impl LocalLspStore {
 
             let mut binary =
                 language::binary_to_start((existing_binary, maybe_download_binary), cx).await?;
+            let wait = cx.update(|cx| shell_env_wait(cx));
+            report_shell_env_wait(wait, |status| {
+                delegate.update_status(adapter.name.clone(), status)
+            })
+            .await;
             let mut shell_env = delegate.shell_env().await;
 
             shell_env.extend(binary.env.unwrap_or_default());
@@ -14150,6 +14160,23 @@ fn server_capabilities_support_range_formatting(capabilities: &lsp::ServerCapabi
     )
 }
 
+/// The wait on the shell environment, when there is a global and it is still waiting.
+pub fn shell_env_wait(cx: &App) -> Option<Shared<Task<()>>> {
+    let environment = bongos_shell_env::ShellEnvironment::global(cx)?;
+    let environment = environment.read(cx);
+    (environment.state().status == bongos_shell_env::EnvStatus::Waiting)
+        .then(|| environment.settled())
+}
+
+/// Reports that a server waits for the shell environment, waits, then clears the report.
+pub async fn report_shell_env_wait(wait: Option<Shared<Task<()>>>, report: impl Fn(BinaryStatus)) {
+    if let Some(wait) = wait {
+        report(BinaryStatus::WaitingForShellEnvironment);
+        wait.await;
+        report(BinaryStatus::None);
+    }
+}
+
 fn subscribe_to_binary_statuses(
     languages: &Arc<LanguageRegistry>,
     cx: &mut Context<'_, LspStore>,
@@ -14166,7 +14193,10 @@ fn subscribe_to_binary_statuses(
                             proto::ServerBinaryStatus::CheckingForUpdate
                         }
                         BinaryStatus::Downloading => proto::ServerBinaryStatus::Downloading,
-                        BinaryStatus::Starting => proto::ServerBinaryStatus::Starting,
+                        // No proto status for the wait: collaborators see a start.
+                        BinaryStatus::WaitingForShellEnvironment | BinaryStatus::Starting => {
+                            proto::ServerBinaryStatus::Starting
+                        }
                         BinaryStatus::Stopping => proto::ServerBinaryStatus::Stopping,
                         BinaryStatus::Stopped => proto::ServerBinaryStatus::Stopped,
                         BinaryStatus::Failed { error } => {
