@@ -1,4 +1,4 @@
-use bongos_project_repo_model::checks::PROTECTED_CHANGES_CHECK;
+use bongos_project_repo_model::checks::{PROTECTED_CHANGES_CHECK, RELEASE_PIN_CHECK};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::executor::block_on;
 use tempfile::TempDir;
@@ -86,6 +86,15 @@ fn commit_in(repo: &ProjectRepo, copy: &crate::WorkingCopy, message: &str) {
 }
 
 fn checked(repo: &ProjectRepo, copy: &crate::WorkingCopy, author: &Author) -> CheckOutcome {
+    checked_check(repo, copy, author, PROTECTED_CHANGES_CHECK)
+}
+
+fn checked_check(
+    repo: &ProjectRepo,
+    copy: &crate::WorkingCopy,
+    author: &Author,
+    name: &str,
+) -> CheckOutcome {
     let result = block_on(land_as(
         repo,
         &copy.change_id,
@@ -101,8 +110,8 @@ fn checked(repo: &ProjectRepo, copy: &crate::WorkingCopy, author: &Author) -> Ch
     };
     checks
         .into_iter()
-        .find(|result| result.check == PROTECTED_CHANGES_CHECK)
-        .expect("protected-changes ran")
+        .find(|result| result.check == name)
+        .unwrap_or_else(|| panic!("{name} ran"))
         .outcome
 }
 
@@ -281,4 +290,45 @@ fn a_first_authority_table_needs_a_person_at_handoff_1_with_the_trailer() {
     let outcome = outcome_of(&repo, &person(), &github_at(1), "hand over");
     let message = refusal(outcome);
     assert!(message.contains("no Bongos-Handoff trailer"), "{message}");
+}
+
+fn pin_outcome(extra: &str) -> CheckOutcome {
+    let root = TempDir::new().unwrap();
+    let repo = project_with(&root, LOCAL_AT_1, true);
+    let author = person();
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    write_definition(
+        &copy,
+        "project.toml",
+        &format!("{PROJECT_TOML}\n{LOCAL_AT_1}{extra}"),
+    );
+    commit_in(&repo, &copy, "pin");
+    checked_check(&repo, &copy, &author, RELEASE_PIN_CHECK)
+}
+
+#[test]
+fn the_release_pin_check_refuses_a_malformed_pin_by_a_person() {
+    let message = refusal(pin_outcome("[release]\nversion = \"v0.4.7\"\n"));
+    assert!(message.starts_with("project.toml line "), "{message}");
+    assert!(message.contains("v0.4.7"), "{message}");
+}
+
+#[test]
+fn the_release_pin_check_passes_a_good_pin_and_no_pin() {
+    assert_eq!(
+        pin_outcome("[release]\nversion = \"0.4.7\"\n"),
+        CheckOutcome::Pass
+    );
+    assert_eq!(pin_outcome(RELEASE), CheckOutcome::Pass);
+}
+
+#[test]
+fn a_job_changing_the_release_pin_is_refused_under_github() {
+    let job = Author::agent("chat 1");
+    let root = TempDir::new().unwrap();
+    let base = format!("{GITHUB_AT_1}[release]\nversion = \"0.4.7\"\n");
+    let repo = project_with(&root, &base, true);
+    let edited = format!("{GITHUB_AT_1}[release]\nversion = \"0.4.8\"\n");
+    let message = refusal(outcome_of(&repo, &job, &edited, "bump"));
+    assert!(message.contains("[release]"), "{message}");
 }
