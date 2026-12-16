@@ -20,15 +20,15 @@ use gpui::{AppContext as _, Context, Window};
 use settings::Settings as _;
 use workspace::Workspace;
 
-use crate::WorkflowsSettings;
-use crate::definitions::{Report, check_parsed_in, definition_hash};
-use crate::engine::WorkflowEngine;
-use crate::lifecycle::{StartRequest, open_todo};
-use crate::runner_claude::AgentDefaults;
-use crate::runner_program::ProgramSettings;
-use crate::summary::{SandboxState, Summary, SummaryChoices, SummaryFacts, SummaryLines};
-use crate::views::actions::show_toast;
-use crate::views::commands::{VALIDATE_TITLE, open_report};
+use crate::actions::show_toast;
+use crate::commands::{VALIDATE_TITLE, open_report};
+use bongos_workflow::WorkflowsSettings;
+use bongos_workflow::definitions::{Report, check_parsed_in, definition_hash};
+use bongos_workflow::engine::WorkflowEngine;
+use bongos_workflow::lifecycle::{StartRequest, open_todo};
+use bongos_workflow::runner_claude::AgentDefaults;
+use bongos_workflow::runner_program::ProgramSettings;
+use bongos_workflow::summary::{SandboxState, Summary, SummaryChoices, SummaryFacts, SummaryLines};
 
 /// One definition the picker offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,7 +406,7 @@ fn probe_sandbox(cwd: std::path::PathBuf) -> SandboxState {
         git: GitSandboxPolicy::default(),
         read_only_masks: Vec::new(),
     };
-    match crate::runner_program::os_sandbox_probe()(&policy, &cwd) {
+    match bongos_workflow::runner_program::os_sandbox_probe()(&policy, &cwd) {
         Ok(()) => SandboxState::Sandboxed,
         Err(reason) => SandboxState::NotSandboxed(reason),
     }
@@ -593,10 +593,10 @@ fn start(
 }
 
 /// The start toast's text for how a start settled.
-pub(crate) fn start_toast(outcome: Result<crate::StartOutcome, String>) -> String {
+pub(crate) fn start_toast(outcome: Result<bongos_workflow::StartOutcome, String>) -> String {
     match outcome {
-        Ok(crate::StartOutcome::Started) => "Workflow run started".to_string(),
-        Ok(crate::StartOutcome::Waiting(text)) => text,
+        Ok(bongos_workflow::StartOutcome::Started) => "Workflow run started".to_string(),
+        Ok(bongos_workflow::StartOutcome::Waiting(text)) => text,
         Err(refusal) => refusal,
     }
 }

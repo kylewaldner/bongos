@@ -12,11 +12,13 @@ use settings::SettingsStore;
 use tempfile::TempDir;
 use workspace::Workspace;
 
-use crate::actions::OFF_MESSAGE;
-use crate::engine::{EngineRoots, WorkflowEngine};
-use crate::remote::{InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb};
-use crate::views::actions::LastToast;
-use crate::views::commands::VALIDATE_TITLE;
+use crate::actions::LastToast;
+use crate::commands::VALIDATE_TITLE;
+use bongos_workflow::actions::OFF_MESSAGE;
+use bongos_workflow::engine::{EngineRoots, WorkflowEngine};
+use bongos_workflow::remote::{
+    InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb,
+};
 
 const BROKEN: &str = "schema = 1\n\
 name = \"broken\"\n\
@@ -50,7 +52,7 @@ fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
 
 async fn env(cx: &mut TestAppContext, enabled: bool) -> (Env, &mut VisualTestContext) {
     cx.update(editor::init);
-    let (workspace, app_state, cx) = crate::views::actions_tests::workspace_with_actions(cx).await;
+    let (workspace, app_state, cx) = crate::actions_tests::workspace_with_actions(cx).await;
     if enabled {
         set_enabled(cx, true);
     }
@@ -243,7 +245,7 @@ async fn nothing_is_read_or_written_while_off(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn no_engine_exists_while_off_and_one_is_made_on_demand_when_on(cx: &mut TestAppContext) {
-    let (workspace, _, cx) = crate::views::actions_tests::workspace_with_actions(cx).await;
+    let (workspace, _, cx) = crate::actions_tests::workspace_with_actions(cx).await;
     let _ = workspace;
     cx.update(|_, cx| {
         assert!(cx.try_global::<WorkflowEngine>().is_none(), "none at init");
@@ -301,13 +303,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bongos_workflow_model::definition::{FieldType, ItemType};
 use serde_json::json;
 
-use crate::WorkflowsSettings;
-use crate::lifecycle::{ClearedRun, GateField, RunStatus};
-use crate::views::commands::{
+use crate::commands::{
     ENGINE_DUMP_FILE, LogsDir, apply_plan, approve_choices, finished_run, offer_removal,
     parse_field, plan_counts, plan_removal,
 };
-use crate::worktrees::{ClearPlan, FinishedRun, Git, RunWorktree, TaskCheckout, create_run};
+use bongos_workflow::WorkflowsSettings;
+use bongos_workflow::lifecycle::{ClearedRun, GateField, RunStatus};
+use bongos_workflow::worktrees::{
+    ClearPlan, FinishedRun, Git, RunWorktree, TaskCheckout, create_run,
+};
 
 const TASK_BRANCH: &str = "task/add-login";
 
@@ -745,12 +749,12 @@ async fn the_run_view_buttons_send_the_sandbox_verbs_through_a_remote(cx: &mut T
     // A view of a run this process does not hold: the writer is another process.
     let engine = cx.update(|_, cx| cx.global::<WorkflowEngine>().clone());
     env.workspace.update_in(cx, |workspace, window, cx| {
-        crate::views::run_view::show(engine, "held-elsewhere".to_string(), workspace, window, cx)
+        crate::run_view::show(engine, "held-elsewhere".to_string(), workspace, window, cx)
     });
     let view = env
         .workspace
         .read_with(cx, |workspace, cx| {
-            workspace.active_item_as::<crate::views::run_view::RunView>(cx)
+            workspace.active_item_as::<crate::run_view::RunView>(cx)
         })
         .unwrap();
     view.update_in(cx, |view, window, cx| view.press_consent(true, window, cx));
@@ -786,17 +790,17 @@ async fn the_run_view_buttons_send_the_sandbox_verbs_through_a_remote(cx: &mut T
 async fn focus_run_by_an_unknown_id_says_so_and_shows_no_run_view(cx: &mut TestAppContext) {
     let (env, cx) = env(cx, true).await;
     env.workspace.update_in(cx, |workspace, window, cx| {
-        crate::views::run_view::focus_run("no-such-run", workspace, window, cx)
+        crate::run_view::focus_run("no-such-run", workspace, window, cx)
     });
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert_eq!(
             cx.global::<LastToast>().0,
-            crate::run_view::no_such_run("no-such-run")
+            bongos_workflow::run_view::no_such_run("no-such-run")
         )
     });
     let shown = env.workspace.read_with(cx, |workspace, cx| {
-        crate::views::run_view::active_run(workspace, cx)
+        crate::run_view::active_run(workspace, cx)
     });
     assert_eq!(shown, None);
 }
@@ -837,19 +841,19 @@ async fn a_press_on_a_view_behind_another_answers_its_own_run(cx: &mut TestAppCo
     for run in ["run-a", "run-b"] {
         let engine = engine.clone();
         env.workspace.update_in(cx, |workspace, window, cx| {
-            crate::views::run_view::show(engine, run.to_string(), workspace, window, cx)
+            crate::run_view::show(engine, run.to_string(), workspace, window, cx)
         });
         views.push(
             env.workspace
                 .read_with(cx, |workspace, cx| {
-                    workspace.active_item_as::<crate::views::run_view::RunView>(cx)
+                    workspace.active_item_as::<crate::run_view::RunView>(cx)
                 })
                 .unwrap(),
         );
     }
     // The view of run-b is in front; the press lands on the view of run-a.
     let front = env.workspace.read_with(cx, |workspace, cx| {
-        crate::views::run_view::active_run(workspace, cx)
+        crate::run_view::active_run(workspace, cx)
     });
     assert_eq!(front.as_deref(), Some("run-b"));
     views[0].update_in(cx, |view, window, cx| view.press_consent(true, window, cx));

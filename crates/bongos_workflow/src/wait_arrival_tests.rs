@@ -5,10 +5,10 @@
 use bongos_wait_graph::{GraphSnapshot, ItemRef, WaitGraph};
 use bongos_wait_graph_model::{Edge, EdgeKind, Facts, Mode, Target, classify};
 
-use super::run_view_tests::{engine_of, start, world};
 use super::*;
 use crate::run_view::{Mode as ViewMode, RunData, Snapshot};
 use crate::runs_panel::RunRow;
+use crate::test_world::run_view::{engine_of, start, world};
 use crate::wait_arrival::{RunArrival, run_arrival, with_arrival};
 
 /// The graph was published at `AT`, and the views read it at `NOW`: 4 s later.

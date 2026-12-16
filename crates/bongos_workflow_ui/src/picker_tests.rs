@@ -1,16 +1,15 @@
 //! Tests of the picker and pre-run summary of `workflow: run`: the todo's workflow preselected,
 //! another pick leaving the task as it is, a missing input blocking Enter until it is supplied,
 //! and the summary dump listing permissions, sandbox state, caps and inputs. A child of the
-//! lifecycle tests, so it shares their world and definitions.
+//! view tests, so it shares the engine's test world and definitions.
 
 use bongos_workflow_model::layers::DEFINITION_FILE;
 
-use super::task_link_tests::linked;
 use super::*;
-use crate::runner_claude::AgentDefaults;
-use crate::runner_program::ProgramSettings;
-use crate::summary::SandboxState;
-use crate::views::picker::{Choice, Picker, Review, Row, candidates, todo_workflow};
+use crate::picker::{Choice, Picker, Review, Row, candidates, todo_workflow};
+use bongos_workflow::runner_claude::AgentDefaults;
+use bongos_workflow::runner_program::ProgramSettings;
+use bongos_workflow::summary::SandboxState;
 
 /// Needs `task.pr`; an agent with its own model and mode, and a program with permissions.
 const REVIEWED_PR: &str = r#"
@@ -59,7 +58,7 @@ fn review_summary(world: &World, review: &Review, sandbox: &SandboxState) -> Sum
         .unwrap()
 }
 
-use crate::summary::Summary;
+use bongos_workflow::summary::Summary;
 
 #[test]
 fn the_todos_workflow_is_preselected() {
@@ -267,18 +266,25 @@ fn an_old_format_task_reads_its_projects_folder() {
     };
     let inside = at("/work/projects/web/tasks/login");
     assert_eq!(
-        crate::engine::old_format_layer(root, &inside),
+        bongos_workflow::engine::old_format_layer(root, &inside),
         Some(PathBuf::from("/work/projects/web/workflows"))
     );
     let outside = at("/elsewhere/login");
-    assert_eq!(crate::engine::old_format_layer(root, &outside), None);
+    assert_eq!(
+        bongos_workflow::engine::old_format_layer(root, &outside),
+        None
+    );
 }
 
 /// Adds one line naming the definition and its hash, and counts the confirmations it hears.
 struct NamingLine(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
-impl crate::summary::SummaryLine for NamingLine {
-    fn lines(&self, facts: &crate::summary::SummaryFacts, _cx: &gpui::App) -> Vec<String> {
+impl bongos_workflow::summary::SummaryLine for NamingLine {
+    fn lines(
+        &self,
+        facts: &bongos_workflow::summary::SummaryFacts,
+        _cx: &gpui::App,
+    ) -> Vec<String> {
         vec![format!(
             "{} of {} in {}",
             facts.definition.name,
@@ -289,7 +295,7 @@ impl crate::summary::SummaryLine for NamingLine {
 
     fn confirm(
         &self,
-        _facts: &crate::summary::SummaryFacts,
+        _facts: &bongos_workflow::summary::SummaryFacts,
         ctx: &bongos_work_model::commands::Context,
         _cx: &mut gpui::App,
     ) {
@@ -305,7 +311,7 @@ fn the_summary_shows_the_registered_lines(cx: &mut TestAppContext) {
     let world = World::new();
     let confirmed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     cx.update(|cx| {
-        crate::summary::SummaryLines::register(
+        bongos_workflow::summary::SummaryLines::register(
             std::sync::Arc::new(NamingLine(confirmed.clone())),
             cx,
         )
@@ -317,10 +323,10 @@ fn the_summary_shows_the_registered_lines(cx: &mut TestAppContext) {
     assert_eq!(facts.definition.name, "single");
     assert_eq!(
         facts.definition_hash,
-        crate::definitions::definition_hash(&world.profile().join("single"))
+        bongos_workflow::definitions::definition_hash(&world.profile().join("single"))
     );
     let mut summary = review_summary(&world, &review, &SandboxState::Sandboxed);
-    summary.notes = cx.update(|cx| crate::summary::SummaryLines::lines(&facts, cx));
+    summary.notes = cx.update(|cx| bongos_workflow::summary::SummaryLines::lines(&facts, cx));
     let text = summary.text();
     let note = text
         .find("single of profile in project-1")
@@ -331,7 +337,7 @@ fn the_summary_shows_the_registered_lines(cx: &mut TestAppContext) {
         bongos_work_model::PersonAtKeyboard::for_test(),
     );
     cx.update(|cx| {
-        for line in crate::summary::SummaryLines::all(cx) {
+        for line in bongos_workflow::summary::SummaryLines::all(cx) {
             line.confirm(&facts, &ctx, cx);
         }
     });
@@ -343,21 +349,52 @@ fn the_summary_shows_the_registered_lines(cx: &mut TestAppContext) {
 #[test]
 fn a_shipped_definition_is_found_by_the_hash_of_its_copy() {
     let root = tempfile::TempDir::new().unwrap();
-    crate::definitions::materialize(root.path(), crate::definitions::SHIPPED_FILES).unwrap();
+    bongos_workflow::definitions::materialize(
+        root.path(),
+        bongos_workflow::definitions::SHIPPED_FILES,
+    )
+    .unwrap();
     let resolution = bongos_workflow_model::layers::resolve(&LayerDirs {
         shipped: Some(root.path().to_path_buf()),
         ..LayerDirs::default()
     });
     assert!(!resolution.resolved.is_empty());
     for resolved in &resolution.resolved {
-        let hash = crate::definitions::definition_hash(&resolved.dir);
-        let text = crate::definitions::shipped_definition_text(&resolved.name, &hash)
+        let hash = bongos_workflow::definitions::definition_hash(&resolved.dir);
+        let text = bongos_workflow::definitions::shipped_definition_text(&resolved.name, &hash)
             .unwrap_or_else(|| panic!("{} is found by its hash", resolved.name));
         assert_eq!(
             text,
             fs::read_to_string(resolved.dir.join(DEFINITION_FILE)).unwrap()
         );
-        assert!(crate::definitions::shipped_definition_text(&resolved.name, "fnv1a64:0").is_none());
-        assert!(crate::definitions::shipped_definition_text("not-shipped", &hash).is_none());
+        assert!(
+            bongos_workflow::definitions::shipped_definition_text(&resolved.name, "fnv1a64:0")
+                .is_none()
+        );
+        assert!(
+            bongos_workflow::definitions::shipped_definition_text("not-shipped", &hash).is_none()
+        );
     }
+}
+
+const FIRST: &str = "drive 'fast' is not mounted";
+
+fn waiting_line(run: &str) -> String {
+    format!("run {run} is waiting on the environment: {FIRST}")
+}
+
+#[gpui::test]
+fn the_start_toast_says_how_the_start_settled(_cx: &mut TestAppContext) {
+    use crate::picker::start_toast;
+    assert_eq!(
+        start_toast(Ok(bongos_workflow::StartOutcome::Started)),
+        "Workflow run started"
+    );
+    assert_eq!(
+        start_toast(Ok(bongos_workflow::StartOutcome::Waiting(waiting_line(
+            "r1"
+        )))),
+        waiting_line("r1")
+    );
+    assert_eq!(start_toast(Err("refused".to_string())), "refused");
 }

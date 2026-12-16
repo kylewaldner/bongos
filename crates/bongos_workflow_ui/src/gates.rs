@@ -1,6 +1,6 @@
 //! The toasts of gates (D15): one toast with an "Open run" action per gate newly open, per failed
 //! run and per pending sandbox ask, shown in the active window. The engine's half, the
-//! `workflows` needs-you source, lives in [`crate::gates`].
+//! `workflows` needs-you source, lives in [`bongos_workflow::gates`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,12 +10,11 @@ use gpui::{App, Global};
 use workspace::notifications::NotificationId;
 use workspace::{MultiWorkspace, Toast};
 
-use crate::engine::WorkflowEngine;
-use crate::gates::{pending_node, reasons};
-use crate::lifecycle::{Lifecycle, RunId, WorkflowEvent};
-use crate::runtime::Runner;
-use crate::status_item;
-use crate::views::actions::workflow;
+use crate::actions::workflow;
+use bongos_workflow::engine::WorkflowEngine;
+use bongos_workflow::gates::{pending_node, reasons};
+use bongos_workflow::lifecycle::{Lifecycle, RunId, WorkflowEvent};
+use bongos_workflow::runtime::Runner;
 
 /// One toast to show: a gate opened or a run failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +121,8 @@ fn deliver(notice: Notice, cx: &mut App) {
 /// The toast of a gate or a failure.
 pub struct GateToast;
 
-/// Hands one engine event on: the toasts it earns, and the status item's refresh.
+/// Hands one engine event on: the toasts it earns. The engine bumps the status item's revision
+/// after it.
 pub(crate) fn on_event(engine: &WorkflowEngine, event: &WorkflowEvent, cx: &mut App) {
     let WorkflowEvent::Changed { run, .. } = event;
     let notices = {
@@ -136,7 +136,6 @@ pub(crate) fn on_event(engine: &WorkflowEngine, event: &WorkflowEvent, cx: &mut 
     for notice in notices {
         deliver(notice, cx);
     }
-    status_item::changed(cx);
 }
 
 /// The toasts run `run` of `lifecycle` earns now ([`Announced::notices`]); none for a test-mode

@@ -110,7 +110,7 @@ impl InstalledWorkflowRemote {
         cx.set_global(Self(remote));
     }
 
-    pub(crate) fn get(cx: &App) -> Option<Rc<dyn WorkflowRemote>> {
+    pub fn get(cx: &App) -> Option<Rc<dyn WorkflowRemote>> {
         cx.try_global::<Self>().map(|installed| installed.0.clone())
     }
 }
@@ -139,7 +139,7 @@ impl InstalledJudgePass {
         cx.set_global(Self(sender));
     }
 
-    pub(crate) fn get(cx: &App) -> Option<JudgePassSender> {
+    pub fn get(cx: &App) -> Option<JudgePassSender> {
         cx.try_global::<Self>().map(|installed| installed.0.clone())
     }
 }

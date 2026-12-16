@@ -802,7 +802,7 @@ fn main() {
         bongos_linear::init_palette(cx);
         bongos_slack::init_palette(cx);
         bongos_notion::init_palette(cx);
-        bongos_workflow_ui::init_palette(cx);
+        bongos_workflow_ui::init(cx);
         bongos_checks::init_palette(cx);
         bongos_lanes_ui::init_palette(cx);
         bongos_scratch::init_palette(cx);

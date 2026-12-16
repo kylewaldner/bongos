@@ -1,7 +1,7 @@
 //! What the status bar item of workflows (D14) shows: how many runs need Kyle, and the nodes now
 //! running ([`Summary`]), and the revision the engine bumps whenever runs change ([`changed`]).
-//! The item itself, [`WorkflowStatus`], lives in [`crate::views::status_item`];
-//! with [`crate::ViewHooks`] installed a change also runs the views' `changed` hook.
+//! The item itself is a view, outside this crate, which observes [`Revision`]; with
+//! [`crate::ViewHooks`] installed a change also runs the views' `changed` hook.
 
 use gpui::{App, Global};
 
@@ -56,7 +56,7 @@ impl Summary {
 
 /// Bumped whenever the engine reports a change, so the item refreshes.
 #[derive(Default)]
-pub(crate) struct Revision(u64);
+pub struct Revision(u64);
 
 impl Global for Revision {}
 

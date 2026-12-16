@@ -1,14 +1,14 @@
-//! Tests of the Runs panel's rows and filters. A child of the lifecycle tests, so it shares their
-//! world, definitions and scripted runner. The panel being absent while `workflows.enabled` is
+//! Tests of the Runs panel's rows and filters. A child of the view tests, so it shares the
+//! engine's test world, definitions and scripted runner. The panel being absent while `workflows.enabled` is
 //! false is tested in the app, where the panel is added.
 
 use bongos_work_model::store::Task;
 
 use super::run_view_tests::engine_of;
 use super::*;
-use crate::lifecycle::RunStatus;
-use crate::runs_panel::{Filters, RunRow, cap_label};
-use crate::views::runs_panel::RunsPanel;
+use crate::runs_panel::RunsPanel;
+use bongos_workflow::lifecycle::RunStatus;
+use bongos_workflow::runs_panel::{Filters, RunRow, cap_label};
 use gpui::{Focusable as _, WeakEntity};
 
 const SECOND: &str = "leaf-two";
@@ -189,7 +189,7 @@ fn a_run_holding_a_question_shows_its_attention_text_without_env_waits() {
     use bongos_workflow_model::record::{NodeKey, Question};
 
     let mut state = bongos_workflow_model::RunState::default();
-    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
+    assert_eq!(bongos_workflow::runs_panel::env_wait_text(&state), None);
     state.questions.insert(
         NodeKey::new("work", 1),
         Question {
@@ -200,7 +200,7 @@ fn a_run_holding_a_question_shows_its_attention_text_without_env_waits() {
         },
     );
     assert!(state.env_waits.is_empty());
-    let text = crate::runs_panel::env_wait_text(&state).expect("a held question shows");
+    let text = bongos_workflow::runs_panel::env_wait_text(&state).expect("a held question shows");
     assert!(text.contains("Which parser?"), "{text}");
 }
 
@@ -212,9 +212,9 @@ fn a_cancelled_run_at_a_gate_shows_no_attention_text() {
     state
         .open_gates
         .insert(NodeKey::new("review", 1), "Ship it?".to_string());
-    assert!(crate::runs_panel::env_wait_text(&state).is_some());
+    assert!(bongos_workflow::runs_panel::env_wait_text(&state).is_some());
     state.cancelled = true;
-    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
+    assert_eq!(bongos_workflow::runs_panel::env_wait_text(&state), None);
 }
 
 #[gpui::test]

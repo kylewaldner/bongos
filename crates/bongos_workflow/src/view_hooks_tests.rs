@@ -36,6 +36,7 @@ fn installed_hooks_are_called(cx: &mut TestAppContext) {
                     refreshed_count.set(refreshed_count.get() + 1)
                 })),
                 observe_focus: None,
+                on_event: None,
             },
             cx,
         );

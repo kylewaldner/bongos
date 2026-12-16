@@ -1,13 +1,13 @@
-//! Tests of the gate toasts: one per gate, failure or sandbox ask, and the engine handing its
-//! events to them. A child of the lifecycle tests, so it shares their world, definitions and
-//! scripted runner.
+//! Tests of the gate toasts: one per gate, failure or sandbox ask, none for a test run, and the
+//! engine handing its events to them through the installed hooks. A child of the view tests, so
+//! it shares the engine's test world, definitions and scripted runner.
 
+use bongos_workflow::test_world::gates::{at_the_gate, world};
 use bongos_workflow_model::RunState;
 
-use super::gates_tests::{at_the_gate, world};
 use super::*;
-use crate::gates;
-use crate::views::gates::{Announced, Delivered};
+use crate::gates::{Announced, Delivered, run_notices};
+use bongos_workflow::gates;
 
 #[test]
 fn one_toast_per_gate_or_failure_not_per_update() {
@@ -64,8 +64,9 @@ fn the_engine_tells_the_sources_and_toasts_once(cx: &mut TestAppContext) {
     );
     let engine = WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle);
     cx.update(|cx| {
-        crate::sources::register(&engine, cx);
-        crate::gates::register(&engine, cx);
+        crate::install_hooks(cx);
+        bongos_workflow::sources::register(&engine, cx);
+        bongos_workflow::gates::register(&engine, cx);
     });
     let run = cx
         .update(|cx| engine.start_in(with_workflow("gatedone"), &world.tree, cx))
@@ -107,4 +108,39 @@ fn a_held_sandbox_ask_needs_you_and_toasts_once() {
     assert!(announced.notices("run-1", &RunState::default()).is_empty());
     assert!(gates::reasons(&RunState::default()).is_empty());
     assert_eq!(announced.notices("run-1", &asking).len(), 1);
+}
+
+const TEST_RULE: &str = r#"
+[[rules]]
+id = "test-no-git-push"
+match = { command = ["git"], args_regex = "(^| )push( |$)" }
+action = "refuse"
+message = "a test run pushes nothing"
+"#;
+
+#[test]
+fn a_test_run_earns_no_toast() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    lifecycle.runtime_mut().set_test_mode_rules(
+        bongos_workflow::tool_policy::TestModeRules::parse(TEST_RULE).unwrap(),
+    );
+    let snapshot = world.root.join("snapshot");
+    fs::create_dir_all(&snapshot).unwrap();
+    let gated = |test_mode| StartRequest {
+        workflow: Some("reviewed".to_string()),
+        test_mode,
+        tree: bongos_workflow::RunTree::Snapshot {
+            path: snapshot.clone(),
+        },
+        ..StartRequest::project(GROUP)
+    };
+    let test = world.start(&mut lifecycle, gated(true)).unwrap();
+    let person = world.start(&mut lifecycle, gated(false)).unwrap();
+    finish_all(&mut lifecycle);
+    assert!(lifecycle.is_test_run(&test));
+
+    let mut announced = Announced::default();
+    assert_eq!(run_notices(&lifecycle, &mut announced, &test), Vec::new());
+    assert_eq!(run_notices(&lifecycle, &mut announced, &person).len(), 1);
 }

@@ -1,6 +1,6 @@
 //! The rows of the Runs panel and their filters: what the rows hold and how they are filtered and
-//! sorted is [`RunRow`] and [`Filters`], which need no window. The panel itself, [`RunsPanel`]
-//! with [`init_panel`], lives in [`crate::views::runs_panel`].
+//! sorted is [`RunRow`] and [`Filters`], which need no window. The panel itself is a view,
+//! outside this crate.
 
 use std::path::Path;
 
@@ -172,7 +172,7 @@ pub fn env_wait_text(state: &RunState) -> Option<String> {
 }
 
 /// The cap reason `render_row` draws in the warning color, if the run halted on the cost cap.
-pub(crate) fn cap_label(row: &RunRow) -> Option<String> {
+pub fn cap_label(row: &RunRow) -> Option<String> {
     row.cap_reason.clone()
 }
 
