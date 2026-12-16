@@ -12,12 +12,12 @@ use bongos_project_profile_model::confirmation::{Comparison, Files, compare};
 use bongos_project_profile_model::plan::{PlanLine, PlanMachine};
 
 use crate::install::{drift, drift_text, plan_here};
-use crate::install_view::{diff_text, plan_machine};
+use crate::install_review::{diff_text, plan_machine};
 use crate::lane_source::ProfileLaneSource;
 use crate::store::Store;
 
 /// What [`Changes`] is made from, taken from memory on the main thread.
-pub(crate) struct PlanInputs {
+pub struct PlanInputs {
     store: Store,
     project: String,
     slug: String,
@@ -31,7 +31,7 @@ pub(crate) struct PlanInputs {
 impl PlanInputs {
     /// The active profile of `project` at master; `None` with no active profile or before
     /// master is read.
-    pub(crate) fn of(source: &ProfileLaneSource, project: &str) -> Option<Self> {
+    pub fn of(source: &ProfileLaneSource, project: &str) -> Option<Self> {
         let (active, at) = source.master_values(project)?;
         let profile = at.profiles.get(&active.slug)?.clone();
         let files = at.folders.get(&active.slug).cloned().unwrap_or_default();
@@ -49,7 +49,7 @@ impl PlanInputs {
     }
 
     /// Reads the store and looks at the machine's paths. Blocks: runs off the main thread.
-    pub(crate) fn changes(self) -> Changes {
+    pub fn changes(self) -> Changes {
         let manifest = self
             .store
             .read_manifest(&self.project, &self.slug)

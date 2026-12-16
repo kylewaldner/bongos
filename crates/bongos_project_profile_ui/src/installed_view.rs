@@ -14,7 +14,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use bongos_project_repo::{Location, RepositoryLocations};
 use editor::Editor;
@@ -24,101 +23,21 @@ use gpui::{
     WeakEntity, Window, div,
 };
 use language::{Buffer, Capability, Point};
-use settings::Settings as _;
 use workspace::item::{Item, ItemEvent};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::install::stamp;
-use crate::install_view::{
-    InstallViewEvent, KEY_CONTEXT, ProfileInstallView, Target, UninstallTarget, install_paths,
-    project_profile_install,
+use crate::install_view::{InstallViewEvent, ProfileInstallView, project_profile_install};
+use bongos_project_profile::install_review::{KEY_CONTEXT, Target, UninstallTarget, install_paths};
+use bongos_project_profile::lane_source::ProfileLaneSource;
+use bongos_project_profile::store::Store;
+use bongos_project_profile::timers::TimerSetup;
+use bongos_project_profile::uninstall::{
+    InstalledRow, installed_rows, installed_text, no_manifest_text, read_misses,
 };
-use crate::lane_source::ProfileLaneSource;
-use crate::profile_settings::ProjectProfileSettings;
-use crate::store::Store;
-use crate::timers::TimerSetup;
-use crate::uninstall::{
-    InstalledRow, LaneCheck, UninstallContext, installed_rows, installed_text, no_manifest_text,
-    plan_here, read_misses, review_text,
+use bongos_project_profile::uninstall_review::{
+    choose, location_of, prepare_uninstall, uninstall_context,
 };
-
-/// Where `project` is on this machine, from the record of project locations.
-pub(crate) fn location_of(project: &str, cx: &App) -> Option<Location> {
-    cx.try_global::<RepositoryLocations>()
-        .and_then(|locations| locations.location(project).cloned())
-}
-
-/// What an uninstall of `slug` of `project` runs with, in this window's process.
-pub(crate) fn uninstall_context(
-    source: &ProfileLaneSource,
-    project: &str,
-    project_name: &str,
-    slug: &str,
-    location: Option<Location>,
-    cx: &App,
-) -> UninstallContext {
-    // The default of `project_profile.command_timeout_seconds` when the settings are not
-    // registered.
-    let command_timeout = ProjectProfileSettings::try_get(cx)
-        .map_or(Duration::from_secs(3600), |settings| {
-            settings.command_timeout
-        });
-    let repos = source.repos().clone();
-    let profiles = source.profiles().clone();
-    let writer = repos.writer(project);
-    let host_project = project.to_string();
-    UninstallContext {
-        store: profiles.store().clone(),
-        project: project.to_string(),
-        project_name: project_name.to_string(),
-        slug: slug.to_string(),
-        runner: source.scheduler(),
-        command_timeout,
-        lanes: LaneCheck {
-            writer: writer.clone(),
-            location,
-            host_live: Arc::new(move |host| repos.host_live(&host_project, host)),
-        },
-        writer,
-        now: Arc::new(move || profiles.now()),
-    }
-}
-
-/// Makes the uninstall view's target for `context` off the main thread: the plan as the machine
-/// is now and its text, or the text with no install record.
-pub(crate) fn prepare_uninstall(
-    context: UninstallContext,
-    master_paths: BTreeSet<String>,
-    profiles: crate::profiles::ProjectProfiles,
-) -> UninstallTarget {
-    let now = stamp((context.now)());
-    let planned = plan_here(&context.store, &context.project, &context.slug, &now);
-    let (lines, text) = match planned {
-        Ok(Some(lines)) => {
-            let text = review_text(&context.project_name, &context.slug, &lines);
-            (Some(lines), text)
-        }
-        Ok(None) => (
-            None,
-            no_manifest_text(&context.project_name, Some(&context.slug), &master_paths),
-        ),
-        Err(error) => {
-            let text = format!(
-                "Uninstall project profile {} of project {}\n\nThe install record cannot be \
-                 read: {error:#}\nNothing was removed.\n\nKeys: q: close\n",
-                context.slug, context.project_name
-            );
-            (None, text)
-        }
-    };
-    UninstallTarget {
-        context: Arc::new(context),
-        lines,
-        text,
-        profiles,
-    }
-}
 
 /// Opens the uninstall view of `target` in `workspace`.
 fn open_uninstall(
@@ -192,50 +111,6 @@ pub(crate) fn uninstall_command(
     })
     .detach();
 }
-
-/// Which profile of a project an uninstall is about.
-pub(crate) struct Chosen {
-    /// The slug: an installed one (the given one, else the active one, else the first), else the
-    /// pointer's.
-    pub(crate) slug: Option<String>,
-    /// The project name its manifest records; `None` with no manifest.
-    pub(crate) manifest_name: Option<String>,
-}
-
-pub(crate) fn choose(store: &Store, project: &str, slug: Option<String>) -> Chosen {
-    let installed = store.installed_in(project);
-    let pointer = store
-        .read_pointer(project)
-        .ok()
-        .flatten()
-        .map(|pointer| pointer.active);
-    let wanted = slug.or_else(|| {
-        pointer
-            .clone()
-            .filter(|active| installed.iter().any(|installed| &installed.slug == active))
-    });
-    let found = match &wanted {
-        Some(wanted) => installed.iter().find(|installed| &installed.slug == wanted),
-        None => installed.first(),
-    };
-    match found {
-        Some(installed) => Chosen {
-            slug: Some(installed.slug.clone()),
-            manifest_name: Some(
-                installed
-                    .manifest
-                    .as_ref()
-                    .map(|manifest| manifest.project_name.clone())
-                    .unwrap_or_else(|_| project.to_string()),
-            ),
-        },
-        None => Chosen {
-            slug: wanted.or(pointer),
-            manifest_name: None,
-        },
-    }
-}
-
 /// The install paths of profile `slug` at master, as they expand here; empty when the project is
 /// not open, has no verified commit or master lacks the profile.
 async fn master_paths(

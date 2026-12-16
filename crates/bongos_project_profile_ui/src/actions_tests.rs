@@ -12,15 +12,15 @@ use gpui::{
 use project::Project;
 use workspace::{AppState, MultiWorkspace};
 
-use crate::authoring::{
+use crate::problems_view::ProblemsView;
+use bongos_project_profile::authoring::{
     Checked, Folders, checked_folder, make_profile_folder, master_profile_text, problems_text,
     set_name_and_host, skeleton, validate_definitions,
 };
-use crate::commits::CommitProfiles;
-use crate::definition_files::DefinitionFiles;
-use crate::folder::default_rules;
-use crate::lane_source_tests::LANES;
-use crate::problems_view::ProblemsView;
+use bongos_project_profile::commits::CommitProfiles;
+use bongos_project_profile::definition_files::DefinitionFiles;
+use bongos_project_profile::folder::default_rules;
+use bongos_project_profile::test_support::LANES;
 
 const ACTIVE: &str = r#"schema = 1
 name = "Desk"

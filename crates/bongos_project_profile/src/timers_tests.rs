@@ -1,100 +1,19 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bongos_lanes_model::EnvEdit;
 use bongos_pools::PoolsProfileSource as _;
 use bongos_project_profile_model::confirmation::sha256_hex;
 use bongos_project_profile_model::manifest::TimerRecord;
-use bongos_project_profile_model::scheduler::{Adapter, parse_adapter, shipped};
+use bongos_project_profile_model::scheduler::{parse_adapter, shipped};
 use gpui::TestAppContext;
 
 use super::*;
 use crate::cli_path::CANNOT_FIND;
 use crate::lane_source_tests::{Harness, desk, files as master_files, lane, set};
 use crate::pool_source::ProfilePools;
-use crate::timers::{Exec, SchedulerRunner, TimerSetup, check};
-
-/// A scheduler that starts nothing: it records every command and answers from what a test set,
-/// the latest answer whose prefix starts the command first; a command with no answer succeeds
-/// with no output.
-#[derive(Default)]
-pub(crate) struct FakeScheduler {
-    calls: Mutex<Vec<String>>,
-    answers: Mutex<Vec<(String, Exec)>>,
-}
-
-impl FakeScheduler {
-    pub(crate) fn answer(&self, prefix: &str, success: bool, output: &str) {
-        self.answers.lock().unwrap().push((
-            prefix.to_string(),
-            Exec {
-                success,
-                output: output.to_string(),
-            },
-        ));
-    }
-
-    /// The commands run so far, the detection ones left out.
-    pub(crate) fn calls(&self) -> Vec<String> {
-        self.all_calls()
-            .into_iter()
-            .filter(|call| !call.starts_with("detect"))
-            .collect()
-    }
-
-    fn all_calls(&self) -> Vec<String> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl SchedulerRunner for FakeScheduler {
-    fn run(&self, argv: &[String]) -> Exec {
-        let call = argv.join(" ");
-        self.calls.lock().unwrap().push(call.clone());
-        self.answers
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|(prefix, _)| call.starts_with(prefix.as_str()))
-            .map(|(_, exec)| exec.clone())
-            .unwrap_or(Exec {
-                success: true,
-                output: String::new(),
-            })
-    }
-}
-
-const FAKE_ADAPTER: &str = r#"
-schema = 1
-name = "fake"
-os = "linux"
-detect = [["detect"]]
-unit = "fake-{trigger}"
-[[file]]
-path = "{home}/units/{unit}.timer"
-template = "{slots}\nCatchUp={catch_up}\nExec={exec_quoted}\n"
-[slot]
-at = "at {HH}:{MM}"
-at_day = "on {Dow} at {HH}:{MM}"
-every = "every {seconds}"
-join = "\n"
-[commands]
-activate = [["activate", "{unit}", "{file}"]]
-deactivate = [["deactivate", "{unit}"]]
-status = ["status", "{unit}"]
-enabled_pattern = "enabled=yes"
-next_pattern = "next=(.+)"
-[logged_out]
-query = ["query", "{user}"]
-on_pattern = "Linger=yes"
-enable = ["enable", "{user}"]
-disable = ["disable", "{user}"]
-"#;
-
-pub(crate) fn fake_adapter() -> Adapter {
-    parse_adapter("fake.toml", FAKE_ADAPTER).unwrap()
-}
+use crate::test_support::{FakeScheduler, fake_adapter};
+use crate::timers::{TimerSetup, check};
 
 /// The setup of a machine rooted at `root`: the fake adapter, a bongos command that exists, and
 /// a fake scheduler.

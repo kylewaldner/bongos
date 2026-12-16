@@ -8,7 +8,6 @@
 //! answers as with no profile. Opening, cloning or updating a project never sets the pointer
 //! and never installs anything.
 
-pub mod actions;
 pub mod applied;
 pub mod approval;
 pub mod authoring;
@@ -18,19 +17,18 @@ pub mod command_line;
 pub mod commits;
 pub mod confirmation;
 pub mod definition_files;
+pub mod dump;
 pub mod exporter;
 pub mod facts;
 pub mod folder;
 pub mod install;
-pub mod install_view;
-pub mod installed_view;
+pub mod install_review;
 pub mod landing;
 pub mod lane_source;
 pub mod lane_values;
 pub mod machine_facts;
 pub mod pool_source;
 pub mod preflight;
-pub mod problems_view;
 pub mod profile_settings;
 pub mod profiles;
 pub mod protected_dirs;
@@ -40,10 +38,12 @@ pub mod scheduler;
 pub mod secrets;
 pub mod store;
 pub mod switch;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod timers;
 pub mod uninstall;
+pub mod uninstall_review;
 pub mod verify;
-pub mod view;
 
 use std::sync::{Arc, RwLock};
 
@@ -55,7 +55,6 @@ use bongos_project_repo::{
 };
 use gpui::{App, Global};
 
-pub use actions::{init_palette, project_profile, register};
 pub use facts::{ProfileDrive, ProfileFloor};
 pub use preflight::PreflightScope;
 pub use profile_settings::ProjectProfileSettings;
@@ -103,11 +102,7 @@ pub fn init(cx: &mut App) {
     scheduler::init(cx);
     cli_path::init(cx);
     timers::init(cx);
-    install_view::init(cx);
     uninstall::init(cx);
-    switch::init(cx);
-    view::init(cx);
-    actions::init(cx);
     command_line::init(cx);
 }
 
@@ -159,8 +154,6 @@ fn sync(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod actions_tests;
-#[cfg(test)]
 mod applied_tests;
 #[cfg(test)]
 mod approval_tests;
@@ -175,12 +168,8 @@ mod landing_tests;
 #[cfg(test)]
 mod lane_source_tests;
 #[cfg(test)]
-mod literal_scan_tests;
-#[cfg(test)]
 mod profiles_tests;
 #[cfg(test)]
 mod protected_dirs_tests;
 #[cfg(test)]
 mod verify_tests;
-#[cfg(test)]
-mod view_tests;

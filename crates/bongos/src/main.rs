@@ -700,6 +700,7 @@ fn main() {
         bongos_pools::init(cx);
         bongos_pools_ui::init(cx);
         bongos_project_profile::init(cx);
+        bongos_project_profile_ui::init(cx);
         bongos_unattended::init(cx);
         bongos_supervision::init(cx);
         bongos_supervision::init_writer(true, cx);
@@ -812,7 +813,7 @@ fn main() {
         bongos_notes::init_palette(cx);
         bongos_pools_ui::init_palette(cx);
         bongos_graph_ui::init_palette(cx);
-        bongos_project_profile::init_palette(cx);
+        bongos_project_profile_ui::init_palette(cx);
         bongos_unattended::init_palette(cx);
         bongos_supervision::init_heal_palette(cx);
         bongos_emacs::init_palette(cx);

@@ -28,13 +28,13 @@ use bongos_project_repo::{Git, Location, ProjectRepo, StateHandle, StateReader, 
 use gpui::{App, AppContext as _, Task};
 use settings::Settings as _;
 
-use crate::actions::OFF_MESSAGE;
-use crate::install_view::{Options, Review, Started, Target, profile_choices, start};
-use crate::installed_view::{choose, prepare_uninstall, uninstall_context};
+use crate::dump::OFF_MESSAGE;
+use crate::install_review::{Options, Review, Started, Target, profile_choices, start};
 use crate::lane_source::ProfileLaneSource;
 use crate::profile_settings::ProjectProfileSettings;
 use crate::timers::TimerSetup;
 use crate::uninstall::{NO_MANIFEST, line_text};
+use crate::uninstall_review::{choose, prepare_uninstall, uninstall_context};
 use crate::verify::{Status, VerifyScope};
 
 /// The read mode this module serves.

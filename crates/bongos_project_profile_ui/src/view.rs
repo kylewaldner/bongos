@@ -29,14 +29,14 @@ use language::{Buffer, Capability};
 use workspace::Workspace;
 use workspace::item::Item;
 
-use crate::changes::{Changes, PlanInputs};
-use crate::install_view::profile_choices;
-use crate::lane_source::{ProfileLaneSource, global_source};
-use crate::preflight::LAST_REFUSAL_KEY;
-use crate::profiles::Lookup;
-use crate::report::report_text;
-use crate::store::Store;
-use crate::verify::{VerifyReport, VerifyScope};
+use bongos_project_profile::changes::{Changes, PlanInputs};
+use bongos_project_profile::install_review::profile_choices;
+use bongos_project_profile::lane_source::{ProfileLaneSource, global_source};
+use bongos_project_profile::preflight::LAST_REFUSAL_KEY;
+use bongos_project_profile::profiles::Lookup;
+use bongos_project_profile::report::report_text;
+use bongos_project_profile::store::Store;
+use bongos_project_profile::verify::{VerifyReport, VerifyScope};
 
 pub mod project_profile_status {
     use gpui::actions;
@@ -204,7 +204,7 @@ impl Inputs {
             .and_then(refusal_line);
         let restored = source
             .repos()
-            .state_value(project, crate::exporter::RESTORED_NOTE_KEY)
+            .state_value(project, bongos_project_profile::exporter::RESTORED_NOTE_KEY)
             .and_then(|value| value.as_str().map(str::to_string));
         Self {
             project: project.to_string(),
@@ -471,7 +471,7 @@ pub(crate) fn open(
     cx: &mut Context<Workspace>,
 ) {
     let Some(source) = global_source(cx) else {
-        crate::actions::show_toast(workspace, crate::actions::OFF_MESSAGE, cx);
+        crate::actions::show_toast(workspace, bongos_project_profile::dump::OFF_MESSAGE, cx);
         return;
     };
     let view = cx.new(|cx| ProjectProfileView::new(source, project, window, cx));

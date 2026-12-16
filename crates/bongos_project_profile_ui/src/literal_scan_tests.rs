@@ -43,12 +43,16 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn source_files() -> Vec<PathBuf> {
     let crates = repository().join("crates");
     let mut files = Vec::new();
-    for name in ["bongos_project_profile", "bongos_project_profile_model"] {
+    for name in [
+        "bongos_project_profile",
+        "bongos_project_profile_model",
+        "bongos_project_profile_ui",
+    ] {
         rust_files(&crates.join(name).join("src"), &mut files);
     }
     files.retain(|path| {
         let name = path.file_name().unwrap().to_string_lossy();
-        !name.ends_with("_tests.rs")
+        !name.ends_with("_tests.rs") && name != "test_support.rs"
     });
     files
 }
@@ -311,10 +315,12 @@ fn lone_profile(text: &str) -> bool {
 /// Literals elsewhere (a read mode's name, a token, a TOML key) are not labels.
 const LABEL_FILES: &[&str] = &[
     "actions.rs",
+    "install_review.rs",
     "install_view.rs",
     "installed_view.rs",
     "problems_view.rs",
     "switch.rs",
+    "switch_command.rs",
     "view.rs",
 ];
 
