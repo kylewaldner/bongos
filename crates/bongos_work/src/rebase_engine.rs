@@ -34,7 +34,7 @@ use util::ResultExt as _;
 use crate::ref_watch::{GitDirInfo, git_dir_info};
 use crate::repositories_engine::resolve_repository;
 use crate::settings::Repository;
-use crate::worktrees::{expand_home, resolve_sha};
+use crate::worktrees_engine::{expand_home, resolve_sha};
 use crate::{WorkSettings, WorkStore};
 
 #[cfg(doc)]

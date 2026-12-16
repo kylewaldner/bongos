@@ -1,16 +1,16 @@
 //! The engine half of the changed-file counts (D13): the cached count of each worktree and the
 //! `git status` run that refreshes it. The lookup in the git store of an open window stays in
-//! `changes`, which calls [`WorkStore::count_changed_files`] when no window has the worktree.
+//! `changes`, which installs it as a hook that [`WorkStore::refresh_changed_files`] asks first.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Context};
+use gpui::{App, AppContext as _, Context, Global};
 use util::ResultExt as _;
 
 use crate::WorkStore;
-use crate::worktrees::expand_home;
+use crate::worktrees_engine::expand_home;
 
 /// The shortest time between two `git status` runs in the same worktree.
 pub const CHANGES_INTERVAL: Duration = Duration::from_secs(10);
@@ -38,6 +38,18 @@ impl ChangedCount {
     pub(crate) fn due(&self, now: Instant) -> bool {
         !self.checking && now.saturating_duration_since(self.at) >= CHANGES_INTERVAL
     }
+}
+
+/// The changed-file count of the repository at a path when a window has it open, from that
+/// window's git store. `changes` installs it; with none installed, git is always run.
+#[derive(Clone, Copy)]
+struct OpenRepositoryCount(fn(&Path, &App) -> Option<usize>);
+
+impl Global for OpenRepositoryCount {}
+
+/// Installs `count` as the lookup of an open window's count, replacing any earlier one.
+pub(crate) fn set_open_repository_count(count: fn(&Path, &App) -> Option<usize>, cx: &mut App) {
+    cx.set_global(OpenRepositoryCount(count));
 }
 
 /// The number of entries in the output of `git status --porcelain`: one per changed file.
@@ -78,6 +90,23 @@ impl WorkStore {
     /// task with no worktree and before the first count.
     pub fn changed_files(&self, id: &str) -> Option<usize> {
         self.changed.get(&self.worktree_path(id)?)?.count
+    }
+
+    /// Counts the changed files of the worktree of the task `id` again: from the git store of a
+    /// project that has it open (through the hook `changes` installs), else by running git, at
+    /// most once per [`CHANGES_INTERVAL`].
+    pub fn refresh_changed_files(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(path) = self.worktree_path(id) else {
+            return;
+        };
+        let open_count = cx
+            .try_global::<OpenRepositoryCount>()
+            .map(|OpenRepositoryCount(count)| *count);
+        if let Some(count) = open_count.and_then(|count| count(&path, cx)) {
+            self.set_changed(path, Some(count), cx);
+            return;
+        }
+        self.count_changed_files(path, cx);
     }
 
     /// Counts the changed files of the worktree at `path` by running git, at most once per
