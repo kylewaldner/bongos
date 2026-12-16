@@ -123,6 +123,7 @@ pub fn unattended_action_types() -> Vec<TypeId> {
 /// shows them while it is true; those of unattended runs also need `unattended_runs.enabled`.
 /// Call after `command_palette_hooks::init` and [`crate::init`].
 pub fn init_palette(cx: &mut App) {
+    crate::view_hooks::install_views(cx);
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
 }

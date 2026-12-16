@@ -78,6 +78,7 @@ impl Global for Revision {}
 pub(crate) fn changed(cx: &mut App) {
     let next = cx.default_global::<Revision>().0 + 1;
     cx.set_global(Revision(next));
+    crate::view_hooks::ViewHooks::call_changed(cx);
 }
 
 /// How many times [`changed`] ran: tests compare it before and after.

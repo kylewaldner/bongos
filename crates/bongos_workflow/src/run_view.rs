@@ -1511,12 +1511,18 @@ fn watch_engine<T>(cx: &mut Context<T>) {
     if cx.has_global::<RunViews>() {
         return;
     }
+    crate::view_hooks::install_views(cx);
     cx.set_global(RunViews::default());
     WorkflowEngine::observe(cx, |_, cx| refresh_views(cx));
 }
 
 /// Reads every open run view's run again.
 pub(crate) fn refresh_views(cx: &mut App) {
+    crate::view_hooks::ViewHooks::call_refresh_views(cx);
+}
+
+/// The view half of [`refresh_views`]: reads every open run view again.
+pub(crate) fn refresh_open_views(cx: &mut App) {
     if !cx.has_global::<RunViews>() {
         return;
     }
@@ -1763,6 +1769,11 @@ fn open_for_focus(engine: &WorkflowEngine, task: &str, cx: &mut App) {
 /// of `bongos_work`, which exists once that crate is initialized, and shows the run when the
 /// focused task changes. Quietly does nothing when the focus is not there.
 pub(crate) fn observe_focus(engine: &WorkflowEngine, cx: &mut App) {
+    crate::view_hooks::ViewHooks::call_observe_focus(engine, cx);
+}
+
+/// The view half of [`observe_focus`]: opens the run view of the task that gets the focus.
+pub(crate) fn watch_focus(engine: &WorkflowEngine, cx: &mut App) {
     let Some(focus) = Focus::global(cx) else {
         return;
     };
