@@ -46,10 +46,6 @@ const HIDDEN: &[(&str, &str)] = &[
         "lsp.*.settings",
         "The value is arbitrary JSON that differs for every language server; edit it in the settings file.",
     ),
-    (
-        "shell_environment",
-        "Nothing reads the shell environment settings yet, so changing them has no effect.",
-    ),
 ];
 
 /// Why the release channel and platform overrides (`dev`, `linux`, ...) are hidden: each one

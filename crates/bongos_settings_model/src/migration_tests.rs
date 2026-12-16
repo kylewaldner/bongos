@@ -45,6 +45,7 @@ const KEYS: &[&str] = &[
     "setup",
     "settings_editor",
     "approval_integrity",
+    "shell_environment",
 ];
 
 fn schema() -> Value {
@@ -144,6 +145,20 @@ fn a_stray_enabled_for_name_loads_and_is_a_problem() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn shell_environment_has_an_inherit_switch_and_a_folder_list() {
+    let rows = all_rows();
+    let inherit = row_at(&rows, &["shell_environment", "inherit"]);
+    assert_eq!(inherit.control, Control::Switch);
+    assert!(!inherit.description.trim().is_empty());
+    let extra = row_at(&rows, &["shell_environment", "extra_paths"]);
+    let Control::List { item } = extra.control else {
+        panic!("shell_environment.extra_paths is not a list");
+    };
+    assert_eq!(item.len(), 1, "{item:#?}");
+    assert!(!extra.description.trim().is_empty());
 }
 
 #[test]

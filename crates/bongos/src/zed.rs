@@ -96,6 +96,8 @@ mod server_keymap_tests;
 #[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]
+mod shell_env_keymap_tests;
+#[cfg(test)]
 mod slack_keymap_tests;
 #[cfg(test)]
 mod slack_read_tests;
