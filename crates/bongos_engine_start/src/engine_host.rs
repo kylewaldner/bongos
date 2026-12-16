@@ -181,7 +181,7 @@ pub(crate) fn init_network(user_agent: &str, slack_dir: PathBuf, cx: &mut App) -
     let http = guarded_http_client(user_agent, cx)
         .map_err(|error| Exit::new(1, format!("could not start the HTTP client: {error:#}")))?;
     cx.set_http_client(http);
-    bongos_slack::init_engine_host_in(slack_dir, paths::settings_file().clone(), cx);
+    bongos_slack_engine::init_engine_host_in(slack_dir, paths::settings_file().clone(), cx);
     Ok(())
 }
 
@@ -246,7 +246,11 @@ fn init_engine(
     settings::init(cx);
     load_user_settings(cx);
     let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
-    if let Err(exit) = init_network(&user_agent, bongos_slack::connection::default_dir(), cx) {
+    if let Err(exit) = init_network(
+        &user_agent,
+        bongos_slack_engine::connection::default_dir(),
+        cx,
+    ) {
         exit.exit();
     }
     <dyn Fs>::set_global(fs.clone(), cx);

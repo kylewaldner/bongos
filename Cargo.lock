@@ -2705,7 +2705,7 @@ dependencies = [
  "bongos_project_profile",
  "bongos_project_repo",
  "bongos_server_model",
- "bongos_slack",
+ "bongos_slack_engine",
  "bongos_slack_model",
  "bongos_supervision",
  "bongos_unattended",
@@ -4005,18 +4005,14 @@ dependencies = [
 name = "bongos_slack"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "bongos_chat_engine",
  "bongos_chat_model",
  "bongos_minibuffer",
  "bongos_slack_engine",
  "bongos_slack_model",
  "bongos_work",
- "bongos_workflow",
- "bongos_workflow_model",
  "chrono",
  "command_palette_hooks",
- "credentials_provider",
  "editor",
  "futures 0.3.32",
  "gpui",
@@ -4026,12 +4022,10 @@ dependencies = [
  "paths",
  "scheduler",
  "serde",
- "serde_json",
  "settings",
  "tempfile",
  "toml 0.8.23",
  "ui",
- "url",
  "workspace",
 ]
 
@@ -4041,6 +4035,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_slack_model",
+ "bongos_work_engine",
+ "bongos_workflow",
+ "bongos_workflow_model",
  "chrono",
  "credentials_provider",
  "futures 0.3.32",
@@ -4052,6 +4049,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "tempfile",
  "toml 0.8.23",
  "url",
  "zed_credentials_provider",

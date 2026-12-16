@@ -169,7 +169,7 @@ fn the_engine_host_gets_a_real_http_client_and_the_slack_workflow_steps(cx: &mut
         let builtins = bongos_workflow::BuiltinNodes::global(cx);
         assert!(builtins.get("slack-read").is_some());
         assert!(builtins.get("slack-post").is_some());
-        assert!(bongos_slack::SlackService::global(cx).is_some());
+        assert!(bongos_slack_engine::SlackService::global(cx).is_some());
     });
 }
 
