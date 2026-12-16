@@ -32,7 +32,7 @@ mod toolbar;
 pub mod workspace_error;
 mod workspace_settings;
 
-pub use bongos_buffers_model::ModeName;
+pub use bongos_buffers_model::{ModeName, ShowRule};
 pub use dock::Panel;
 pub use multi_workspace::{
     CloseWindowGuard, CloseWorkspaceSidebar, DraggedSidebar, FocusWorkspaceSidebar,

@@ -329,7 +329,7 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     // Open the project panel
     workspace_window
         .update(&mut cx, |workspace, window, cx| {
-            workspace.open_panel::<ProjectPanel>(window, cx);
+            workspace::buffers::show_surface::<ProjectPanel>(workspace, false, window, cx);
         })
         .log_err();
 
@@ -413,7 +413,7 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     // Close project panel for this test
     workspace_window
         .update(&mut cx, |workspace, window, cx| {
-            workspace.close_panel::<ProjectPanel>(window, cx);
+            workspace::buffers::close_surface::<ProjectPanel>(workspace, window, cx);
         })
         .log_err();
 
