@@ -2496,6 +2496,8 @@ dependencies = [
  "semver",
  "serde_json",
  "settings",
+ "tempfile",
+ "toml 0.8.23",
  "ui",
  "workspace",
 ]

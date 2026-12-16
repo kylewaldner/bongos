@@ -22,6 +22,8 @@ pub fn init(cx: &mut gpui::App) {
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]
+mod holds_tests;
+#[cfg(test)]
 mod host_window_tests;
 #[cfg(test)]
 mod section_source_tests;
