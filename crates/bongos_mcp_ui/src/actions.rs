@@ -131,8 +131,8 @@ pub fn register(workspace: &mut Workspace) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bongos_mcp::McpSettings;
     use crate::status::tests::test_options;
+    use bongos_mcp::McpSettings;
     use gpui::{Entity, TestAppContext, UpdateGlobal as _};
     use settings::{Settings as _, SettingsStore};
     use std::os::unix::fs::PermissionsExt as _;

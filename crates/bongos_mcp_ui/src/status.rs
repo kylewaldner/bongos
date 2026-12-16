@@ -112,8 +112,8 @@ impl StatusItemView for McpStatus {
 pub(crate) mod tests {
     use super::*;
     use bongos_mcp::McpSettings;
-    use bongos_mcp::listener::current_uid;
     use bongos_mcp::SystemPeerCheck;
+    use bongos_mcp::listener::current_uid;
     use bongos_mcp::{LogChoice, ServerOptions};
     use bongos_mcp_model::{SocketDirInputs, SystemClock};
     use gpui::{TestAppContext, UpdateGlobal as _};

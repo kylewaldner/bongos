@@ -903,7 +903,10 @@ async fn headless_server_socket_serves_the_tool_list(cx: &mut TestAppContext) {
         .collect();
     assert!(names.contains(&"report_outcome"), "{reply}");
     assert!(
-        names.len() >= 2 && names.iter().all(|name| TOOLS.iter().any(|spec| spec.name == *name)),
+        names.len() >= 2
+            && names
+                .iter()
+                .all(|name| TOOLS.iter().any(|spec| spec.name == *name)),
         "{reply}"
     );
     drop(output);
