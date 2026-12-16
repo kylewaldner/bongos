@@ -17,7 +17,8 @@ pub const CHANGES_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The last count of one worktree.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ChangedCount {
+#[doc(hidden)]
+pub struct ChangedCount {
     at: Instant,
     count: Option<usize>,
     /// A `git status` is running.
@@ -25,8 +26,9 @@ pub(crate) struct ChangedCount {
 }
 
 impl ChangedCount {
-    #[cfg(test)]
-    pub(crate) fn new(at: Instant, count: Option<usize>, checking: bool) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn new(at: Instant, count: Option<usize>, checking: bool) -> Self {
         Self {
             at,
             count,
@@ -35,7 +37,8 @@ impl ChangedCount {
     }
 
     /// Whether another `git status` may start at `now`.
-    pub(crate) fn due(&self, now: Instant) -> bool {
+    #[doc(hidden)]
+    pub fn due(&self, now: Instant) -> bool {
         !self.checking && now.saturating_duration_since(self.at) >= CHANGES_INTERVAL
     }
 }
@@ -48,12 +51,14 @@ struct OpenRepositoryCount(fn(&Path, &App) -> Option<usize>);
 impl Global for OpenRepositoryCount {}
 
 /// Installs `count` as the lookup of an open window's count, replacing any earlier one.
-pub(crate) fn set_open_repository_count(count: fn(&Path, &App) -> Option<usize>, cx: &mut App) {
+#[doc(hidden)]
+pub fn set_open_repository_count(count: fn(&Path, &App) -> Option<usize>, cx: &mut App) {
     cx.set_global(OpenRepositoryCount(count));
 }
 
 /// The number of entries in the output of `git status --porcelain`: one per changed file.
-pub(crate) fn count_porcelain(output: &str) -> usize {
+#[doc(hidden)]
+pub fn count_porcelain(output: &str) -> usize {
     output
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -80,7 +85,8 @@ async fn git_status_count(directory: &Path) -> anyhow::Result<usize> {
 
 impl WorkStore {
     /// The worktree of the leaf `id`, when it has one.
-    pub(crate) fn worktree_path(&self, id: &str) -> Option<PathBuf> {
+    #[doc(hidden)]
+    pub fn worktree_path(&self, id: &str) -> Option<PathBuf> {
         let tree = self.snapshot()?;
         let worktree = tree.task_by_id(id)?.file.as_ref()?.worktree.clone()?;
         Some(expand_home(&worktree))

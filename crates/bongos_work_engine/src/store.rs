@@ -173,7 +173,8 @@ pub struct WorkStore {
     disk_lock: Arc<Mutex<()>>,
     pub(crate) stats: Stats,
     pub(crate) rebase: HashMap<String, RebaseState>,
-    pub(crate) rebase_checks: RebaseChecks,
+    #[doc(hidden)]
+    pub rebase_checks: RebaseChecks,
     /// The common git dir of each repository path a probe named, found on the background
     /// executor once per enabled period.
     pub(crate) git_dirs: HashMap<PathBuf, GitDirInfo>,
@@ -187,8 +188,9 @@ pub struct WorkStore {
     /// Whether the old worktree root notice was dismissed, read from the key value store.
     old_worktree_notice_dismissed: bool,
     /// Runs on the background executor after the probes of the next full rebase check.
-    #[cfg(test)]
-    pub(crate) after_full_probe: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub after_full_probe: Option<Box<dyn FnOnce() + Send>>,
     /// Tasks that need the owner, by id, with the reasons sources gave (D13). Never stored.
     pub(crate) needs_you: BTreeMap<String, Vec<String>>,
     pub(crate) changed: HashMap<PathBuf, ChangedCount>,
@@ -361,7 +363,7 @@ impl WorkStore {
             overview_task: None,
             overview_settings: None,
             old_worktree_notice_dismissed: read_notice_dismissed(cx),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             after_full_probe: None,
             needs_you: BTreeMap::new(),
             changed: HashMap::new(),
@@ -1375,7 +1377,8 @@ fn old_format_refusal_in(dir: &Path) -> String {
 
 /// Leaves out of `tree` every old-format project, and the old one-offs, that `locations` names
 /// as converted. Returns what was left out.
-pub(crate) fn hide_converted(
+#[doc(hidden)]
+pub fn hide_converted(
     tree: &mut WorkTree,
     locations: Option<&RepositoryLocations>,
 ) -> Vec<ConvertedOld> {
@@ -1647,8 +1650,9 @@ impl Echoes {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn reply_for_test(
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn reply_for_test(
     sender: oneshot::Sender<Result<WriteOutcome, WriteError>>,
     result: Result<WriteOutcome, WriteError>,
 ) -> impl Drop {

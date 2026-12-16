@@ -37,7 +37,8 @@ impl Drop for Running {
 }
 
 /// The project repository's id of `project`, when it is one (a project in the new format).
-pub(crate) fn repository_id(project: &Project) -> Option<&str> {
+#[doc(hidden)]
+pub fn repository_id(project: &Project) -> Option<&str> {
     if project.task.definition.is_none() {
         return None;
     }
@@ -45,7 +46,8 @@ pub(crate) fn repository_id(project: &Project) -> Option<&str> {
 }
 
 /// The project in the new format that holds the task `task_id`, when the task is in one.
-pub(crate) fn repository_project_of<'a>(tree: &'a WorkTree, task_id: &str) -> Option<&'a Project> {
+#[doc(hidden)]
+pub fn repository_project_of<'a>(tree: &'a WorkTree, task_id: &str) -> Option<&'a Project> {
     tree.projects.iter().find(|project| {
         repository_id(project).is_some()
             && project
@@ -56,13 +58,15 @@ pub(crate) fn repository_project_of<'a>(tree: &'a WorkTree, task_id: &str) -> Op
     })
 }
 
-pub(crate) fn project_by_id<'a>(tree: &'a WorkTree, id: &str) -> Option<&'a Project> {
+#[doc(hidden)]
+pub fn project_by_id<'a>(tree: &'a WorkTree, id: &str) -> Option<&'a Project> {
     tree.projects
         .iter()
         .find(|project| repository_id(project) == Some(id))
 }
 
-pub(crate) fn title(project: &Project) -> &str {
+#[doc(hidden)]
+pub fn title(project: &Project) -> &str {
     project
         .file
         .as_ref()
@@ -71,7 +75,8 @@ pub(crate) fn title(project: &Project) -> &str {
 
 /// The tasks of `project` a moved subtree can go under, by id and label: its top group first,
 /// then its tasks (only the top level's for the one-offs project, whose groups are activities).
-pub(crate) fn parent_choices(project: &Project, top_level_only: bool) -> Vec<(String, String)> {
+#[doc(hidden)]
+pub fn parent_choices(project: &Project, top_level_only: bool) -> Vec<(String, String)> {
     let label = |task: &Task| {
         let goal = task.file.as_ref().map_or("", |file| file.goal.as_str());
         format!("{} ({goal})", task.slug)
@@ -97,7 +102,8 @@ pub(crate) fn parent_choices(project: &Project, top_level_only: bool) -> Vec<(St
 }
 
 /// The preview buffer: what the move does, or why it cannot be made.
-pub(crate) fn render_preview(preview: &Result<MovePlan, MoveRefusal>) -> String {
+#[doc(hidden)]
+pub fn render_preview(preview: &Result<MovePlan, MoveRefusal>) -> String {
     let mut text = String::from(
         "task: move to project moves a task and every task under it to another project.\n\
          Nothing moves until you confirm. A task that has started cannot move.\n",
@@ -165,7 +171,8 @@ fn plural(count: usize) -> &'static str {
 }
 
 /// What a person is told when a move ended.
-pub(crate) fn outcome_message(plan: &MovePlan, move_id: &str, outcome: &MoveOutcome) -> String {
+#[doc(hidden)]
+pub fn outcome_message(plan: &MovePlan, move_id: &str, outcome: &MoveOutcome) -> String {
     match outcome {
         MoveOutcome::Moved => format!("Moved {} to {}", plan.slug, plan.target.title),
         MoveOutcome::Refused { reasons } => {
@@ -183,13 +190,15 @@ pub(crate) fn outcome_message(plan: &MovePlan, move_id: &str, outcome: &MoveOutc
 }
 
 /// What a person is told when the plan changed between the preview and the confirmation.
-pub(crate) const PREVIEW_CHANGED: &str = "the projects changed since the preview was shown; \
+#[doc(hidden)]
+pub const PREVIEW_CHANGED: &str = "the projects changed since the preview was shown; \
      nothing was moved. Run the command again to see what it would do now";
 
 /// Confirms the move of `request` by the person whose context `ctx` is, provided it still does
 /// what `confirmed` (the plan the person saw) says, then drives it to its end. The message to
 /// show.
-pub(crate) async fn confirm_and_run(
+#[doc(hidden)]
+pub async fn confirm_and_run(
     source: &ProjectRepo,
     target: &ProjectRepo,
     request: &MoveRequest,
@@ -224,7 +233,8 @@ pub(crate) async fn confirm_and_run(
 /// thread of its own (one move waiting for an approval never holds up another), when its target
 /// is among `repos` too and no coordinator of this process drives it already. A move that needs a
 /// person is left for the person. Each move's outcome, by move id.
-pub(crate) async fn resume_moves(
+#[doc(hidden)]
+pub async fn resume_moves(
     repos: &[ProjectRepo],
     now: DateTime<Utc>,
 ) -> Vec<(String, Result<MoveOutcome>)> {
@@ -277,7 +287,8 @@ pub(crate) async fn resume_moves(
 /// Runs `work` on a thread of its own and resolves with what it returned. A move's landings run
 /// side by side in a future that cannot leave its thread, and may wait long for an approval, so
 /// it gets a thread rather than the background executor.
-pub(crate) fn on_own_thread<T: Send + 'static>(
+#[doc(hidden)]
+pub fn on_own_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> impl std::future::Future<Output = Result<T>> {
     let (sender, receiver) = futures::channel::oneshot::channel();

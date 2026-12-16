@@ -30,7 +30,8 @@ static ENSURING: LazyLock<futures::lock::Mutex<()>> =
     LazyLock::new(|| futures::lock::Mutex::new(()));
 
 /// The project of `tree` that holds the one-offs: the project repository titled `title`.
-pub(crate) fn oneoffs_project<'a>(tree: &'a WorkTree, title: &str) -> Option<&'a Project> {
+#[doc(hidden)]
+pub fn oneoffs_project<'a>(tree: &'a WorkTree, title: &str) -> Option<&'a Project> {
     tree.projects.iter().find(|project| {
         project.task.definition.is_some()
             && project
@@ -43,7 +44,8 @@ pub(crate) fn oneoffs_project<'a>(tree: &'a WorkTree, title: &str) -> Option<&'a
 /// Why a new one-off is refused while project repositories are on: old-format one-offs in
 /// `tree` are not converted yet. Converting them makes the one-offs project, so making it first
 /// would leave them unconvertible.
-pub(crate) fn old_oneoffs_block(
+#[doc(hidden)]
+pub fn old_oneoffs_block(
     tree: &WorkTree,
     locations: Option<&RepositoryLocations>,
 ) -> Option<String> {
@@ -61,7 +63,8 @@ pub(crate) fn old_oneoffs_block(
 
 /// The location of the one-offs project `request` describes: the one the record at
 /// `locations_path` already has in `request.folder`, else a project made now. Whether it was made.
-pub(crate) async fn ensure_oneoffs_project(
+#[doc(hidden)]
+pub async fn ensure_oneoffs_project(
     request: CreateRequest,
     locations_path: &Path,
     find_git: impl FnOnce() -> Result<Git, GitError>,
@@ -132,7 +135,8 @@ struct OpenedOneoffs(Vec<Task<()>>);
 impl Global for OpenedOneoffs {}
 
 /// Opens the project repository at `location` for this process: its state writer, its definitions.
-pub(crate) async fn load_location(
+#[doc(hidden)]
+pub async fn load_location(
     location: Location,
     backup: bongos_project_repo::BackupOptions,
     opener: Option<ProjectOpener>,
@@ -165,7 +169,8 @@ pub(crate) async fn load_location(
 }
 
 /// A project opened and loaded, with the changes another process's writer reports.
-pub(crate) struct Opened {
+#[doc(hidden)]
+pub struct Opened {
     loaded: Arc<LoadedProject>,
     changes: Option<futures::channel::mpsc::UnboundedReceiver<StateEvent>>,
 }
@@ -173,7 +178,8 @@ pub(crate) struct Opened {
 /// Opens the project repository at `location` and serves it in the Work view, unless this
 /// process already has it open. A project made, added or converted while the app runs, and every
 /// project of the record at startup, goes through here.
-pub(crate) async fn open_location(location: Location, cx: &mut AsyncApp) -> anyhow::Result<()> {
+#[doc(hidden)]
+pub async fn open_location(location: Location, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let open = cx.update(|cx| {
         open_repos(cx)
             .iter()
@@ -202,7 +208,8 @@ pub(crate) async fn open_location(location: Location, cx: &mut AsyncApp) -> anyh
 
 /// Opens every project repository of the record at `locations_path`, once at startup while
 /// project repositories are on. One that cannot be opened is logged and left out.
-pub(crate) async fn open_known_projects(locations_path: PathBuf, cx: &mut AsyncApp) {
+#[doc(hidden)]
+pub async fn open_known_projects(locations_path: PathBuf, cx: &mut AsyncApp) {
     if !cx.update(|cx| ProjectRepositorySettings::get_global(cx).enabled) {
         return;
     }
@@ -216,7 +223,8 @@ pub(crate) async fn open_known_projects(locations_path: PathBuf, cx: &mut AsyncA
 }
 
 /// Serves `loaded` in the Work view at once and keeps it registered.
-pub(crate) fn serve(opened: Opened, cx: &mut App) {
+#[doc(hidden)]
+pub fn serve(opened: Opened, cx: &mut App) {
     let Opened { loaded, changes } = opened;
     serve_now(&loaded, cx);
     ProjectOpening::served(&loaded, cx);

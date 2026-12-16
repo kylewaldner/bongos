@@ -51,7 +51,8 @@ pub enum RebaseState {
 
 /// A stacked task whose parent's branch has to be looked at in git.
 #[derive(Clone, Debug)]
-pub(crate) struct Probe {
+#[doc(hidden)]
+pub struct Probe {
     id: String,
     repository: PathBuf,
     parent_branch: String,
@@ -64,7 +65,8 @@ pub(crate) struct Probe {
 
 /// The rebase checks in flight (D9).
 #[derive(Default)]
-pub(crate) struct RebaseChecks {
+#[doc(hidden)]
+pub struct RebaseChecks {
     full: Option<Task<()>>,
     /// Another full check was asked for while one ran.
     full_pending: bool,
@@ -76,33 +78,38 @@ pub(crate) struct RebaseChecks {
 
 impl RebaseChecks {
     /// No check is running or held.
-    #[cfg(test)]
-    pub(crate) fn idle(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn idle(&self) -> bool {
         self.full.is_none()
             && !self.full_pending
             && self.repos.is_empty()
             && self.repos_pending.is_empty()
     }
 
-    #[cfg(test)]
-    pub(crate) fn full_running(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn full_running(&self) -> bool {
         self.full.is_some()
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_pending(&self, common_dir: &Path) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn is_pending(&self, common_dir: &Path) -> bool {
         self.repos_pending.contains(common_dir)
     }
 
-    #[cfg(test)]
-    pub(crate) fn repo_running(&self, common_dir: &Path) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn repo_running(&self, common_dir: &Path) -> bool {
         self.repos.contains_key(common_dir)
     }
 }
 
 /// What the tree alone decides (a cancelled parent), and the tasks that need git to decide.
 /// Only open tasks are checked: a closed or cancelled one has nothing left to rebase.
-pub(crate) fn candidates(
+#[doc(hidden)]
+pub fn candidates(
     tree: &WorkTree,
     repositories: &[Repository],
 ) -> (HashMap<String, RebaseState>, Vec<Probe>) {
@@ -247,7 +254,7 @@ impl WorkStore {
         let poll_decider = self.poll_decider;
         let fs = self.fs();
         self.stats.rebase_probes += probes.len();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let after_probe = self.after_full_probe.take();
         self.rebase_checks.full = Some(cx.spawn(async move |this, cx| {
             let (found, learned, wanted) = cx
@@ -276,7 +283,7 @@ impl WorkStore {
                         }
                     }
                     let found = probe_all(fs, probes).await;
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     if let Some(after_probe) = after_probe {
                         after_probe();
                     }
@@ -304,7 +311,8 @@ impl WorkStore {
     /// Rechecks only the stacked tasks in the repository whose common git dir is `common_dir`,
     /// keeping every other task's state. Held until the running full check, or this
     /// repository's running check, ends.
-    pub(crate) fn refresh_rebase_for(&mut self, common_dir: &Path, cx: &mut Context<Self>) {
+    #[doc(hidden)]
+    pub fn refresh_rebase_for(&mut self, common_dir: &Path, cx: &mut Context<Self>) {
         if self.rebase_checks.full.is_some() || self.rebase_checks.repos.contains_key(common_dir) {
             self.rebase_checks
                 .repos_pending
