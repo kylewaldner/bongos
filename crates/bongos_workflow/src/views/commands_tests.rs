@@ -745,12 +745,12 @@ async fn the_run_view_buttons_send_the_sandbox_verbs_through_a_remote(cx: &mut T
     // A view of a run this process does not hold: the writer is another process.
     let engine = cx.update(|_, cx| cx.global::<WorkflowEngine>().clone());
     env.workspace.update_in(cx, |workspace, window, cx| {
-        crate::run_view::show(engine, "held-elsewhere".to_string(), workspace, window, cx)
+        crate::views::run_view::show(engine, "held-elsewhere".to_string(), workspace, window, cx)
     });
     let view = env
         .workspace
         .read_with(cx, |workspace, cx| {
-            workspace.active_item_as::<crate::run_view::RunView>(cx)
+            workspace.active_item_as::<crate::views::run_view::RunView>(cx)
         })
         .unwrap();
     view.update_in(cx, |view, window, cx| view.press_consent(true, window, cx));
@@ -786,7 +786,7 @@ async fn the_run_view_buttons_send_the_sandbox_verbs_through_a_remote(cx: &mut T
 async fn focus_run_by_an_unknown_id_says_so_and_shows_no_run_view(cx: &mut TestAppContext) {
     let (env, cx) = env(cx, true).await;
     env.workspace.update_in(cx, |workspace, window, cx| {
-        crate::run_view::focus_run("no-such-run", workspace, window, cx)
+        crate::views::run_view::focus_run("no-such-run", workspace, window, cx)
     });
     cx.run_until_parked();
     cx.update(|_, cx| {
@@ -796,7 +796,7 @@ async fn focus_run_by_an_unknown_id_says_so_and_shows_no_run_view(cx: &mut TestA
         )
     });
     let shown = env.workspace.read_with(cx, |workspace, cx| {
-        crate::run_view::active_run(workspace, cx)
+        crate::views::run_view::active_run(workspace, cx)
     });
     assert_eq!(shown, None);
 }
@@ -837,19 +837,19 @@ async fn a_press_on_a_view_behind_another_answers_its_own_run(cx: &mut TestAppCo
     for run in ["run-a", "run-b"] {
         let engine = engine.clone();
         env.workspace.update_in(cx, |workspace, window, cx| {
-            crate::run_view::show(engine, run.to_string(), workspace, window, cx)
+            crate::views::run_view::show(engine, run.to_string(), workspace, window, cx)
         });
         views.push(
             env.workspace
                 .read_with(cx, |workspace, cx| {
-                    workspace.active_item_as::<crate::run_view::RunView>(cx)
+                    workspace.active_item_as::<crate::views::run_view::RunView>(cx)
                 })
                 .unwrap(),
         );
     }
     // The view of run-b is in front; the press lands on the view of run-a.
     let front = env.workspace.read_with(cx, |workspace, cx| {
-        crate::run_view::active_run(workspace, cx)
+        crate::views::run_view::active_run(workspace, cx)
     });
     assert_eq!(front.as_deref(), Some("run-b"));
     views[0].update_in(cx, |view, window, cx| view.press_consent(true, window, cx));

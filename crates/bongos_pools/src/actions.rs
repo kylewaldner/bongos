@@ -695,7 +695,7 @@ fn open_run(
         .cloned();
     match engine {
         Some(engine) => {
-            bongos_workflow::run_view::show(engine, run.to_string(), workspace, window, cx)
+            bongos_workflow_ui::run_view::show(engine, run.to_string(), workspace, window, cx)
         }
         None => show_toast(
             workspace,

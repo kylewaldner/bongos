@@ -446,7 +446,7 @@ fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspa
 /// run of an open project that waits on the environment.
 fn target_run(workspace: &Workspace, cx: &App) -> Option<(String, String)> {
     let index = bongos_workflow::live_run_index()?;
-    if let Some(run) = bongos_workflow::run_view::active_run(workspace, cx) {
+    if let Some(run) = bongos_workflow_ui::run_view::active_run(workspace, cx) {
         let project = index
             .project_of(&run)
             .map(|repo| repo.location().id.clone())?;

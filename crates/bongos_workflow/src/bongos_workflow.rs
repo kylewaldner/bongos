@@ -68,9 +68,6 @@ pub mod worktrees;
 use ::settings::Settings as _;
 use gpui::App;
 
-pub use actions::{
-    WorkflowToast, action_types, init_palette, register, unattended_action_types, workflow,
-};
 pub use admission::{
     Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
     register_admission,
@@ -102,7 +99,6 @@ pub use remote::{
 };
 pub use reports::{Deletions, UnattendedRules};
 pub use run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
-pub use runs_panel::{RunsPanel, init_panel};
 pub use runtime::{ProcessOutput, ProcessRequest, RunFacts};
 pub use settings::WorkflowsSettings;
 pub use start_preflight::{
@@ -110,13 +106,11 @@ pub use start_preflight::{
     refused_problems, summary as refusal_summary,
 };
 pub use start_refusal::{OnRefusal, RefusalChoice, StartRefusalPolicy};
-pub use status_item::WorkflowStatus;
 pub use summary::{
     ChoiceReader, ChoiceWriter, StartChoice, StartPreview, SummaryChoices, SummaryFacts,
     SummaryLine, SummaryLines,
 };
 pub use view_hooks::ViewHooks;
-pub use views::picker;
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
 /// [`WorkflowEngine`]; while it is false nothing is read or written. Call before [`init_palette`].

@@ -7,7 +7,8 @@ use bongos_work_model::store::Task;
 use super::run_view_tests::engine_of;
 use super::*;
 use crate::lifecycle::RunStatus;
-use crate::runs_panel::{Filters, RunRow, RunsPanel, cap_label};
+use crate::runs_panel::{Filters, RunRow, cap_label};
+use crate::views::runs_panel::RunsPanel;
 use gpui::{Focusable as _, WeakEntity};
 
 const SECOND: &str = "leaf-two";

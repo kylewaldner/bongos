@@ -7,9 +7,10 @@
 //! and real git isolated from the real configuration.
 
 use super::*;
-use crate::gates::{Announced, needs_you, run_notices};
+use crate::gates::needs_you;
 use crate::test_mode_tests::TEST_RULES;
 use crate::tool_policy::TestModeRules;
+use crate::views::gates::{Announced, run_notices};
 use crate::workflow_tests::{
     CaseFile, CaseRun, CaseVerdict, Discovery, ExpectedEnd, TESTS_DIR, discover, run_case,
 };
