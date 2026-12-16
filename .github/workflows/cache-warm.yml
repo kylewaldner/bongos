@@ -5,6 +5,19 @@
 # succeeds (no cache-on-failure) and only on main. Every other job restores with save-if false. Workspace crates are
 # never cached (rust-cache removes them before saving).
 #
+# It also builds a snapshot of an sccache directory (the compiled first-party crates, about 1 GiB) from an empty cache on
+# every run and saves it under sccache-dev-unified-ubuntu-24.04-<run id>-<attempt>. The prune job then deletes all but
+# the newest two snapshots and all but the newest two dependency caches, so the 10 GB limit does not decide what gets
+# evicted; it is a job of its own because rust-cache saves the dependency cache in its post step, after every step
+# of the warm job. The gate shard jobs and the pipeline jobs that do not build incrementally (finish, fix, release
+# fix, flaky fix) restore the newest snapshot read only, so a crate unchanged since the snapshot was built is not
+# compiled again. The implementor jobs build incrementally, which sccache cannot cache, and do not use it. sccache is
+# turned on after the rust-cache step: rust-cache hashes every RUST* variable into its key.
+#
+# The warm-perf-test job, in parallel, builds a third cache the same way: an sccache snapshot of the finish job's perf
+# gate compile (the perf set with the perf-test cargo profile, about 1.5 GB), saved under
+# sccache-perf-test-unified-ubuntu-24.04-<run id>-<attempt> and restored only by the finish and release-fix jobs.
+#
 # Every job that restores this cache must set the same CARGO_*, RUST* and BONGOS_* values as this workflow before its
 # cache step (rust-cache hashes them into the key), and no CARGO_TERM_COLOR (color is passed as --color never instead).
 # The environment of the build is what script/bongos/env.sh sets, written to GITHUB_ENV before the cache step, so
@@ -19,8 +32,9 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
   schedule:
-    # Twice a week, so the 7-day eviction never empties the cache.
-    - cron: '23 5 * * 1,4'
+    # Four times a day: the sccache snapshot is rebuilt from main each time, so it never gets old, and the 7-day
+    # eviction never empties the dependency cache either.
+    - cron: '23 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -96,13 +110,200 @@ jobs:
           add-job-id-key: false
           # Written only by this workflow, only on main, and (by default) only after a successful job.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After the cache step, and with continue-on-error: without sccache the build still warms the dependency cache.
+      - name: Turn on sccache
+        id: sccache
+        continue-on-error: true
+        run: script/bongos/sccache-setup
       - name: Build the dependencies (dev and test)
         run: |
           set -euo pipefail
           cargo test --workspace --lib --bins --tests --locked --no-run --color never
           cargo build -p bongos -p cli --locked --color never
+      - name: Stop sccache and show what it did
+        if: steps.sccache.outcome == 'success'
+        run: |
+          sccache --show-stats || true
+          sccache --stop-server || true
+          du -sh "$SCCACHE_DIR" || true
+      - name: Save the sccache snapshot
+        if: steps.sccache.outcome == 'success' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/bongos-workspace/sccache
+          key: sccache-dev-unified-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Sizes
         if: always()
         run: |
           du -sm "$CARGO_TARGET_DIR" "$CARGO_HOME" 2>/dev/null || true
           df -h / /mnt
+
+  # A second sccache snapshot, of the finish job's perf compile: the perf set's packages (every package(=name) of
+  # [profile.perf]'s default-filter in .config/nextest.toml) built with the perf-test cargo profile, the command the
+  # finish job's perf gate runs. The dev snapshot and the dependency cache give that profile nothing (other flags and
+  # another profile directory), so without it every finish compiles the optimized app cold. It is saved under its own
+  # key, sccache-perf-test-unified-ubuntu-24.04-<run id>-<attempt>, and only the finish and release-fix jobs restore
+  # it, into the same directory as the dev snapshot (sccache keys by flags, so the two sets of files never collide).
+  # A job of its own, in parallel with the warm job: the dev snapshot is not delayed by it, and the two targets never
+  # share one runner's disk. Its environment is the pipeline-job action's (the same packages, variables, rust-cache
+  # restore and nextest), because sccache hashes every CARGO_* variable and the compile's working directory: a key
+  # only matches a compile in the same checkout path with the same CARGO_* values. It never saves a dependency cache.
+  # Like every cache here it is built without CARGO_UNSTABLE_CHECKSUM_FRESHNESS: a compile with that variable set
+  # matches none of its keys (measured: 0 hits), and makes cargo rebuild the dependency cache's crates as well.
+  warm-perf-test:
+    name: warm-perf-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      BONGOS_WORKSPACE: /mnt/bongos-workspace
+      BONGOS_UNIFIED_FEATURES: '1'
+      BONGOS_NO_DEBUGINFO: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space (preinstalled software the build does not use)
+        run: |
+          set -u
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/lib/jvm \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk \
+            /opt/az /opt/microsoft /usr/lib/firefox /opt/google /usr/local/share/chromium /home/linuxbrew \
+            /usr/local/aws-cli /usr/local/julia*
+          sudo docker system prune -af > /dev/null 2>&1 || true
+          df -h / /mnt
+      # The pipeline-job action's list (a build script that probes the system must see what the finish job's sees)
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc g++ libasound2-dev libfontconfig-dev libgit2-dev libglib2.0-dev libssl-dev libva-dev \
+            libvulkan1 libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev make cmake clang lld \
+            llvm jq git curl gettext-base elfutils libsqlite3-dev musl-tools musl-dev build-essential \
+            pkg-config python3 mesa-vulkan-drivers zstd mold xvfb xdotool imagemagick bubblewrap strace pipewire \
+            xdg-desktop-portal > /dev/null
+          if ! command -v llvm-objcopy > /dev/null; then
+            sudo ln -s "$(ls /usr/bin/llvm-objcopy-* | sort -V | tail -n1)" /usr/local/bin/llvm-objcopy
+          fi
+      - name: Install the Rust toolchain and set the build environment
+        run: |
+          set -euo pipefail
+          sudo mkdir -p "$BONGOS_WORKSPACE"
+          sudo chown "$USER" "$BONGOS_WORKSPACE"
+          export RUSTUP_HOME="$BONGOS_WORKSPACE/rustup" CARGO_HOME="$BONGOS_WORKSPACE/cargo"
+          mkdir -p "$RUSTUP_HOME" "$CARGO_HOME"
+          rustup toolchain install
+          # shellcheck disable=SC1091
+          . script/bongos/env.sh
+          # env.sh names these but creates none; lib.sh's require_space refuses a missing smoke scratch
+          mkdir -p "$BONGOS_SMOKE_SCRATCH" "$BONGOS_TMPDIR" "${BONGOS_LOG_DIR:-$BONGOS_WORKSPACE/scratch/logs}"
+          env | grep -E '^(CARGO_|RUSTUP_HOME=|RUSTC_BOOTSTRAP=|BONGOS_|CC=|CXX=)' | grep -v '^CARGO_BUILD_JOBS=' >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          echo "rel=$(realpath -m --relative-to="$GITHUB_WORKSPACE" "$CARGO_TARGET_DIR")" >> "$RUNNER_TEMP/rel"
+      - name: Find the target directory relative to the checkout
+        id: target
+        run: cat "$RUNNER_TEMP/rel" >> "$GITHUB_OUTPUT"
+      # Read only, as in a finish job: the registry sources, and the CARGO_INCREMENTAL=0 that rust-cache sets.
+      - name: Restore the dependency cache (read only)
+        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: ". -> ${{ steps.target.outputs.rel }}"
+          shared-key: dev-unified-ubuntu-24.04
+          add-job-id-key: false
+          save-if: 'false'
+      - name: Install nextest
+        run: |
+          set -euo pipefail
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+          ver=$(sed -n 's/^nextest-version = { required = "\([0-9.]*\)" }.*/\1/p' .config/nextest.toml)
+          mkdir -p "$RUNNER_TEMP/nextest" "$CARGO_HOME/bin"
+          curl -fsSL -o "$RUNNER_TEMP/nextest/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$ver/cargo-nextest-$ver-x86_64-unknown-linux-gnu.tar.gz"
+          tar xzf "$RUNNER_TEMP/nextest/nextest.tar.gz" -C "$CARGO_HOME/bin"
+          rm -rf "$RUNNER_TEMP/nextest"
+          cargo nextest --version
+      - name: Turn on sccache
+        run: script/bongos/sccache-setup
+      # The perf gate's compile, from an empty cache: the same command, in the same checkout path, as a finish job.
+      - name: Build the perf set with the perf-test profile
+        run: |
+          set -euo pipefail
+          pkgs=$(python3 -c '
+          import re, tomllib
+          f = (tomllib.load(open(".config/nextest.toml", "rb")).get("profile") or {}).get("perf", {}).get("default-filter") or ""
+          # A filter that -p <packages> may not stand for: the finish job then builds the dev profile, not this
+          if re.search(r"\bpackage\((?!=)|\b(?:binary|rdeps|deps|kind|platform)\(|\ball\(\)|\bnot\b|!", f):
+              raise SystemExit(0)
+          seen = []
+          for m in re.finditer(r"package\(=([A-Za-z0-9_-]+)\)", f):
+              if m.group(1) not in seen:
+                  seen.append(m.group(1))
+          print(" ".join("-p " + p for p in seen))')
+          # The finish job builds the perf set with the perf-test profile only when Cargo.toml has the profile, test-all
+          # passes BONGOS_CARGO_PROFILE on, and the filter maps to packages; otherwise there is nothing to warm.
+          if [ -z "$pkgs" ] || ! grep -q '^\[profile\.perf-test\]' Cargo.toml || ! grep -q BONGOS_CARGO_PROFILE script/bongos/test-all; then
+            echo "::warning::no perf set that maps to packages, no perf-test profile, or a test-all without BONGOS_CARGO_PROFILE; nothing to build"
+            exit 0
+          fi
+          echo "perf set: $pkgs"
+          start=$(date +%s)
+          # One command a line, not an && chain: set -e must stop the step when env.sh refuses
+          # shellcheck disable=SC1091
+          . script/bongos/env.sh
+          # shellcheck disable=SC1091
+          . script/bongos/lib.sh
+          cd "$BONGOS_ROOT"
+          # shellcheck disable=SC2086
+          cargo_limited nextest run --no-run $pkgs --cargo-profile perf-test --locked --bins --tests --color never
+          echo "perf compile took $(( $(date +%s) - start )) s"
+          echo "built=1" >> "$GITHUB_ENV"
+      - name: Stop sccache and show what it did
+        run: |
+          sccache --show-stats || true
+          sccache --stop-server || true
+          du -sh "$SCCACHE_DIR" || true
+          free -g || true
+      - name: Save the perf-test sccache snapshot
+        if: env.built == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/bongos-workspace/sccache
+          key: sccache-perf-test-unified-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Sizes
+        if: always()
+        run: |
+          du -sm "$CARGO_TARGET_DIR"/* "$CARGO_HOME" 2>/dev/null || true
+          df -h / /mnt
+
+  # The repository's cache limit is 10 GB. A dependency cache is about 2.27 GB, a dev snapshot about 1.12 GB and a
+  # perf-test snapshot about 1.49 GB, and a new dependency cache is saved on every Cargo.lock change, so the old ones
+  # are deleted here instead of waiting for the limit to evict whatever was used least recently. The newest two
+  # dependency caches and dev snapshots stay (the current one and the one a job that started before the newest save
+  # may still be restoring), but only the newest perf-test snapshot: two of each would be 9.8 GB, with no room left,
+  # and one is 8.3 GB. A finish job that loses the race with the delete only finds no snapshot and compiles the perf
+  # set cold, as it did before. Only main's caches count (--ref), and this is a job of its own so that it runs after
+  # rust-cache's post step has saved this run's dependency cache. It runs only when both warm jobs passed: a failed or
+  # cancelled run deletes nothing, so the snapshots jobs restore stay the newest, and the next passing run prunes.
+  prune:
+    name: prune-old-caches
+    needs: [warm, warm-perf-test]
+    if: github.ref == 'refs/heads/main' && needs.warm.result == 'success' && needs.warm-perf-test.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the old snapshots and dependency caches (all but the newest two, the newest perf-test one)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # prefix:how many of the newest stay
+          for kind in sccache-dev-unified-ubuntu-24.04-:2 sccache-perf-test-unified-ubuntu-24.04-:1 v0-rust-dev-unified-ubuntu-24.04-:2; do
+            prefix=${kind%:*} keep=${kind##*:}
+            ids=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$prefix" --sort created_at --order desc --limit 100 --json id --jq ".[$keep:][].id")
+            for id in $ids; do
+              gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+            done
+          done
