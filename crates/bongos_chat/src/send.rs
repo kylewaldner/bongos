@@ -39,7 +39,7 @@ use workspace::{Toast, Workspace};
 
 use crate::actions::chat;
 use crate::live_modes::is_open;
-use crate::{ChatPanel, ChatRuntime, ChatState, ChatStore, ChatWriteError, ChatsSettings, Source};
+use crate::{ChatRuntime, ChatState, ChatStore, ChatWriteError, ChatsSettings, Source};
 
 /// How long after its launch a chat has to ask for bracketed paste before a send is refused.
 pub const BRACKETED_WAIT: Duration = Duration::from_secs(5);
@@ -713,9 +713,7 @@ fn send_region(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         show_toast(workspace, SendError::Off.to_string(), cx);
         return;
     }
-    let in_panel = workspace
-        .panel::<ChatPanel>(cx)
-        .and_then(|panel| panel.read(cx).focused_prompts(window, cx));
+    let in_panel = crate::buffer::focused_prompts(workspace, window, cx);
     let Some(editor) = in_panel
         .as_ref()
         .map(|(editor, _)| editor.clone())

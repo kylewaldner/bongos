@@ -540,8 +540,7 @@ pub(super) fn panel_of(
 }
 
 pub(super) fn shown(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Option<String> {
-    let panel = panel_of(workspace, cx);
-    panel.read_with(cx, |panel, _| panel.shown_chat().map(str::to_string))
+    workspace.read_with(cx, |workspace, cx| crate::shown_chat(workspace, cx))
 }
 
 /// The ids of the records in `scope`'s `chats/`.

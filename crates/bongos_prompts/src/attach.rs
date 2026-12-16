@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use bongos_chat::{ChatPanel, ChatRef, ChatStore, SendError, SendOptions, Sent};
+use bongos_chat::{ChatRef, ChatStore, SendError, SendOptions, Sent};
 use bongos_work::WorkStore;
 use editor::Editor;
 use gpui::{App, Context, Entity, Global, Task, Window};
@@ -128,9 +128,7 @@ impl ChatLink for Chats {
         editor: &Entity<Editor>,
         cx: &App,
     ) -> Option<String> {
-        let session = workspace.panel::<ChatPanel>(cx)?.read(cx).session()?;
-        let session = session.read(cx);
-        (session.prompts_editor(cx).as_ref() == Some(editor)).then(|| session.chat_id().to_string())
+        bongos_chat::prompts_chat(workspace, editor, cx)
     }
 
     fn chats_for_file(&self, path: &Path, cx: &App) -> Vec<ChatRef> {

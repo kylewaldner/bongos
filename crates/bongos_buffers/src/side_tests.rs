@@ -54,6 +54,7 @@ fn init_test(cx: &mut TestAppContext, side: Side, size: SurfaceSize) {
                     }))
                 }),
                 on_active: None,
+                show_rule: bongos_buffers_model::ShowRule::Moves,
             },
             cx,
         );
