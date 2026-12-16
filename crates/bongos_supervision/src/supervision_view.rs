@@ -17,7 +17,7 @@ use bongos_supervision_model::router_delivery::format_time;
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::stuck::{self, StuckAction};
 use bongos_supervision_model::watchers::Target as AlertTarget;
-use bongos_unattended::decision_command::keyboard_context;
+use bongos_unattended_ui::decision_command::keyboard_context;
 use futures::StreamExt as _;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
@@ -1079,7 +1079,7 @@ fn carry_out_command(
         }
         SupervisionViewCommand::ShowLedger => {
             window.dispatch_action(
-                Box::new(bongos_unattended::ledger_view::ledger_view::Show),
+                Box::new(bongos_unattended_ui::ledger_view::ledger_view::Show),
                 cx,
             );
         }

@@ -430,7 +430,7 @@ fn now_action(
     cx: &mut Context<Workspace>,
 ) {
     if let Some((access, run)) = run_in_front(workspace, cx) {
-        let person = bongos_unattended::decision_command::keyboard_context(window, cx)
+        let person = bongos_unattended_ui::decision_command::keyboard_context(window, cx)
             .author
             .name;
         let now = HealNow {

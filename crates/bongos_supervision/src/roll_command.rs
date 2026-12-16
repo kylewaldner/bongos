@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use bongos_project_repo::ChangeState;
 use bongos_project_repo_model::CompatibilityMark;
-use bongos_unattended::decision_command::keyboard_context;
+use bongos_unattended_ui::decision_command::keyboard_context;
 use bongos_work_model::AuthorKind;
 use bongos_workflow_model::record::StartedBy;
 use gpui::{Context, Window};
