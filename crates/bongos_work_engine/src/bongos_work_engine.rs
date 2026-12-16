@@ -4,6 +4,7 @@
 //! task start hooks and the wait arrival lookups. Nothing here depends on a UI crate.
 
 pub mod changes_engine;
+pub mod code_root;
 pub mod engine;
 pub mod move_commands_engine;
 pub mod oneoffs_engine;
@@ -24,8 +25,39 @@ pub mod store;
 pub mod wait_arrival;
 pub mod worktrees_engine;
 
+#[cfg(test)]
+mod headless_tests;
+
+use std::sync::Arc;
+
+use ::settings::Settings as _;
+use fs::Fs;
+use gpui::{App, AppContext as _};
+
+pub use code_root::code_root;
 pub use engine::KVP_NAMESPACE;
+pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
+pub use project_repos::project_repo_of;
 pub use root_engine::{GlobalWorkStore, WorkDirs, central_worktrees_dir};
 pub use seams::{ProjectSource, WriteOutcome};
 pub use settings::WorkSettings;
 pub use store::{Stats, WorkStore, WorkStoreEvent, WriteError};
+
+/// The window-free part of starting work: registers the `work` settings, starts the project
+/// repositories and the following of `project_authority.enabled`, creates the global
+/// [`WorkStore`] (it reads nothing until `work.enabled` is true), and opens the projects the
+/// record of locations names. A process with windows installs its view hooks before calling it,
+/// so the projects it opens see them.
+pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
+    WorkSettings::register(cx);
+    bongos_project_repo::init(cx);
+    root_engine::clean_stale_conversions(dirs.projects.clone(), cx);
+    project_repos::follow_authority(cx);
+    let locations = dirs.locations.clone();
+    let store = cx.new(|cx| WorkStore::new(fs, dirs, cx));
+    cx.set_global(GlobalWorkStore(store));
+    if let Some(locations) = locations {
+        cx.spawn(async move |cx| oneoffs_engine::open_known_projects(locations, cx).await)
+            .detach();
+    }
+}

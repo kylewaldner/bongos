@@ -36,7 +36,7 @@ bongos_slack_model.workspace = true
 bongos_supervision.workspace = true
 bongos_unattended.workspace = true
 bongos_version.workspace = true
-bongos_work.workspace = true
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }
 bongos_workflow.workspace = true
 chrono.workspace = true
 collections.workspace = true
