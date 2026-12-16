@@ -3733,12 +3733,17 @@ name = "bongos_shell_env"
 version = "0.1.0"
 dependencies = [
  "collections",
+ "fs",
  "futures 0.3.32",
  "gpui",
+ "libc",
+ "log",
+ "paths",
  "schemars 1.0.4",
  "serde_json",
  "settings",
  "settings_content",
+ "tempfile",
  "util",
 ]
 
