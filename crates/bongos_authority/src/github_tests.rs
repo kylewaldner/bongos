@@ -14,8 +14,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::DefinitionTree;
 use bongos_project_repo_model::authority::{
-    EngineId, LockRecord, Provenance, RecordKey, RetryPolicy, STATE_SCHEMA,
-    UnixSeconds,
+    EngineId, LockRecord, Provenance, RecordKey, RetryPolicy, STATE_SCHEMA, UnixSeconds,
 };
 use bongos_work_model::ProjectFile;
 use chrono::{DateTime, Utc};
