@@ -13621,6 +13621,7 @@ dependencies = [
  "async-channel 2.5.0",
  "async-trait",
  "base64 0.22.1",
+ "bongos_shell_env",
  "buffer_diff",
  "circular-buffer",
  "client",
