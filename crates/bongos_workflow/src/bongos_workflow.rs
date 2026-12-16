@@ -60,6 +60,7 @@ pub mod status_item;
 pub mod summary;
 pub mod task_link;
 pub mod tool_policy;
+mod view_hooks;
 pub mod wait_arrival;
 pub mod workflow_tests;
 pub mod worktrees;
@@ -114,6 +115,7 @@ pub use summary::{
     ChoiceReader, ChoiceWriter, StartChoice, StartPreview, SummaryChoices, SummaryFacts,
     SummaryLine, SummaryLines,
 };
+pub use view_hooks::ViewHooks;
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
 /// [`WorkflowEngine`]; while it is false nothing is read or written. Call before [`init_palette`].
@@ -217,5 +219,7 @@ mod start_gate_tests;
 mod test_mode_tests;
 #[cfg(test)]
 mod verify_runtime_tests;
+#[cfg(test)]
+mod view_hooks_tests;
 #[cfg(test)]
 mod worktree_tests;
