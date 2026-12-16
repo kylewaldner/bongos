@@ -14161,7 +14161,7 @@ fn server_capabilities_support_range_formatting(capabilities: &lsp::ServerCapabi
 }
 
 /// The wait on the shell environment, when there is a global and it is still waiting.
-fn shell_env_wait(cx: &App) -> Option<Shared<Task<()>>> {
+pub fn shell_env_wait(cx: &App) -> Option<Shared<Task<()>>> {
     let environment = bongos_shell_env::ShellEnvironment::global(cx)?;
     let environment = environment.read(cx);
     (environment.state().status == bongos_shell_env::EnvStatus::Waiting)
@@ -14169,17 +14169,13 @@ fn shell_env_wait(cx: &App) -> Option<Shared<Task<()>>> {
 }
 
 /// Reports that a server waits for the shell environment, waits, then clears the report.
-async fn report_shell_env_wait(wait: Option<Shared<Task<()>>>, report: impl Fn(BinaryStatus)) {
+pub async fn report_shell_env_wait(wait: Option<Shared<Task<()>>>, report: impl Fn(BinaryStatus)) {
     if let Some(wait) = wait {
         report(BinaryStatus::WaitingForShellEnvironment);
         wait.await;
         report(BinaryStatus::None);
     }
 }
-
-#[cfg(test)]
-#[path = "lsp_store_tests.rs"]
-mod lsp_store_tests;
 
 fn subscribe_to_binary_statuses(
     languages: &Arc<LanguageRegistry>,
