@@ -29,7 +29,7 @@ use std::any::TypeId;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bongos_lanes::open_text_buffer;
+use bongos_lanes_ui::open_text_buffer;
 use bongos_project_repo::{ChangeFilter, ProjectRepositorySettings, clean_name};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work_model::PersonAtKeyboard;

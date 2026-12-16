@@ -28,10 +28,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use bongos_lanes::{
-    LanesViewSection, LanesViewSections, SectionActions, SectionCommand, SummarySection,
-    SummarySections,
-};
+use bongos_lanes::{SummarySection, SummarySections};
+use bongos_lanes_ui::{LanesViewSection, LanesViewSections, SectionActions, SectionCommand};
 use bongos_pools_model::{
     EffectiveSchedule, GuardCheck, GuardState, GuardValue, Item, ItemState, Level, Need, NeedMode,
     On, PoolDecl, PoolKind, PoolScope, PoolState, PoolTable, QUEUES_NAMESPACE, QueueDecl,

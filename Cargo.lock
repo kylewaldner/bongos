@@ -2005,6 +2005,7 @@ dependencies = [
  "bongos_java",
  "bongos_kotlin",
  "bongos_lanes",
+ "bongos_lanes_ui",
  "bongos_language_status",
  "bongos_languages",
  "bongos_linear",
@@ -3002,6 +3003,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_lanes_ui"
+version = "0.1.0"
+dependencies = [
+ "bongos_lanes",
+]
+
+[[package]]
 name = "bongos_language_status"
 version = "0.1.0"
 dependencies = [
@@ -3369,6 +3377,7 @@ dependencies = [
  "bongos_engine_host",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_lanes_ui",
  "bongos_pools_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -3424,6 +3433,7 @@ dependencies = [
  "bongos_engine_host",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_lanes_ui",
  "bongos_pools",
  "bongos_pools_model",
  "bongos_project_profile_model",
@@ -4016,6 +4026,7 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_lanes_ui",
  "bongos_minibuffer",
  "bongos_pools",
  "bongos_pools_model",

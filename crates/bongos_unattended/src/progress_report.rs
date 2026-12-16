@@ -290,7 +290,13 @@ fn progress_action(
                 Ok(text) => {
                     #[cfg(debug_assertions)]
                     dump(&text);
-                    bongos_lanes::open_text_buffer(TITLE.to_string(), text, workspace, window, cx);
+                    bongos_lanes_ui::open_text_buffer(
+                        TITLE.to_string(),
+                        text,
+                        workspace,
+                        window,
+                        cx,
+                    );
                 }
                 Err(error) => show_toast(workspace, &format!("{error:#}"), cx),
             })

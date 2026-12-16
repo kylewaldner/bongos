@@ -707,7 +707,7 @@ impl TriggerHost for AppTriggerHost {
         unattended: Option<bool>,
         cx: &mut App,
     ) -> Task<Result<(), String>> {
-        let starting = bongos_lanes::start_lanes_headless(project, unattended, cx);
+        let starting = bongos_lanes_ui::start_lanes_headless(project, unattended, cx);
         cx.spawn(async move |_| match starting.await {
             Ok(answer) => {
                 log::info!("triggers: the lanes: {answer}");

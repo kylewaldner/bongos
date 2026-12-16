@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_engine_host::{EngineAccess, EngineAccesses};
-use bongos_lanes::{SectionActions, open_text_buffer};
+use bongos_lanes_ui::{SectionActions, open_text_buffer};
 use bongos_pools_model::{Item, ItemState};
 use bongos_project_repo::ProjectRepo;
 use bongos_work::Then;

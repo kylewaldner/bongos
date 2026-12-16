@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use bongos_lanes::LanesViewSection;
+use bongos_lanes_ui::LanesViewSection;
 use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::layers::{Layer, Sources, effective};
 use bongos_project_profile_model::manifest::{EntryState, Manifest};
@@ -66,7 +66,7 @@ pub const VERIFY_LINE: &str = "v: verify now";
 pub const NO_ACTIVE: &str = "No project profile is active on this machine.";
 
 pub fn init(cx: &mut App) {
-    bongos_lanes::LanesViewSections::register(Arc::new(ProfileSection), cx);
+    bongos_lanes_ui::LanesViewSections::register(Arc::new(ProfileSection), cx);
 }
 
 /// How a layer is said: "from project profile Example desktop".
