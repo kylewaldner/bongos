@@ -163,8 +163,8 @@ pub use snapshot::{
     TASKS_DIR, WITHHELD_FILE, WITHHELD_SECRET, Withheld, WithheldReason,
 };
 pub use state::{
-    ImportReason, KvRead, KvTx, OpenError, RELEASED_MESSAGE, StateEvent, StateRead, StateReader,
-    StateStore, StateTx, StateWriter, VERIFIED_COMMIT_KEY,
+    ImportReason, KvRead, KvTx, OpenError, RELEASED_MESSAGE, STATE_DB_SCHEMA, StateEvent,
+    StateRead, StateReader, StateStore, StateTx, StateWriter, VERIFIED_COMMIT_KEY,
 };
 pub use state_branch::{SNAPSHOT_INDEX_FILE, state_ref};
 pub use state_hooks::{StateApplyChange, StateApplyHook, StateApplyHooks, TaskTouch};

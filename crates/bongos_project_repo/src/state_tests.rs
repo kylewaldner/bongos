@@ -509,3 +509,100 @@ fn held_by_never_reports_pid_zero() {
         );
     }
 }
+
+/// Writes a database at `location`'s `state.db` stamped `stamp` (when given) with one table, in
+/// the default rollback journal mode, so that nothing but the file itself exists.
+fn write_stamped_database(location: &Location, stamp: Option<u32>) -> PathBuf {
+    let path = location
+        .state
+        .join(bongos_project_repo_model::layout::STATE_DB_FILE);
+    let connection = sqlez::connection::Connection::open_file(path.to_str().unwrap());
+    connection.exec("CREATE TABLE other (a TEXT)").unwrap()().unwrap();
+    if let Some(stamp) = stamp {
+        connection
+            .exec(&format!("PRAGMA user_version={stamp}"))
+            .unwrap()()
+        .unwrap();
+    }
+    drop(connection);
+    path
+}
+
+fn stamp_of(path: &std::path::Path) -> i64 {
+    let connection = sqlez::connection::Connection::open_file(path.to_str().unwrap());
+    connection.select_row::<i64>("PRAGMA user_version").unwrap()()
+        .unwrap()
+        .unwrap()
+}
+
+fn wal_of(path: &std::path::Path) -> PathBuf {
+    PathBuf::from(format!("{}-wal", path.display()))
+}
+
+#[test]
+fn a_new_state_store_is_created_and_stamped_with_the_schema() {
+    let root = TempDir::new().unwrap();
+    let location = location(&root);
+    let path = location
+        .state
+        .join(bongos_project_repo_model::layout::STATE_DB_FILE);
+    drop(writer(&location, &StateApplyHooks::new()));
+    assert_eq!(stamp_of(&path), i64::from(crate::state::STATE_DB_SCHEMA));
+    assert_eq!(crate::state::STATE_DB_SCHEMA, 1);
+    // The tables are there with the stamp: reopening the writer finds a usable store.
+    let again = writer(&location, &StateApplyHooks::new());
+    again
+        .transact(|tx| tx.set_task("a", with_branch("x")))
+        .unwrap();
+}
+
+#[test]
+fn a_store_without_a_stamp_is_stamped_when_the_writer_opens_it() {
+    let root = TempDir::new().unwrap();
+    let location = location(&root);
+    let path = write_stamped_database(&location, None);
+    assert_eq!(stamp_of(&path), 0);
+    drop(writer(&location, &StateApplyHooks::new()));
+    assert_eq!(stamp_of(&path), 1);
+}
+
+#[test]
+fn a_store_of_a_newer_schema_refuses_the_writer_and_stays_as_it_was() {
+    let root = TempDir::new().unwrap();
+    let location = location(&root);
+    let path = write_stamped_database(&location, Some(2));
+    let before = std::fs::read(&path).unwrap();
+
+    match StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()) {
+        Err(error @ OpenError::SchemaTooNew { found: 2, known: 1 }) => assert_eq!(
+            error.to_string(),
+            "the project's state was written by a newer bongos (schema 2; this bongos knows \
+             schema 1); install a newer release"
+        ),
+        Err(error) => panic!("expected SchemaTooNew, got {error}"),
+        Ok(_) => panic!("the writer opened a newer store"),
+    }
+
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the file is untouched"
+    );
+    assert!(!wal_of(&path).exists(), "no write-ahead log was created");
+    // The host lock was let go, so the next opener is not told it is held.
+    let lock = crate::state::take_host_lock(
+        &location
+            .state
+            .join(bongos_project_repo_model::layout::HOST_LOCK_FILE),
+        crate::state::LockWait::No,
+    );
+    assert!(lock.is_ok());
+}
+
+#[test]
+fn a_reader_opens_a_store_of_a_newer_schema() {
+    let root = TempDir::new().unwrap();
+    let location = location(&root);
+    write_stamped_database(&location, Some(2));
+    assert!(StateStore::open_reader(&location).is_ok());
+}

@@ -77,7 +77,8 @@ fn schema_check_reads_up_to_its_own_and_refuses_newer() {
     let error = check_schema(STATE_SCHEMA + 1).expect_err("newer");
     assert_eq!(
         error.to_string(),
-        "the remote state was written by a newer bongos (schema 2); update this bongos"
+        "the project's state was written by a newer bongos (schema 2; this bongos knows schema 1); \
+         install a newer release"
     );
 }
 

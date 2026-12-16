@@ -206,14 +206,16 @@ fn wrong_type(key: &str, expected: &'static str) -> AuthorityParseError {
 pub struct SchemaTooNew {
     /// The schema found on the remote.
     pub found: u32,
+    /// The newest schema this bongos knows.
+    pub known: u32,
 }
 
 impl fmt::Display for SchemaTooNew {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "the remote state was written by a newer bongos (schema {}); update this bongos",
-            self.found
+            "the project's state was written by a newer bongos (schema {}; this bongos knows schema {}); install a newer release",
+            self.found, self.known
         )
     }
 }
@@ -223,7 +225,10 @@ impl std::error::Error for SchemaTooNew {}
 /// Accepts a schema this bongos can read (its own or older) and refuses a newer one.
 pub fn check_schema(found: u32) -> Result<(), SchemaTooNew> {
     if found > STATE_SCHEMA {
-        Err(SchemaTooNew { found })
+        Err(SchemaTooNew {
+            found,
+            known: STATE_SCHEMA,
+        })
     } else {
         Ok(())
     }

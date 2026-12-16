@@ -383,12 +383,12 @@ impl GithubAuthority {
         };
         match inner.meta(&remote_refs).await {
             Ok(_) => {}
-            Err(StateError::SchemaTooNew { found }) => missing.push(Missing {
+            Err(StateError::SchemaTooNew { found, known }) => missing.push(Missing {
                 what: format!(
-                    "the remote state was written by a newer bongos (schema {found}) on remote \
-                     `{remote}`"
+                    "the project's state was written by a newer bongos (schema {found}; this bongos \
+                     knows schema {known}) on remote `{remote}`"
                 ),
-                fix: "update this bongos".to_string(),
+                fix: "install a newer release".to_string(),
             }),
             Err(StateError::NoRemoteState) => missing.push(Missing {
                 what: format!(

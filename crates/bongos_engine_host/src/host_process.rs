@@ -46,6 +46,15 @@ pub fn held_by_message(location: &Location, pid: Option<u32>) -> String {
     }
 }
 
+/// The end of the message of a state written by a newer bongos ([`OpenError::SchemaTooNew`]).
+const NEWER_RELEASE_HINT: &str = "install a newer release";
+
+/// Whether `message`, from [`open_host_writer`] or [`take_host_writer`], says the project's state
+/// was written by a newer bongos: no wait or retry changes that, so the host exits at once.
+pub fn is_newer_schema_refusal(message: &str) -> bool {
+    message.ends_with(NEWER_RELEASE_HINT)
+}
+
 /// Takes `location`'s writer for the engine host. `Err` carries the message to exit with: the
 /// writer is held by another live process ([`held_by_message`]), or the store failed. The lock
 /// is an `flock` the system releases when this process dies, so a dead host never holds it.
@@ -56,6 +65,7 @@ pub fn open_host_writer(
     match StateStore::open_writer_with_hooks(location, hooks) {
         Ok(writer) => Ok(writer),
         Err(OpenError::HeldBy { pid }) => Err(held_by_message(location, pid)),
+        Err(error @ OpenError::SchemaTooNew { .. }) => Err(error.to_string()),
         Err(OpenError::Store(error)) => {
             Err(format!("opening the state of {}: {error:#}", location.id))
         }
@@ -91,6 +101,7 @@ pub fn take_host_writer(
             }
             _ => Err(held_by_message(location, pid)),
         },
+        Err(error @ OpenError::SchemaTooNew { .. }) => Err(error.to_string()),
         Err(OpenError::Store(error)) => {
             Err(format!("opening the state of {}: {error:#}", location.id))
         }
