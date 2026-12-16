@@ -29,46 +29,12 @@ use tempfile::TempDir;
 
 use crate::ChatsSettings;
 use crate::channel_server::{
-    ChannelServer, SocketDirInputs, open_socket, peer_allowed, pid_alive, socket_pid, sweep_stale,
-    tokens_match,
+    ChannelServer, open_socket, peer_allowed, pid_alive, socket_pid, sweep_stale, tokens_match,
 };
+use crate::channel_test_support::{OK, exchange, inputs, read_reply, refused, temp, uid};
 
 /// A read timeout no test reaches, for connections a test holds open on purpose.
 const HOLD: Duration = Duration::from_secs(3600);
-
-fn uid() -> u32 {
-    nix::unistd::geteuid().as_raw()
-}
-
-pub(super) fn inputs(temp_dir: &Path, xdg: Option<&Path>) -> SocketDirInputs {
-    SocketDirInputs {
-        xdg_runtime_dir: xdg.map(Path::to_path_buf),
-        temp_dir: temp_dir.to_path_buf(),
-        uid: uid(),
-        pid: std::process::id(),
-    }
-}
-
-/// A temporary directory short enough for socket paths under it (`sun_path` is about 100 bytes): the
-/// system temp directory when it is short, else `/tmp`. It is removed when dropped.
-pub(super) fn temp() -> (TempDir, PathBuf) {
-    let system = std::env::temp_dir();
-    let root = if system.as_os_str().len() <= 32 {
-        system
-    } else {
-        PathBuf::from("/tmp")
-    };
-    let temp = tempfile::Builder::new()
-        .prefix("bcs")
-        .tempdir_in(root)
-        .unwrap();
-    let base = fs::canonicalize(temp.path()).unwrap();
-    assert!(
-        base.as_os_str().len() <= 40,
-        "{base:?} is too long for the socket tests"
-    );
-    (temp, base)
-}
 
 fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -101,39 +67,6 @@ fn report_line(chat: &str, token: &Token) -> Vec<u8> {
     })
     .unwrap()
     .into_bytes()
-}
-
-/// Reads until the first newline, the end of the connection or a read error.
-fn read_reply(stream: &mut UnixStream) -> String {
-    let mut reply = Vec::new();
-    let mut byte = [0u8; 1];
-    while let Ok(1) = stream.read(&mut byte) {
-        reply.push(byte[0]);
-        if byte[0] == b'\n' {
-            break;
-        }
-    }
-    String::from_utf8(reply).unwrap()
-}
-
-/// Connects, writes `request` and returns what the server replied before closing ("" when it
-/// closed without a reply), from a helper thread.
-pub(super) async fn exchange(path: &Path, request: Vec<u8>) -> String {
-    let path = path.to_path_buf();
-    let (sender, receiver) = futures::channel::oneshot::channel();
-    std::thread::spawn(move || {
-        let mut stream = UnixStream::connect(&path).unwrap();
-        // A server that already closed refuses the write; the reply read still tells.
-        stream.write_all(&request).ok();
-        sender.send(read_reply(&mut stream)).ok();
-    });
-    receiver.await.unwrap()
-}
-
-pub(super) const OK: &str = "{\"ok\":true}\n";
-
-pub(super) fn refused(error: &str) -> String {
-    format!("{{\"ok\":false,\"error\":\"{error}\"}}\n")
 }
 
 fn set_chats(cx: &mut TestAppContext, enabled: bool, channels: bool) {

@@ -2357,6 +2357,7 @@ name = "bongos_chat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_chat_engine",
  "bongos_chat_model",
  "bongos_work",
  "bongos_work_model",
@@ -2388,6 +2389,28 @@ dependencies = [
  "uuid",
  "which 6.0.3",
  "workspace",
+]
+
+[[package]]
+name = "bongos_chat_engine"
+version = "0.1.0"
+dependencies = [
+ "bongos_chat_model",
+ "bongos_work_engine",
+ "bongos_work_model",
+ "collections",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "net",
+ "nix 0.29.0",
+ "settings",
+ "task",
+ "tempfile",
+ "util",
+ "uuid",
+ "which 6.0.3",
 ]
 
 [[package]]
