@@ -192,6 +192,7 @@ bongos_setup.workspace = true
 bongos_settings_import.workspace = true
 bongos_server_model.workspace = true
 bongos_mcp.workspace = true
+bongos_mcp_ui.workspace = true
 bongos_notes.workspace = true
 bongos_navigation.workspace = true
 bongos_window.workspace = true
