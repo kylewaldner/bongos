@@ -100,9 +100,8 @@ fn parse_env_output_accepts_valid_env_when_shell_exits_nonzero() {
 
 #[cfg(unix)]
 mod capture_with_tests {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::ExitStatusExt as _;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::ExitStatus;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -111,57 +110,79 @@ mod capture_with_tests {
 
     /// A temp dir with a fake login shell named `sh` (so the block goes to fd 0), a fake
     /// `printenv` script and a fake home directory.
+    ///
+    /// No file the test writes is ever executed: a file written just before it is exec'd
+    /// can fail with ETXTBSY while another test thread forks. The fake shell is a symlink to
+    /// `/bin/sh` whose first argument (from `spec.args`) is the fake shell script, so the
+    /// script sees the arguments `capture_with` adds as `$1`..`$4`; `run "$@"` in it runs
+    /// the command it was passed, sourcing the fake `printenv` script instead of exec'ing it.
     struct Fixture {
         dir: tempfile::TempDir,
         home: PathBuf,
         shell: PathBuf,
+        script: PathBuf,
         printenv: PathBuf,
     }
 
     const BLOCK_JSON: &str = r#"{"PATH":"/fake/bin","HOME":"/fake/home"}"#;
 
+    /// Runs `cd <home>;'<printenv>' --printenv >&0` (the command `capture_with` passes as
+    /// `$4`) with the printenv path sourced (`. '<printenv>' >&0`) rather than exec'd.
+    const RUN_COMMAND: &str = r#"run() {
+  cmd=${4% --printenv >&0}
+  if [ "$cmd" = "$4" ]; then echo "unexpected command: $4" >&2; exit 99; fi
+  eval "${cmd%%;*}"
+  eval ". ${cmd#*;} >&0"
+}"#;
+
     fn printf_block(json: &str) -> String {
         format!(r"printf '\000BONGOS-ENV-BEGIN\000%s\000BONGOS-ENV-END\000' '{json}'")
     }
 
-    fn write_script(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fn write_shell_script(fixture: &Fixture, body: &str) {
+        let log = fixture.dir.path().join("args.log");
+        std::fs::write(
+            &fixture.script,
+            format!(
+                "{RUN_COMMAND}\nprintf '%s\\n' \"$@\" > '{}'\n{body}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
     }
 
-    /// `shell_body` runs after the fake shell logs its arguments; `eval "$4"` in it runs the
-    /// command `capture_with` passes (`cd <home>;<printenv> --printenv >&0`).
+    /// `shell_body` runs after the fake shell logs its arguments.
     fn fixture(shell_body: &str, printenv_body: &str) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
         let shell = dir.path().join("sh");
+        std::os::unix::fs::symlink("/bin/sh", &shell).unwrap();
         let printenv = dir.path().join("printenv");
-        let log = dir.path().join("args.log");
-        write_script(
-            &shell,
-            &format!("printf '%s\\n' \"$@\" > '{}'\n{shell_body}", log.display()),
-        );
-        write_script(
+        std::fs::write(
             &printenv,
-            &format!(
-                "pwd > '{}'\n{printenv_body}",
+            format!(
+                "pwd -P > '{}'\n{printenv_body}\n",
                 dir.path().join("pwd.log").display()
             ),
-        );
-        Fixture {
+        )
+        .unwrap();
+        let fixture = Fixture {
+            script: dir.path().join("shell-script"),
             dir,
             home,
             shell,
             printenv,
-        }
+        };
+        write_shell_script(&fixture, shell_body);
+        fixture
     }
 
     impl Fixture {
         fn spec(&self) -> CaptureSpec {
             CaptureSpec {
                 shell: self.shell.clone(),
-                args: Vec::new(),
+                args: vec![self.script.to_str().unwrap().to_string()],
                 directory: self.home.clone(),
                 printenv: self.printenv.clone(),
             }
@@ -190,7 +211,7 @@ mod capture_with_tests {
 
     #[test]
     fn capture_with_runs_login_shell_in_directory() {
-        let fixture = fixture(r#"eval "$4""#, &printf_block(BLOCK_JSON));
+        let fixture = fixture(r#"run "$@""#, &printf_block(BLOCK_JSON));
         let (result, status) = fixture.run();
         assert_eq!(result.unwrap(), block_map());
         assert_eq!(status.and_then(|status| status.code()), Some(0));
@@ -214,7 +235,7 @@ mod capture_with_tests {
             r#"echo 'stdout noise {} {"A":"stdout"}'
 echo 'stderr noise {} {"B":"stderr"}' >&2
 printf 'fd0 noise {} {"C":"fd0"}\n' >&0
-eval "$4"
+run "$@"
 printf 'after {"D":"after"} {}' >&0"#,
             &printf_block(BLOCK_JSON),
         );
@@ -224,7 +245,7 @@ printf 'after {"D":"after"} {}' >&0"#,
 
     #[test]
     fn capture_with_accepts_block_from_failing_shell() {
-        let fixture = fixture("eval \"$4\"\nexit 3", &printf_block(BLOCK_JSON));
+        let fixture = fixture("run \"$@\"\nexit 3", &printf_block(BLOCK_JSON));
         let (result, status) = fixture.run();
         assert_eq!(result.unwrap(), block_map());
         assert_eq!(status.and_then(|status| status.code()), Some(3));
@@ -245,7 +266,7 @@ printf 'after {"D":"after"} {}' >&0"#,
 
     #[test]
     fn capture_with_reports_missing_shell() {
-        let fixture = fixture(r#"eval "$4""#, &printf_block(BLOCK_JSON));
+        let fixture = fixture(r#"run "$@""#, &printf_block(BLOCK_JSON));
         let mut spec = fixture.spec();
         spec.shell = fixture.dir.path().join("missing").join("sh");
         let (result, status) =
@@ -259,7 +280,7 @@ printf 'after {"D":"after"} {}' >&0"#,
 
     #[test]
     fn capture_with_reports_garbage_block() {
-        let fixture = fixture(r#"eval "$4""#, &printf_block("not json {"));
+        let fixture = fixture(r#"run "$@""#, &printf_block("not json {"));
         let (result, _) = fixture.run();
         assert!(
             matches!(result, Err(CaptureFailure::Unreadable { .. })),
@@ -280,10 +301,10 @@ printf 'after {"D":"after"} {}' >&0"#,
             let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
             assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
         }
-        write_script(
-            &fixture.shell,
+        write_shell_script(
+            &fixture,
             &format!(
-                "echo started > '{}'\nread x < '{}'\neval \"$4\"",
+                "echo started > '{}'\nread x < '{}'\nrun \"$@\"",
                 ready.display(),
                 fifo.display()
             ),
@@ -319,9 +340,19 @@ printf 'after {"D":"after"} {}' >&0"#,
         watcher.join().unwrap();
     }
 
+    /// A process the shell leaves behind that writes to the environment fd without end must
+    /// not keep the capture reading after the shell exits.
+    #[test]
+    fn capture_with_returns_while_leftover_process_keeps_writing() {
+        let fixture = fixture("run \"$@\"\nyes >&0 &", &printf_block(BLOCK_JSON));
+        let (result, status) = fixture.run();
+        assert_eq!(result.unwrap(), block_map());
+        assert_eq!(status.and_then(|status| status.code()), Some(0));
+    }
+
     #[test]
     fn capture_with_does_not_hang_on_reading_stdin() {
-        let fixture = fixture("cat\nread line\neval \"$4\"", &printf_block(BLOCK_JSON));
+        let fixture = fixture("cat\nread line\nrun \"$@\"", &printf_block(BLOCK_JSON));
         let (result, _) = fixture.run();
         assert_eq!(result.unwrap(), block_map());
     }

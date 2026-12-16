@@ -12,6 +12,13 @@ const ENV_BEGIN_MARKER: &[u8] = b"\0BONGOS-ENV-BEGIN\0";
 const ENV_END_MARKER: &[u8] = b"\0BONGOS-ENV-END\0";
 /// How much of the shell's stderr is kept for a failure report.
 const STDERR_TAIL_BYTES: usize = 2048;
+/// How much of the environment fd's output is kept; more is read and dropped.
+#[cfg(unix)]
+const ENV_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// The most one pass over what is left in a pipe after the shell exits reads (a pipe buffer
+/// holds at most 1 MiB unless raised), so a process still writing cannot keep the pass going.
+#[cfg(unix)]
+const DRAIN_PASS_BYTES: usize = 1024 * 1024;
 /// How long `capture` waits for the login shell.
 #[cfg(unix)]
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -438,12 +445,13 @@ async fn capture_with_status(
             child.status().await.ok(),
         ),
         None => {
-            if let Ok(None) = child.try_status() {
-                // The shell is a session leader, so its process group id is its pid. Killing
-                // the group also stops whatever it started that still runs.
-                unsafe {
-                    libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
-                }
+            // The shell is a session leader, so its process group id is its pid. Killing the
+            // group also stops whatever it started that still runs, even when the shell itself
+            // exited just as the deadline fired. The group is killed before anything here
+            // reaps the shell (no `try_status` first), which keeps the window in which the pid
+            // could be reused as small as this API allows.
+            unsafe {
+                libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
             }
             let status = child.status().await.ok();
             (
@@ -469,11 +477,14 @@ async fn collect_until_exit(
     use futures::future::{Either, join, select};
 
     let status = {
-        let reading = std::pin::pin!(join(read_all(&mut *env_reader, env_output, None), async {
-            if let Some(stderr) = stderr.as_deref_mut() {
-                read_all(stderr, stderr_output, Some(STDERR_TAIL_BYTES)).await;
+        let reading = std::pin::pin!(join(
+            read_all(&mut *env_reader, env_output, Keep::Head(ENV_OUTPUT_BYTES)),
+            async {
+                if let Some(stderr) = stderr.as_deref_mut() {
+                    read_all(stderr, stderr_output, Keep::Tail(STDERR_TAIL_BYTES)).await;
+                }
             }
-        }));
+        ));
         let status = std::pin::pin!(child.status());
         match select(reading, status).await {
             Either::Left((_, status)) => status.await?,
@@ -481,48 +492,55 @@ async fn collect_until_exit(
         }
     };
     // Everything the shell wrote before it exited is in the pipes now.
-    drain_ready(env_reader, env_output, None);
+    drain_ready(env_reader, env_output, Keep::Head(ENV_OUTPUT_BYTES));
     if let Some(stderr) = stderr {
-        drain_ready(stderr, stderr_output, Some(STDERR_TAIL_BYTES));
+        drain_ready(stderr, stderr_output, Keep::Tail(STDERR_TAIL_BYTES));
     }
     Ok(status)
 }
 
-/// Read `reader` to end of file into `output`, keeping only the last `limit` bytes if set.
+/// Which bytes of a stream to keep.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Keep {
+    /// The first `n` bytes; the rest is read and dropped.
+    Head(usize),
+    /// The last `n` bytes.
+    Tail(usize),
+}
+
+/// Read `reader` to end of file into `output`, keeping the bytes `keep` says.
 /// Cancel-safe: whatever was read before a drop is in `output`.
 #[cfg(unix)]
-async fn read_all(
-    mut reader: impl futures::AsyncRead + Unpin,
-    output: &mut Vec<u8>,
-    limit: Option<usize>,
-) {
+async fn read_all(mut reader: impl futures::AsyncRead + Unpin, output: &mut Vec<u8>, keep: Keep) {
     use futures::AsyncReadExt as _;
 
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) => return,
-            Ok(read) => append_bounded(output, &chunk[..read], limit),
+            Ok(read) => append_bounded(output, &chunk[..read], keep),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return,
         }
     }
 }
 
-/// Read what `reader` has ready now, without waiting.
+/// Read what `reader` has ready now, without waiting, and at most `DRAIN_PASS_BYTES`, so a
+/// process the shell left behind that keeps writing cannot keep this loop going.
 #[cfg(unix)]
-fn drain_ready(
-    mut reader: impl futures::AsyncRead + Unpin,
-    output: &mut Vec<u8>,
-    limit: Option<usize>,
-) {
+fn drain_ready(mut reader: impl futures::AsyncRead + Unpin, output: &mut Vec<u8>, keep: Keep) {
     use futures::{AsyncReadExt as _, FutureExt as _};
 
     let mut chunk = [0u8; 8192];
-    loop {
+    let mut drained = 0;
+    while drained < DRAIN_PASS_BYTES {
         match reader.read(&mut chunk).now_or_never() {
             Some(Ok(0)) | None => return,
-            Some(Ok(read)) => append_bounded(output, &chunk[..read], limit),
+            Some(Ok(read)) => {
+                drained += read;
+                append_bounded(output, &chunk[..read], keep);
+            }
             Some(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Some(Err(_)) => return,
         }
@@ -530,12 +548,18 @@ fn drain_ready(
 }
 
 #[cfg(unix)]
-fn append_bounded(output: &mut Vec<u8>, bytes: &[u8], limit: Option<usize>) {
-    output.extend_from_slice(bytes);
-    if let Some(limit) = limit
-        && output.len() > limit
-    {
-        output.drain(..output.len() - limit);
+fn append_bounded(output: &mut Vec<u8>, bytes: &[u8], keep: Keep) {
+    match keep {
+        Keep::Head(limit) => {
+            let room = limit.saturating_sub(output.len());
+            output.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        }
+        Keep::Tail(limit) => {
+            output.extend_from_slice(bytes);
+            if output.len() > limit {
+                output.drain(..output.len() - limit);
+            }
+        }
     }
 }
 
