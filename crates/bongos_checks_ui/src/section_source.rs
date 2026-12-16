@@ -10,8 +10,8 @@ use gpui::{App, Window};
 use settings::{Settings as _, SettingsStore};
 
 use crate::actions::open_output_of;
-use crate::engine::{ChecksEngine, ChecksEvent};
-use crate::settings::TaskChecksSettings;
+use bongos_checks::TaskChecksSettings;
+use bongos_checks::engine::{ChecksEngine, ChecksEvent};
 
 /// The name of the source in the registry.
 pub(crate) const SOURCE_NAME: &str = "checks";

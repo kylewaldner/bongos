@@ -23,13 +23,11 @@ use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::Result;
 use bongos_project_repo::{StateEvent, StateHandle, StateRead, StateTx, StateWriter};
-use bongos_work::{
-    DoneHoldRefresher, DoneHoldSource, DoneHolds, OpenProjectRepos, RowChipsRegistry,
-    RowChipsSource,
-};
+use bongos_work::project_repos::OpenProjectRepos;
+use bongos_work::registry_engine::{DoneHoldRefresher, DoneHoldSource, DoneHolds};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, AppContext as _, AsyncApp, Global, SharedString};
+use gpui::{App, AppContext as _, AsyncApp, Global};
 use settings::{Settings as _, SettingsStore};
 
 use crate::engine::ChecksEngine;
@@ -319,7 +317,7 @@ async fn reread(holds: Arc<ChecksHolds>, cx: &mut AsyncApp) {
         cx.update(|cx| {
             if DoneHolds::has_sources(cx) {
                 DoneHolds::changed(cx);
-                RowChipsRegistry::changed(cx);
+                bongos_work::registry_engine::row_chips_changed(cx);
             }
         });
     }
@@ -366,28 +364,6 @@ impl DoneHoldSource for ChecksHoldSource {
                 )),
             }
         })
-    }
-}
-
-/// The name of the row chips source of held tasks.
-pub const CHECKS_CHIPS_SOURCE: &str = "checks";
-
-/// The row chip of a held task: "checks N", N its unsatisfied required checks. Not "needs you".
-pub struct ChecksChips(pub Arc<ChecksHolds>);
-
-impl RowChipsSource for ChecksChips {
-    fn chips(&self, task_id: &str, _cx: &App) -> Vec<SharedString> {
-        match self.0.unsatisfied(task_id) {
-            Some(count) if count > 0 => vec![SharedString::from(format!("checks {count}"))],
-            _ => Vec::new(),
-        }
-    }
-
-    fn badges(&self, task_id: &str, _cx: &App) -> Vec<ui::Badge> {
-        match self.0.unsatisfied(task_id) {
-            Some(count) if count > 0 => vec![ui::Badge::checks(count as u64)],
-            _ => Vec::new(),
-        }
     }
 }
 
@@ -450,15 +426,9 @@ fn sync_registration(cx: &mut App) {
         // Read once before the store first asks, so nothing finished is missed in between.
         holds.refresh();
         DoneHolds::add_refresher(CHECKS_HOLD_SOURCE, holds.clone(), cx);
-        DoneHolds::add_source(
-            CHECKS_HOLD_SOURCE,
-            Rc::new(ChecksHoldSource(holds.clone())),
-            cx,
-        );
-        RowChipsRegistry::add_source(CHECKS_CHIPS_SOURCE, Rc::new(ChecksChips(holds)), cx);
+        DoneHolds::add_source(CHECKS_HOLD_SOURCE, Rc::new(ChecksHoldSource(holds)), cx);
     } else {
         DoneHolds::remove_refresher(CHECKS_HOLD_SOURCE, cx);
         DoneHolds::remove_source(CHECKS_HOLD_SOURCE, cx);
-        RowChipsRegistry::remove_source(CHECKS_CHIPS_SOURCE, cx);
     }
 }

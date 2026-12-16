@@ -2107,9 +2107,9 @@ async fn task_checks_commands_dispatch_by_name(cx: &mut TestAppContext) {
         assert!(
             cx.build_action("task::RunChecks", None)
                 .unwrap()
-                .partial_eq(&bongos_checks::task::RunChecks)
+                .partial_eq(&bongos_checks_ui::task::RunChecks)
         );
-        assert_eq!(CHECKS_ACTIONS.len(), bongos_checks::action_types().len());
+        assert_eq!(CHECKS_ACTIONS.len(), bongos_checks_ui::action_types().len());
         for kept in ["task::Spawn", "task::Rerun", "task::Close"] {
             assert!(names.contains(&kept), "{kept} is gone");
         }
@@ -2130,7 +2130,8 @@ async fn task_checks_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut
     let app_state = super::tests::init_test(cx);
     cx.update(|cx| {
         bongos_checks::init(cx);
-        bongos_checks::init_palette(cx);
+        bongos_checks_ui::init(cx);
+        bongos_checks_ui::init_palette(cx);
     });
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -2172,7 +2173,7 @@ async fn task_checks_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut
     let workspace = multi_workspace
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
         .unwrap();
-    let id = NotificationId::unique::<bongos_checks::ChecksToast>();
+    let id = NotificationId::unique::<bongos_checks_ui::ChecksToast>();
     for (name, _) in CHECKS_ACTIONS {
         workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
         assert!(!workspace.read_with(cx, |workspace, _| {

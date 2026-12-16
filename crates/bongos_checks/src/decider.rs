@@ -251,7 +251,7 @@ impl ChecksEngine {
         self.decider
             .projects
             .retain(|_, followed| followed.writer.strong_count() > 0);
-        for loaded in bongos_work::OpenProjectRepos::global(cx).list() {
+        for loaded in bongos_work::project_repos::OpenProjectRepos::global(cx).list() {
             self.follow_project(loaded.repo(), cx);
         }
         if self.decider.store_subscription.is_none()
