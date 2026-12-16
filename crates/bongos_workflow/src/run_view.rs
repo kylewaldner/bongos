@@ -1,6 +1,6 @@
 //! What the run view (D20) shows of a run, which needs no window. What a [`Snapshot`] holds comes
 //! from the run's record (state, definition, logs of the nodes), and [`Snapshot::text`] is the
-//! debug dump. The view itself, [`RunView`], and its commands live in [`crate::views::run_view`],
+//! debug dump. The view itself, [`RunView`], and its commands live in [`crate::views::run_view`];
 //! re-exported here; the engine asks the open views to read again ([`refresh_views`]) and to
 //! watch the focus ([`observe_focus`]) through [`crate::ViewHooks`].
 //!
@@ -27,7 +27,6 @@ use crate::node_status::{NodeStatus, NodeStatusSources};
 use crate::outcomes::{self, RunOutcome};
 use crate::runner_claude::STREAM_FILE;
 use crate::runner_program::{STDERR_FILE, STDOUT_FILE};
-pub use crate::views::run_view::{RunView, active_run, focus_run, show};
 use crate::wait_arrival::{RunArrival, with_arrival};
 
 /// How many log lines the detail pane shows.

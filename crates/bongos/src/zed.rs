@@ -825,7 +825,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_builder::register(workspace);
         bongos_linear::register(workspace);
         bongos_notion::register(workspace);
-        bongos_workflow::register(workspace);
+        bongos_workflow_ui::register(workspace);
         bongos_checks::register(workspace);
         bongos_review::register(workspace);
         bongos_diagram::register(workspace);
@@ -845,7 +845,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let work_focus = cx.new(bongos_work::FocusStatus::new);
         let source_note = cx.new(bongos_work::SourceNoteStatus::refreshing);
         let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
-        let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
+        let workflow_status = cx.new(bongos_workflow_ui::WorkflowStatus::new);
         let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
         let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
         #[cfg(unix)]
@@ -1054,7 +1054,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         // The Runs panel follows `workflows.enabled` the same way.
         workspace_handle
             .update_in(&mut cx.clone(), |workspace, window, cx| {
-                bongos_workflow::init_panel(workspace, window, cx)
+                bongos_workflow_ui::init_panel(workspace, window, cx)
             })
             .log_err();
         // The Chats panel follows `chats.enabled` the same way.
@@ -3838,7 +3838,7 @@ mod tests {
                         StatusSlot::Task,
                     ),
                     (
-                        status_bar.slot_of_item::<bongos_workflow::WorkflowStatus>(),
+                        status_bar.slot_of_item::<bongos_workflow_ui::WorkflowStatus>(),
                         StatusSlot::Workflow,
                     ),
                     (

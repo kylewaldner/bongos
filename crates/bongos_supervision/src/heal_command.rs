@@ -390,7 +390,7 @@ fn run_in_front(
         show_toast(workspace, OFF_MESSAGE, cx);
         return None;
     }
-    let target = bongos_workflow::run_view::active_run(workspace, cx).and_then(|run| {
+    let target = bongos_workflow_ui::run_view::active_run(workspace, cx).and_then(|run| {
         let index = bongos_workflow::live_run_index()?;
         let project = index
             .project_of(&run)

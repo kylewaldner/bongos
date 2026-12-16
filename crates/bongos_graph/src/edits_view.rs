@@ -468,7 +468,7 @@ impl EditsView {
             };
             workspace
                 .update(cx, |workspace, cx| {
-                    bongos_workflow::run_view::show(engine, run, workspace, window, cx)
+                    bongos_workflow_ui::run_view::show(engine, run, workspace, window, cx)
                 })
                 .ok();
         });

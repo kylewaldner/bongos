@@ -553,7 +553,7 @@ async fn every_command_is_registered_and_not_hidden_by_the_palette_filter(cx: &m
         bongos_prompts::init_palette(cx);
         bongos_builder::init_palette(cx);
         bongos_linear::init_palette(cx);
-        bongos_workflow::init_palette(cx);
+        bongos_workflow_ui::init_palette(cx);
     });
     for (index, source) in emacs_sources().iter().enumerate() {
         let rows = command_rows(load_text(source, cx));
@@ -562,7 +562,7 @@ async fn every_command_is_registered_and_not_hidden_by_the_palette_filter(cx: &m
             let registered = cx.all_action_names().to_vec();
             let filter = command_palette_hooks::CommandPaletteFilter::try_global(cx)
                 .expect("the command palette filter is set");
-            let until_enabled = bongos_workflow::unattended_action_types();
+            let until_enabled = bongos_workflow_ui::unattended_action_types();
             for row in &rows {
                 let name = row.action().name();
                 assert!(

@@ -1,6 +1,6 @@
 //! The rows of the Runs panel and their filters: what the rows hold and how they are filtered and
 //! sorted is [`RunRow`] and [`Filters`], which need no window. The panel itself, [`RunsPanel`]
-//! with [`init_panel`], lives in [`crate::views::runs_panel`], re-exported here.
+//! with [`init_panel`], lives in [`crate::views::runs_panel`].
 
 use std::path::Path;
 
@@ -11,7 +11,6 @@ use crate::lifecycle::{Lifecycle, RunId, RunStatus};
 use crate::outcomes::{self, RunOutcome};
 use crate::run_view::{format_cost, format_ms, unattended_text};
 use crate::runtime::Runner;
-pub use crate::views::runs_panel::{RunsPanel, init_panel};
 use crate::wait_arrival::{RunArrival, with_arrival};
 
 /// One run in the panel.

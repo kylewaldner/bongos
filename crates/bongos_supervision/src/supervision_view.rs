@@ -1035,7 +1035,7 @@ fn carry_out_command(
 ) {
     match command {
         SupervisionViewCommand::OpenRun(run) => {
-            bongos_workflow::run_view::focus_run(run, workspace, window, cx)
+            bongos_workflow_ui::run_view::focus_run(run, workspace, window, cx)
         }
         SupervisionViewCommand::ShowText { title, text } => crate::supervision_commands::show_text(
             title.clone(),
@@ -1070,7 +1070,7 @@ fn carry_out_command(
         }
         SupervisionViewCommand::Dispatch { action, run } => {
             if let Some(run) = run {
-                bongos_workflow::run_view::focus_run(run, workspace, window, cx);
+                bongos_workflow_ui::run_view::focus_run(run, workspace, window, cx);
             }
             match cx.build_action(action, None) {
                 Ok(action) => window.dispatch_action(action, cx),

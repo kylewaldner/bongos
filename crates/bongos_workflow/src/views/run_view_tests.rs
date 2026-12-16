@@ -11,8 +11,9 @@ use gpui::{AppContext as _, Entity};
 use super::*;
 use crate::lifecycle::NOTHING_TO_ANSWER;
 use crate::run_view::{
-    ALLOW_UNSANDBOXED_LABEL, Mode, RunView, STOP_LABEL, Snapshot, UNSANDBOXED_NOTE, dump, try_dir,
+    ALLOW_UNSANDBOXED_LABEL, Mode, STOP_LABEL, Snapshot, UNSANDBOXED_NOTE, dump, try_dir,
 };
+use crate::views::run_view::RunView;
 
 const MARKER: &str = "WORKTREE-MARKER-9f3a1";
 
@@ -519,14 +520,19 @@ async fn workflow_cancel_gate_in_a_run_view_cancels_its_start_gate(cx: &mut Test
     cx.update(|_, cx| cx.set_global(engine.clone()));
     let run = start(&engine, &world, "asking", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        crate::run_view::show(engine.clone(), run.clone(), workspace, window, cx)
+        crate::views::run_view::show(engine.clone(), run.clone(), workspace, window, cx)
     });
     cx.run_until_parked();
 
     let action = cx.update(|_, cx| cx.build_action("workflow::CancelGate", None).unwrap());
     cx.update(|window, cx| window.dispatch_action(action, cx));
     cx.run_until_parked();
-    cx.update(|_, cx| assert_eq!(cx.global::<crate::actions::LastToast>().0, GATE_CANCELLED));
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.global::<crate::views::actions::LastToast>().0,
+            GATE_CANCELLED
+        )
+    });
     tick(&engine, cx);
     assert_cancelled(&engine, &run, &node);
 
@@ -534,7 +540,12 @@ async fn workflow_cancel_gate_in_a_run_view_cancels_its_start_gate(cx: &mut Test
     let action = cx.update(|_, cx| cx.build_action("workflow::CancelGate", None).unwrap());
     cx.update(|window, cx| window.dispatch_action(action, cx));
     cx.run_until_parked();
-    cx.update(|_, cx| assert_eq!(cx.global::<crate::actions::LastToast>().0, NO_START_GATE));
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.global::<crate::views::actions::LastToast>().0,
+            NO_START_GATE
+        )
+    });
 }
 
 /// One program node.

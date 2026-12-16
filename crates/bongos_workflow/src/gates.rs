@@ -1,7 +1,7 @@
 //! Gates and what they tell the app (D14, D15): the `workflows` [`NeedsYouSource`] (a leaf with a
 //! branch at a gate, a failed run, an interrupted run or a run held on a check without a verdict
 //! needs Kyle, and feature 03 rolls that up through every ancestor). The toasts, one with an
-//! "Open run" action per gate or failure, live in [`crate::views::gates`], re-exported here.
+//! "Open run" action per gate or failure, live in [`crate::views::gates`].
 //!
 //! A gate itself is two events in the run log: the runtime appends `GateOpened` the moment the
 //! scheduler offers it, which sets that branch waiting on Kyle (the other branches of a fan-out
@@ -19,7 +19,6 @@ use gpui::App;
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::Lifecycle;
 use crate::runtime::Runner;
-pub use crate::views::gates::{Announced, GateToast, Notice, run_notices};
 
 /// What a run says it needs from Kyle, one line per reason, in the words of the work view.
 pub fn reasons(state: &RunState) -> Vec<String> {

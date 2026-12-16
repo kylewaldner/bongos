@@ -290,7 +290,7 @@ fn the_start_command_replies_that_a_refused_run_waits(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_start_toast_says_how_the_start_settled(_cx: &mut TestAppContext) {
-    use crate::picker::start_toast;
+    use crate::views::picker::start_toast;
     assert_eq!(
         start_toast(Ok(StartOutcome::Started)),
         "Workflow run started"

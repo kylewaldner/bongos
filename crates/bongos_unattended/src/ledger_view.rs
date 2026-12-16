@@ -1141,7 +1141,9 @@ fn carry_out_command(
         .filter(|engine| engine.lifecycle().shown_record(run).is_some())
         .cloned();
     match engine {
-        Some(engine) => bongos_workflow::run_view::show(engine, run.clone(), workspace, window, cx),
+        Some(engine) => {
+            bongos_workflow_ui::run_view::show(engine, run.clone(), workspace, window, cx)
+        }
         None => show_toast(
             workspace,
             &format!("Run {run} has no view to open here"),
