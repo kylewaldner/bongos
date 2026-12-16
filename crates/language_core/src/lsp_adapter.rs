@@ -42,5 +42,7 @@ pub enum BinaryStatus {
     Starting,
     Stopping,
     Stopped,
-    Failed { error: String },
+    Failed {
+        error: String,
+    },
 }

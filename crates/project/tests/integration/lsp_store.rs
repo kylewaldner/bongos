@@ -284,8 +284,7 @@ mod shell_env_wait {
 
     #[gpui::test]
     async fn test_shell_env_wait_clears_when_ready(cx: &mut TestAppContext) {
-        let environment =
-            cx.update(|cx| ShellEnvironment::for_test(state(EnvStatus::Waiting), cx));
+        let environment = cx.update(|cx| ShellEnvironment::for_test(state(EnvStatus::Waiting), cx));
         let (statuses, task) = start(cx);
         cx.run_until_parked();
         environment.update(cx, |environment, cx| {
