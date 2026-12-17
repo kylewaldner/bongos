@@ -14,6 +14,7 @@ use std::ops::Range;
 
 use toml_edit::{ImDocument, Item, TableLike};
 
+pub mod note;
 pub mod plan;
 
 pub const SCHEMA_VERSION: u32 = 1;

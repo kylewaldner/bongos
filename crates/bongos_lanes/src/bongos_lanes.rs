@@ -148,7 +148,7 @@ pub use recovery::{
     interruption_policy, read_interruption, recover,
 };
 pub use remote_claims::{
-    ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, RemoteAuthority,
+    ClaimNotes, ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, RemoteAuthority,
 };
 pub use roots::{LaneRootResolver, LaneTables};
 pub use runs::{LaneActivity, LaneLiveSource, LaneRuns, OwnedScope, SOURCE_NAME};
