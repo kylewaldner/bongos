@@ -36,7 +36,8 @@ fn the_wait_takes_the_task_repositorys_token_not_the_hosts() {
         ("GITHUB_TOKEN".to_string(), "host-github-token".to_string()),
     ]);
     let vars = |name: &str| (name == "APP_TOKEN").then(|| "repo-token".to_string());
-    use_repository_token(&mut env, Some(&access("app", "APP_TOKEN")), &vars);
+    let app = [access("app", "APP_TOKEN")];
+    use_repository_token(&mut env, &app, Some(&app[0]), &vars);
     assert_eq!(env["GH_TOKEN"], "repo-token");
     assert!(!env.contains_key("GITHUB_TOKEN"));
     assert_eq!(env["PATH"], "/bin");
@@ -45,12 +46,11 @@ fn the_wait_takes_the_task_repositorys_token_not_the_hosts() {
 #[test]
 fn a_repository_token_that_is_not_set_gives_no_token() {
     let mut env = BTreeMap::from([("GH_TOKEN".to_string(), "host-token".to_string())]);
-    use_repository_token(&mut env, Some(&access("app", "APP_TOKEN")), &|_| None);
+    let app = [access("app", "APP_TOKEN")];
+    use_repository_token(&mut env, &app, Some(&app[0]), &|_| None);
     assert!(!env.contains_key("GH_TOKEN"));
     let mut env = BTreeMap::from([("GH_TOKEN".to_string(), "host-token".to_string())]);
-    use_repository_token(&mut env, Some(&access("app", "APP_TOKEN")), &|_| {
-        Some(String::new())
-    });
+    use_repository_token(&mut env, &app, Some(&app[0]), &|_| Some(String::new()));
     assert!(!env.contains_key("GH_TOKEN"));
 }
 
@@ -61,8 +61,22 @@ fn with_no_declared_token_the_wait_keeps_the_hosts_environment() {
         ("GITHUB_TOKEN".to_string(), "host-github-token".to_string()),
     ]);
     let before = env.clone();
-    use_repository_token(&mut env, None, &|_| Some("never".to_string()));
+    use_repository_token(&mut env, &[], None, &|_| Some("never".to_string()));
     assert_eq!(env, before);
+}
+
+#[test]
+fn declared_tokens_with_no_task_repository_strip_the_hosts_tokens() {
+    let mut env = BTreeMap::from([
+        ("GH_TOKEN".to_string(), "host-token".to_string()),
+        ("GITHUB_TOKEN".to_string(), "host-github-token".to_string()),
+        ("PATH".to_string(), "/bin".to_string()),
+    ]);
+    let declared = [access("app", "APP_TOKEN"), access("docs", "DOCS_TOKEN")];
+    use_repository_token(&mut env, &declared, None, &|_| Some("never".to_string()));
+    assert!(!env.contains_key("GH_TOKEN"));
+    assert!(!env.contains_key("GITHUB_TOKEN"));
+    assert_eq!(env["PATH"], "/bin");
 }
 
 #[test]
@@ -133,8 +147,8 @@ fn the_git_config_names_the_declared_url_and_the_helper_with_the_bound_variable(
         ("GIT_CONFIG_VALUE_0".to_string(), "y".to_string()),
     ]);
     add_credential_config(&mut env, &credential);
-    assert_eq!(env["GIT_CONFIG_COUNT"], "4");
-    let entries: Vec<(&str, &str)> = (1..4)
+    assert_eq!(env["GIT_CONFIG_COUNT"], "6");
+    let entries: Vec<(&str, &str)> = (1..6)
         .map(|n| {
             (
                 env[&format!("GIT_CONFIG_KEY_{n}")].as_str(),
@@ -145,7 +159,9 @@ fn the_git_config_names_the_declared_url_and_the_helper_with_the_bound_variable(
     assert_eq!(
         entries,
         [
+            ("remote.origin.url", ""),
             ("remote.origin.url", "https://example.test/app.git"),
+            ("remote.origin.pushurl", "https://example.test/app.git"),
             ("credential.helper", ""),
             ("credential.helper", credential.helper.as_str()),
         ]
@@ -162,4 +178,71 @@ fn a_variable_name_git_cannot_run_makes_no_credential() {
         git_credential(&access, &edits, Path::new("/bin/headless")),
         None::<GitCredential>
     );
+}
+
+#[allow(clippy::disallowed_methods)]
+fn run_git(dir: &Path, env: &BTreeMap<String, String>, args: &[&str]) -> std::process::Output {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+        .envs(env)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn a_push_from_the_node_reaches_only_the_declared_url() {
+    let root = tempfile::tempdir().unwrap();
+    let none = BTreeMap::new();
+    let local = root.path().join("local.git");
+    let declared = root.path().join("declared.git");
+    for bare in [&local, &declared] {
+        std::fs::create_dir(bare).unwrap();
+        run_git(bare, &none, &["init", "-q", "--bare"]);
+    }
+    let tree = root.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    run_git(&tree, &none, &["init", "-q", "-b", "main"]);
+    run_git(
+        &tree,
+        &none,
+        &["remote", "add", "origin", local.to_str().unwrap()],
+    );
+    run_git(
+        &tree,
+        &none,
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+    );
+
+    let mut env = BTreeMap::new();
+    let credential = GitCredential {
+        url: declared.to_str().unwrap().to_string(),
+        helper: String::new(),
+    };
+    add_credential_config(&mut env, &credential);
+    run_git(&tree, &env, &["push", "-q", "origin", "main"]);
+
+    let has_main = |bare: &Path| {
+        let output = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "-q", "refs/heads/main"])
+            .current_dir(bare)
+            .output()
+            .unwrap();
+        output.status.success()
+    };
+    assert!(has_main(&declared));
+    assert!(!has_main(&local));
 }

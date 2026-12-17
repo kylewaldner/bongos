@@ -699,12 +699,17 @@ impl WaitNode {
             }
         }
         if condition.uses_gh() {
-            let access = crate::repo_access::task_access(
-                &crate::repo_access::declared(),
-                &binding.setup.repositories,
-                &|| task_remote_url(&self.git, binding),
+            let declared = crate::repo_access::declared();
+            let access =
+                crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
+                    task_remote_url(&self.git, binding)
+                });
+            crate::repo_access::use_repository_token(
+                &mut env,
+                &declared,
+                access.as_ref(),
+                &*self.vars,
             );
-            crate::repo_access::use_repository_token(&mut env, access.as_ref(), &*self.vars);
         }
         let interval = minutes("interval_minutes", DEFAULT_INTERVAL)?.max(Duration::from_secs(60));
         let give_up = minutes("give_up_minutes", DEFAULT_GIVE_UP)?;

@@ -97,10 +97,14 @@ pub fn git_credential(
     })
 }
 
-/// Adds `credential` to the configuration git reads from `env`: `remote.origin.url`, then the
-/// credential helpers reset and this one, so git asks it alone.
+/// Adds `credential` to the configuration git reads from `env`: `remote.origin.url` (an empty
+/// value first, which resets the worktree's own list on git 2.46 and later, as the key holds many
+/// values), `remote.origin.pushurl` (which decides where a push goes even on a git that ignores
+/// the reset), then the credential helpers reset and this one, so git asks it alone.
 pub fn add_credential_config(env: &mut BTreeMap<String, String>, credential: &GitCredential) {
+    add_git_config(env, "remote.origin.url", "");
     add_git_config(env, "remote.origin.url", &credential.url);
+    add_git_config(env, "remote.origin.pushurl", &credential.url);
     add_git_config(env, "credential.helper", "");
     add_git_config(env, "credential.helper", &credential.helper);
 }
@@ -119,18 +123,24 @@ pub fn credential_for(
 
 /// Gives a `gh` pass the task repository's token as `GH_TOKEN`, in place of the ones the writer's
 /// environment held: the value of the variable `access.token` names, read with `vars`. With no
-/// declared token (`None`) `env` is left as it is. A token that is not set gives no `GH_TOKEN`.
+/// declared token anywhere (`declared` empty) `env` is left as it is. When repositories with
+/// tokens are declared but none is the task's (`access` is `None`), the writer's tokens are
+/// removed and none is given. A token that is not set gives no `GH_TOKEN`.
 pub fn use_repository_token(
     env: &mut BTreeMap<String, String>,
+    declared: &[RepoAccess],
     access: Option<&RepoAccess>,
     vars: &dyn Fn(&str) -> Option<String>,
 ) {
-    let Some(access) = access else {
+    if declared.is_empty() && access.is_none() {
         return;
-    };
+    }
     env.remove("GH_TOKEN");
     env.remove("GITHUB_TOKEN");
-    if let Some(token) = vars(&access.token).filter(|token| !token.is_empty()) {
+    if let Some(token) = access
+        .and_then(|access| vars(&access.token))
+        .filter(|token| !token.is_empty())
+    {
         env.insert("GH_TOKEN".to_string(), token);
     }
 }

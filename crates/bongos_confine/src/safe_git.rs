@@ -776,7 +776,8 @@ fn check_job_tree_args<S: AsRef<OsStr>>(args: &[S]) -> Result<()> {
 }
 
 /// Refuses a token variable name that is not a plain variable name (ASCII letters, digits and
-/// `_`, not starting with a digit), starts with `GIT_` or is `PATH`.
+/// `_`, not starting with a digit), starts with `GIT_`, `LD_`, `DYLD_`, `XDG_`, `SSH_` or `GPG`,
+/// or is `PATH`, `HOME`, `GNUPGHOME` or `TMPDIR`.
 fn check_token_name(name: &OsStr) -> Result<()> {
     let plain = name.to_str().is_some_and(|name| {
         name.chars()
@@ -787,7 +788,11 @@ fn check_token_name(name: &OsStr) -> Result<()> {
                 .all(|character| character.is_ascii_alphanumeric() || character == '_')
     });
     let text = name.to_string_lossy();
-    if !plain || text.starts_with("GIT_") || text == "PATH" {
+    let reserved_prefix = ["GIT_", "LD_", "DYLD_", "XDG_", "SSH_", "GPG"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix));
+    let reserved_name = ["PATH", "HOME", "GNUPGHOME", "TMPDIR"].contains(&&*text);
+    if !plain || reserved_prefix || reserved_name {
         bail!("refusing the token variable name {text:?}");
     }
     Ok(())

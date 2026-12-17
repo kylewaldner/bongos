@@ -1167,7 +1167,23 @@ fn token_variable_refuses_a_name_that_could_redirect_git() {
     let fixture = Fixture::new();
     let tree = fixture.dir("token-names");
     fixture.git(&tree, &["init", "-q"]);
-    for name in ["GIT_DIR", "PATH", "", "1TOKEN", "A=B", "A B"] {
+    for name in [
+        "GIT_DIR",
+        "PATH",
+        "",
+        "1TOKEN",
+        "A=B",
+        "A B",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "XDG_CONFIG_HOME",
+        "SSH_ASKPASS",
+        "GPG_TTY",
+        "GPGKEY",
+        "HOME",
+        "GNUPGHOME",
+        "TMPDIR",
+    ] {
         let git = fixture
             .safe_git(&tree.join(".git"), &tree)
             .token_variable(name, "value");
