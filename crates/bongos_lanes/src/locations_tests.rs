@@ -10,6 +10,7 @@ use bongos_lanes_model::{EnvEdit, LaneId, Problem, parse};
 use bongos_work_model::worktree_path::{Source, TemplateLayer};
 use gpui::{App, AppContext as _, Task};
 
+use crate::EngineScope;
 use crate::locations::{
     LaneLocations, Layer, LocationInputs, RepositoryPlace, binding_of, check_lanes, resolve_lane,
     table_lane_ids,
@@ -404,7 +405,7 @@ fn two_lanes_on_one_directory_refuse_naming_the_pair() {
     let profile = FakeProfile::default()
         .at("build-1", "target", "/x/target")
         .at("build-2", "target", "/x/./scratch/../target/");
-    let lanes = table_lane_ids(&table, "project-1", Some(&profile));
+    let lanes = table_lane_ids(&table, "project-1", Some(&profile), &EngineScope::default());
     assert_eq!(lanes, [build(1), build(2)]);
     let problems = check_lanes(&inputs(base), &table, &lanes, Some(&profile)).unwrap_err();
     assert_eq!(problems.len(), 1);
@@ -442,13 +443,13 @@ fn a_raised_profile_count_is_checked_with_its_new_lanes() {
         "{BUILD_TABLE}\n[locations]\nworktree_root = \"/trees/lane\"\n"
     ));
     // Two lanes get their own folders below one root.
-    let lanes = table_lane_ids(&table, "project-1", None);
+    let lanes = table_lane_ids(&table, "project-1", None, &EngineScope::default());
     check_lanes(&inputs(base), &table, &lanes, None).unwrap();
 
     // A third lane the profile adds lands on a directory another lane has.
     let mut profile = FakeProfile::default().at("build-3", "target", "/w/project/lanes/build-1");
     profile.counts.insert("build".to_string(), 3);
-    let lanes = table_lane_ids(&table, "project-1", Some(&profile));
+    let lanes = table_lane_ids(&table, "project-1", Some(&profile), &EngineScope::default());
     assert_eq!(lanes.len(), 3);
     let problems = check_lanes(&inputs(base), &table, &lanes, Some(&profile)).unwrap_err();
     assert_eq!(

@@ -278,19 +278,21 @@ pub fn resolve_lane(
     }
 }
 
-/// The lanes of `table` at their effective counts (the profile's count when it sets one).
+/// The lanes of `table` at their effective counts ([`crate::dispatcher::effective_counts`]: the
+/// profile's count when it sets one, none for a hosted kind this engine does not run, and with
+/// `only_kind` just `<kind>-1`).
 pub fn table_lane_ids(
     table: &LaneTable,
     project: &str,
     profile: Option<&dyn LaneProfileSource>,
+    scope: &crate::EngineScope,
 ) -> Vec<LaneId> {
+    let counts = crate::dispatcher::effective_counts(table, project, profile, scope);
     table
         .kinds
         .iter()
         .flat_map(|kind| {
-            let count = profile
-                .and_then(|profile| profile.count(project, &kind.name))
-                .unwrap_or(kind.count);
+            let count = counts.get(&kind.name).copied().unwrap_or(0);
             (1..=count).map(|index| LaneId::new(kind.name.clone(), index))
         })
         .collect()

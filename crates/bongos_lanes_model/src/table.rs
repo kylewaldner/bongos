@@ -35,6 +35,7 @@ const KIND_KEYS: &[&str] = &[
     "rules",
     "unattended",
     "binding",
+    "runner",
 ];
 const AHEAD_KEYS: &[&str] = &["cap"];
 const BINDING_KEYS: &[&str] = &["env", "dirs", "trees", "floors"];
@@ -55,6 +56,14 @@ const EXEMPT_KEYS: &[&str] = &["tags", "tasks"];
 /// Keys that a later feature will define; they are refused by name unless that feature
 /// registered them (see [`parse_accepting`]). Their values are kept raw in [`RawFields`].
 const NOT_AVAILABLE_KEYS: &[&str] = &["pools", "pulls", "hooks"];
+
+/// A runner label is 1 to 64 ASCII letters, digits, `-`, `_` or `.`.
+pub fn is_runner_label(label: &str) -> bool {
+    (1..=64).contains(&label.len())
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
 
 /// A value with the line it was written on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,8 +159,17 @@ pub struct LaneKind {
     pub rules: Vec<Located<String>>,
     pub unattended: Option<bool>,
     pub binding: Option<Binding>,
+    /// `runner = "<label>"`: the kind is hosted, run by the engine that carries this runner label.
+    pub runner: Option<Located<String>>,
     /// `pools`, `pulls` and `hooks` written on the kind, unparsed.
     pub raw: RawFields,
+}
+
+impl LaneKind {
+    /// A hosted kind names a runner label.
+    pub fn is_hosted(&self) -> bool {
+        self.runner.is_some()
+    }
 }
 
 /// The values of the keys another feature defines (`pools`, `pulls`, `hooks`), unparsed, by key,
@@ -268,6 +286,7 @@ impl LaneTable {
                 rules: Vec::new(),
                 unattended: None,
                 binding: None,
+                runner: None,
                 raw: RawFields::default(),
             }],
             rules: Vec::new(),
@@ -333,6 +352,7 @@ struct RawKind {
     rules: Vec<Spanned<String>>,
     unattended: Option<bool>,
     binding: Option<Spanned<RawBinding>>,
+    runner: Option<Spanned<String>>,
     pools: Option<Spanned<toml::Value>>,
     pulls: Option<Spanned<toml::Value>>,
     hooks: Option<Spanned<toml::Value>>,
@@ -640,6 +660,18 @@ fn convert_kind(
     let binding = raw
         .binding
         .map(|binding| convert_binding(binding, lines, diagnostics));
+    let runner = raw.runner.map(|runner| {
+        if !is_runner_label(runner.get_ref()) {
+            diagnostics.push(Diagnostic {
+                line: lines.line_of(&runner),
+                message: format!(
+                    "runner \"{}\" must be 1 to 64 letters, digits, '-', '_' or '.'",
+                    runner.get_ref()
+                ),
+            });
+        }
+        lines.located(runner)
+    });
     let raw_fields = RawFields::collect(
         lines,
         [
@@ -649,6 +681,7 @@ fn convert_kind(
         ],
     );
     LaneKind {
+        runner,
         name,
         line,
         count,
@@ -953,6 +986,23 @@ pub fn prompt_lane_problems(file: &str, text: &str, kinds: &[&str]) -> Vec<Probl
         .collect()
 }
 
+/// The warnings of the lane table, which do not make it invalid: a hosted kind that sets `count`
+/// (its count is ignored). Each names its line.
+pub fn lane_table_warnings(table: &LaneTable) -> Vec<Diagnostic> {
+    table
+        .kinds
+        .iter()
+        .filter(|kind| kind.is_hosted() && kind.count_line != kind.line)
+        .map(|kind| Diagnostic {
+            line: kind.count_line,
+            message: format!(
+                "hosted kind \"{}\" sets count, which is ignored; a hosted kind runs one lane",
+                kind.name
+            ),
+        })
+        .collect()
+}
+
 /// Every validation of the lane table; each diagnostic names its line.
 pub fn validate_lane_table(table: &LaneTable, ctx: &ValidationContext) -> Vec<Diagnostic> {
     let mut out = table.diagnostics.clone();
@@ -990,6 +1040,19 @@ pub fn validate_lane_table(table: &LaneTable, ctx: &ValidationContext) -> Vec<Di
         }
         if let Some(binding) = &kind.binding {
             validate_binding(&kind.name, binding, &kinds, &mut push);
+            if kind.is_hosted() {
+                for tree in &binding.trees {
+                    if tree.mode == TreeMode::Persistent {
+                        push(
+                            tree.line,
+                            format!(
+                                "hosted kind \"{}\" cannot bind a persistent tree (repo \"{}\"); a hosted lane starts from a fresh checkout",
+                                kind.name, tree.repo
+                            ),
+                        );
+                    }
+                }
+            }
         }
     }
 

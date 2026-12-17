@@ -87,6 +87,9 @@ pub struct LanesPayload {
     /// `"off"`; unset leaves it to the lane kind or the project.
     #[serde(default, deserialize_with = "on_off")]
     pub unattended: Option<bool>,
+    /// A start limited to this lane kind (`--only-kind`): its lane `<kind>-1` runs and no other.
+    #[serde(default)]
+    pub only_kind: Option<String>,
     /// The person at the sending window's keyboard. The writer takes it as the author only from a
     /// window of its own executable; a command-line peer's is ignored.
     pub person: Option<String>,
@@ -135,6 +138,7 @@ pub(crate) fn start_request(payload: &LanesPayload, by: Author) -> Result<StartL
         bound: start_bound(payload)?,
         max_jobs: payload.max_jobs,
         unattended: payload.unattended,
+        only_kind: payload.only_kind.clone(),
         by,
     })
 }
@@ -1176,7 +1180,9 @@ impl ProjectLanesHost {
             .lane_table(commit)
             .map_err(|error| WaitReason::Environment(format!("the lane table: {error}")))?;
         let profile = LaneProfiles::source(cx);
-        let table_lanes = crate::locations::table_lane_ids(&table, &project, profile.as_deref());
+        let scope = crate::EngineScope::current(cx);
+        let table_lanes =
+            crate::locations::table_lane_ids(&table, &project, profile.as_deref(), &scope);
         let state = self
             .repo
             .state()
@@ -1290,7 +1296,13 @@ impl ProjectLanesHost {
         let verified = self.verified_commit()?;
         let table = self.lane_table(&verified).ok()?;
         let profile = LaneProfiles::source(cx);
-        let ids = crate::locations::table_lane_ids(&table, &self.project_id(), profile.as_deref());
+        let scope = crate::EngineScope::current(cx);
+        let ids = crate::locations::table_lane_ids(
+            &table,
+            &self.project_id(),
+            profile.as_deref(),
+            &scope,
+        );
         let all = check_lanes(&inputs, &table, &ids, profile.as_deref()).ok()?;
         let locations = all
             .iter()
