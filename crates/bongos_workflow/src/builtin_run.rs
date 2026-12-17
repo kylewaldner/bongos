@@ -107,11 +107,31 @@ fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
     }
     if cx.has_global::<::settings::SettingsStore>() {
         *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
+        crate::repo_access::set_declared(declared_access(cx));
         cx.observe_global::<::settings::SettingsStore>(move |cx| {
             *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
+            crate::repo_access::set_declared(declared_access(cx));
         })
         .detach();
     }
+}
+
+/// The declared repositories that have a URL and a token, for [`crate::repo_access`].
+fn declared_access(cx: &gpui::App) -> Vec<crate::repo_access::RepoAccess> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_none() {
+        return Vec::new();
+    }
+    bongos_work::repositories_engine::RepositorySource::all(cx)
+        .into_iter()
+        .filter_map(|repository| {
+            Some(crate::repo_access::RepoAccess {
+                name: repository.name,
+                url: repository.url?,
+                token: repository.token?,
+            })
+        })
+        .collect()
 }
 
 /// The primary checkout of each repository by name.
@@ -677,6 +697,14 @@ impl WaitNode {
             if let Some(value) = (self.vars)(name) {
                 env.insert(name.to_string(), value);
             }
+        }
+        if condition.uses_gh() {
+            let access = crate::repo_access::task_access(
+                &crate::repo_access::declared(),
+                &binding.setup.repositories,
+                &|| task_remote_url(&self.git, binding),
+            );
+            crate::repo_access::use_repository_token(&mut env, access.as_ref(), &*self.vars);
         }
         let interval = minutes("interval_minutes", DEFAULT_INTERVAL)?.max(Duration::from_secs(60));
         let give_up = minutes("give_up_minutes", DEFAULT_GIVE_UP)?;

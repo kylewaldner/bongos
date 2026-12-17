@@ -86,6 +86,9 @@ impl NodeKind for ProgramNodes {
     ) -> Result<ProcessRecord, Failure> {
         let key = node.key;
         let fail = |reason, detail: String| Failure::new(reason, Some(key.clone()), detail);
+        if let Some(detail) = binding.setup.refused_env() {
+            return Err(fail(FailureReason::PolicyUnenforced, detail));
+        }
         let interpreter = match &inputs.interpreter {
             Some(Ok(interpreter)) => interpreter.clone(),
             Some(Err(failure)) => {
@@ -220,6 +223,11 @@ impl NodeKind for ProgramNodes {
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
             trees,
+            git_credential: crate::repo_access::credential_for(
+                &binding.setup.repositories,
+                &binding.setup.env,
+                &|| task_remote_url(&Git::new("git"), binding),
+            ),
         };
         self.runner_for(interpreter, inputs)
             .start(node.run, key, node.try_number, program_node)

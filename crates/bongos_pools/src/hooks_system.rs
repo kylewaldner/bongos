@@ -373,6 +373,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         permit,
         mode: *mode,
         trees: Vec::new(),
+        git_credential: None,
     })
 }
 

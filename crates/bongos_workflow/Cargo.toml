@@ -20,6 +20,7 @@ anyhow.workspace = true
 # The engine halves of the work and chat apps under their old names, so the imports stay.
 bongos_chat = { package = "bongos_chat_engine", path = "../bongos_chat_engine" }
 bongos_confine.workspace = true
+bongos_hosted.workspace = true
 bongos_version.workspace = true
 bongos_graph_model.workspace = true
 bongos_project_repo.workspace = true

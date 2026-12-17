@@ -9,6 +9,7 @@ use bongos_project_profile_model::parse_profile;
 use gpui::{App, BorrowAppContext as _, Subscription, TestAppContext};
 
 use crate::commits::CommitProfiles;
+use crate::engine_only::EngineOnlySecrets;
 use crate::lane_values::{GB, ProfileAt};
 
 pub(crate) use crate::test_support::*;
@@ -534,6 +535,112 @@ from = ["env"]
             set("SHARED", "plain"),
             set("BUILD_PARALLELISM", "4")
         ]
+    );
+}
+
+#[test]
+fn a_variable_bound_to_an_engine_only_secret_is_refused_and_a_repository_token_is_not() {
+    let text = desk(2, "on", 25)
+        + r#"
+[[variable]]
+scope = "all"
+name = "PROJECT_PAT"
+secret = "PROJECT_TOKEN"
+
+[[variable]]
+scope = "all"
+name = "REPO_PAT"
+secret = "APP_TOKEN"
+
+[secrets.PROJECT_TOKEN]
+from = ["env"]
+
+[secrets.APP_TOKEN]
+from = ["env"]
+"#;
+    let at = CommitProfiles::from_files(&files(&text));
+    let profile = at.profiles["desk"].clone();
+    let values = ProfileAt {
+        profile: &profile,
+        slug: "desk",
+        kinds: at.kinds.as_ref(),
+    };
+    let answer = |name: &str| Some(format!("value-of-{name}"));
+    let registry = EngineOnlySecrets::new(["PROJECT_TOKEN".to_string()]);
+    let env = values.env_guarded("p", &lane("build", 1), &machine(), &answer, &registry);
+    // The engine-only secret's value is never read; the repository token's reaches the node.
+    assert!(env.contains(&EnvEdit::Refused {
+        name: "PROJECT_PAT".to_string(),
+        secret: "PROJECT_TOKEN".to_string(),
+    }));
+    assert!(env.contains(&EnvEdit::secret(
+        "REPO_PAT".to_string(),
+        "APP_TOKEN".to_string(),
+        "value-of-APP_TOKEN".to_string()
+    )));
+    assert!(!format!("{env:?}").contains("value-of-PROJECT_TOKEN"));
+
+    // An empty registry (no hosted declaration) refuses nothing.
+    let env = values.env_guarded(
+        "p",
+        &lane("build", 1),
+        &machine(),
+        &answer,
+        &EngineOnlySecrets::default(),
+    );
+    assert!(
+        env.iter()
+            .all(|edit| !matches!(edit, EnvEdit::Refused { .. }))
+    );
+    assert!(env.contains(&EnvEdit::secret(
+        "PROJECT_PAT".to_string(),
+        "PROJECT_TOKEN".to_string(),
+        "value-of-PROJECT_TOKEN".to_string()
+    )));
+}
+
+#[gpui::test]
+async fn a_variable_bound_to_an_engine_only_secret_is_a_problem_of_the_lane(
+    cx: &mut TestAppContext,
+) {
+    let harness = Harness::new(cx);
+    let text = desk(2, "on", 25)
+        + r#"
+[[variable]]
+scope = "all"
+name = "WAKE"
+secret = "WAKE_TOKEN"
+
+[secrets.WAKE_TOKEN]
+from = ["env"]
+"#;
+    harness.repos.commit("c1", files(&text));
+    harness.repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    let build = lane("build", 1);
+    harness
+        .source
+        .set_engine_only(EngineOnlySecrets::new(["WAKE_TOKEN".to_string()]));
+    let problems = harness
+        .source
+        .lane_secret_problems(PROJECT, &build, "c1", "desk");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].message.contains("WAKE_TOKEN"), "{problems:?}");
+    assert!(
+        harness
+            .source
+            .env(PROJECT, &build)
+            .iter()
+            .any(|edit| matches!(edit, EnvEdit::Refused { .. }))
+    );
+
+    harness.source.set_engine_only(EngineOnlySecrets::default());
+    assert!(
+        harness
+            .source
+            .lane_secret_problems(PROJECT, &build, "c1", "desk")
+            .is_empty()
     );
 }
 

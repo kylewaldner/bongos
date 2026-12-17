@@ -54,6 +54,9 @@ impl NodeKind for AgentNodes {
     ) -> Result<ProcessRecord, Failure> {
         let key = node.key;
         let fail = |reason, detail: String| Failure::new(reason, Some(key.clone()), detail);
+        if let Some(detail) = binding.setup.refused_env() {
+            return Err(fail(FailureReason::PolicyUnenforced, detail));
+        }
         let cli = match &inputs.claude {
             Some(Ok(cli)) => cli.clone(),
             Some(Err(failure)) => {

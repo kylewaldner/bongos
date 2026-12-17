@@ -276,6 +276,7 @@ impl Machine {
                 .to_string_lossy()
                 .into_owned(),
             paths: BTreeMap::new(),
+            engine_only: Default::default(),
         };
         plan_here(
             &profile,
