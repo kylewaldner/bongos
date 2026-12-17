@@ -90,7 +90,10 @@ impl Fixture {
         let bare = self.base.join(format!("{name}.git"));
         let source = self.base.join(format!("{name}-source"));
         fs::create_dir_all(&source).unwrap();
-        self.git(&self.base, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        self.git(
+            &self.base,
+            &["init", "-q", "--bare", bare.to_str().unwrap()],
+        );
         self.git(&bare, &["config", "uploadpack.allowFilter", "true"]);
         self.git(&source, &["init", "-q"]);
         fs::write(source.join("README"), "one\n").unwrap();
@@ -104,7 +107,13 @@ impl Fixture {
     fn helpers(&self, dir: &Path) -> Vec<String> {
         let listed = self.git(
             dir,
-            &["config", "--local", "--null", "--get-all", "credential.helper"],
+            &[
+                "config",
+                "--local",
+                "--null",
+                "--get-all",
+                "credential.helper",
+            ],
         );
         let mut values: Vec<String> = listed.split('\0').map(str::to_string).collect();
         // Each value ends with a NUL, so the split leaves an empty last item.
@@ -154,9 +163,7 @@ fn files_below(dir: &Path) -> Vec<PathBuf> {
 fn prepare_clones_with_the_helper_and_writes_no_token() {
     let fixture = Fixture::new();
     let (url, source) = fixture.bare("app");
-    let clones = fixture
-        .prepare(&[fixture.repository("app", &url)])
-        .unwrap();
+    let clones = fixture.prepare(&[fixture.repository("app", &url)]).unwrap();
 
     let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
     assert_eq!(clones, vec![clone.clone()]);
@@ -179,7 +186,10 @@ fn prepare_clones_with_the_helper_and_writes_no_token() {
     );
     assert_eq!(fixture.helpers(&clone), ["", helper.as_str()]);
     assert_eq!(
-        fixture.git(&clone, &["config", "--get", "remote.origin.partialclonefilter"]),
+        fixture.git(
+            &clone,
+            &["config", "--get", "remote.origin.partialclonefilter"]
+        ),
         "blob:none"
     );
 
@@ -233,7 +243,10 @@ fn prepare_fails_on_a_missing_repository_naming_it_and_its_secret() {
     assert_eq!(error.repository(), "gone");
     assert_eq!(error.secret(), SECRET);
     let message = error.to_string();
-    assert!(message.contains("gone") && message.contains(SECRET), "{message}");
+    assert!(
+        message.contains("gone") && message.contains(SECRET),
+        "{message}"
+    );
     assert!(!message.contains(TOKEN), "{message}");
     assert!(
         !fixture
@@ -254,9 +267,7 @@ fn prepare_reclones_an_unfinished_clone() {
     fs::write(clone.join(".git").join("HEAD"), "garbage\n").unwrap();
     fs::write(clone.join("stale-file"), "stale").unwrap();
 
-    fixture
-        .prepare(&[fixture.repository("app", &url)])
-        .unwrap();
+    fixture.prepare(&[fixture.repository("app", &url)]).unwrap();
     assert!(!clone.join("stale-file").exists());
     assert_eq!(
         fixture.git(&clone, &["rev-parse", "HEAD"]),

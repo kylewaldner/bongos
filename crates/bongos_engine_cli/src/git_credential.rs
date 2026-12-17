@@ -69,8 +69,8 @@ pub fn answer(
     if token.is_empty() || token.contains(['\n', '\r', '\0']) {
         return 1;
     }
-    let written = write!(output, "username={USERNAME}\npassword={token}\n")
-        .and_then(|()| output.flush());
+    let written =
+        write!(output, "username={USERNAME}\npassword={token}\n").and_then(|()| output.flush());
     if written.is_err() { 1 } else { 0 }
 }
 

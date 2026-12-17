@@ -139,11 +139,11 @@ pub async fn configure_checkout(
     let git = setup.git(SafeGit::new(checkout.join(".git"), checkout));
     let helper = credential_helper(headless, token_variable)?;
     write_helper(&git, &helper).await.map_err(|stderr| {
-            anyhow::anyhow!(
-                "configuring the credential helper of {}: {stderr}",
-                checkout.display()
-            )
-        })?;
+        anyhow::anyhow!(
+            "configuring the credential helper of {}: {stderr}",
+            checkout.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -191,8 +191,9 @@ async fn prepare_one(
     repository: &Repository,
     setup: &GitSetup<'_>,
 ) -> Result<PathBuf, CheckoutError> {
-    let unavailable =
-        |detail: String| CheckoutError::new(repository, FailureReason::RepositoryUnavailable, detail);
+    let unavailable = |detail: String| {
+        CheckoutError::new(repository, FailureReason::RepositoryUnavailable, detail)
+    };
     check_name(&repository.name).map_err(unavailable)?;
     let helper = credential_helper(headless, &repository.token_variable)
         .map_err(|error| unavailable(error.to_string()))?;
@@ -240,9 +241,8 @@ async fn prepare_one(
         })?;
     }
 
-    fs::create_dir_all(&repositories).map_err(|error| {
-        unavailable(format!("creating {}: {error}", repositories.display()))
-    })?;
+    fs::create_dir_all(&repositories)
+        .map_err(|error| unavailable(format!("creating {}: {error}", repositories.display())))?;
     let clone_arg = clone.as_os_str().to_string_lossy().into_owned();
     // No work tree yet: git creates the directory, with its git directory at `.git`.
     let cloning = with_helper(SafeGit::without_work_tree(&git_dir));
