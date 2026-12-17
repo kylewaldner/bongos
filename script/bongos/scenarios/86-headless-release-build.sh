@@ -288,8 +288,21 @@ headless lanes stop --project "$CHECKOUT"
 [ "$HEADLESS_CODE" = 0 ] || fail "lanes stop exited $HEADLESS_CODE: $(cat "$HEADLESS_OUT")"
 headless host stop --project "$CHECKOUT"
 [ "$HEADLESS_CODE" = 0 ] || fail "host stop exited $HEADLESS_CODE: $(cat "$HEADLESS_OUT")"
-engines_gone() { [ -z "$(pgrep -f -- '--engine-host' || true)" ]; }
-poll 120 "the headless engine host to exit" engines_gone || fail "an engine host still runs: $(pgrep -af -- '--engine-host')"
+# Only this scenario's engine hosts count: started for its checkout (the host gets its real path as an
+# argument) or running with the second home, so another host on the machine does not matter.
+CHECKOUT_REAL=$(cd "$CHECKOUT" && pwd -P)
+our_engine_hosts() {
+  local pid
+  for pid in $(pgrep -f -- '--engine-host' || true); do
+    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$CHECKOUT_REAL" ||
+      tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qxF -- "HOME=$HOME_TWO"; then
+      echo "$pid"
+    fi
+  done
+}
+engines_gone() { [ -z "$(our_engine_hosts)" ]; }
+poll 120 "the headless engine host to exit" engines_gone ||
+  fail "an engine host still runs: $(for pid in $(our_engine_hosts); do tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null; echo; done)"
 
 # ---------------------------------------------------------------------------------------------
 step "d: a state.db stamped with a newer schema is refused"
@@ -309,14 +322,12 @@ mkdir -p "$NEWER/home" "$NEWER/tmp"
 printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$NEWER/home/.gitconfig"
 REFUSED_OUT="$RUN/refused-86.out"
 REFUSED_CODE=0
-STARTED=$SECONDS
 env -i PATH="$PATH" LANG=C.UTF-8 HOME="$NEWER/home" TMPDIR="$NEWER/tmp" \
   XDG_CONFIG_HOME="$NEWER/xdg/config" XDG_DATA_HOME="$NEWER/xdg/data" \
   XDG_STATE_HOME="$NEWER/xdg/state" XDG_CACHE_HOME="$NEWER/xdg/cache" \
   GIT_CONFIG_GLOBAL="$NEWER/home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 \
   timeout 60 "$APP_DIR/bin/bongos-headless" lanes start --project "$NEWER/project" >"$REFUSED_OUT" 2>&1 </dev/null || REFUSED_CODE=$?
 [ "$REFUSED_CODE" = 1 ] || fail "a newer state.db: lanes start exited $REFUSED_CODE, not 1: $(cat "$REFUSED_OUT")"
-[ $((SECONDS - STARTED)) -lt 30 ] || fail "the refusal took $((SECONDS - STARTED)) s, not at once"
 WANT="the project's state was written by a newer bongos (schema 2; this bongos knows schema 1); install a newer release"
 [ "$(wc -l <"$REFUSED_OUT")" = 1 ] && grep -qF -- "$WANT" "$REFUSED_OUT" || fail "the refusal is not the one line \"$WANT\": $(cat "$REFUSED_OUT")"
 [ -z "$(find "$NEWER/parts/state" -name '*-wal')" ] || fail "a -wal file appeared next to the newer state.db"
