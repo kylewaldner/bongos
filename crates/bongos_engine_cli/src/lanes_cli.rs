@@ -1260,7 +1260,10 @@ const NEWER_RELEASE_HINT: &str = "install a newer release";
 fn newer_schema_refusal(log: &Path) -> Option<String> {
     let text = std::fs::read_to_string(log).ok()?;
     let last = text.lines().rev().find(|line| !line.trim().is_empty())?;
-    let message = last.strip_prefix("bongos engine host: ").unwrap_or(last);
+    let message = last
+        .split_once(" engine host: ")
+        .filter(|(program, _)| !program.is_empty() && !program.contains(char::is_whitespace))
+        .map_or(last, |(_, message)| message);
     (message.starts_with("the project's state was written by a newer bongos")
         && message.ends_with(NEWER_RELEASE_HINT))
     .then(|| message.to_string())

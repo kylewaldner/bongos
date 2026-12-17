@@ -273,12 +273,13 @@ headless() {
   HEADLESS_CODE=0
   env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" "$APP_DIR/bin/bongos-headless" "$@" >"$HEADLESS_OUT" 2>&1 </dev/null || HEADLESS_CODE=$?
 }
+[ -z "$(task_owner "$TASK_ID")" ] || fail "the task had an owner before bongos-headless started: $(task_owner "$TASK_ID")"
 lanes_started() { headless lanes start --project "$CHECKOUT"; [ "$HEADLESS_CODE" = 0 ]; }
 poll 120 "bongos-headless lanes start" lanes_started || fail "bongos-headless lanes start --project exited $HEADLESS_CODE: $(cat "$HEADLESS_OUT")"
 claimed() { [ -n "$(task_owner "$TASK_ID")" ]; }
 poll 180 "a lane of bongos-headless to claim the task" claimed || fail "the lane claimed no task: $(git -C "$BARE" for-each-ref 'refs/bongos/')"
 say "smoke: the headless lane claimed the task as engine $(task_owner "$TASK_ID")"
-REGISTRY=$(find "$HOME_TWO" -name project-repositories.toml 2>/dev/null)
+REGISTRY=$(find -H "$HOME_TWO" -name project-repositories.toml -not -path "*/engine-checkouts/*" 2>/dev/null)
 [ -z "$REGISTRY" ] || fail "the second home registered a project: $REGISTRY"
 [ ! -d "$HOME_TWO/.local/share/bongos/projects" ] || [ -z "$(ls -A "$HOME_TWO/.local/share/bongos/projects")" ] ||
   fail "the second home holds a project folder: $(ls "$HOME_TWO/.local/share/bongos/projects")"
