@@ -1251,7 +1251,25 @@ fn read_outcome(env: &dyn Env, project: &ProjectRef, args: &[String]) -> Outcome
     }
 }
 
+/// The end of the message of a state written by a newer bongos, as the engine host leaves it as the
+/// last line of its log when it exits.
+const NEWER_RELEASE_HINT: &str = "install a newer release";
+
+/// The refusal a host left as its last log line when its project's state was written by a newer
+/// bongos: no start can change that, so the command line says it on its own.
+fn newer_schema_refusal(log: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(log).ok()?;
+    let last = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    let message = last.strip_prefix("bongos engine host: ").unwrap_or(last);
+    (message.starts_with("the project's state was written by a newer bongos")
+        && message.ends_with(NEWER_RELEASE_HINT))
+    .then(|| message.to_string())
+}
+
 fn start_failed(failure: &StartFailure) -> Outcome {
+    if let Some(message) = newer_schema_refusal(&failure.log) {
+        return Outcome::fail(EXIT_REFUSED, message);
+    }
     Outcome::fail(
         EXIT_HOST_START,
         format!("{}; see {}", failure.message, failure.log.display()),
