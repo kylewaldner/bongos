@@ -37,7 +37,9 @@ def stand_in(marker, version_exit=0, extra=""):
 
 class VerifyTest(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="headless-verify-test-")
+        cache = os.path.expanduser("~/.cache")  # headless-verify never uses a scratch base under /tmp
+        os.makedirs(cache, exist_ok=True)
+        self.root = tempfile.mkdtemp(prefix="headless-verify-test-", dir=cache)
         self.addCleanup(shutil.rmtree, self.root, True)
         self.home = os.path.join(self.root, "caller-home")
         self.tmp = os.path.join(self.root, "tmp")
