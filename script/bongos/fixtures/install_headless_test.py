@@ -2,6 +2,7 @@
 """Self-test of script/bongos/install-headless and of bundle-linux's archives and library check
 (standard library only). The installer tests use archives this test builds itself with tarfile."""
 import hashlib
+import http.server
 import io
 import os
 import platform
@@ -165,6 +166,50 @@ class InstallerTest(unittest.TestCase):
     def test_unreachable_url_fails(self):
         result = self.run_installer("--version", "1.2.3", source="http://127.0.0.1:1/releases")
         self.assert_failed_cleanly(result, "cannot download http://127.0.0.1:1/releases/SHA256SUMS")
+
+    def test_plain_http_to_another_machine_is_refused(self):
+        self.publish()
+        for source in ["http://example.invalid/releases", "http://10.0.0.1/releases"]:
+            with self.subTest(source=source):
+                result = self.run_installer("--version", "1.2.3", source=source)
+                self.assert_failed_cleanly(result, "refusing %s: a download must use https" % source)
+
+    def serve(self, redirect_to=None):
+        """A loopback http server whose /source is the source directory (or one that redirects every request
+        to <redirect_to>); returns the source's URL."""
+        root = self.root
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=root, **kwargs)
+
+            def do_GET(self):
+                if redirect_to is None:
+                    return super().do_GET()
+                self.send_response(302)
+                self.send_header("Location", redirect_to + self.path)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 60)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d/source" % server.server_address[1]
+
+    def test_plain_http_to_this_machine_installs(self):
+        self.publish()
+        self.assert_installed(self.run_installer("--version", "1.2.3", source=self.serve()))
+
+    def test_redirect_to_plain_http_elsewhere_is_refused(self):
+        self.publish()
+        source = self.serve(redirect_to="http://example.invalid")
+        result = self.run_installer("--version", "1.2.3", source=source)
+        self.assert_failed_cleanly(result, "refusing http://example.invalid/source/SHA256SUMS")
 
     def test_empty_source_fails(self):
         result = self.run_installer("--version", "1.2.3")

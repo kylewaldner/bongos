@@ -3,8 +3,8 @@
 
   install-headless --from <base URL or directory> (--version X.Y.Z | --project <checkout>) --dest <dir>
 
-Fetches bongos-headless-X.Y.Z-linux-<arch>.tar.gz and SHA256SUMS from --from (an http(s) URL, or a
-directory), checks the archive against its one line in SHA256SUMS, and only then unpacks it. --project reads
+Fetches bongos-headless-X.Y.Z-linux-<arch>.tar.gz and SHA256SUMS from --from (an https URL, a plain http URL
+to this machine, or a directory; a redirect from https to plain http is refused), checks the archive against its one line in SHA256SUMS, and only then unpacks it. --project reads
 the release pin `[release] version = "X.Y.Z"` from <checkout>/definitions/project.toml; a project without a
 pin, or with a malformed one, fails.
 
@@ -25,6 +25,7 @@ Every failure prints one line on stderr and exits 1, with nothing unpacked into 
 """
 import fcntl
 import hashlib
+import ipaddress
 import os
 import platform
 import posixpath
@@ -35,6 +36,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.dont_write_bytecode = True
@@ -130,11 +132,43 @@ def is_url(source):
     return source.startswith(("http://", "https://"))
 
 
+def is_loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_url(url):
+    """https, or plain http to this machine only (a local test server): a plain http download from anywhere
+    else could be changed on the way, SHA256SUMS included."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https":
+        return
+    if parts.scheme == "http" and is_loopback(parts.hostname or ""):
+        return
+    raise Failure("refusing %s: a download must use https (plain http only to this machine)" % url)
+
+
+class NoDowngradeRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to a URL check_url accepts, and never from https to plain http."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(req.full_url).scheme == "https" and urllib.parse.urlsplit(newurl).scheme != "https":
+            raise Failure("refusing the redirect from %s to %s: it leaves https" % (req.full_url, newurl))
+        check_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch(source, name, target):
     if is_url(source):
         url = source.rstrip("/") + "/" + name
+        check_url(url)
+        opener = urllib.request.build_opener(NoDowngradeRedirects)
         try:
-            with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT) as response, open(target, "wb") as out:
+            with opener.open(url, timeout=DOWNLOAD_TIMEOUT) as response, open(target, "wb") as out:
                 shutil.copyfileobj(response, out)
         except (urllib.error.URLError, OSError, ValueError) as error:
             reason = getattr(error, "reason", None) or error
@@ -256,7 +290,9 @@ def check_dest(dest):
 
 def install(options):
     source = options["source"]
-    if not is_url(source):
+    if is_url(source):
+        check_url(source)
+    else:
         if not os.path.isdir(source):
             raise Failure("%s is neither an http(s) URL nor a directory" % source)
         if not os.listdir(source):
