@@ -28,14 +28,13 @@ use bongos_work_model::rules::Place;
 use bongos_work_model::store::WorkTree;
 use fs::Fs;
 use gpui::{AppContext as _, Context, Task};
-use settings::Settings as _;
 use util::ResultExt as _;
 
+use crate::WorkStore;
 use crate::ref_watch::{GitDirInfo, git_dir_info};
-use crate::repositories_engine::resolve_repository;
+use crate::repositories_engine::{RepositorySource, resolve_repository};
 use crate::settings::Repository;
 use crate::worktrees_engine::{expand_home, resolve_sha};
-use crate::{WorkSettings, WorkStore};
 
 #[cfg(doc)]
 use crate::ref_watch::SLOW_POLL_INTERVAL;
@@ -243,7 +242,7 @@ impl WorkStore {
             self.reconcile_ref_watches(BTreeMap::new(), cx);
             return;
         };
-        let repositories = WorkSettings::get_global(cx).repositories.clone();
+        let repositories = RepositorySource::checked_out(cx);
         let (mut states, mut probes) = candidates(&tree, &repositories);
         if probes.is_empty() {
             self.set_rebase(states, cx);
@@ -322,7 +321,7 @@ impl WorkStore {
         let Some(tree) = self.snapshot() else {
             return;
         };
-        let repositories = WorkSettings::get_global(cx).repositories.clone();
+        let repositories = RepositorySource::checked_out(cx);
         let (_, probes) = candidates(&tree, &repositories);
         let probes: Vec<Probe> = probes
             .into_iter()

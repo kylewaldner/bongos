@@ -18,6 +18,10 @@ fn repository(name: &str, path: &Path) -> Repository {
         deployments: true,
         branch_template: "{slug}".to_string(),
         worktree_root: None,
+        url: None,
+        default_branch: None,
+        merge_method: None,
+        token: None,
     }
 }
 
