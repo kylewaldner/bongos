@@ -617,6 +617,42 @@ fn exit_code_three_is_a_host_that_could_not_start_with_its_log() {
 }
 
 #[test]
+fn a_host_refused_by_a_newer_state_is_one_line_and_exit_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("engine-host-abc.log");
+    let message = "the project's state was written by a newer bongos (schema 2; this bongos knows schema 1); install a newer release";
+    std::fs::write(
+        &log,
+        format!("starting the engine host: lanes start\nbongos engine host: {message}\n"),
+    )
+    .unwrap();
+    let mut fake = Fake::new();
+    fake.start = Err(StartFailure {
+        message: "the engine host exited (exit status: 1)".to_string(),
+        log,
+    });
+    let outcome = fake.run("lanes start");
+    assert_eq!(outcome.code, EXIT_REFUSED);
+    assert_eq!(outcome.stderr.trim_end(), message);
+}
+
+#[test]
+fn a_newer_state_refusal_is_one_line_for_the_headless_program_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("engine-host-abc.log");
+    let message = "the project's state was written by a newer bongos (schema 2; this bongos knows schema 1); install a newer release";
+    std::fs::write(&log, format!("bongos-headless engine host: {message}\n")).unwrap();
+    let mut fake = Fake::new();
+    fake.start = Err(StartFailure {
+        message: "the engine host exited (exit status: 1)".to_string(),
+        log,
+    });
+    let outcome = fake.run("lanes start");
+    assert_eq!(outcome.code, EXIT_REFUSED);
+    assert_eq!(outcome.stderr.trim_end(), message);
+}
+
+#[test]
 fn exit_code_four_is_a_protocol_or_version_mismatch() {
     let mut fake = Fake::new().with_writer(host_writer());
     fake.connect_error = Some(RequestError::Protocol(

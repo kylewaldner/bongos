@@ -99,6 +99,7 @@ owner = "top"
 [[kind]]
 name = "build"
 count = 1
+unattended = false
 rules = ["build"]
 
 [rules.build]
@@ -202,6 +203,7 @@ Options:
   --permission-prompts <target>         Who answers permission prompts
   -p, --print                           Print response and exit
   --session-id <uuid>                   Use a specific session ID
+  --settings <file-or-json>             Path to a settings JSON file or a JSON string
   --verbose                             Override verbose mode setting
 
 Commands:
@@ -302,12 +304,12 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "nu
 PY
 chmod +x "$agent"
 
-# --- The task as `task: start` leaves it, in the state store ---------------------------------------------
-python3 -I - "$parts/state/state.db" "$task_id" "$slug" "$base_sha" "$worktree" <<'PY'
+# --- The task as `task: start` leaves it, in the state store (with the verified commit) ---------------------------------------------
+python3 -I - "$parts/state/state.db" "$task_id" "$slug" "$base_sha" "$worktree" "$(git -C "$project" rev-parse main)" <<'PY'
 import sqlite3
 import sys
 
-path, task, branch, base_sha, worktree = sys.argv[1:]
+path, task, branch, base_sha, worktree, verified = sys.argv[1:]
 db = sqlite3.connect(path)
 db.execute("CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY NOT NULL, state_toml TEXT NOT NULL)")
 db.execute(
@@ -318,6 +320,9 @@ state = 'status = "open"\nbranch = "%s"\nbase = "main"\nbase_sha = "%s"\nworktre
 db.execute("INSERT INTO tasks (id, state_toml) VALUES (?, ?)", (task, state))
 db.execute("INSERT INTO todos (task_id, position, todo_id, state, started) VALUES (?, 0, NULL, 'open', ?)",
            (task, "2026-01-01T00:00:01Z"))
+# The commit of the project's definitions that passed the checks, which `lanes start` needs.
+db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+db.execute("INSERT INTO meta (key, value) VALUES ('verified_commit', ?)", (verified,))
 db.execute("PRAGMA user_version=1")
 db.commit()
 db.close()

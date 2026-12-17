@@ -1539,6 +1539,36 @@ it is off nothing here is used and the four commands refuse.
   reports failure, and refs moved by another actor between two reads inside one operation are not
   handled: the person fixes them by hand (break the lock, release the claim, run the command again).
 
+## Headless binary
+
+`bongos-headless` runs a project's lanes with no display and no display libraries: the same engine as
+the app's headless mode, for a server or a CI runner. A release publishes it as
+`bongos-headless-X.Y.Z-linux-<arch>.tar.gz` next to the app archive, with both archives in one
+`SHA256SUMS`.
+
+- Install: `script/bongos/install-headless --from <base URL or directory> --version X.Y.Z --dest <dir>`
+  downloads `SHA256SUMS` and the archive, checks the archive against its line in `SHA256SUMS`, and only
+  then unpacks it into `<dir>` (so `<dir>/bin/bongos-headless`). A wrong checksum installs nothing. It
+  prints the binary's version line and, last, `APP_DIR=<dir>`.
+- Pin: a project can name the release it runs under with `[release] version = "X.Y.Z"` in
+  `definitions/project.toml`; `install-headless --project <checkout> ...` reads the pin instead of
+  `--version`. A project with no pin, or a malformed one, fails.
+- Version: `bongos-headless --version` prints the program name and the version (a debug build prints
+  `X.Y.Z-dev (dev build)`); each run's `run.toml` records the version that ran it.
+- The words: `lanes`, `run`, `host`, `trigger`, `queue`, `pool`, `profile`, `wait`, `decision` and
+  `ledger` work as on the `bongos` command line, for example
+  `bongos-headless lanes start --project <checkout>`, `lanes status --json` and `host stop`. Any
+  other word exits 2 with the usage. `--project` takes a name, an id or a checkout path.
+- A project's `state.db` written by a newer bongos (a higher schema) is refused with one line naming
+  both schema numbers and exit 1, before anything is written.
+- Check: `script/bongos/headless-verify <APP_DIR>` runs one fixture project under `bin/bongos-headless`
+  and under `bin/bongos` (the app's headless mode), both with no display, and compares the runs field by
+  field; it exits 0 or 1.
+- Version bump: `script/bongos/bump-version <patch|minor|major>` sets the version in the two crates and
+  the lockfile for local development (`--show` prints it). Releases never run it: they take their
+  version from `BONGOS_RELEASE_VERSION`, and every archive and the binary's `--version` carry that one
+  number.
+
 ## Emacs keys
 
 Emacs is the default base keymap, so a fresh install has these keys with no setting. They work in
