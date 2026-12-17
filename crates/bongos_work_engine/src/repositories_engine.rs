@@ -84,7 +84,11 @@ impl RepositorySource {
     }
 
     /// The merge of `machine` with `declared`, which [`Self::all`] reads from the app.
-    pub fn merge(&self, machine: &[Repository], declared: &[DeclaredRepository]) -> Vec<Repository> {
+    pub fn merge(
+        &self,
+        machine: &[Repository],
+        declared: &[DeclaredRepository],
+    ) -> Vec<Repository> {
         let derived = |name: &str| {
             self.runner_label.as_ref().map(|_| {
                 self.state_dir

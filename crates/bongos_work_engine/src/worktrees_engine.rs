@@ -936,13 +936,9 @@ pub fn start_task_headless<T: 'static>(
     };
     let planned = {
         let app: &gpui::App = cx;
-        plan_with(
-            &tree,
-            id,
-            &repositories,
-            &layout,
-            &|project, repo| WorktreeRootResolvers::root(project, repo, app),
-        )
+        plan_with(&tree, id, &repositories, &layout, &|project, repo| {
+            WorktreeRootResolvers::root(project, repo, app)
+        })
     };
     let request = match planned {
         Ok(Plan::Ready(request)) => request,
@@ -1035,7 +1031,12 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
         // cut from.
         let (base, base_sha) = match &request.branch {
             Branch::New { base, .. } => {
-                let base = resolve_base(repository.as_ref(), base.clone(), request.repository.default_branch.as_deref()).await;
+                let base = resolve_base(
+                    repository.as_ref(),
+                    base.clone(),
+                    request.repository.default_branch.as_deref(),
+                )
+                .await;
                 let base_sha = match (&git_binary, resolve_sha(repository.as_ref(), &base).await) {
                     (Some(git_binary), Some(tip)) => run_git(
                         git_binary,
@@ -1079,7 +1080,12 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
     let (worktree, fallback) = writable_spot(request, planned_parent)?;
     match &request.branch {
         Branch::New { base, .. } => {
-            let base = resolve_base(repository.as_ref(), base.clone(), request.repository.default_branch.as_deref()).await;
+            let base = resolve_base(
+                repository.as_ref(),
+                base.clone(),
+                request.repository.default_branch.as_deref(),
+            )
+            .await;
             let base_sha = resolve_sha(repository.as_ref(), &base)
                 .await
                 .ok_or_else(|| {
@@ -1260,13 +1266,7 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
         home: util::paths::home_dir().clone(),
         central,
     };
-    let start = branch_start(plan_with(
-        tree,
-        id,
-        &repositories,
-        &layout,
-        &|_, _| None,
-    ))?;
+    let start = branch_start(plan_with(tree, id, &repositories, &layout, &|_, _| None))?;
     Ok(start
         .with_project(project_of(tree, id, cx))
         .with_hooks(TaskStartHooks::registered(cx)))
@@ -1319,7 +1319,12 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
     if exists {
         bail!("The branch {name} already exists; nothing was created");
     }
-    let base = resolve_base(repository.as_ref(), base.clone(), request.repository.default_branch.as_deref()).await;
+    let base = resolve_base(
+        repository.as_ref(),
+        base.clone(),
+        request.repository.default_branch.as_deref(),
+    )
+    .await;
     let base_sha = resolve_sha(repository.as_ref(), &base)
         .await
         .ok_or_else(|| {

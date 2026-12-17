@@ -30,11 +30,11 @@ use fs::Fs;
 use gpui::{AppContext as _, Context, Task};
 use util::ResultExt as _;
 
+use crate::WorkStore;
 use crate::ref_watch::{GitDirInfo, git_dir_info};
 use crate::repositories_engine::{RepositorySource, resolve_repository};
 use crate::settings::Repository;
 use crate::worktrees_engine::{expand_home, resolve_sha};
-use crate::WorkStore;
 
 #[cfg(doc)]
 use crate::ref_watch::SLOW_POLL_INTERVAL;

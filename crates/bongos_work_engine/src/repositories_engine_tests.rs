@@ -44,7 +44,10 @@ fn source(label: Option<&str>) -> RepositorySource {
 
 #[test]
 fn without_a_declaration_the_machine_entries_are_unchanged() {
-    let machine = vec![machine("invoicing", "~/src/invoicing"), machine("site", "/s")];
+    let machine = vec![
+        machine("invoicing", "~/src/invoicing"),
+        machine("site", "/s"),
+    ];
     assert_eq!(source(None).merge(&machine, &[]), machine);
     // A runner label alone changes nothing for an undeclared repository.
     assert_eq!(source(Some("mac")).merge(&machine, &[]), machine);
@@ -57,7 +60,10 @@ fn a_declared_repository_takes_the_declaration_and_the_machine_path() {
     assert_eq!(merged.len(), 1);
     let repository = &merged[0];
     assert_eq!(repository.path, "~/src/invoicing");
-    assert_eq!(repository.worktree_root.as_deref(), Some("~/trees/{repository}"));
+    assert_eq!(
+        repository.worktree_root.as_deref(),
+        Some("~/trees/{repository}")
+    );
     assert_eq!(
         repository.url.as_deref(),
         Some("https://example.com/org/invoicing.git")
@@ -94,11 +100,15 @@ fn starting_in_a_declared_repository_without_a_path_names_it() {
         home: PathBuf::from("/home"),
         central: PathBuf::from("/central"),
     };
-    let refusal = plan_with(&tree, &id, &repositories, &layout, &|_, _| None).err().expect("refused");
+    let refusal = plan_with(&tree, &id, &repositories, &layout, &|_, _| None)
+        .err()
+        .expect("refused");
     assert!(refusal.contains("invoicing"), "{refusal}");
     assert!(refusal.contains("no checkout"), "{refusal}");
     // A repository nobody declares keeps the old refusal.
-    let refusal = plan_with(&tree, &id, &[], &layout, &|_, _| None).err().expect("refused");
+    let refusal = plan_with(&tree, &id, &[], &layout, &|_, _| None)
+        .err()
+        .expect("refused");
     assert!(refusal.contains("has no repository"), "{refusal}");
 }
 

@@ -536,10 +536,8 @@ impl WorkStore {
         }
         let settings = WorkSettings::get_global(cx);
         let repositories = crate::repositories_engine::RepositorySource::checked_out(cx);
-        self.overview_settings = Some((
-            repositories.clone(),
-            settings.default_worktree_root.clone(),
-        ));
+        self.overview_settings =
+            Some((repositories.clone(), settings.default_worktree_root.clone()));
         let inputs = Inputs {
             repositories: repositories.clone(),
             layout: Layout {
