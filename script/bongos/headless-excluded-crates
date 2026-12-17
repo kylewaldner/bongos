@@ -16,6 +16,8 @@ bongos_unattended_ui
 bongos_supervision_ui
 bongos_inbox
 bongos_slack
+bongos_shell_env_ui
+client
 ui
 editor
 workspace
@@ -45,5 +47,6 @@ wayland-client
 x11rb
 xkbcommon
 ashpd
+oo7
 zed-font-kit
 zed-scap
