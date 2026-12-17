@@ -93,11 +93,11 @@ fn starting_in_a_declared_repository_without_a_path_names_it() {
         home: PathBuf::from("/home"),
         central: PathBuf::from("/central"),
     };
-    let refusal = plan_with(&tree, "t", &repositories, &layout, &|_, _| None).unwrap_err();
+    let refusal = plan_with(&tree, "t", &repositories, &layout, &|_, _| None).err().expect("refused");
     assert!(refusal.contains("invoicing"), "{refusal}");
     assert!(refusal.contains("no checkout"), "{refusal}");
     // A repository nobody declares keeps the old refusal.
-    let refusal = plan_with(&tree, "t", &[], &layout, &|_, _| None).unwrap_err();
+    let refusal = plan_with(&tree, "t", &[], &layout, &|_, _| None).err().expect("refused");
     assert!(refusal.contains("has no repository"), "{refusal}");
 }
 
