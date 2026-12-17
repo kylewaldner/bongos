@@ -1140,8 +1140,62 @@ trait CredentialStore {
     async fn create(&self, url: &str, username: &str, password: Vec<u8>) -> Result<()>;
 }
 
+#[cfg(feature = "keyring")]
 struct Oo7CredentialStore(oo7::Keyring);
 
+/// Stands in for the keyring in a build without the `keyring` feature (the headless binary):
+/// opening it fails with a clear error, so every credential call returns that error.
+#[cfg(not(feature = "keyring"))]
+struct Oo7CredentialStore(NoCredentialItem);
+
+/// An item of the stand-in store; it has no values, since the store never opens.
+#[cfg(not(feature = "keyring"))]
+enum NoCredentialItem {}
+
+#[cfg(not(feature = "keyring"))]
+impl Oo7CredentialStore {
+    async fn open() -> Result<Self> {
+        anyhow::bail!("keyring not available in this build")
+    }
+}
+
+#[cfg(not(feature = "keyring"))]
+impl CredentialItem for NoCredentialItem {
+    async fn label(&self) -> Result<String> {
+        match *self {}
+    }
+
+    async fn username(&self) -> Result<String> {
+        match *self {}
+    }
+
+    async fn unlock(&self) -> Result<()> {
+        match *self {}
+    }
+
+    async fn secret(&self) -> Result<Vec<u8>> {
+        match *self {}
+    }
+
+    async fn delete(&self) -> Result<()> {
+        match *self {}
+    }
+}
+
+#[cfg(not(feature = "keyring"))]
+impl CredentialStore for Oo7CredentialStore {
+    type Item = NoCredentialItem;
+
+    async fn search(&self, _url: &str) -> Result<Vec<NoCredentialItem>> {
+        match self.0 {}
+    }
+
+    async fn create(&self, _url: &str, _username: &str, _password: Vec<u8>) -> Result<()> {
+        match self.0 {}
+    }
+}
+
+#[cfg(feature = "keyring")]
 impl Oo7CredentialStore {
     async fn open() -> Result<Self> {
         let keyring = oo7::Keyring::new().await?;
@@ -1150,6 +1204,7 @@ impl Oo7CredentialStore {
     }
 }
 
+#[cfg(feature = "keyring")]
 impl CredentialItem for oo7::Item {
     async fn label(&self) -> Result<String> {
         Ok(oo7::Item::label(self).await?)
@@ -1178,6 +1233,7 @@ impl CredentialItem for oo7::Item {
     }
 }
 
+#[cfg(feature = "keyring")]
 impl CredentialStore for Oo7CredentialStore {
     type Item = oo7::Item;
 
