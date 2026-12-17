@@ -761,6 +761,13 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
+    // Before bundle detection, so a CLI without its editor still says which version it is.
+    if args.version {
+        println!("{}", bongos_version::version_line("bongos"));
+        println!("{}", bongos_version::fork_line());
+        return Ok(());
+    }
+
     // Set custom data directory before any path operations: `--user-data-dir`, else
     // `$BONGOS_DATA_DIR`, forwarded as `--user-data-dir` to the app this starts.
     let user_data_dir = bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
@@ -781,12 +788,6 @@ fn run() -> Result<()> {
         cmd.set_bin_name(file_name);
         cmd.build();
         crate::completions::main(&cmd, shell);
-        return Ok(());
-    }
-
-    if args.version {
-        println!("{}", bongos_version::version_line("bongos"));
-        println!("{}", bongos_version::fork_line());
         return Ok(());
     }
 
