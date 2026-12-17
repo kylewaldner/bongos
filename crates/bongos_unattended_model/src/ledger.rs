@@ -44,6 +44,9 @@ pub const SAMPLE_PREFIX: &str = "sample/";
 /// The key prefix of the mark that the throughput report was offered for a commit.
 pub const OFFERED_PREFIX: &str = "offered/";
 
+/// The system name of a job that ran under the local authority.
+pub const LOCAL_SYSTEM: &str = "local";
+
 /// The step key of a probe of a usage limit (its try is its number in the run).
 pub const PROBE_KEY: &str = "probe";
 /// The step key of the judge of the run's success end.
@@ -177,6 +180,20 @@ pub struct JobRow {
     /// Whether the run was a test-mode run; such rows stay out of the reports.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test_mode: bool,
+    /// The authority system the job ran under: `local`, or the name of the shared system. Empty in
+    /// a row written before this field.
+    #[serde(default)]
+    pub system: String,
+    /// Where the job ran (the lane's `runs_on`); empty when the lane has none or the job has no
+    /// lane.
+    #[serde(default)]
+    pub runs_on: String,
+    /// The app version the job's engine runs.
+    #[serde(default)]
+    pub bongos_version: String,
+    /// The link to the hosted run that ran the job; empty off a hosting provider.
+    #[serde(default)]
+    pub run_url: String,
 }
 
 /// One try of one step of a job.
@@ -215,6 +232,9 @@ pub struct StepRow {
     /// A short, redacted reason: a failure's detail, a judge's why.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// Whether the step's gate was never asked of a person (the run went on without asking).
+    #[serde(default)]
+    pub gate_not_asked: bool,
 }
 
 /// One wait of a job.
@@ -699,6 +719,7 @@ pub fn rows_for(
                     )
                 })
                 .unwrap_or_default(),
+            gate_not_asked: false,
         };
         steps.insert(step_key(&run.id, &row.key, row.try_number), Row::Step(row));
     }
@@ -743,6 +764,7 @@ pub fn rows_for(
                 StepOutcome::Failed
             },
             detail: String::new(),
+            gate_not_asked: false,
         };
         steps.insert(step_key(&run.id, &row.key, try_number), Row::Step(row));
     }
@@ -1007,6 +1029,10 @@ pub fn rows_for(
             },
         }),
         test_mode: run.is_test_mode(),
+        system: LOCAL_SYSTEM.to_string(),
+        runs_on: String::new(),
+        bongos_version: String::new(),
+        run_url: String::new(),
     };
 
     let mut rows = vec![Row::Job(job)];
@@ -1044,6 +1070,7 @@ fn bare_step(
         session_lost: false,
         outcome,
         detail,
+        gate_not_asked: false,
     }
 }
 
@@ -1159,6 +1186,10 @@ pub fn export_files(rows: &[Row]) -> Result<Vec<(String, String)>> {
                     &format!("{:.2}", job.minutes_waiting),
                     job.tier_max.as_deref().unwrap_or(""),
                     job.model.as_deref().unwrap_or(""),
+                    &job.system,
+                    &job.runs_on,
+                    &job.bongos_version,
+                    &job.run_url,
                 ],
                 job,
             )?);
@@ -1176,6 +1207,7 @@ pub fn export_files(rows: &[Row]) -> Result<Vec<(String, String)>> {
                         step.model.as_deref().unwrap_or(""),
                         &format!("{:?}", step.outcome).to_lowercase(),
                         &format!("{:.4}", step.cost_usd),
+                        if step.gate_not_asked { "true" } else { "false" },
                     ],
                     step,
                 )?);

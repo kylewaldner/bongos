@@ -26,8 +26,8 @@ use bongos_unattended_model::history::{TryStats, try_stats};
 use bongos_unattended_model::hook::{self, LogLine};
 use bongos_unattended_model::ledger::{
     DISPATCHER_PREFIX, DispatcherEvent, DispatcherRow, JOB_PREFIX, JobRow, LANE_PREFIX,
-    LEDGER_NAMESPACE, LaneStateRow, REFUSAL_MONTH_PREFIX, REFUSAL_PREFIX, RefusalRow, Row,
-    RowsContext, SAMPLE_PREFIX, STEP_PREFIX, SampleRow, StepRow, WAIT_PREFIX, WaitRow,
+    LEDGER_NAMESPACE, LOCAL_SYSTEM, LaneStateRow, REFUSAL_MONTH_PREFIX, REFUSAL_PREFIX, RefusalRow,
+    Row, RowsContext, SAMPLE_PREFIX, STEP_PREFIX, SampleRow, StepRow, WAIT_PREFIX, WaitRow,
     dispatcher_key, export_files, import_rows, job_key, lane_key, offered_key, rows_for,
     run_prefixes, sample_key,
 };
@@ -52,6 +52,53 @@ pub struct Ledger {
     writer: Arc<StateWriter>,
     /// Where each row is also appended, under a remote authority.
     remote: Option<RemoteRows>,
+    /// What every job row this ledger writes says of where it ran.
+    stamp: RowStamp,
+}
+
+/// The environment variable that holds the link to the hosted run a job runs in.
+pub const HOSTED_RUN_URL_ENV: &str = "BONGOS_HOSTED_RUN_URL";
+
+/// What the writer knows about where a job ran and sets on each job row it rebuilds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowStamp {
+    /// The authority system's name; `local` under the local authority.
+    pub system: String,
+    /// The app version the engine runs.
+    pub bongos_version: String,
+    /// The link to the hosted run; empty off a hosting provider.
+    pub run_url: String,
+}
+
+impl Default for RowStamp {
+    fn default() -> Self {
+        Self {
+            system: LOCAL_SYSTEM.to_string(),
+            bongos_version: env!("CARGO_PKG_VERSION").to_string(),
+            run_url: String::new(),
+        }
+    }
+}
+
+impl RowStamp {
+    /// A stamp of `system` and `bongos_version` whose run link is read through `lookup` (the
+    /// process environment in the app, a fake in a test).
+    pub fn new(
+        system: &str,
+        bongos_version: String,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        Self {
+            system: system.to_string(),
+            bongos_version,
+            run_url: lookup(HOSTED_RUN_URL_ENV).unwrap_or_default(),
+        }
+    }
+}
+
+/// The process environment, as a [`RowStamp::new`] lookup.
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 /// The rows of one engine's ledger appended to `ledger/<engine id>` on the remote. A row the
@@ -376,7 +423,14 @@ impl Ledger {
         Self {
             writer,
             remote: None,
+            stamp: RowStamp::default(),
         }
+    }
+
+    /// The same ledger writing job rows stamped with `stamp`.
+    pub fn with_stamp(mut self, stamp: RowStamp) -> Self {
+        self.stamp = stamp;
+        self
     }
 
     /// A ledger that also appends each row to the remote ledger when `shared` is `Remote`;
@@ -391,7 +445,11 @@ impl Ledger {
             SharedWrites::InTransaction => None,
             SharedWrites::Remote(state) => Some(RemoteRows::new(engine, state, executor)),
         };
-        Self { writer, remote }
+        Self {
+            writer,
+            remote,
+            stamp: RowStamp::default(),
+        }
     }
 
     /// The ledger of `project` over `writer`: under a remote authority (`remote`), each row also
@@ -417,6 +475,7 @@ impl Ledger {
             return Self {
                 writer,
                 remote: Some(kept.clone()),
+                stamp: RowStamp::default(),
             };
         }
         let ledger = Self::with_shared(
@@ -607,8 +666,23 @@ impl Ledger {
         );
         // The task's goal and work kind are not in the run's records: they come from the writer's
         // definitions, and a run whose task is gone keeps what its job row said before.
+        let lanes = self.writer.read(read_state).ok();
         for row in &mut rows {
             if let Row::Job(job) = row {
+                job.system = self.stamp.system.clone();
+                job.bongos_version = self.stamp.bongos_version.clone();
+                job.run_url = self.stamp.run_url.clone();
+                job.runs_on = run
+                    .lane
+                    .as_ref()
+                    .and_then(|lane| {
+                        lanes.as_ref()?.lanes.iter().find_map(|(id, record)| {
+                            (id.to_string() == lane.id)
+                                .then(|| record.runs_on.clone())
+                                .flatten()
+                        })
+                    })
+                    .unwrap_or_default();
                 let before = prior.iter().find_map(|row| match row {
                     Row::Job(old) => Some(old),
                     _ => None,
@@ -735,12 +809,15 @@ pub fn ledger_of(project: &str, cx: &App) -> Option<Ledger> {
             return None;
         }
     };
-    Some(Ledger::of_project(
-        project,
-        writer,
-        remote,
-        cx.background_executor(),
-    ))
+    let system = repo
+        .authority_record()
+        .map_or_else(|_| LOCAL_SYSTEM.to_string(), |record| record.system);
+    let stamp = RowStamp::new(
+        &system,
+        bongos_workflow::engine::app_version_text(cx),
+        process_env,
+    );
+    Some(Ledger::of_project(project, writer, remote, cx.background_executor()).with_stamp(stamp))
 }
 
 /// The ledger of `repo` over its `writer` where no app is at hand: under the remote authority
@@ -758,7 +835,12 @@ pub fn ledger_for_repo(
         }
         .remote()
     });
-    Ledger::of_project(&repo.location().id, writer, remote, executor)
+    let system = repo.opened_authority().map_or_else(
+        || LOCAL_SYSTEM.to_string(),
+        |system| system.record().system.clone(),
+    );
+    let stamp = RowStamp::new(&system, env!("CARGO_PKG_VERSION").to_string(), process_env);
+    Ledger::of_project(&repo.location().id, writer, remote, executor).with_stamp(stamp)
 }
 
 impl crate::UnattendedRuns {
@@ -957,6 +1039,7 @@ fn follow_lanes(project: &str, ledger: &Ledger, cx: &mut App) {
                 if let Err(error) = (Ledger {
                     writer,
                     remote: remote.clone(),
+                    stamp: RowStamp::default(),
                 })
                 .sync_lanes(Utc::now(), &patterns)
                 {

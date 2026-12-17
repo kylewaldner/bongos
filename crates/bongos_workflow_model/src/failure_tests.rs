@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 47] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 54] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -71,6 +71,13 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 47] = [
     (Stalled, "stalled", Task),
     (Overrun, "overrun", Task),
     (NoOutcomeReported, "no outcome reported", Task),
+    (JobTimeLimit, "job time limit reached", Environment),
+    (RunnerLost, "runner lost", Environment),
+    (HostingRateLimit, "hosting rate limit reached", Environment),
+    (MissingSecret, "missing secret", Environment),
+    (RepositoryUnavailable, "repository unavailable", Environment),
+    (PushRejected, "push rejected", Task),
+    (ProtectedPath, "protected path touched", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -123,7 +130,14 @@ fn every_variant_is_named(reason: FailureReason) {
         | ProgramDeclared
         | Stalled
         | Overrun
-        | NoOutcomeReported => {}
+        | NoOutcomeReported
+        | JobTimeLimit
+        | RunnerLost
+        | HostingRateLimit
+        | MissingSecret
+        | RepositoryUnavailable
+        | PushRejected
+        | ProtectedPath => {}
     }
 }
 
@@ -178,7 +192,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 47);
+    assert_eq!(FailureReason::ALL.len(), 54);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -208,6 +222,13 @@ fn serde_names_are_stable_and_distinct() {
         (RemoteUnreachable, "remote_unreachable"),
         (ProfileVerifyFailed, "profile_verify_failed"),
         (NoOutcomeReported, "no_outcome_reported"),
+        (JobTimeLimit, "job_time_limit"),
+        (RunnerLost, "runner_lost"),
+        (HostingRateLimit, "hosting_rate_limit"),
+        (MissingSecret, "missing_secret"),
+        (RepositoryUnavailable, "repository_unavailable"),
+        (PushRejected, "push_rejected"),
+        (ProtectedPath, "protected_path"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }
@@ -292,4 +313,27 @@ fn a_remote_unreachable_is_an_environment_failure_beside_the_network() {
     assert!(!RemoteUnreachable.is_retry_dependent_cap());
     let failure = Failure::new(RemoteUnreachable, None, "origin");
     assert_eq!(failure.class, Environment);
+}
+
+#[test]
+fn the_hosted_reasons_are_listed_once_with_a_label_and_the_right_class() {
+    let hosted = [
+        (JobTimeLimit, Environment),
+        (RunnerLost, Environment),
+        (HostingRateLimit, Environment),
+        (MissingSecret, Environment),
+        (RepositoryUnavailable, Environment),
+        (PushRejected, Task),
+        (ProtectedPath, Task),
+    ];
+    for (reason, class) in hosted {
+        assert_eq!(reason.class(), class);
+        assert!(!reason.label().is_empty());
+        assert_eq!(
+            FailureReason::ALL.iter().filter(|r| **r == reason).count(),
+            1
+        );
+    }
+    let distinct: HashSet<FailureReason> = FailureReason::ALL.into_iter().collect();
+    assert_eq!(distinct.len(), FailureReason::ALL.len());
 }

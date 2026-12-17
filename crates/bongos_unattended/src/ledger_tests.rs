@@ -835,3 +835,56 @@ async fn the_ledgers_of_one_project_send_their_rows_through_one_queue_in_order(
     assert!(appended[0].1.contains("09:00:00"), "{appended:?}");
     assert!(appended[1].1.contains("09:01:00"), "{appended:?}");
 }
+
+#[gpui::test]
+async fn a_job_row_names_its_system_and_mirrors_with_its_hosted_fields(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let fake_env = |name: &str| {
+        (name == crate::ledger::HOSTED_RUN_URL_ENV)
+            .then(|| "https://example.test/runs/9".to_string())
+    };
+    let stamp = crate::ledger::RowStamp::new("github", "1.2.3".to_string(), fake_env);
+    let ledger = remote_ledger(&temp, &remote, cx).with_stamp(stamp);
+    assert!(rebuild(
+        &ledger,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+    cx.run_until_parked();
+    let job = ledger.jobs(None).unwrap().remove(0);
+    assert_eq!(job.system, "github");
+    assert_eq!(job.bongos_version, "1.2.3");
+    assert_eq!(job.run_url, "https://example.test/runs/9");
+    assert_eq!(job.runs_on, "");
+    let appended = remote.appended.lock().unwrap().clone();
+    let line = appended
+        .iter()
+        .find(|(_, entry)| entry.starts_with("job/"))
+        .expect("the job row was mirrored");
+    assert!(line.1.contains("system = \"github\""), "{line:?}");
+    assert!(
+        line.1.contains("run_url = \"https://example.test/runs/9\""),
+        "{line:?}"
+    );
+    assert!(line.1.contains("bongos_version = \"1.2.3\""), "{line:?}");
+    assert!(line.1.contains("runs_on = \"\""), "{line:?}");
+}
+
+#[test]
+fn a_local_ledger_writes_system_local_and_no_run_url() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    assert!(rebuild(
+        &ledger,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+    let job = ledger.jobs(None).unwrap().remove(0);
+    assert_eq!(job.system, "local");
+    assert_eq!(job.run_url, "");
+    let none = crate::ledger::RowStamp::new("local", String::new(), |_| None);
+    assert_eq!(none.run_url, "");
+}

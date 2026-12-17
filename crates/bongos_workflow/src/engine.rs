@@ -3702,3 +3702,9 @@ pub fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
 pub(crate) fn init(cx: &mut App) {
     WorkflowEngine::ensure(cx);
 }
+
+/// The version of the running app as `major.minor.patch`.
+pub fn app_version_text(cx: &App) -> String {
+    let version = release_channel::AppVersion::global(cx);
+    format!("{}.{}.{}", version.major, version.minor, version.patch)
+}

@@ -50,6 +50,10 @@ fn row(run: &str, lane: Option<&str>, minutes: i64, ended_ago: i64) -> JobRow {
         model: None,
         verified: None,
         test_mode: false,
+        system: String::new(),
+        runs_on: String::new(),
+        bongos_version: String::new(),
+        run_url: String::new(),
     }
 }
 
