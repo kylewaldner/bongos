@@ -17,6 +17,7 @@ mod create;
 mod declared_checks;
 mod diffs;
 mod git;
+mod github_lanes_settings;
 mod grants;
 mod history;
 mod host_boundary;
@@ -112,6 +113,9 @@ pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
     PushFailure, RebaseOutcome, RefSwap, TreeEntry, TreeId, TreeRef, classify_push_failure,
 };
+pub use github_lanes_settings::{
+    DEFAULT_PR_POLL_SECONDS, DEFAULT_STATUS_REFRESH_SECONDS, GithubLanesSettings,
+};
 pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
 pub use host_boundary::HostBoundary;
@@ -178,6 +182,7 @@ pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
     AuthoritySettings::register(cx);
+    GithubLanesSettings::register(cx);
 }
 
 #[cfg(test)]

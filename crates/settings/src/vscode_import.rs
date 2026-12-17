@@ -228,6 +228,7 @@ impl VsCodeSettings {
             task_builder: None,
             project_repository: None,
             project_authority: None,
+            github_lanes: None,
             linear: None,
             slack: None,
             notion: None,
