@@ -72,9 +72,22 @@ class VerifyTest(unittest.TestCase):
             WAYLAND_DISPLAY="wayland-99",
             HEADLESS_VERIFY_START_SECONDS="0",
             HEADLESS_VERIFY_JOB_SECONDS="0",
+            HEADLESS_VERIFY_SOCKET_LIMIT="100000",  # the base here is the caller's ~/.cache, which may be long
         )
         environment.update(env)
         return subprocess.run([VERIFY, *args], env=environment, capture_output=True, text=True, timeout=120)
+
+    def test_socket_path_fits_with_a_runner_temp_base(self):
+        # MAX_SOCKET_PATH_BYTES in crates/bongos_mcp_model/src/socket.rs; longer unix socket paths are refused.
+        limit = 100
+        base = "/home/runner/work/_temp"  # RUNNER_TEMP on the hosted runners
+        shown = self.run_verify(self.app_dir(), HEADLESS_VERIFY_PRINT_SOCKET_PATH="1", TMPDIR=self.tmp).stdout.strip()
+        self.assertTrue(shown.startswith(self.tmp + "/hv."), shown)
+        suffix = shown[len(self.tmp):]
+        self.assertLessEqual(len(base) + len(suffix), limit, base + suffix)
+        refused = self.run_verify(self.app_dir("long"), HEADLESS_VERIFY_SOCKET_LIMIT="10")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("socket path too long (", refused.stderr)
 
     def assert_clean(self):
         self.assertEqual(os.listdir(self.tmp), [], "the scratch directory is removed")
