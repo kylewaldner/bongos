@@ -2333,6 +2333,8 @@ impl Dispatcher {
             runs_on: Some(runs_on),
             replaces_previous,
             at: unix_now(self.parts().host.as_ref()),
+            runner: crate::engine_scope::EngineScope::current(cx).runner,
+            run: bongos_hosted_model::note::HostedRun::from_env(),
         };
         let weak = self.downgrade();
         cx.spawn(async move |cx| {
@@ -2543,7 +2545,9 @@ impl Dispatcher {
     }
 
     /// Releases `lane`'s claim on `task` on the remote, keeping `kept` on the task's record,
-    /// unless a release of that claim is in flight.
+    /// unless a release of that claim is in flight. Every release path ends here, so each writes
+    /// the note [`crate::remote_claims::ClaimNotes`] holds for this engine and task (a hosted
+    /// run's give-back), and clears the record's note when none is set.
     fn release_on_remote(
         &self,
         lane: LaneId,
