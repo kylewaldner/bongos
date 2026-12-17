@@ -36,7 +36,8 @@ use bongos_lanes::Problem;
 use bongos_lanes_model::LaneId;
 use bongos_pools::TriggerPreflight;
 use bongos_project_profile_model::Profile;
-use bongos_project_profile_model::requirements::{Kind, Requirement};
+use bongos_project_profile_model::requirements::{Kind, Requirement, SecretSource, secret_sources};
+use bongos_workflow_model::FailureReason;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
@@ -45,9 +46,10 @@ use settings::Settings as _;
 
 use crate::confirmation::{ConfirmedCopy, Ran, Scripts, run_confirmed, untrusted_text};
 use crate::exporter::KV_NAMESPACE;
-use crate::lane_source::{ProfileLaneSource, global_source};
+use crate::lane_source::{ProfileLaneSource, VerifyInputs, global_source};
 use crate::profile_settings::ProjectProfileSettings;
 use crate::profiles::{ProfileEvent, ProjectProfiles};
+use crate::secrets::Resolved;
 use crate::verify::{
     Sink, Status, VerifyScope, results_of, run_into, select, trusted_requirements,
 };
@@ -108,6 +110,9 @@ pub enum RunnerStep {
 pub struct RunnerPlan {
     /// Whether verify runs on this participant.
     pub runs_verify: bool,
+    /// Whether the copy at the verified commit of main is the confirmed copy on this
+    /// participant: no person reviews a profile on a runner, so its scripts are main's.
+    pub main_is_confirmed: bool,
     /// The ordered steps: install actions, then verify.
     pub steps: Vec<RunnerStep>,
 }
@@ -128,6 +133,7 @@ impl RunnerPlan {
         steps.push(RunnerStep::Verify);
         Self {
             runs_verify: true,
+            main_is_confirmed: true,
             steps,
         }
     }
@@ -440,13 +446,25 @@ impl ProfileLaneSource {
                 // let through. A read master that lacks the profile runs as if none is active.
                 return (!self.master_is_read(project)).then_some(Err(()));
             };
-            let scripts = Scripts::read(self.profiles().store(), project, &inputs.slug);
             // A participant labeled as one of the profile's runners starts a run or a
             // dispatcher by installing (once per profile and set of install actions in this
             // process, until every action succeeded), then verifies; any other plans nothing and
             // keeps today's behavior. A lane job or a firing never installs: it checks its
             // requirements as any participant does.
             let plan = self.plan_for(&inputs.profile);
+            // Under a runner label the copy at the verified commit of main is the confirmed
+            // copy; any other participant runs only what a person confirmed.
+            let scripts = if plan.main_is_confirmed {
+                self.main_scripts(project, &inputs.slug)
+            } else {
+                Scripts::read(self.profiles().store(), project, &inputs.slug)
+            };
+            let wanted_secrets = if plan.main_is_confirmed {
+                required_secrets(&inputs)
+            } else {
+                Vec::new()
+            };
+            let reader = (!wanted_secrets.is_empty()).then(|| self.secret_reader(project, cx));
             let installs_here = matches!(scope, PreflightScope::Run | PreflightScope::Dispatcher);
             let actions = if installs_here {
                 install_steps(&plan, &inputs.profile)
@@ -499,17 +517,39 @@ impl ProfileLaneSource {
                     .collect();
                 (key, steps)
             });
-            Some(Ok((requirements, checker, budget, secrets, install)))
+            Some(Ok((
+                requirements,
+                checker,
+                budget,
+                secrets,
+                install,
+                wanted_secrets,
+                reader,
+            )))
         });
-        let (requirements, checker, budget, mut problems, install) = match prepared {
-            None => return Ok(()),
-            Some(Err(())) => {
-                return Err(vec![crate::lane_source::unreadable(format!(
-                    "the project profile of {project} is not read yet"
-                ))]);
+        let (requirements, checker, budget, mut problems, install, wanted_secrets, reader) =
+            match prepared {
+                None => return Ok(()),
+                Some(Err(())) => {
+                    return Err(vec![crate::lane_source::unreadable(format!(
+                        "the project profile of {project} is not read yet"
+                    ))]);
+                }
+                Some(Ok(prepared)) => prepared,
+            };
+
+        // A required secret of a runner that is empty everywhere it is looked for refuses the
+        // start: no install or verify runs without it.
+        if let Some(reader) = reader {
+            for (name, sources) in wanted_secrets {
+                if let Resolved::Missing { tried } = reader.resolve(&name, &sources, cx).await {
+                    problems.push(missing_secret_problem(&name, &tried));
+                }
             }
-            Some(Ok(prepared)) => prepared,
-        };
+            if !problems.is_empty() {
+                return Err(problems);
+            }
+        }
 
         // The runner's install actions, in order and outside the verify budget; the first that
         // fails refuses the start, and verify does not run.
@@ -628,6 +668,44 @@ impl ProfileLaneSource {
             problems: problems.to_vec(),
         });
     }
+}
+
+/// The requirement a missing required secret of a runner is reported under: `secret:<name>`.
+pub fn missing_secret_requirement(name: &str) -> String {
+    format!("secret:{name}")
+}
+
+/// The problem of a required secret that resolves to nothing: its failure reason is
+/// [`FailureReason::MissingSecret`], and the message names the secret and the sources looked in,
+/// never a value.
+fn missing_secret_problem(name: &str, tried: &[String]) -> Problem {
+    Problem {
+        requirement: missing_secret_requirement(name),
+        message: format!(
+            "{}: required secret '{name}' is empty or not set (looked in: {})",
+            FailureReason::MissingSecret.label(),
+            tried.join(", ")
+        ),
+        hint: Some(format!(
+            "give the runner a value for '{name}' from a source the profile names"
+        )),
+    }
+}
+
+/// The `required` secrets the profile declares, with the sources each is read from.
+fn required_secrets(inputs: &VerifyInputs) -> Vec<(String, Vec<SecretSource>)> {
+    inputs
+        .profile
+        .secrets
+        .iter()
+        .filter(|(_, secret)| secret.required == Some(true))
+        .map(|(name, _)| {
+            (
+                name.clone(),
+                secret_sources(&inputs.profile, name, &inputs.scope),
+            )
+        })
+        .collect()
 }
 
 /// What a requirement is called in a message about it.

@@ -513,3 +513,100 @@ fn the_cache_directory_is_the_one_the_command_line_names() {
         bongos_engine_cli::project_hex("/code/app")
     );
 }
+
+/// A checkout whose `main` holds these profile folders.
+struct ProfilesReader(Vec<(String, String)>);
+
+impl CheckoutReader for ProfilesReader {
+    fn main_project_file(&self, _checkout: &Path) -> BoxFuture<'static, Result<String>> {
+        futures::future::ready(Ok(LOCAL_PROJECT.to_string())).boxed()
+    }
+
+    fn main_profile_files(
+        &self,
+        _checkout: &Path,
+    ) -> BoxFuture<'static, Result<Vec<(String, String)>>> {
+        futures::future::ready(Ok(self.0.clone())).boxed()
+    }
+}
+
+fn profile_text(labels: &str, extra: &str) -> String {
+    format!("schema = 1\nname = \"P\"\n[runner]\nlabels = [{labels}]\n{extra}\n")
+}
+
+fn runner_profile_of(
+    label: &str,
+    profiles: &[(&str, String)],
+) -> Result<crate::checkout::RunnerProfile, crate::checkout::CheckoutExit> {
+    let reader = ProfilesReader(
+        profiles
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.clone()))
+            .collect(),
+    );
+    futures::executor::block_on(crate::checkout::read_runner_profile(
+        label,
+        Path::new("/checkout"),
+        &reader,
+    ))
+}
+
+#[test]
+fn the_one_profile_listing_the_label_is_selected_with_its_settings_table() {
+    let selected = runner_profile_of(
+        "mac",
+        &[
+            ("linux", profile_text("\"linux-x64\"", "")),
+            (
+                "mac",
+                profile_text("\"mac\"", "[runner.settings.lanes]\ncount = 2"),
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(selected.name, "mac");
+    assert_eq!(selected.settings_json, r#"{"lanes":{"count":2}}"#);
+}
+
+#[test]
+fn no_matching_profile_exits_3() {
+    let exit =
+        runner_profile_of("mac", &[("linux", profile_text("\"linux-x64\"", ""))]).unwrap_err();
+    assert_eq!(exit.code, NOT_READY_EXIT_CODE);
+    assert!(exit.lines[0].contains("`mac`"), "{exit:?}");
+    let none = runner_profile_of("mac", &[]).unwrap_err();
+    assert_eq!(none.code, NOT_READY_EXIT_CODE);
+}
+
+#[test]
+fn two_matching_profiles_exit_3_naming_both() {
+    let exit = runner_profile_of(
+        "mac",
+        &[
+            ("a", profile_text("\"mac\"", "")),
+            ("b", profile_text("\"mac\", \"x\"", "")),
+            ("c", profile_text("\"other\"", "")),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(exit.code, NOT_READY_EXIT_CODE);
+    assert!(
+        exit.lines[0].contains("`a`") && exit.lines[0].contains("`b`"),
+        "{exit:?}"
+    );
+    assert!(!exit.lines[0].contains("`c`"));
+}
+
+#[test]
+fn a_selected_profile_with_a_section_a_runner_may_not_set_fails_naming_it() {
+    let exit = runner_profile_of(
+        "mac",
+        &[(
+            "a",
+            profile_text("\"mac\"", "[runner.settings.theme]\nx = 1"),
+        )],
+    )
+    .unwrap_err();
+    assert_eq!(exit.code, crate::checkout::FAILED_EXIT_CODE);
+    assert!(exit.lines[0].contains("`theme`"), "{exit:?}");
+}
