@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Installs the headless bongos binary from a release.
+
+  install-headless --from <base URL or directory> (--version X.Y.Z | --project <checkout>) --dest <dir>
+
+Fetches bongos-headless-X.Y.Z-linux-<arch>.tar.gz and SHA256SUMS from --from (an http(s) URL, or a
+directory), checks the archive against its one line in SHA256SUMS, and only then unpacks it. --project reads
+the release pin `[release] version = "X.Y.Z"` from <checkout>/definitions/project.toml; a project without a
+pin, or with a malformed one, fails.
+
+The contents of the archive's bongos-headless-X.Y.Z directory end up in --dest (so --dest/bin/bongos-headless),
+created when absent. The new tree is unpacked into a temporary directory beside --dest and renamed into place:
+onto an absent or empty --dest in one rename; an existing install (a --dest holding bin/bongos-headless) is
+first renamed aside, then the new tree renamed in, then the old one removed. Any other non-empty --dest is
+refused. Each run uses its own temporary directories (.install-headless-* beside --dest, locked while in use),
+so concurrent runs never share one and each verifies its own download; the last rename wins. Unlocked leftovers
+of an earlier run are removed, never used. Afterwards it runs `<dest>/bin/bongos-headless --version`, prints its
+first line, and as the last line `APP_DIR=<absolute dest>`.
+
+Every failure prints one line on stderr and exits 1, with nothing unpacked into --dest and nothing run.
+"""
+import fcntl
+import hashlib
+import os
+import platform
+import posixpath
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
+
+sys.dont_write_bytecode = True
+
+PROG = "install-headless"
+DEFINITIONS_DIR = "definitions"
+PROJECT_FILE = "project.toml"
+TEMP_PREFIX = ".install-headless-"
+LOCK_NAME = ".install-headless.lock"
+BINARY = os.path.join("bin", "bongos-headless")
+DOWNLOAD_TIMEOUT = 120
+VERSION_TIMEOUT = 60
+
+
+class Failure(Exception):
+    pass
+
+
+def is_triple(value):
+    """The same rule as the release pin of the project repository model: X.Y.Z, no leading zeros."""
+    parts = value.split(".")
+    return len(parts) == 3 and all(
+        part and part.isascii() and part.isdigit() and (part == "0" or not part.startswith("0"))
+        for part in parts
+    )
+
+
+def parse_args(argv):
+    options = {}
+    names = {"--from": "source", "--version": "version", "--project": "project", "--dest": "dest"}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-h", "--help"):
+            print(__doc__.strip())
+            sys.exit(0)
+        key, value = arg, None
+        if "=" in arg and arg.startswith("--"):
+            key, value = arg.split("=", 1)
+        if key not in names:
+            raise Failure("unknown argument: %s" % arg)
+        if value is None:
+            if i + 1 >= len(argv):
+                raise Failure("%s needs a value" % key)
+            value = argv[i + 1]
+            i += 1
+        i += 1
+        if names[key] in options:
+            raise Failure("%s given twice" % key)
+        if not value:
+            raise Failure("%s needs a non-empty value" % key)
+        options[names[key]] = value
+    if "source" not in options:
+        raise Failure("--from <base URL or directory> is required")
+    if "dest" not in options:
+        raise Failure("--dest <dir> is required")
+    if ("version" in options) == ("project" in options):
+        raise Failure("give exactly one of --version X.Y.Z and --project <checkout>")
+    if "version" in options and not is_triple(options["version"]):
+        raise Failure("--version must be X.Y.Z, got %r" % options["version"])
+    return options
+
+
+def pinned_version(checkout):
+    import tomllib
+
+    path = os.path.join(checkout, DEFINITIONS_DIR, PROJECT_FILE)
+    try:
+        with open(path, "rb") as handle:
+            data = tomllib.load(handle)
+    except FileNotFoundError:
+        raise Failure("%s does not exist" % path)
+    except (OSError, UnicodeDecodeError) as error:
+        raise Failure("cannot read %s: %s" % (path, error))
+    except tomllib.TOMLDecodeError as error:
+        raise Failure("%s is not valid TOML: %s" % (path, error))
+    release = data.get("release")
+    if release is None:
+        raise Failure("%s has no release pin ([release] version = \"X.Y.Z\")" % path)
+    if not isinstance(release, dict):
+        raise Failure("%s: [release] must be a table" % path)
+    version = release.get("version")
+    if version is None:
+        raise Failure("%s has no release pin ([release] version = \"X.Y.Z\")" % path)
+    if not isinstance(version, str) or not is_triple(version):
+        raise Failure(
+            "%s: release version %r must be three dot-separated numbers like \"0.4.7\"" % (path, version)
+        )
+    return version
+
+
+def is_url(source):
+    return source.startswith(("http://", "https://"))
+
+
+def fetch(source, name, target):
+    if is_url(source):
+        url = source.rstrip("/") + "/" + name
+        try:
+            with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT) as response, open(target, "wb") as out:
+                shutil.copyfileobj(response, out)
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            reason = getattr(error, "reason", None) or error
+            raise Failure("cannot download %s: %s" % (url, reason))
+    else:
+        path = os.path.join(source, name)
+        try:
+            shutil.copyfile(path, target)
+        except OSError as error:
+            raise Failure("cannot copy %s: %s" % (path, error.strerror or error))
+
+
+def expected_digest(sums_path, archive):
+    try:
+        with open(sums_path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise Failure("cannot read SHA256SUMS: %s" % error)
+    found = []
+    for line in lines:
+        match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
+        if match and match.group(2) == archive:
+            found.append(match.group(1).lower())
+    if not found:
+        raise Failure("SHA256SUMS has no line for %s" % archive)
+    if len(found) > 1:
+        raise Failure("SHA256SUMS has more than one line for %s" % archive)
+    return found[0]
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def safe_members(tar, top):
+    """The archive's members, each checked to stay inside <top>; any other member fails."""
+    members = []
+    for member in tar.getmembers():
+        name = member.name
+        while name.startswith("./"):
+            name = name[2:]
+        parts = name.rstrip("/").split("/")
+        if name.startswith("/") or ".." in parts:
+            raise Failure("archive member %r leaves the install directory" % member.name)
+        if parts[0] != top:
+            raise Failure("archive member %r is not under %s/" % (member.name, top))
+        if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+            raise Failure("archive member %r is not a file, directory or link" % member.name)
+        if member.issym() or member.islnk():
+            target = member.linkname
+            if member.issym():
+                target = posixpath.join(posixpath.dirname(name.rstrip("/")), target)
+            target = posixpath.normpath(target)
+            if posixpath.isabs(member.linkname) or not (target == top or target.startswith(top + "/")):
+                raise Failure("archive link %r points outside the install directory" % member.name)
+        members.append(member)
+    return members
+
+
+def unpack(archive, into, top):
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            members = safe_members(tar, top)
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(into, members=members, filter="data")
+            else:
+                tar.extractall(into, members=members)
+    except (tarfile.TarError, OSError, EOFError) as error:
+        raise Failure("cannot unpack %s: %s" % (os.path.basename(archive), error))
+    tree = os.path.join(into, top)
+    binary = os.path.join(tree, BINARY)
+    if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+        raise Failure("the archive has no executable %s/%s" % (top, BINARY))
+    return tree
+
+
+def lock(fd, block):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+        return True
+    except BlockingIOError:
+        return False
+
+
+def remove_stale(parent):
+    """Removes the temporary directories of earlier runs that ended without cleaning up (not locked)."""
+    for entry in os.listdir(parent):
+        path = os.path.join(parent, entry)
+        if not entry.startswith(TEMP_PREFIX) or entry == LOCK_NAME or os.path.islink(path):
+            continue
+        if not os.path.isdir(path):
+            continue
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if lock(fd, block=False):
+                shutil.rmtree(path, ignore_errors=True)
+        finally:
+            os.close(fd)
+
+
+def is_install(path):
+    return os.path.isfile(os.path.join(path, BINARY))
+
+
+def check_dest(dest):
+    if os.path.islink(dest) or (os.path.exists(dest) and not os.path.isdir(dest)):
+        raise Failure("%s exists and is not a directory" % dest)
+    if os.path.isdir(dest) and os.listdir(dest) and not is_install(dest):
+        raise Failure("refusing to replace %s: it is not empty and holds no %s" % (dest, BINARY))
+
+
+def install(options):
+    source = options["source"]
+    if not is_url(source):
+        if not os.path.isdir(source):
+            raise Failure("%s is neither an http(s) URL nor a directory" % source)
+        if not os.listdir(source):
+            raise Failure("the source directory %s is empty" % source)
+    version = options.get("version") or pinned_version(options["project"])
+    arch = platform.machine()
+    archive = "bongos-headless-%s-linux-%s.tar.gz" % (version, arch)
+    top = "bongos-headless-%s" % version
+    dest = os.path.abspath(options["dest"])
+    parent = os.path.dirname(dest)
+    check_dest(dest)
+
+    # In TMPDIR, and named so that no run ever takes it for one of its stale directories.
+    download = tempfile.mkdtemp(prefix="install-headless-download-")
+    try:
+        sums_path = os.path.join(download, "SHA256SUMS")
+        archive_path = os.path.join(download, archive)
+        fetch(source, "SHA256SUMS", sums_path)
+        expected = expected_digest(sums_path, archive)
+        fetch(source, archive, archive_path)
+        actual = sha256_of(archive_path)
+        if actual != expected:
+            raise Failure("%s does not match SHA256SUMS (got %s, expected %s)" % (archive, actual, expected))
+
+        os.makedirs(parent, exist_ok=True)
+        lock_fd = os.open(os.path.join(parent, LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o644)
+        work = None
+        work_fd = None
+        try:
+            # Under the shared lock: stale directories are removed and this run's directory is created and
+            # locked, so no run ever takes another live run's directory for a leftover.
+            lock(lock_fd, block=True)
+            try:
+                remove_stale(parent)
+                work = tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=parent)
+                work_fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
+                lock(work_fd, block=True)
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+
+            tree = unpack(archive_path, os.path.join(work, "unpack"), top)
+            os.chmod(tree, 0o755)
+
+            lock(lock_fd, block=True)
+            try:
+                check_dest(dest)
+                if os.path.isdir(dest) and os.listdir(dest):
+                    os.rename(dest, os.path.join(work, "old"))
+                os.rename(tree, dest)
+            except OSError as error:
+                raise Failure("cannot move the new tree to %s: %s" % (dest, error.strerror or error))
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            if work is not None:
+                shutil.rmtree(work, ignore_errors=True)
+            if work_fd is not None:
+                os.close(work_fd)
+            os.close(lock_fd)
+    finally:
+        shutil.rmtree(download, ignore_errors=True)
+
+    binary = os.path.join(dest, BINARY)
+    try:
+        result = subprocess.run(
+            [binary, "--version"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=VERSION_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Failure("installed to %s, but %s --version failed: %s" % (dest, binary, error))
+    first = (result.stdout.decode("utf-8", "replace").splitlines() or [""])[0]
+    if result.returncode != 0 or not first:
+        raise Failure("installed to %s, but %s --version exited %d" % (dest, binary, result.returncode))
+    print(first)
+    print("APP_DIR=%s" % dest)
+
+
+def main(argv):
+    try:
+        install(parse_args(argv))
+    except Failure as error:
+        print("%s: %s" % (PROG, error), file=sys.stderr)
+        return 1
+    except OSError as error:
+        print("%s: %s" % (PROG, error), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("%s: interrupted" % PROG, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
