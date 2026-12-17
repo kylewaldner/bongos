@@ -12,5 +12,17 @@ workspace = true
 path = "src/bongos_hosted_model.rs"
 doctest = false
 
+[features]
+# Fixtures of the plan's tests (`plan::fixtures`) for the tests of other crates.
+test-support = ["dep:toml"]
+
 [dependencies]
+bongos_lanes_model.workspace = true
+bongos_project_profile_model.workspace = true
+bongos_project_repo_model.workspace = true
+bongos_work_model.workspace = true
+toml = { workspace = true, optional = true }
 toml_edit.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

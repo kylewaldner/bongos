@@ -1735,7 +1735,13 @@ impl Dispatcher {
             self.recover_claim(lane.clone(), remote.clone(), true, cx);
             return Ok(());
         }
-        let runs_on = remote.as_ref().map(|remote| remote.engine.to_string());
+        let runs_on = remote.as_ref().map(|remote| {
+            crate::engine_scope::runs_on_label(
+                &self.0.table.borrow(),
+                &lane.kind,
+                &remote.engine.to_string(),
+            )
+        });
         let extensions = PickExtensions::extensions(cx);
         for _ in 0..MAX_RESTARTS {
             let master = self.0.verified.borrow().clone();
@@ -2315,11 +2321,16 @@ impl Dispatcher {
             .is_ok_and(|state| !self.lanes_hold(&state).iter().any(|(_, by)| by == &lane));
         self.0.claims.borrow_mut().insert(lane.clone());
         let waiter = self.parts().host.claim_waiter(cx);
+        let runs_on = crate::engine_scope::runs_on_label(
+            &self.0.table.borrow(),
+            &lane.kind,
+            &remote.engine.to_string(),
+        );
         let request = ClaimRequest {
             engine: remote.engine.clone(),
             lane,
             candidates,
-            runs_on: Some(remote.engine.to_string()),
+            runs_on: Some(runs_on),
             replaces_previous,
             at: unix_now(self.parts().host.as_ref()),
         };
