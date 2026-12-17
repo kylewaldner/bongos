@@ -380,7 +380,7 @@ async fn a_won_swap_whose_cache_write_was_lost_is_recovered_and_adopted(_cx: &mu
     // The engine crashed here: the store never got the owner record.
     let cache = LanesState::default();
 
-    let held = recover(remote.as_ref(), &engine(), &build(1))
+    let held = recover(remote.as_ref(), &engine(), &build(1), None, None)
         .await
         .unwrap();
     assert_eq!(held, Some(task("t1")));
@@ -403,7 +403,7 @@ async fn a_won_swap_whose_cache_write_was_lost_is_recovered_and_adopted(_cx: &mu
 
     // Another lane recovers nothing, and a cache that knows the task is never overwritten.
     assert_eq!(
-        recover(remote.as_ref(), &engine(), &build(2))
+        recover(remote.as_ref(), &engine(), &build(2), None, None)
             .await
             .unwrap(),
         None
@@ -2403,11 +2403,11 @@ async fn the_same_lane_name_on_two_engines_is_two_lanes(_cx: &mut TestAppContext
         task("t2")
     );
     assert_eq!(
-        recover(remote.as_ref(), &engine(), &build(1)).await,
+        recover(remote.as_ref(), &engine(), &build(1), None, None).await,
         Ok(Some(task("t1")))
     );
     assert_eq!(
-        recover(remote.as_ref(), &other_engine(), &build(1)).await,
+        recover(remote.as_ref(), &other_engine(), &build(1), None, None).await,
         Ok(Some(task("t2")))
     );
 
@@ -2640,7 +2640,7 @@ async fn a_release_writes_the_seams_note_in_one_swap_and_a_success_clears_it(
     assert_eq!(record.kept(), None);
     assert!(lane_claim(&remote, &runner_engine(), &build(1)).is_none());
     assert_eq!(
-        recover(remote.as_ref(), &runner_engine(), &build(1)).await,
+        recover(remote.as_ref(), &runner_engine(), &build(1), None, None).await,
         Ok(None)
     );
     assert_eq!(
@@ -2668,6 +2668,89 @@ async fn a_release_writes_the_seams_note_in_one_swap_and_a_success_clears_it(
     );
     let record = task_claim(&remote, "t2").unwrap();
     assert_eq!((record.kept(), record.note), (Some(prepared), None));
+}
+
+#[gpui::test]
+async fn a_release_that_writes_no_task_ref_forgets_the_note(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    let note = hosted_note(1, "tree-a");
+
+    // No record at all: the release gives up, and the note goes with it.
+    ClaimNotes::set(&runner_engine(), &task("t1"), note.clone());
+    assert_eq!(
+        release_from(&remote, &runner_engine(), 1, "t1", None).await,
+        Ok(false)
+    );
+    assert_eq!(ClaimNotes::note(&runner_engine(), &task("t1")), None);
+
+    // The record names another engine: it is left alone, and the note is forgotten.
+    claim_on(&remote, &request_of(&other_engine(), 1, &["t2"])).await;
+    ClaimNotes::set(&runner_engine(), &task("t2"), note.clone());
+    assert_eq!(
+        release_from(&remote, &runner_engine(), 1, "t2", None).await,
+        Ok(false)
+    );
+    assert_eq!(ClaimNotes::note(&runner_engine(), &task("t2")), None);
+    let record = task_claim(&remote, "t2").unwrap();
+    assert_eq!(record.note, None);
+    assert!(record.owned_by(&other_engine(), &build(1)));
+}
+
+#[gpui::test]
+async fn a_hosted_engine_recovers_only_the_claim_its_own_run_took(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &hosted(1, &["t1"], "r1")).await;
+    let label = Some("hosted-linux");
+
+    // Another run of the same engine and lane leaves the claim to the run that took it.
+    assert_eq!(
+        recover(
+            remote.as_ref(),
+            &runner_engine(),
+            &build(1),
+            label,
+            Some(&hosted_run("r2"))
+        )
+        .await,
+        Ok(None)
+    );
+    // The run that took it recovers it.
+    assert_eq!(
+        recover(
+            remote.as_ref(),
+            &runner_engine(),
+            &build(1),
+            label,
+            Some(&hosted_run("r1"))
+        )
+        .await,
+        Ok(Some(task("t1")))
+    );
+    // A hosted engine with no run identity recovers it, as it adopts it.
+    assert_eq!(
+        recover(remote.as_ref(), &runner_engine(), &build(1), label, None).await,
+        Ok(Some(task("t1")))
+    );
+
+    // A PC (no runner label) recovers its own claim whatever run it names.
+    claim_on(&remote, &request(2, &["t2"])).await;
+    assert_eq!(
+        recover(
+            remote.as_ref(),
+            &engine(),
+            &build(2),
+            None,
+            Some(&hosted_run("r2"))
+        )
+        .await,
+        Ok(Some(task("t2")))
+    );
+    assert_eq!(
+        recover(remote.as_ref(), &engine(), &build(2), None, None).await,
+        Ok(Some(task("t2")))
+    );
 }
 
 #[gpui::test]

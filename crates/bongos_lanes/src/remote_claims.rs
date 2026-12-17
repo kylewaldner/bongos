@@ -310,6 +310,16 @@ impl Drop for ClaimNotesScope {
     }
 }
 
+/// Whether an engine with `runner` (its runner label, `None` on a person's PC) and `run` (the
+/// hosted run it works in) adopts `claim`, which it owns, as its own: always, but on a hosted
+/// engine with a run identity only when that run took it.
+fn adopts(runner: Option<&str>, run: Option<&HostedRun>, claim: &TaskClaim) -> bool {
+    match run {
+        Some(run) if runner.is_some() => claim.run.as_ref() == Some(run),
+        _ => true,
+    }
+}
+
 /// The body of a lane ref: the task the lane holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaneClaim {
@@ -361,10 +371,7 @@ impl ClaimRequest {
     /// Whether this lane adopts `claim`, which it owns, as its own: always, but on a hosted
     /// engine with a run identity only when that run took it.
     fn adopts(&self, claim: &TaskClaim) -> bool {
-        match &self.run {
-            Some(run) if self.hosted() => claim.run.as_ref() == Some(run),
-            _ => true,
-        }
+        adopts(self.runner.as_deref(), self.run.as_ref(), claim)
     }
 
     /// The note a take-over by this lane keeps from `claim`: a hosted lane keeps it, a
@@ -980,11 +987,14 @@ pub fn every_candidate_held(texts: &[String]) -> WaitReason {
 
 /// The task the remote says `lane` of `engine` holds: its lane ref names the task and the
 /// task's ref names the lane. `None` when the lane holds nothing (or the two disagree, which
-/// is not this lane's to repair).
+/// is not this lane's to repair). A hosted engine (`runner` set) with a `run` identity recovers
+/// only a claim its own run took, as [`claim`] adopts one: another run's claim is that run's.
 pub async fn recover(
     state: &dyn SharedState,
     engine: &EngineId,
     lane: &LaneId,
+    runner: Option<&str>,
+    run: Option<&HostedRun>,
 ) -> Result<Option<TaskId>, StateError> {
     let own = lane_key(engine, lane);
     let read = state
@@ -1008,7 +1018,7 @@ pub async fn recover(
         .get(&key)
         .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok());
     Ok(owner
-        .is_some_and(|owner| owner.owned_by(engine, lane))
+        .is_some_and(|owner| owner.owned_by(engine, lane) && adopts(runner, run, &owner))
         .then_some(held.task))
 }
 
@@ -1057,7 +1067,8 @@ pub fn adopted_owner(
 /// its owner cleared and its state and prepared commit written, so another engine takes the work
 /// over; without, it is deleted. The note [`ClaimNotes`] holds for `engine` and `task` is written
 /// on the released record in the same swap (which then stays even with nothing kept) and
-/// forgotten once written; with no note set, any note the record held is cleared. A ref that
+/// forgotten once the release ends, written or not (an error keeps it); with no note set, any
+/// note the record held is cleared. A ref that
 /// names someone else is left alone. A lost swap reads again ([`swap_with_retry`]). Answers
 /// whether a ref was written; an error (the remote cannot be reached, or contention) leaves both
 /// refs as they were.
@@ -1126,15 +1137,13 @@ pub async fn release(
         waiter,
     )
     .await?;
-    let SwapOutcome::Written(swapped) = outcome else {
-        return Ok(false);
-    };
-    if let Some(note) = &note
-        && swapped.versions.iter().any(|(key, _)| key == &task_ref)
-    {
+    // A release that ended is the note's last chance: it was written, or the task's ref no
+    // longer names the lane (another owns it, or it is gone) and no later release of this claim
+    // writes it. Either way it is forgotten; an error keeps it for the release tried again.
+    if let Some(note) = &note {
         ClaimNotes::written(engine, task, note);
     }
-    Ok(true)
+    Ok(matches!(outcome, SwapOutcome::Written(_)))
 }
 
 /// A read error as a [`StateError`]; any error that is not one is an unreachable remote.

@@ -2190,10 +2190,18 @@ impl Dispatcher {
     /// claim unless a lane holds the task.
     fn recover_claim(&self, lane: LaneId, remote: RemoteClaims, of_store: bool, cx: &mut App) {
         self.0.claims.borrow_mut().insert(lane.clone());
+        let runner = crate::engine_scope::EngineScope::current(cx).runner;
+        let run = bongos_hosted_model::note::HostedRun::from_env();
         let weak = self.downgrade();
         cx.spawn(async move |cx| {
-            let found =
-                crate::remote_claims::recover(remote.state.as_ref(), &remote.engine, &lane).await;
+            let found = crate::remote_claims::recover(
+                remote.state.as_ref(),
+                &remote.engine,
+                &lane,
+                runner.as_deref(),
+                run.as_ref(),
+            )
+            .await;
             let Some(inner) = weak.upgrade() else {
                 return;
             };
