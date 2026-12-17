@@ -160,7 +160,13 @@ mod tests {
 
     #[test]
     fn release_version_rule_table() {
-        for ok in [None, Some(""), Some("0.4.7"), Some("10.20.300")] {
+        for ok in [
+            None,
+            Some(""),
+            Some("0.4.7"),
+            Some("10.20.300"),
+            Some("0.0.0"),
+        ] {
             assert_eq!(check_release_version(ok), Ok(()), "{ok:?}");
         }
         for bad in [
@@ -172,6 +178,10 @@ mod tests {
             "0..1",
             " 0.4.7",
             "-1.0.0",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "00.0.0",
         ] {
             assert_eq!(
                 check_release_version(Some(bad)),
