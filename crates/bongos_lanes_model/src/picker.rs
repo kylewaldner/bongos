@@ -125,6 +125,25 @@ pub struct PickOptions {
     /// with who holds it, or why it cannot be claimed): a free lane does not take them. Empty
     /// under a local authority.
     pub claimed_elsewhere: BTreeMap<TaskId, WaitReason>,
+    /// The preferences for hosted lanes, judged from one fresh read; `None` changes nothing.
+    pub hosted: Option<HostedPick>,
+}
+
+/// The engine id prefix of a hosted engine.
+pub const HOSTED_ENGINE_PREFIX: &str = "hosted-";
+
+/// What the pick prefers for hosted lanes. Both are preferences judged from one fresh read of the
+/// remote claims, not guarantees.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedPick {
+    /// Whether two hosted lanes may work under one top-level task. When off, a task under a
+    /// top-level task that another `hosted-` engine holds is passed over.
+    pub two_lanes: bool,
+    /// Whether a hosted kind may run ahead. When off, a hosted kind's `ahead` is treated as
+    /// absent.
+    pub stacking: bool,
+    /// The holder's engine id of each remotely claimed task.
+    pub holders: BTreeMap<TaskId, String>,
 }
 
 /// A change to an owner record that an assignment implies. The pick stays pure; the
@@ -883,8 +902,15 @@ impl<'a> Picker<'a> {
     /// rule reads and the ahead count.
     fn lane_context(&self, state: &LanesState, lane: &LaneId) -> LaneContext<'a> {
         let kind = self.table.kinds.iter().find(|kind| kind.name == lane.kind);
+        let no_stacking = self
+            .opts
+            .hosted
+            .as_ref()
+            .is_some_and(|hosted| !hosted.stacking)
+            && kind.is_some_and(LaneKind::is_hosted);
         let ahead_cap = kind
             .and_then(|kind| kind.ahead.as_ref())
+            .filter(|_| !no_stacking)
             .map(|ahead| ahead.cap);
         let areas = kind.is_some_and(|kind| kind.areas) && ahead_cap.is_none();
         let units = if areas {
@@ -1024,6 +1050,9 @@ impl<'a> Picker<'a> {
         {
             return Err(reason.clone());
         }
+        if !owned && let Some(reason) = self.hosted_holder(leaf) {
+            return Err(reason);
+        }
         self.check_bound(leaf, owned)?;
         let path = self.graph.path(&leaf.id);
         for step in path.iter().rev() {
@@ -1089,6 +1118,23 @@ impl<'a> Picker<'a> {
             refresh: matched.staleness.filter(|_| refresh_first),
             exemptions,
         })
+    }
+
+    /// With `two_lanes` off, why a free lane passes over `leaf`: another hosted engine holds its
+    /// top-level task.
+    fn hosted_holder(&self, leaf: &PickTask) -> Option<WaitReason> {
+        let hosted = self
+            .opts
+            .hosted
+            .as_ref()
+            .filter(|hosted| !hosted.two_lanes)?;
+        let top = self.graph.top_level_of(&leaf.id);
+        let holder = hosted.holders.get(&top)?;
+        holder
+            .starts_with(HOSTED_ENGINE_PREFIX)
+            .then(|| WaitReason::Held {
+                reason: format!("{top} is held by hosted engine {holder}"),
+            })
     }
 
     /// Rule 5's strict rule: every edge target of the leaf's top-level task is finished, not

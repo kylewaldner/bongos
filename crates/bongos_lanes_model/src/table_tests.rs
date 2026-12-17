@@ -452,3 +452,56 @@ fn an_unknown_or_wrongly_typed_location_is_an_error() {
     let error = parse("schema = 1\n[locations]\nworktree_root = 3\n").unwrap_err();
     assert_eq!(error.line, 3, "{error}");
 }
+
+#[test]
+fn a_runner_key_makes_a_kind_hosted() {
+    let table = parse("schema = 1\n[[kind]]\nname = \"ci\"\nrunner = \"gh-linux_1.x\"\n").unwrap();
+    let kind = &table.kinds[0];
+    assert!(kind.is_hosted());
+    let runner = kind.runner.as_ref().unwrap();
+    assert_eq!((runner.line, runner.value.as_str()), (4, "gh-linux_1.x"));
+    assert!(problems("schema = 1\n[[kind]]\nname = \"ci\"\nrunner = \"gh\"\n").is_empty());
+    assert!(!parse(EXAMPLE).unwrap().kinds[0].is_hosted());
+}
+
+#[test]
+fn a_runner_label_must_be_a_valid_label() {
+    let long = "x".repeat(65);
+    for label in ["", "has space", "a/b", long.as_str()] {
+        let text = format!("schema = 1\n[[kind]]\nname = \"ci\"\nrunner = \"{label}\"\n");
+        assert_one(&text, 4, "runner");
+    }
+}
+
+#[test]
+fn the_implicit_kind_is_not_hosted() {
+    let table = LaneTable::implicit();
+    assert!(table.kinds[0].runner.is_none());
+    assert!(!table.kinds[0].is_hosted());
+}
+
+#[test]
+fn a_hosted_kind_that_sets_count_is_warned_not_refused() {
+    let text = "schema = 1\n[[kind]]\nname = \"ci\"\nrunner = \"gh\"\ncount = 3\n";
+    let table = parse(text).unwrap();
+    assert!(validate_lane_table(&table, &ctx()).is_empty());
+    let warnings = crate::lane_table_warnings(&table);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].line, 5);
+    assert!(warnings[0].message.contains("count"), "{warnings:?}");
+
+    let without = "schema = 1\n[[kind]]\nname = \"ci\"\nrunner = \"gh\"\n";
+    assert!(crate::lane_table_warnings(&parse(without).unwrap()).is_empty());
+    let plain = "schema = 1\n[[kind]]\nname = \"ci\"\ncount = 3\n";
+    assert!(crate::lane_table_warnings(&parse(plain).unwrap()).is_empty());
+}
+
+#[test]
+fn a_hosted_kind_cannot_bind_a_persistent_tree() {
+    let hosted = "schema = 1\n[[kind]]\nname = \"ci\"\nrunner = \"gh\"\n[kind.binding]\ntrees = [{ repo = \"app\", mode = \"persistent\" }]\n";
+    assert_one(hosted, 6, "persistent");
+    let fresh = hosted.replace("persistent", "fresh");
+    assert!(problems(&fresh).is_empty());
+    let local = hosted.replace("runner = \"gh\"\n", "");
+    assert!(problems(&local).is_empty());
+}
