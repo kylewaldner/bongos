@@ -31,6 +31,9 @@ pub struct RepoAccess {
 pub struct GitCredential {
     pub url: String,
     pub helper: String,
+    /// Whether the node's repository configures `remote.origin.url` itself, so the node's
+    /// configuration must reset that list before naming the declared URL.
+    pub origin_configured: bool,
 }
 
 static DECLARED: RwLock<Vec<RepoAccess>> = RwLock::new(Vec::new());
@@ -94,15 +97,20 @@ pub fn git_credential(
     Some(GitCredential {
         url: access.url.clone(),
         helper,
+        origin_configured: false,
     })
 }
 
-/// Adds `credential` to the configuration git reads from `env`: `remote.origin.url` (an empty
-/// value first, which resets the worktree's own list on git 2.46 and later, as the key holds many
-/// values), `remote.origin.pushurl` (which decides where a push goes even on a git that ignores
-/// the reset), then the credential helpers reset and this one, so git asks it alone.
+/// Adds `credential` to the configuration git reads from `env`: `remote.origin.url` (after an
+/// empty value when the repository configures its own, which resets that list on git 2.46 and
+/// later, as the key holds many values; with no own value the empty one is left out, since an
+/// older git would take it as a URL), `remote.origin.pushurl` (which decides where a push goes
+/// even on a git that ignores the reset), then the credential helpers reset and this one, so git
+/// asks it alone.
 pub fn add_credential_config(env: &mut BTreeMap<String, String>, credential: &GitCredential) {
-    add_git_config(env, "remote.origin.url", "");
+    if credential.origin_configured {
+        add_git_config(env, "remote.origin.url", "");
+    }
     add_git_config(env, "remote.origin.url", &credential.url);
     add_git_config(env, "remote.origin.pushurl", &credential.url);
     add_git_config(env, "credential.helper", "");
@@ -110,15 +118,21 @@ pub fn add_credential_config(env: &mut BTreeMap<String, String>, credential: &Gi
 }
 
 /// The credential of a node of a run with `repositories` and `edits`, from the declared
-/// repositories, with the engine's own executable answering git.
+/// repositories, with the engine's own executable answering git. `origin_configured` tells
+/// whether the task repository configures `remote.origin.url` itself.
 pub fn credential_for(
     repositories: &[String],
     edits: &[EnvEdit],
     remote: &dyn Fn() -> Option<String>,
+    origin_configured: &dyn Fn() -> bool,
 ) -> Option<GitCredential> {
     let access = task_access(&declared(), repositories, remote)?;
     let headless = std::env::current_exe().ok()?;
-    git_credential(&access, edits, &headless)
+    let credential = git_credential(&access, edits, &headless)?;
+    Some(GitCredential {
+        origin_configured: origin_configured(),
+        ..credential
+    })
 }
 
 /// Gives a `gh` pass the task repository's token as `GH_TOKEN`, in place of the ones the writer's

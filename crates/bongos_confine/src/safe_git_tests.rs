@@ -1183,6 +1183,18 @@ fn token_variable_refuses_a_name_that_could_redirect_git() {
         "HOME",
         "GNUPGHOME",
         "TMPDIR",
+        "HTTPS_PROXY",
+        "SSL_CERT_FILE",
+        "BASH_ENV",
+        "PAGER",
+        "EDITOR",
+        "GIT_ASKPASS",
+        "GIT_TOKEN",
+        "LD_SECRET",
+        "DYLD_KEY",
+        "repo_token",
+        "_TOKEN",
+        "TOKEN",
     ] {
         let git = fixture
             .safe_git(&tree.join(".git"), &tree)
@@ -1193,5 +1205,28 @@ fn token_variable_refuses_a_name_that_could_redirect_git() {
                 .contains("refusing the token variable name"),
             "{name:?}"
         );
+    }
+}
+
+#[test]
+fn token_variable_accepts_a_name_that_looks_like_a_token() {
+    let fixture = Fixture::new();
+    let tree = fixture.dir("token-names-accepted");
+    fixture.git(&tree, &["init", "-q"]);
+    for name in [
+        "HOSTED_REPO_TOKEN",
+        "DEPLOY_KEY",
+        "APP_SECRET",
+        "REPO_PAT",
+        "A1_TOKEN",
+        "BONGOS_TEST",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GITLAB_TOKEN",
+    ] {
+        let git = fixture
+            .safe_git(&tree.join(".git"), &tree)
+            .token_variable(name, "value");
+        fixture.run_safe(&git, &["status"]);
     }
 }

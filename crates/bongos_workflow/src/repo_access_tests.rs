@@ -141,33 +141,54 @@ fn the_git_config_names_the_declared_url_and_the_helper_with_the_bound_variable(
         "!'/opt/bongos/bongos-headless' --git-credential 'REPO_PAT'"
     );
 
-    let mut env = BTreeMap::from([
-        ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
-        ("GIT_CONFIG_KEY_0".to_string(), "core.x".to_string()),
-        ("GIT_CONFIG_VALUE_0".to_string(), "y".to_string()),
-    ]);
-    add_credential_config(&mut env, &credential);
-    assert_eq!(env["GIT_CONFIG_COUNT"], "6");
-    let entries: Vec<(&str, &str)> = (1..6)
-        .map(|n| {
-            (
-                env[&format!("GIT_CONFIG_KEY_{n}")].as_str(),
-                env[&format!("GIT_CONFIG_VALUE_{n}")].as_str(),
-            )
-        })
-        .collect();
+    assert!(!credential.origin_configured);
+
+    let config = |credential: &GitCredential| {
+        let mut env = BTreeMap::from([
+            ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "core.x".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "y".to_string()),
+        ]);
+        add_credential_config(&mut env, credential);
+        // The token's value is in no entry, only the variable's name.
+        assert!(!env.values().any(|value| value == "value"));
+        let count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+        (1..count)
+            .map(|n| {
+                (
+                    env[&format!("GIT_CONFIG_KEY_{n}")].clone(),
+                    env[&format!("GIT_CONFIG_VALUE_{n}")].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let entry = |key: &str, value: &str| (key.to_string(), value.to_string());
+
+    // A repository with no `origin` of its own gets no empty reset entry.
     assert_eq!(
-        entries,
+        config(&credential),
         [
-            ("remote.origin.url", ""),
-            ("remote.origin.url", "https://example.test/app.git"),
-            ("remote.origin.pushurl", "https://example.test/app.git"),
-            ("credential.helper", ""),
-            ("credential.helper", credential.helper.as_str()),
+            entry("remote.origin.url", "https://example.test/app.git"),
+            entry("remote.origin.pushurl", "https://example.test/app.git"),
+            entry("credential.helper", ""),
+            entry("credential.helper", &credential.helper),
         ]
     );
-    // The token's value is in no entry, only the variable's name.
-    assert!(!env.values().any(|value| value == "value"));
+
+    let configured = GitCredential {
+        origin_configured: true,
+        ..credential.clone()
+    };
+    assert_eq!(
+        config(&configured),
+        [
+            entry("remote.origin.url", ""),
+            entry("remote.origin.url", "https://example.test/app.git"),
+            entry("remote.origin.pushurl", "https://example.test/app.git"),
+            entry("credential.helper", ""),
+            entry("credential.helper", &credential.helper),
+        ]
+    );
 }
 
 #[test]
@@ -231,18 +252,69 @@ fn a_push_from_the_node_reaches_only_the_declared_url() {
     let credential = GitCredential {
         url: declared.to_str().unwrap().to_string(),
         helper: String::new(),
+        origin_configured: true,
     };
     add_credential_config(&mut env, &credential);
+    assert_eq!(origin_url(&tree, &env), credential.url);
     run_git(&tree, &env, &["push", "-q", "origin", "main"]);
 
-    let has_main = |bare: &Path| {
-        let output = std::process::Command::new("git")
-            .args(["rev-parse", "--verify", "-q", "refs/heads/main"])
-            .current_dir(bare)
-            .output()
-            .unwrap();
-        output.status.success()
-    };
     assert!(has_main(&declared));
     assert!(!has_main(&local));
+}
+
+#[test]
+fn a_node_in_a_repository_with_no_origin_fetches_and_pushes_the_declared_url() {
+    let root = tempfile::tempdir().unwrap();
+    let none = BTreeMap::new();
+    let declared = root.path().join("declared.git");
+    std::fs::create_dir(&declared).unwrap();
+    run_git(&declared, &none, &["init", "-q", "--bare"]);
+    let tree = root.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    run_git(&tree, &none, &["init", "-q", "-b", "main"]);
+    run_git(
+        &tree,
+        &none,
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+    );
+
+    let mut env = BTreeMap::new();
+    let credential = GitCredential {
+        url: declared.to_str().unwrap().to_string(),
+        helper: String::new(),
+        origin_configured: false,
+    };
+    add_credential_config(&mut env, &credential);
+    // `git remote get-url` knows only remotes of the repository's own files, so ask the URL git
+    // resolves for `origin` and the whole list of its values.
+    let output = run_git(&tree, &env, &["ls-remote", "--get-url", "origin"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        credential.url
+    );
+    let output = run_git(&tree, &env, &["config", "--get-all", "remote.origin.url"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        credential.url
+    );
+    run_git(&tree, &env, &["push", "-q", "origin", "main"]);
+    run_git(&tree, &env, &["fetch", "-q", "origin", "main"]);
+    assert!(has_main(&declared));
+}
+
+/// `git remote get-url origin` in `dir` with the node's environment `env`.
+fn origin_url(dir: &Path, env: &BTreeMap<String, String>) -> String {
+    let output = run_git(dir, env, &["remote", "get-url", "origin"]);
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[allow(clippy::disallowed_methods)]
+fn has_main(bare: &Path) -> bool {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "-q", "refs/heads/main"])
+        .current_dir(bare)
+        .output()
+        .unwrap()
+        .status
+        .success()
 }

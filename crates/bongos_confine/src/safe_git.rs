@@ -296,8 +296,10 @@ impl SafeGit {
     /// Sets the secret environment variable `name` to `value` for the command itself only (not
     /// the configuration listing a job tree's command runs first), so a credential helper git
     /// starts can read it. The value goes into no argument, file or `Debug` output. The name
-    /// must be a plain variable name that neither starts with `GIT_` nor is `PATH`, so it cannot
-    /// redirect git; a command is refused otherwise.
+    /// must look like a token's, so it cannot change what git or a program it starts does: of the
+    /// form `[A-Z][A-Z0-9_]*`, ending in `_TOKEN`, `_KEY`, `_SECRET` or `_PAT`, starting with
+    /// `BONGOS_`, or one of `GH_TOKEN`, `GITHUB_TOKEN` and `GITLAB_TOKEN`, and not starting with
+    /// `GIT_`, `LD_` or `DYLD_`. A command with any other name is refused.
     pub fn token_variable(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         self.token = Some(TokenVariable {
             name: name.as_ref().to_owned(),
@@ -775,24 +777,31 @@ fn check_job_tree_args<S: AsRef<OsStr>>(args: &[S]) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a token variable name that is not a plain variable name (ASCII letters, digits and
-/// `_`, not starting with a digit), starts with `GIT_`, `LD_`, `DYLD_`, `XDG_`, `SSH_` or `GPG`,
-/// or is `PATH`, `HOME`, `GNUPGHOME` or `TMPDIR`.
+/// Accepts only a token variable name of the form `[A-Z][A-Z0-9_]*` that ends in `_TOKEN`,
+/// `_KEY`, `_SECRET` or `_PAT`, starts with `BONGOS_`, or is `GH_TOKEN`, `GITHUB_TOKEN` or
+/// `GITLAB_TOKEN`, and does not start with `GIT_`, `LD_` or `DYLD_`. Any other name could be one
+/// a program reads for its behavior (a proxy, a certificate file, a shell startup file, a pager).
 fn check_token_name(name: &OsStr) -> Result<()> {
-    let plain = name.to_str().is_some_and(|name| {
-        name.chars()
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-            && name
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || character == '_')
-    });
     let text = name.to_string_lossy();
-    let reserved_prefix = ["GIT_", "LD_", "DYLD_", "XDG_", "SSH_", "GPG"]
-        .iter()
-        .any(|prefix| text.starts_with(prefix));
-    let reserved_name = ["PATH", "HOME", "GNUPGHOME", "TMPDIR"].contains(&&*text);
-    if !plain || reserved_prefix || reserved_name {
+    let accepted = name.to_str().is_some_and(|name| {
+        let plain = name
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_uppercase())
+            && name.chars().all(|character| {
+                character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
+            });
+        let token_like = ["_TOKEN", "_KEY", "_SECRET", "_PAT"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+            || name.starts_with("BONGOS_")
+            || ["GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN"].contains(&name);
+        let reserved = ["GIT_", "LD_", "DYLD_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+        plain && token_like && !reserved
+    });
+    if !accepted {
         bail!("refusing the token variable name {text:?}");
     }
     Ok(())
