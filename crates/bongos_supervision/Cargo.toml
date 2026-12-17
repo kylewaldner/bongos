@@ -30,7 +30,8 @@ bongos_unattended.workspace = true
 bongos_unattended_model.workspace = true
 bongos_wait_graph.workspace = true
 bongos_wait_graph_model.workspace = true
-bongos_work.workspace = true
+# The UI-free half of work: the headless binary links this crate (script/bongos/headless-excluded-crates).
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }
 bongos_work_model.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
@@ -50,7 +51,7 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
-bongos_work = { workspace = true, features = ["test-support"] }
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine", features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }

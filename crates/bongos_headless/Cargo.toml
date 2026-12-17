@@ -16,4 +16,16 @@ name = "bongos-headless"
 path = "src/main.rs"
 
 [dependencies]
+askpass.workspace = true
+bongos_approvals.workspace = true
+bongos_confine.workspace = true
+bongos_engine_cli.workspace = true
+bongos_engine_start.workspace = true
+bongos_server_model.workspace = true
+bongos_unattended_model.workspace = true
 bongos_version.workspace = true
+paths.workspace = true
+sandbox.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
