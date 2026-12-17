@@ -1,114 +1,405 @@
-//! `bongos-headless`: bongos without a display. Only `--version` works so far; every other
-//! invocation says the command is not available yet.
+//! `bongos-headless`: bongos without a display. It runs the engine's commands and nothing that
+//! needs a window:
+//!
+//! - the lanes' words (`lanes`, `run`, `host` and the others in [`WORDS`]), one code path through
+//!   `bongos_engine_cli`, which starts this same executable as the engine host when it needs one;
+//! - `--engine-host <project id>` (with `--probe` or `--read <mode> ...`) and
+//!   `--engine-host --checkout <path>`, the engine host itself;
+//! - `--version`.
+//!
+//! The re-entry modes an agent, a hook or another bongos starts this executable in are decided
+//! from the command line first, as the app does (`bongos_engine_start::reentry`). Anything else
+//! prints the usage and exits 2.
 
 use std::io::Write as _;
-use std::process::ExitCode;
+use std::path::PathBuf;
+use std::process::{self, ExitCode};
 
-/// What one invocation prints and the code it exits with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Outcome {
-    stdout: String,
-    stderr: String,
-    code: u8,
-}
+use bongos_engine_cli::lanes_cli::WORDS;
+use bongos_engine_start::reentry::{self, EngineHostRequest, Reentry};
 
 const PROGRAM: &str = "bongos-headless";
 
-/// Exit code for an invocation that names nothing this build can do yet.
-const NOT_AVAILABLE: u8 = 2;
+/// Exit code for a command line this program does not take.
+const USAGE_EXIT: u8 = 2;
+
+/// What the engine host started from the command line does once it is up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HostMode {
+    Host,
+    Probe,
+    Read(Vec<String>),
+}
+
+/// What one invocation does, decided from its arguments alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Action {
+    /// Print the version line and exit 0.
+    Version,
+    /// Run the engine host of a project.
+    EngineHost { project_id: String, mode: HostMode },
+    /// Run the engine host of the project in a checkout.
+    EngineHostCheckout(PathBuf),
+    /// Run one of the lanes' words with these arguments (the word first).
+    Words(Vec<String>),
+    /// Print this text on stderr and exit 2.
+    Usage(String),
+}
+
+/// An invocation's action and the `--user-data-dir` it gave, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Decision {
+    user_data_dir: Option<String>,
+    action: Action,
+}
+
+impl Decision {
+    fn of(action: Action) -> Self {
+        Self {
+            user_data_dir: None,
+            action,
+        }
+    }
+}
 
 /// Decides what an invocation does from its arguments (without the program name).
-fn dispatch(args: &[String]) -> Outcome {
-    match args {
-        [only] if only == "--version" => Outcome {
-            stdout: format!("{}\n", bongos_version::version_line(PROGRAM)),
-            stderr: String::new(),
-            code: 0,
-        },
-        [] => not_available("no command given"),
-        [first, ..] => not_available(&format!("`{}`", args_text(first, args.len()))),
+fn dispatch(args: &[String]) -> Decision {
+    if let [only] = args
+        && only == "--version"
+    {
+        return Decision::of(Action::Version);
+    }
+    let argv: Vec<String> = std::iter::once(PROGRAM.to_string())
+        .chain(args.iter().cloned())
+        .collect();
+    match reentry::classify(&argv) {
+        Some(Reentry::EngineHost(request)) => return engine_host(request),
+        Some(Reentry::Usage(message)) => {
+            return Decision::of(Action::Usage(usage(&format!("error: {message}"))));
+        }
+        _ => {}
+    }
+    match args.first() {
+        Some(first) if WORDS.contains(&first.as_str()) => {
+            Decision::of(Action::Words(args.to_vec()))
+        }
+        Some(first) => Decision::of(Action::Usage(usage(&format!(
+            "{PROGRAM}: unknown command `{first}`"
+        )))),
+        None => Decision::of(Action::Usage(usage(&format!(
+            "{PROGRAM}: no command given"
+        )))),
     }
 }
 
-fn args_text(first: &str, count: usize) -> String {
-    if count > 1 {
-        format!("{first} ...")
-    } else {
-        first.to_string()
+fn engine_host(request: EngineHostRequest) -> Decision {
+    let action = match (request.project_id, request.checkout) {
+        (None, Some(checkout)) => Action::EngineHostCheckout(checkout),
+        (Some(project_id), None) => {
+            let mode = match request.read {
+                Some(words) => HostMode::Read(words),
+                None if request.probe => HostMode::Probe,
+                None => HostMode::Host,
+            };
+            Action::EngineHost { project_id, mode }
+        }
+        (Some(_), Some(_)) => Action::Usage(usage(&format!(
+            "{PROGRAM} engine host: give a project id or --checkout, not both"
+        ))),
+        (None, None) => Action::Usage(usage(&format!(
+            "{PROGRAM} engine host: --engine-host needs a project id or --checkout"
+        ))),
+    };
+    Decision {
+        user_data_dir: request.user_data_dir,
+        action,
     }
 }
 
-fn not_available(what: &str) -> Outcome {
-    Outcome {
-        stdout: String::new(),
-        stderr: format!(
-            "{PROGRAM}: {what}: this command is not available yet; only --version works\n"
-        ),
-        code: NOT_AVAILABLE,
-    }
+/// The usage text after the line that says what was wrong; the words come from [`WORDS`].
+fn usage(problem: &str) -> String {
+    format!(
+        "{problem}\n\
+         usage: {PROGRAM} <word> [arguments...]\n\
+         \x20      {PROGRAM} --engine-host <project id> [--probe | --read <mode> [arguments...]]\n\
+         \x20      {PROGRAM} --engine-host --checkout <path>\n\
+         \x20      {PROGRAM} --version\n\
+         words: {}\n\
+         `{PROGRAM} <word> --help` describes a word.\n",
+        WORDS.join(", ")
+    )
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let outcome = dispatch(&args);
-    // A closed stdout or stderr is not worth a panic; the exit code still says what happened.
+    bongos_engine_start::set_build_identity(
+        option_env!("ZED_BUILD_ID"),
+        option_env!("ZED_COMMIT_SHA"),
+    );
+    // The re-entry modes run and exit here, before anything opens the data directory.
+    reentry::run_if_invoked();
+
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let decision = dispatch(&args);
+
+    // The data directory as the app chooses it: `--user-data-dir`, else `$BONGOS_DATA_DIR`.
+    let data_dir_override =
+        bongos_server_model::data_dir_override(decision.user_data_dir.as_deref());
+    if let Some(dir) = &data_dir_override {
+        paths::set_custom_data_dir(dir);
+    }
+    let custom_data_dir = data_dir_override.is_some();
+    bongos_confine::init();
+    bongos_approvals::init();
+    reentry::run_watcher_host_if_invoked();
+
+    match decision.action {
+        Action::Version => {
+            println!("{}", bongos_version::version_line(PROGRAM));
+            ExitCode::SUCCESS
+        }
+        Action::EngineHost { project_id, mode } => {
+            let mode = match mode {
+                HostMode::Host => bongos_engine_start::engine_host::Mode::Host,
+                HostMode::Probe => bongos_engine_start::engine_host::Mode::Probe,
+                HostMode::Read(words) => bongos_engine_start::engine_host::Mode::Read(words),
+            };
+            bongos_engine_start::engine_host::run(PROGRAM, project_id, mode, custom_data_dir)
+        }
+        Action::EngineHostCheckout(checkout) => {
+            bongos_engine_start::engine_host::run_checkout(PROGRAM, checkout, custom_data_dir)
+        }
+        Action::Words(words) => run_words(&words),
+        Action::Usage(text) => {
+            // A closed stderr is not worth a panic; the exit code still says what happened.
+            std::io::stderr().write_all(text.as_bytes()).ok();
+            ExitCode::from(USAGE_EXIT)
+        }
+    }
+}
+
+/// Runs a lanes word; the engine hosts and read modes it starts are this executable.
+#[cfg(unix)]
+fn run_words(words: &[String]) -> ExitCode {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => {
+            eprintln!("{PROGRAM}: cannot find this executable: {error}");
+            process::exit(1);
+        }
+    };
+    let env = bongos_engine_cli::lanes_cli::RealEnv {
+        program,
+        bongos_version: bongos_engine_start::engine_host::process_version().to_string(),
+    };
+    let outcome = bongos_engine_cli::lanes_cli::execute(words, &env);
     std::io::stdout().write_all(outcome.stdout.as_bytes()).ok();
     std::io::stderr().write_all(outcome.stderr.as_bytes()).ok();
-    ExitCode::from(outcome.code)
+    process::exit(outcome.code)
+}
+
+#[cfg(not(unix))]
+fn run_words(_words: &[String]) -> ExitCode {
+    eprintln!("{PROGRAM}: the lanes' words need a Unix system");
+    process::exit(1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Outcome {
-        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-        dispatch(&args)
+    /// Every spelling of a flag that starts a re-entry mode; none may appear in the usage.
+    const REENTRY_FLAGS: [&str; 6] = [
+        "--policy-hook",
+        "--askpass",
+        "--chat-report",
+        "--slack",
+        "--mcp-bridge",
+        "--watcher-host",
+    ];
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    fn run(args: &[&str]) -> Decision {
+        dispatch(&strings(args))
+    }
+
+    fn assert_usage(args: &[&str], problem: &str) {
+        let decision = run(args);
+        match &decision.action {
+            Action::Usage(text) => {
+                assert!(
+                    text.starts_with(&format!("{problem}\n")),
+                    "{args:?}: {text}"
+                );
+                assert_eq!(text, &usage(problem), "{args:?}");
+            }
+            other => panic!("{args:?} gave {other:?}"),
+        }
     }
 
     #[test]
-    fn version_prints_the_version_line_and_exits_zero() {
-        let outcome = run(&["--version"]);
-        assert_eq!(
-            outcome.stdout,
-            format!("{}\n", bongos_version::version_line("bongos-headless"))
-        );
-        assert!(outcome.stdout.starts_with("bongos-headless "));
-        assert_eq!(outcome.stderr, "");
-        assert_eq!(outcome.code, 0);
+    fn dispatch_version() {
+        assert_eq!(run(&["--version"]), Decision::of(Action::Version));
     }
 
-    fn assert_not_available(args: &[&str], shown: &str) {
-        let outcome = run(args);
-        assert_eq!(outcome.stdout, "", "{args:?}");
-        assert_eq!(
-            outcome.stderr,
-            format!(
-                "bongos-headless: {shown}: this command is not available yet; only --version works\n"
+    #[test]
+    fn dispatch_no_arguments_prints_the_usage() {
+        assert_usage(&[], "bongos-headless: no command given");
+    }
+
+    #[test]
+    fn dispatch_each_word_takes_the_word_path() {
+        assert_eq!(WORDS.len(), 10);
+        for word in WORDS {
+            let args = [word, "--project", "p1", "status"];
+            assert_eq!(
+                run(&args),
+                Decision::of(Action::Words(strings(&args))),
+                "{word}"
+            );
+            assert_eq!(run(&[word]), Decision::of(Action::Words(strings(&[word]))));
+        }
+    }
+
+    #[test]
+    fn dispatch_engine_host_variants() {
+        let host = |project_id: &str, mode: HostMode| Action::EngineHost {
+            project_id: project_id.to_string(),
+            mode,
+        };
+        let table: [(&[&str], Option<&str>, Action); 6] = [
+            (&["--engine-host", "p1"], None, host("p1", HostMode::Host)),
+            (
+                &["--engine-host", "p1", "--probe"],
+                None,
+                host("p1", HostMode::Probe),
             ),
-            "{args:?}"
+            (
+                &["--engine-host=p1", "--read", "status", "--json"],
+                None,
+                host("p1", HostMode::Read(strings(&["status", "--json"]))),
+            ),
+            (
+                &["--user-data-dir", "d", "--engine-host", "p1", "--probe"],
+                Some("d"),
+                host("p1", HostMode::Probe),
+            ),
+            (
+                &["--engine-host", "--checkout", "/repo"],
+                None,
+                Action::EngineHostCheckout(PathBuf::from("/repo")),
+            ),
+            (
+                &["--engine-host", "--checkout", "/repo", "--user-data-dir=d"],
+                Some("d"),
+                Action::EngineHostCheckout(PathBuf::from("/repo")),
+            ),
+        ];
+        for (args, user_data_dir, action) in table {
+            assert_eq!(
+                run(args),
+                Decision {
+                    user_data_dir: user_data_dir.map(str::to_string),
+                    action,
+                },
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dispatch_engine_host_needs_one_target() {
+        assert_usage(
+            &["--engine-host"],
+            "bongos-headless engine host: --engine-host needs a project id or --checkout",
         );
-        assert_eq!(outcome.code, 2, "{args:?}");
+        assert_usage(
+            &["--engine-host", "p1", "--checkout", "/repo"],
+            "bongos-headless engine host: give a project id or --checkout, not both",
+        );
+        assert_usage(
+            &["--engine-host", "p1", "--probe", "--read", "status"],
+            "error: the argument '--read' cannot be used with '--probe'",
+        );
+        assert_usage(
+            &["--probe"],
+            "error: the argument '--probe' requires '--engine-host'",
+        );
     }
 
     #[test]
-    fn no_arguments_is_not_available() {
-        assert_not_available(&[], "no command given");
+    fn dispatch_unknown_flags_and_words_print_the_usage() {
+        assert_usage(
+            &["--frobnicate"],
+            "bongos-headless: unknown command `--frobnicate`",
+        );
+        assert_usage(
+            &["frobnicate", "x"],
+            "bongos-headless: unknown command `frobnicate`",
+        );
+        assert_usage(
+            &["--version", "run"],
+            "bongos-headless: unknown command `--version`",
+        );
+        assert_usage(
+            &["--engine-host", "p1", "--version"],
+            "bongos-headless: unknown command `--engine-host`",
+        );
+        assert_usage(&["Lanes"], "bongos-headless: unknown command `Lanes`");
+    }
+
+    /// The re-entry modes are run before dispatch; the ones it would see (the app's own, which
+    /// this program does not take) print the usage.
+    #[test]
+    fn reentry_flags_are_classified_before_dispatch() {
+        let classified = |args: &[&str]| {
+            let argv: Vec<String> = std::iter::once(PROGRAM)
+                .chain(args.iter().copied())
+                .map(str::to_string)
+                .collect();
+            reentry::classify(&argv)
+        };
+        #[cfg(not(target_os = "windows"))]
+        for args in [
+            &["--chat-report", "state"][..],
+            &["--slack", "post", "x"],
+            &["--mcp-bridge"],
+        ] {
+            assert!(
+                !matches!(classified(args), None | Some(Reentry::EngineHost(_))),
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            classified(&["--watcher-host", "p1"]),
+            Some(Reentry::WatcherHost("p1".to_string()))
+        );
+        for args in [
+            &["--askpass", "socket"][..],
+            &["--policy-hook", "policy.json"],
+        ] {
+            assert_eq!(classified(args), None, "{args:?}");
+            assert_usage(
+                args,
+                &format!("bongos-headless: unknown command `{}`", args[0]),
+            );
+        }
     }
 
     #[test]
-    fn a_command_word_is_not_available() {
-        assert_not_available(&["run"], "`run`");
-    }
-
-    #[test]
-    fn an_unknown_flag_is_not_available() {
-        assert_not_available(&["--frobnicate"], "`--frobnicate`");
-    }
-
-    #[test]
-    fn version_with_extra_arguments_is_not_available() {
-        assert_not_available(&["--version", "run"], "`--version ...`");
-        assert_not_available(&["--version", "--version"], "`--version ...`");
+    fn usage_lists_every_word_and_no_reentry_flag() {
+        let text = usage("problem");
+        for word in WORDS {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        for flag in REENTRY_FLAGS {
+            assert!(!text.contains(flag), "{flag}: {text}");
+        }
+        assert!(!text.contains("not available"), "{text}");
     }
 }

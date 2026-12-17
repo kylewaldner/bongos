@@ -210,8 +210,8 @@ pub(crate) fn start(
 }
 
 /// The version of this process: the committed version, so a host and a client built together
-/// agree on it.
-pub(crate) fn process_version() -> semver::Version {
+/// agree on it. The lanes' words give it to the project socket's server as the version it must run.
+pub fn process_version() -> semver::Version {
     let (build_id, commit_sha) = crate::build_identity();
     AppVersion::load(
         bongos_version::COMMITTED,

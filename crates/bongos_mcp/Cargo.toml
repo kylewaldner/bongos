@@ -17,7 +17,8 @@ bongos_chat_engine.workspace = true
 bongos_chat_model.workspace = true
 bongos_mcp_model.workspace = true
 bongos_notes_model.workspace = true
-bongos_work.workspace = true
+# The UI-free half of work: the headless binary links this crate (script/bongos/headless-excluded-crates).
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }
 bongos_work_model.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
