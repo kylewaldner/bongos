@@ -4,6 +4,7 @@
 //! [`CHECKOUT_CACHES_DIR`] and [`checkout_cache_dir`] from here, so the command line and the host
 //! agree on one definition.
 
+pub mod git_credential;
 pub mod lanes_cli;
 
 use std::path::{Path, PathBuf};

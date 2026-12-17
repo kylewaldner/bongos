@@ -86,6 +86,9 @@ impl NodeKind for ProgramNodes {
     ) -> Result<ProcessRecord, Failure> {
         let key = node.key;
         let fail = |reason, detail: String| Failure::new(reason, Some(key.clone()), detail);
+        if let Some(detail) = binding.setup.refused_env() {
+            return Err(fail(FailureReason::PolicyUnenforced, detail));
+        }
         let interpreter = match &inputs.interpreter {
             Some(Ok(interpreter)) => interpreter.clone(),
             Some(Err(failure)) => {
@@ -220,6 +223,12 @@ impl NodeKind for ProgramNodes {
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
             trees,
+            git_credential: crate::repo_access::credential_for(
+                &binding.setup.repositories,
+                &binding.setup.env,
+                &|| task_remote_url(&Git::new("git"), binding),
+                &|| task_origin_url_configured(&Git::new("git"), binding),
+            ),
         };
         self.runner_for(interpreter, inputs)
             .start(node.run, key, node.try_number, program_node)
@@ -420,6 +429,16 @@ pub(crate) fn task_remote_hosts(git: &Git, binding: &RunBinding) -> Result<Vec<S
 pub(crate) fn task_remote_url(git: &Git, binding: &RunBinding) -> Option<String> {
     let root = repository_of(&binding.worktree.git_dir).ok()?;
     futures::executor::block_on(git.run(&root, &["remote", "get-url", "--push", "origin"])).ok()
+}
+
+/// Whether the task repository's configuration has a `remote.origin.url` value. The repository
+/// comes from the run's recorded git directory, as in [`task_remote_url`].
+pub(crate) fn task_origin_url_configured(git: &Git, binding: &RunBinding) -> bool {
+    let Ok(root) = repository_of(&binding.worktree.git_dir) else {
+        return false;
+    };
+    futures::executor::block_on(git.run(&root, &["config", "--get-all", "remote.origin.url"]))
+        .is_ok_and(|urls| !urls.is_empty())
 }
 
 /// The host of a remote URL and its subdomain pattern: `https://github.com/o/r.git`,

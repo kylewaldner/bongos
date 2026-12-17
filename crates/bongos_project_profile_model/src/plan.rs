@@ -31,6 +31,8 @@ pub struct PlanMachine {
     pub env_dir: String,
     /// The state of each path of [`paths_needed`]; a path not here is missing.
     pub paths: BTreeMap<String, PathState>,
+    /// The secrets only the engine may hold; a variable bound to one is a problem of its line.
+    pub engine_only: BTreeSet<String>,
 }
 
 impl PlanMachine {
@@ -327,6 +329,13 @@ fn line(
             for variable in in_scope(profile, scope) {
                 match &variable.secret {
                     Some(secret) => {
+                        if machine.engine_only.contains(secret) {
+                            problem = Some(format!(
+                                "variable {} is bound to the engine-only secret {secret}, which \
+                                 no node may get",
+                                variable.name
+                            ));
+                        }
                         secret_names.push(secret.clone());
                         shown.push(format!("{} (from secret {secret})", variable.name));
                     }

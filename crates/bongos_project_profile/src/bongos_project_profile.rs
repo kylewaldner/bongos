@@ -18,6 +18,7 @@ pub mod commits;
 pub mod confirmation;
 pub mod definition_files;
 pub mod dump;
+pub mod engine_only;
 pub mod exporter;
 pub mod facts;
 pub mod folder;
@@ -159,6 +160,8 @@ mod applied_tests;
 mod approval_tests;
 #[cfg(test)]
 mod confirmation_tests;
+#[cfg(test)]
+mod engine_only_tests;
 #[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]

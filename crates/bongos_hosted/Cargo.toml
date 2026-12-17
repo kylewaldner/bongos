@@ -1,0 +1,23 @@
+[package]
+name = "bongos_hosted"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_hosted.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bongos_confine.workspace = true
+bongos_workflow_model.workspace = true
+util.workspace = true
+
+[dev-dependencies]
+smol.workspace = true
+tempfile.workspace = true

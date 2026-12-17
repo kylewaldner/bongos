@@ -2906,6 +2906,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_hosted"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_confine",
+ "bongos_workflow_model",
+ "smol",
+ "tempfile",
+ "util",
+]
+
+[[package]]
 name = "bongos_hosted_model"
 version = "0.1.0"
 dependencies = [
@@ -3628,6 +3640,7 @@ dependencies = [
  "anyhow",
  "bongos_confine",
  "bongos_engine_host",
+ "bongos_hosted_model",
  "bongos_lanes",
  "bongos_lanes_model",
  "bongos_pools",
@@ -4596,6 +4609,7 @@ dependencies = [
  "bongos_chat_engine",
  "bongos_confine",
  "bongos_graph_model",
+ "bongos_hosted",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_review_model",

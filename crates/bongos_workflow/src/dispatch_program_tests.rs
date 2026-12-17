@@ -446,6 +446,68 @@ fn a_program_of_a_lane_run_gets_its_variables_and_may_write_its_named_directorie
     assert!(!writes.contains("denied"), "{writes}");
 }
 
+/// A lane run whose environment is `env`, a person's, with the setting allowing a start without
+/// the sandbox.
+fn lane_binding(root: &Path, env: Vec<EnvEdit>) -> RunBinding {
+    let mut binding = binding(root, "plain");
+    fs::create_dir_all(&binding.worktree.path).unwrap();
+    binding.setup = RunSetup {
+        lane: Some(bongos_workflow_model::LaneRef {
+            id: "lane-1".to_string(),
+            kind: "build".to_string(),
+        }),
+        env,
+        facts: RunFacts {
+            unattended: false,
+            started_by: Some(StartedBy::Person),
+            test_mode: false,
+        },
+        ..RunSetup::default()
+    };
+    binding
+}
+
+#[test]
+fn a_variable_bound_to_an_engine_only_secret_fails_the_program_node() {
+    let root = TempDir::new().unwrap();
+    // The check comes before the interpreter is looked at, so no Python is needed.
+    let binding = lane_binding(
+        root.path(),
+        vec![EnvEdit::Refused {
+            name: "PROJECT_PAT".to_string(),
+            secret: "PROJECT_TOKEN".to_string(),
+        }],
+    );
+    let failure = start_probe(&mut kind(), &binding, &RunnerSnapshot::default()).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
+    assert_eq!(failure.node, Some(NodeKey::new("check", 1)));
+    assert!(failure.detail.contains("PROJECT_PAT"), "{}", failure.detail);
+    assert!(
+        failure.detail.contains("PROJECT_TOKEN"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_variable_bound_to_a_repository_token_reaches_the_program_node() {
+    let root = TempDir::new().unwrap();
+    let Some(snapshot) = snapshot(root.path()) else {
+        return;
+    };
+    let binding = lane_binding(
+        root.path(),
+        vec![EnvEdit::secret(
+            "REPO_PAT".to_string(),
+            "APP_TOKEN".to_string(),
+            "repo-token-value".to_string(),
+        )],
+    );
+    let (finish, seen, _) = probe(&binding, &snapshot);
+    assert_eq!(finish.outcome, Ok(json!({ "status": "ready" })));
+    assert_eq!(seen["env"]["REPO_PAT"], json!("repo-token-value"));
+}
+
 /// A snapshot whose interpreter does not exist, under `mode`: a start that gets past the sandbox
 /// decision fails at the spawn with `program interpreter missing`. Needs no Python.
 fn no_python(root: &Path, mode: Mode) -> RunnerSnapshot {
