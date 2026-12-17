@@ -244,6 +244,10 @@ fn job(run: &str, started: &str, outcome: JobOutcome) -> JobRow {
         model: None,
         verified: None,
         test_mode: false,
+        system: String::new(),
+        runs_on: String::new(),
+        bongos_version: String::new(),
+        run_url: String::new(),
     }
 }
 
@@ -267,6 +271,7 @@ fn step(run: &str, key: &str, kind: StepKind, outcome: StepOutcome, detail: &str
         session_lost: false,
         outcome,
         detail: detail.to_string(),
+        gate_not_asked: false,
     }
 }
 
