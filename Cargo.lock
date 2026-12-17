@@ -2894,6 +2894,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_hosted_model"
+version = "0.1.0"
+dependencies = [
+ "toml_edit 0.22.27",
+]
+
+[[package]]
 name = "bongos_inbox"
 version = "0.1.0"
 dependencies = [

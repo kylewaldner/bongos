@@ -277,6 +277,9 @@ pub struct SettingsContent {
     /// write is retried.
     pub project_authority: Option<ProjectAuthoritySettingsContent>,
 
+    /// Settings for GitHub-hosted lanes: lanes that run as workflow jobs on GitHub.
+    pub github_lanes: Option<GithubLanesSettingsContent>,
+
     /// Settings for chat sessions: agent CLIs run in terminals and recorded under a task's
     /// `chats/` directory.
     pub chats: Option<ChatsSettingsContent>,
@@ -1629,6 +1632,23 @@ pub struct ProjectAuthoritySettingsContent {
     ///
     /// Default: 6
     pub max_writes_per_minute: Option<u32>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GithubLanesSettingsContent {
+    /// Whether GitHub-hosted lanes are on. While it is off, nothing here is used.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// How many seconds pass between two polls of the pull requests of hosted lanes.
+    ///
+    /// Default: 120
+    pub pr_poll_seconds: Option<u32>,
+    /// How many seconds pass between two refreshes of the status of hosted lanes.
+    ///
+    /// Default: 60
+    pub status_refresh_seconds: Option<u32>,
 }
 
 #[with_fallible_options]

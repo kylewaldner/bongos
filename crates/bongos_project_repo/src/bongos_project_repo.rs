@@ -17,6 +17,7 @@ mod create;
 mod declared_checks;
 mod diffs;
 mod git;
+mod github_lanes_settings;
 mod grants;
 mod history;
 mod host_boundary;
@@ -77,6 +78,9 @@ pub use authority::{
 pub use authority_settings::{
     AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,
     DEFAULT_REFRESH_INTERVAL_SECONDS,
+};
+pub use github_lanes_settings::{
+    DEFAULT_PR_POLL_SECONDS, DEFAULT_STATUS_REFRESH_SECONDS, GithubLanesSettings,
 };
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
@@ -178,6 +182,7 @@ pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
     AuthoritySettings::register(cx);
+    GithubLanesSettings::register(cx);
 }
 
 #[cfg(test)]
