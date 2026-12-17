@@ -694,3 +694,30 @@ fn a_copy_left_by_a_crash_between_writes_compares_as_changed() {
     assert_eq!(read, None);
     assert_eq!(compare(&c1, read.as_ref()), Comparison::Never);
 }
+
+/// A runner's copy is main's folder, trusted by its own record, and never touches the copy a
+/// person confirmed.
+#[test]
+fn a_runner_copy_is_main_and_leaves_the_confirmed_copy_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path().join("project-profiles"));
+    let main = folder(&[
+        ("profile.toml", PROFILE),
+        ("scripts/probe.sh", "#!/bin/sh\necho ok\n"),
+    ]);
+    let copy = store.runner_copy(PROJECT, "desk", "c1", &main).unwrap();
+    assert!(copy.profile().is_some());
+    let script = copy.trusted("scripts/probe.sh").unwrap();
+    assert_eq!(std::fs::read(script).unwrap(), b"#!/bin/sh\necho ok\n");
+    assert_eq!(
+        store
+            .read_confirmation(PROJECT, "desk")
+            .unwrap()
+            .map(|c| c.record),
+        None
+    );
+    assert!(copy.trusted("scripts/other.sh").is_err());
+    // A path outside the folder is refused.
+    let outside = folder(&[("profile.toml", PROFILE), ("../x", "y")]);
+    assert!(store.runner_copy(PROJECT, "desk", "c1", &outside).is_err());
+}

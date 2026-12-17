@@ -23,7 +23,7 @@ use std::{process, rc::Rc, sync::Arc};
 use anyhow::anyhow;
 use bongos_engine_host::checkout::{
     self, CheckoutExit, CheckoutRequest, GitCheckoutReader, GitRemoteProbe, REMOTE_PROBE_TIMEOUT,
-    prepare_checkout,
+    RunnerProfile, prepare_checkout,
 };
 use bongos_engine_host::{
     ClientOptions, EngineHostProcess, HostProcessOptions, ReadExit, ReadModes, ReadProject,
@@ -148,6 +148,43 @@ pub(crate) fn load_user_settings(cx: &mut App) {
     }
 }
 
+/// The user settings layer of a runner engine: the selected profile's `[runner.settings]` table.
+/// No settings file of the machine is read.
+pub(crate) fn load_runner_settings(runner: &RunnerProfile, cx: &mut App) -> Result<(), Exit> {
+    let origin = format!("the runner settings of profile {}", runner.name);
+    apply_user_settings(&runner.settings_json, Path::new(&origin), cx)
+}
+
+/// Loads the user settings layer once and returns the file Slack re-reads: the settings file at
+/// `user_file` (a missing one counts as empty), or, for a runner engine, the selected profile's
+/// table, with `user_file` never read.
+pub(crate) fn load_settings_layer(
+    runner: Option<&RunnerProfile>,
+    user_file: &Path,
+    state_dir: &Path,
+    cx: &mut App,
+) -> Result<PathBuf, Exit> {
+    match runner {
+        Some(runner) => {
+            load_runner_settings(runner, cx)?;
+            runner_settings_file(runner, state_dir)
+        }
+        None => {
+            load_user_settings_from(user_file, cx)?;
+            Ok(user_file.to_path_buf())
+        }
+    }
+}
+
+/// The file Slack re-reads its settings from under a runner label: the selected table, written
+/// to the state directory, so that the machine's own settings file is never read.
+fn runner_settings_file(runner: &RunnerProfile, state_dir: &Path) -> Result<PathBuf, Exit> {
+    let path = state_dir.join("runner-settings.json");
+    std::fs::write(&path, &runner.settings_json)
+        .map_err(|error| Exit::new(1, format!("cannot write {}: {error}", path.display())))?;
+    Ok(path)
+}
+
 /// Reads the user settings file at `path` once; a missing file counts as empty.
 pub fn load_user_settings_from(path: &Path, cx: &mut App) -> Result<(), Exit> {
     let text = match std::fs::read_to_string(path) {
@@ -207,10 +244,20 @@ pub fn guarded_http_client(user_agent: &str, cx: &mut App) -> anyhow::Result<Arc
 /// read `connection.toml` and the user settings file again before every try. Call once the user
 /// settings are loaded.
 pub(crate) fn init_network(user_agent: &str, slack_dir: PathBuf, cx: &mut App) -> Result<(), Exit> {
+    init_network_with(user_agent, slack_dir, paths::settings_file().clone(), cx)
+}
+
+/// [`init_network`] with the settings file Slack re-reads: a runner engine gives its own.
+pub(crate) fn init_network_with(
+    user_agent: &str,
+    slack_dir: PathBuf,
+    settings_file: PathBuf,
+    cx: &mut App,
+) -> Result<(), Exit> {
     let http = guarded_http_client(user_agent, cx)
         .map_err(|error| Exit::new(1, format!("could not start the HTTP client: {error:#}")))?;
     cx.set_http_client(http);
-    bongos_slack_engine::init_engine_host_in(slack_dir, paths::settings_file().clone(), cx);
+    bongos_slack_engine::init_engine_host_in(slack_dir, settings_file, cx);
     Ok(())
 }
 
@@ -269,13 +316,16 @@ fn init_engine(
     fs: Arc<RealFs>,
     locations: Option<PathBuf>,
     custom_data_dir: bool,
+    runner: Option<&RunnerProfile>,
     cx: &mut App,
 ) {
     cx.set_global(app_db);
     release_channel::init(app_version, cx);
     gpui_tokio::init(cx);
     settings::init(cx);
-    load_user_settings(cx);
+    let slack_settings =
+        load_settings_layer(runner, paths::settings_file(), paths::state_dir(), cx)
+            .unwrap_or_else(|exit| exit.exit());
     init_shell_environment(
         mode,
         start_env,
@@ -285,9 +335,10 @@ fn init_engine(
         cx,
     );
     let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
-    if let Err(exit) = init_network(
+    if let Err(exit) = init_network_with(
         &user_agent,
         bongos_slack_engine::connection::default_dir(),
+        slack_settings,
         cx,
     ) {
         exit.exit();
@@ -357,6 +408,21 @@ pub fn run_checkout(
         git,
         timeout: REMOTE_PROBE_TIMEOUT,
     };
+    // A runner engine (it has a label) runs the profile on main that lists the label, and its
+    // settings table is the user settings layer. Selected before the app and its settings.
+    let runner = match checkout::process_environment().runner_label {
+        Some(label) => {
+            match futures::executor::block_on(checkout::read_runner_profile(
+                &label,
+                &request.checkout,
+                &reader,
+            )) {
+                Ok(runner) => Some(runner),
+                Err(exit) => exit_checkout(exit),
+            }
+        }
+        None => None,
+    };
     // Before the app: the cache record it opens the project from is made here.
     let prepared = match futures::executor::block_on(prepare_checkout(&request, &reader, &probe)) {
         Ok(prepared) => prepared,
@@ -375,6 +441,7 @@ pub fn run_checkout(
             fs,
             Some(prepared.record),
             custom_data_dir,
+            runner.as_ref(),
             cx,
         );
         if let Some(message) = first_setting_off(cx) {
@@ -411,6 +478,7 @@ pub fn run(
             fs,
             locations.clone(),
             custom_data_dir,
+            None,
             cx,
         );
 

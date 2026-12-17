@@ -135,6 +135,7 @@ impl Check<'_> {
         self.settings();
         self.install();
         self.runner();
+        self.cache();
     }
 
     /// Each runner label is one to 64 ASCII alphanumerics, `-`, `_` or `.`; a repeat is refused.
@@ -154,6 +155,93 @@ impl Check<'_> {
                 self.error(&at, format!("runner label `{label}` is listed twice"));
             } else {
                 seen.push(label);
+            }
+        }
+    }
+
+    /// `[runner.settings]` holds only the sections of `RUNNER_SETTABLE`; `[[cache]]` names are
+    /// unique, and its paths, key files, key variables and `save` are well formed.
+    fn cache(&mut self) {
+        let profile = self.profile;
+        for key in profile.runner.settings.keys() {
+            if !crate::format::RUNNER_SETTABLE.contains(&key.as_str()) {
+                self.error(
+                    &format!("runner.settings.{key}"),
+                    format!(
+                        "runner setting section `{key}` is not allowed; a runner sets only {}",
+                        crate::format::RUNNER_SETTABLE.join(", ")
+                    ),
+                );
+            }
+        }
+        let scope = self.base_scope();
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for (position, cache) in profile.cache.iter().enumerate() {
+            let at = format!("cache.{position}");
+            if cache.name.is_empty() {
+                self.error(&at, "cache name is empty");
+            } else if !is_action_id(&cache.name) || cache.name.len() > 64 {
+                self.error(
+                    &at,
+                    format!("cache name `{}` is not 1 to 64 of [a-z0-9-]", cache.name),
+                );
+            } else if !names.insert(cache.name.as_str()) {
+                self.error(&at, format!("cache `{}` is declared twice", cache.name));
+            }
+            if cache.paths.is_empty() {
+                self.error(&at, format!("cache `{}` has no paths", cache.name));
+            }
+            for (index, path) in cache.paths.iter().enumerate() {
+                if path.trim().is_empty() {
+                    self.error(&format!("{at}.paths.{index}"), "cache path is empty");
+                } else {
+                    self.token(&format!("{at}.paths.{index}"), path, &scope);
+                }
+            }
+            for (index, file) in cache.key_files.iter().enumerate() {
+                if let Some(why) = path_leaves_folder(file) {
+                    self.error(
+                        &format!("{at}.key_files.{index}"),
+                        format!("`{file}` {why}"),
+                    );
+                }
+            }
+            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            for (index, name) in cache.key_env.iter().enumerate() {
+                let at = format!("{at}.key_env.{index}");
+                let valid = name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !valid {
+                    self.error(&at, format!("key_env `{name}` is not a variable name"));
+                } else if is_secret_name(name, &self.rules.secret_name_patterns) {
+                    self.error(
+                        &at,
+                        format!(
+                            "key_env `{name}` looks like a secret and may not enter a cache key"
+                        ),
+                    );
+                } else if !seen.insert(name.as_str()) {
+                    self.error(&at, format!("key_env `{name}` is listed twice"));
+                }
+            }
+            if let crate::format::CacheSave::Kinds(kinds) = &cache.save {
+                if kinds.is_empty() {
+                    self.error(
+                        &format!("{at}.save"),
+                        "save lists no lane kind; use \"never\" to save nowhere",
+                    );
+                }
+                let mut seen: BTreeSet<&str> = BTreeSet::new();
+                for kind in kinds {
+                    if kind.trim().is_empty() {
+                        self.error(&format!("{at}.save"), "save names an empty lane kind");
+                    } else if !seen.insert(kind.as_str()) {
+                        self.error(&format!("{at}.save"), format!("save lists `{kind}` twice"));
+                    }
+                }
             }
         }
     }

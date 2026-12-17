@@ -911,3 +911,83 @@ async fn an_edited_install_action_runs_again(cx: &mut TestAppContext) {
     assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
     assert_eq!(installer.ran(), ["first", "second", "first", "second"]);
 }
+
+#[test]
+fn under_a_runner_label_main_is_the_confirmed_copy_and_without_one_nothing_changed() {
+    use crate::preflight::{RunnerPlan, RunnerStep};
+    let profile = runner_profile("[runner]\nlabels = [\"mac\"]");
+    let plan = RunnerPlan::for_participant(&profile, Some("mac"));
+    assert!(plan.main_is_confirmed && plan.runs_verify);
+    assert_eq!(
+        plan.steps,
+        [
+            RunnerStep::Install("first".into()),
+            RunnerStep::Install("second".into()),
+            RunnerStep::Verify
+        ]
+    );
+    let none = RunnerPlan::for_participant(&profile, None);
+    assert_eq!(none, RunnerPlan::default());
+    assert!(!none.main_is_confirmed && none.steps.is_empty());
+}
+
+fn desk_with_required_secret(labels: &str) -> String {
+    format!(
+        "{}\n[secrets.DEPLOY_TOKEN]\nfrom = [\"env\"]\nrequired = true\n",
+        desk_with_runner(labels)
+    )
+}
+
+#[gpui::test]
+async fn an_empty_required_secret_fails_a_runner_preflight_as_a_missing_secret(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_required_secret("\"mac\""));
+    m.harness.source.set_runner_label(Some("mac".to_string()));
+    let installer = mounting_installer(&m, None);
+    m.harness.source.set_installer(installer.clone());
+
+    // Not set, then set to nothing: both are empty.
+    for value in [None, Some("")] {
+        if let Some(value) = value {
+            m.facts
+                .env
+                .lock()
+                .unwrap()
+                .insert("DEPLOY_TOKEN".to_string(), value.to_string());
+        }
+        let problems = preflight(&m, PreflightScope::Run, cx).unwrap_err();
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        let problem = problem_of(&problems, "secret:DEPLOY_TOKEN");
+        assert!(
+            problem.message.starts_with("missing secret:"),
+            "{}",
+            problem.message
+        );
+    }
+    // Nothing ran: no install action and no verify.
+    assert!(installer.ran().is_empty());
+
+    m.facts
+        .env
+        .lock()
+        .unwrap()
+        .insert("DEPLOY_TOKEN".to_string(), "value".to_string());
+    assert_eq!(preflight(&m, PreflightScope::Run, cx), Ok(()));
+}
+
+#[gpui::test]
+async fn a_participant_without_a_runner_label_keeps_the_verify_message_for_the_secret(
+    cx: &mut TestAppContext,
+) {
+    let m = Machine::new(cx);
+    healthy(&m);
+    m.activate(&desk_with_required_secret("\"mac\""));
+    let problems = preflight(&m, PreflightScope::Run, cx).unwrap_err();
+    assert_eq!(
+        problem_of(&problems, "secret:DEPLOY_TOKEN").message,
+        "secret 'DEPLOY_TOKEN' does not resolve (looked in: environment)"
+    );
+}
