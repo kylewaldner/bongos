@@ -282,3 +282,59 @@ async fn a_list_items_folder_field_uses_the_path_control(cx: &mut TestAppContext
         )]
     );
 }
+
+#[gpui::test]
+async fn a_folder_string_list_stages_the_whole_list_for_add_remove_and_move(
+    cx: &mut TestAppContext,
+) {
+    let root = json!({
+        "type": "object",
+        "properties": {
+            "folders": {
+                "type": "array",
+                "items": { "type": "string", "x-kind": "folder" }
+            }
+        }
+    });
+    let list = SettingPath::keys(&["folders"]);
+    let item = match rows(&root, &json!({}))
+        .into_iter()
+        .find(|spec| spec.path == list)
+        .expect("the row exists")
+        .control
+    {
+        Control::List { item } => item,
+        other => panic!("not a list: {other:?}"),
+    };
+    assert_eq!(item.len(), 1);
+    assert_eq!(item[0].control, Control::Path { folder: true });
+
+    let file = file_with(
+        "/list-tests-folder-strings/settings.json",
+        r#"{ "folders": ["/a", "/b"] }"#,
+        cx,
+    );
+    let folders = |file: &gpui::Entity<EditorFile>, cx: &mut TestAppContext| {
+        let edits = staged_edits(file, cx);
+        assert_eq!(edits.len(), 1, "one staged edit: {edits:?}");
+        assert_eq!(edits[0].0, "folders");
+        match &edits[0].1 {
+            Staged::Set(Value::Array(items)) => items.clone(),
+            other => panic!("not a staged list: {other:?}"),
+        }
+    };
+
+    cx.update(|cx| list_editor::add_item(&file, &list, &item, cx));
+    let added = folders(&file, cx);
+    assert_eq!(added.len(), 3);
+    assert_eq!(&added[..2], [json!("/a"), json!("/b")]);
+
+    cx.update(|cx| list_editor::remove_item(&file, &list, 0, cx));
+    assert_eq!(folders(&file, cx)[0], json!("/b"));
+    assert_eq!(folders(&file, cx).len(), 2);
+
+    cx.update(|cx| list_editor::move_item(&file, &list, 1, true, cx));
+    let moved = folders(&file, cx);
+    assert_eq!(moved[1], json!("/b"));
+    assert_eq!(rendered(&file, cx)["folders"][1], json!("/b"));
+}

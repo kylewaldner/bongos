@@ -12,6 +12,9 @@ mod document_types_tests;
 #[cfg(all(test, not(target_os = "windows")))]
 mod chat_report_args_tests;
 
+#[cfg(test)]
+mod startup_env_tests;
+
 // Ensure the binary name stays in sync with APP_NAME so that the paths used
 // at runtime (data dir, config dir, etc.) match what the binary is called.
 const _: () = assert!(
@@ -32,7 +35,7 @@ use db::kvp::{GlobalKeyValueStore, KeyValueStore};
 use editor::Editor;
 use extension::ExtensionHostProxy;
 use fs::{Fs, RealFs};
-use futures::{StreamExt, channel::oneshot};
+use futures::{FutureExt as _, StreamExt, channel::oneshot, future::Shared};
 use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
 use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, UpdateGlobal as _};
@@ -43,6 +46,9 @@ use project_panel::ProjectPanel;
 use prompt_store::PromptBuilder;
 
 use assets::Assets;
+use bongos_shell_env::{
+    CaptureDriver, EnvSink, LoginShellDriver, ProcessEnv, ServiceHooks, ShellEnvironment, StartEnv,
+};
 use node_runtime::{NodeBinaryOptions, NodeRuntime};
 use parking_lot::Mutex;
 use project::{project_settings::ProjectSettings, trusted_worktrees};
@@ -184,10 +190,62 @@ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
         .detach();
     }
 }
+/// Starts this process's shell environment service and returns the wait for its first capture.
+/// Call it once the user settings are loaded and before any window or project is created.
+/// Nothing waits for the capture here; the returned task resolves once the capture is done,
+/// whether it succeeded or failed.
+fn start_shell_environment(
+    start: StartEnv,
+    driver: Arc<dyn CaptureDriver>,
+    sink: Arc<dyn EnvSink>,
+    cx: &mut App,
+) -> Shared<Task<()>> {
+    start_shell_environment_with(start, driver, sink, ServiceHooks::system(), cx)
+}
+
+/// [`start_shell_environment`] with the given hooks.
+fn start_shell_environment_with(
+    start: StartEnv,
+    driver: Arc<dyn CaptureDriver>,
+    sink: Arc<dyn EnvSink>,
+    hooks: ServiceHooks,
+    cx: &mut App,
+) -> Shared<Task<()>> {
+    bongos_shell_env::init_with(start, driver, sink, hooks, cx);
+    match ShellEnvironment::global(cx) {
+        Some(environment) => environment.read(cx).settled(),
+        None => Task::ready(()).shared(),
+    }
+}
+
+/// A receiver that gets its message once `settled` resolves: the signal the node runtime waits
+/// for before it looks for `node` on PATH.
+fn shell_env_loaded(settled: Shared<Task<()>>, cx: &App) -> oneshot::Receiver<()> {
+    let (loaded_tx, loaded_rx) = oneshot::channel();
+    cx.background_spawn(async move {
+        settled.await;
+        loaded_tx.send(()).ok();
+    })
+    .detach();
+    loaded_rx
+}
+
+/// `start` without the variables bongos removes from its own environment at startup (the CLI's
+/// flag, which [`FORCE_CLI_MODE`] removes after the start environment is taken). The shell
+/// environment service sets every variable of the start environment that is missing, so a
+/// removed one left in would come back and every terminal would inherit it.
+fn without_consumed_vars(mut start: StartEnv) -> StartEnv {
+    start.0.remove(FORCE_CLI_MODE_ENV_VAR_NAME);
+    start
+}
+
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
+    // Taken before anything below sets a variable, so the shell environment service can tell
+    // the variables bongos was started with from the ones it changes.
+    let start_env = without_consumed_vars(StartEnv::capture());
     bongos_engine_start::set_build_identity(
         option_env!("ZED_BUILD_ID"),
         option_env!("ZED_COMMIT_SHA"),
@@ -219,7 +277,7 @@ fn main() {
     // logging, database or UI work) and `--engine-host`, which never opens a window and is not
     // the app's single instance. The engine host runs here, ahead of `--printenv` and the other
     // early exits below, which keep the start for the app when they are given.
-    bongos_engine_start::reentry::run_if_invoked();
+    bongos_engine_start::reentry::run_if_invoked(&start_env);
 
     #[cfg(target_os = "windows")]
     if args.record_etw_trace {
@@ -442,19 +500,6 @@ fn main() {
         paths::keymap_file().clone(),
     );
 
-    let (shell_env_loaded_tx, shell_env_loaded_rx) = oneshot::channel();
-    if !stdout_is_a_pty() {
-        app.background_executor()
-            .spawn(async {
-                #[cfg(unix)]
-                util::load_login_shell_environment().await.log_err();
-                shell_env_loaded_tx.send(()).ok();
-            })
-            .detach();
-    } else {
-        drop(shell_env_loaded_tx)
-    }
-
     app.on_open_urls({
         let open_listener = open_listener.clone();
         move |urls| {
@@ -507,6 +552,17 @@ fn main() {
         settings_profile_selector::restore_active_profile(paths::state_dir(), cx);
         zlog_settings::init(cx);
         zed::watch_settings_files(fs.clone(), cx);
+        // The user settings are loaded by now, so the first capture honors them. This runs
+        // before any window or project exists: a project's environment follows the shell
+        // environment only when the service is there when the project is created.
+        let shell_env_settled = start_shell_environment(
+            start_env,
+            Arc::new(LoginShellDriver),
+            Arc::new(ProcessEnv),
+            cx,
+        );
+        // The notice observer finds the service the line above set.
+        bongos_shell_env_ui::init(cx);
         handle_keymap_file_changes(user_keymap_file_rx, user_keymap_watcher, cx);
 
         let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
@@ -560,7 +616,11 @@ fn main() {
         .detach();
         ui::on_new_scrollbars::<SettingsStore>(cx);
 
-        let node_runtime = NodeRuntime::new(client.http_client(), Some(shell_env_loaded_rx), rx);
+        let node_runtime = NodeRuntime::new(
+            client.http_client(),
+            Some(shell_env_loaded(shell_env_settled, cx)),
+            rx,
+        );
 
         debug_adapter_extension::init(extension_host_proxy.clone(), cx);
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);

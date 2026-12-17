@@ -32,6 +32,7 @@ bongos_project_profile.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_server_model.workspace = true
+bongos_shell_env.workspace = true
 bongos_slack_engine.workspace = true
 bongos_slack_model.workspace = true
 bongos_supervision.workspace = true

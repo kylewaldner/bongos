@@ -17,6 +17,7 @@ test-support = ["dep:tempfile"]
 
 [dependencies]
 bongos_chat_model.workspace = true
+bongos_shell_env.workspace = true
 # The engine half of the work app under its old name, so the moved modules keep their imports.
 bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }
 bongos_work_model.workspace = true
@@ -32,6 +33,7 @@ uuid.workspace = true
 which.workspace = true
 
 [dev-dependencies]
+bongos_shell_env = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

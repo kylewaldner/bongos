@@ -153,7 +153,7 @@ impl CodexCli {
             HealthState::LoggedOut => {
                 return Err(refuse(fix_logged_out(Agent::Codex, &command.command)));
             }
-            HealthState::Unchecked | HealthState::Ready { .. } => {}
+            HealthState::Unchecked | HealthState::Waiting | HealthState::Ready { .. } => {}
         }
         let Some(caps) = health.caps.clone() else {
             return Err(refuse(format!(

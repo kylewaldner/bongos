@@ -35,6 +35,9 @@ use bongos_project_repo::{
     AuthoritySettings, ClientKind, Git, Location, RepositoryLocations, StateApplyHooks, StateStore,
     StateWriter,
 };
+use bongos_shell_env::{
+    CaptureDriver, EnvSink, LoginShellDriver, ProcessEnv, ServiceHooks, StartEnv,
+};
 use bongos_work::{OpenedProject, ProjectOpening};
 use fs::{Fs, RealFs};
 use gpui::{App, Task, UpdateGlobal as _};
@@ -91,7 +94,7 @@ pub enum Mode {
 
 /// How the process ends early: its exit code and the line it prints on stderr.
 #[derive(Debug)]
-pub(crate) struct Exit {
+pub struct Exit {
     pub(crate) code: i32,
     pub(crate) message: String,
 }
@@ -140,14 +143,40 @@ pub(crate) enum Started {
 
 /// Reads the user settings file once; a missing file counts as empty.
 pub(crate) fn load_user_settings(cx: &mut App) {
-    let path = paths::settings_file();
+    if let Err(exit) = load_user_settings_from(paths::settings_file(), cx) {
+        exit.exit();
+    }
+}
+
+/// Reads the user settings file at `path` once; a missing file counts as empty.
+pub fn load_user_settings_from(path: &Path, cx: &mut App) -> Result<(), Exit> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
-        Err(error) => fail(1, format!("cannot read {}: {error}", path.display())),
+        Err(error) => {
+            return Err(Exit::new(
+                1,
+                format!("cannot read {}: {error}", path.display()),
+            ));
+        }
     };
-    if let Err(exit) = apply_user_settings(&text, path, cx) {
-        exit.exit();
+    apply_user_settings(&text, path, cx)
+}
+
+/// Starts the shell environment service of a host, so the nodes it launches get the login
+/// shell's PATH. The probe and the read modes start none: they exit before a node could run.
+/// Call once the user settings are loaded. A failed capture is logged by the service and
+/// leaves the environment the process was started with.
+pub fn init_shell_environment(
+    mode: &Mode,
+    start: StartEnv,
+    driver: Arc<dyn CaptureDriver>,
+    sink: Arc<dyn EnvSink>,
+    hooks: ServiceHooks,
+    cx: &mut App,
+) {
+    if matches!(mode, Mode::Host) {
+        bongos_shell_env::init_with(start, driver, sink, hooks, cx);
     }
 }
 
@@ -233,6 +262,8 @@ fn init_process(program_name: &str) -> semver::Version {
 /// Initializes the parts of the app the engine needs. `locations` is the record of project
 /// locations work opens its projects from.
 fn init_engine(
+    mode: &Mode,
+    start_env: StartEnv,
     app_db: db::AppDatabase,
     app_version: semver::Version,
     fs: Arc<RealFs>,
@@ -245,6 +276,14 @@ fn init_engine(
     gpui_tokio::init(cx);
     settings::init(cx);
     load_user_settings(cx);
+    init_shell_environment(
+        mode,
+        start_env,
+        Arc::new(LoginShellDriver),
+        Arc::new(ProcessEnv),
+        ServiceHooks::system(),
+        cx,
+    );
     let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
     if let Err(exit) = init_network(
         &user_agent,
@@ -296,7 +335,14 @@ fn exit_checkout(exit: CheckoutExit) -> ! {
 /// what it lacks ends the process with [`checkout::NOT_READY_EXIT_CODE`] before any work is
 /// taken (see [`bongos_engine_host::checkout`]). `custom_data_dir` says the data directory was
 /// given with `--user-data-dir`. `program_name` is how the messages name the program.
-pub fn run_checkout(program_name: &str, checkout: PathBuf, custom_data_dir: bool) -> ! {
+/// `start_env` is the environment the process was started with, for the shell environment
+/// service.
+pub fn run_checkout(
+    program_name: &str,
+    checkout: PathBuf,
+    custom_data_dir: bool,
+    start_env: StartEnv,
+) -> ! {
     let app_version = init_process(program_name);
     let git = match Git::locate() {
         Ok(git) => git,
@@ -322,6 +368,8 @@ pub fn run_checkout(program_name: &str, checkout: PathBuf, custom_data_dir: bool
 
     app.run(move |cx| {
         init_engine(
+            &Mode::Host,
+            start_env,
             app_db,
             app_version,
             fs,
@@ -339,8 +387,15 @@ pub fn run_checkout(program_name: &str, checkout: PathBuf, custom_data_dir: bool
 
 /// Starts the engine host for `project_id` and never returns. `custom_data_dir` says the data
 /// directory was given with `--user-data-dir`. `program_name` is how the messages name the
-/// program.
-pub fn run(program_name: &str, project_id: String, mode: Mode, custom_data_dir: bool) -> ! {
+/// program. `start_env` is the environment the process was started with, for the shell
+/// environment service.
+pub fn run(
+    program_name: &str,
+    project_id: String,
+    mode: Mode,
+    custom_data_dir: bool,
+    start_env: StartEnv,
+) -> ! {
     let app_version = init_process(program_name);
     let app = gpui_platform::headless();
     let app_db = db::AppDatabase::new();
@@ -349,6 +404,8 @@ pub fn run(program_name: &str, project_id: String, mode: Mode, custom_data_dir: 
     app.run(move |cx| {
         let locations = Some(bongos_project_repo::RepositoryLocations::default_path());
         init_engine(
+            &mode,
+            start_env,
             app_db,
             app_version,
             fs,

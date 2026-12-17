@@ -193,6 +193,42 @@ restart. Only one import runs at a time.
 If the path prompt in your build is the system chooser, it picks only folders. To import from a file
 path, set `use_system_path_prompts` to `false` and type the path in bongos's own prompt.
 
+## Shell environment
+
+A program started from a desktop launcher gets a short environment, often without the folders your
+shell puts on `PATH`. bongos reads the environment of your login shell instead, so the tools you
+installed (`claude`, `codex`, `node`, compilers, version managers) are found the way they are in a
+terminal. At startup it runs your login shell (the `SHELL` variable, else the shell of your passwd
+entry) once, in your home folder, and merges what it prints with the environment bongos was started
+with. `PATH` is the part that matters most: the shell's folders come first, and the folders bongos
+started with follow. Chat health, project environments, terminals and language servers all use the
+merged environment. Chat health waits for the first read, so it does not report a CLI as missing
+before the shell has answered.
+
+Two settings change this (they are in the General section of the settings editor):
+
+- `shell_environment.inherit` (default `true`) turns the login shell on or off. Off keeps exactly the
+  environment bongos was started with, and no shell is run.
+- `shell_environment.extra_paths` (default empty) lists folders put on `PATH` ahead of the shell's,
+  in the order given. A folder that does not exist is skipped, and `~` stands for your home folder.
+
+```json
+{ "shell_environment": { "inherit": true, "extra_paths": ["~/.local/bin", "~/tools/bin"] } }
+```
+
+Changing either one takes effect on Apply (`settings: apply`, or the editor's Apply button): the shell
+is read again and new terminals and project environments use the result. Saving alone changes
+nothing until Apply or the next start.
+
+If the shell cannot be read (it is missing, exits without printing an environment, or takes longer
+than 30 seconds), bongos shows a notice once, says what went wrong, and keeps using the environment it
+was started with. Chat health then says a CLI that is not on that `PATH` was not found, and names the
+setting.
+
+The command `shell environment: show` opens a read-only buffer with the shell in use, the inherit
+setting, the status (waiting, ready, off or failed), the extra folders (one that is missing is marked)
+and every folder of `PATH`, one per line. It has no key binding in any keymap.
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of

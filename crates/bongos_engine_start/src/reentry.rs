@@ -11,6 +11,8 @@
 use std::path::PathBuf;
 use std::process;
 
+use bongos_shell_env::StartEnv;
+
 use crate::engine_host::{self, Mode};
 use crate::watcher_host;
 
@@ -216,8 +218,9 @@ fn argv() -> Vec<String> {
 /// Runs the re-entry mode this process was started in and exits, except for `--watcher-host` (see
 /// [`run_watcher_host_if_invoked`]); returns when the process is neither. Call right after the
 /// app's argument parsing and its `--askpass` start, and before the app opens any settings,
-/// logging, database or window.
-pub fn run_if_invoked() {
+/// logging, database or window. `start_env` is the environment the process was started with,
+/// which the engine host's shell environment service starts from.
+pub fn run_if_invoked(start_env: &StartEnv) {
     let Some(reentry) = classify(&argv()) else {
         return;
     };
@@ -244,7 +247,7 @@ pub fn run_if_invoked() {
                 custom,
             ));
         }
-        Reentry::EngineHost(request) => run_engine_host(request),
+        Reentry::EngineHost(request) => run_engine_host(request, start_env.clone()),
         Reentry::WatcherHost(_) => {}
         Reentry::Usage(message) => usage_exit(&message),
     }
@@ -264,7 +267,7 @@ fn usage_exit(message: &str) -> ! {
 }
 
 /// The engine host never opens a window and is not the app's single instance.
-fn run_engine_host(request: EngineHostRequest) -> ! {
+fn run_engine_host(request: EngineHostRequest, start_env: StartEnv) -> ! {
     let program = paths::APP_NAME_LOWERCASE;
     // The data directory and the registries that live in it, as the app opens them before it
     // starts anything, so a headless host verifies windows' approvals and confines its jobs.
@@ -278,7 +281,9 @@ fn run_engine_host(request: EngineHostRequest) -> ! {
     bongos_approvals::init();
 
     let project_id = match (request.project_id, request.checkout) {
-        (None, Some(checkout)) => engine_host::run_checkout(program, checkout, custom_data_dir),
+        (None, Some(checkout)) => {
+            engine_host::run_checkout(program, checkout, custom_data_dir, start_env)
+        }
         (Some(project_id), None) => project_id,
         (Some(_), Some(_)) => {
             eprintln!("{program} engine host: give a project id or --checkout, not both");
@@ -294,7 +299,7 @@ fn run_engine_host(request: EngineHostRequest) -> ! {
         None if request.probe => Mode::Probe,
         None => Mode::Host,
     };
-    engine_host::run(program, project_id, mode, custom_data_dir)
+    engine_host::run(program, project_id, mode, custom_data_dir, start_env)
 }
 
 /// `--slack <op> ...`: sends the operation to the bongos that runs this chat, prints the answer

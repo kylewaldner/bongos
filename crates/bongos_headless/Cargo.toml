@@ -22,6 +22,7 @@ bongos_confine.workspace = true
 bongos_engine_cli.workspace = true
 bongos_engine_start.workspace = true
 bongos_server_model.workspace = true
+bongos_shell_env.workspace = true
 bongos_unattended_model.workspace = true
 bongos_version.workspace = true
 paths.workspace = true

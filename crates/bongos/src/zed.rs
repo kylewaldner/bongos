@@ -96,6 +96,8 @@ mod server_keymap_tests;
 #[cfg(test)]
 mod server_restore_tests;
 #[cfg(test)]
+mod shell_env_keymap_tests;
+#[cfg(test)]
 mod slack_keymap_tests;
 #[cfg(test)]
 mod slack_read_tests;
@@ -3094,7 +3096,7 @@ pub(crate) fn eager_load_active_theme(fs: Arc<dyn Fs>, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use assets::Assets;
     use collections::HashSet;
@@ -6037,6 +6039,7 @@ mod tests {
                 "settings_editor",
                 "settings_profile_selector",
                 "setup",
+                "shell_environment",
                 "skill_creator",
                 "slack",
                 "snippets",

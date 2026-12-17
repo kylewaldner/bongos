@@ -238,6 +238,8 @@ members = [
     "crates/bongos_settings_editor",
     "crates/bongos_settings_model",
     "crates/bongos_settings_import",
+    "crates/bongos_shell_env",
+    "crates/bongos_shell_env_ui",
     "crates/bongos_setup",
     "crates/bongos_setup_model",
     "crates/bongos_server",
@@ -577,6 +579,8 @@ bongos_scratch_model = { path = "crates/bongos_scratch_model" }
 bongos_settings_editor = { path = "crates/bongos_settings_editor" }
 bongos_settings_model = { path = "crates/bongos_settings_model" }
 bongos_settings_import = { path = "crates/bongos_settings_import" }
+bongos_shell_env = { path = "crates/bongos_shell_env" }
+bongos_shell_env_ui = { path = "crates/bongos_shell_env_ui" }
 bongos_setup = { path = "crates/bongos_setup" }
 bongos_setup_model = { path = "crates/bongos_setup_model" }
 bongos_server = { path = "crates/bongos_server" }

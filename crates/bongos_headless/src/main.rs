@@ -19,6 +19,7 @@ use std::process::{self, ExitCode};
 
 use bongos_engine_cli::lanes_cli::WORDS;
 use bongos_engine_start::reentry::{self, EngineHostRequest, Reentry};
+use bongos_shell_env::StartEnv;
 
 const PROGRAM: &str = "bongos-headless";
 
@@ -133,6 +134,9 @@ fn usage(problem: &str) -> String {
 }
 
 fn main() -> ExitCode {
+    // Taken before anything below sets a variable, so the engine host's shell environment
+    // service can tell the variables it was started with from the ones it changes.
+    let start_env = StartEnv::capture();
     bongos_engine_start::set_build_identity(
         option_env!("ZED_BUILD_ID"),
         option_env!("ZED_COMMIT_SHA"),
@@ -144,7 +148,7 @@ fn main() -> ExitCode {
     sandbox::run_sandbox_launcher_if_invoked();
     #[cfg(not(target_os = "windows"))]
     run_askpass_if_invoked();
-    reentry::run_if_invoked();
+    reentry::run_if_invoked(&start_env);
 
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -174,11 +178,20 @@ fn main() -> ExitCode {
                 HostMode::Probe => bongos_engine_start::engine_host::Mode::Probe,
                 HostMode::Read(words) => bongos_engine_start::engine_host::Mode::Read(words),
             };
-            bongos_engine_start::engine_host::run(PROGRAM, project_id, mode, custom_data_dir)
+            bongos_engine_start::engine_host::run(
+                PROGRAM,
+                project_id,
+                mode,
+                custom_data_dir,
+                start_env,
+            )
         }
-        Action::EngineHostCheckout(checkout) => {
-            bongos_engine_start::engine_host::run_checkout(PROGRAM, checkout, custom_data_dir)
-        }
+        Action::EngineHostCheckout(checkout) => bongos_engine_start::engine_host::run_checkout(
+            PROGRAM,
+            checkout,
+            custom_data_dir,
+            start_env,
+        ),
         Action::Words(words) => run_words(&words),
         Action::Usage(text) => {
             // A closed stderr is not worth a panic; the exit code still says what happened.
