@@ -92,11 +92,10 @@ pub fn register(cx: &mut gpui::App) {
 fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
     use ::settings::Settings as _;
     fn read(cx: &gpui::App) -> BTreeMap<String, PathBuf> {
-        let Some(settings) = bongos_work::WorkSettings::try_get(cx) else {
+        if bongos_work::WorkSettings::try_get(cx).is_none() {
             return BTreeMap::new();
-        };
-        settings
-            .repositories
+        }
+        bongos_work::repositories_engine::RepositorySource::checked_out(cx)
             .iter()
             .map(|repository| {
                 (

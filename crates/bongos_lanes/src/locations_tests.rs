@@ -457,3 +457,99 @@ fn a_raised_profile_count_is_checked_with_its_new_lanes() {
          /w/project/lanes/build-1/target"
     );
 }
+
+fn declared_repository(name: &str) -> bongos_project_repo_model::DeclaredRepository {
+    bongos_project_repo_model::DeclaredRepository {
+        name: name.to_string(),
+        url: format!("https://example.com/org/{name}.git"),
+        default_branch: None,
+        setup_command: None,
+        merge_method: "rebase".to_string(),
+        merge_is_ship: false,
+        deployments: false,
+        branch_template: None,
+        token: None,
+        read_token: None,
+    }
+}
+
+fn machine_repository(name: &str, path: &str) -> bongos_work_engine::settings::Repository {
+    bongos_work_engine::settings::Repository {
+        name: name.to_string(),
+        path: path.to_string(),
+        setup_command: None,
+        merge_is_ship: false,
+        deployments: false,
+        branch_template: "{slug}".to_string(),
+        worktree_root: None,
+        url: None,
+        default_branch: None,
+        merge_method: None,
+        token: None,
+    }
+}
+
+fn declared_inputs(label: Option<&str>) -> LocationInputs {
+    let source = bongos_work_engine::repositories_engine::RepositorySource::new(
+        label.map(str::to_string),
+        PathBuf::from("/state"),
+    );
+    let merged = source.merge(
+        &[machine_repository("app", "/w/src/app")],
+        &[declared_repository("app"), declared_repository("docs")],
+    );
+    let mut inputs = inputs(Path::new("/w"));
+    inputs.repositories = LocationInputs::places(&merged, None);
+    inputs
+}
+
+#[test]
+fn a_declared_repository_with_a_path_is_not_refused_and_one_without_is_named() {
+    let with_path = table(BUILD_TABLE);
+    let inputs = declared_inputs(None);
+    let locations = resolve(&inputs, &with_path, &build(1), None);
+    assert!(locations.get("tree:app").is_some());
+
+    let docs = table(
+        "schema = 1\n[[kind]]\nname = \"build\"\n[kind.binding]\ndirs = []\ntrees = [{ repo = \"docs\", base_tree = { dirs = [] } }]\n",
+    );
+    let problems = resolve_lane(
+        &inputs,
+        &docs.locations,
+        binding_of(&docs, &build(1)),
+        &build(1),
+        None,
+    )
+    .unwrap_err();
+    let text = format!("{problems:?}");
+    assert!(text.contains("docs"), "{text}");
+    assert!(text.contains("not in work.repositories"), "{text}");
+}
+
+#[test]
+fn under_a_runner_label_a_declared_repository_is_placed_at_its_derived_path() {
+    let inputs = declared_inputs(Some("runner-1"));
+    let docs = inputs
+        .repositories
+        .iter()
+        .find(|place| place.name == "docs")
+        .unwrap();
+    assert_eq!(docs.path, PathBuf::from("/state/repositories/docs"));
+    let app = inputs
+        .repositories
+        .iter()
+        .find(|place| place.name == "app")
+        .unwrap();
+    assert_eq!(app.path, PathBuf::from("/state/repositories/app"));
+    let forbidden = crate::job_trees::forbidden_for(
+        &build(1),
+        &inputs,
+        &[],
+        &bongos_work_model::store::WorkTree::default(),
+    );
+    assert!(
+        forbidden
+            .checkouts
+            .contains(&PathBuf::from("/state/repositories/docs"))
+    );
+}
