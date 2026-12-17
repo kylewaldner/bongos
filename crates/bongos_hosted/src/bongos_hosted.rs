@@ -6,6 +6,9 @@
 //!   file.
 
 pub mod checkouts;
+pub mod requirements;
 
 #[cfg(test)]
 mod checkouts_tests;
+#[cfg(test)]
+mod requirements_tests;
