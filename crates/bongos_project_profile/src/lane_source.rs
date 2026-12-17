@@ -54,6 +54,7 @@ use gpui::{App, AppContext as _, AsyncApp, Global, Task};
 
 use crate::applied::{self, AppliedLane, AppliedProject, AppliedRows, Master};
 use crate::commits::{At, CommitProfiles, OpenRepos, ProfileCommits, ProfileRepos, RepoMaster};
+use crate::confirmation::Scripts;
 use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::machine_facts::{MachineFacts, RealFacts};
 use crate::preflight::{
@@ -281,6 +282,30 @@ impl ProfileLaneSource {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         RunnerPlan::for_participant(profile, label.as_deref())
+    }
+
+    /// The scripts a runner runs: the profile folder at the verified commit of main, written to a
+    /// folder of its own. Nothing is run when master's folder is not read or cannot be written.
+    pub fn main_scripts(&self, project: &str, slug: &str) -> Scripts {
+        let Some((active, at)) = self.master_values(project) else {
+            return Scripts::NotReviewed;
+        };
+        let Some(folder) = at.folders.get(slug) else {
+            return Scripts::NotReviewed;
+        };
+        match self
+            .profiles()
+            .store()
+            .runner_copy(project, slug, &active.commit, folder)
+        {
+            Ok(copy) => match copy.profile() {
+                Some(_) => Scripts::Confirmed(Arc::new(copy)),
+                None => Scripts::Untrusted("profile.toml at main does not parse".to_string()),
+            },
+            Err(error) => Scripts::Untrusted(format!(
+                "the profile at main cannot be put in place for this runner ({error:#})"
+            )),
+        }
     }
 
     /// What this source asks of the machine.

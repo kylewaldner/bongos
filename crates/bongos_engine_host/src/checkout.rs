@@ -24,7 +24,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL};
 use bongos_project_repo_model::layout::{
-    DEFINITIONS_DIR, FILES_DIR, PROJECT_FILE, STATE_DIR, WORKING_COPIES_DIR,
+    DEFINITIONS_DIR, FILES_DIR, PROFILES_DIR, PROJECT_FILE, STATE_DIR, WORKING_COPIES_DIR,
 };
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -77,6 +77,15 @@ pub fn not_ready_line(project_id: &str, system: &str, what: &str) -> String {
 pub trait CheckoutReader {
     /// The text of `definitions/project.toml` on `main` in the checkout at `checkout`.
     fn main_project_file(&self, checkout: &Path) -> BoxFuture<'static, Result<String>>;
+
+    /// The profile folders on `main`: each folder's name and the text of its `profile.toml`. A
+    /// `main` with no profiles gives none.
+    fn main_profile_files(
+        &self,
+        _checkout: &Path,
+    ) -> BoxFuture<'static, Result<Vec<(String, String)>>> {
+        futures::future::ready(Ok(Vec::new())).boxed()
+    }
 }
 
 /// Reads a checkout with git. Needs no executor, so it runs before the app does.
@@ -99,6 +108,131 @@ impl CheckoutReader for GitCheckoutReader {
         }
         .boxed()
     }
+
+    fn main_profile_files(
+        &self,
+        checkout: &Path,
+    ) -> BoxFuture<'static, Result<Vec<(String, String)>>> {
+        let git = self.git.clone();
+        let checkout = checkout.to_path_buf();
+        async move {
+            let main = bongos_project_repo::MAIN_BRANCH;
+            let tree = format!("{main}:{DEFINITIONS_DIR}/{PROFILES_DIR}");
+            // No profiles folder on main is no profile, not a failure.
+            let Ok(listing) = git
+                .run(&checkout, &["ls-tree", "-r", "--name-only", &tree])
+                .await
+            else {
+                return Ok(Vec::new());
+            };
+            let mut found = Vec::new();
+            for line in listing.lines() {
+                let Some((folder, file)) = line.trim().split_once('/') else {
+                    continue;
+                };
+                if file != PROFILE_TOML {
+                    continue;
+                }
+                let object = format!("{tree}/{folder}/{PROFILE_TOML}");
+                let text = git
+                    .run(&checkout, &["show", &object])
+                    .await
+                    .with_context(|| format!("reading {object} in {}", checkout.display()))?;
+                found.push((folder.to_string(), text));
+            }
+            Ok(found)
+        }
+        .boxed()
+    }
+}
+
+/// The file of a profile folder.
+const PROFILE_TOML: &str = "profile.toml";
+
+/// The profile a runner engine runs under, selected by its label.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunnerProfile {
+    /// The name of the profile's folder on `main`.
+    pub name: String,
+    /// The `[runner.settings]` table as the JSON text of the user settings layer.
+    pub settings_json: String,
+}
+
+/// Selects the profile whose `[runner] labels` holds `label` among `profiles` (folder name and
+/// text of each `profile.toml`). None or several matching end the start with
+/// [`NOT_READY_EXIT_CODE`], naming the profiles; the selected profile that does not validate
+/// (a section outside `RUNNER_SETTABLE`, a bad cache) ends it with [`FAILED_EXIT_CODE`]. A
+/// profile that does not parse declares no label, so it never matches.
+pub fn select_runner_profile(
+    label: &str,
+    profiles: &[(String, String)],
+) -> Result<RunnerProfile, CheckoutExit> {
+    let mut matching = Vec::new();
+    for (name, text) in profiles {
+        let file = format!("{DEFINITIONS_DIR}/{PROFILES_DIR}/{name}/{PROFILE_TOML}");
+        if let Ok(profile) = bongos_project_profile_model::parse_profile(&file, text)
+            && profile.runner.labels.iter().any(|known| known == label)
+        {
+            matching.push((name.as_str(), file, profile));
+        }
+    }
+    let names = |matching: &[(&str, String, _)]| {
+        matching
+            .iter()
+            .map(|(name, _, _)| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match matching.len() {
+        0 => Err(CheckoutExit::not_ready(vec![format!(
+            "no profile on main lists the runner label `{label}`; add it to the [runner] labels              of one profile"
+        )])),
+        1 => {
+            let (name, file, profile) = matching.remove(0);
+            let rules = bongos_project_profile_model::validate::Rules::with_defaults(
+                bongos_project_repo::OVERRIDABLE_PROJECT_KEYS
+                    .iter()
+                    .map(|key| key.to_string())
+                    .collect(),
+            );
+            let errors: Vec<String> =
+                bongos_project_profile_model::validate(&file, &profile, &rules)
+                    .iter()
+                    .filter(|problem| !problem.warning)
+                    .map(ToString::to_string)
+                    .collect();
+            if !errors.is_empty() {
+                return Err(CheckoutExit {
+                    code: FAILED_EXIT_CODE,
+                    lines: errors,
+                });
+            }
+            let settings_json = serde_json::to_string(&profile.runner.settings)
+                .map_err(|error| CheckoutExit::failed(format!("{file}: {error}")))?;
+            Ok(RunnerProfile {
+                name: name.to_string(),
+                settings_json,
+            })
+        }
+        _ => Err(CheckoutExit::not_ready(vec![format!(
+            "the runner label `{label}` is listed by several profiles on main: {}; keep it in one",
+            names(&matching)
+        )])),
+    }
+}
+
+/// Reads the profiles of `main` in `checkout` through `reader` and selects the one `label`
+/// names (see [`select_runner_profile`]).
+pub async fn read_runner_profile(
+    label: &str,
+    checkout: &Path,
+    reader: &dyn CheckoutReader,
+) -> Result<RunnerProfile, CheckoutExit> {
+    let profiles = reader
+        .main_profile_files(checkout)
+        .await
+        .map_err(|error| CheckoutExit::failed(format!("{error:#}")))?;
+    select_runner_profile(label, &profiles)
 }
 
 /// Whether a remote can be reached at start.

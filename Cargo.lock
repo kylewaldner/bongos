@@ -2667,6 +2667,7 @@ dependencies = [
  "anyhow",
  "bongos_checks",
  "bongos_engine_cli",
+ "bongos_project_profile_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_version",
