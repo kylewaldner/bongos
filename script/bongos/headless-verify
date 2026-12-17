@@ -12,10 +12,10 @@
 # commits, then an agent node whose agent is a script that runs the MCP bridge command the engine handed it, the
 # binary itself with --mcp-bridge, asks it for tools/list and commits the reply). `bin/bongos-headless` and
 # `bin/bongos` (the app's headless mode, which runs libexec/bongos-editor --engine-host) each get
-# `lanes start --project <checkout>`; the script polls `lanes status --json` until the task's job ended, then runs
+# `lanes start --max-jobs 1 --project <checkout>`; the script polls `lanes status --json` until the task's job ended, then runs
 # `host stop`. It then checks the run, field by field, for each binary:
 #   - the run.toml of the task's run records the version the binary reports;
-#   - the task's state reads done (its status, or every todo, in the state store);
+#   - the task's run ended succeeded (completing a task is a person's step, so the task itself stays open);
 #   - the program node's commit and the agent node's commit are on the task's branch (the merge node brought them
 #     in), and the agent node's file holds a tool list;
 # and compares the two results field by field, and the two `--version` first lines (the program name aside).
@@ -50,6 +50,8 @@ cleanup() {
       kill "$pid" 2>/dev/null || true
     fi
   done < <(find "$scratch" -name host.json 2>/dev/null)
+  # The engine pins definitions read-only.
+  chmod -R u+w "$scratch" 2>/dev/null || true
   rm -rf "$scratch"
 }
 
@@ -150,7 +152,7 @@ until_true() {
   done
 }
 
-start_taken() { cli lanes start --project "$checkout"; [ "$CLI_CODE" -eq 0 ]; }
+start_taken() { cli lanes start --max-jobs 1 --project "$checkout"; [ "$CLI_CODE" -eq 0 ]; }
 
 # job_ended: `lanes status --json` shows a lane that finished a job and none still running one, or a halted lane.
 job_ended() {
@@ -171,13 +173,20 @@ sys.exit(0 if halted or (done >= 1 and not busy) else 1)'
 # run_one <label> <binary>: runs the fixture under the binary and writes its results, one `field=value` line each,
 # to $scratch/<label>.result. Returns 1 after saying why when a step fails.
 run_one() {
-  local label=$1 binary=$2 version_line
+  local label=$1 binary=$2 version_line last_status=''
   local base="$scratch/$label"
   local fixture="$base/fixture" run_home="$base/home" run_tmp="$base/tmp"
   local checkout result="$scratch/$label.result"
   mkdir -p "$run_home" "$run_tmp"
   printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$run_home/.gitconfig"
   : >"$result"
+
+  # The fixture first: the binary may create its data directories on any start, and the fixture wants an empty one.
+  if ! "$fixture_script" "$fixture" >"$base/fixture.log" 2>&1; then
+    say_failure "$label: the fixture could not be built: $(tail -n1 "$base/fixture.log")"
+    return 1
+  fi
+  checkout="$fixture/project"
 
   cli --version
   if [ "$CLI_CODE" -ne 0 ]; then
@@ -188,14 +197,8 @@ run_one() {
   [ -n "$version_line" ] || { say_failure "$label: $binary --version printed nothing"; return 1; }
   echo "version_line=$(version_text "$version_line")" >>"$result"
 
-  if ! "$fixture_script" "$fixture" >"$base/fixture.log" 2>&1; then
-    say_failure "$label: the fixture could not be built: $(tail -n1 "$base/fixture.log")"
-    return 1
-  fi
-  checkout="$fixture/project"
-
   if ! until_true "$start_seconds" start_taken; then
-    say_failure "$label: lanes start failed (exit $CLI_CODE): $(printf '%s' "$CLI_OUT" | head -n3 | tr '\n' ' ')"
+    say_failure "$label: lanes start failed (exit $CLI_CODE): $(printf '%s' "$CLI_OUT" | head -n3 | tr '\n' ' ') $(find "$fixture" -name 'engine-host-*.log' -print0 2>/dev/null | xargs -0 -r tail -qn 3 2>/dev/null | cut -c1-300 | tr '\n' ' ')"
     cli host stop --now --project "$checkout" || true
     return 1
   fi
@@ -204,6 +207,13 @@ run_one() {
     cli host stop --now --project "$checkout" || true
     return 1
   fi
+  last_status=$(printf '%s' "$CLI_OUT" | python3 -I -c '
+import json, sys
+try:
+    lanes = json.load(sys.stdin)["lanes"]
+except (ValueError, KeyError):
+    lanes = []
+print("; ".join(",".join("%s=%s" % (k, lane[k]) for k in sorted(lane) if k not in ("id",) and lane[k] not in (None, "", [], {})) for lane in lanes))' | head -c 900)
   cli host stop --project "$checkout"
   if [ "$CLI_CODE" -ne 0 ]; then
     say_failure "$label: host stop exited $CLI_CODE: $(printf '%s' "$CLI_OUT" | head -n1)"
@@ -226,21 +236,26 @@ print(",".join(sorted(versions)) or "no run")' ) || recorded="unreadable"
   echo "run_version=$recorded" >>"$result"
   [ "$recorded" = "$expected" ] || say_failure "$label: run.toml records version $recorded, not $expected"
 
-  # The task's state in the state store.
-  status=$(python3 -I - "$fixture/parts/state/state.db" <<'PY' || true
-import sqlite3, sys, tomllib
-try:
-    db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
-    row = db.execute("select id, state_toml from tasks").fetchone()
-    todos = [r[0] for r in db.execute("select state from todos where task_id = ? order by position", (row[0],))]
-    status = tomllib.loads(row[1]).get("status", "")
-    print("done" if status == "done" or (todos and all(t == "done" for t in todos)) else (status or "unknown"))
-except Exception as error:
-    print("unreadable")
-PY
-  )
-  echo "task_state=$status" >>"$result"
-  [ "$status" = done ] || say_failure "$label: the task's state reads ${status:-unknown}, not done"
+  # The task's run: the one run of the task ended succeeded (completing the task is a person's step, so the
+  # task's own state stays open). The lane takes one job, so there is one run.
+  status=$(find "$fixture/parts" -path '*/files/2b8e4f10-*/runs/*/attempts/*/events.jsonl' -print0 2>/dev/null | xargs -0 -r python3 -I -c '
+import json, sys
+states = []
+for path in sys.argv[1:]:
+    state = "unfinished"
+    with open(path) as handle:
+        for line in handle:
+            event = json.loads(line)
+            if event.get("event") == "Ended":
+                state = event.get("state", "unknown")
+    states.append(state)
+print(",".join(states) if states else "no run")' ) || status="unreadable"
+  echo "run_state=$status" >>"$result"
+  [ "$status" = succeeded ] || say_failure "$label: the task's run ended ${status:-unknown}, not succeeded"
+  if [ "$status" != succeeded ]; then
+    # Why: the run record's failure lines.
+    find "$fixture/parts" -path '*/runs/*/events.jsonl' -print0 2>/dev/null | xargs -0 -r grep -h '"failure"' 2>/dev/null | tail -n 1 | cut -c1-300 | while IFS= read -r line; do echo "  run: $line" >&2; done || true
+  fi
 
   # The commits of both nodes are on the task's branch, and the agent node's file holds a tool list.
   program=no
