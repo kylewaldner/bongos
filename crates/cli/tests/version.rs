@@ -1,5 +1,8 @@
 //! `bongos --version` answers even where no editor sits next to the command line.
 
+// The test is about the real command-line binary, so it runs it as a process.
+#![allow(clippy::disallowed_methods)]
+
 use std::path::PathBuf;
 use std::process::Command;
 
