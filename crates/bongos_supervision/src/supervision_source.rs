@@ -291,7 +291,7 @@ impl StoreSupervision {
     }
 
     /// The files of the project's `workflows/<dir>` at the verified commit, by path relative to it.
-    pub(crate) fn workflow_files(&self, dir: &str) -> bongos_supervision_model::FileSet {
+    pub fn workflow_files(&self, dir: &str) -> bongos_supervision_model::FileSet {
         let folder = format!("workflows/{dir}");
         let prefix = format!("{folder}/");
         bongos_supervision_model::FileSet::new(

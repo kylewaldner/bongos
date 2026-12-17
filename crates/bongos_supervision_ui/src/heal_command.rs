@@ -1,33 +1,27 @@
-//! The `supervision` host command of healing and the actions `heal: toggle`, `heal: pause` and
-//! `heal: resume`.
+//! The actions `heal: toggle`, `heal: pause`, `heal: resume` and `heal: now`.
 //!
 //! The heal rows of a project live in its writer's state, so the commands change them only in
-//! the process that holds the writer. A window that is the writer runs them here; a client window
-//! sends the host command `supervision` through `EngineAccess::extension`, and writes nothing
-//! itself. The commands write the override and pause rows and never create a person's context
-//! (the coordinator records no author), so they need no entry in the person-context allowlist.
+//! the process that holds the writer: the actions send the host command `supervision` through
+//! `EngineAccess::extension` (served by `bongos_supervision::heal_host_command`), and write
+//! nothing themselves. The commands write the override and pause rows and never create a
+//! person's context (the coordinator records no author), so they need no entry in the
+//! person-context allowlist.
 //!
 //! The actions are hidden from the command palette while `supervision.enabled` is false.
 
 use std::any::TypeId;
-use std::rc::Rc;
-use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
-use bongos_engine_host::{EngineAccess, EngineAccesses, HostCommands, HostHandler};
+use bongos_engine_host::{EngineAccess, EngineAccesses};
+use bongos_supervision::SupervisionSettings;
+use bongos_supervision_model::heal::HealNow;
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{App, Context, Task, Window, actions};
-use serde_json::{Value, json};
+use gpui::{App, Context, Window, actions};
+use serde_json::Value;
 use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::SupervisionSettings;
-use bongos_supervision_model::heal::HealNow;
-
-use crate::heal_hub::{HealHub, HealHubGlobal};
-
-pub use crate::heal_command_engine::{
+pub use bongos_supervision::heal_command_engine::{
     HealCommand, MUTE_AUTHOR, NO_RUN_MESSAGE, OFF_MESSAGE, SUPERVISION_COMMAND_NAMESPACE, apply,
     apply_with, now_message, roll_message,
 };
@@ -60,83 +54,8 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Serves the `supervision` healing commands of client windows, in the process that holds the
-/// writer.
-pub fn register_host_command(hub: Arc<HealHub>, cx: &mut App) {
-    let handler: HostHandler = Rc::new(move |payload, peer, cx| handle(&hub, payload, peer, cx));
-    HostCommands::register(SUPERVISION_COMMAND_NAMESPACE, handler, cx);
-}
-
-fn handle(
-    hub: &HealHub,
-    payload: Value,
-    peer: &bongos_project_repo::PeerIdentity,
-    cx: &mut App,
-) -> Task<Result<Value>> {
-    let answer = (|| {
-        if !enabled(cx) {
-            bail!(OFF_MESSAGE);
-        }
-        let command: HealCommand = serde_json::from_value(payload)
-            .map_err(|error| anyhow!("reading the heal command: {error}"))?;
-        let project = HostCommands::dispatching_project(cx)
-            .ok_or_else(|| anyhow!("no project to serve the command for"))?;
-        match &command {
-            HealCommand::RollApply { person } => {
-                let roll = hub.roll(&project).ok_or_else(|| {
-                    anyhow!("this process does not hold the roll of project {project}")
-                })?;
-                let applied = roll
-                    .apply(crate::Agreement::Client { person, peer })
-                    .map_err(|error| anyhow!(error))?;
-                return Ok(json!({ "message": roll_message(&applied) }));
-            }
-            HealCommand::RollMark {
-                seq,
-                reason,
-                person,
-            } => {
-                if !peer.may_attest_person() || person.trim().is_empty() {
-                    bail!("only a person at a window marks a change");
-                }
-                let roll = hub.roll(&project).ok_or_else(|| {
-                    anyhow!("this process does not hold the roll of project {project}")
-                })?;
-                let author =
-                    crate::supervision_source::recorded_author_of(&project, &roll, *seq, cx)?;
-                let message = roll
-                    .mark_safe(*seq, person, reason, author.as_ref())
-                    .map_err(|error| anyhow!(error))?;
-                return Ok(json!({ "message": message }));
-            }
-            HealCommand::HealNow(now) if !peer.may_attest_person() && now.person.is_some() => {
-                bail!("only a person at a window heals as a person");
-            }
-            HealCommand::OverrunDismiss { .. } if !peer.may_attest_person() => {
-                bail!("only a person at a window dismisses an overrun");
-            }
-            HealCommand::HandOff if hub.hand_off().is_none() => {
-                let path = crate::supervision_source::write_hand_off_of(&project, cx)?;
-                return Ok(json!({
-                    "message": format!("Hand-off written to {}", path.display()),
-                    "path": path,
-                }));
-            }
-            _ => {}
-        }
-        let coordinator = hub
-            .coordinator(&project)
-            .ok_or_else(|| anyhow!("this process does not hold the writer of project {project}"))?;
-        let hand_off = hub.hand_off();
-        let message = apply_with(&command, &coordinator, hand_off.as_deref())?;
-        let path = message.strip_prefix("Hand-off written to ");
-        Ok(json!({ "message": message, "path": path }))
-    })();
-    Task::ready(answer)
-}
-
 /// Hides the actions from the command palette while `supervision.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
+/// them while it is true. Call after `command_palette_hooks::init` and `bongos_supervision::init`.
 pub fn init_palette(cx: &mut App) {
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
@@ -294,10 +213,4 @@ fn resume_action(
     if let Some(access) = only_project(workspace, cx) {
         send(access, HealCommand::HealResume, window, cx);
     }
-}
-
-/// Registers the hub of this process and its host command; what [`crate::init`] calls.
-pub(crate) fn install(cx: &mut App) {
-    let hub = HealHubGlobal::get(cx);
-    register_host_command(hub, cx);
 }

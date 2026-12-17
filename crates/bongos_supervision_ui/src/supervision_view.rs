@@ -28,15 +28,15 @@ use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, 
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
 
-use crate::declaration_edit::{FileEdit, compatibility_template_if_missing};
 use crate::heal_command::OFF_MESSAGE;
-use crate::sections::{
+use crate::supervision_commands::{heal_log_text, shipped_declaration_text};
+use bongos_supervision::declaration_edit::{FileEdit, compatibility_template_if_missing};
+use bongos_supervision::sections::{
     AlertOutcome, AskAction, HealerContext, OpenTarget, SectionsInput, SupervisionSections,
     WatcherState,
 };
-use crate::supervision_commands::{heal_log_text, shipped_declaration_text};
-use crate::supervision_participant::system_clock;
-use crate::supervision_source::SupervisionSource;
+use bongos_supervision::supervision_participant::system_clock;
+use bongos_supervision::supervision_source::SupervisionSource;
 use bongos_supervision_model::compat::DECLARATION_FILE;
 
 /// The actions of the Supervision view. The keys are bound to them separately (in the key context
@@ -65,7 +65,7 @@ pub mod supervision_view {
 /// The line of a change that is still rolling: its kind and mark, why, who set the mark, the
 /// commit of each lane's job, which lanes run it, which wait for a job boundary and for how long,
 /// and the canary state.
-pub fn rolling_line(change: &crate::sections::RollingRow) -> String {
+pub fn rolling_line(change: &bongos_supervision::sections::RollingRow) -> String {
     let join = |lanes: &[String]| {
         if lanes.is_empty() {
             "none".to_string()

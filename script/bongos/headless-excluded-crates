@@ -13,6 +13,7 @@ bongos_project_profile_ui
 bongos_graph_ui
 bongos_mcp_ui
 bongos_unattended_ui
+bongos_supervision_ui
 bongos_inbox
 bongos_slack
 ui

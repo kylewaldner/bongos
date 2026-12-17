@@ -8,6 +8,11 @@ use settings::SettingsStore;
 use crate::heal_command;
 use crate::roll_command::{action_types, roll, workflow};
 
+#[test]
+fn there_are_four_actions_to_hide_from_the_palette() {
+    assert_eq!(heal_command::action_types().len(), 4);
+}
+
 #[gpui::test]
 fn the_roll_actions_are_in_the_palette_only_while_supervision_is_on(cx: &mut TestAppContext) {
     fn hidden(cx: &gpui::App) -> Vec<bool> {
@@ -30,8 +35,8 @@ fn the_roll_actions_are_in_the_palette_only_while_supervision_is_on(cx: &mut Tes
         let store = SettingsStore::new(cx, &settings::default_settings());
         cx.set_global(store);
         command_palette_hooks::init(cx);
-        crate::init(cx);
-        crate::init_heal_palette(cx);
+        bongos_supervision::init(cx);
+        crate::init_palette(cx);
     });
     for (enabled, hidden_now) in [(false, true), (true, false)] {
         cx.update(|cx| {

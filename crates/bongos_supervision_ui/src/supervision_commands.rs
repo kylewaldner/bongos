@@ -21,13 +21,13 @@ use settings::Settings as _;
 use workspace::notifications::NotificationId;
 use workspace::{OpenOptions, Toast, Workspace};
 
-use crate::SupervisionSettings;
-use crate::declaration_edit::{FileEdit, WatcherSource, watch_add, watch_stop};
 use crate::heal_command::{HealCommand, OFF_MESSAGE};
-use crate::supervision_participant::system_clock;
-use crate::supervision_source::{StoreSupervision, SupervisionSource, only_source};
 use crate::supervision_view::{Section, show_supervision_view};
-use crate::watcher_folder::{SHIPPED_DECLARATIONS, WATCHERS_FOLDER};
+use bongos_supervision::SupervisionSettings;
+use bongos_supervision::declaration_edit::{FileEdit, WatcherSource, watch_add, watch_stop};
+use bongos_supervision::supervision_participant::system_clock;
+use bongos_supervision::supervision_source::{StoreSupervision, SupervisionSource, only_source};
+use bongos_supervision::watcher_folder::{SHIPPED_DECLARATIONS, WATCHERS_FOLDER};
 
 actions!(
     supervision,
@@ -195,7 +195,7 @@ pub(crate) fn send_and_say(
                 Ok(answer) => {
                     show_toast(
                         workspace,
-                        &crate::supervision_source::message_of(&answer),
+                        &bongos_supervision::supervision_source::message_of(&answer),
                         cx,
                     );
                     then(workspace, &answer, window, cx);

@@ -17,15 +17,17 @@ use gpui::{App, Context, Global, Window, actions};
 use settings::Settings as _;
 use workspace::Workspace;
 
-use crate::SupervisionSettings;
-use crate::sections::SupervisionSections;
-use crate::settings_rows::settings_rows;
 use crate::supervision_commands::show_toast;
-use crate::supervision_participant::system_clock;
-use crate::supervision_source::{SupervisionSource, compatibility_missing, only_source};
 use crate::supervision_view::{SupervisionView, lines_of};
-use crate::watcher_host::HostPaths;
-use crate::writer_wiring::SupervisionWriter;
+use bongos_supervision::SupervisionSettings;
+use bongos_supervision::sections::SupervisionSections;
+use bongos_supervision::settings_rows::settings_rows;
+use bongos_supervision::supervision_participant::system_clock;
+use bongos_supervision::supervision_source::{
+    SupervisionSource, compatibility_missing, only_source,
+};
+use bongos_supervision::watcher_host::HostPaths;
+use bongos_supervision::writer_wiring::SupervisionWriter;
 
 actions!(
     supervision,
@@ -89,7 +91,7 @@ pub fn dump_text(cx: &App) -> String {
                 out.push_str("  no project\n");
             }
             for status in projects {
-                let paths = crate::writer_wiring::state_dir_of(&status.project, cx)
+                let paths = bongos_supervision::writer_wiring::state_dir_of(&status.project, cx)
                     .map(|state| HostPaths::new(&state));
                 let exists = |path: Option<PathBuf>| {
                     if path.is_some_and(|path| path.exists()) {

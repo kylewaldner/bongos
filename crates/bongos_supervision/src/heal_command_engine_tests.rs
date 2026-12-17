@@ -1,6 +1,6 @@
 use bongos_supervision_model::heal::{PAUSED_KEY, RunSwitch, run_key};
 
-use crate::heal_command::{HealCommand, action_types, apply};
+use crate::heal_command_engine::{HealCommand, apply};
 use crate::heal_coordinator_tests::{Fixture, facts};
 use crate::heal_store::{HEAL_NAMESPACE, json_of};
 
@@ -45,15 +45,10 @@ fn toggle_writes_the_run_override_and_pause_and_resume_write_the_pause_row() {
 }
 
 #[test]
-fn there_are_four_actions_to_hide_from_the_palette() {
-    assert_eq!(action_types().len(), 4);
-}
-
-#[test]
 fn the_wake_mode_and_mute_payloads_are_tagged_and_the_writer_applies_them() {
     use bongos_supervision_model::router::{MuteRow, WakeMode, mute_key, wake_key};
 
-    use crate::heal_command::{MUTE_AUTHOR, apply_with};
+    use crate::heal_command_engine::{MUTE_AUTHOR, apply_with};
     use crate::router_store::SUPERVISION_NAMESPACE;
 
     let wake = HealCommand::WakeMode {
