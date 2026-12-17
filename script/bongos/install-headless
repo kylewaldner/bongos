@@ -9,13 +9,17 @@ the release pin `[release] version = "X.Y.Z"` from <checkout>/definitions/projec
 pin, or with a malformed one, fails.
 
 The contents of the archive's bongos-headless-X.Y.Z directory end up in --dest (so --dest/bin/bongos-headless),
-created when absent. The new tree is unpacked into a temporary directory beside --dest and renamed into place:
-onto an absent or empty --dest in one rename; an existing install (a --dest holding bin/bongos-headless) is
-first renamed aside, then the new tree renamed in, then the old one removed. Any other non-empty --dest is
-refused. Each run uses its own temporary directories (.install-headless-* beside --dest, locked while in use),
-so concurrent runs never share one and each verifies its own download; the last rename wins. Unlocked leftovers
-of an earlier run are removed, never used. Afterwards it runs `<dest>/bin/bongos-headless --version`, prints its
-first line, and as the last line `APP_DIR=<absolute dest>`.
+created when absent. The download (SHA256SUMS and the archive) goes to a temporary directory in TMPDIR
+(install-headless-download-*). The new tree is unpacked into a temporary directory beside --dest, and only once
+it is complete and verified is it renamed into place: onto an absent or empty --dest in one rename; an existing
+install (a --dest holding bin/bongos-headless) is replaced in two renames, not one atomic step: the old tree is
+first renamed aside, then the new tree renamed in, then the old one removed, so for a moment --dest is absent.
+Any other non-empty --dest is refused. Each run uses its own temporary directories (its download directory, and
+.install-headless-* beside --dest, locked while in use), so concurrent runs never share one and each verifies
+its own download; the last rename wins. Unlocked leftovers of an earlier run beside --dest are removed, never
+used. Right after its rename, before another run can replace the tree, it runs
+`<dest>/bin/bongos-headless --version`, then prints its first line, and as the last line `APP_DIR=<absolute
+dest>`.
 
 Every failure prints one line on stderr and exits 1, with nothing unpacked into --dest and nothing run.
 """
@@ -225,9 +229,13 @@ def remove_stale(parent):
         path = os.path.join(parent, entry)
         if not entry.startswith(TEMP_PREFIX) or entry == LOCK_NAME or os.path.islink(path):
             continue
-        if not os.path.isdir(path):
+        # Another run removes its own directory without the shared lock, so the entry may vanish at any point.
+        try:
+            if not os.path.isdir(path):
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
             if lock(fd, block=False):
                 shutil.rmtree(path, ignore_errors=True)
@@ -294,12 +302,15 @@ def install(options):
 
             lock(lock_fd, block=True)
             try:
-                check_dest(dest)
-                if os.path.isdir(dest) and os.listdir(dest):
-                    os.rename(dest, os.path.join(work, "old"))
-                os.rename(tree, dest)
-            except OSError as error:
-                raise Failure("cannot move the new tree to %s: %s" % (dest, error.strerror or error))
+                try:
+                    check_dest(dest)
+                    if os.path.isdir(dest) and os.listdir(dest):
+                        os.rename(dest, os.path.join(work, "old"))
+                    os.rename(tree, dest)
+                except OSError as error:
+                    raise Failure("cannot move the new tree to %s: %s" % (dest, error.strerror or error))
+                # Still under the shared lock, so no concurrent run moves this tree aside while it runs.
+                first = installed_version(dest)
             finally:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
         finally:
@@ -311,6 +322,12 @@ def install(options):
     finally:
         shutil.rmtree(download, ignore_errors=True)
 
+    print(first)
+    print("APP_DIR=%s" % dest)
+
+
+def installed_version(dest):
+    """The first line `<dest>/bin/bongos-headless --version` prints."""
     binary = os.path.join(dest, BINARY)
     try:
         result = subprocess.run(
@@ -325,8 +342,7 @@ def install(options):
     first = (result.stdout.decode("utf-8", "replace").splitlines() or [""])[0]
     if result.returncode != 0 or not first:
         raise Failure("installed to %s, but %s --version exited %d" % (dest, binary, result.returncode))
-    print(first)
-    print("APP_DIR=%s" % dest)
+    return first
 
 
 def main(argv):

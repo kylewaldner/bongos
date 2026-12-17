@@ -39,13 +39,18 @@ def archive_name(version):
 
 
 def tar_bytes(entries):
-    """entries: (name, bytes or None for a directory, mode, symlink target or None)."""
+    """entries: (name, bytes or None for a directory, mode, link or None), where a link is a symlink target
+    or ("hard", target) for a hardlink."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
         for name, data, mode, link in entries:
             info = tarfile.TarInfo(name)
             info.mode = mode
-            if link is not None:
+            if isinstance(link, tuple):
+                info.type = tarfile.LNKTYPE
+                info.linkname = link[1]
+                tar.addfile(info)
+            elif link is not None:
                 info.type = tarfile.SYMTYPE
                 info.linkname = link
                 tar.addfile(info)
@@ -228,6 +233,8 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("refusing to replace", result.stderr)
         self.assertEqual(os.listdir(self.dest), ["keep"])
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertEqual(self.leftovers(), [])
 
     def test_stale_temp_dir_is_removed_and_not_used(self):
         self.publish()
@@ -243,16 +250,15 @@ class InstallerTest(unittest.TestCase):
     def test_concurrent_installers_leave_a_verified_tree(self):
         self.publish()
         results = []
-        threads = [threading.Thread(target=lambda: results.append(self.run_installer("--version", "1.2.3"))) for _ in range(3)]
+        threads = [threading.Thread(target=lambda: results.append(self.run_installer("--version", "1.2.3"))) for _ in range(4)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
+        self.assertEqual(len(results), 4)
         for result in results:
-            if result.returncode != 0:
-                self.assertEqual(result.returncode, 1)
-                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
-        self.assertTrue(any(result.returncode == 0 for result in results))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines()[-1], "APP_DIR=%s" % self.dest)
         with open(os.path.join(self.dest, "bin", "bongos-headless"), "rb") as handle:
             self.assertEqual(handle.read(), STUB % b"1.2.3")
         self.assertEqual(sorted(os.listdir(self.dest)), sorted(["bin"] + NOTICES))
@@ -265,6 +271,7 @@ class InstallerTest(unittest.TestCase):
             [("/abs/escaped", b"x", 0o644, None)],
             [(top + "/bin/link", None, 0o777, "../../outside")],
             [(top + "/bin/link", None, 0o777, "/etc/passwd")],
+            [(top + "/bin/hard", None, 0o644, ("hard", "../x"))],
         ]
         for extra in bad:
             with self.subTest(extra=extra[0][0]):
@@ -346,6 +353,35 @@ class BundleTest(unittest.TestCase):
                 "bundle-linux: the headless binary needs the display library libGLESv2.so.2 (from strings)",
                 "bundle-linux: the headless binary needs the display library libvulkan.so.1 (from strings)",
             ],
+        )
+
+    def test_each_denied_family_fails(self):
+        cases = [
+            ("ldd", "libwayland-client.so.0"),
+            ("strings", "libX11.so.6"),
+            ("ldd", "libxcb.so.1"),
+            ("strings", "libEGL.so.1"),
+            ("ldd", "libfontconfig.so.1"),
+            ("strings", "libfreetype.so.6"),
+        ]
+        for source, lib in cases:
+            with self.subTest(lib=lib):
+                if source == "ldd":
+                    result = self.check_libs(self.CLEAN_LDD + "\t%s => /lib/x86_64-linux-gnu/%s (0x00007f06)\n" % (lib, lib), "libc.so.6\n")
+                else:
+                    result = self.check_libs(self.CLEAN_LDD, "text\n%s\n" % lib)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(
+                    result.stderr.splitlines(),
+                    ["bundle-linux: the headless binary needs the display library %s (from %s)" % (lib, source)],
+                )
+
+    def test_denied_name_after_a_word_character_in_strings_fails(self):
+        result = self.check_libs(self.CLEAN_LDD, "libc.so.6\nso.0libxkbcommon-x11.so.0\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr.splitlines(),
+            ["bundle-linux: the headless binary needs the display library libxkbcommon-x11.so.0 (from strings)"],
         )
 
     @unittest.skipUnless(shutil.which("cc") and shutil.which("llvm-objcopy"), "needs cc and llvm-objcopy")
