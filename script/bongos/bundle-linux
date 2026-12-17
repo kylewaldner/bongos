@@ -13,7 +13,9 @@ set -euo pipefail
 
 # The headless binary runs on machines without a display, so it must not need any display library, neither
 # linked (anywhere in `ldd`'s transitive list) nor named in the binary for a dlopen.
-denied_libs='^(libxkbcommon|libwayland|libX11|libxcb|libvulkan|libGL|libEGL|libfontconfig|libfreetype)[A-Za-z0-9_+-]*\.so'
+# Matched anywhere in a line, even right after other characters (strings can run names together), and
+# case-sensitively, so libgcc_s and the like stay allowed.
+denied_libs='lib(xkbcommon|wayland|X11|xcb|vulkan|GL|EGL|fontconfig|freetype)[A-Za-z0-9_+-]*\.so(\.[0-9]+)*'
 
 # check_libs <ldd-output-file> <strings-file>: one line for each denied library, then a nonzero return.
 check_libs() {
@@ -24,7 +26,7 @@ check_libs() {
     while IFS= read -r lib; do
       echo "bundle-linux: the headless binary needs the display library $lib (from $source)" >&2
       found=1
-    done < <(LC_ALL=C grep -aoE '\<lib[A-Za-z0-9_+-]*\.so(\.[0-9]+)*' "$file" | LC_ALL=C grep -E "$denied_libs" | sort -u)
+    done < <(LC_ALL=C grep -aoE "$denied_libs" "$file" | sort -u)
   done
   return "$found"
 }
