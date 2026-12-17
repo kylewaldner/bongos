@@ -122,7 +122,12 @@ impl HookHost for FakeHost {
         _cx: &App,
     ) -> Option<Vec<LaneId>> {
         let table = parse_accepting(lanes_toml?, &LANE_TABLE_KEYS).ok()?;
-        Some(bongos_lanes::table_lane_ids(&table, project, None))
+        Some(bongos_lanes::table_lane_ids(
+            &table,
+            project,
+            None,
+            &bongos_lanes::EngineScope::default(),
+        ))
     }
 
     fn files_dir(&self, project: &str) -> Option<PathBuf> {
