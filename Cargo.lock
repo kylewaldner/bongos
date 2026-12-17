@@ -2370,7 +2370,6 @@ dependencies = [
  "anyhow",
  "bongos_chat_engine",
  "bongos_chat_model",
- "bongos_shell_env",
  "bongos_work",
  "bongos_work_model",
  "collections",

@@ -16,7 +16,6 @@ doctest = false
 anyhow.workspace = true
 bongos_chat_engine.workspace = true
 bongos_chat_model.workspace = true
-bongos_shell_env.workspace = true
 bongos_work.workspace = true
 bongos_work_model.workspace = true
 collections.workspace = true
@@ -41,7 +40,6 @@ workspace.workspace = true
 
 [dev-dependencies]
 bongos_chat_engine = { workspace = true, features = ["test-support"] }
-bongos_shell_env = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
