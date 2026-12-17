@@ -7,6 +7,7 @@ pub mod authority;
 mod change_record;
 pub mod checks;
 pub mod convert;
+mod declared;
 mod definitions;
 pub mod layout;
 pub mod moves;
@@ -18,6 +19,10 @@ pub use bongos_work_model::{Author, AuthorKind, PersonAtKeyboard};
 pub use change_record::{
     ChangeMeta, CompatibilityMark, LandingFacts, TRAILER_PREFIX, author_kind_word, commit_message,
     parse_trailers, strip_trailers,
+};
+pub use declared::{
+    CODE_REPOSITORY_TABLE, DeclaredRepository, GATE_LAYERS, GATES_TABLE, GateRule, MERGE_METHODS,
+    declaration_problems, declared_repositories, gate_rules,
 };
 pub use definitions::{
     DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, work_tree_from,
@@ -36,6 +41,8 @@ mod change_record_tests;
 mod checks_tests;
 #[cfg(test)]
 mod convert_tests;
+#[cfg(test)]
+mod declared_tests;
 #[cfg(test)]
 mod definitions_tests;
 #[cfg(test)]
