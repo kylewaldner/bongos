@@ -572,6 +572,34 @@ fn an_unknown_repository_is_refused_at_landing() {
 }
 
 #[test]
+fn a_declared_repository_is_known_although_this_machine_lacks_it() {
+    let root = TempDir::new().unwrap();
+    let repo = checked_project(&root, &["app"]);
+    let change_id = block_on(async {
+        let copy = repo
+            .create_working_copy("declared", "work/", &Author::agent("helper"), now())
+            .await
+            .unwrap();
+        let definitions = copy.path.join("definitions");
+        std::fs::write(
+            definitions.join("tasks/other/task.toml"),
+            task_toml("other", "Goal other", "repositories = [\"app\", \"docs\"]\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            definitions.join("project.toml"),
+            format!(
+                "{}\n[code_repository.docs]\nurl = \"https://example.com/docs.git\"\n",
+                project_toml()
+            ),
+        )
+        .unwrap();
+        copy.change_id
+    });
+    assert_eq!(outcome(&repo, &change_id), CheckOutcome::Pass);
+}
+
+#[test]
 fn a_started_task_keeps_its_repositories_while_an_unstarted_one_changes_them() {
     let added = "repositories = [\"app\", \"docs\"]\n";
     let removed = "repositories = [\"app\"]\n";

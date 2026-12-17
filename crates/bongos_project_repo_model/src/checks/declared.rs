@@ -17,6 +17,7 @@ pub const SIZE_AND_KIND_CHECK: &str = "size-and-kind";
 pub const SECRETS_CHECK: &str = "secrets";
 pub const PROTECTED_CHANGES_CHECK: &str = "protected-changes";
 pub const RELEASE_PIN_CHECK: &str = "release-pin";
+pub const DECLARATIONS_VALID_CHECK: &str = "declarations-valid";
 
 /// The checks a `[[landing.checks]]` entry cannot disable.
 pub const CANNOT_DISABLE: [&str; 5] = [

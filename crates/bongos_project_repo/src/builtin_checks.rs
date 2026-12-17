@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::Result;
 use bongos_project_repo_model::authority::parse_handoff_trailer;
 use bongos_project_repo_model::checks::{
-    CheckOutcome, FileFacts, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
+    CheckOutcome, DECLARATIONS_VALID_CHECK, FileFacts, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
     REFERENCES_CHECK, RELEASE_PIN_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK,
     STARTED_UNCHANGED_CHECK, SizeLimits, StagedTodoMove, Stamp, StartedInput,
     approval_policy_problems, compile_secret_patterns, landing_declaration_problems, no_cycle,
@@ -457,6 +457,17 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
             },
             None => CheckOutcome::Pass,
         },
+        DECLARATIONS_VALID_CHECK => {
+            let problems = match parsed {
+                Ok(tree) => tree
+                    .project
+                    .as_ref()
+                    .map(bongos_project_repo_model::declaration_problems)
+                    .unwrap_or_default(),
+                Err(_) => return CheckOutcome::no_verdict(UNPARSED),
+            };
+            CheckOutcome::from_refusals(problems.iter().map(ToString::to_string).collect())
+        }
         other => CheckOutcome::no_verdict(format!("{other} is not a built-in check")),
     }
 }
