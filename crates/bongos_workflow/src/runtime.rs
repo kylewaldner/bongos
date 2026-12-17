@@ -302,6 +302,17 @@ impl RunSetup {
         self.snapshot || self.work_dir
     }
 
+    /// Why a node of this run is refused: a variable of the run's environment is bound to a
+    /// secret only the engine may hold. `None` when no variable is.
+    pub fn refused_env(&self) -> Option<String> {
+        self.env.iter().find_map(|edit| match edit {
+            EnvEdit::Refused { name, secret } => Some(format!(
+                "variable {name} is bound to the engine-only secret {secret}, which no node may get"
+            )),
+            _ => None,
+        })
+    }
+
     /// The edits every node of the run gets, in order: the run's own, less any that names one of
     /// bongos's own `BONGOS_*` variables, then for a lane run `BONGOS_LANE`, `BONGOS_LANE_KIND`
     /// and one `BONGOS_LANE_DIR_<NAME>` per named directory. So no edit changes a `BONGOS_*`
@@ -314,6 +325,7 @@ impl RunSetup {
             .filter(|edit| match edit {
                 EnvEdit::Set { name, .. }
                 | EnvEdit::SetSecret { name, .. }
+                | EnvEdit::Refused { name, .. }
                 | EnvEdit::Unset { name } => !name.starts_with("BONGOS_"),
                 EnvEdit::PrependPath { .. } => true,
             })

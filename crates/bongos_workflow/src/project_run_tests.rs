@@ -706,7 +706,11 @@ fn a_secret_edit_reaches_the_environment_but_no_file_of_the_run() {
             id: "lane-1".to_string(),
             kind: "build".to_string(),
         }),
-        env: vec![EnvEdit::secret("API_TOKEN".to_string(), SECRET.to_string())],
+        env: vec![EnvEdit::secret(
+            "API_TOKEN".to_string(),
+            "API_TOKEN".to_string(),
+            SECRET.to_string(),
+        )],
         started_by: StartedBy::Lane,
         ..with_workflow("single")
     };

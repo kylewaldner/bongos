@@ -98,6 +98,7 @@ fn machine() -> PlanMachine {
         )]),
         env_dir: "/state/p/desk/env".to_string(),
         paths: BTreeMap::new(),
+        engine_only: Default::default(),
     }
 }
 
@@ -234,6 +235,22 @@ fn set_variable_without_an_absolute_env_folder_is_a_problem_of_its_line() {
     let plan = build(&profile, &files(), None, &machine);
     let problem = plan.lines[3].problem.clone().unwrap();
     assert!(problem.contains("is not an absolute path"), "{problem}");
+}
+
+#[test]
+fn a_variable_bound_to_an_engine_only_secret_is_a_problem_of_its_line() {
+    let profile = parse_profile("profile.toml", PROFILE).unwrap();
+    let mut machine = machine();
+    machine.engine_only = BTreeSet::from(["API_TOKEN".to_string()]);
+    let plan = build(&profile, &files(), None, &machine);
+    let problem = plan.lines[3].problem.clone().unwrap();
+    assert!(problem.contains("engine-only secret API_TOKEN"), "{problem}");
+    // A registry that names other secrets, or none, refuses nothing.
+    for engine_only in [BTreeSet::from(["OTHER".to_string()]), BTreeSet::new()] {
+        machine.engine_only = engine_only;
+        let plan = build(&profile, &files(), None, &machine);
+        assert!(plan.lines[3].problem.is_none());
+    }
 }
 
 #[test]

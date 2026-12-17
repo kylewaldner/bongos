@@ -373,14 +373,22 @@ secret = "API_TOKEN"
         pools.trigger_env("p1", "nightly"),
         [
             set("NIGHTLY", "it's installed"),
-            EnvEdit::secret("TOKEN".to_string(), "first-token".to_string())
+            EnvEdit::secret(
+                "TOKEN".to_string(),
+                "API_TOKEN".to_string(),
+                "first-token".to_string()
+            )
         ]
     );
     // The secret is read when the run starts, not when it was installed.
     write_secret("second-token");
     assert_eq!(
         pools.trigger_env("p1", "nightly")[1],
-        EnvEdit::secret("TOKEN".to_string(), "second-token".to_string())
+        EnvEdit::secret(
+            "TOKEN".to_string(),
+            "API_TOKEN".to_string(),
+            "second-token".to_string()
+        )
     );
     // A secret that does not resolve sets nothing.
     std::fs::remove_file(&secret).unwrap();

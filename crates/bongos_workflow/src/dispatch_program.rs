@@ -86,6 +86,9 @@ impl NodeKind for ProgramNodes {
     ) -> Result<ProcessRecord, Failure> {
         let key = node.key;
         let fail = |reason, detail: String| Failure::new(reason, Some(key.clone()), detail);
+        if let Some(detail) = binding.setup.refused_env() {
+            return Err(fail(FailureReason::PolicyUnenforced, detail));
+        }
         let interpreter = match &inputs.interpreter {
             Some(Ok(interpreter)) => interpreter.clone(),
             Some(Err(failure)) => {
