@@ -290,9 +290,15 @@ def bundle_env(work):
     for sub in ("bin", "tmp", "smoke", "logs"):
         os.makedirs(os.path.join(workspace, sub))
     cargo = os.path.join(workspace, "bin", "cargo")
+    # Each call also records the BONGOS_RELEASE_VERSION it inherited (or "<unset>") in <work>/cargo-env: what a
+    # real build would see.
+    record = os.path.join(work, "cargo-env")
     with open(cargo, "w") as handle:
         handle.write(
-            '#!/bin/sh\ncase "$1 $2" in\n'
+            "#!/bin/sh\n"
+            'if [ "${BONGOS_RELEASE_VERSION+set}" = set ]; then echo "set:$BONGOS_RELEASE_VERSION"; '
+            'else echo "<unset>"; fi >>"$BUNDLE_TEST_CARGO_RECORD"\n'
+            'case "$1 $2" in\n'
             '  "about --version") echo "cargo-about 0.8.2" ;;\n'
             '  "about generate") echo "stand-in licenses" ;;\n'
             '  *) echo "unexpected cargo $*" >&2; exit 1 ;;\nesac\n'
@@ -305,6 +311,7 @@ def bundle_env(work):
         BONGOS_TMPDIR=os.path.join(workspace, "tmp"),
         BONGOS_SMOKE_SCRATCH=os.path.join(workspace, "smoke"),
         BONGOS_LOG_DIR=os.path.join(workspace, "logs"),
+        BUNDLE_TEST_CARGO_RECORD=record,
     )
     return env
 
@@ -406,6 +413,7 @@ class BundleTest(unittest.TestCase):
         with open(os.path.join(out, "SHA256SUMS")) as handle:
             sums = handle.read().splitlines()
         self.assertEqual([line.split("  ")[1] for line in sums], [app, headless])
+        self.assertEqual(set(cargo_env(self.root)), {"set:1.2.3"})
         for line in sums:
             digest, name = line.split("  ")
             with open(os.path.join(out, name), "rb") as handle:
@@ -458,6 +466,38 @@ class BundleTest(unittest.TestCase):
             tops = {name.split("/")[0] for name in tar.getnames()}
         self.assertEqual(len(tops), 1)
         self.assertRegex(tops.pop(), r"^bongos-headless-[0-9]+\.[0-9]+\.[0-9]+$")
+        # The committed version names the archive's top directory but never reaches the build, so the
+        # binaries of a dev bundle print the dev version line.
+        self.assertEqual(set(cargo_env(self.root)), {"<unset>"})
+
+    @unittest.skipUnless(shutil.which("cc") and shutil.which("llvm-objcopy"), "needs cc and llvm-objcopy")
+    def test_bundle_with_an_empty_version_does_not_export_it(self):
+        env = bundle_env(self.root)
+        bins = os.path.join(self.root, "bins")
+        out = os.path.join(self.root, "out")
+        subprocess.run([STUBS, bins], env=env, check=True, capture_output=True, timeout=120)
+        env.update(BONGOS_BUNDLE_BIN_DIR=bins, BONGOS_RELEASE_VERSION="")
+        result = subprocess.run([BUNDLE, "--out", out], env=env, capture_output=True, text=True, timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(set(cargo_env(self.root)), {"<unset>"})
+
+    def test_bundle_refuses_a_version_with_a_leading_zero(self):
+        env = bundle_env(self.root)
+        for version in ["01.2.3", "1.02.3", "1.2.03", "1.2", "v1.2.3"]:
+            with self.subTest(version=version):
+                env.update(BONGOS_BUNDLE_BIN_DIR=os.path.join(self.root, "absent"), BONGOS_RELEASE_VERSION=version)
+                out = os.path.join(self.root, "out")
+                result = subprocess.run([BUNDLE, "--out", out], env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                # bundle-linux writes its messages to its log.
+                with open(os.path.join(env["BONGOS_LOG_DIR"], "bundle-linux-latest.log")) as handle:
+                    self.assertIn("BONGOS_RELEASE_VERSION must be X.Y.Z, got `%s`" % version, handle.read())
+
+
+def cargo_env(work):
+    """What each `cargo` call of a bundle run in <work> inherited (see bundle_env)."""
+    with open(os.path.join(work, "cargo-env")) as handle:
+        return handle.read().splitlines()
 
 
 if __name__ == "__main__":

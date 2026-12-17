@@ -64,18 +64,20 @@ case "$out" in
 esac
 
 channel=$(<crates/bongos/RELEASE_CHANNEL)
-# A release names its version in BONGOS_RELEASE_VERSION (X.Y.Z, same rule as crates/bongos_version/build.rs);
-# unset or empty falls back to the committed version. The build inherits the exported value. Only a version
-# the caller set gives the archives versioned names.
+# A release names its version in BONGOS_RELEASE_VERSION (X.Y.Z without leading zeros, same rule as
+# crates/bongos_version/build.rs); unset or empty falls back to the committed version. Only a version the
+# caller set reaches the build, so an unversioned bundle's binaries print the dev version line, and only a
+# version the caller set gives the archives versioned names.
 caller_version="${BONGOS_RELEASE_VERSION:-}"
 if [ -n "$caller_version" ]; then
   version="$caller_version"
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "BONGOS_RELEASE_VERSION must be X.Y.Z, got \`$version\`" >&2; exit 1; }
+  [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "BONGOS_RELEASE_VERSION must be X.Y.Z, got \`$version\`" >&2; exit 1; }
+  export BONGOS_RELEASE_VERSION="$version"
 else
   version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/bongos/Cargo.toml | head -n1)
   [ -n "$version" ] || { echo "bongos: no version in crates/bongos/Cargo.toml"; exit 1; }
+  unset BONGOS_RELEASE_VERSION
 fi
-export BONGOS_RELEASE_VERSION="$version"
 
 suffix=""
 app_name="bongos"
