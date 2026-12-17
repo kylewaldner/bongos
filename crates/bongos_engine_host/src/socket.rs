@@ -173,7 +173,6 @@ pub fn bind_socket(path: &Path) -> Result<UnixListener> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use tempfile::TempDir;
 
     /// A fresh directory for the short aliases: in /tmp, since the test's own TMPDIR may be as long
