@@ -1,0 +1,219 @@
+//! What a hosted run leaves on the claim of the task it gave back: the run that holds a claim
+//! ([`HostedRun`]) and the note a given-back task keeps for the next run ([`HostedNote`]).
+//!
+//! A hosted job that ends before its task is done (the provider's job time limit, a cancel, a
+//! lost runner, a usage limit) gives the task back with a note: how many tries the task has had
+//! on its current tree, and how the last one ended. [`after`] gives the next note from the last
+//! one; [`reached`] says whether the task has had as many tries as it may.
+
+use serde::{Deserialize, Serialize};
+
+/// The variable that carries the id of the hosted run a job belongs to.
+pub const RUN_ID_ENV: &str = "BONGOS_HOSTED_RUN_ID";
+/// The variable that carries the attempt of that run (1 for the first, more for a re-run).
+pub const RUN_ATTEMPT_ENV: &str = "BONGOS_HOSTED_RUN_ATTEMPT";
+/// The variable that carries the address where a person sees that run.
+pub const RUN_URL_ENV: &str = "BONGOS_HOSTED_RUN_URL";
+
+/// The hosted run that took a claim: its id, its attempt and where a person sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedRun {
+    pub run_id: String,
+    pub attempt: u32,
+    pub url: String,
+}
+
+impl HostedRun {
+    /// The run named by the three variables, each read through `var`; `None` unless all three
+    /// are set and not empty and the attempt is a number.
+    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let read = |name: &str| var(name).filter(|value| !value.is_empty());
+        Some(Self {
+            run_id: read(RUN_ID_ENV)?,
+            attempt: read(RUN_ATTEMPT_ENV)?.trim().parse().ok()?,
+            url: read(RUN_URL_ENV)?,
+        })
+    }
+
+    /// The run named by this process's environment, if any.
+    pub fn from_env() -> Option<Self> {
+        Self::from_vars(|name| std::env::var(name).ok())
+    }
+}
+
+/// How a hosted run ended without finishing its task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EndClass {
+    /// The provider stopped the job at its time limit.
+    JobTimeLimit,
+    /// The run was cancelled.
+    Cancelled,
+    /// The runner went away mid-job.
+    RunnerLost,
+    /// A usage limit stopped the work.
+    UsageLimit,
+}
+
+/// The note a given-back task keeps on its claim for the next run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedNote {
+    /// The tries that count since the tree last changed; 0 when none counted yet (every end
+    /// since the change was a usage limit or the first cancel).
+    pub attempts: u32,
+    /// How the last run ended.
+    pub class: EndClass,
+    /// The tree the task was at when the last run ended.
+    pub tree: String,
+    /// The cancels since the tree last changed.
+    pub cancels: u32,
+}
+
+/// How one run ended, as [`after`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunEnd {
+    pub class: EndClass,
+    /// The task was given back because a usage limit was reached: the try does not count.
+    pub usage_limit: bool,
+    /// A cancel record existed for the run: the end is a cancel, whatever its class. The first
+    /// cancel since the tree last changed does not count; later ones do.
+    pub cancel_recorded: bool,
+}
+
+/// The note after a run that ended as `end` with the task at `tree`, given the note `prev` the
+/// claim held. A changed tree (or no note before) starts the count again: attempts and cancels
+/// from 0, so a counted end makes attempts 1. Then a usage-limit give-back leaves attempts and
+/// cancels as they are; a cancel adds a cancel and counts only when it is not the first; any
+/// other end counts.
+pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
+    let (attempts, cancels) = match prev {
+        Some(prev) if prev.tree == tree => (prev.attempts, prev.cancels),
+        _ => (0, 0),
+    };
+    let (attempts, cancels) = if end.usage_limit {
+        (attempts, cancels)
+    } else if end.cancel_recorded {
+        let cancels = cancels.saturating_add(1);
+        let counted = if cancels > 1 {
+            attempts.saturating_add(1)
+        } else {
+            attempts
+        };
+        (counted, cancels)
+    } else {
+        (attempts.saturating_add(1), cancels)
+    };
+    HostedNote {
+        attempts,
+        class: end.class,
+        tree: tree.to_string(),
+        cancels,
+    }
+}
+
+/// Whether the task of `note` has had `max_attempts` tries or more.
+pub fn reached(note: &HostedNote, max_attempts: u32) -> bool {
+    note.attempts >= max_attempts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn end(class: EndClass) -> RunEnd {
+        RunEnd {
+            class,
+            usage_limit: false,
+            cancel_recorded: false,
+        }
+    }
+
+    fn usage_limit() -> RunEnd {
+        RunEnd {
+            usage_limit: true,
+            ..end(EndClass::UsageLimit)
+        }
+    }
+
+    fn cancel() -> RunEnd {
+        RunEnd {
+            cancel_recorded: true,
+            ..end(EndClass::Cancelled)
+        }
+    }
+
+    #[test]
+    fn three_ends_on_one_tree_reach_three_attempts() {
+        let first = after(None, end(EndClass::JobTimeLimit), "tree-a");
+        let second = after(Some(&first), end(EndClass::RunnerLost), "tree-a");
+        let third = after(Some(&second), end(EndClass::JobTimeLimit), "tree-a");
+        assert_eq!([first.attempts, second.attempts, third.attempts], [1, 2, 3]);
+        assert_eq!(third.class, EndClass::JobTimeLimit);
+        assert!(!reached(&second, 3));
+        assert!(reached(&third, 3));
+    }
+
+    #[test]
+    fn attempts_restart_when_the_tree_changed() {
+        let first = after(None, end(EndClass::JobTimeLimit), "tree-a");
+        let second = after(Some(&first), end(EndClass::JobTimeLimit), "tree-a");
+        let cancelled = after(Some(&second), cancel(), "tree-a");
+        assert_eq!((cancelled.attempts, cancelled.cancels), (2, 1));
+
+        let moved = after(Some(&cancelled), end(EndClass::RunnerLost), "tree-b");
+        assert_eq!(moved.attempts, 1);
+        assert_eq!(moved.cancels, 0, "cancels restart with the tree");
+        assert_eq!(moved.tree, "tree-b");
+    }
+
+    #[test]
+    fn a_usage_limit_and_the_first_cancel_do_not_count_a_second_cancel_does() {
+        let first = after(None, end(EndClass::JobTimeLimit), "tree-a");
+        let limited = after(Some(&first), usage_limit(), "tree-a");
+        assert_eq!((limited.attempts, limited.cancels), (1, 0));
+        assert_eq!(limited.class, EndClass::UsageLimit);
+
+        let first_cancel = after(Some(&limited), cancel(), "tree-a");
+        assert_eq!((first_cancel.attempts, first_cancel.cancels), (1, 1));
+        let second_cancel = after(Some(&first_cancel), cancel(), "tree-a");
+        assert_eq!((second_cancel.attempts, second_cancel.cancels), (2, 2));
+
+        // On a new tree, nothing that does not count makes an attempt.
+        let fresh_limit = after(None, usage_limit(), "tree-a");
+        assert_eq!(fresh_limit.attempts, 0);
+        let fresh_cancel = after(Some(&second_cancel), cancel(), "tree-b");
+        assert_eq!((fresh_cancel.attempts, fresh_cancel.cancels), (0, 1));
+    }
+
+    #[test]
+    fn a_run_is_read_only_from_all_three_variables() {
+        let vars = |set: &[(&str, &str)]| {
+            let set: Vec<(String, String)> = set
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect();
+            move |name: &str| {
+                set.iter()
+                    .find(|(set_name, _)| set_name == name)
+                    .map(|(_, value)| value.clone())
+            }
+        };
+        let all = [
+            (RUN_ID_ENV, "4242"),
+            (RUN_ATTEMPT_ENV, "2"),
+            (RUN_URL_ENV, "https://example.invalid/runs/4242"),
+        ];
+        assert_eq!(
+            HostedRun::from_vars(vars(&all)),
+            Some(HostedRun {
+                run_id: "4242".to_string(),
+                attempt: 2,
+                url: "https://example.invalid/runs/4242".to_string(),
+            })
+        );
+        assert_eq!(HostedRun::from_vars(vars(&all[..2])), None);
+        assert_eq!(HostedRun::from_vars(vars(&all[1..])), None);
+        let not_a_number = [all[0], (RUN_ATTEMPT_ENV, "two"), all[2]];
+        assert_eq!(HostedRun::from_vars(vars(&not_a_number)), None);
+    }
+}
