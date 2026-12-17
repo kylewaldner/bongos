@@ -27,7 +27,7 @@ use gpui::{AppContext as _, Context, SharedString};
 use settings::Settings as _;
 use util::ResultExt as _;
 
-use crate::repositories_engine::resolve_repository;
+use crate::repositories_engine::{RepositorySource, resolve_repository};
 use crate::root_resolvers::WorktreeRootResolvers;
 use crate::settings::Repository;
 use crate::start_hooks::{TaskStartHooks, TaskStarted};
@@ -285,6 +285,13 @@ pub fn plan_with(
              it in work.repositories"
         )
     })?;
+    if !repository.has_path() {
+        return Err(format!(
+            "{slug} is in the repository {name}, which the project declares but this machine has no \
+             checkout of: add {name} to work.repositories with its path",
+            name = repository.name
+        ));
+    }
     let repository_path = expand_home(&repository.path);
     // A one-off's directory name carries its date; its slug does not.
     let slug = if place.project.is_none() && place.ancestors.is_empty() {
@@ -921,6 +928,7 @@ pub fn start_task_headless<T: 'static>(
         ));
     };
     let settings = WorkSettings::get_global(cx);
+    let repositories = RepositorySource::all(cx);
     let layout = Layout {
         default_root: settings.default_worktree_root.clone(),
         home: util::paths::home_dir().clone(),
@@ -931,7 +939,7 @@ pub fn start_task_headless<T: 'static>(
         plan_with(
             &tree,
             id,
-            &settings.repositories,
+            &repositories,
             &layout,
             &|project, repo| WorktreeRootResolvers::root(project, repo, app),
         )
@@ -1027,7 +1035,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
         // cut from.
         let (base, base_sha) = match &request.branch {
             Branch::New { base, .. } => {
-                let base = resolve_base(repository.as_ref(), base.clone()).await;
+                let base = resolve_base(repository.as_ref(), base.clone(), request.repository.default_branch.as_deref()).await;
                 let base_sha = match (&git_binary, resolve_sha(repository.as_ref(), &base).await) {
                     (Some(git_binary), Some(tip)) => run_git(
                         git_binary,
@@ -1071,7 +1079,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
     let (worktree, fallback) = writable_spot(request, planned_parent)?;
     match &request.branch {
         Branch::New { base, .. } => {
-            let base = resolve_base(repository.as_ref(), base.clone()).await;
+            let base = resolve_base(repository.as_ref(), base.clone(), request.repository.default_branch.as_deref()).await;
             let base_sha = resolve_sha(repository.as_ref(), &base)
                 .await
                 .ok_or_else(|| {
@@ -1246,6 +1254,7 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
     let central = crate::central_worktrees_dir(cx)
         .ok_or_else(|| "the central worktree directory is not known".to_string())?;
     let settings = WorkSettings::get_global(cx);
+    let repositories = RepositorySource::all(cx);
     let layout = Layout {
         default_root: settings.default_worktree_root.clone(),
         home: util::paths::home_dir().clone(),
@@ -1254,7 +1263,7 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
     let start = branch_start(plan_with(
         tree,
         id,
-        &settings.repositories,
+        &repositories,
         &layout,
         &|_, _| None,
     ))?;
@@ -1310,7 +1319,7 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
     if exists {
         bail!("The branch {name} already exists; nothing was created");
     }
-    let base = resolve_base(repository.as_ref(), base.clone()).await;
+    let base = resolve_base(repository.as_ref(), base.clone(), request.repository.default_branch.as_deref()).await;
     let base_sha = resolve_sha(repository.as_ref(), &base)
         .await
         .ok_or_else(|| {
@@ -1388,10 +1397,18 @@ pub fn writable_spot(
     Ok((central, Some(planned_parent())))
 }
 
-/// `base`, else the repository's default branch, else `main`.
-async fn resolve_base(repository: &dyn GitRepository, base: Option<String>) -> String {
+/// `base`, else the default branch the project declares, else the repository's default branch,
+/// else `main`.
+async fn resolve_base(
+    repository: &dyn GitRepository,
+    base: Option<String>,
+    declared: Option<&str>,
+) -> String {
     if let Some(base) = base {
         return base;
+    }
+    if let Some(declared) = declared {
+        return declared.to_string();
     }
     default_or_fallback(repository.default_branch(false).await)
 }
