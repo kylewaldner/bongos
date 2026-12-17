@@ -215,6 +215,7 @@ members = [
     "crates/bongos_diagram",
     "crates/bongos_diagram_model",
     "crates/bongos_diagram_share",
+    "crates/bongos_forge",
     "crates/bongos_inbox",
     "crates/bongos_inbox_engine",
     "crates/bongos_inbox_model",
@@ -555,6 +556,7 @@ bongos_confine = { path = "crates/bongos_confine" }
 bongos_diagram = { path = "crates/bongos_diagram" }
 bongos_diagram_model = { path = "crates/bongos_diagram_model" }
 bongos_diagram_share = { path = "crates/bongos_diagram_share" }
+bongos_forge = { path = "crates/bongos_forge" }
 bongos_engine_cli = { path = "crates/bongos_engine_cli" }
 bongos_engine_host = { path = "crates/bongos_engine_host" }
 bongos_engine_start = { path = "crates/bongos_engine_start" }

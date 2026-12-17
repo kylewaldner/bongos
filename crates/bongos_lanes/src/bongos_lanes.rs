@@ -96,7 +96,7 @@ pub use dry_run::{
     dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
     nothing_reason_with,
 };
-pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV};
+pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
 pub use gate_notify::{notify_open_gates, observe_gates};
@@ -233,6 +233,8 @@ mod definitions_tests;
 mod dispatcher_tests;
 #[cfg(test)]
 mod done_owners_tests;
+#[cfg(test)]
+mod engine_scope_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
