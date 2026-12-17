@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use bongos_project_repo_model::DeclaredRepository;
-use bongos_work_model::fixtures::{file_mut, pr_ship, tree};
+use bongos_work_model::fixtures::{file_mut, id_of, pr_ship, tree};
 
 use super::{RepositorySource, resolve_repository};
 use crate::settings::Repository;
@@ -86,18 +86,19 @@ fn starting_in_a_declared_repository_without_a_path_names_it() {
     let mut task = pr_ship("t");
     file_mut(&mut task).repository = Some("invoicing".to_string());
     let tree = tree(vec![task]);
+    let id = id_of(&tree, "t");
     let repositories = source(None).merge(&[], &[declared("invoicing")]);
-    assert!(resolve_repository(&tree, "t", &repositories).is_some());
+    assert!(resolve_repository(&tree, &id, &repositories).is_some());
     let layout = Layout {
         default_root: None,
         home: PathBuf::from("/home"),
         central: PathBuf::from("/central"),
     };
-    let refusal = plan_with(&tree, "t", &repositories, &layout, &|_, _| None).err().expect("refused");
+    let refusal = plan_with(&tree, &id, &repositories, &layout, &|_, _| None).err().expect("refused");
     assert!(refusal.contains("invoicing"), "{refusal}");
     assert!(refusal.contains("no checkout"), "{refusal}");
     // A repository nobody declares keeps the old refusal.
-    let refusal = plan_with(&tree, "t", &[], &layout, &|_, _| None).err().expect("refused");
+    let refusal = plan_with(&tree, &id, &[], &layout, &|_, _| None).err().expect("refused");
     assert!(refusal.contains("has no repository"), "{refusal}");
 }
 
