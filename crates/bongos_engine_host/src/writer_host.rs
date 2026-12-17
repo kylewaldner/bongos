@@ -14,7 +14,7 @@ use crate::host_file::{HostInfo, Moving, read_host_file, write_host_file};
 use crate::participants::WriterParticipants;
 use crate::protocol::HostMode;
 use crate::server::EngineServer;
-use crate::socket::{bind_socket, default_hosts_dir, socket_path};
+use crate::socket::{bind_project_socket, default_hosts_dir};
 
 /// How the writer announces itself.
 #[derive(Clone, Debug)]
@@ -147,8 +147,7 @@ impl WriterHost {
         self.server = None;
         let location = self.repo.location().clone();
         let listener = if serve {
-            let path = socket_path(&self.options.hosts_dir, &location.id);
-            Some((bind_socket(&path)?, path))
+            Some(bind_project_socket(&self.options.hosts_dir, &location.id)?)
         } else {
             None
         };

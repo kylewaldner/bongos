@@ -59,7 +59,8 @@ pub use protocol::{
 pub use read_modes::{AsyncReadHandler, ReadExit, ReadHandler, ReadModes, ReadProject};
 pub use server::EngineServer;
 pub use socket::{
-    bind_socket, default_host_log_path, default_hosts_dir, host_log_path, project_hex, socket_path,
+    bind_project_socket, bind_socket, default_host_log_path, default_hosts_dir, host_log_path,
+    project_hex, socket_path,
 };
 pub use window::{WindowHosting, WriterHosts, install_window};
 pub use workflow::{install_workflow_remote, register_workflow};
