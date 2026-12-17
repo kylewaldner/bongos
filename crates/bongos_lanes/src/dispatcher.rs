@@ -1200,8 +1200,9 @@ pub(crate) struct Inner {
     /// store as it is first evaluated, a lane only an owner record still names at the first
     /// pass).
     recovered: RefCell<BTreeSet<LaneId>>,
-    /// Remote claims whose release is in flight.
-    releasing: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// Remote claims whose release is in flight, or held back while the task branch is pushed at
+    /// the job's end (see `dispatch_job`), so no release starts meanwhile.
+    pub(crate) releasing: RefCell<BTreeSet<(TaskId, LaneId)>>,
     /// The remote claims this engine holds, by task and lane, as far as it knows: added when a
     /// claim is won or found by a recovery, removed only once a release answered. Each pass
     /// releases those its lanes do not hold ([`crate::remote_claims::held_claims`]), so at rest
