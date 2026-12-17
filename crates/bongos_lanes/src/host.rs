@@ -6,9 +6,8 @@
 //!
 //! Starting the dispatcher and the commands that need it (`start`, `pick`) belong to the engine
 //! host process, not to a window: a window that holds the writer hands it over to an engine host
-//! on `lanes: start` (see `actions.rs`), and answers another process's `start` that they run
-//! there. The engine host keeps the dispatcher it started in [`HostDispatcher`] until its run
-//! ends.
+//! on `lanes: start`, and answers another process's `start` that they run there. The engine host
+//! keeps the dispatcher it started in [`HostDispatcher`] until its run ends.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -27,7 +26,8 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::authority::{EngineId, LOCAL};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_work::{OpenProjectRepos, WorkStore};
+use bongos_work_engine::WorkStore;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::store::WorkTree;
 use bongos_workflow::worktrees::{Git, run_branch_name};
 use bongos_workflow::{RunStatus, WorkflowEngine};
@@ -41,7 +41,6 @@ use settings::Settings as _;
 
 use crate::LanesSettings;
 use crate::accept_graph::{accept_graph_for_peer, file_at, read_stamp};
-use crate::actions::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 use crate::adopt::{AdoptRequest, LeftWork};
 use crate::definitions::{LANES_FILE, LANES_FOLDER};
 use crate::dispatcher::{
@@ -61,6 +60,7 @@ use crate::remote_claims::{LanesAuthority, RemoteAuthority};
 use crate::staleness::PinnedTree;
 use crate::store::read_state;
 use crate::task_trees::LaneTaskTrees;
+use crate::window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 
 /// What a `lanes:` command carries besides its verb.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,7 +376,7 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
             waits_on_landing: &|_| true,
         },
         &crate::wait_text::WaitTextFormatters::global(cx),
-        &|task| bongos_work::task_arrival(&project, &task.0, cx),
+        &|task| bongos_work_engine::wait_arrival::task_arrival(&project, &task.0, cx),
     )
 }
 
@@ -493,7 +493,7 @@ pub(crate) fn running_dispatcher(cx: &App) -> Option<Dispatcher> {
 /// happens when none runs here.
 pub fn pick_now_in(project: &str, cx: &mut App) {
     let window = cx
-        .try_global::<crate::actions::WindowLanes>()
+        .try_global::<WindowLanes>()
         .and_then(|lanes| lanes.0.clone())
         .and_then(|lanes| lanes.dispatcher());
     let found = running_dispatcher(cx)
@@ -572,7 +572,7 @@ pub fn window_lanes(cx: &mut App) -> Result<Rc<Lanes>> {
         repo,
         AuthoritySettings::try_get(cx),
         AuthoritySystems::global(),
-        bongos_work::this_engine,
+        bongos_work_engine::this_engine,
     )?;
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
@@ -735,7 +735,7 @@ pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<LanesAut
         repo,
         AuthoritySettings::try_get(cx),
         AuthoritySystems::global(),
-        bongos_work::this_engine,
+        bongos_work_engine::this_engine,
     )
 }
 

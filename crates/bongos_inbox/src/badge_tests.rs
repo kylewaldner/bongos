@@ -23,27 +23,6 @@ fn the_label_is_the_count_up_to_99_and_then_99_plus() {
     assert_eq!(badge_label(12_345), "99+");
 }
 
-#[test]
-fn archive_without_a_free_name_fails_but_a_vanished_file_is_a_move() {
-    let exists = io::Error::from(io::ErrorKind::AlreadyExists);
-    let missing = io::Error::from(io::ErrorKind::NotFound);
-    assert!(matches!(
-        outcome_of_error(Operation::Archive, &exists),
-        OpOutcome::Failed(_)
-    ));
-    assert_eq!(
-        outcome_of_error(Operation::MarkRead, &exists),
-        OpOutcome::Moved
-    );
-    for operation in [
-        Operation::MarkRead,
-        Operation::MarkUnread,
-        Operation::Archive,
-    ] {
-        assert_eq!(outcome_of_error(operation, &missing), OpOutcome::Moved);
-    }
-}
-
 /// A left status item with a long label that shrinks and clips like the task path item does.
 struct LongItem;
 

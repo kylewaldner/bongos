@@ -3,7 +3,8 @@
 //! `graph` needs-you source, which reports a landing waiting for a person's approval on the run's
 //! task.
 
-use bongos_work::{NeedsYou, NeedsYouSource};
+use bongos_work_engine::registry_engine::NeedsYou;
+use bongos_work_engine::registry_engine::NeedsYouSource;
 use bongos_workflow::{NodeStatus, NodeStatusSource};
 use bongos_workflow_model::NodeKey;
 use gpui::App;

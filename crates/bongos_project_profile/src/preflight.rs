@@ -274,10 +274,10 @@ fn install_steps(
 
 /// What a runner install is known by: the project, the profile's slug, and the
 /// [`install_fingerprint`] of its actions.
-pub(crate) type InstallKey = (String, String, u64);
+pub type InstallKey = (String, String, u64);
 
 /// How a runner install ended: `Err` is the problem that refuses the start.
-pub(crate) type InstallOutcome = Result<(), Problem>;
+pub type InstallOutcome = Result<(), Problem>;
 
 /// A fingerprint of `actions` and, when one of them runs a command, of the confirmed scripts:
 /// an edited install action (or a confirmed script) gives another, so it runs again.
@@ -297,13 +297,13 @@ fn install_fingerprint(
 /// The runner installs of this process, by [`InstallKey`]: the ones that succeeded are not run
 /// again, and a start that arrives while one runs waits for it and shares how it ended.
 #[derive(Default)]
-pub(crate) struct RunnerInstalls {
+pub struct RunnerInstalls {
     done: BTreeSet<InstallKey>,
     running: BTreeMap<InstallKey, Vec<oneshot::Sender<InstallOutcome>>>,
 }
 
 /// What a start does about a runner install.
-pub(crate) enum InstallTurn {
+pub enum InstallTurn {
     /// It succeeded before: nothing runs.
     Done,
     /// Another start is running it: this one waits for how it ends.
@@ -783,7 +783,7 @@ pub fn register_trigger(source: &ProfileLaneSource, cx: &mut App) {
 
 /// The check 51 runs for a firing: the fast set, its problems' messages prefixed so that the
 /// failed firing reads "project profile verify failed: drive 'fast' not mounted".
-pub(crate) fn trigger_check(
+pub fn trigger_check(
     source: ProfileLaneSource,
 ) -> impl Fn(&str, &str, &mut App) -> Task<Result<(), Vec<Problem>>> + 'static {
     move |project, trigger, cx| {

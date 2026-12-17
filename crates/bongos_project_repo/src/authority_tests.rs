@@ -330,8 +330,8 @@ async fn giving_up_writes_nothing(_cx: &mut TestAppContext) {
 #[test]
 fn state_errors_say_what_happened() {
     assert_eq!(
-        StateError::SchemaTooNew { found: 2 }.to_string(),
-        "the remote state was written by a newer bongos (schema 2); update this bongos"
+        StateError::SchemaTooNew { found: 3, known: 2 }.to_string(),
+        "the project's state was written by a newer bongos (schema 3; this bongos knows schema 2); install a newer release"
     );
     assert!(
         StateError::Contention { attempts: 4 }

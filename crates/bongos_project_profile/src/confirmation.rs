@@ -70,7 +70,7 @@ impl Store {
     /// install lock: it takes the [`PersonAtKeyboard`] the window action made, by value, so no
     /// background path can write a confirmation. Files of an earlier copy that `files` lacks are
     /// removed first; every file is written with `write_atomic`, the record last.
-    pub(crate) fn write_confirmation(
+    pub fn write_confirmation(
         &self,
         project: &str,
         slug: &str,
@@ -274,7 +274,7 @@ impl ConfirmedCopy {
 }
 
 /// What a verify may run of a profile's scripts.
-pub(crate) enum Scripts {
+pub enum Scripts {
     /// Nothing was confirmed on this machine: nothing runs.
     NotReviewed,
     /// The copy cannot be read, or its `profile.toml` does not match the record: nothing runs,
@@ -285,7 +285,7 @@ pub(crate) enum Scripts {
 }
 
 impl Scripts {
-    pub(crate) fn read(store: &Store, project: &str, slug: &str) -> Self {
+    pub fn read(store: &Store, project: &str, slug: &str) -> Self {
         match ConfirmedCopy::read(store, project, slug) {
             Ok(None) => Self::NotReviewed,
             Ok(Some(copy)) if copy.profile().is_some() => Self::Confirmed(Arc::new(copy)),
@@ -363,12 +363,7 @@ impl ProjectProfiles {
 /// How `folder` (master's profile folder `slug`) compares with the confirmed copy in `store`;
 /// a confirmation that cannot be read compares as changed. Reads the store: call it off the
 /// main thread.
-pub(crate) fn compare_with_store(
-    store: &Store,
-    project: &str,
-    slug: &str,
-    folder: &Files,
-) -> Comparison {
+pub fn compare_with_store(store: &Store, project: &str, slug: &str, folder: &Files) -> Comparison {
     let confirmed = match store.read_confirmation(project, slug) {
         Ok(confirmed) => confirmed,
         Err(error) => {

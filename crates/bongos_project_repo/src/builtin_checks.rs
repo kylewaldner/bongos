@@ -11,10 +11,10 @@ use anyhow::Result;
 use bongos_project_repo_model::authority::parse_handoff_trailer;
 use bongos_project_repo_model::checks::{
     CheckOutcome, FileFacts, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
-    REFERENCES_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK,
-    SizeLimits, StagedTodoMove, Stamp, StartedInput, approval_policy_problems,
-    compile_secret_patterns, landing_declaration_problems, no_cycle, no_state, references_in,
-    schema_problems, secrets, size_and_kind, started_unchanged,
+    REFERENCES_CHECK, RELEASE_PIN_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK,
+    STARTED_UNCHANGED_CHECK, SizeLimits, StagedTodoMove, Stamp, StartedInput,
+    approval_policy_problems, compile_secret_patterns, landing_declaration_problems, no_cycle,
+    no_state, references_in, schema_problems, secrets, size_and_kind, started_unchanged,
 };
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR,
@@ -450,6 +450,13 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
                 authority_enabled: input.authority_enabled,
             })
         }
+        RELEASE_PIN_CHECK => match facts.new.project_text() {
+            Some(text) => match bongos_project_repo_model::release::parse(&text) {
+                Ok(_) => CheckOutcome::Pass,
+                Err(error) => CheckOutcome::fail(error.to_string()),
+            },
+            None => CheckOutcome::Pass,
+        },
         other => CheckOutcome::no_verdict(format!("{other} is not a built-in check")),
     }
 }

@@ -12,6 +12,10 @@ workspace = true
 path = "src/bongos_supervision.rs"
 doctest = false
 
+[features]
+# `test_support`: plain rows for the sections' tests, for the tests of `bongos_supervision_ui`.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 bongos_confine.workspace = true
@@ -26,34 +30,29 @@ bongos_unattended.workspace = true
 bongos_unattended_model.workspace = true
 bongos_wait_graph.workspace = true
 bongos_wait_graph_model.workspace = true
-bongos_work.workspace = true
+# The UI-free half of work: the headless binary links this crate (script/bongos/headless-excluded-crates).
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }
 bongos_work_model.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
 chrono.workspace = true
-command_palette_hooks.workspace = true
 futures.workspace = true
 globset.workspace = true
 gpui.workspace = true
 hex.workspace = true
 libc.workspace = true
 log.workspace = true
-menu.workspace = true
 paths.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 sha2.workspace = true
 toml.workspace = true
-ui.workspace = true
 util.workspace = true
-workspace.workspace = true
 
 [dev-dependencies]
-bongos_work = { workspace = true, features = ["test-support"] }
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine", features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-workspace = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

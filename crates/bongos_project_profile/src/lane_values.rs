@@ -146,7 +146,7 @@ impl ProfileAt<'_> {
     }
 
     /// The tokens of the profile for `project`; `lane` is set inside a lane binding only.
-    pub(crate) fn scope(
+    pub fn scope(
         &self,
         project: &str,
         machine: &MachineTokens,

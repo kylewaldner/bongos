@@ -48,8 +48,8 @@ pub use host_file::{
 };
 pub use host_process::{
     BUSY_RECHECK, EngineHostProcess, HostBusy, HostBusySources, HostDrain, HostProcessOptions,
-    held_by_message, host_is_busy, open_host_writer, stop_serving, take_host_writer,
-    wait_until_idle,
+    held_by_message, host_is_busy, is_newer_schema_refusal, open_host_writer, stop_serving,
+    take_host_writer, wait_until_idle,
 };
 pub use participants::{WriterParticipant, WriterParticipants};
 pub use protocol::{
@@ -59,7 +59,8 @@ pub use protocol::{
 pub use read_modes::{AsyncReadHandler, ReadExit, ReadHandler, ReadModes, ReadProject};
 pub use server::EngineServer;
 pub use socket::{
-    bind_socket, default_host_log_path, default_hosts_dir, host_log_path, project_hex, socket_path,
+    bind_project_socket, bind_socket, default_host_log_path, default_hosts_dir, host_log_path,
+    project_hex, socket_path,
 };
 pub use window::{WindowHosting, WriterHosts, install_window};
 pub use workflow::{install_workflow_remote, register_workflow};

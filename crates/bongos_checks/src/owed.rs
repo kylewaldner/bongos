@@ -51,10 +51,10 @@ use bongos_project_repo::{StateApplyChange, StateApplyHook, StateApplyHooks, Sta
 use bongos_project_repo_model::{
     DefinitionNode, DefinitionTree, TaskDefinition, TaskStateRecord, join,
 };
-use bongos_work::OpenProjectRepos;
-use bongos_work::model::Status;
-use bongos_work::model::derive::{self, State};
-use bongos_work::model::store::{Task, WorkTree};
+use bongos_work::project_repos::OpenProjectRepos;
+use bongos_work_model::Status;
+use bongos_work_model::derive::{self, State};
+use bongos_work_model::store::{Task, WorkTree};
 use gpui::App;
 use serde::{Deserialize, Serialize};
 use settings::{Settings as _, SettingsStore};

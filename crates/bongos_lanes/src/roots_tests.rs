@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bongos_work::WorktreeRootResolvers;
+use bongos_work_engine::root_resolvers::WorktreeRootResolvers;
 use bongos_work_model::worktree_path::Source;
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::SettingsStore;

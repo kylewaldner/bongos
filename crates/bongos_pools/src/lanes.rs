@@ -39,7 +39,7 @@ use bongos_pools_model::{
     Blocked, Holder, HolderLabel, HolderPath, HostRef, Level, Need, NeedMode, OwnerKey, PoolKind,
     PoolState, PoolTable, RequestId, Timestamp, lane_fields, parse_need,
 };
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, AppContext as _, ForegroundExecutor, Global, Task};
 
 use crate::broker::{Lease, PoolBroker, Refused, Request, StatusSource, WaitStatus51};

@@ -17,7 +17,7 @@ use crate::read_buffer::{
 };
 use crate::read_view::{LoadError, MessageLink};
 use crate::service::{LIST_MAX_AGE, SlackError};
-use crate::service_tests::{Fixture, setup};
+use bongos_slack_engine::test_support::{Fixture, setup};
 
 fn id(raw: &str) -> ConversationId {
     ConversationId(raw.to_string())

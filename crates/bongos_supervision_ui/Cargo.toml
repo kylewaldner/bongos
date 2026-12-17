@@ -1,0 +1,50 @@
+[package]
+name = "bongos_supervision_ui"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_supervision_ui.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bongos_engine_host.workspace = true
+bongos_project_repo.workspace = true
+bongos_project_repo_model.workspace = true
+bongos_supervision.workspace = true
+bongos_supervision_model.workspace = true
+bongos_unattended_ui.workspace = true
+bongos_work.workspace = true
+bongos_work_model.workspace = true
+bongos_workflow.workspace = true
+bongos_workflow_model.workspace = true
+bongos_workflow_ui.workspace = true
+command_palette_hooks.workspace = true
+futures.workspace = true
+gpui.workspace = true
+log.workspace = true
+menu.workspace = true
+paths.workspace = true
+serde_json.workspace = true
+settings.workspace = true
+ui.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+bongos_lanes.workspace = true
+bongos_lanes_model.workspace = true
+bongos_supervision = { workspace = true, features = ["test-support"] }
+bongos_unattended_model.workspace = true
+bongos_work = { workspace = true, features = ["test-support"] }
+bongos_work_model = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+workspace = { workspace = true, features = ["test-support"] }

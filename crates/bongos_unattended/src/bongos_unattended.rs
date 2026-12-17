@@ -2,12 +2,12 @@
 //! on without a person.
 
 #[cfg(test)]
-mod decision_command_tests;
-#[cfg(test)]
+mod decision_engine_tests;
+#[cfg(any(test, feature = "test-support"))]
 mod decisions_tests;
 #[cfg(test)]
 mod deferred_approvals_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod env_tests;
 #[cfg(test)]
 mod inbox_bridge_tests;
@@ -15,13 +15,11 @@ mod inbox_bridge_tests;
 mod judge_tests;
 #[cfg(test)]
 mod lane_waits_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod ledger_tests;
 #[cfg(test)]
-mod ledger_view_tests;
-#[cfg(test)]
 mod policy_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod prereq_waits_tests;
 #[cfg(test)]
 mod routing_tests;
@@ -44,10 +42,10 @@ mod trigger_waits_tests;
 #[cfg(test)]
 mod usage_waits_tests;
 #[cfg(test)]
-mod wait_command_tests;
+mod wait_engine_tests;
 #[cfg(test)]
 mod wait_graph_runs_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod wait_keeping_tests;
 #[cfg(test)]
 mod wait_participant_tests;
@@ -61,11 +59,11 @@ use bongos_workflow_model::Failure;
 use bongos_workflow_model::record::RunToml;
 
 use bongos_engine_host::{WriterParticipant as _, WriterParticipants};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Global};
 use settings::{Settings as _, SettingsStore};
 
-pub mod decision_command;
+pub mod decision_engine;
 pub mod decisions;
 pub mod deferred_approvals;
 pub mod engine_waits;
@@ -75,29 +73,29 @@ pub mod judge;
 pub mod lane_waits;
 pub mod ledger;
 pub mod ledger_modes;
-pub mod ledger_view;
 pub mod mounts;
 pub mod participant;
 pub mod policy;
 pub mod prereq_waits;
-pub mod progress_report;
+pub mod progress_engine;
 pub mod project_default;
 pub mod routing;
-pub mod routing_command;
 pub mod run_checks;
 pub mod samples;
 pub mod summary_choice;
 pub mod texts;
-pub mod throughput_command;
 pub mod trigger_waits;
 pub mod unattended_settings;
 pub mod usage_waits;
-pub mod wait_command;
+pub mod wait_engine;
 pub mod wait_graph_runs;
 pub mod wait_keeping;
 pub mod waiting;
 
-pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
+pub use decision_engine::{DECISION_NAMESPACE, DecisionCommand};
 pub use decisions::{
     DecisionStore, DecisionsExporter, OverturnChange, OverturnedDecisionHook, Overturner,
     land_overturn, overturn,
@@ -108,13 +106,12 @@ pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_w
 pub use ledger::{
     Ledger, LedgerExporter, LedgerParticipant, Rebuild, ledger_for_repo, open_jobs, open_waits,
 };
-pub use ledger_view::{LedgerSource, LedgerView, LedgerViewCommand, StoreLedger, show_ledger_view};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use prereq_waits::{
     ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
     WaitInfo,
 };
-pub use progress_report::{ProgressInput, ProgressInputs, ProgressReport};
+pub use progress_engine::{ProgressInput, ProgressInputs};
 pub use routing::{RoutingSource, RoutingSources, RoutingTables};
 pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
@@ -122,9 +119,7 @@ pub use unattended_settings::{RoutingSettings, SamplerSetting, UnattendedRunsSet
 pub use usage_waits::{
     CliProber, LimitFiles, ProbeResult, UsageCoordinator, UsageGate, UsageProber, UsageWaits,
 };
-pub use wait_command::{
-    ProbeNow, WAIT_NAMESPACE, WaitCommand, action_types, init_palette, register,
-};
+pub use wait_engine::{WAIT_NAMESPACE, WaitCommand};
 pub use wait_keeping::{LongRow, NoticeRow, ReleasedRow, WaitKeeper};
 pub use waiting::{DecisionFilter, open_waiting, sync_environment_waits};
 
@@ -175,11 +170,8 @@ pub fn init(cx: &mut App) {
     lane_waits::register(cx);
     prereq_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
-    wait_command::register_host_command(cx);
-    decision_command::register_host_command(cx);
-    inbox_bridge::register_actions(cx);
-    throughput_command::declare_prefix(cx);
-    progress_report::declare_prefix(cx);
+    wait_engine::register_host_command(cx);
+    decision_engine::register_host_command(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();

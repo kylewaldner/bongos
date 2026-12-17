@@ -42,7 +42,7 @@ use bongos_unattended_model::env::{
     floor_text, network_probe_due, next,
 };
 use bongos_unattended_model::usage::rfc3339;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::runner_claude::RUNNER_NAME;
 use bongos_workflow::{
     EnvironmentProbe, EnvironmentProbes, NodeGo, NodeStartGate, NodeStartGates, Recheck, WaitDue,

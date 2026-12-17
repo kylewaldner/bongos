@@ -5,7 +5,6 @@
 //! registered handler runs by name, and `o` says a stale target is gone.
 
 use super::badge_tests::{Env, Win, env, window_in};
-use super::targets::{Parsed, parse};
 use super::tests::{item, wait_for};
 use super::view_tests::{fixed_now, messages, open_view};
 use super::*;
@@ -13,54 +12,6 @@ use editor::Editor;
 use gpui::TestAppContext;
 use language::Point;
 use std::cell::{Cell, RefCell};
-
-const SCHEMES: &[&str] = &["task", "run", "jira"];
-
-fn parsed(target: &str) -> Parsed {
-    parse(target, &|scheme| SCHEMES.contains(&scheme))
-}
-
-#[test]
-fn targets_read_as_paths_with_a_line_schemes_or_unknown() {
-    let path = |text: &str, line| Parsed::Path {
-        path: PathBuf::from(text),
-        line,
-    };
-    let relative = |text: &str, line| Parsed::Relative {
-        path: PathBuf::from(text),
-        line,
-    };
-    assert_eq!(parsed("/a/b.md"), path("/a/b.md", None));
-    assert_eq!(parsed("/a/b.md:12"), path("/a/b.md", Some(12)));
-    assert_eq!(parsed("plan.md:12"), relative("plan.md", Some(12)));
-    assert_eq!(parsed("docs/plan.md:3"), relative("docs/plan.md", Some(3)));
-    assert_eq!(parsed("plan.md"), relative("plan.md", None));
-    assert_eq!(
-        parsed("task:7"),
-        Parsed::Scheme {
-            scheme: "task".into(),
-            rest: "7".into()
-        }
-    );
-    assert_eq!(
-        parsed("jira:ABC-1"),
-        Parsed::Scheme {
-            scheme: "jira".into(),
-            rest: "ABC-1".into()
-        }
-    );
-    assert_eq!(
-        parsed("linear:ABC-1"),
-        Parsed::Unknown {
-            scheme: "linear".into()
-        }
-    );
-    let Parsed::Path { path, line } = parsed("~/notes.md:4") else {
-        panic!("a home path is a path");
-    };
-    assert!(path.ends_with("notes.md") && path.is_absolute());
-    assert_eq!(line, Some(4));
-}
 
 /// Delivers an item of kind `kind` with `actions` and `target`, created `minutes_ago` before the
 /// tests' clock.

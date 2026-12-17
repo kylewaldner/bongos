@@ -11,10 +11,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bongos_slack_model::render::{self, Clock, RowRef, Transcript, UserNames};
-use bongos_slack_model::types::{
-    Conversation, ConversationId, ConversationKind, Cursor, Destination, Message, Page, Ts,
-};
+use bongos_slack_model::types::{ConversationId, Cursor, Destination, Message, Page, Ts};
 use bongos_slack_model::{ApiError, SlackApi};
+
+pub use bongos_slack_engine::message_link::MessageLink;
+pub use bongos_slack_engine::read_data::conversation_label;
 
 /// The messages of one history page.
 pub const PAGE_SIZE: usize = 50;
@@ -45,85 +46,9 @@ impl std::fmt::Display for LoadError {
     }
 }
 
-/// How a conversation is named in the picker and the buffer title: `#name`, `@user` for a direct
-/// message and `@a, @b` for a group direct message.
-pub fn conversation_label(conversation: &Conversation, users: &UserNames) -> String {
-    match conversation.kind {
-        ConversationKind::Channel | ConversationKind::Private => {
-            format!("#{}", conversation.name)
-        }
-        ConversationKind::Dm => {
-            let name = conversation
-                .user
-                .as_ref()
-                .map(|user| users.get(&user.0).unwrap_or(&user.0).to_string())
-                .unwrap_or_else(|| conversation.id.to_string());
-            format!("@{name}")
-        }
-        ConversationKind::GroupDm => {
-            // Slack names a group direct message `mpdm-a--b--c-1`.
-            let inner = conversation
-                .name
-                .strip_prefix("mpdm-")
-                .unwrap_or(&conversation.name);
-            let inner = match inner.rsplit_once('-') {
-                Some((head, tail)) if tail.chars().all(|c| c.is_ascii_digit()) => head,
-                _ => inner,
-            };
-            inner
-                .split("--")
-                .filter(|name| !name.is_empty())
-                .map(|name| format!("@{name}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-    }
-}
-
 /// The buffer title for a conversation.
 pub fn buffer_title(label: &str) -> String {
     format!("Slack: {label}")
-}
-
-/// The conversation, message and thread a message link points at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MessageLink {
-    pub conversation: ConversationId,
-    pub ts: Ts,
-    pub thread_ts: Option<Ts>,
-}
-
-impl MessageLink {
-    /// Parses `https://<workspace>/archives/<channel>/p<ts without the dot>[?thread_ts=..]`.
-    /// Nothing is fetched; the link only names a message.
-    pub fn parse(link: &str) -> Option<Self> {
-        let url = url::Url::parse(link.trim()).ok()?;
-        let mut parts = url.path_segments()?;
-        if parts.next()? != "archives" {
-            return None;
-        }
-        let conversation = ConversationId::parse(parts.next()?).ok()?;
-        let compact = parts.next()?.strip_prefix('p')?;
-        if compact.len() <= 6 || !compact.chars().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        let (seconds, fraction) = compact.split_at(compact.len() - 6);
-        let ts = Ts::parse(&format!("{seconds}.{fraction}")).ok()?;
-        let thread_ts = url
-            .query_pairs()
-            .find(|(key, _)| key == "thread_ts")
-            .and_then(|(_, value)| Ts::parse(&value).ok());
-        Some(Self {
-            conversation,
-            ts,
-            thread_ts,
-        })
-    }
-
-    /// The thread the link points into: its thread, else the message itself.
-    pub fn thread(&self) -> Ts {
-        self.thread_ts.clone().unwrap_or_else(|| self.ts.clone())
-    }
 }
 
 /// The messages of one conversation as a read buffer shows them.

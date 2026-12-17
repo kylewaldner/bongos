@@ -7,17 +7,12 @@ use std::sync::Arc;
 
 use bongos_checks_model::evidence::{EvidenceRecord, Output};
 use bongos_checks_model::verdict::{NoVerdictReason, Verdict};
-use bongos_work::{SectionTone, TaskSectionsRegistry};
 use futures::executor::block_on;
-use gpui::{BorrowAppContext as _, TestAppContext};
-use settings::SettingsStore;
 use tempfile::TempDir;
 
 use crate::edit::{checks_table_row, edit_target};
-use crate::engine_tests::World;
 use crate::output_view::{DELETED_MESSAGE, latest_per_check, read_output, view_text};
 use crate::pin::{Pin, master_definitions};
-use crate::section_source::{convert, summary_line};
 use crate::task_source::effective_set_in;
 use crate::test_support::{
     definition_toml, fixture_project, land, new_copy, person, record, write_definition,
@@ -175,114 +170,4 @@ fn the_latest_record_of_each_check_is_the_one_shown() {
         .map(|record| (record.check.as_str(), record.id.as_str()))
         .collect();
     assert_eq!(latest, [("lint", "3"), ("tests", "2")]);
-}
-
-#[test]
-fn the_section_converts_with_its_tones_and_the_summary_names_the_header() {
-    use bongos_checks_model::{SectionRow, TaskSection, Tone};
-    let row = |id: &str, tone, detail: &[&str]| SectionRow {
-        id: id.to_string(),
-        text: format!("{id} text"),
-        tone,
-        detail: detail.iter().map(|line| line.to_string()).collect(),
-    };
-    let section = TaskSection {
-        title: "Checks".into(),
-        header: "not done: 2 checks missing".into(),
-        rows: vec![
-            row("a", Tone::Success, &[]),
-            row("b", Tone::Error, &["one", "two"]),
-            row("c", Tone::Warning, &[]),
-            row("d", Tone::Muted, &[]),
-            row("e", Tone::Normal, &[]),
-        ],
-    };
-    let converted = convert(section, vec![row("source/rows/a", Tone::Muted, &[])]);
-    assert_eq!(converted.title, "Checks");
-    let tones: Vec<SectionTone> = converted.rows.iter().map(|row| row.tone).collect();
-    assert_eq!(
-        tones,
-        [
-            SectionTone::Success,
-            SectionTone::Error,
-            SectionTone::Warning,
-            SectionTone::Muted,
-            SectionTone::Neutral,
-            SectionTone::Muted,
-        ]
-    );
-    assert_eq!(converted.rows[0].detail, None);
-    assert_eq!(converted.rows[1].detail.as_deref(), Some("one\ntwo"));
-    assert_eq!(
-        summary_line(&converted.header),
-        "Checks: not done: 2 checks missing"
-    );
-}
-
-fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.task_checks.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
-    });
-}
-
-#[gpui::test]
-async fn the_source_gives_the_section_and_the_summary_through_the_registry(
-    cx: &mut TestAppContext,
-) {
-    cx.executor().allow_parking();
-    let world = World::new(cx, true);
-    cx.update(|cx| crate::section_source::init(&world.engine, cx));
-
-    let (sections, summaries) = cx.update(|cx| {
-        (
-            TaskSectionsRegistry::sections("l1", false, cx),
-            TaskSectionsRegistry::summaries("l1", cx),
-        )
-    });
-    assert_eq!(sections.len(), 1);
-    let (name, section) = &sections[0];
-    assert_eq!(name, "checks");
-    assert_eq!(section.title, "Checks");
-    assert_eq!(section.header, "not done: 4 checks missing");
-    assert_eq!(section.rows.len(), 4);
-    assert!(
-        section
-            .rows
-            .iter()
-            .all(|row| row.tone == SectionTone::Muted)
-    );
-    assert_eq!(summaries, ["Checks: not done: 4 checks missing"]);
-
-    // With the sources shown, the derivation rows follow the check rows.
-    let with_sources = cx.update(|cx| TaskSectionsRegistry::sections("l1", true, cx));
-    let rows = &with_sources[0].1.rows;
-    assert!(rows.len() > 4);
-    assert!(rows[4..].iter().all(|row| row.id.starts_with("source/")));
-    assert!(rows[4].text.contains("uses: own"), "{}", rows[4].text);
-
-    // A run shows in the row of the check it ran.
-    let report = world.run(cx, world.only(&["tests"])).await;
-    assert!(!report.results().is_empty());
-    let after = cx.update(|cx| TaskSectionsRegistry::sections("l1", false, cx));
-    let tests = after[0]
-        .1
-        .rows
-        .iter()
-        .find(|row| row.id == "tests")
-        .unwrap();
-    assert_eq!(tests.tone, SectionTone::Success);
-    assert!(tests.text.contains("| pass"), "{}", tests.text);
-
-    // Nothing shows while the setting is off.
-    set_enabled(cx, false);
-    cx.update(|cx| {
-        assert!(TaskSectionsRegistry::sections("l1", true, cx).is_empty());
-        assert!(TaskSectionsRegistry::summaries("l1", cx).is_empty());
-    });
-    set_enabled(cx, true);
-    cx.update(|cx| assert_eq!(TaskSectionsRegistry::sections("l1", false, cx).len(), 1));
 }

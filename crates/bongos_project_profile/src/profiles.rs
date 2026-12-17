@@ -94,7 +94,7 @@ pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 /// Answers the active profile of a project at master, with the lane locations as they apply
 /// now, from what is already read into memory.
-pub(crate) type EffectiveSource = Arc<dyn Fn(&str) -> Option<VerifyInputs> + Send + Sync>;
+pub type EffectiveSource = Arc<dyn Fn(&str) -> Option<VerifyInputs> + Send + Sync>;
 
 struct Shared {
     store: Store,
@@ -138,13 +138,13 @@ impl ProjectProfiles {
 
     /// Where the effective profile of a project is answered from, in place of any earlier
     /// source.
-    pub(crate) fn set_effective(&self, source: EffectiveSource) {
+    pub fn set_effective(&self, source: EffectiveSource) {
         *self.0.effective.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     /// The active profile of `project` at master with the lane locations as they apply now;
     /// `None` with no active profile or before master is read in this process.
-    pub(crate) fn effective(&self, project: &str) -> Option<VerifyInputs> {
+    pub fn effective(&self, project: &str) -> Option<VerifyInputs> {
         let source = self
             .0
             .effective
@@ -165,7 +165,7 @@ impl ProjectProfiles {
         receiver
     }
 
-    pub(crate) fn emit(&self, event: ProfileEvent) {
+    pub fn emit(&self, event: ProfileEvent) {
         self.0
             .listeners
             .lock()

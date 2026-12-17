@@ -28,7 +28,6 @@
 //! `queue: show`, `trigger: fire`, `hook: show` and the others, in [`actions`]) go through the
 //! writer's host commands and are hidden from the palette while `pools.enabled` is false.
 
-mod actions;
 pub mod broker;
 pub mod checks;
 mod declare;
@@ -45,7 +44,6 @@ pub mod nodes;
 mod participant;
 mod project_pools;
 mod project_store;
-pub mod queue_view;
 pub mod queues;
 mod queues_exporter;
 mod read_modes;
@@ -58,6 +56,10 @@ pub mod run_release;
 mod settings;
 mod shows;
 mod store;
+#[cfg(any(test, feature = "test-support"))]
+pub mod store_test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod trigger_conditions;
 pub mod trigger_items;
 pub mod trigger_scheduler;
@@ -80,7 +82,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::{
     NodeNeeds, NodeStatusSources, RunStatus, ValidationHooks, WorkflowEngine, WorkflowEvent,
 };
@@ -89,10 +91,6 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::{App, Global};
 
-pub use actions::{
-    ActionsClock, DUMP_FILE, OFF_MESSAGE, ONE_PROJECT_MESSAGE, PoolsToast, RELEASE_CHOICES,
-    action_types, dump_path, hook, init_palette, pool, queue, register, trigger,
-};
 pub use broker::{
     BrokerParts, BrokerTiming, GivenUp, HoldId, Lease, MachineStores, PoolBroker, PoolsEvent,
     Refused, ReleaseWhy, Request, StatusSource, StoreKind, WaitStatus51, Waiting,
@@ -110,8 +108,8 @@ pub use lanes::{
     wait_detail,
 };
 pub use lanes_sections::{
-    DefinitionTexts, FactsSection, PoolsViewSource, Row, StoreViewSource, SummaryPart, Target,
-    ViewFacts, duration_text, guard_text, register_sections,
+    DefinitionTexts, PoolsViewSource, Row, StoreViewSource, SummaryPart, Target, ViewFacts,
+    duration_text, guard_text, on_facts_changed, register_summary_sections,
 };
 pub use machine_store::{
     LOCK_FILE, LOCK_RETRY, LockBusy, LockWait, MACHINE_FILE, MACHINE_SCHEMA, MachineFile,
@@ -161,12 +159,12 @@ pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, t
 pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after, slot_label};
 pub use triggers::{
     AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, FiredItem, Firing, FiringKind, FiringMarker,
-    FiringResult, HANDED_BACK_WHY, HistoryEntry, InFlightStart, InFlightStarts, OUTSIDE_SLOT,
-    PreflightCheck, RecordResult, SettledMarkers, TRIGGERS_COMMANDS, TRIGGERS_NAMESPACE,
-    TriggerClock, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits, TriggerPreflight,
-    TriggerQueues, TriggerRecord, Triggers, TriggersCommand, TriggersParts, consumer_unattended,
-    preflight_refusal_text, preflight_timeout_text, push_fields, read_trigger, source_text,
-    system_trigger_clock, trigger_overrides,
+    FiringResult, HANDED_BACK_WHY, HistoryEntry, InFlightStart, InFlightStarts, LanesStarter,
+    OUTSIDE_SLOT, PreflightCheck, RecordResult, SettledMarkers, TRIGGERS_COMMANDS,
+    TRIGGERS_NAMESPACE, TriggerClock, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits,
+    TriggerPreflight, TriggerQueues, TriggerRecord, Triggers, TriggersCommand, TriggersParts,
+    consumer_unattended, preflight_refusal_text, preflight_timeout_text, push_fields, read_trigger,
+    source_text, system_trigger_clock, trigger_overrides,
 };
 pub use triggers_exporter::{TRIGGERS_EXPORT_NAMESPACE, TRIGGERS_STATE_FILE, TriggersExporter};
 
@@ -225,6 +223,8 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
     wait_graph_source::register(cx);
+    // A trigger's lanes start works with no window; the views' half may install its own.
+    LanesStarter::install_engine(cx);
 }
 
 /// Whether the folders, the landing check and the validation hook are registered in this app.
@@ -304,8 +304,7 @@ fn sync_registration(cx: &mut App) {
     jobs.install(cx);
     WaitTextFormatters::register(pool_wait_text, cx);
     let view_source: Arc<dyn PoolsViewSource> = Arc::new(StoreViewSource::default());
-    register_sections(view_source.clone(), cx);
-    actions::register_section_actions(cx);
+    register_summary_sections(view_source.clone(), cx);
     let registration = cx.default_global::<Registration>();
     registration.queues = Some(book);
     registration.claims = Some(claims);
@@ -316,6 +315,25 @@ fn sync_registration(cx: &mut App) {
     registration.triggers = Some(trigger_book.clone());
     registration.view_source = Some(view_source);
     register_host_busy(trigger_book, cx);
+    for hook in cx.default_global::<RegisteredHooks>().0.clone() {
+        hook(cx);
+    }
+}
+
+/// What the views' half of the app wants done once `pools.enabled` has registered everything.
+#[derive(Default)]
+struct RegisteredHooks(Vec<Rc<dyn Fn(&mut App)>>);
+
+impl Global for RegisteredHooks {}
+
+/// Runs `hook` once `pools.enabled` has registered the pools (at once when it has already), for
+/// what reads [`view_source`] and the other registered state.
+pub fn on_registered(hook: impl Fn(&mut App) + 'static, cx: &mut App) {
+    let hook: Rc<dyn Fn(&mut App)> = Rc::new(hook);
+    cx.default_global::<RegisteredHooks>().0.push(hook.clone());
+    if is_registered(cx) {
+        hook(cx);
+    }
 }
 
 /// Asks an engine host to stay while a firing of `book`'s triggers is in progress (until its run
@@ -387,6 +405,16 @@ fn clear_refused_on_run_ends(cx: &mut App) {
 pub fn view_source(cx: &App) -> Option<Arc<dyn PoolsViewSource>> {
     cx.try_global::<Registration>()
         .and_then(|registration| registration.view_source.clone())
+}
+
+/// Sets the pools served to the checks as `checks` and nothing else registered, for the views'
+/// tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_pools_for_checks_for_test(checks: Rc<PoolsForChecks>, cx: &mut App) {
+    cx.set_global(Registration {
+        checks: Some(checks),
+        ..Default::default()
+    });
 }
 
 /// The effective values of the only open project, for the settings page: nothing while pools are
@@ -583,8 +611,6 @@ pub fn workflow_reference_diagnostics(_definition: &Definition, dir: &Path) -> V
 }
 
 #[cfg(test)]
-mod actions_tests;
-#[cfg(test)]
 mod broker_tests;
 #[cfg(test)]
 mod checks_tests;
@@ -596,8 +622,6 @@ mod handover_tests;
 mod hooks_tests;
 #[cfg(test)]
 mod host_commands_tests;
-#[cfg(test)]
-mod lanes_sections_tests;
 #[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
@@ -630,8 +654,6 @@ mod remote_queues_tests;
 mod remote_test_support;
 #[cfg(test)]
 mod remote_triggers_tests;
-#[cfg(test)]
-mod store_test_support;
 #[cfg(test)]
 mod trigger_actions_tests;
 #[cfg(test)]

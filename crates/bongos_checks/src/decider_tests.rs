@@ -11,11 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bongos_checks_model::verdict::Verdict;
-use bongos_project_repo::{
-    Git, LandingResult, ProjectRepo, StateApplyHooks, StateHandle, StateWriter,
-};
+use bongos_project_repo::{Git, LandingResult, ProjectRepo, StateApplyHooks, StateWriter};
 use bongos_project_repo_model::{DefinitionTree, TaskStateRecord};
-use bongos_work::{DoneHoldSource as _, NeedsYouRegistry, RowChipsRegistry};
+use bongos_work::registry_engine::DoneHoldSource as _;
 use bongos_work_model::Status;
 use bongos_workflow::CompletionHooks;
 use futures::StreamExt as _;
@@ -27,7 +25,7 @@ use tempfile::TempDir;
 use crate::decider::{CHECKING_TREE, Decision, NO_TREE, TreeKeys, write_done};
 use crate::engine::{ChecksEngine, RepoTree, RunChecksRequest};
 use crate::evidence_store::{DoneRecord, done_record, scan_records, task_prefix};
-use crate::holds::{ChecksChips, ChecksHoldSource, ChecksHolds};
+use crate::holds::{ChecksHoldSource, ChecksHolds};
 use crate::live::{HoldRow, hold_key};
 use crate::owed::{ChecksOwedHook, FolderSets, OwedMarker};
 use crate::pin::master_definitions;
@@ -521,40 +519,11 @@ async fn removing_a_held_tasks_check_then_adding_it_back_leaves_it_done(cx: &mut
 }
 
 #[gpui::test]
-async fn the_chip_counts_the_missing_checks_and_is_not_needs_you(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let world = World::new(cx, TESTS, Tree::Git);
-    world.finish();
-    world.decide(cx).await;
-    assert_eq!(world.hold(), Some(missing(1)));
-
-    let handle = StateHandle::Writer(world.writer());
-    cx.update(|cx| {
-        crate::holds::init(cx);
-        let holds = ChecksHolds::global(cx).unwrap();
-        holds.refresh_from(&[(PROJECT.to_string(), handle.clone())]);
-        let chips = bongos_work::RowChipsSource::chips(&ChecksChips(holds.clone()), TASK, cx);
-        assert_eq!(chips, ["checks 1"]);
-        // The badge holds under the same condition as the chip.
-        let source = ChecksChips(holds);
-        assert_eq!(
-            bongos_work::RowChipsSource::badges(&source, TASK, cx),
-            [ui::Badge::checks(1)]
-        );
-        assert!(bongos_work::RowChipsSource::badges(&source, "no-such-task", cx).is_empty());
-        assert!(bongos_work::RowChipsSource::chips(&source, "no-such-task", cx).is_empty());
-        // Registered with the row chips while the setting is on, and never as "needs you".
-        assert_eq!(RowChipsRegistry::chips(TASK, cx), ["checks 1"]);
-        assert!(NeedsYouRegistry::collect(cx).is_empty());
-    });
-}
-
-#[gpui::test]
 async fn would_hold_asks_the_decider_through_checks_access(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let world = World::new(cx, TESTS, Tree::Git);
     let holds = Arc::new(ChecksHolds::new(
-        bongos_work::OpenProjectRepos::default(),
+        bongos_work::project_repos::OpenProjectRepos::default(),
         mpsc::unbounded().0,
     ));
     let source = ChecksHoldSource(holds);

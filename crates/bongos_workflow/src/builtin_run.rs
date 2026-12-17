@@ -101,7 +101,7 @@ fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
             .map(|repository| {
                 (
                     repository.name.clone(),
-                    bongos_work::expand_home(&repository.path),
+                    bongos_work::worktrees_engine::expand_home(&repository.path),
                 )
             })
             .collect()

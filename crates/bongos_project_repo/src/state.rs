@@ -99,6 +99,13 @@ const SCHEMA: &[&str] = &[
     )",
 ];
 
+/// The schema of `state.db`, stamped with `PRAGMA user_version`. A file stamped 0 predates the
+/// stamp; one stamped higher was written by a newer bongos, which this one must not write to.
+pub const STATE_DB_SCHEMA: u32 = 1;
+
+/// Byte offset of the big-endian `user_version` in the database header.
+const USER_VERSION_OFFSET: usize = 60;
+
 const GENERATION_KEY: &str = "generation";
 /// The `meta` key of the last commit that passed the deterministic checks.
 pub const VERIFIED_COMMIT_KEY: &str = "verified_commit";
@@ -145,8 +152,41 @@ pub enum OpenError {
     /// holder's pid could not be read.
     #[error("this project is open in another bongos process ({})", held_by(.pid))]
     HeldBy { pid: Option<u32> },
+    /// The file was written by a newer bongos; nothing was written to it.
+    #[error(
+        "the project's state was written by a newer bongos (schema {found}; this bongos knows schema {known}); install a newer release"
+    )]
+    SchemaTooNew { found: u32, known: u32 },
     #[error(transparent)]
     Store(#[from] anyhow::Error),
+}
+
+/// The stamp of the database file at `path`, read without opening it as a database, so that no
+/// `-wal` or `-shm` file is created. A missing or empty file counts as 0. A file with a
+/// non-empty `-wal` beside it may hold a newer stamp in the log, so SQLite reads that one.
+fn read_stamp(path: &Path) -> Result<u32> {
+    let wal = PathBuf::from(format!("{}-wal", path.display()));
+    if wal.metadata().is_ok_and(|wal| wal.len() > 0) {
+        // Read-only, so closing it never checkpoints the log into the file.
+        let uri = path
+            .to_str()
+            .with_context(|| format!("the state store path {} is not UTF-8", path.display()))?;
+        let connection = Connection::open_file_readonly(uri)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let stamp = connection.select_row::<i64>("PRAGMA user_version")?()?;
+        return Ok(stamp.map_or(0, |stamp| u32::try_from(stamp).unwrap_or(u32::MAX)));
+    }
+    let mut header = Vec::new();
+    match File::open(path) {
+        Ok(file) => {
+            file.take(100).read_to_end(&mut header)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(anyhow!(error).context(format!("reading {}", path.display()))),
+    }
+    Ok(header
+        .get(USER_VERSION_OFFSET..USER_VERSION_OFFSET + 4)
+        .map_or(0, |bytes| u32::from_be_bytes(bytes.try_into().unwrap())))
 }
 
 fn held_by(pid: &Option<u32>) -> String {
@@ -191,10 +231,32 @@ impl StateStore {
         let hooks = hooks.seal();
         let lock_path = location.state.join(layout::HOST_LOCK_FILE);
         let lock = take_host_lock(&lock_path, wait)?;
-        let connection = open_connection(&location.state.join(layout::STATE_DB_FILE))?;
+        let db_path = location.state.join(layout::STATE_DB_FILE);
+        // Under the lock and before anything writes the file: a newer file is left untouched.
+        let found = read_stamp(&db_path)?;
+        if found > STATE_DB_SCHEMA {
+            drop(lock);
+            return Err(OpenError::SchemaTooNew {
+                found,
+                known: STATE_DB_SCHEMA,
+            });
+        }
+        let connection = open_connection(&db_path)?;
         exec(&connection, "PRAGMA journal_mode=WAL")?;
-        for statement in SCHEMA {
-            exec(&connection, statement).context("creating the state store tables")?;
+        exec(&connection, "BEGIN IMMEDIATE")?;
+        let created = SCHEMA
+            .iter()
+            .try_for_each(|statement| exec(&connection, statement))
+            .and_then(|()| {
+                exec(
+                    &connection,
+                    &format!("PRAGMA user_version={STATE_DB_SCHEMA}"),
+                )
+            })
+            .and_then(|()| exec(&connection, "COMMIT"));
+        if let Err(error) = created {
+            exec(&connection, "ROLLBACK").ok();
+            return Err(error.context("creating the state store tables").into());
         }
         Ok(StateWriter {
             connection: Mutex::new(connection),
@@ -242,13 +304,13 @@ fn open_connection(path: &Path) -> Result<Connection> {
 
 /// Whether taking the host lock waits for its holder.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LockWait {
+pub(crate) enum LockWait {
     No,
     Yes,
 }
 
 #[cfg(unix)]
-fn take_host_lock(path: &Path, wait: LockWait) -> Result<File, OpenError> {
+pub(crate) fn take_host_lock(path: &Path, wait: LockWait) -> Result<File, OpenError> {
     use std::os::fd::AsRawFd as _;
 
     let mut file = OpenOptions::new()
@@ -287,7 +349,7 @@ fn take_host_lock(path: &Path, wait: LockWait) -> Result<File, OpenError> {
 }
 
 #[cfg(not(unix))]
-fn take_host_lock(path: &Path, _wait: LockWait) -> Result<File, OpenError> {
+pub(crate) fn take_host_lock(path: &Path, _wait: LockWait) -> Result<File, OpenError> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)

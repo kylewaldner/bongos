@@ -7,7 +7,7 @@ use bongos_checks_model::evidence::{EvidenceRecord, Output, Scope};
 use bongos_checks_model::verdict::Verdict;
 
 /// What the view says when the output files are gone.
-pub(crate) const DELETED_MESSAGE: &str = "output deleted after 30 days";
+pub const DELETED_MESSAGE: &str = "output deleted after 30 days";
 
 /// The part logs in `folder`, in part order.
 fn part_logs(folder: &Path) -> Vec<(u32, PathBuf)> {
@@ -27,7 +27,7 @@ fn part_logs(folder: &Path) -> Vec<(u32, PathBuf)> {
 
 /// The output of the parts of `record`, each under a line naming it when there are several;
 /// `None` when the record says it was deleted or its folder holds no log.
-pub(crate) fn read_output(record: &EvidenceRecord) -> Option<String> {
+pub fn read_output(record: &EvidenceRecord) -> Option<String> {
     let Output::Path(folder) = &record.output else {
         return None;
     };
@@ -63,7 +63,7 @@ fn verdict_text(record: &EvidenceRecord) -> String {
 }
 
 /// The evidence record as lines, for the top of the view.
-pub(crate) fn header_block(record: &EvidenceRecord) -> String {
+pub fn header_block(record: &EvidenceRecord) -> String {
     let mut lines = vec![
         format!("check: {}", record.check),
         format!("task: {}", record.task_id),
@@ -101,7 +101,7 @@ pub(crate) fn header_block(record: &EvidenceRecord) -> String {
 
 /// The whole view of `record`: the header block, a rule, then `output`, or the message that it
 /// was deleted.
-pub(crate) fn view_text(record: &EvidenceRecord, output: Option<&str>) -> String {
+pub fn view_text(record: &EvidenceRecord, output: Option<&str>) -> String {
     let body = match output {
         Some(output) => output,
         None if record.is_finished() || matches!(record.output, Output::Deleted) => DELETED_MESSAGE,
@@ -111,7 +111,7 @@ pub(crate) fn view_text(record: &EvidenceRecord, output: Option<&str>) -> String
 }
 
 /// The latest record of each check that has one, by check name.
-pub(crate) fn latest_per_check(records: &[EvidenceRecord]) -> Vec<&EvidenceRecord> {
+pub fn latest_per_check(records: &[EvidenceRecord]) -> Vec<&EvidenceRecord> {
     let mut latest: std::collections::BTreeMap<&str, &EvidenceRecord> = Default::default();
     for record in records {
         let slot = latest.entry(record.check.as_str()).or_insert(record);

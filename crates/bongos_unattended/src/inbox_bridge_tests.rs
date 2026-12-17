@@ -224,7 +224,11 @@ fn enabled_inbox(cx: &mut TestAppContext, root: &Path) {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
         let fs = Arc::new(RealFs::new(None, executor));
-        bongos_inbox::init(bongos_inbox::InboxDirs::at(root.to_path_buf()), fs, cx);
+        bongos_inbox_engine::init(
+            bongos_inbox_engine::InboxDirs::at(root.to_path_buf()),
+            fs,
+            cx,
+        );
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
                 content.inbox.get_or_insert_default().enabled = Some(true);
@@ -288,7 +292,7 @@ async fn a_decision_reaches_the_file_the_tab_one_notification_and_one_inbox_item
 // the run's only one.
 #[test]
 fn answer_tries_the_question_then_the_blocked_step_with_the_same_text() {
-    use crate::wait_command::WaitCommand;
+    use crate::wait_engine::WaitCommand;
     let [answer, unblock] = answer_commands("run-7", Some("build#1"), "yes", "Ann");
     assert_eq!(
         answer,

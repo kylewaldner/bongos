@@ -47,8 +47,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use bongos_engine_host::EngineAccesses;
-use bongos_lanes::{JobEngine, LocationInputs, PROJECT_UNATTENDED, Problem};
+use bongos_engine_host::{
+    DrainChoice, EngineAccess, EngineAccesses, EngineHostProcess, HandoverRequest, HostCommand,
+    LanesVerb, ProgramSpawner, default_host_log_path, start_handover,
+};
+use bongos_lanes::{
+    JobEngine, LanesPayload, LanesSettings, LocationInputs, OFF_MESSAGE as LANES_OFF_MESSAGE,
+    PROJECT_UNATTENDED, Problem, WindowLanes,
+};
 use bongos_lanes_model::short_run;
 use bongos_pools_model::{Action, Item, On, QueueDecl, TriggerDecl, parse_triggers};
 use bongos_project_repo::{ProjectRepositorySettings, StateRead, StateTx, StateWriter};
@@ -676,6 +682,94 @@ pub trait TriggerHost {
     }
 }
 
+/// How a trigger's `dispatcher` action starts a project's lanes with no person and no window to
+/// ask. [`init`](crate::init) installs [`start_lanes_engine`], which touches no window; the views'
+/// half of the app may replace it with [`LanesStarter::install`]; a process with none installed
+/// refuses the start.
+#[derive(Clone)]
+pub struct LanesStarter(Rc<dyn Fn(&str, Option<bool>, &mut App) -> Task<Result<String>>>);
+
+impl Global for LanesStarter {}
+
+impl LanesStarter {
+    /// Installs [`start_lanes_engine`], which a headless engine host needs.
+    pub fn install_engine(cx: &mut App) {
+        Self::install(start_lanes_engine, cx);
+    }
+
+    /// Installs `start`, which resolves with the answer of the start.
+    pub fn install(
+        start: impl Fn(&str, Option<bool>, &mut App) -> Task<Result<String>> + 'static,
+        cx: &mut App,
+    ) {
+        cx.set_global(LanesStarter(Rc::new(start)));
+    }
+}
+
+/// `lanes: start` for `project` with no person and no window to ask: with no bound and
+/// `unattended` as the start's override. Where the engine host holds the writer, or this process
+/// is the engine host, the start is sent to it. A process that holds the writer hands it over to a
+/// new engine host first, its runs finishing their current step there, and then sends the start
+/// to the host. Resolves with the host's answer; refused at once when lanes are off, and with the
+/// reason when the handover or the start fails.
+pub fn start_lanes_engine(
+    project: &str,
+    unattended: Option<bool>,
+    cx: &mut App,
+) -> Task<Result<String>> {
+    if !LanesSettings::try_get(cx).is_some_and(|settings| settings.enabled) {
+        return Task::ready(Err(anyhow::anyhow!(LANES_OFF_MESSAGE)));
+    }
+    let Some(access) = EngineAccesses::get(project, cx) else {
+        return Task::ready(Err(anyhow::anyhow!(
+            "project {project} is not open in this process"
+        )));
+    };
+    let payload = LanesPayload {
+        unattended,
+        ..LanesPayload::default()
+    };
+    let start = HostCommand::Lanes {
+        verb: LanesVerb::Start,
+        payload: serde_json::to_value(payload).unwrap_or_default(),
+    };
+    let repo = match &access {
+        EngineAccess::Local(repo) if !EngineHostProcess::is_running(cx) => repo.clone(),
+        _ => {
+            let sending = access.request(start, cx);
+            return cx.spawn(async move |_| Ok(answer_message(&sending.await?)));
+        }
+    };
+    let spawner = match ProgramSpawner::current_exe() {
+        Ok(spawner) => spawner,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let log = default_host_log_path(&repo.location().id);
+    let request = HandoverRequest {
+        choice: DrainChoice::Wait,
+        ask_again: None,
+    };
+    let handing = start_handover(&repo, Arc::new(spawner), log, request, cx);
+    cx.spawn(async move |cx| {
+        let client = handing.await?;
+        // This process is a client of the engine host now; its lanes are the host's.
+        let sending = cx.update(|cx| {
+            cx.set_global(WindowLanes(None));
+            EngineAccess::Remote(client).request(start, cx)
+        });
+        Ok(answer_message(&sending.await?))
+    })
+}
+
+/// The text a host answered with.
+fn answer_message(answer: &serde_json::Value) -> String {
+    answer
+        .get("message")
+        .and_then(|text| text.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// The app's project repositories as the project's locations name them.
 pub struct AppTriggerHost {
     pub project: String,
@@ -707,7 +801,12 @@ impl TriggerHost for AppTriggerHost {
         unattended: Option<bool>,
         cx: &mut App,
     ) -> Task<Result<(), String>> {
-        let starting = bongos_lanes::start_lanes_headless(project, unattended, cx);
+        let Some(starter) = cx.try_global::<LanesStarter>().cloned() else {
+            return Task::ready(Err(
+                "lanes cannot be started from a process with no lanes start installed".to_string(),
+            ));
+        };
+        let starting = (starter.0)(project, unattended, cx);
         cx.spawn(async move |_| match starting.await {
             Ok(answer) => {
                 log::info!("triggers: the lanes: {answer}");

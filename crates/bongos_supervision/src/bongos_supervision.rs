@@ -14,18 +14,19 @@ pub mod estimate_writer;
 pub mod hand_off;
 pub mod heal_approval;
 pub mod heal_check;
-pub mod heal_command;
+pub mod heal_command_engine;
 pub mod heal_coordinator;
 pub mod heal_exporter;
 pub mod heal_guard;
 pub mod heal_handoff;
+pub mod heal_host_command;
 pub mod heal_hub;
 pub mod heal_landing;
 mod heal_landing_events;
 pub mod heal_notes;
 pub mod heal_overrun;
 pub mod heal_promote;
-mod heal_promote_command;
+pub mod heal_promote_engine;
 pub mod heal_recovery;
 pub mod heal_rerun;
 pub mod heal_rows;
@@ -36,9 +37,7 @@ mod heal_tiers;
 pub mod heal_triage;
 pub mod heal_wiring;
 pub mod notices;
-pub mod overrun_command;
 pub mod progress_input;
-pub mod roll_command;
 pub mod roll_coordinator;
 pub mod roll_mark;
 pub mod roll_rollout;
@@ -49,15 +48,14 @@ pub mod run_tests;
 pub mod sections;
 pub mod settings_rows;
 pub mod snapshot_writer;
-pub mod supervision_commands;
-pub mod supervision_dump;
 pub mod supervision_folders;
 pub mod supervision_participant;
 pub mod supervision_rows;
 mod supervision_settings;
 pub mod supervision_source;
-pub mod supervision_view;
 pub mod test_mode;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod toast_tracker;
 pub mod toast_wiring;
 pub mod watcher_folder;
@@ -83,7 +81,7 @@ mod heal_approval_tests;
 #[cfg(test)]
 mod heal_check_tests;
 #[cfg(test)]
-mod heal_command_tests;
+mod heal_command_engine_tests;
 #[cfg(test)]
 mod heal_coordinator_tests;
 #[cfg(test)]
@@ -96,8 +94,6 @@ mod heal_landing_tests;
 mod heal_notes_tests;
 #[cfg(test)]
 mod heal_overrun_tests;
-#[cfg(test)]
-mod heal_promote_command_tests;
 #[cfg(test)]
 mod heal_promote_tests;
 #[cfg(test)]
@@ -119,8 +115,6 @@ mod perf_tests;
 #[cfg(test)]
 mod progress_input_tests;
 #[cfg(test)]
-mod roll_command_tests;
-#[cfg(test)]
 mod roll_coordinator_tests;
 #[cfg(test)]
 mod roll_mark_tests;
@@ -134,8 +128,6 @@ mod sections_tests;
 mod snapshot_writer_tests;
 #[cfg(test)]
 mod supervision_folders_tests;
-#[cfg(test)]
-mod supervision_view_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
@@ -160,7 +152,7 @@ pub use heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
     register_heal_hooks,
 };
-pub use heal_command::{HealCommand, apply_with, init_palette as init_heal_palette};
+pub use heal_command_engine::{HealCommand, apply_with};
 pub use heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 pub use heal_exporter::HealExporter;
 pub use heal_guard::{HealGuard, register_heal_guard};
@@ -196,7 +188,6 @@ pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
 };
 pub use supervision_source::{StoreSupervision, SupervisionSource};
-pub use supervision_view::{SupervisionView, show_supervision_view};
 pub use writer_wiring::{SupervisionWriter, init_writer};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
@@ -255,7 +246,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     // of, read through the app's heal wiring.
     let heal = heal_wiring::HealContext::global(cx);
     heal_check::register_heal_check(Arc::new(heal_wiring::RepoHealCheck(heal)), cx);
-    heal_command::install(cx);
+    heal_host_command::install(cx);
     progress_input::register(cx);
     test_mode::install(cx);
     (check, switch)

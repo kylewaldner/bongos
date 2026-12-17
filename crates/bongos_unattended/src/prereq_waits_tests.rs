@@ -3,6 +3,8 @@
 //! rows are in a state store in a fresh temporary directory, and the clock is pinned and moved by
 //! hand. Nothing sleeps and no process starts.
 
+#![cfg_attr(not(test), allow(dead_code, unused_imports))]
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -39,7 +41,7 @@ use crate::wait_keeping::{
 };
 use crate::wait_keeping_tests::{FakePools, hold, row};
 
-pub(crate) const SESSION: &str = "sess-prereq-0001";
+pub const SESSION: &str = "sess-prereq-0001";
 const TOP: &str = "00000000-0000-7000-8000-000000000001";
 pub(crate) const OWN: &str = "00000000-0000-7000-8000-000000000002";
 pub(crate) const TARGET: &str = "00000000-0000-7000-8000-000000000003";
@@ -48,7 +50,7 @@ pub(crate) const LEAF_A: &str = "00000000-0000-7000-8000-000000000005";
 const LEAF_B: &str = "00000000-0000-7000-8000-000000000006";
 const TODO: &str = "00000000-0000-7000-8000-000000000007";
 
-pub(crate) fn work() -> NodeKey {
+pub fn work() -> NodeKey {
     NodeKey::new("work", 1)
 }
 
@@ -156,8 +158,8 @@ fn open_tree() -> WorkTree {
 }
 
 /// The runtime, the work tree and the lanes the re-evaluation reads.
-pub(crate) struct Fake {
-    pub(crate) runtime: Rc<RefCell<Runtime<FakeRunner>>>,
+pub struct Fake {
+    pub runtime: Rc<RefCell<Runtime<FakeRunner>>>,
     pub(crate) tree: RefCell<Option<Arc<WorkTree>>>,
     pub(crate) lanes: RefCell<Option<LanesState>>,
     /// Each run with its task.
@@ -225,16 +227,16 @@ impl PrereqSources for Fake {
     }
 }
 
-pub(crate) struct World {
-    pub(crate) temp: TempDir,
-    pub(crate) state: Arc<StateWriter>,
+pub struct World {
+    pub temp: TempDir,
+    pub state: Arc<StateWriter>,
     pub(crate) pools: Rc<FakePools>,
     pub(crate) keeper: WaitKeeper,
-    pub(crate) fake: Rc<Fake>,
+    pub fake: Rc<Fake>,
     pub(crate) waits: PrereqWaits,
 }
 
-pub(crate) fn world(cx: &mut TestAppContext) -> World {
+pub fn world(cx: &mut TestAppContext) -> World {
     setup(cx);
     let temp = TempDir::new().unwrap();
     let state = writer(&temp);
@@ -268,7 +270,7 @@ pub(crate) fn world(cx: &mut TestAppContext) -> World {
 
 impl World {
     /// Adds run `n` of the own task, its `work` node reporting `target` once, then done.
-    pub(crate) fn park(&self, n: u32, target: &str) {
+    pub fn park(&self, n: u32, target: &str) {
         self.add_run(n, OWN, report(target));
     }
 
@@ -296,7 +298,7 @@ impl World {
     }
 
     /// Ticks the runtime and appends the waits the runs call for, as the engine does.
-    pub(crate) fn settle(&self) {
+    pub fn settle(&self) {
         let since = rfc3339(base());
         for _ in 0..8 {
             let mut runtime = self.fake.runtime.borrow_mut();
@@ -307,7 +309,7 @@ impl World {
         }
     }
 
-    pub(crate) fn state(&self, n: u32) -> RunState {
+    pub fn state(&self, n: u32) -> RunState {
         self.fake.runtime.borrow().state(&run_id(n)).unwrap()
     }
 
@@ -325,7 +327,7 @@ impl World {
         cx.update(|cx| self.keeper.keep_run_state(PROJECT, &run_id(n), &state, cx));
     }
 
-    pub(crate) fn reevaluate(&self, cx: &mut TestAppContext) {
+    pub fn reevaluate(&self, cx: &mut TestAppContext) {
         let task = cx.update(|cx| self.waits.reevaluate_project(PROJECT, cx));
         cx.run_until_parked();
         drop(task);
@@ -338,7 +340,7 @@ impl World {
         )
     }
 
-    pub(crate) fn resumes(&self) -> Vec<(NodeKey, Option<String>)> {
+    pub fn resumes(&self) -> Vec<(NodeKey, Option<String>)> {
         self.fake.runtime.borrow().runner().resumes.clone()
     }
 }
@@ -601,7 +603,7 @@ fn the_fourth_report_of_a_node_resolves_too_many_reports(cx: &mut TestAppContext
 // A prerequisite that cannot arrive
 // ---------------------------------------------------------------------------------------------
 
-pub(crate) const NOBODY: &str = "00000000-0000-7000-8000-0000000000ff";
+pub const NOBODY: &str = "00000000-0000-7000-8000-0000000000ff";
 
 fn build_2() -> LaneId {
     LaneId::new("build", 2)
@@ -658,7 +660,7 @@ impl World {
         )
     }
 
-    pub(crate) fn runs(&self) -> UnattendedRuns {
+    pub fn runs(&self) -> UnattendedRuns {
         UnattendedRuns::new(self.waits.clone())
     }
 

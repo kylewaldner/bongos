@@ -10,6 +10,7 @@ use std::{
     },
 };
 
+use bongos_engine_start::engine_host::{Mode, init_shell_environment, load_user_settings_from};
 use bongos_shell_env::{
     CaptureDriver, EnvMap, EnvSink as _, EnvStatus, RecordingEnv, ServiceHooks, ShellEnvSettings,
     ShellEnvironment, StartEnv, diff, merge,
@@ -26,7 +27,6 @@ use tempfile::TempDir;
 use util::shell_env::CaptureFailure;
 use workspace::MultiWorkspace;
 
-use crate::engine_host::{Mode, init_shell_environment, load_user_settings_from};
 use crate::{shell_env_loaded, start_shell_environment_with, without_consumed_vars};
 
 /// A driver whose captures stay pending until the test answers them.

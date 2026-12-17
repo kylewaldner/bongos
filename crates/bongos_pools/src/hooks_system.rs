@@ -14,7 +14,7 @@ use bongos_lanes::{CurrentJobTrees, LaneProfiles, LocationInputs, resolve_lane, 
 use bongos_lanes_model::{LaneId, LaneTable, TokenValues, parse_accepting};
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::process::ProcessRecord;
 use bongos_workflow::runner_program::{

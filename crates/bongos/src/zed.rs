@@ -553,7 +553,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
     // the server is on the process outlives its windows, the runs keep running, and the window
     // closes as usual.
     cx.set_global(bongos_server::survival::close_window_guard(
-        bongos_lanes::close_window_after_lanes,
+        bongos_lanes_ui::close_window_after_lanes,
     ));
     bongos_server::quit::set_host(
         std::rc::Rc::new(AppQuitHost {
@@ -827,19 +827,18 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_builder::register(workspace);
         bongos_linear::register(workspace);
         bongos_notion::register(workspace);
-        bongos_workflow::register(workspace);
-        bongos_checks::register(workspace);
+        bongos_workflow_ui::register(workspace);
+        bongos_checks_ui::register(workspace);
         bongos_review::register(workspace);
         bongos_diagram::register(workspace);
-        bongos_lanes::register(workspace);
+        bongos_lanes_ui::register(workspace);
         bongos_scratch::register(workspace);
         bongos_notes::register(workspace);
-        bongos_graph::register(workspace);
-        bongos_pools::register(workspace);
-        bongos_project_profile::register(workspace);
-        bongos_unattended::register(workspace);
-        bongos_supervision::heal_command::register(workspace);
-        bongos_supervision::supervision_commands::register(workspace);
+        bongos_pools_ui::register(workspace);
+        bongos_graph_ui::register(workspace);
+        bongos_project_profile_ui::register(workspace);
+        bongos_unattended_ui::register(workspace);
+        bongos_supervision_ui::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
@@ -847,13 +846,13 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let work_focus = cx.new(bongos_work::FocusStatus::new);
         let source_note = cx.new(bongos_work::SourceNoteStatus::refreshing);
         let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
-        let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
+        let workflow_status = cx.new(bongos_workflow_ui::WorkflowStatus::new);
         let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
         let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
         #[cfg(unix)]
-        bongos_mcp::register_workspace(workspace, cx);
+        bongos_mcp_ui::register_workspace(workspace, cx);
         #[cfg(unix)]
-        let mcp_status = cx.new(bongos_mcp::status::McpStatus::new);
+        let mcp_status = cx.new(bongos_mcp_ui::status::McpStatus::new);
         let prompts_mode_line = cx.new(|_| bongos_prompts::PromptsModeLine::new());
         let inbox_badge = cx.new(bongos_inbox::InboxBadge::new);
 
@@ -1056,7 +1055,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         // The Runs panel follows `workflows.enabled` the same way.
         workspace_handle
             .update_in(&mut cx.clone(), |workspace, window, cx| {
-                bongos_workflow::init_panel(workspace, window, cx)
+                bongos_workflow_ui::init_panel(workspace, window, cx)
             })
             .log_err();
         // The Chats panel follows `chats.enabled` the same way.
@@ -1688,7 +1687,7 @@ fn open_about_window(cx: &mut App) {
         fn new(cx: &mut Context<Self>) -> Self {
             let release_channel = ReleaseChannel::global(cx);
             let release_channel_name = release_channel.display_name();
-            let full_version: SharedString = bongos_version::version_line().into();
+            let full_version: SharedString = bongos_version::fork_line().into();
 
             let debug = if cfg!(debug_assertions) {
                 "(debug)"
@@ -1696,7 +1695,7 @@ fn open_about_window(cx: &mut App) {
                 ""
             };
             let message: SharedString =
-                format!("{release_channel_name} {} {debug}", bongos_version::VERSION).into();
+                format!("{release_channel_name} {} {debug}", bongos_version::label()).into();
             let commit = AppCommitSha::try_global(cx)
                 .map(|sha| sha.full())
                 .filter(|commit| !commit.is_empty())
@@ -1970,7 +1969,7 @@ impl bongos_server::QuitHost for AppQuitHost {
     }
 
     fn live_runs(&self, cx: &mut App) -> Vec<String> {
-        bongos_lanes::live_runs_at_quit(cx)
+        bongos_lanes_ui::live_runs_at_quit(cx)
     }
 
     fn settle_runs(
@@ -1978,10 +1977,10 @@ impl bongos_server::QuitHost for AppQuitHost {
         window: Option<gpui::AnyWindowHandle>,
         cx: &mut App,
     ) -> Task<bongos_server::quit::RunsSettled> {
-        let settling = bongos_lanes::settle_live_runs_at_quit(window, cx);
+        let settling = bongos_lanes_ui::settle_live_runs_at_quit(window, cx);
         cx.spawn(async move |_| match settling.await {
-            bongos_lanes::CloseOutcome::Close => bongos_server::quit::RunsSettled::Proceed,
-            bongos_lanes::CloseOutcome::StayOpen(message) => {
+            bongos_lanes_ui::CloseOutcome::Close => bongos_server::quit::RunsSettled::Proceed,
+            bongos_lanes_ui::CloseOutcome::StayOpen(message) => {
                 bongos_server::quit::RunsSettled::Cancel(message)
             }
         })
@@ -3840,7 +3839,7 @@ pub(crate) mod tests {
                         StatusSlot::Task,
                     ),
                     (
-                        status_bar.slot_of_item::<bongos_workflow::WorkflowStatus>(),
+                        status_bar.slot_of_item::<bongos_workflow_ui::WorkflowStatus>(),
                         StatusSlot::Workflow,
                     ),
                     (
@@ -3921,7 +3920,7 @@ pub(crate) mod tests {
                 }
                 #[cfg(unix)]
                 assert_eq!(
-                    status_bar.slot_of_item::<bongos_mcp::status::McpStatus>(),
+                    status_bar.slot_of_item::<bongos_mcp_ui::status::McpStatus>(),
                     Some(StatusSlot::Mcp)
                 );
                 // The three dock button rows share one type, so check them by slot.

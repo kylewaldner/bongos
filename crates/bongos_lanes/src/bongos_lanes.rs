@@ -1,7 +1,9 @@
 //! Lanes for bongos, on top of the lane model: the `lanes` settings, the `lanes` definition folder
 //! and the prompt check of workflow validation, the run state of lanes in a project's state store
 //! with its snapshot exporter, the live and activity sources a project repository reads, the
-//! `lane-run-scope` approval hook, and the lane commands (hidden while `lanes.enabled` is false).
+//! `lane-run-scope` approval hook, and the host side of the lane commands. The views (the `lanes`
+//! actions, the lanes view, the last window close, the summary and dry run buffers) are in
+//! `bongos_lanes_ui`; nothing here depends on a UI crate.
 //! Also where a lane's trees and directories go and how they are made (`locations`, `create`,
 //! `prepare`), the job environment (`env`), the project profile seam and the job hooks; a job's
 //! trees (`job_trees`), the reset and save of a lane's persistent tree and the merge in it
@@ -12,14 +14,12 @@
 //! `adopt` gives a stopped or halted task to a free lane, and `accept_graph` lands the graph stamp.
 //! A prepared task's first job runs its rule's staleness script first (`staleness`). Other
 //! features decide what a waiting lane does through the lane wait handlers (`lane_waits`), whose
-//! asks reach the Work panel through the `lanes` needs-you source. Closing the last window with
-//! live runs does what `lanes.on_last_window_close` says first (`last_window`). After a crash,
+//! asks reach the Work panel through the `lanes` needs-you source. After a crash,
 //! `recovery` reconciles the lanes with the loaded runs when a process becomes the writer and at
 //! every `lanes: start`: a dead host's dispatcher is closed, unstarted jobs are cleared and
 //! `on_interruption` decides whether an interrupted lane run is resumed once or waits.
 
 mod accept_graph;
-mod actions;
 mod adopt;
 mod blocker_source;
 mod create;
@@ -39,14 +39,12 @@ mod lane_git;
 mod lane_tree;
 mod lane_waits;
 mod lanes_rows;
-mod lanes_view;
-mod last_window;
 mod locations;
 pub mod notify;
 mod pick_extension;
 mod prepare;
 mod profile;
-mod read_modes;
+pub mod read_modes;
 mod recovery;
 pub mod remote_claims;
 mod roots;
@@ -57,10 +55,10 @@ mod staleness;
 mod status_doc;
 mod store;
 mod summary;
-mod surfaces;
 mod task_trees;
 mod wait_graph_source;
 mod wait_text;
+mod window_lanes;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -71,12 +69,6 @@ use gpui::App;
 pub use accept_graph::{
     ACCEPT_SUBJECT, Accepted, STAMP_FILE, accept_graph, accept_graph_for_peer, accept_graph_now,
     lane_table_at, read_stamp, stamp_at, stamp_path,
-};
-pub use actions::{
-    AdoptArgs, AdoptPrompt, DROP_CHOICES, ENGINE_HOST_MESSAGE, LanesToast,
-    NOTHING_TO_ADOPT_MESSAGE, OFF_MESSAGE, ONE_PROJECT_MESSAGE, WindowLanes, accepted_message,
-    action_types, adopt_as_person, adopt_prompt, adoptable_tasks, adopted_message, init_palette,
-    lanes, register, start_lanes_headless, task,
 };
 pub use adopt::{AdoptRequest, Adopted, LeftWork};
 /// The writers' participants live in the engine host, which drains them at a handover; lanes
@@ -133,15 +125,7 @@ pub use lane_waits::{
 };
 pub use lanes_rows::{
     LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows, lanes_view_rows_with,
-};
-pub use lanes_view::{
-    LanesSource, LanesView, LanesViewCommand, LanesViewSection, LanesViewSections, PointRow,
-    SectionActions, SectionCommand, StoreLanes, show_lanes_view,
-};
-pub use last_window::{
-    CloseFirst, CloseOutcome, LAST_WINDOW_CHOICES, LAST_WINDOW_DETAIL, LAST_WINDOW_QUESTION,
-    LastWindowAnswer, LastWindowChoice, LastWindowClose, answer_of, close_first, close_last_window,
-    close_window_after_lanes, live_runs_at_quit, settle_live_runs_at_quit,
+    run_lifecycle_text, runs_on_text, time_in_job,
 };
 pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,
@@ -183,16 +167,13 @@ pub use summary::{
     HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySection,
     SummarySections, UnattendedChoice, WorkflowSummary, summary_text,
 };
-pub use surfaces::{
-    DRY_RUN_TITLE, START_CHOICES, SUMMARY_TITLE, SummaryContext, open_text_buffer,
-    startable_workflows, summarize_then_start, summary_inputs, ungated_steps,
-};
 pub use task_trees::{
     LaneLease, LaneTaskTrees, LaneTreeSetup, OwedTasks, ProcessEnv, SecondTreeLeases, TopLevelOf,
     TreeHold, no_top_level, open_projects_owed, process_env,
 };
 pub use wait_graph_source::{LanesEdgeSource, sync_wait_graph_source};
 pub use wait_text::{WaitTextFn, WaitTextFormatters};
+pub use window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 
 /// Registers the settings, the `lanes` definition folder and the prompt check, the `lanes` state
 /// exporter, the live and activity sources, and the `lane-run-scope` approval hook, all over one
@@ -209,22 +190,25 @@ pub fn init(cx: &mut App) {
     LiveSources::register(Arc::new(LaneLiveSource { runs: runs.clone() }), cx);
     ActivitySources::global().register(Arc::new(LaneActivity { runs: runs.clone() }));
     LaneRunScope::register(runs.clone(), cx);
-    bongos_work::BlockerSources::register(
+    bongos_work_engine::BlockerSources::register(
         Rc::new(blocker_source::LaneBlockers::new(runs.clone())),
         cx,
     );
     cx.set_global(runs.clone());
-    bongos_work::WorktreeRootResolvers::register(Arc::new(LaneRootResolver), cx);
-    bongos_work::RootLayers::register(roots::open_project_root_layer, cx);
+    bongos_work_engine::root_resolvers::WorktreeRootResolvers::register(
+        Arc::new(LaneRootResolver),
+        cx,
+    );
+    bongos_work_engine::overview::RootLayers::register(roots::open_project_root_layer, cx);
     let trees = LaneTaskTrees::new(
         runs,
         CurrentJobTrees::global(cx),
         no_top_level(),
         process_env(),
     );
-    trees.set_owed(open_projects_owed(bongos_work::OpenProjectRepos::global(
-        cx,
-    )));
+    trees.set_owed(open_projects_owed(
+        bongos_work_engine::project_repos::OpenProjectRepos::global(cx),
+    ));
     trees.register(cx);
     register_needs_you(cx);
     register_host(cx);
@@ -237,16 +221,13 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod accept_graph_tests;
 #[cfg(test)]
-mod actions_tests;
-#[cfg(test)]
-mod area_exemption_view_tests;
-#[cfg(test)]
 mod blocker_source_tests;
 #[cfg(test)]
 mod create_tests;
 #[cfg(test)]
 mod definitions_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(unused))]
 mod dispatcher_tests;
 #[cfg(test)]
 mod done_owners_tests;
@@ -260,15 +241,11 @@ mod host_tests;
 mod job_trees_tests;
 #[cfg(test)]
 mod lane_tree_recovery_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(unused))]
 mod lane_tree_tests;
-#[cfg(test)]
-mod lanes_view_surface_tests;
-#[cfg(test)]
-mod lanes_view_tests;
-#[cfg(test)]
-mod last_window_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(unused))]
 mod locations_tests;
 #[cfg(test)]
 mod prepare_tests;
@@ -286,8 +263,9 @@ mod staleness_tests;
 mod store_tests;
 #[cfg(test)]
 mod task_trees_tests;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(unused))]
+pub mod test_support;
 #[cfg(test)]
 mod wait_graph_scenarios_tests;
 #[cfg(test)]

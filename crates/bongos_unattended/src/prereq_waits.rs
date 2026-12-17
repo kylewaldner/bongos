@@ -680,7 +680,7 @@ pub struct SystemPrereqSources;
 
 impl PrereqSources for SystemPrereqSources {
     fn tree(&self, cx: &App) -> Option<Arc<WorkTree>> {
-        bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
+        bongos_work_engine::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
     }
 
     fn runs(&self, project: &str, cx: &App) -> Vec<RunFacts> {

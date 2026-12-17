@@ -28,7 +28,7 @@ use bongos_chat::{AgentCommand, ChatHealth, Health, HealthState};
 use bongos_project_repo::{
     ActivitySources, CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
 };
-use bongos_work::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
+use bongos_work::registry_engine::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::WORKFLOWS_DIR;
 use bongos_work_model::now;
@@ -459,7 +459,7 @@ impl Global for DecisionObservers {}
 /// The files folders of the open project repositories whose state this process reads as a
 /// client: another process holds their writer, and their runs.
 fn files_held_elsewhere(cx: &App) -> Vec<PathBuf> {
-    bongos_work::OpenProjectRepos::listed(cx)
+    bongos_work::project_repos::OpenProjectRepos::listed(cx)
         .iter()
         .map(|loaded| loaded.repo())
         .filter(|repo| {
@@ -2007,7 +2007,7 @@ impl WorkflowEngine {
 
     /// Refuses a path that would let `run` go on while it is halted for an approval given in a
     /// verified window elsewhere ([`crate::DeferredApprovalHook`]).
-    pub(crate) fn refuse_deferred(&self, run: &str, cx: &App) -> Result<(), Refusal> {
+    pub fn refuse_deferred(&self, run: &str, cx: &App) -> Result<(), Refusal> {
         let run_dir = self.lifecycle().run_dir(run).map(Path::to_path_buf);
         crate::DeferredApprovalHook::refuse(run, run_dir.as_deref(), cx)
     }
@@ -3689,7 +3689,7 @@ impl StartChecks for AppChecks {
 /// The project layer of an old-format `task`: `<root>/projects/<project>/workflows`, where the
 /// project is the first folder of the task's directory under the projects folder. `None` for a
 /// new-format task or a task outside the work root.
-pub(crate) fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
+pub fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
     if task.definition.is_some() {
         return None;
     }
