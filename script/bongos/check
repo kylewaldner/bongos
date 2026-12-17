@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gate 1: format (changed Rust files only), clippy on changed crates, hosts, licenses, .github holds only workflows/release.yml, no webrtc,
 # no UI crate in the headless binary's graph, and the script self-tests (fixtures/*_test.py, among them the
-# headless installer and the Linux bundle's archives and library check).
+# headless installer, the Linux bundle's archives and library check, and headless-verify).
 # One line per check; the failing part of the output only for a check that fails. Full output is in
 # the log (script/bongos/tail-log check).
 #   BONGOS_FMT_ALL=1 checks the whole workspace with cargo fmt --all instead of the changed files.
@@ -124,6 +124,8 @@ fi
 run_check "headless excluded self-test" python3 "$here/fixtures/headless_excluded_test.py"
 
 run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
+
+run_check "headless-verify self-test" python3 "$here/fixtures/headless_verify_test.py"
 
 # The headless binary's graph (unified features off, Linux target) must not contain any crate listed in
 # headless-excluded-crates. headless-excluded-check runs cargo tree itself and holds the rule: a
