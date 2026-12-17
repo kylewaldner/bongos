@@ -1128,3 +1128,54 @@ fn allow_nested_repositories_runs_commands_that_stay_out_of_the_nested_repositor
     }
     assert!(!marker.exists(), "a nested filter ran");
 }
+
+#[test]
+fn token_variable_reaches_the_command_only_and_is_never_shown() {
+    let fixture = Fixture::new();
+    let tree = fixture.dir("token-tree");
+    fixture.git(&tree, &["init", "-q"]);
+    let secret = "tok-3f9a1c-never-shown";
+    // A shell alias prints the variable as the child sees it.
+    let git = fixture
+        .safe_git(&tree.join(".git"), &tree)
+        .config("alias.showtoken", "!printenv BONGOS_TEST_TOKEN || true")
+        .token_variable("BONGOS_TEST_TOKEN", secret);
+
+    let debug = format!("{git:?}");
+    assert!(!debug.contains(secret), "{debug}");
+    assert!(debug.contains("BONGOS_TEST_TOKEN"), "{debug}");
+
+    let in_job_root = |path: &Path| fixture.roots.contains(path);
+    let command = smol::block_on(git.command_with(&["showtoken"], &in_job_root)).unwrap();
+    assert!(
+        command
+            .get_args()
+            .all(|arg| !arg.to_string_lossy().contains(secret)),
+        "the token is in the arguments"
+    );
+    let output = fixture.run_safe(&git, &["showtoken"]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), secret);
+
+    // Another repository's git does not carry the token over.
+    let other = git.for_git_dir(tree.join(".git"), Some(tree.clone()));
+    let output = fixture.run_safe(&other, &["showtoken"]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "");
+}
+
+#[test]
+fn token_variable_refuses_a_name_that_could_redirect_git() {
+    let fixture = Fixture::new();
+    let tree = fixture.dir("token-names");
+    fixture.git(&tree, &["init", "-q"]);
+    for name in ["GIT_DIR", "PATH", "", "1TOKEN", "A=B", "A B"] {
+        let git = fixture
+            .safe_git(&tree.join(".git"), &tree)
+            .token_variable(name, "value");
+        assert!(
+            fixture
+                .refused(&git, &["status"])
+                .contains("refusing the token variable name"),
+            "{name:?}"
+        );
+    }
+}

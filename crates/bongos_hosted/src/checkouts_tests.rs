@@ -1,0 +1,346 @@
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use bongos_workflow_model::FailureReason;
+
+use crate::checkouts::{
+    CheckoutError, GitSetup, REPOSITORIES_DIR, Repository, classify_git_failure,
+    configure_checkout, credential_helper, prepare_with,
+};
+
+const TOKEN: &str = "tok-91c2e7-secret-value";
+const SECRET: &str = "HOSTED_REPO_TOKEN";
+
+/// A temporary directory with an empty home, so git never reads the user's or system's
+/// configuration, a source repository and a bare repository to clone from.
+struct Fixture {
+    _temp: tempfile::TempDir,
+    base: PathBuf,
+    home: PathBuf,
+    headless: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(temp.path()).unwrap();
+        let home = base.join("home");
+        fs::create_dir_all(&home).unwrap();
+        Self {
+            _temp: temp,
+            headless: base.join("bin dir").join("bongos-headless"),
+            base,
+            home,
+        }
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        self.base.join("state")
+    }
+
+    fn envs(&self) -> Vec<(OsString, OsString)> {
+        [
+            ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+            ("GIT_CONFIG_GLOBAL", OsString::from("/dev/null")),
+            ("HOME", self.home.clone().into_os_string()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (OsString::from(key), value))
+        .collect()
+    }
+
+    /// Runs real git, isolated like the code under test, and returns its trimmed output.
+    fn git<S: AsRef<OsStr>>(&self, directory: &Path, args: &[S]) -> String {
+        let mut command = util::command::new_command("git");
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            command.env_remove(name);
+        }
+        command
+            .current_dir(directory)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", &self.home)
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args);
+        let output = smol::block_on(command.output()).unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args.iter().map(|arg| arg.as_ref()).collect::<Vec<_>>(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A bare repository `<name>.git` with one commit on `main`, served with partial clone
+    /// filters allowed; returns its `file://` URL and the source checkout that pushes to it.
+    fn bare(&self, name: &str) -> (String, PathBuf) {
+        let bare = self.base.join(format!("{name}.git"));
+        let source = self.base.join(format!("{name}-source"));
+        fs::create_dir_all(&source).unwrap();
+        self.git(&self.base, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        self.git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+        self.git(&source, &["init", "-q"]);
+        fs::write(source.join("README"), "one\n").unwrap();
+        self.git(&source, &["add", "README"]);
+        self.git(&source, &["commit", "-q", "-m", "one"]);
+        self.git(&source, &["push", "-q", bare.to_str().unwrap(), "main"]);
+        (format!("file://{}", bare.display()), source)
+    }
+
+    fn repository(&self, name: &str, url: &str) -> Repository {
+        Repository {
+            name: name.to_string(),
+            url: url.to_string(),
+            token_variable: SECRET.to_string(),
+        }
+    }
+
+    fn prepare(&self, repositories: &[Repository]) -> Result<Vec<PathBuf>, CheckoutError> {
+        let lookup = |name: &str| (name == SECRET).then(|| OsString::from(TOKEN));
+        let mut setup = GitSetup::new(&lookup);
+        setup.envs = self.envs();
+        smol::block_on(prepare_with(
+            &self.state_dir(),
+            &self.headless,
+            repositories,
+            &setup,
+        ))
+    }
+}
+
+/// Every file below `dir`, symlinks not followed.
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            } else {
+                files.push(entry.path());
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn prepare_clones_with_the_helper_and_writes_no_token() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let clones = fixture
+        .prepare(&[fixture.repository("app", &url)])
+        .unwrap();
+
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    assert_eq!(clones, vec![clone.clone()]);
+    assert_eq!(fs::read_to_string(clone.join("README")).unwrap(), "one\n");
+    assert_eq!(
+        fixture.git(&clone, &["rev-parse", "HEAD"]),
+        fixture.git(&source, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        fixture.git(&clone, &["config", "--get", "remote.origin.url"]),
+        url
+    );
+    let helper = credential_helper(&fixture.headless, SECRET).unwrap();
+    assert_eq!(
+        helper,
+        format!(
+            "!'{}' --git-credential '{SECRET}'",
+            fixture.headless.display()
+        )
+    );
+    assert_eq!(
+        fixture.git(&clone, &["config", "--get-all", "credential.helper"]),
+        format!("\n{helper}")
+    );
+    assert_eq!(
+        fixture.git(&clone, &["config", "--get", "remote.origin.partialclonefilter"]),
+        "blob:none"
+    );
+
+    let files = files_below(&clone.join(".git"));
+    assert!(!files.is_empty());
+    for file in files {
+        let contents = fs::read(&file).unwrap();
+        assert!(
+            !contents
+                .windows(TOKEN.len())
+                .any(|window| window == TOKEN.as_bytes()),
+            "the token is in {}",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn prepare_again_fetches_new_commits() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let repositories = [fixture.repository("app", &url)];
+    fixture.prepare(&repositories).unwrap();
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    let marker = clone.join("untracked-marker");
+    fs::write(&marker, "kept").unwrap();
+
+    fs::write(source.join("README"), "two\n").unwrap();
+    fixture.git(&source, &["commit", "-q", "-am", "two"]);
+    let bare = fixture.base.join("app.git");
+    fixture.git(&source, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    let new_head = fixture.git(&source, &["rev-parse", "HEAD"]);
+
+    fixture.prepare(&repositories).unwrap();
+    assert_eq!(
+        fixture.git(&clone, &["rev-parse", "refs/remotes/origin/main"]),
+        new_head
+    );
+    // Fetched in place, not cloned again.
+    assert!(marker.exists());
+}
+
+#[test]
+fn prepare_fails_on_a_missing_repository_naming_it_and_its_secret() {
+    let fixture = Fixture::new();
+    let missing = format!("file://{}", fixture.base.join("missing.git").display());
+    let error = fixture
+        .prepare(&[fixture.repository("gone", &missing)])
+        .unwrap_err();
+    assert_eq!(error.failure_reason(), FailureReason::RepositoryUnavailable);
+    assert_eq!(error.repository(), "gone");
+    assert_eq!(error.secret(), SECRET);
+    let message = error.to_string();
+    assert!(message.contains("gone") && message.contains(SECRET), "{message}");
+    assert!(!message.contains(TOKEN), "{message}");
+    assert!(
+        !fixture
+            .state_dir()
+            .join(REPOSITORIES_DIR)
+            .join("gone")
+            .exists()
+    );
+}
+
+#[test]
+fn prepare_reclones_an_unfinished_clone() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    // What a git killed midway leaves: a `.git` whose HEAD resolves to nothing.
+    fs::create_dir_all(clone.join(".git")).unwrap();
+    fs::write(clone.join(".git").join("HEAD"), "garbage\n").unwrap();
+    fs::write(clone.join("stale-file"), "stale").unwrap();
+
+    fixture
+        .prepare(&[fixture.repository("app", &url)])
+        .unwrap();
+    assert!(!clone.join("stale-file").exists());
+    assert_eq!(
+        fixture.git(&clone, &["rev-parse", "HEAD"]),
+        fixture.git(&source, &["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn prepare_with_no_repository_does_nothing() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.prepare(&[]).unwrap(), Vec::<PathBuf>::new());
+    assert!(!fixture.state_dir().exists());
+}
+
+#[test]
+fn prepare_refuses_a_name_that_is_not_a_folder() {
+    let fixture = Fixture::new();
+    let (url, _) = fixture.bare("app");
+    for name in ["", ".", "..", "a/b", ".hidden"] {
+        let error = fixture
+            .prepare(&[fixture.repository(name, &url)])
+            .unwrap_err();
+        assert_eq!(
+            error.failure_reason(),
+            FailureReason::RepositoryUnavailable,
+            "{name:?}"
+        );
+    }
+    assert!(!fixture.state_dir().exists());
+}
+
+#[test]
+fn configure_checkout_sets_the_helper() {
+    let fixture = Fixture::new();
+    let (_, source) = fixture.bare("app");
+    smol::block_on(configure_checkout(&source, SECRET, &fixture.headless)).unwrap();
+    let helper = credential_helper(&fixture.headless, SECRET).unwrap();
+    assert_eq!(
+        fixture.git(&source, &["config", "--local", "--get-all", "credential.helper"]),
+        format!("\n{helper}")
+    );
+    // Again replaces rather than adds.
+    smol::block_on(configure_checkout(&source, SECRET, &fixture.headless)).unwrap();
+    assert_eq!(
+        fixture.git(&source, &["config", "--local", "--get-all", "credential.helper"]),
+        format!("\n{helper}")
+    );
+}
+
+#[test]
+fn credential_helper_quotes_for_the_shell_and_refuses_odd_names() {
+    let helper = credential_helper(Path::new("/opt/it's here/bongos-headless"), "TOKEN_1").unwrap();
+    assert_eq!(
+        helper,
+        r"!'/opt/it'\''s here/bongos-headless' --git-credential 'TOKEN_1'"
+    );
+    for name in ["", "1A", "A B", "A;rm", "$X"] {
+        assert!(
+            credential_helper(Path::new("/b"), name).is_err(),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn classify_git_failure_finds_rate_limits() {
+    let limited = [
+        "remote: API rate limit exceeded for installation ID 123.\nfatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
+        "remote: You have exceeded a secondary rate limit. Please wait a few minutes.\nfatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
+        "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429",
+        "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 429",
+        "remote: Too Many Requests",
+    ];
+    for stderr in limited {
+        assert_eq!(
+            classify_git_failure(stderr),
+            FailureReason::HostingRateLimit,
+            "{stderr}"
+        );
+    }
+    let other = [
+        "fatal: repository 'https://github.com/o/r/' not found",
+        "fatal: Authentication failed for 'https://github.com/o/r/'",
+        "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
+        "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
+        "error: object 4290aa not found",
+        "",
+    ];
+    for stderr in other {
+        assert_eq!(
+            classify_git_failure(stderr),
+            FailureReason::RepositoryUnavailable,
+            "{stderr}"
+        );
+    }
+}

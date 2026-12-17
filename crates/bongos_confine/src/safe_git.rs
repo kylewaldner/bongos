@@ -174,6 +174,25 @@ pub struct SafeGit {
     job_objects: Option<PathBuf>,
     untrusted_tree: bool,
     allow_nested: bool,
+    token: Option<TokenVariable>,
+}
+
+/// A secret environment variable one command gets (see [`SafeGit::token_variable`]). Its value
+/// is never shown: the `Debug` output names the variable only.
+#[derive(Clone)]
+struct TokenVariable {
+    name: OsString,
+    value: OsString,
+}
+
+impl std::fmt::Debug for TokenVariable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TokenVariable")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
 }
 
 impl SafeGit {
@@ -199,12 +218,13 @@ impl SafeGit {
             job_objects: None,
             untrusted_tree: false,
             allow_nested: false,
+            token: None,
         }
     }
 
     /// This git (binary, environment and configuration) for another git directory and work
-    /// tree. A [`SafeGit::job_object_directory`], [`SafeGit::untrusted_tree`] or
-    /// [`SafeGit::allow_nested_repositories`] is not carried over.
+    /// tree. A [`SafeGit::job_object_directory`], [`SafeGit::untrusted_tree`],
+    /// [`SafeGit::allow_nested_repositories`] or [`SafeGit::token_variable`] is not carried over.
     pub fn for_git_dir(&self, git_dir: impl Into<PathBuf>, work_tree: Option<PathBuf>) -> Self {
         Self {
             binary: self.binary.clone(),
@@ -215,6 +235,7 @@ impl SafeGit {
             job_objects: None,
             untrusted_tree: false,
             allow_nested: false,
+            token: None,
         }
     }
 
@@ -272,6 +293,19 @@ impl SafeGit {
         self
     }
 
+    /// Sets the secret environment variable `name` to `value` for the command itself only (not
+    /// the configuration listing a job tree's command runs first), so a credential helper git
+    /// starts can read it. The value goes into no argument, file or `Debug` output. The name
+    /// must be a plain variable name that neither starts with `GIT_` nor is `PATH`, so it cannot
+    /// redirect git; a command is refused otherwise.
+    pub fn token_variable(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.token = Some(TokenVariable {
+            name: name.as_ref().to_owned(),
+            value: value.as_ref().to_owned(),
+        });
+        self
+    }
+
     /// The git command running `args`, which start with the subcommand (global options go through
     /// [`SafeGit::config`]). Refuses when the git directory or its common directory lies inside
     /// a registered job root.
@@ -319,6 +353,10 @@ impl SafeGit {
         };
 
         let mut command = self.base_command(&program);
+        if let Some(token) = &self.token {
+            check_token_name(&token.name)?;
+            command.env(&token.name, &token.value);
+        }
         let subcommand_text = subcommand.to_string_lossy();
         if READ_ONLY_COMMANDS.contains(&subcommand_text.as_ref()) {
             command.arg("--no-optional-locks");
@@ -733,6 +771,24 @@ fn check_job_tree_args<S: AsRef<OsStr>>(args: &[S]) -> Result<()> {
         if refused {
             bail!("refusing the git option {arg} in a job tree");
         }
+    }
+    Ok(())
+}
+
+/// Refuses a token variable name that is not a plain variable name (ASCII letters, digits and
+/// `_`, not starting with a digit), starts with `GIT_` or is `PATH`.
+fn check_token_name(name: &OsStr) -> Result<()> {
+    let plain = name.to_str().is_some_and(|name| {
+        name.chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    });
+    let text = name.to_string_lossy();
+    if !plain || text.starts_with("GIT_") || text == "PATH" {
+        bail!("refusing the token variable name {text:?}");
     }
     Ok(())
 }
