@@ -12,6 +12,8 @@ use bongos_work_model::fixtures::ctx;
 use bongos_work_model::store::load;
 use bongos_work_model::{Kind, TaskFile, layout, serialize_task};
 use fs::RealFs;
+use futures::channel::mpsc;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{AppContext as _, TestAppContext, UpdateGlobal as _};
 use settings::{SettingsStore, WorkRepositoryContent};
 use tempfile::TempDir;
@@ -64,6 +66,13 @@ fn configure(cx: &mut TestAppContext, path: &Path) {
     });
 }
 
+/// Whether the store's snapshot holds the leaf `l1`.
+fn holds_leaf(store: &WorkStore) -> bool {
+    store
+        .snapshot()
+        .is_some_and(|tree| tree.task_by_id("l1").is_some())
+}
+
 /// An entity to hold the context a window-free start runs in.
 struct Probe;
 
@@ -104,19 +113,26 @@ async fn the_engine_alone_loads_a_project_and_starts_a_task_with_no_window(
     let store = cx
         .update(|cx| WorkStore::global(cx))
         .expect("init sets the global store");
-    let mut loaded = None;
-    for _ in 0..200 {
-        cx.run_until_parked();
-        loaded = store.read_with(cx, |store, _| store.snapshot());
-        if loaded
-            .as_ref()
-            .is_some_and(|tree| tree.task_by_id("l1").is_some())
-        {
-            break;
+    // RealFs loads on real threads, so wait for the store to publish a tree holding the leaf; the
+    // long timer only keeps a broken load from hanging the test.
+    let (loaded_tx, mut loaded_rx) = mpsc::unbounded::<()>();
+    let _subscription = cx.update(|cx| {
+        cx.observe(&store, move |store, cx| {
+            if holds_leaf(store.read(cx)) {
+                loaded_tx.unbounded_send(()).ok();
+            }
+        })
+    });
+    if !store.read_with(cx, |store, _| holds_leaf(store)) {
+        let mut hang_guard = cx.executor().timer(Duration::from_secs(120)).fuse();
+        futures::select_biased! {
+            _ = loaded_rx.next() => {}
+            _ = hang_guard => panic!("the store did not load the tree in 120 s"),
         }
-        cx.executor().timer(Duration::from_millis(50)).await;
     }
-    let tree = loaded.expect("the store loads the tree");
+    let tree = store
+        .read_with(cx, |store, _| store.snapshot())
+        .expect("the store loads the tree");
     assert!(
         tree.projects.iter().any(|open| open
             .file
