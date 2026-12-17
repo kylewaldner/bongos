@@ -243,6 +243,7 @@ pub fn guarded_http_client(user_agent: &str, cx: &mut App) -> anyhow::Result<Arc
 /// host with its files in `slack_dir`: the `slack-read` and `slack-post` workflow steps, which
 /// read `connection.toml` and the user settings file again before every try. Call once the user
 /// settings are loaded.
+#[cfg(test)]
 pub(crate) fn init_network(user_agent: &str, slack_dir: PathBuf, cx: &mut App) -> Result<(), Exit> {
     init_network_with(user_agent, slack_dir, paths::settings_file().clone(), cx)
 }
