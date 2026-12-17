@@ -100,6 +100,18 @@ impl Fixture {
         (format!("file://{}", bare.display()), source)
     }
 
+    /// The repository-local `credential.helper` values of the repository in `dir`, in order.
+    fn helpers(&self, dir: &Path) -> Vec<String> {
+        let listed = self.git(
+            dir,
+            &["config", "--local", "--null", "--get-all", "credential.helper"],
+        );
+        let mut values: Vec<String> = listed.split('\0').map(str::to_string).collect();
+        // Each value ends with a NUL, so the split leaves an empty last item.
+        assert_eq!(values.pop().as_deref(), Some(""), "{listed:?}");
+        values
+    }
+
     fn repository(&self, name: &str, url: &str) -> Repository {
         Repository {
             name: name.to_string(),
@@ -165,10 +177,7 @@ fn prepare_clones_with_the_helper_and_writes_no_token() {
             fixture.headless.display()
         )
     );
-    assert_eq!(
-        fixture.git(&clone, &["config", "--get-all", "credential.helper"]),
-        format!("\n{helper}")
-    );
+    assert_eq!(fixture.helpers(&clone), ["", helper.as_str()]);
     assert_eq!(
         fixture.git(&clone, &["config", "--get", "remote.origin.partialclonefilter"]),
         "blob:none"
@@ -285,16 +294,10 @@ fn configure_checkout_sets_the_helper() {
     let (_, source) = fixture.bare("app");
     smol::block_on(configure_checkout(&source, SECRET, &fixture.headless)).unwrap();
     let helper = credential_helper(&fixture.headless, SECRET).unwrap();
-    assert_eq!(
-        fixture.git(&source, &["config", "--local", "--get-all", "credential.helper"]),
-        format!("\n{helper}")
-    );
+    assert_eq!(fixture.helpers(&source), ["", helper.as_str()]);
     // Again replaces rather than adds.
     smol::block_on(configure_checkout(&source, SECRET, &fixture.headless)).unwrap();
-    assert_eq!(
-        fixture.git(&source, &["config", "--local", "--get-all", "credential.helper"]),
-        format!("\n{helper}")
-    );
+    assert_eq!(fixture.helpers(&source), ["", helper.as_str()]);
 }
 
 #[test]
