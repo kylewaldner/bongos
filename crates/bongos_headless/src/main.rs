@@ -7,9 +7,11 @@
 //!   `--engine-host --checkout <path>`, the engine host itself;
 //! - `--version`.
 //!
-//! The re-entry modes an agent, a hook or another bongos starts this executable in are decided
-//! from the command line first, as the app does (`bongos_engine_start::reentry`). Anything else
-//! prints the usage and exits 2.
+//! The re-entry modes an agent, a hook or another bongos starts this executable in run first, in
+//! the app's order: a workflow's tool-call hook (`--policy-hook`), the Linux sandbox's network
+//! bridge, `--askpass`, then the modes `bongos_engine_start::reentry` decides (`--chat-report`,
+//! `--slack`, `--mcp-bridge`, `--engine-host`, `--watcher-host`). The workflow engine this
+//! executable hosts starts it again in those modes. Anything else prints the usage and exits 2.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -135,7 +137,13 @@ fn main() -> ExitCode {
         option_env!("ZED_BUILD_ID"),
         option_env!("ZED_COMMIT_SHA"),
     );
-    // The re-entry modes run and exit here, before anything opens the data directory.
+    // The re-entry modes run and exit here, before anything opens the data directory, in the
+    // app's order: the tool-call hook and the sandbox bridge take their arguments verbatim, so
+    // they come before anything reads the command line.
+    bongos_unattended_model::hook::run_if_invoked();
+    sandbox::run_sandbox_launcher_if_invoked();
+    #[cfg(not(target_os = "windows"))]
+    run_askpass_if_invoked();
     reentry::run_if_invoked();
 
     let args: Vec<String> = std::env::args_os()
@@ -177,6 +185,19 @@ fn main() -> ExitCode {
             std::io::stderr().write_all(text.as_bytes()).ok();
             ExitCode::from(USAGE_EXIT)
         }
+    }
+}
+
+/// `--askpass <socket>`: the askpass script a git or ssh child of the engine runs starts this
+/// executable so; it passes the prompt on to the socket, as the app does, and exits.
+#[cfg(not(target_os = "windows"))]
+fn run_askpass_if_invoked() {
+    let argv: Vec<String> = std::env::args_os()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    if let Some(socket) = reentry::askpass_socket(&argv) {
+        askpass::main(&socket);
+        process::exit(0);
     }
 }
 
@@ -353,16 +374,15 @@ mod tests {
         assert_usage(&["Lanes"], "bongos-headless: unknown command `Lanes`");
     }
 
-    /// The re-entry modes are run before dispatch; the ones it would see (the app's own, which
-    /// this program does not take) print the usage.
+    /// The re-entry modes run before dispatch (see `main`): the tool-call hook and the sandbox
+    /// bridge by their own crates, `--askpass` by its socket, the rest by `reentry::classify`.
     #[test]
-    fn reentry_flags_are_classified_before_dispatch() {
-        let classified = |args: &[&str]| {
-            let argv: Vec<String> = std::iter::once(PROGRAM)
+    fn reentry_flags_are_taken_before_dispatch() {
+        let argv = |args: &[&str]| -> Vec<String> {
+            std::iter::once(PROGRAM)
                 .chain(args.iter().copied())
                 .map(str::to_string)
-                .collect();
-            reentry::classify(&argv)
+                .collect()
         };
         #[cfg(not(target_os = "windows"))]
         for args in [
@@ -371,24 +391,25 @@ mod tests {
             &["--mcp-bridge"],
         ] {
             assert!(
-                !matches!(classified(args), None | Some(Reentry::EngineHost(_))),
+                !matches!(
+                    reentry::classify(&argv(args)),
+                    None | Some(Reentry::EngineHost(_))
+                ),
                 "{args:?}"
             );
         }
         assert_eq!(
-            classified(&["--watcher-host", "p1"]),
+            reentry::classify(&argv(&["--watcher-host", "p1"])),
             Some(Reentry::WatcherHost("p1".to_string()))
         );
-        for args in [
-            &["--askpass", "socket"][..],
-            &["--policy-hook", "policy.json"],
-        ] {
-            assert_eq!(classified(args), None, "{args:?}");
-            assert_usage(
-                args,
-                &format!("bongos-headless: unknown command `{}`", args[0]),
+        for args in [&["--askpass", "/s/socket"][..], &["--askpass=/s/socket"]] {
+            assert_eq!(
+                reentry::askpass_socket(&argv(args)).as_deref(),
+                Some("/s/socket"),
+                "{args:?}"
             );
         }
+        assert_eq!(bongos_unattended_model::hook::HOOK_FLAG, "--policy-hook");
     }
 
     #[test]
