@@ -621,7 +621,7 @@ max_attempts = 3
     }
 
     #[test]
-    fn the_example_parses_to_the_expected_value() {
+    fn hosted_the_example_parses_to_the_expected_value() {
         let parsed = HostedSettings::parse(EXAMPLE).unwrap();
         let expected = HostedSettings {
             schema: 1,
@@ -660,7 +660,7 @@ max_attempts = 3
     }
 
     #[test]
-    fn an_empty_file_with_the_schema_has_the_defaults_and_no_names() {
+    fn hosted_an_empty_file_with_the_schema_has_the_defaults_and_no_names() {
         let parsed = HostedSettings::parse("schema = 1\n").unwrap();
         assert_eq!(parsed, HostedSettings::default());
         assert_eq!(parsed.switches, Switches::default());
@@ -672,7 +672,7 @@ max_attempts = 3
     }
 
     #[test]
-    fn absent_switches_are_all_false() {
+    fn hosted_absent_switches_are_all_false() {
         let parsed = HostedSettings::parse("schema = 1\n[caps]\ntotal = 2\n").unwrap();
         assert_eq!(
             parsed.switches,
@@ -687,7 +687,7 @@ max_attempts = 3
     }
 
     #[test]
-    fn unknown_keys_name_their_line_at_every_level() {
+    fn hosted_unknown_keys_name_their_line_at_every_level() {
         assert_error_at("schema = 1\nbogus = 1\n", 2, "unknown key \"bogus\"");
         assert_error_at(
             "schema = 1\n\n[switches]\ndispatch = true\nbogus = true\n",
@@ -700,7 +700,7 @@ max_attempts = 3
     }
 
     #[test]
-    fn wrong_types_name_their_line() {
+    fn hosted_wrong_types_name_their_line() {
         assert_error_at("schema = \"1\"\n", 1, "wrong type");
         assert_error_at("schema = 1\nworkflow_host = 4\n", 2, "must be a string");
         assert_error_at(
@@ -724,7 +724,7 @@ max_attempts = 3
     }
 
     #[test]
-    fn out_of_range_numbers_name_their_line() {
+    fn hosted_out_of_range_numbers_name_their_line() {
         assert_error_at("schema = 1\n[timing]\ntimer_minutes = 0\n", 3, "at least 1");
         assert_error_at("schema = 1\n[timing]\n\njob_minutes = 0\n", 4, "at least 1");
         assert_error_at("schema = 1\n[timing]\nmax_attempts = 0\n", 3, "at least 1");
@@ -757,12 +757,12 @@ max_attempts = 3
     }
 
     #[test]
-    fn an_empty_name_is_refused() {
+    fn hosted_an_empty_name_is_refused() {
         assert_error_at("schema = 1\n[tokens]\nagent = \"\"\n", 3, "empty");
     }
 
     #[test]
-    fn a_job_longer_than_the_provider_limit_is_refused() {
+    fn hosted_a_job_longer_than_the_provider_limit_is_refused() {
         let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 121\nstop_new_work_minutes = 60\n";
         assert_error_at(text, 4, "above provider_job_limit_minutes");
         let ok = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 120\nstop_new_work_minutes = 60\n";
@@ -776,7 +776,7 @@ max_attempts = 3
     }
 
     #[test]
-    fn a_total_above_the_account_less_the_reserve_is_refused() {
+    fn hosted_a_total_above_the_account_less_the_reserve_is_refused() {
         let over = "schema = 1\n[caps]\naccount_jobs = 10\nreserve_jobs = 4\ntotal = 7\n";
         assert_error_at(over, 5, "above account_jobs");
         let exact = "schema = 1\n[caps]\naccount_jobs = 10\nreserve_jobs = 4\ntotal = 6\n";
@@ -784,7 +784,7 @@ max_attempts = 3
     }
 
     #[test]
-    fn stop_new_work_must_be_before_the_job_ends() {
+    fn hosted_stop_new_work_must_be_before_the_job_ends() {
         let equal = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 100\n";
         assert_error_at(equal, 4, "must be below job_minutes");
         let above = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 150\n";
@@ -794,19 +794,19 @@ max_attempts = 3
     }
 
     #[test]
-    fn the_schema_must_be_present_and_one() {
+    fn hosted_the_schema_must_be_present_and_one() {
         assert_error_at("", 1, "missing key \"schema\"");
         assert_error_at("workflow_host = \"app\"\n", 1, "missing key \"schema\"");
         assert_error_at("\nschema = 2\n", 2, "unsupported schema 2");
     }
 
     #[test]
-    fn a_syntax_error_names_its_line() {
+    fn hosted_a_syntax_error_names_its_line() {
         assert_error_at("schema = 1\n[timing\n", 2, "");
     }
 
     #[test]
-    fn validate_checks_a_value_built_in_code() {
+    fn hosted_validate_checks_a_value_built_in_code() {
         let mut settings = HostedSettings::default();
         assert!(settings.validate().is_empty());
         settings.timing.job_minutes = 400;

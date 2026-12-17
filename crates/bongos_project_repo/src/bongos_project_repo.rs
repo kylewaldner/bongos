@@ -79,9 +79,6 @@ pub use authority_settings::{
     AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,
     DEFAULT_REFRESH_INTERVAL_SECONDS,
 };
-pub use github_lanes_settings::{
-    DEFAULT_PR_POLL_SECONDS, DEFAULT_STATUS_REFRESH_SECONDS, GithubLanesSettings,
-};
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
     DRIVE_FAILURE_SENTENCE, LAST_SNAPSHOT_KEY, NOT_BACKED_UP_NO_REMOTE, PUSH_TIMEOUT, PushResult,
@@ -115,6 +112,9 @@ pub use diffs::{TaskAwareDiff, TaskMove};
 pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
     PushFailure, RebaseOutcome, RefSwap, TreeEntry, TreeId, TreeRef, classify_push_failure,
+};
+pub use github_lanes_settings::{
+    DEFAULT_PR_POLL_SECONDS, DEFAULT_STATUS_REFRESH_SECONDS, GithubLanesSettings,
 };
 pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
