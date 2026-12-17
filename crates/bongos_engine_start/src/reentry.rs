@@ -59,6 +59,7 @@ struct Parsed {
     probe: bool,
     read: Option<Vec<String>>,
     askpass: bool,
+    askpass_socket: Option<String>,
     version: bool,
     printenv: bool,
     dump_all_actions: bool,
@@ -115,7 +116,7 @@ fn parse(argv: &[String]) -> Parsed {
             "--probe" => parsed.probe = true,
             "--askpass" => {
                 parsed.askpass = true;
-                value(&mut index);
+                parsed.askpass_socket = value(&mut index);
             }
             "--diff" => index = (index + 2).min(argv.len()),
             "--version" => parsed.version = true,
@@ -191,6 +192,13 @@ pub fn classify(argv: &[String]) -> Option<Reentry> {
             parsed.watcher_host.map(Reentry::WatcherHost)
         }
     }
+}
+
+/// The socket of `--askpass <socket>` (or `--askpass=<socket>`), read from `argv` (its first
+/// element is the program) as [`classify`] reads it. The app reads it with its own argument
+/// parser; a program without one (`bongos-headless`) starts its askpass mode from this.
+pub fn askpass_socket(argv: &[String]) -> Option<String> {
+    parse(argv).askpass_socket
 }
 
 fn usage(flag: &str, other: &str) -> Reentry {
@@ -424,6 +432,19 @@ mod tests {
             &["bongos", "--user-data-dir", "d", "a.rs"],
         ] {
             assert_eq!(classify(&words(argv)), None, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn test_askpass_socket_reads_both_spellings() {
+        for (argv, socket) in [
+            (&["bongos", "--askpass", "/s/socket"][..], Some("/s/socket")),
+            (&["bongos", "--askpass=/s/socket"], Some("/s/socket")),
+            (&["bongos", "--askpass"], None),
+            (&["bongos", "--engine-host", "p1"], None),
+            (&["bongos", "--", "--askpass", "/s/socket"], None),
+        ] {
+            assert_eq!(askpass_socket(&words(argv)).as_deref(), socket, "{argv:?}");
         }
     }
 

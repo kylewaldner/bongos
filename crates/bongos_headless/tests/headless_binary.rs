@@ -13,8 +13,9 @@ const HANG_GUARD: Duration = Duration::from_secs(180);
 
 use bongos_engine_cli::lanes_cli::WORDS;
 
-const REENTRY_FLAGS: [&str; 6] = [
+const REENTRY_FLAGS: [&str; 7] = [
     "--policy-hook",
+    "--zed-linux-sandbox-bridge",
     "--askpass",
     "--chat-report",
     "--slack",
@@ -117,4 +118,75 @@ fn headless_engine_host_probe_is_ready() {
     );
     assert_eq!(ran.status.code(), Some(0), "{}", ran.stderr);
     assert_eq!(ran.stdout, "engine host ready\n", "{}", ran.stderr);
+}
+
+/// Asserts a run was taken by a re-entry mode, not refused as a command line this program does not
+/// take.
+fn assert_not_usage(ran: &Ran, args: &[&str]) {
+    assert!(
+        !ran.stderr.contains("unknown command") && !ran.stderr.contains("usage:"),
+        "{args:?}: {}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn headless_policy_hook_decides_the_call() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let policy = home.path().join("policy.json");
+    let policy = policy.to_str().expect("a UTF-8 temporary path");
+    let args = ["--policy-hook", policy];
+    let ran = run(&args, home.path());
+    assert_not_usage(&ran, &args);
+    assert!(
+        ran.stderr.starts_with("Refused by workflow policy"),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn headless_askpass_passes_the_prompt_to_its_socket() {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixListener;
+
+    let home = tempfile::tempdir().expect("a temporary home");
+    let socket = home.path().join("askpass.sock");
+    let listener = UnixListener::bind(&socket).expect("the askpass socket");
+    // Answers each prompt (it ends at a NUL byte) with a password and closes the connection.
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut prompt = Vec::new();
+            let mut byte = [0u8; 1];
+            while stream.read(&mut byte).is_ok_and(|read| read == 1) && byte[0] != 0 {
+                prompt.push(byte[0]);
+            }
+            stream.write_all(b"secret").ok();
+        }
+    });
+    let socket = socket.to_str().expect("a UTF-8 temporary path");
+    let inline = format!("--askpass={socket}");
+    for args in [vec!["--askpass", socket], vec![inline.as_str()]] {
+        let ran = run(&args, home.path());
+        assert_not_usage(&ran, &args);
+        assert_eq!(ran.status.code(), Some(0), "{args:?}: {}", ran.stderr);
+        assert_eq!(ran.stdout, "secret", "{args:?}: {}", ran.stderr);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn headless_sandbox_bridge_is_the_sandbox_launcher() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let args = ["--zed-linux-sandbox-bridge"];
+    let ran = run(&args, home.path());
+    assert_not_usage(&ran, &args);
+    assert_eq!(ran.status.code(), Some(127), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("malformed sandbox bridge invocation"),
+        "{}",
+        ran.stderr
+    );
 }

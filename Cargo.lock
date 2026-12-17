@@ -2875,13 +2875,16 @@ dependencies = [
 name = "bongos_headless"
 version = "0.1.0"
 dependencies = [
+ "askpass",
  "bongos_approvals",
  "bongos_confine",
  "bongos_engine_cli",
  "bongos_engine_start",
  "bongos_server_model",
+ "bongos_unattended_model",
  "bongos_version",
  "paths",
+ "sandbox",
  "tempfile",
 ]
 
