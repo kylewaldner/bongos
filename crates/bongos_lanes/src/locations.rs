@@ -69,24 +69,10 @@ impl LocationInputs {
         let central = bongos_work_engine::central_worktrees_dir(cx)
             .ok_or_else(|| "the central worktree directory is not known".to_string())?;
         let settings = bongos_work_engine::WorkSettings::get_global(cx);
-        let repositories = settings
-            .repositories
-            .iter()
-            .map(|repository| RepositoryPlace {
-                name: repository.name.clone(),
-                path: bongos_work_engine::worktrees_engine::expand_home(&repository.path),
-                template: repository
-                    .worktree_root
-                    .clone()
-                    .map(|text| (text, TemplateLayer::Own))
-                    .or_else(|| {
-                        settings
-                            .default_worktree_root
-                            .clone()
-                            .map(|text| (text, TemplateLayer::Default))
-                    }),
-            })
-            .collect();
+        let repositories = Self::places(
+            &bongos_work_engine::repositories_engine::RepositorySource::checked_out(cx),
+            settings.default_worktree_root.as_ref(),
+        );
         Ok(Self {
             project_id: project_id.to_string(),
             project_folder: location.folder,
@@ -95,6 +81,27 @@ impl LocationInputs {
             central,
             repositories,
         })
+    }
+
+    /// The places of `repositories`; a repository with no path is not a place, so a lane that
+    /// binds a tree of it is refused with its name.
+    pub fn places(
+        repositories: &[bongos_work_engine::settings::Repository],
+        default_root: Option<&String>,
+    ) -> Vec<RepositoryPlace> {
+        repositories
+            .iter()
+            .filter(|repository| repository.has_path())
+            .map(|repository| RepositoryPlace {
+                name: repository.name.clone(),
+                path: bongos_work_engine::worktrees_engine::expand_home(&repository.path),
+                template: repository
+                    .worktree_root
+                    .clone()
+                    .map(|text| (text, TemplateLayer::Own))
+                    .or_else(|| default_root.map(|text| (text.clone(), TemplateLayer::Default))),
+            })
+            .collect()
     }
 }
 
