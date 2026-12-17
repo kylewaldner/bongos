@@ -28,13 +28,13 @@ const ALLOWED: &[&str] = &[
     // Enter on Start of `workflow: run` confirms what the summary's lines showed the person.
     "bongos_workflow_ui/src/picker.rs",
     // The pool, queue and trigger actions run work as the person who pressed the key.
-    "bongos_pools/src/actions.rs",
+    "bongos_pools_ui/src/actions.rs",
     // `y` and `A` of `project profile: install` confirm the profile the view showed the person.
-    "bongos_project_profile/src/install_view.rs",
+    "bongos_project_profile_ui/src/install_view.rs",
     // `project profile: new` makes a working copy as the person who pressed the key.
-    "bongos_project_profile/src/actions.rs",
+    "bongos_project_profile_ui/src/actions.rs",
     // `decision: accept` and `decision: overturn` act as the person who pressed the key.
-    "bongos_unattended/src/decision_command.rs",
+    "bongos_unattended_ui/src/decision_command.rs",
     // `workflow: resume` of a judge-halted run passes the judge as the person who pressed the key.
     "bongos_workflow_ui/src/commands.rs",
     // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
