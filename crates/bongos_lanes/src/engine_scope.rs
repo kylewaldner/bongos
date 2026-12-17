@@ -13,6 +13,17 @@ use gpui::{App, Global};
 /// The environment variable that carries the engine's runner label.
 pub const RUNNER_LABEL_ENV: &str = "BONGOS_RUNNER_LABEL";
 
+/// What a lane of `kind` records as `runs_on` when claims go to the engine `engine`: the runner
+/// label of a hosted kind, otherwise the engine id.
+pub fn runs_on_label(table: &LaneTable, kind: &str, engine: &str) -> String {
+    table
+        .kinds
+        .iter()
+        .find(|declared| declared.name == kind)
+        .and_then(|declared| declared.runner.as_ref())
+        .map_or_else(|| engine.to_string(), |label| label.value.clone())
+}
+
 /// The runner label of this engine and the kind it is limited to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EngineScope {

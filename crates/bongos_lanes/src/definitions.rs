@@ -145,7 +145,7 @@ fn named_by_a_rule(table: &LaneTable, name: &str) -> bool {
 /// The validation hook, run by `workflow: validate` and by the workflow landing check: every
 /// prompt or script of a workflow that a dispatch rule names, that names an instance of a
 /// declared lane kind (`build-2`), is an error on the node's `prompt` or `script` line, whose
-/// message names the file's own line. A project with no lane table, and a workflow no rule
+/// message names the file's own line, and the lane table's warnings. A project with no lane table, and a workflow no rule
 /// names, are not checked.
 pub fn prompt_lane_diagnostics(definition: &Definition, dir: &Path) -> Vec<Diagnostic> {
     let Some(table) = lane_table_near(dir) else {
@@ -155,7 +155,20 @@ pub fn prompt_lane_diagnostics(definition: &Definition, dir: &Path) -> Vec<Diagn
         return Vec::new();
     }
     let kinds = table.kind_names();
-    let mut out = Vec::new();
+    // The lane table's own warnings (a hosted kind that sets `count`) show beside the errors and
+    // do not fail the validation.
+    let mut out: Vec<Diagnostic> = bongos_lanes_model::lane_table_warnings(&table)
+        .into_iter()
+        .map(|warning| Diagnostic {
+            node: None,
+            line: 1,
+            severity: Severity::Warning,
+            message: format!(
+                "{LANES_FOLDER}/{LANES_FILE} line {}: {}",
+                warning.line, warning.message
+            ),
+        })
+        .collect();
     for node in &definition.nodes {
         for file in [&node.prompt, &node.script].into_iter().flatten() {
             // A file that cannot be read is reported by the definition's own validation.

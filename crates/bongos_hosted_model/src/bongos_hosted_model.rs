@@ -14,6 +14,8 @@ use std::ops::Range;
 
 use toml_edit::{ImDocument, Item, TableLike};
 
+pub mod plan;
+
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// The value of `tokens.actions` that means the job's own token.

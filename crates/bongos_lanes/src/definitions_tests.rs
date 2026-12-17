@@ -213,3 +213,42 @@ fn lanes_a_prompt_naming_only_kinds_or_no_table_passes() {
     fs::remove_file(definitions.join("lanes").join("lanes.toml")).unwrap();
     assert!(prompt_lane_diagnostics(&definition, &dir).is_empty());
 }
+
+#[test]
+fn lanes_validate_prints_the_hosted_count_warning_and_still_succeeds() {
+    let root = TempDir::new().unwrap();
+    let definitions = definitions(&root, "Implement the step.\n");
+    let hosted = TABLE.replace(
+        "[[pin]]",
+        "[[kind]]\nname = \"ci\"\nrunner = \"gh\"\ncount = 3\n\n[[pin]]",
+    );
+    fs::write(definitions.join("lanes").join("lanes.toml"), hosted).unwrap();
+    let dir = definitions.join("workflows").join("implement");
+    let definition = bongos_workflow_model::parse(WORKFLOW).unwrap();
+    let found = prompt_lane_diagnostics(&definition, &dir);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].severity, Severity::Warning);
+    assert!(!found[0].is_error());
+    assert!(found[0].message.contains("count"), "{found:?}");
+
+    bongos_workflow::ValidationHooks::register(prompt_lane_diagnostics);
+    let layers = LayerDirs {
+        project: Some(definitions.join("workflows")),
+        ..LayerDirs::default()
+    };
+    let report = validate_definitions(&layers, None).unwrap();
+    assert!(
+        report.definitions[0]
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Warning
+                && diagnostic.message.contains("hosted kind")),
+        "{:?}",
+        report.definitions[0].diagnostics
+    );
+    assert_eq!(
+        report.error_count(),
+        0,
+        "a warning does not fail validation"
+    );
+}
