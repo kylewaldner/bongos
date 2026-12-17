@@ -83,6 +83,9 @@ pub struct StartLanes {
     pub max_jobs: Option<u32>,
     /// Whether the lanes' runs run unattended; `None` leaves it to the lane kind or the project.
     pub unattended: Option<bool>,
+    /// Limits this engine to one lane kind (`<kind>-1`), kept engine-wide after the start. A
+    /// hosted engine must name one.
+    pub only_kind: Option<String>,
     pub by: Author,
 }
 
@@ -632,6 +635,12 @@ pub enum StartRefusal {
     Engine(Refusal),
     #[error("the state store failed: {0}")]
     Store(String),
+    #[error(
+        "this engine is a hosted runner (runner label \"{0}\"), so it must start with an only-kind"
+    )]
+    HostedNeedsOnlyKind(String),
+    #[error("only-kind \"{0}\" is not a kind of the lane table")]
+    UnknownOnlyKind(String),
 }
 
 /// The problems of a refusal, each with its hint, one after another.
@@ -760,7 +769,21 @@ fn start_verified(
         .lane_table(&table_commit)
         .map_err(StartRefusal::Table)?;
     crate::roots::LaneTables::set(project.clone(), Arc::new(table.clone()), cx);
-    let lanes = table_lane_ids(&table, &project, profile.as_deref());
+    let mut scope = crate::EngineScope::current(cx);
+    scope.only_kind = request.only_kind.clone().or(scope.only_kind);
+    if let Some(only) = &scope.only_kind
+        && !table.kinds.iter().any(|kind| &kind.name == only)
+    {
+        return Err(StartRefusal::UnknownOnlyKind(only.clone()));
+    }
+    if scope.only_kind.is_none()
+        && scope.runs_a_hosted_kind_of(&table)
+        && let Some(runner) = &scope.runner
+    {
+        return Err(StartRefusal::HostedNeedsOnlyKind(runner.clone()));
+    }
+    scope.clone().set(cx);
+    let lanes = table_lane_ids(&table, &project, profile.as_deref(), &scope);
     host.check_locations(&table, &lanes, cx)
         .map_err(StartRefusal::Locations)?;
 
@@ -801,7 +824,7 @@ fn start_verified(
         .start(start, cx)
         .map_err(StartRefusal::Engine)?;
 
-    let counts = effective_counts(&table, &project, profile.as_deref());
+    let counts = effective_counts(&table, &project, profile.as_deref(), &scope);
     let stamp = read_stamp(host.as_ref(), &table_commit);
     let now = host.now();
     let record = DispatcherRecord {
@@ -929,22 +952,28 @@ pub(crate) fn pick_options_with(
         waiting_limit: None,
         stamp,
         claimed_elsewhere: BTreeMap::new(),
+        hosted: None,
     }
 }
 
-/// The lane count of each kind of `table`: the profile's, else the table's.
+/// The lane count of each kind of `table`: the profile's, else the table's. A hosted kind counts 0
+/// on an engine whose runner label is absent or differs, and 1 on the one that has it. With
+/// `scope.only_kind` that kind counts 1 and every other kind 0.
 pub(crate) fn effective_counts(
     table: &LaneTable,
     project: &str,
     profile: Option<&dyn crate::LaneProfileSource>,
+    scope: &crate::EngineScope,
 ) -> BTreeMap<String, u32> {
     table
         .kinds
         .iter()
         .map(|kind| {
-            let count = profile
-                .and_then(|profile| profile.count(project, &kind.name))
-                .unwrap_or(kind.count);
+            let count = scope.count_of(kind).unwrap_or_else(|| {
+                profile
+                    .and_then(|profile| profile.count(project, &kind.name))
+                    .unwrap_or(kind.count)
+            });
             (kind.name.clone(), count)
         })
         .collect()
@@ -1486,11 +1515,12 @@ impl Dispatcher {
         let parts = self.parts().clone();
         let table = self.table();
         let profile = LaneProfiles::source(cx);
-        let counts = effective_counts(&table, &self.0.config.project, profile.as_deref());
+        let scope = crate::EngineScope::current(cx);
+        let counts = effective_counts(&table, &self.0.config.project, profile.as_deref(), &scope);
         if counts == *self.0.counts.borrow() {
             return false;
         }
-        let lanes = table_lane_ids(&table, &self.0.config.project, profile.as_deref());
+        let lanes = table_lane_ids(&table, &self.0.config.project, profile.as_deref(), &scope);
         let overlap = parts.host.check_locations(&table, &lanes, cx).err();
         let existing = match parts.writer.read(crate::store::read_state) {
             Ok(state) => state.lanes.into_keys().collect::<BTreeSet<_>>(),

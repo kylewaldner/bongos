@@ -210,13 +210,9 @@ impl<'de> Deserialize<'de> for CacheSave {
     }
 }
 
-/// A runner label is 1 to 64 ASCII letters, digits, `-`, `_` or `.`.
-pub fn is_runner_label(label: &str) -> bool {
-    (1..=64).contains(&label.len())
-        && label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-}
+/// A runner label is 1 to 64 ASCII letters, digits, `-`, `_` or `.`. The check lives in the lane
+/// model, which a hosted lane kind also uses.
+pub use bongos_lanes_model::is_runner_label;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -289,6 +289,9 @@ enum LanesWord {
         within: Option<String>,
         #[arg(long, value_enum)]
         unattended: Option<OnOff>,
+        /// Run only this lane kind (its lane `<kind>-1`); a hosted runner must name one.
+        #[arg(long)]
+        only_kind: Option<String>,
     },
     /// Stop one lane, or every lane, at its job boundary.
     Stop {
@@ -764,11 +767,13 @@ fn command_of(word: &Word) -> Command {
                 max_jobs,
                 within,
                 unattended,
+                only_kind,
             } => Command::Start(json!({
                 "until": until,
                 "max_jobs": max_jobs,
                 "within": within,
                 "unattended": unattended.map(OnOff::text),
+                "only_kind": only_kind,
             })),
             LanesWord::Stop { lane } => lane_verb("stop", lane.clone(), false),
             LanesWord::Pause { lane } => lane_verb("pause", Some(lane.clone()), false),

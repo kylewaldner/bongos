@@ -533,6 +533,7 @@ async fn the_unattended_choice_follows_start_item_pulls_queue_kind_project(
             bound: None,
             max_jobs: None,
             unattended: case.start,
+            only_kind: None,
             by: Author::Person("kim".to_string()),
         };
         let starting = cx.update(|cx| bench.lanes.start(request, cx));

@@ -28,6 +28,7 @@ mod dispatch_job;
 mod dispatcher;
 mod done_owners;
 mod dry_run;
+mod engine_scope;
 mod env;
 mod exporter;
 mod gate_notify;
@@ -95,6 +96,7 @@ pub use dry_run::{
     dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
     nothing_reason_with,
 };
+pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV};
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
 pub use gate_notify::{notify_open_gates, observe_gates};

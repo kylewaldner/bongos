@@ -190,12 +190,14 @@ pub(crate) fn options_now(
         .try_global::<WorkflowEngine>()
         .map(|engine| engine as &dyn JobEngine);
     let profile = LaneProfiles::source(cx);
+    let scope = crate::EngineScope::current(cx);
     current_options(
         &OptionSources {
             dispatcher: dispatcher.as_ref(),
             engine,
             profile: profile.as_deref(),
             project,
+            scope: &scope,
         },
         loaded,
         read,
@@ -210,6 +212,8 @@ pub(crate) struct OptionSources<'a> {
     pub(crate) engine: Option<&'a dyn JobEngine>,
     pub(crate) profile: Option<&'a dyn LaneProfileSource>,
     pub(crate) project: &'a str,
+    /// The engine's runner label and only-kind (see [`crate::EngineScope`]).
+    pub(crate) scope: &'a crate::EngineScope,
 }
 
 /// The options of a dry run or a pick over `read` (see [`options_now`]), with the waiting limit
@@ -226,7 +230,12 @@ pub(crate) fn current_options(
             &read.state,
             &loaded.graph,
             &loaded.table,
-            effective_counts(&loaded.table, sources.project, sources.profile),
+            effective_counts(
+                &loaded.table,
+                sources.project,
+                sources.profile,
+                sources.scope,
+            ),
             read.record
                 .as_ref()
                 .filter(|record| record.ended.is_none())

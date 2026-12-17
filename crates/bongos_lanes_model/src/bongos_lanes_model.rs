@@ -19,9 +19,9 @@ pub use graph::{
     EdgeKind, LiveFacts, OpenTodo, PickEdge, PickGraph, PickTask, Shape, TaskState, from_work_tree,
 };
 pub use picker::{
-    AreaExemption, AssignedWork, Assignment, DryRun, ExtensionTree, InstanceUse, LaneHold,
-    OwnerChange, PickBound, PickOptions, PickOutcome, Refresh, Waiting, area_conflict,
-    claim_candidates, explain, lane_in_table, parallel, pick, table_lanes,
+    AreaExemption, AssignedWork, Assignment, DryRun, ExtensionTree, HOSTED_ENGINE_PREFIX,
+    HostedPick, InstanceUse, LaneHold, OwnerChange, PickBound, PickOptions, PickOutcome, Refresh,
+    Waiting, area_conflict, claim_candidates, explain, lane_in_table, parallel, pick, table_lanes,
 };
 pub use problem::Problem;
 pub use rank::{Chains, RankKey, RankLevel, critical_path};
@@ -35,8 +35,8 @@ pub use state::{
 };
 pub use table::{
     Binding, Diagnostic, DispatchRule, Exemption, LaneKind, LaneTable, Locations, ParseError, Pin,
-    RawFields, TreeMode, TreeSpec, ValidationContext, names_lane_instance, parse, parse_accepting,
-    prompt_lane_problems, validate_lane_table,
+    RawFields, TreeMode, TreeSpec, ValidationContext, is_runner_label, lane_table_warnings,
+    names_lane_instance, parse, parse_accepting, prompt_lane_problems, validate_lane_table,
 };
 
 #[cfg(test)]
