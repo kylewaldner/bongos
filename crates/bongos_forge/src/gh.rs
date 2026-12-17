@@ -241,6 +241,10 @@ impl GhForge {
 
     /// Runs one call and returns stdout. Failures are classified; the call's token is scrubbed
     /// from every error text.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "GhForge runs on background threads and needs a killable child with a hard timeout"
+    )]
     pub(crate) fn run(
         &self,
         opts: &CallOptions,
