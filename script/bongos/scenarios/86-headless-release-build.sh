@@ -102,7 +102,9 @@ done
 step "b: headless-verify passes on the staged APP_DIR and names a missing binary"
 # An engine host's socket path must fit in SUN_LEN (108 bytes), which the run's long paths do not, so the
 # check's scratch directories go under a short real directory of the sandbox's /tmp.
+# headless-verify never uses a base under /tmp (the engine's sandbox hides it), so prefer /dev/shm.
 SHORT=/tmp/v86
+[ -d /dev/shm ] && [ -w /dev/shm ] && SHORT=/dev/shm/v86
 rm -rf "$SHORT"
 mkdir -p "$SHORT/no-bwrap"
 # The smoke sandbox is itself a bubblewrap sandbox, so a program node's own sandbox cannot see the run's files

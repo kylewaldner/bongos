@@ -21,7 +21,8 @@
 # and compares the two results field by field, and the two `--version` first lines (the program name aside).
 #
 # Everything runs with DISPLAY and WAYLAND_DISPLAY unset, its own HOME and its own XDG data, state, config and
-# cache directories, all under one mktemp -d in TMPDIR (the caller's are never read or written), removed on exit,
+# cache directories, all under one mktemp -d in TMPDIR (or RUNNER_TEMP, or ~/.cache, never under /tmp, which the engine's sandbox
+# hides with a tmpfs; the caller's are never read or written), removed on exit,
 # whatever the outcome; an engine host still alive is stopped first.
 #   HEADLESS_VERIFY_START_SECONDS  how long `lanes start` may be refused while the host loads (default 120)
 #   HEADLESS_VERIFY_JOB_SECONDS    how long the task's job may run (default 600, ten minutes)
@@ -114,7 +115,14 @@ for tool in git python3; do
 done
 [ -x "$fixture_script" ] || { say_failure "$fixture_script is missing or not executable"; exit 1; }
 
-scratch=$(mktemp -d -t headless-verify.XXXXXX)
+# The base is never under /tmp: the engine's OS sandbox mounts a fresh tmpfs over /tmp, which would hide the fixture.
+base=${TMPDIR:-}
+case "$base" in "" | /tmp | /tmp/*) base=${RUNNER_TEMP:-} ;; esac
+if [ -z "$base" ] || [ ! -d "$base" ]; then
+  base=${XDG_CACHE_HOME:-$HOME/.cache}
+  mkdir -p "$base"
+fi
+scratch=$(mktemp -d -p "$base" headless-verify.XXXXXX)
 
 # --- One run -----------------------------------------------------------------------------------------------
 
