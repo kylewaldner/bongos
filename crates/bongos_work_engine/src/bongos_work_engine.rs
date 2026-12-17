@@ -38,12 +38,16 @@ use gpui::{App, AppContext as _};
 pub use blockers_engine::{BlockerSource, BlockerSources, Standing};
 pub use code_root::code_root;
 pub use engine::KVP_NAMESPACE;
+pub use oneoffs_engine::{ensure_oneoffs_project_headless, oneoffs_project_top};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
-pub use project_repos::project_repo_of;
+pub use project_repos::{
+    LandingVerdict, LandingWatch, OpenProjectRepos, project_repo_of, watch_landings,
+};
 pub use root_engine::{GlobalWorkStore, WorkDirs, central_worktrees_dir};
 pub use seams::{ProjectSource, WriteOutcome};
 pub use settings::WorkSettings;
 pub use store::{Stats, WorkStore, WorkStoreEvent, WriteError};
+pub use worktrees_engine::start_task_headless;
 
 /// The window-free part of starting work: registers the `work` settings, starts the project
 /// repositories and the following of `project_authority.enabled`, creates the global
