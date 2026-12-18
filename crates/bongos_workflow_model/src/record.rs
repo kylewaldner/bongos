@@ -1492,6 +1492,10 @@ impl FinishedNode {
     }
 }
 
+/// Who closes a gate a `[[gates]]` rule of the project's verified definitions matched: the gate
+/// opened and closed in one write and nobody was asked.
+pub const BY_POLICY: &str = "project policy";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosedGate {
     pub key: NodeKey,
@@ -1501,6 +1505,14 @@ pub struct ClosedGate {
     /// Whether the gate it closed was a built-in's start gate (`person_only`). A static gate of
     /// the node never counts such a close as its own.
     pub person_only: bool,
+}
+
+impl ClosedGate {
+    /// Whether the close sent the node back for a revision: a comment of anyone but the project's
+    /// policy, which carries the rule that closed the gate in its comment and approves.
+    pub fn revises(&self) -> bool {
+        self.comment.is_some() && self.by != BY_POLICY
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -554,6 +554,8 @@ pub fn rows_for(
     let mut open_waits: BTreeMap<Option<NodeKey>, usize> = BTreeMap::new();
     let mut prereqs: Vec<PrereqRow> = Vec::new();
     let mut open_prereqs: BTreeMap<NodeKey, usize> = BTreeMap::new();
+    // The keys whose gate a project rule closed without asking anyone.
+    let mut not_asked: BTreeSet<NodeKey> = BTreeSet::new();
 
     for event in events {
         match event {
@@ -644,6 +646,9 @@ pub fn rows_for(
                     prereqs[index].closed = true;
                 }
             }
+            Event::GateClosed { key, by, .. } if by == bongos_workflow_model::record::BY_POLICY => {
+                not_asked.insert(key.clone());
+            }
             _ => {}
         }
     }
@@ -719,7 +724,7 @@ pub fn rows_for(
                     )
                 })
                 .unwrap_or_default(),
-            gate_not_asked: false,
+            gate_not_asked: not_asked.contains(&finished.key),
         };
         steps.insert(step_key(&run.id, &row.key, row.try_number), Row::Step(row));
     }
