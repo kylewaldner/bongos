@@ -22,11 +22,12 @@ use bongos_lanes_model::{
 };
 use bongos_project_repo::{
     AuthoritySettings, AuthoritySystems, ChangeFilter, ChangeState, LandingEvent, LandingResult,
-    PeerIdentity, PersonClaim, ProjectRepo, RepoEvent, SnapshotReason,
+    PeerIdentity, PersonClaim, ProjectRepo, RepoEvent, SharedWrites, SnapshotReason,
 };
 use bongos_project_repo_model::authority::{EngineId, LOCAL};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work_engine::WorkStore;
+use bongos_work_engine::branch_sync;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::store::WorkTree;
 use bongos_workflow::worktrees::{Git, run_branch_name};
@@ -48,7 +49,7 @@ use crate::dispatcher::{
     LanesParts, StartLanes,
 };
 use crate::job_trees::{
-    JobRepositories, JobRepository, LaneJobRequest, forbidden_for, prepare_lane_job,
+    JobRepositories, JobRepository, LaneJobRequest, RunSync, forbidden_for, prepare_lane_job,
 };
 use crate::lane_control::{LaneTarget, LanesStatus};
 use crate::lane_tree::{LastEnd, LastRun, ResetRequest, git_tree_maker};
@@ -1083,6 +1084,20 @@ impl LanesHost for ProjectLanesHost {
         })
         .detach();
     }
+
+    /// The hosted settings' `timing.push_interval_minutes` at the verified commit; their default
+    /// when there is no such file, or it cannot be read.
+    fn snapshot_interval(&self, cx: &mut App) -> Task<std::time::Duration> {
+        let repo = self.repo.clone();
+        let verified = self.verified_commit();
+        cx.background_spawn(async move {
+            let minutes = match verified {
+                Some(commit) => crate::github_host::push_interval_minutes(&repo, &commit).await,
+                None => bongos_hosted_model::Timing::default().push_interval_minutes,
+            };
+            crate::dispatcher::push_interval(minutes)
+        })
+    }
 }
 
 /// What one landing event of a change an ahead run waits on says: `None` while it is landing.
@@ -1254,6 +1269,7 @@ impl ProjectLanesHost {
         let leases = LaneTaskTrees::global(cx)
             .map(|trees| trees.leases())
             .unwrap_or_default();
+        let sync = primary.as_ref().and_then(|_| self.run_sync(job, cx));
         Ok(LaneJobRequest {
             prepare: PrepareRequest {
                 inputs,
@@ -1274,6 +1290,25 @@ impl ProjectLanesHost {
             forbidden,
             git: Git::new("git"),
             leases,
+            sync,
+        })
+    }
+
+    /// The branch sync of `job`'s task at its start, when it applies: under a remote authority
+    /// with `github_lanes.enabled` on, for a task with a branch in a repository with a URL
+    /// ([`branch_sync::task_target`]).
+    fn run_sync(&self, job: &JobRecord, cx: &App) -> Option<RunSync> {
+        let RunSubject::Task(task) = &job.subject else {
+            return None;
+        };
+        let remote = self
+            .authority
+            .as_ref()
+            .is_some_and(|authority| matches!(authority.system.shared(), SharedWrites::Remote(_)));
+        let (target, _) = branch_sync::task_target(&task.0, remote, cx)?;
+        Some(RunSync {
+            target,
+            task_id: task.0.clone(),
         })
     }
 

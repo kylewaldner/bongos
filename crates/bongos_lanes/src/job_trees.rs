@@ -10,9 +10,11 @@ use std::sync::{Arc, RwLock};
 
 use bongos_lanes_model::table::Binding;
 use bongos_lanes_model::{EnvEdit, JobRecord, LaneId, TokenValues, WaitReason};
+use bongos_work_engine::branch_sync;
 use bongos_work_model::store::WorkTree;
 use bongos_workflow::RepoTree;
 use bongos_workflow::worktrees::{Git, run_branch_name};
+use bongos_workflow_model::FailureReason;
 use gpui::{App, AppContext as _, Global, Task};
 
 use crate::dispatcher::JobSetup;
@@ -421,6 +423,52 @@ pub struct LaneJobRequest {
     pub forbidden: Forbidden,
     pub git: Git,
     pub leases: SecondTreeLeases,
+    /// The task's branch sync with its remote, when it applies (a remote authority with
+    /// `github_lanes.enabled` on, and a repository with a URL); `None` cuts the run branch from
+    /// the local task branch as before.
+    pub sync: Option<RunSync>,
+}
+
+/// What a lane job's start syncs before its run branch is cut ([`branch_sync::run_start`]).
+#[derive(Clone, Debug)]
+pub struct RunSync {
+    pub target: branch_sync::SyncTarget,
+    pub task_id: String,
+}
+
+/// Syncs the task branch of `primary` with its remote and points its run branch's start at the
+/// commit [`branch_sync::run_start`] chose: the task's work-in-progress snapshot when one descends
+/// from the branch's tip, else that tip. A branch neither here nor on the remote keeps the start.
+///
+/// A refusal maps to a wait reason, as every other start refusal of a lane job does: an
+/// environment failure (no remote, a rate limit, a worktree in the way) is
+/// [`WaitReason::Environment`], retried at the next pass; diverged branches
+/// ([`FailureReason::PushRejected`]) need a person to reconcile them, so they are
+/// [`WaitReason::Failed`], which the wait graph shows as waiting on a person, and the lane tries
+/// again at each pass until the branches are reconciled. Nothing is overwritten either way.
+async fn sync_run_start(sync: &RunSync, primary: &mut JobRepository) -> Result<(), WaitReason> {
+    let started = branch_sync::run_start(&sync.target, &sync.task_id, &primary.add_from).await;
+    match started {
+        Ok(Some(start)) => {
+            if start.start != start.task_tip {
+                log::info!(
+                    "lanes: the run of {} starts at its snapshot {}",
+                    sync.task_id,
+                    start.start
+                );
+            }
+            primary.start = start.start;
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(error) if error.reason == FailureReason::PushRejected => Err(WaitReason::Failed(
+            format!("branch sync of {}: {}", sync.task_id, error.message),
+        )),
+        Err(error) => Err(WaitReason::Environment(format!(
+            "branch sync of {}: {error}",
+            sync.task_id
+        ))),
+    }
 }
 
 /// Prepares a lane job: makes the lane's locations, resolves its environment and named
@@ -445,6 +493,7 @@ pub fn prepare_lane_job(
         forbidden,
         git,
         leases,
+        sync,
     } = request;
     let lane = prepare.lane.clone();
     let preparing = prepare_lane(prepare, profile, cx);
@@ -474,7 +523,7 @@ pub fn prepare_lane_job(
         let in_lane_tree = primary
             .filter(|primary| lane_tree(&locations, &primary.name, false).is_ok())
             .zip(binding);
-        let Some((primary, binding)) = in_lane_tree else {
+        let Some((mut primary, binding)) = in_lane_tree else {
             return Ok(JobSetup {
                 env,
                 lane_dirs,
@@ -486,6 +535,17 @@ pub fn prepare_lane_job(
         let common_dir = crate::lane_git::common_dir(&git, &primary.repository)
             .await
             .map_err(|error| WaitReason::Environment(format!("{lane}: {error}")))?;
+        if let Some(sync) = &sync {
+            primary = cx
+                .background_spawn({
+                    let sync = sync.clone();
+                    async move {
+                        sync_run_start(&sync, &mut primary).await?;
+                        Ok::<_, WaitReason>(primary)
+                    }
+                })
+                .await?;
+        }
         let start = JobStart {
             locations: locations.clone(),
             table_lanes,

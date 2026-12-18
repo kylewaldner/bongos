@@ -5,8 +5,10 @@
 //! any hook is registered), then the run is started. A refusal is cleared in a second
 //! transaction: one of the machine leaves the lane waiting, any other halts the lane and its
 //! task. The end of a job comes from its run's status changes. Under a remote authority with
-//! `github_lanes.enabled` on, a job's end pushes its task branch before the lane's claim on the
-//! task may be released (`push_then_release`).
+//! `github_lanes.enabled` on, a running job in a lane tree pushes a work-in-progress snapshot of
+//! it every `push_interval_minutes` (`start_snapshots`), and a job's end takes a last snapshot and
+//! pushes its task branch before the lane's claim on the task may be released
+//! (`push_then_release`).
 //!
 //! A job that went through the job hooks is kept in [`Dispatcher`]'s `hooked` list until every
 //! hook owed an `after_job` got it; its lane is not evaluated meanwhile, and the dispatcher's run
@@ -33,7 +35,7 @@ use bongos_lanes_model::{
     lane_after_retry, owner_after_job_end, short_run, stop_at_job_boundary,
 };
 use bongos_project_repo::{CommitId, SharedWrites, StateTx};
-use bongos_work_engine::branch_sync::{self, SyncTarget};
+use bongos_work_engine::branch_sync::{self, RunWork, SnapshotGate, SyncTarget};
 use bongos_work_model::HistoryEntry;
 use bongos_workflow::{RunStatus, StartRequest, StartSubject, WorkflowEvent};
 use bongos_workflow_model::InputValue;
@@ -650,6 +652,7 @@ impl Dispatcher {
         match self.parts().engine.start(request, cx) {
             Ok(_) => {
                 if let Some(trees) = trees {
+                    self.start_snapshots(pending, &trees, cx);
                     CurrentJobTrees::set(pending.lane.clone(), trees, cx);
                 }
                 if let (Some(setup), Some(task_trees)) = (lane_trees, LaneTaskTrees::global(cx)) {
@@ -935,10 +938,23 @@ impl Dispatcher {
         );
         // Read before the change clears the job, so its end knows the task to give back.
         let synced = if ended {
-            self.branch_to_push(run, cx)
+            self.branch_to_push(run, state, cx)
         } else {
             None
         };
+        // The job's timed snapshots end with it; its end's last snapshot waits for one in flight.
+        let snapshots = if ended {
+            self.0.snapshots.borrow_mut().remove(run)
+        } else {
+            None
+        };
+        let synced = synced.map(|mut synced| {
+            if let Some((timer, gate)) = snapshots {
+                timer.detach();
+                synced.gate = Some(gate);
+            }
+            synced
+        });
         let result = with_parts(self.parts(), || {
             self.parts().writer.transact(|tx| {
                 let end = JobChangeInput {
@@ -977,7 +993,13 @@ impl Dispatcher {
                     }
                 }
             }
-            Ok(None) => {}
+            // A job whose end leaves its lane with no change to make (a paused or stopped lane)
+            // still gives its work back.
+            Ok(None) => {
+                if let Some(synced) = synced {
+                    self.push_then_release(synced, cx);
+                }
+            }
             Err(error) => {
                 log::error!("lanes: the change of run {run}: {error:#}");
                 // The job's work is given back even when its end could not be written.
@@ -993,12 +1015,8 @@ impl Dispatcher {
     /// The task branch the job of `run` gives back at its end: under a remote authority with
     /// `github_lanes.enabled` on, the branch of the job's task in a repository with a URL
     /// ([`branch_sync::task_target`]). `None` otherwise, and nothing is read then.
-    fn branch_to_push(&self, run: &str, cx: &App) -> Option<GiveBack> {
-        let remote =
-            self.parts().host.authority().is_some_and(|authority| {
-                matches!(authority.system.shared(), SharedWrites::Remote(_))
-            });
-        if !remote || !branch_sync::enabled(cx) {
+    fn branch_to_push(&self, run: &str, status: RunStatus, cx: &App) -> Option<GiveBack> {
+        if !self.syncs_branches(cx) {
             return None;
         }
         let state = self.parts().writer.read(read_state).ok()?;
@@ -1010,12 +1028,76 @@ impl Dispatcher {
             }
         })?;
         let (target, branch) = branch_sync::task_target(&task.0, true, cx)?;
+        // Read before the job's trees are forgotten at its end.
+        let work = CurrentJobTrees::of(&lane, cx).and_then(|trees| run_work(&trees));
         Some(GiveBack {
             lane,
-            task,
+            task: task.clone(),
             target,
-            branch,
+            gate: None,
+            ending: branch_sync::GiveBack {
+                task_id: task.0,
+                branch,
+                work,
+                succeeded: status == RunStatus::Succeeded,
+            },
         })
+    }
+
+    /// Whether task branches sync with their remote: under a remote authority with
+    /// `github_lanes.enabled` on.
+    fn syncs_branches(&self, cx: &App) -> bool {
+        let remote =
+            self.parts().host.authority().is_some_and(|authority| {
+                matches!(authority.system.shared(), SharedWrites::Remote(_))
+            });
+        remote && branch_sync::enabled(cx)
+    }
+
+    /// Starts the timed work-in-progress snapshots of `pending`'s job, which runs in `trees`, when
+    /// its task branch syncs with its remote: every `push_interval_minutes`
+    /// ([`crate::dispatcher::LanesHost::snapshot_interval`]) its primary tree is snapshot and force-pushed to the
+    /// task's snapshot ref ([`branch_sync::snapshot_every`]). A snapshot that fails is dropped.
+    /// They stop at the job's end, whose last snapshot comes after any in flight.
+    fn start_snapshots(&self, pending: &PendingJob, trees: &JobTrees, cx: &mut App) {
+        let RunSubject::Task(task) = &pending.job.subject else {
+            return;
+        };
+        if !self.syncs_branches(cx) {
+            return;
+        }
+        let (Some((target, _)), Some(work)) =
+            (branch_sync::task_target(&task.0, true, cx), run_work(trees))
+        else {
+            return;
+        };
+        let interval = self.parts().host.snapshot_interval(cx);
+        let gate = SnapshotGate::default();
+        let task_id = task.0.clone();
+        let timer = cx.spawn({
+            let gate = gate.clone();
+            async move |cx| {
+                let interval = interval.await;
+                let executor = cx.background_executor().clone();
+                let ticks = futures::stream::unfold(executor, move |executor| async move {
+                    executor.timer(interval).await;
+                    Some(((), executor))
+                });
+                cx.background_spawn(async move {
+                    branch_sync::snapshot_every(ticks, &gate, &target, &task_id, &work, |pushed| {
+                        if let Ok(commit) = pushed {
+                            log::info!("lanes: pushed the snapshot {commit} of {task_id}");
+                        }
+                    })
+                    .await;
+                })
+                .await;
+            }
+        });
+        self.0
+            .snapshots
+            .borrow_mut()
+            .insert(pending.job.run_id.clone(), (timer, gate));
     }
 
     /// Pushes the task branch of a job that ended (a lane stop ends its job the same way), and
@@ -1029,14 +1111,18 @@ impl Dispatcher {
             lane,
             task,
             target,
-            branch,
+            gate,
+            ending,
         } = give_back;
+        let branch = ending.branch.clone();
         let key = (task.clone(), lane.clone());
         // A release already in flight is not this push's to hold back.
         let holds = self.0.releasing.borrow_mut().insert(key.clone());
-        let pushing = cx.background_spawn({
-            let branch = branch.clone();
-            async move { branch_sync::push(&target, &branch).await }
+        let pushing = cx.background_spawn(async move {
+            if let Some(gate) = gate {
+                gate.close().await;
+            }
+            branch_sync::give_back(&target, &ending).await
         });
         let weak = self.downgrade();
         cx.spawn(async move |cx| {
@@ -1073,12 +1159,22 @@ impl Dispatcher {
     }
 }
 
-/// A task branch to push at the end of its lane's job.
+/// A task branch to push at the end of its lane's job, after a last snapshot of its work.
 struct GiveBack {
     lane: LaneId,
     task: TaskId,
     target: SyncTarget,
-    branch: String,
+    /// The gate of the job's timed snapshots, closed before the last one.
+    gate: Option<SnapshotGate>,
+    ending: branch_sync::GiveBack,
+}
+
+/// The primary tree of a job's `trees` and the run branch it was reset onto, to snapshot.
+fn run_work(trees: &JobTrees) -> Option<RunWork> {
+    Some(RunWork {
+        worktree: trees.primary().to_path_buf(),
+        run_branch: trees.branch(trees.primary_repo())?.to_string(),
+    })
 }
 
 /// Whether lanes of `kind` prepare ahead of their task's turn.
