@@ -17,11 +17,29 @@
 //! - When a lane's job ends, [`push`] pushes the task branch to `origin`, never forced: a remote
 //!   tip that moved refuses it with [`FailureReason::PushRejected`] and the branch stays as it
 //!   is. A push that fails otherwise is tried once more before it is reported.
+//! - While a lane's job runs, [`snapshot_every`] takes a work-in-progress snapshot of its run
+//!   worktree at each tick (every `push_interval_minutes`): [`snapshot`] commits the worktree's
+//!   whole state (tracked changes, uncommitted and untracked files, honoring `.gitignore`) through
+//!   a temporary index, on top of the run branch's tip, and leaves the worktree, its index and
+//!   `HEAD` as they were; [`push_snapshot`] force-pushes it to [`wip_ref`] of the task on
+//!   `origin`, a ref that belongs to that task alone. A snapshot that fails is dropped; the next
+//!   tick pushes a newer one.
+//! - At the job's end, [`give_back`] takes one last snapshot, then pushes the task branch. A push
+//!   refused with [`FailureReason::PushRejected`] leaves the work in that snapshot. A job that
+//!   succeeded and whose branch was pushed deletes the snapshot ref; a failed or dead job keeps it
+//!   on purpose.
+//! - A lane job's start ([`run_start`]) syncs the task branch as [`prepare_start`] does, then
+//!   starts the run branch at the task's snapshot when `origin` has one that descends from the
+//!   task branch's tip; a snapshot that does not is ignored, and with none the run branch starts
+//!   at the task branch's tip.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::Arc;
+
+use futures::{Stream, StreamExt as _};
 
 use bongos_confine::safe_git::SafeGit;
 use bongos_hosted::checkouts::{classify_git_failure, credential_helper};
@@ -351,6 +369,271 @@ pub async fn push(target: &SyncTarget, branch: &str) -> Result<Pushed, SyncError
             target.repository
         ),
     ))
+}
+
+/// The ref on `origin` that holds the work-in-progress snapshot of the task `task_id`.
+pub fn wip_ref(task_id: &str) -> String {
+    format!("refs/bongos/wip/{task_id}")
+}
+
+/// The author and committer of a snapshot commit.
+const SNAPSHOT_IDENTITY: (&str, &str) = ("bongos", "bongos@localhost");
+
+/// Commits the whole state of `worktree`, a work tree of the target's repository: its tracked
+/// changes, its uncommitted and its untracked files (those `.gitignore` does not ignore). The
+/// commit's parent is the tip of the local branch `run_branch`. The work goes through a temporary
+/// index in a directory of its own, seeded from the parent's tree, so the worktree, its index and
+/// its `HEAD` are left byte for byte as they were and no ref moves. The snapshot commit.
+pub async fn snapshot(
+    target: &SyncTarget,
+    worktree: &Path,
+    run_branch: &str,
+) -> Result<String, SyncError> {
+    let git = target.git()?;
+    let parent = resolve(&git, &head_ref(run_branch)).await?.ok_or_else(|| {
+        SyncError::new(
+            FailureReason::WorktreeUnavailable,
+            format!("the run branch {run_branch} of {} is gone", target.repository),
+        )
+    })?;
+    let scratch = tempfile::Builder::new()
+        .prefix("bongos-snapshot-")
+        .tempdir()
+        .map_err(|error| {
+            SyncError::new(
+                FailureReason::WorktreeUnavailable,
+                format!("no directory for the snapshot's index: {error}"),
+            )
+        })?;
+    let (name, email) = SNAPSHOT_IDENTITY;
+    // The job wrote the tree: its protections apply (no hook, no filter driver, no submodule).
+    let tree_git = git
+        .for_git_dir(git.git_dir(), Some(worktree.to_path_buf()))
+        .untrusted_tree()
+        .env("GIT_INDEX_FILE", scratch.path().join("index"))
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_COMMITTER_EMAIL", email);
+    local(&tree_git, &["read-tree", &parent]).await?;
+    local(&tree_git, &["add", "-A"]).await?;
+    let tree = local(&tree_git, &["write-tree"]).await?;
+    let message = format!("work in progress on {run_branch}");
+    local(
+        &tree_git,
+        &["commit-tree", &tree, "-p", &parent, "-m", &message],
+    )
+    .await
+}
+
+/// Force-pushes the snapshot `commit` to the task's [`wip_ref`] on `origin`: one push of a
+/// complete commit, which replaces the task's earlier snapshot. Tried once; a failure is the
+/// caller's to drop, as the next snapshot replaces it.
+pub async fn push_snapshot(
+    target: &SyncTarget,
+    task_id: &str,
+    commit: &str,
+) -> Result<(), SyncError> {
+    let git = target.git()?;
+    let refspec = format!("+{commit}:{}", wip_ref(task_id));
+    remote(
+        target,
+        &git,
+        &["push", "--quiet", "--porcelain", ORIGIN, &refspec],
+    )
+    .await
+    .map(drop)
+}
+
+/// [`snapshot`] of `worktree`, then [`push_snapshot`] of it for `task_id`. The pushed commit.
+pub async fn snapshot_and_push(
+    target: &SyncTarget,
+    task_id: &str,
+    worktree: &Path,
+    run_branch: &str,
+) -> Result<String, SyncError> {
+    let commit = snapshot(target, worktree, run_branch).await?;
+    push_snapshot(target, task_id, &commit).await?;
+    Ok(commit)
+}
+
+/// Deletes the task's [`wip_ref`] on `origin`; one that is not there is no error.
+pub async fn delete_snapshot(target: &SyncTarget, task_id: &str) -> Result<(), SyncError> {
+    let git = target.git()?;
+    let refspec = format!(":{}", wip_ref(task_id));
+    let output = output(&git, &["push", "--porcelain", ORIGIN, &refspec]).await?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = target.redact(&both_streams(&output));
+    if said.contains("remote ref does not exist") {
+        return Ok(());
+    }
+    Err(SyncError::new(
+        classify_git_failure(&said),
+        format!(
+            "deleting {} on {ORIGIN} of {} failed: {said}",
+            wip_ref(task_id),
+            target.repository
+        ),
+    ))
+}
+
+/// The work tree of a running job to snapshot: its path and the run branch it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunWork {
+    pub worktree: PathBuf,
+    pub run_branch: String,
+}
+
+/// Orders a job's timed snapshots before its end: each timed snapshot holds it while it pushes,
+/// and the job's end [`SnapshotGate::close`]s it before its last snapshot, so no timed push lands
+/// after the end's pushes and no snapshot is taken after it.
+#[derive(Clone, Default)]
+pub struct SnapshotGate(Arc<futures::lock::Mutex<bool>>);
+
+impl SnapshotGate {
+    /// Waits for a timed snapshot in flight, then lets no other start.
+    pub async fn close(&self) {
+        *self.0.lock().await = true;
+    }
+}
+
+/// The timed driver of a running job's snapshots: at each item of `ticks` (one every
+/// `push_interval_minutes` in the app) it takes a [`snapshot_and_push`] of `work` for `task_id`
+/// and hands what came of it to `report`. A failure is dropped there (logged), and the next tick
+/// pushes a newer snapshot. Returns when `ticks` ends or at the first tick after `gate` closed.
+pub async fn snapshot_every(
+    ticks: impl Stream<Item = ()>,
+    gate: &SnapshotGate,
+    target: &SyncTarget,
+    task_id: &str,
+    work: &RunWork,
+    mut report: impl FnMut(&Result<String, SyncError>),
+) {
+    let mut ticks = std::pin::pin!(ticks);
+    while ticks.next().await.is_some() {
+        let closed = gate.0.lock().await;
+        if *closed {
+            return;
+        }
+        let pushed = snapshot_and_push(target, task_id, &work.worktree, &work.run_branch).await;
+        drop(closed);
+        if let Err(error) = &pushed {
+            log::warn!("branch sync: a snapshot of {task_id} was dropped: {error}");
+        }
+        report(&pushed);
+    }
+}
+
+/// What a job's end gives back: the task branch, and the work in a last snapshot first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GiveBack {
+    pub task_id: String,
+    pub branch: String,
+    /// The job's run worktree, when it ran in one this process knows.
+    pub work: Option<RunWork>,
+    /// Whether the job succeeded; only then is the snapshot ref deleted.
+    pub succeeded: bool,
+}
+
+/// Ends a job's sync: the last snapshot of its work (a failure is logged and dropped), then the
+/// plain [`push`] of the task branch. When the job succeeded and the push went through, the
+/// task's snapshot ref is deleted; otherwise (a failed or dead job, a refused push) it is kept,
+/// with the work in it. What the push came to.
+pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Pushed, SyncError> {
+    if let Some(work) = &give_back.work
+        && let Err(error) =
+            snapshot_and_push(target, &give_back.task_id, &work.worktree, &work.run_branch).await
+    {
+        log::warn!(
+            "branch sync: the last snapshot of {} was dropped: {error}",
+            give_back.task_id
+        );
+    }
+    let pushed = push(target, &give_back.branch).await?;
+    if give_back.succeeded
+        && let Err(error) = delete_snapshot(target, &give_back.task_id).await
+    {
+        log::warn!(
+            "branch sync: the snapshot of {} was not deleted: {error}",
+            give_back.task_id
+        );
+    }
+    Ok(pushed)
+}
+
+/// Where a lane job's run branch starts, once [`run_start`] synced the task branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunStart {
+    /// The task branch's tip.
+    pub task_tip: String,
+    /// The commit the run branch starts at: the task's snapshot when it descends from
+    /// `task_tip`, else `task_tip`.
+    pub start: String,
+}
+
+/// Syncs the task branch `branch` of `task_id` as [`prepare_start`] does (a branch only on
+/// `origin` is made here at its tip), then decides where a lane job's run branch starts: at the
+/// task's snapshot ([`wip_ref`]) when `origin` has one that descends from the branch's tip, else
+/// at that tip. `None` when the branch is neither here nor on `origin`.
+pub async fn run_start(
+    target: &SyncTarget,
+    task_id: &str,
+    branch: &str,
+) -> Result<Option<RunStart>, SyncError> {
+    let cut = prepare_start(target, branch, branch, None).await?;
+    let git = target.git()?;
+    let task_tip = match cut {
+        Cut::Local => resolve(&git, &head_ref(branch)).await?,
+        Cut::Remote { sha } => {
+            // Made only while it is still missing.
+            local(&git, &["update-ref", &head_ref(branch), &sha, ""]).await?;
+            Some(sha)
+        }
+        Cut::Fresh { .. } => None,
+    };
+    let Some(task_tip) = task_tip else {
+        return Ok(None);
+    };
+    let start = match fetch_snapshot(target, &git, task_id).await? {
+        Some(snapshot) if is_ancestor(&git, &task_tip, &snapshot).await? => snapshot,
+        Some(snapshot) => {
+            log::info!(
+                "branch sync: the snapshot {snapshot} of {task_id} does not descend from \
+                 {branch} at {task_tip}; it is ignored"
+            );
+            task_tip.clone()
+        }
+        None => task_tip.clone(),
+    };
+    Ok(Some(RunStart { task_tip, start }))
+}
+
+/// Fetches the task's snapshot from `origin` into the same ref here; its commit, `None` when
+/// `origin` has none.
+async fn fetch_snapshot(
+    target: &SyncTarget,
+    git: &SafeGit,
+    task_id: &str,
+) -> Result<Option<String>, SyncError> {
+    let reference = wip_ref(task_id);
+    let listing = remote(target, git, &["ls-remote", ORIGIN, &reference]).await?;
+    let listed = listing
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .any(|(_, name)| name == reference);
+    if !listed {
+        return Ok(None);
+    }
+    let refspec = format!("+{reference}:{reference}");
+    remote(
+        target,
+        git,
+        &["fetch", "--quiet", "--no-tags", ORIGIN, &refspec],
+    )
+    .await?;
+    resolve(git, &reference).await
 }
 
 /// The file, in the git directory of a task's worktree, that records its setup command ran.

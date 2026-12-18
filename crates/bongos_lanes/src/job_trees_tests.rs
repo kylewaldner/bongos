@@ -264,6 +264,7 @@ pub(crate) fn lane_job_with(
         forbidden: fixture.forbidden(),
         git: fixture.git.clone(),
         leases: SecondTreeLeases::default(),
+        sync: None,
     }
 }
 

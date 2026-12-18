@@ -111,7 +111,7 @@ pub use host::{
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,
-    LaneJobRequest, StartedTrees, forbidden_for, prepare_lane_job, start_job_trees,
+    LaneJobRequest, RunSync, StartedTrees, forbidden_for, prepare_lane_job, start_job_trees,
 };
 pub use lane_control::{
     BOUND_REASON, DispatcherPhase, LaneEvent, LaneEvents, LaneStatus, LaneTarget, LanesStatus,
