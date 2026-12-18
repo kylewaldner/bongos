@@ -29,6 +29,8 @@ use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR, STATE_DIR
 use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+#[path = "github_dispatch.rs"]
+mod github_dispatch;
 #[path = "github_job.rs"]
 mod github_job;
 
@@ -545,6 +547,12 @@ pub trait Env {
     fn now(&self) -> String;
     /// Appends `line` (one JSON document, no newline) to [`MISSES_FILE`] in the state folder.
     fn record_miss(&self, line: &str) -> Result<(), String>;
+    /// Waits, for up to `limit`, until the project has no live writer: a host asked to stop is
+    /// gone before the next command starts one. Whether it is gone.
+    fn wait_writer_gone(&self, project: &ProjectRef, limit: std::time::Duration) -> bool {
+        let _ = limit;
+        self.writer(project).is_none()
+    }
 }
 
 /// What a command printed and how it ended.
@@ -663,6 +671,12 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             Some(kind) => github_job::run(&project, kind, env),
             None => Outcome::fail(EXIT_USAGE, "github job needs --kind <hosted lane kind>"),
         };
+    }
+    if let Word::Github {
+        verb: GithubWord::Dispatch { args },
+    } = &parsed.word
+    {
+        return github_dispatch::run(&project, args, env);
     }
     let command = command_of(&parsed.word);
     run_command(&project, command, env)
@@ -999,8 +1013,9 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
-        // `job` is a process mode of its own (`github_job`), taken before this. `dispatch`,
-        // `finish` and `verify-job` start or attach to the host themselves; until they are built
+        // `job` and `dispatch` are process modes of their own (`github_job`, `github_dispatch`),
+        // taken before this. `finish` and `verify-job` start or attach to the host themselves;
+        // until they are built
         // they answer through the same read mode as the others, which asks the project's
         // authority first. `requirements`, `status` and `prepare` are the host commands of the
         // word: the writer serves them when there is one.
@@ -1896,8 +1911,9 @@ pub(crate) mod real {
     }
 
     /// The projects of this machine under `state_dir`: those of its record of locations, then
-    /// those of the engines started from a checkout (`engine-checkouts/<hex>/`), whose state lives
-    /// in their cache, so a command reaches a checkout engine's writer as any other. A project the
+    /// those of the engines started from a checkout (`engine-checkouts/<hex>/`, each with its
+    /// checkout), whose state lives in their cache, so a command reaches a checkout engine's writer
+    /// as any other. A project the
     /// machine's record already lists keeps that record's entry; an unreadable checkout record is
     /// skipped.
     pub(crate) fn machine_projects(state_dir: &Path) -> Result<Vec<ProjectRef>, String> {
@@ -1913,8 +1929,11 @@ pub(crate) mod real {
             let Ok(found) = recorded_projects(&cache.join(LOCATIONS_FILE)) else {
                 continue;
             };
-            for project in found {
+            for mut project in found {
                 if !projects.iter().any(|known| known.id == project.id) {
+                    // An engine started from a checkout: a later command names that checkout,
+                    // and reads its runner settings and starts its host from it as the first did.
+                    project.checkout = Some(project.folder.clone());
                     projects.push(project);
                 }
             }
@@ -2031,6 +2050,19 @@ pub(crate) mod real {
 
         fn projects(&self) -> Result<Vec<ProjectRef>, String> {
             machine_projects(paths::state_dir())
+        }
+
+        fn wait_writer_gone(&self, project: &ProjectRef, limit: std::time::Duration) -> bool {
+            let deadline = std::time::Instant::now() + limit;
+            loop {
+                if self.writer(project).is_none() {
+                    return true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
 
         fn state_dir(&self) -> PathBuf {

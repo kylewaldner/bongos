@@ -387,7 +387,10 @@ fn verify_state(
         return Ok((VerifyState::NotPassed, Some("no verify record".into())));
     };
     if !record.passed {
-        return Ok((VerifyState::NotPassed, Some("the last verify failed".into())));
+        return Ok((
+            VerifyState::NotPassed,
+            Some("the last verify failed".into()),
+        ));
     }
     for path in verify_paths(&options.kinds) {
         let Some(verified) = record.hashes.get(&path) else {
@@ -461,9 +464,10 @@ pub fn run_pass(
         .read_fresh(&key_set(options, &[]))
         .map_err(PassError::State)?;
     let listed = store.list_hosted().map_err(PassError::State)?;
-    let records = if listed.iter().all(|name| {
-        [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD].contains(&name.as_str())
-    }) {
+    let records = if listed
+        .iter()
+        .all(|name| [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD].contains(&name.as_str()))
+    {
         first
     } else {
         store
@@ -611,7 +615,8 @@ pub fn run_pass(
         max_pause_minutes: timing.max_pause_minutes,
         verify,
         pause,
-        report_only: options.report_only || rate_limited,
+        // `--report` plans as a pass would, to say what it would start; nothing is dispatched.
+        report_only: rate_limited,
     };
     let mut planned = if rate_limited {
         Plan::default()
@@ -688,7 +693,11 @@ pub fn run_pass(
         gave_back: report.seams.gave_back.clone(),
         canceled: report.seams.canceled.clone(),
         skipped,
-        timer_started_at: if timer_wanted { Some(now) } else { timer_pending },
+        timer_started_at: if timer_wanted {
+            Some(now)
+        } else {
+            timer_pending
+        },
         pause_seen,
         failure: report.failure.clone(),
     };
@@ -772,7 +781,7 @@ impl PassReport {
             line(format!("the pass ended early: {failure}"));
         }
         for start in &self.plan.starts {
-            if self.plan.held.is_some() {
+            if self.plan.held.is_some_and(|hold| hold != Hold::ReportOnly) {
                 break;
             }
             let state = if self
@@ -813,7 +822,9 @@ impl PassReport {
             line(note.clone());
         }
         line(match &self.timer {
-            TimerOutcome::NotNeeded => "timer: not needed (dispatch and health_actions are off)".into(),
+            TimerOutcome::NotNeeded => {
+                "timer: not needed (dispatch and health_actions are off)".into()
+            }
             TimerOutcome::AlreadyWaiting => "timer: a run is already waiting".into(),
             TimerOutcome::WouldStart => format!("timer: would start {TIMER_WORKFLOW}"),
             TimerOutcome::Started => format!("timer: started {TIMER_WORKFLOW}"),

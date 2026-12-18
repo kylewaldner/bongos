@@ -14,10 +14,9 @@ pub use classify::{ForgeError, classify};
 pub use fake::{FakeForge, ForgeCall};
 pub use gh::{
     GhForge, environment_create_args, file_view_args, owner_view_args, pr_find_args, pr_open_args,
-    pr_view_args,
-    repo_view_args, run_cancel_args, run_view_args, runs_list_args, secret_names_args,
-    secret_set_args, workflow_disable_args, workflow_dispatch_args, workflow_enable_args,
-    workflow_view_args,
+    pr_view_args, repo_view_args, run_cancel_args, run_view_args, runs_list_args,
+    secret_names_args, secret_set_args, workflow_disable_args, workflow_dispatch_args,
+    workflow_enable_args, workflow_view_args,
 };
 pub use types::*;
 

@@ -195,7 +195,10 @@ fn pass(
 fn dispatch_pass_starts_what_the_plan_says_with_slot_inputs() {
     let forge = forge();
     let store = verified_store(&forge, &["build", "docs"]);
-    let opts = options(settings(&[("build", 2), ("docs", 1)], true), &["build", "docs"]);
+    let opts = options(
+        settings(&[("build", 2), ("docs", 1)], true),
+        &["build", "docs"],
+    );
     let report = pass(&store, &forge, &ready(&[("build", 5), ("docs", 1)]), &opts).unwrap();
     let starts: Vec<(String, u32)> = report
         .started
@@ -216,7 +219,11 @@ fn dispatch_pass_starts_what_the_plan_says_with_slot_inputs() {
         ]
         .map(|call| call.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     );
-    assert!(report.text().contains("build slot 2 (bongos-lane-build.yml): started"));
+    assert!(
+        report
+            .text()
+            .contains("build slot 2 (bongos-lane-build.yml): started")
+    );
 }
 
 #[test]
@@ -228,7 +235,10 @@ fn dispatch_pass_record_is_written_once_by_swap_before_any_dispatch() {
     let swaps = store.swaps.borrow();
     assert_eq!(swaps.len(), 1);
     let (writes, dispatches_before) = &swaps[0];
-    assert_eq!(*dispatches_before, 0, "the record precedes every dispatch call");
+    assert_eq!(
+        *dispatches_before, 0,
+        "the record precedes every dispatch call"
+    );
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].key, RecordKey::Hosted(PASS_RECORD.into()));
     assert_eq!(writes[0].expected, None);
@@ -252,6 +262,13 @@ fn dispatch_report_calls_no_dispatch_and_writes_nothing() {
     assert_eq!(report.plan.held, Some(Hold::ReportOnly));
     assert_eq!(report.timer, TimerOutcome::WouldStart);
     assert!(report.text().contains("--report"), "{}", report.text());
+    assert!(
+        report
+            .text()
+            .contains("build slot 1 (bongos-lane-build.yml): would start"),
+        "{}",
+        report.text()
+    );
 }
 
 #[test]
@@ -282,11 +299,14 @@ fn dispatch_without_a_matching_verify_starts_nothing() {
     assert_eq!(report.plan.held, Some(Hold::VerifyNotPassed));
     assert!(report.text().contains("changed since it was verified"));
     // Only the timer is started: the chain does not wait for a verify.
-    assert_eq!(dispatch_calls(&forge), [vec![
-        "owner/project".to_string(),
-        TIMER_WORKFLOW.to_string(),
-        "main".to_string()
-    ]]);
+    assert_eq!(
+        dispatch_calls(&forge),
+        [vec![
+            "owner/project".to_string(),
+            TIMER_WORKFLOW.to_string(),
+            "main".to_string()
+        ]]
+    );
 }
 
 #[test]
@@ -302,7 +322,11 @@ fn dispatch_a_failed_dispatch_is_recorded_and_the_rest_continue() {
     let slots: Vec<u32> = report.started.iter().map(|s| s.slot).collect();
     assert_eq!(slots, [2, 3]);
     assert_eq!(report.timer, TimerOutcome::Started);
-    assert!(report.text().contains("build slot 1 (bongos-lane-build.yml): failed: boom"));
+    assert!(
+        report
+            .text()
+            .contains("build slot 1 (bongos-lane-build.yml): failed: boom")
+    );
     // The failed start stays pending in the record: an over-count until the grace ends.
     assert_eq!(store.pass_record().unwrap().pending.len(), 3);
 }
@@ -495,7 +519,10 @@ fn dispatch_reads_listed_hosted_records_and_starts_a_firing_with_its_input() {
     let forge = forge();
     let mut store = verified_store(&forge, &["build"]);
     store.listed = vec!["firing-f1".into(), PASS_RECORD.into()];
-    store.put(RecordKey::Hosted("firing-f1".into()), "trigger = \"nightly\"\n");
+    store.put(
+        RecordKey::Hosted("firing-f1".into()),
+        "trigger = \"nightly\"\n",
+    );
     let mut settings = settings(&[("build", 1)], true);
     settings.trigger_kind = Some("build".into());
     let opts = options(settings, &["build"]);

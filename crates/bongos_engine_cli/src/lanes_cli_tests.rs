@@ -1907,7 +1907,8 @@ fn the_projects_include_the_engines_started_from_a_checkout() {
                 name: "checkout".into(),
                 folder: "/runner/checkout".into(),
                 state: "/cache/aaaaaaaaaaaa/state".into(),
-                checkout: None,
+                // Its checkout, so a later command reads the runner settings from it.
+                checkout: Some("/runner/checkout".into()),
             },
         ]
     );
@@ -2144,10 +2145,10 @@ fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
 #[test]
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
-    // `job` is a process mode of its own: it starts the host (see below).
+    // `job` and `dispatch` are process modes of their own: they start the host (see below).
     let verbs: Vec<&str> = GITHUB_VERBS
         .into_iter()
-        .filter(|verb| *verb != "job")
+        .filter(|verb| !matches!(*verb, "job" | "dispatch"))
         .collect();
     for verb in &verbs {
         let outcome = fake.run(&format!("github {verb}"));
@@ -2178,6 +2179,45 @@ fn github_requirements_and_status_go_to_the_writer_as_the_github_command() {
     assert_eq!(payload["json"], true);
     assert_eq!(extension_of(&sent[1]).1["verb"], "status");
     assert_eq!(extension_of(&sent[2]).1["verb"], "prepare");
+}
+
+#[test]
+fn github_dispatch_sends_one_pass_to_a_live_writer_and_leaves_it_running() {
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github dispatch --report").code, EXIT_DONE);
+    assert_eq!(fake.run("github dispatch").code, EXIT_DONE);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "dispatch");
+    assert_eq!(payload["report"], true);
+    assert_eq!(extension_of(&sent[1]).1["report"], false);
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_dispatch_with_no_writer_starts_a_host_for_the_pass() {
+    let fake = Fake::new();
+    fake.run("github dispatch");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github dispatch hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_dispatch_refuses_an_unknown_argument_and_starts_nothing() {
+    let fake = Fake::new();
+    let outcome = fake.run("github dispatch --now");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--report"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
 
 #[test]
