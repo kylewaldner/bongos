@@ -93,7 +93,12 @@ impl Fixture {
     fn set_remote(&self, branch: &str, sha: &str) {
         git(
             &self.seed,
-            &["push", "-q", "origin", &format!("+{sha}:refs/heads/{branch}")],
+            &[
+                "push",
+                "-q",
+                "origin",
+                &format!("+{sha}:refs/heads/{branch}"),
+            ],
         );
     }
 
@@ -127,10 +132,7 @@ impl Fixture {
         use std::os::unix::fs::PermissionsExt as _;
         let attempts = self.base.join("attempts");
         let hook = self.remote.join("hooks").join("pre-receive");
-        let script = format!(
-            "#!/bin/sh\necho x >> '{}'\n{body}\n",
-            attempts.display()
-        );
+        let script = format!("#!/bin/sh\necho x >> '{}'\n{body}\n", attempts.display());
         std::fs::write(&hook, script).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         attempts
@@ -200,8 +202,7 @@ fn a_stacked_task_is_cut_from_its_fetched_parent() {
     let parent = fixture.commit_on(&fixture.first, "parent work");
     fixture.set_remote("p1", &parent);
 
-    let cut =
-        smol::block_on(prepare_start(&fixture.target(), "t1", "main", Some("p1"))).unwrap();
+    let cut = smol::block_on(prepare_start(&fixture.target(), "t1", "main", Some("p1"))).unwrap();
 
     assert_eq!(
         cut,
@@ -209,7 +210,10 @@ fn a_stacked_task_is_cut_from_its_fetched_parent() {
             sha: Some(parent.clone())
         }
     );
-    assert_eq!(tip(&fixture.checkout, "refs/remotes/origin/p1"), Some(parent));
+    assert_eq!(
+        tip(&fixture.checkout, "refs/remotes/origin/p1"),
+        Some(parent)
+    );
 }
 
 #[test]
@@ -276,7 +280,10 @@ fn diverged_branches_refuse_the_start_and_both_tips_survive() {
 fn a_failed_fetch_refuses_the_start_as_an_environment_wait() {
     let fixture = Fixture::new();
     let missing = format!("file://{}", fixture.base.join("missing.git").display());
-    git(&fixture.checkout, &["remote", "set-url", "origin", &missing]);
+    git(
+        &fixture.checkout,
+        &["remote", "set-url", "origin", &missing],
+    );
 
     let error = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap_err();
 
@@ -458,10 +465,16 @@ fn the_token_goes_to_the_helper_and_never_shows() {
         target.redact("remote said s3cret-value"),
         "remote said <redacted>"
     );
-    assert!(target.helper.as_deref().is_some_and(|helper| helper
-        .contains("--git-credential")
-        && helper.contains("APP_TOKEN")));
+    assert!(
+        target.helper.as_deref().is_some_and(
+            |helper| helper.contains("--git-credential") && helper.contains("APP_TOKEN")
+        )
+    );
 
-    let unset = target_with(&declared, &|_| None, Some(Path::new("/opt/bongos/headless")));
+    let unset = target_with(
+        &declared,
+        &|_| None,
+        Some(Path::new("/opt/bongos/headless")),
+    );
     assert!(unset.token.is_none() && unset.helper.is_none());
 }

@@ -1101,7 +1101,8 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             .unwrap_or_default();
         // A synced branch that is already here is continued.
         let continued = synced == Some(Cut::Local) && place.is_empty();
-        if !continued && (!matches!(request.branch, Branch::PullRequest { .. }) || !place.is_empty())
+        if !continued
+            && (!matches!(request.branch, Branch::PullRequest { .. }) || !place.is_empty())
         {
             bail!("The branch {branch} already exists{place}; nothing was created");
         }
@@ -1551,9 +1552,13 @@ async fn cut_point(
 ) -> Option<String> {
     let tip = resolve_sha(repository, base).await?;
     let git_binary = git_binary?;
-    run_git(git_binary, repository_path, &["merge-base", &tip, branch_ref])
-        .await
-        .log_err()
+    run_git(
+        git_binary,
+        repository_path,
+        &["merge-base", &tip, branch_ref],
+    )
+    .await
+    .log_err()
 }
 
 /// The default branch git found, else `main`.

@@ -988,11 +988,10 @@ impl Dispatcher {
     /// `github_lanes.enabled` on, the branch of the job's task in a repository with a URL
     /// ([`branch_sync::task_target`]). `None` otherwise, and nothing is read then.
     fn branch_to_push(&self, run: &str, cx: &App) -> Option<GiveBack> {
-        let remote = self
-            .parts()
-            .host
-            .authority()
-            .is_some_and(|authority| matches!(authority.system.shared(), SharedWrites::Remote(_)));
+        let remote =
+            self.parts().host.authority().is_some_and(|authority| {
+                matches!(authority.system.shared(), SharedWrites::Remote(_))
+            });
         if !remote || !branch_sync::enabled(cx) {
             return None;
         }
@@ -1044,7 +1043,9 @@ impl Dispatcher {
                 match pushed {
                     Ok(_) => log::info!("lanes: {lane} gave back {branch} of {task}"),
                     Err(error) => {
-                        log::error!("lanes: {lane} could not give back {branch} of {task}: {error}");
+                        log::error!(
+                            "lanes: {lane} could not give back {branch} of {task}: {error}"
+                        );
                         let now = this.parts().host.now();
                         let event = format!("push of {branch} failed: {error}");
                         if let Err(error) = this
