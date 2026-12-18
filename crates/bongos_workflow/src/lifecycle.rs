@@ -999,7 +999,19 @@ impl RunEntry {
                     missing: false,
                 })
                 .collect(),
-            setup: self.setup.clone(),
+            setup: RunSetup {
+                gate: Some(crate::gate_policy::GateFacts {
+                    workflow: self.record.workflow.clone(),
+                    layer: self.record.layer.clone(),
+                    definition_hash: self
+                        .record
+                        .current_attempt()
+                        .map(|attempt| attempt.definition_hash.clone())
+                        .unwrap_or_default(),
+                    repository: self.setup.repositories.first().cloned(),
+                }),
+                ..self.setup.clone()
+            },
         }
     }
 }
@@ -1065,6 +1077,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             .map(bongos_graph_model::repos::task_repositories)
             .unwrap_or_default(),
         repos: record.repos.clone(),
+        gate: None,
     }
 }
 
@@ -5188,7 +5201,10 @@ pub fn prompt_with_revision(state: &RunState, key: &NodeKey, base: &str) -> Stri
         .iter()
         .rev()
         .find(|gate| &gate.key == key);
-    match last_gate.and_then(|gate| gate.comment.as_deref()) {
+    match last_gate
+        .filter(|gate| gate.revises())
+        .and_then(|gate| gate.comment.as_deref())
+    {
         Some(comment) => {
             let previous = state
                 .finished

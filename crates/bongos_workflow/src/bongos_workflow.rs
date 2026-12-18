@@ -22,6 +22,7 @@ mod dispatch_agent;
 mod dispatch_program;
 pub mod engine;
 pub mod env_waits;
+pub mod gate_policy;
 pub mod gates;
 pub mod graph_edits;
 pub mod landing;
@@ -168,6 +169,8 @@ mod drain_tests;
 mod env_waits_tests;
 #[cfg(test)]
 mod extra_policy_tests;
+#[cfg(test)]
+mod gate_policy_tests;
 #[cfg(test)]
 mod graph_edits_tests;
 #[cfg(test)]
