@@ -1,6 +1,6 @@
 //! The command line of the lanes: `bongos lanes ...`, `bongos run` and `bongos host ...`, and the
 //! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool`,
-//! `bongos profile`, `bongos wait`, `bongos decision` and `bongos ledger`.
+//! `bongos profile`, `bongos wait`, `bongos decision`, `bongos ledger` and `bongos github`.
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
@@ -29,8 +29,9 @@ use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 10] = [
+pub const WORDS: [&str; 11] = [
     "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
+    "github",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -41,6 +42,9 @@ pub const LANES_OFF: &str = "lanes are off (lanes.enabled); open the project in 
 
 /// The text of the refusal when `pools.enabled` is off.
 pub const POOLS_OFF: &str = "pools are off (pools.enabled)";
+
+/// The text of the refusal when `github_lanes.enabled` is off.
+pub const GITHUB_OFF: &str = "GitHub-hosted lanes are off (github_lanes.enabled)";
 
 /// The text of the refusal when `work.enabled` is off.
 pub const WORK_OFF: &str = "work is off (work.enabled)";
@@ -149,6 +153,75 @@ enum Word {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// GitHub-hosted lanes: what they need, their switches and caps, and their jobs.
+    Github {
+        #[command(subcommand)]
+        verb: GithubWord,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum GithubWord {
+    /// What the hosted lanes need on GitHub and whether each is there.
+    Requirements {
+        #[arg(long)]
+        json: bool,
+    },
+    /// The switches and caps of the hosted settings.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a hosted job by dispatching its workflow.
+    Dispatch {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run the hosted job this process is in.
+    Job {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// End the hosted job this process is in.
+    Finish {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Clone the repositories and set the credentials a hosted job needs.
+    Prepare,
+    /// Verify a hosted job's setup.
+    VerifyJob {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+impl GithubWord {
+    /// The verb as typed, and the arguments after it as the read mode of the word takes them.
+    fn mode_args(&self) -> Vec<String> {
+        let (verb, rest): (&str, Vec<String>) = match self {
+            GithubWord::Requirements { json } | GithubWord::Status { json } => {
+                let verb = if matches!(self, GithubWord::Requirements { .. }) {
+                    "requirements"
+                } else {
+                    "status"
+                };
+                (
+                    verb,
+                    json.then(|| "--json".to_string()).into_iter().collect(),
+                )
+            }
+            GithubWord::Dispatch { args } => ("dispatch", args.clone()),
+            GithubWord::Job { args } => ("job", args.clone()),
+            GithubWord::Finish { args } => ("finish", args.clone()),
+            GithubWord::Prepare => ("prepare", Vec::new()),
+            GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
+        };
+        std::iter::once("github".to_string())
+            .chain(std::iter::once(verb.to_string()))
+            .chain(rest)
+            .collect()
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -445,6 +518,10 @@ pub trait Env {
     fn work_enabled(&self) -> bool;
     /// `project_repository.enabled` of the user settings.
     fn project_repository_enabled(&self) -> bool;
+    /// `github_lanes.enabled` of the user settings; off unless the settings turn it on.
+    fn github_lanes_enabled(&self) -> bool {
+        false
+    }
     /// The time now as RFC 3339 text; the one clock of the commands.
     fn now(&self) -> String;
     /// Appends `line` (one JSON document, no newline) to [`MISSES_FILE`] in the state folder.
@@ -560,6 +637,9 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
 
 /// The text naming the first setting the word needs that is off.
 fn setting_off(word: &Word, env: &dyn Env) -> Option<&'static str> {
+    if matches!(word, Word::Github { .. }) && !env.github_lanes_enabled() {
+        return Some(GITHUB_OFF);
+    }
     if matches!(word, Word::Profile { .. }) {
         return if !env.work_enabled() {
             Some(WORK_OFF)
@@ -858,6 +938,35 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
+        // `dispatch`, `job`, `finish` and `verify-job` start or attach to the host themselves;
+        // until they are built they answer through the same read mode as the others, which asks
+        // the project's authority first. `requirements`, `status` and `prepare` are the host
+        // commands of the word: the writer serves them when there is one.
+        Word::Github { verb } => {
+            let args = verb.mode_args();
+            match verb {
+                GithubWord::Requirements { json } | GithubWord::Status { json } => {
+                    let name = if matches!(verb, GithubWord::Requirements { .. }) {
+                        "requirements"
+                    } else {
+                        "status"
+                    };
+                    let mut command = extension("github", name, json!({ "json": json }));
+                    if let Command::Extension { no_writer, .. } = &mut command {
+                        *no_writer = NoWriter::Read(args);
+                    }
+                    command
+                }
+                GithubWord::Prepare => {
+                    let mut command = extension("github", "prepare", json!({}));
+                    if let Command::Extension { no_writer, .. } = &mut command {
+                        *no_writer = NoWriter::Read(args);
+                    }
+                    command
+                }
+                _ => Command::Read(args),
+            }
+        }
         Word::Wait {
             verb: WaitWord::Probe { run, lane, trigger },
         } => {
@@ -1820,6 +1929,12 @@ pub(crate) mod real {
 
         fn work_enabled(&self) -> bool {
             user_settings()["work"]["enabled"].as_bool().unwrap_or(true)
+        }
+
+        fn github_lanes_enabled(&self) -> bool {
+            user_settings()["github_lanes"]["enabled"]
+                .as_bool()
+                .unwrap_or(false)
         }
 
         fn project_repository_enabled(&self) -> bool {
