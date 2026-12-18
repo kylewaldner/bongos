@@ -3,8 +3,8 @@ use bongos_hosted_model::plan::fixtures::host_is_project;
 use bongos_hosted_model::requirements::{Kind, Presence};
 
 use crate::github_words::{
-    AUTHORITY_REFUSAL, ENVIRONMENT_NOTE, Loaded, NOT_AVAILABLE_YET, VERBS, answer,
-    requirements_list,
+    AUTHORITY_REFUSAL, ENVIRONMENT_NOTE, HOST_ONLY, JOB_PROCESS, Loaded, NOT_AVAILABLE_YET, VERBS,
+    answer, requirements_list,
 };
 use crate::requirements::PresenceOptions;
 
@@ -54,11 +54,23 @@ fn the_refusal_text_is_the_one_the_command_line_promises() {
 #[test]
 fn the_verbs_that_are_not_built_yet_say_so_under_github_authority() {
     let forge = FakeForge::new();
-    for verb in ["dispatch", "job", "finish", "prepare", "verify-job"] {
+    for verb in ["dispatch", "finish", "verify-job"] {
         let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
         assert_eq!(refusal.code, 1, "{verb}");
         assert!(refusal.message.contains(NOT_AVAILABLE_YET), "{verb}");
     }
+}
+
+#[test]
+fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
+    let forge = FakeForge::new();
+    for verb in ["prepare", "give-back", "preflight"] {
+        let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+        assert_eq!(refusal.code, 1, "{verb}");
+        assert_eq!(refusal.message, format!("github {verb} {HOST_ONLY}"));
+    }
+    let refusal = answer("job", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.message, format!("github job {JOB_PROCESS}"));
 }
 
 #[test]

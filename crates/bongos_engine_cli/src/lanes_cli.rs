@@ -25,8 +25,12 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR, STATE_DIR};
 use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
+
+#[path = "github_job.rs"]
+mod github_job;
 
 /// The first words that make `bongos` run this module instead of opening paths.
 pub const WORDS: [&str; 11] = [
@@ -177,10 +181,12 @@ enum GithubWord {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run the hosted job this process is in.
+    /// Run one hosted job of a lane kind in the foreground: start the engine host of the
+    /// checkout, prepare it, run its lane until it is at rest, stop the host.
     Job {
-        #[arg(num_args = 0.., allow_hyphen_values = true)]
-        args: Vec<String>,
+        /// The hosted lane kind; the job runs its lane `<kind>-1`.
+        #[arg(long)]
+        kind: Option<String>,
     },
     /// End the hosted job this process is in.
     Finish {
@@ -212,7 +218,12 @@ impl GithubWord {
                 )
             }
             GithubWord::Dispatch { args } => ("dispatch", args.clone()),
-            GithubWord::Job { args } => ("job", args.clone()),
+            GithubWord::Job { kind } => (
+                "job",
+                kind.iter()
+                    .flat_map(|kind| ["--kind".to_string(), kind.clone()])
+                    .collect(),
+            ),
             GithubWord::Finish { args } => ("finish", args.clone()),
             GithubWord::Prepare => ("prepare", Vec::new()),
             GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
@@ -522,6 +533,14 @@ pub trait Env {
     fn github_lanes_enabled(&self) -> bool {
         false
     }
+    /// Under a runner label, the user settings of the checkout `project`'s engine: the
+    /// `[runner.settings]` of the profile on its `main` whose `[runner] labels` holds the label
+    /// (see [`runner_settings_of`]). They stand in for the machine's settings file, as they do for
+    /// the engine host. `None` elsewhere, or when no single profile lists the label.
+    fn runner_settings(&self, project: &ProjectRef) -> Option<Value> {
+        let _ = project;
+        None
+    }
     /// The time now as RFC 3339 text; the one clock of the commands.
     fn now(&self) -> String;
     /// Appends `line` (one JSON document, no newline) to [`MISSES_FILE`] in the state folder.
@@ -619,10 +638,15 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word)) {
         return Outcome::fail(EXIT_USAGE, text);
     }
-    if let Some(text) = setting_off(&parsed.word, env) {
+    let project = select_project(parsed.project.as_deref(), env);
+    let runner = project
+        .as_ref()
+        .ok()
+        .and_then(|project| env.runner_settings(project));
+    if let Some(text) = setting_off(&parsed.word, env, runner.as_ref()) {
         return Outcome::fail(EXIT_REFUSED, text);
     }
-    let project = match select_project(parsed.project.as_deref(), env) {
+    let project = match project {
         Ok(project) => project,
         Err(text) => {
             return match scheduled_firing(&parsed.word) {
@@ -631,32 +655,69 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             };
         }
     };
+    if let Word::Github {
+        verb: GithubWord::Job { kind },
+    } = &parsed.word
+    {
+        return match kind {
+            Some(kind) => github_job::run(&project, kind, env),
+            None => Outcome::fail(EXIT_USAGE, "github job needs --kind <hosted lane kind>"),
+        };
+    }
     let command = command_of(&parsed.word);
     run_command(&project, command, env)
 }
 
-/// The text naming the first setting the word needs that is off.
-fn setting_off(word: &Word, env: &dyn Env) -> Option<&'static str> {
-    if matches!(word, Word::Github { .. }) && !env.github_lanes_enabled() {
+/// The text naming the first setting the word needs that is off. `runner` is the settings of a
+/// runner engine ([`Env::runner_settings`]): when given they are read instead of the machine's,
+/// with the same defaults.
+fn setting_off(word: &Word, env: &dyn Env, runner: Option<&Value>) -> Option<&'static str> {
+    let on = |section: &str, default: bool, machine: &dyn Fn() -> bool| match runner {
+        Some(settings) => settings[section]["enabled"].as_bool().unwrap_or(default),
+        None => machine(),
+    };
+    if matches!(word, Word::Github { .. })
+        && !on("github_lanes", false, &|| env.github_lanes_enabled())
+    {
         return Some(GITHUB_OFF);
     }
     if matches!(word, Word::Profile { .. }) {
-        return if !env.work_enabled() {
+        return if !on("work", true, &|| env.work_enabled()) {
             Some(WORK_OFF)
-        } else if !env.project_repository_enabled() {
+        } else if !on("project_repository", true, &|| {
+            env.project_repository_enabled()
+        }) {
             Some(PROJECT_REPOSITORY_OFF)
         } else {
             None
         };
     }
-    if !env.lanes_enabled() {
+    if !on("lanes", true, &|| env.lanes_enabled()) {
         return Some(LANES_OFF);
     }
     let needs_pools = matches!(
         word,
         Word::Trigger { .. } | Word::Queue { .. } | Word::Pool { .. }
     );
-    (needs_pools && !env.pools_enabled()).then_some(POOLS_OFF)
+    (needs_pools && !on("pools", true, &|| env.pools_enabled())).then_some(POOLS_OFF)
+}
+
+/// The `[runner.settings]` of the one profile among `profiles` (folder name and text of each
+/// `profile.toml` on `main`) whose `[runner] labels` holds `label`, as JSON user settings, as the
+/// engine host selects it. `None` when no profile or several list the label (the engine host
+/// refuses to start then, and says why). A profile that does not parse lists no label.
+pub fn runner_settings_of(label: &str, profiles: &[(String, String)]) -> Option<Value> {
+    let mut matching = profiles.iter().filter_map(|(name, text)| {
+        let file = format!("{DEFINITIONS_DIR}/{PROFILES_DIR}/{name}/profile.toml");
+        bongos_project_profile_model::parse_profile(&file, text)
+            .ok()
+            .filter(|profile| profile.runner.labels.iter().any(|known| known == label))
+    });
+    let profile = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    serde_json::to_value(&profile.runner.settings).ok()
 }
 
 /// The name of the trigger a timer fires, for a scheduled word.
@@ -938,10 +999,11 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
-        // `dispatch`, `job`, `finish` and `verify-job` start or attach to the host themselves;
-        // until they are built they answer through the same read mode as the others, which asks
-        // the project's authority first. `requirements`, `status` and `prepare` are the host
-        // commands of the word: the writer serves them when there is one.
+        // `job` is a process mode of its own (`github_job`), taken before this. `dispatch`,
+        // `finish` and `verify-job` start or attach to the host themselves; until they are built
+        // they answer through the same read mode as the others, which asks the project's
+        // authority first. `requirements`, `status` and `prepare` are the host commands of the
+        // word: the writer serves them when there is one.
         Word::Github { verb } => {
             let args = verb.mode_args();
             match verb {
@@ -1100,7 +1162,8 @@ fn registered_match(named: &str, projects: &[ProjectRef], env: &dyn Env) -> bool
     })
 }
 
-/// The project of the checkout `info`: its state is the checkout's cache directory.
+/// The project of the checkout `info`: its state is the `state` folder of the checkout's cache
+/// directory.
 fn checkout_project(info: &CheckoutInfo, env: &dyn Env) -> ProjectRef {
     ProjectRef {
         id: info.id.clone(),
@@ -1109,7 +1172,9 @@ fn checkout_project(info: &CheckoutInfo, env: &dyn Env) -> ProjectRef {
             |name| name.to_string_lossy().into_owned(),
         ),
         folder: info.path.clone(),
-        state: crate::checkout_cache_dir(&env.state_dir(), &info.path),
+        // The engine of a checkout keeps its state (and its `host.json`) in the cache's `state`
+        // folder, as the cache's record of locations says.
+        state: crate::checkout_cache_dir(&env.state_dir(), &info.path).join(STATE_DIR),
         checkout: Some(info.path.clone()),
     }
 }
@@ -1757,6 +1822,9 @@ pub(crate) mod real {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
+    use bongos_hosted_model::generate::RUNNER_LABEL_ENV;
+    use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR};
+
     use super::{
         CheckoutInfo, Env, MOVING_REFUSAL, ProjectRef, ReadOutput, RequestError, Session,
         StartFailure, WriterInfo,
@@ -1943,6 +2011,14 @@ pub(crate) mod real {
                 .unwrap_or(true)
         }
 
+        fn runner_settings(&self, project: &ProjectRef) -> Option<Value> {
+            let label = std::env::var(RUNNER_LABEL_ENV)
+                .ok()
+                .filter(|label| !label.trim().is_empty())?;
+            let checkout = project.checkout.as_deref()?;
+            super::runner_settings_of(&label, &main_profile_files(checkout))
+        }
+
         fn now(&self) -> String {
             chrono::Utc::now().to_rfc3339()
         }
@@ -2039,6 +2115,38 @@ pub(crate) mod real {
             None => args.push((&project.id).into()),
         }
         args
+    }
+
+    /// The folder name and text of each `profile.toml` of `definitions/profiles` on the `main` of
+    /// `checkout`, read with git; none when git cannot list the folder.
+    #[allow(clippy::disallowed_methods)]
+    fn main_profile_files(checkout: &Path) -> Vec<(String, String)> {
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(checkout)
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let tree = format!("main:{DEFINITIONS_DIR}/{PROFILES_DIR}");
+        let Some(listing) = git(&["ls-tree", "-r", "--name-only", &tree]) else {
+            return Vec::new();
+        };
+        listing
+            .lines()
+            .filter_map(|line| {
+                let (folder, file) = line.trim().split_once('/')?;
+                if file != "profile.toml" {
+                    return None;
+                }
+                let text = git(&["show", &format!("{tree}/{folder}/{file}")])?;
+                Some((folder.to_string(), text))
+            })
+            .collect()
     }
 
     /// The checkout at `dir`: its real path and the project id in `definitions/project.toml` on

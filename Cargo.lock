@@ -2646,6 +2646,10 @@ dependencies = [
 name = "bongos_engine_cli"
 version = "0.1.0"
 dependencies = [
+ "bongos_hosted",
+ "bongos_hosted_model",
+ "bongos_project_profile_model",
+ "bongos_project_repo_model",
  "bongos_version",
  "chrono",
  "clap",
@@ -3106,6 +3110,7 @@ dependencies = [
  "bongos_hosted",
  "bongos_hosted_model",
  "bongos_lanes_model",
+ "bongos_project_profile_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_wait_graph",
@@ -3120,6 +3125,7 @@ dependencies = [
  "gpui",
  "log",
  "parking_lot",
+ "paths",
  "release_channel",
  "semver",
  "serde",

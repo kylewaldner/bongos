@@ -28,6 +28,8 @@ struct Fake {
     work: bool,
     repository: bool,
     github: bool,
+    /// The settings of a runner engine, read instead of the machine's when set.
+    runner: Option<Value>,
     misses: RefCell<Vec<String>>,
     projects: Vec<ProjectRef>,
     cwd: PathBuf,
@@ -75,6 +77,7 @@ impl Fake {
             work: true,
             repository: true,
             github: true,
+            runner: None,
             misses: RefCell::new(Vec::new()),
             projects: vec![project("p1", "/work/one")],
             cwd: PathBuf::from("/elsewhere"),
@@ -192,6 +195,10 @@ impl Env for Fake {
 
     fn github_lanes_enabled(&self) -> bool {
         self.github
+    }
+
+    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+        self.runner.clone()
     }
 
     fn now(&self) -> String {
@@ -1979,13 +1986,14 @@ fn a_checkout_project_keeps_its_state_in_the_checkout_cache() {
 
     assert_eq!(
         project.state,
-        crate::checkout_cache_dir(Path::new("/state"), Path::new("/code/app"))
+        crate::checkout_cache_dir(Path::new("/state"), Path::new("/code/app")).join("state")
     );
     assert_eq!(
         project.state,
         Path::new("/state")
             .join("engine-checkouts")
             .join(crate::project_hex("/code/app"))
+            .join("state")
     );
 }
 
@@ -2073,15 +2081,81 @@ fn the_github_word_is_refused_while_its_setting_is_off() {
 }
 
 #[test]
+fn a_runner_engine_reads_its_settings_from_the_runner_settings_not_the_machine() {
+    // The machine's settings file turns hosted lanes off; the profile's runner settings turn them
+    // on, and they win.
+    let mut fake = Fake::new();
+    fake.github = false;
+    fake.runner = Some(json!({ "github_lanes": { "enabled": true } }));
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
+
+    // The other way round: runner settings that do not turn them on leave them off (their
+    // default), whatever the machine says.
+    let mut fake = Fake::new();
+    fake.runner = Some(json!({ "lanes": { "reevaluate_interval": 2 } }));
+    let outcome = fake.run("github status");
+    assert_eq!(outcome.code, EXIT_REFUSED);
+    assert_eq!(outcome.stderr, format!("{GITHUB_OFF}\n"));
+    // A section they do not name keeps its default: lanes are on.
+    assert_eq!(fake.run("lanes status").code, EXIT_DONE);
+
+    // A section they turn off is off, though the machine has it on.
+    fake.runner = Some(json!({ "lanes": { "enabled": false } }));
+    let outcome = fake.run("lanes status");
+    assert_eq!(outcome.code, EXIT_REFUSED);
+    assert_eq!(outcome.stderr, format!("{LANES_OFF}\n"));
+}
+
+#[test]
+fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
+    let profile = |name: &str, labels: &str, settings: &str| {
+        (
+            name.to_string(),
+            format!("schema = 1\nname = \"{name}\"\n\n[runner]\nlabels = [{labels}]\n{settings}"),
+        )
+    };
+    let runner = profile(
+        "runner",
+        "\"gh-linux\"",
+        "\n[runner.settings.github_lanes]\nenabled = true\n\n[runner.settings.lanes]\nreevaluate_interval = 2\n",
+    );
+    let desk = profile("desk", "\"mac\"", "");
+    let broken = (
+        "broken".to_string(),
+        "schema = 1\nname = \"x\"\nspeed = 3\n[runner]\nlabels = [\"gh-linux\"]\n".to_string(),
+    );
+
+    assert_eq!(
+        runner_settings_of("gh-linux", &[desk.clone(), runner.clone(), broken]),
+        Some(json!({ "github_lanes": { "enabled": true }, "lanes": { "reevaluate_interval": 2 } }))
+    );
+    // A label with no settings table: empty settings, every section at its default.
+    assert_eq!(
+        runner_settings_of("mac", &[desk.clone(), runner.clone()]),
+        Some(json!({}))
+    );
+    // No profile, or several, list the label: none.
+    assert_eq!(runner_settings_of("other", &[desk, runner.clone()]), None);
+    let twin = profile("twin", "\"gh-linux\"", "");
+    assert_eq!(runner_settings_of("gh-linux", &[runner, twin]), None);
+    assert_eq!(runner_settings_of("gh-linux", &[]), None);
+}
+
+#[test]
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
-    for verb in GITHUB_VERBS {
+    // `job` is a process mode of its own: it starts the host (see below).
+    let verbs: Vec<&str> = GITHUB_VERBS
+        .into_iter()
+        .filter(|verb| *verb != "job")
+        .collect();
+    for verb in &verbs {
         let outcome = fake.run(&format!("github {verb}"));
         assert_eq!(outcome.code, EXIT_DONE, "{verb}");
     }
     assert_eq!(
         fake.log(),
-        GITHUB_VERBS
+        verbs
             .iter()
             .map(|verb| format!("read_mode p1 github {verb}"))
             .collect::<Vec<_>>()
@@ -2104,4 +2178,13 @@ fn github_requirements_and_status_go_to_the_writer_as_the_github_command() {
     assert_eq!(payload["json"], true);
     assert_eq!(extension_of(&sent[1]).1["verb"], "status");
     assert_eq!(extension_of(&sent[2]).1["verb"], "prepare");
+}
+
+#[test]
+fn github_job_needs_a_kind_and_starts_nothing_without_one() {
+    let fake = Fake::new();
+    let outcome = fake.run("github job");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--kind"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
