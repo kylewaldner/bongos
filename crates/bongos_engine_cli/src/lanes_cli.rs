@@ -189,6 +189,10 @@ enum GithubWord {
         /// The hosted lane kind; the job runs its lane `<kind>-1`.
         #[arg(long)]
         kind: Option<String>,
+        /// The firing a scheduled trigger's workflow run carries (the generated workflow passes
+        /// it when its `FIRING` input is set); the dispatcher's record names it.
+        #[arg(long)]
+        firing: Option<String>,
     },
     /// End the hosted job this process is in.
     Finish {
@@ -220,10 +224,15 @@ impl GithubWord {
                 )
             }
             GithubWord::Dispatch { args } => ("dispatch", args.clone()),
-            GithubWord::Job { kind } => (
+            GithubWord::Job { kind, firing } => (
                 "job",
                 kind.iter()
                     .flat_map(|kind| ["--kind".to_string(), kind.clone()])
+                    .chain(
+                        firing
+                            .iter()
+                            .flat_map(|firing| ["--firing".to_string(), firing.clone()]),
+                    )
                     .collect(),
             ),
             GithubWord::Finish { args } => ("finish", args.clone()),
@@ -664,7 +673,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         }
     };
     if let Word::Github {
-        verb: GithubWord::Job { kind },
+        verb: GithubWord::Job { kind, .. },
     } = &parsed.word
     {
         return match kind {
