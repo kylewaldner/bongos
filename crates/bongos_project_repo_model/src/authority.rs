@@ -298,7 +298,16 @@ impl EngineId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether this is a GitHub-hosted runner's engine (its id starts with
+    /// [`HOSTED_ENGINE_PREFIX`]) rather than a person's machine.
+    pub fn is_hosted(&self) -> bool {
+        self.0.starts_with(HOSTED_ENGINE_PREFIX)
+    }
 }
+
+/// The start of every GitHub-hosted runner's engine id.
+pub const HOSTED_ENGINE_PREFIX: &str = "hosted-";
 
 impl TryFrom<String> for EngineId {
     type Error = SegmentError;
@@ -324,7 +333,10 @@ impl fmt::Display for EngineId {
 pub enum RecordKey {
     Meta,
     Task(String),
-    Lane { engine: EngineId, lane: String },
+    Lane {
+        engine: EngineId,
+        lane: String,
+    },
     Queue(String),
     Pool(String),
     Trigger(String),
@@ -332,11 +344,35 @@ pub enum RecordKey {
     Inbox(String),
     Handoff(u64),
     Lock(String),
+    /// A record of the GitHub-hosted lanes (such as `pass`, `verify`, `pause`,
+    /// `cancel-<run id>` or `firing-<id>`).
+    Hosted(String),
+}
+
+/// A kind of record, for listing the records of one kind that exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecordKind {
+    /// The records of [`RecordKey::Hosted`].
+    Hosted,
+}
+
+impl RecordKind {
+    /// Whether `key` is a record of this kind.
+    pub fn includes(self, key: &RecordKey) -> bool {
+        match self {
+            RecordKind::Hosted => matches!(key, RecordKey::Hosted(_)),
+        }
+    }
+
+    /// The prefix every ref of a record of this kind starts with.
+    pub fn ref_prefix(self) -> String {
+        refs::kind_prefix(self)
+    }
 }
 
 /// The only place the ref strings appear.
 pub mod refs {
-    use super::{EngineId, RecordKey, STATE_SCHEMA, validate_segment};
+    use super::{EngineId, RecordKey, RecordKind, STATE_SCHEMA, validate_segment};
 
     /// Everything bongos keeps on the remote lives under this prefix.
     pub const PREFIX: &str = "refs/bongos/";
@@ -362,6 +398,14 @@ pub mod refs {
             RecordKey::Inbox(id) => format!("{state}inbox/{id}"),
             RecordKey::Handoff(n) => format!("{state}handoff/{n}"),
             RecordKey::Lock(name) => format!("{PREFIX}locks/{name}"),
+            RecordKey::Hosted(name) => format!("{state}hosted/{name}"),
+        }
+    }
+
+    pub(super) fn kind_prefix(kind: RecordKind) -> String {
+        let state = state_prefix();
+        match kind {
+            RecordKind::Hosted => format!("{state}hosted/"),
         }
     }
 
@@ -380,6 +424,7 @@ pub mod refs {
             "pool" => RecordKey::Pool(segment(tail)?.to_string()),
             "trigger" => RecordKey::Trigger(segment(tail)?.to_string()),
             "inbox" => RecordKey::Inbox(segment(tail)?.to_string()),
+            "hosted" => RecordKey::Hosted(segment(tail)?.to_string()),
             "ledger" => RecordKey::Ledger(EngineId::new(tail).ok()?),
             "handoff" => {
                 let n: u64 = segment(tail)?.parse().ok()?;
@@ -414,7 +459,8 @@ impl RecordKey {
             | RecordKey::Pool(name)
             | RecordKey::Trigger(name)
             | RecordKey::Inbox(name)
-            | RecordKey::Lock(name) => validate_segment(name)?,
+            | RecordKey::Lock(name)
+            | RecordKey::Hosted(name) => validate_segment(name)?,
         }
         Ok(self)
     }
