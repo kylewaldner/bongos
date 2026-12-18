@@ -39,6 +39,7 @@ use bongos_project_repo::{
     CommitId, RepoEvent, RetryWaiter, SharedState, SharedWrites, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
+use bongos_work_engine::branch_sync::{self, SnapshotGate, SyncTarget};
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{
     Refusal, RunId, RunStatus, RunTree, StartRequest, WorkflowEngine, WorkflowEvent,
@@ -328,6 +329,34 @@ pub trait LanesHost {
     /// succeeded, failed or was cancelled, so the app's host takes one here only for a halted
     /// run, which the engine does not snapshot.
     fn snapshot_after_job(&self, _lane: &LaneId, _run: &str, _status: RunStatus, _cx: &mut App) {}
+
+    /// How long a running job waits between two work-in-progress snapshots of its run worktree,
+    /// when its task branch syncs with its remote: the project's hosted
+    /// `timing.push_interval_minutes`, at least a minute. By default the hosted settings' default.
+    fn snapshot_interval(&self, _cx: &mut App) -> Task<Duration> {
+        Task::ready(push_interval(
+            bongos_hosted_model::Timing::default().push_interval_minutes,
+        ))
+    }
+
+    /// Where the branch of `task` syncs, once the dispatcher knows task branches sync with their
+    /// remote: the target of the task's repository and the task's branch
+    /// ([`branch_sync::task_target`]). `None` for a task with no branch, or in a repository with
+    /// no URL.
+    fn task_sync_target(&self, task: &TaskId, cx: &App) -> Option<(SyncTarget, String)> {
+        branch_sync::task_target(&task.0, true, cx)
+    }
+
+    /// Called once the end of `lane`'s job gave the branch of `task` back: `pushed` is what the
+    /// push came to, its error's text on a failure (already written to the task's history).
+    fn branch_given_back(
+        &self,
+        _lane: &LaneId,
+        _task: &TaskId,
+        _pushed: Result<(), String>,
+        _cx: &mut App,
+    ) {
+    }
 
     /// The primary checkout of the project's repository `name`; with `None`, of its only
     /// repository. `None` when there is no such repository (or, with no name, not exactly one).
@@ -1203,6 +1232,9 @@ pub(crate) struct Inner {
     /// Remote claims whose release is in flight, or held back while the task branch is pushed at
     /// the job's end (see `dispatch_job`), so no release starts meanwhile.
     pub(crate) releasing: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// The timed work-in-progress snapshots of running jobs whose task branch syncs with its
+    /// remote, by run, each with the gate its job's end closes (see `dispatch_job`).
+    pub(crate) snapshots: RefCell<BTreeMap<String, (Task<()>, SnapshotGate)>>,
     /// The remote claims this engine holds, by task and lane, as far as it knows: added when a
     /// claim is won or found by a recovery, removed only once a release answered. Each pass
     /// releases those its lanes do not hold ([`crate::remote_claims::held_claims`]), so at rest
@@ -1257,6 +1289,12 @@ fn extension_task(assignment: &Assignment, lane: &LaneId) -> Option<TaskId> {
             AssignedWork::Extension { task, .. } => task.clone(),
             AssignedWork::Leaf { task, .. } => Some(task.clone()),
         })
+}
+
+/// The time between two work-in-progress snapshots for a `push_interval_minutes` of `minutes`;
+/// never under a minute.
+pub(crate) fn push_interval(minutes: u32) -> Duration {
+    Duration::from_secs(60 * u64::from(minutes.max(1)))
 }
 
 /// `host`'s time now in Unix seconds, `None` when its text cannot be read.
@@ -1339,6 +1377,7 @@ impl Dispatcher {
             passed_over: RefCell::new(BTreeMap::new()),
             recovered: RefCell::new(BTreeSet::new()),
             releasing: RefCell::new(BTreeSet::new()),
+            snapshots: RefCell::new(BTreeMap::new()),
             held: RefCell::new(BTreeSet::new()),
         }))
     }

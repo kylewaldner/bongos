@@ -31,6 +31,9 @@ use crate::test_support::{SINCE, tree, writer};
 
 const DISPATCHER_RUN: &str = "0190dispatcher";
 
+/// The time between two timed snapshots of a running job, in the tests.
+pub(crate) const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
+
 pub(crate) struct TestHost {
     project: String,
     writer: Arc<StateWriter>,
@@ -69,6 +72,14 @@ pub(crate) struct TestHost {
     pub(crate) on_graph: RefCell<Option<Box<dyn FnOnce(&StateWriter)>>>,
     /// What `now` answers instead of [`SINCE`], when a test moves the clock.
     pub(crate) now: RefCell<Option<String>>,
+    /// The trees every job's preparation runs it in.
+    pub(crate) job_trees: RefCell<Option<crate::JobTrees>>,
+    /// Where every task's branch syncs, when a test gives one.
+    pub(crate) sync_target: RefCell<Option<(bongos_work_engine::branch_sync::SyncTarget, String)>>,
+    /// Every task branch a job's end gave back: the lane, the task and what the push came to.
+    pub(crate) given_back: RefCell<Vec<(LaneId, TaskId, Result<(), String>)>>,
+    /// Told at each give-back.
+    pub(crate) given_back_waiters: RefCell<Vec<oneshot::Sender<()>>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -194,6 +205,33 @@ impl LanesHost for TestHost {
         Duration::from_secs(60)
     }
 
+    fn snapshot_interval(&self, _cx: &mut App) -> gpui::Task<Duration> {
+        gpui::Task::ready(SNAPSHOT_INTERVAL)
+    }
+
+    fn task_sync_target(
+        &self,
+        _task: &TaskId,
+        _cx: &App,
+    ) -> Option<(bongos_work_engine::branch_sync::SyncTarget, String)> {
+        self.sync_target.borrow().clone()
+    }
+
+    fn branch_given_back(
+        &self,
+        lane: &LaneId,
+        task: &TaskId,
+        pushed: Result<(), String>,
+        _cx: &mut App,
+    ) {
+        self.given_back
+            .borrow_mut()
+            .push((lane.clone(), task.clone(), pushed));
+        for waiter in self.given_back_waiters.borrow_mut().drain(..) {
+            waiter.send(()).ok();
+        }
+    }
+
     fn prepare_job(
         &self,
         _lane: &LaneId,
@@ -206,6 +244,7 @@ impl LanesHost for TestHost {
         if !self.gated.get() {
             return gpui::Task::ready(Ok(JobSetup {
                 lane_trees: self.lane_trees.borrow().clone(),
+                trees: self.job_trees.borrow().clone(),
                 ..JobSetup::default()
             }));
         }
@@ -482,6 +521,10 @@ fn harness_of(
         no_graph: Cell::new(false),
         on_graph: RefCell::new(None),
         now: RefCell::new(None),
+        job_trees: RefCell::new(None),
+        sync_target: RefCell::new(None),
+        given_back: RefCell::new(Vec::new()),
+        given_back_waiters: RefCell::new(Vec::new()),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {
@@ -530,7 +573,7 @@ impl Harness {
     }
 
     /// The run id of the job of the lane that works on `task`.
-    fn run_of(&self, task: &str) -> String {
+    pub(crate) fn run_of(&self, task: &str) -> String {
         self.state()
             .lanes
             .values()

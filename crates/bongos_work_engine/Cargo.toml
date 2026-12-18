@@ -37,6 +37,7 @@ parking_lot.workspace = true
 paths.workspace = true
 serde_json.workspace = true
 settings.workspace = true
+tempfile.workspace = true
 util.workspace = true
 which.workspace = true
 
@@ -46,4 +47,3 @@ db = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 smol.workspace = true
-tempfile.workspace = true
