@@ -104,9 +104,11 @@ pub(crate) fn protected_changes(input: &ProtectedInput) -> CheckOutcome {
 /// One tree as the `hosted-protected` check reads it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HostedTree<'a> {
-    /// Every file of the tree, from the repository root, with what identifies its contents (the
-    /// blob id); two trees hold the same file when the path and the identity match.
-    pub(crate) files: BTreeMap<&'a str, &'a str>,
+    /// Every entry of the tree, from the repository root, with what identifies it: its mode, its
+    /// kind (`blob`, or `commit` for a submodule) and its object id. Two trees hold the same
+    /// entry when the path and all three match, so a mode-only change or a submodule at a
+    /// protected path is a change.
+    pub(crate) files: BTreeMap<&'a str, (&'a str, &'a str, &'a str)>,
     /// The texts of the files the check parses, from the repository root:
     /// `definitions/project.toml`, `definitions/lanes/lanes.toml` and every
     /// `definitions/profiles/<name>/profile.toml`.
@@ -121,6 +123,10 @@ pub(crate) struct HostedProtectedInput<'a> {
     /// The kind the change is judged by ([`judged_kind`]).
     pub(crate) author: AuthorKind,
 }
+
+/// What stands for the text of a file that is not valid UTF-8: it parses as nothing, so a check
+/// that parses the file reports a parse error instead of treating the file as missing.
+pub(crate) const NOT_UTF8: &str = "\0 not valid UTF-8";
 
 /// Whether `path` (from the repository root) is one of the texts [`HostedTree::texts`] holds.
 pub(crate) fn is_hosted_text(path: &str) -> bool {
