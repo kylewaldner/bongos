@@ -429,3 +429,27 @@ async fn an_own_leftover_lock_is_taken_again_and_others_cannot_release_it(cx: &m
     let error = a.locks.take("../escape", "bad name").await.unwrap_err();
     assert!(matches!(error, StateError::Denied(_)), "{error:?}");
 }
+
+#[gpui::test]
+async fn expired_lists_only_the_locks_expired_by_this_readers_first_sight(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    fixture.put_meta(1);
+    let a = engine(&fixture, cx, "engine-a");
+    let b = engine(&fixture, cx, "engine-b");
+    let taken = a.locks.take(LOCK, "migration").await.unwrap();
+    drop(a);
+
+    assert_eq!(b.locks.expired().await.unwrap(), Vec::new(), "first seen now");
+    b.clock.advance(EXPIRY - 1);
+    assert_eq!(b.locks.expired().await.unwrap(), Vec::new());
+    b.clock.advance(1);
+    assert_eq!(
+        b.locks.expired().await.unwrap(),
+        vec![(LOCK.to_string(), taken.clone())]
+    );
+    // A break with the record seen in that answer removes it.
+    b.locks.break_lock(LOCK, &taken).await.unwrap();
+    assert!(b.locks.expired().await.unwrap().is_empty());
+    assert!(b.views().await.is_empty());
+}

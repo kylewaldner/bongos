@@ -583,6 +583,11 @@ pub trait SharedLocks: Send + Sync + 'static {
     /// Breaks the lock `name`, only if it is still the one `seen`.
     fn break_lock(&self, name: &str, seen: &LockRecord) -> Task<Result<(), StateError>>;
     fn list(&self) -> Task<Result<Vec<(String, LockRecord)>, StateError>>;
+    /// The locks this reader judges expired (from its own first sight of each lock commit), with
+    /// the record each holds. By default none: a store that cannot judge expiry breaks nothing.
+    fn expired(&self) -> Task<Result<Vec<(String, LockRecord)>, StateError>> {
+        Task::ready(Ok(Vec::new()))
+    }
 }
 
 /// What a factory gets to open a system for a project.
