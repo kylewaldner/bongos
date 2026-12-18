@@ -824,20 +824,35 @@ async fn the_marker_set_only_grows(cx: &mut TestAppContext) {
     let id = machine.add(None);
 
     inbox.publish().await.unwrap();
-    let marker = inbox.marker().unwrap();
-    assert!(marker.items.is_superset(&retained.items));
-    assert!(marker.items.contains(&id));
-    assert_eq!(marker.items.len(), 3);
+    let first = inbox.marker().unwrap();
+    assert!(first.items.is_superset(&retained.items));
+    assert!(first.items.contains(&id));
+    assert_eq!(first.items.len(), 3);
+
+    // A second item whose swap fails stays out of the set, and the set keeps what it had.
+    let later = machine.add(None);
+    state.unreachable.store(u32::MAX, Ordering::SeqCst);
+    let failed = inbox.publish().await.unwrap();
+    assert_eq!(failed.failed, [later.as_str()]);
+    let second = inbox.marker().unwrap();
+    assert!(second.items.is_superset(&first.items));
+    assert!(!second.items.contains(&later));
+
+    // Once the swap works the set gains the item and still holds everything before it.
+    state.unreachable.store(0, Ordering::SeqCst);
+    inbox.publish().await.unwrap();
+    let third = inbox.marker().unwrap();
+    assert!(third.items.is_superset(&second.items));
+    assert!(third.items.contains(&later));
+    assert_eq!(third.items.len(), 4);
 }
 
 #[gpui::test]
-async fn with_lanes_on_two_publishers_of_one_item_make_one_record(cx: &mut TestAppContext) {
+async fn with_lanes_on_a_losing_absent_lease_adds_only_a_note(cx: &mut TestAppContext) {
     let state = Arc::new(FakeState::default());
     let a = Machine::new();
     let b = Machine::new();
-    let a_inbox = a.lanes_inbox("pc-a", 1, &state, cx);
     let b_inbox = b.lanes_inbox("pc-b", 1, &state, cx);
-    a_inbox.publish().await.unwrap();
     b_inbox.publish().await.unwrap();
     let id = a.add(None);
     std::fs::copy(
@@ -845,16 +860,32 @@ async fn with_lanes_on_two_publishers_of_one_item_make_one_record(cx: &mut TestA
         b.root().join("new").join(&id),
     )
     .unwrap();
+    // pc-b reads the id absent, then pc-a's record lands before pc-b's swap, so pc-b's first
+    // swap loses the absent lease.
+    let a_state = state.clone();
+    let a_text = format::render(&item(None));
+    let key = inbox_key(&id);
+    *state.before_swap.lock() = Some(Box::new(move |records: &mut Records| {
+        let version = a_state.versions.fetch_add(1, Ordering::SeqCst).to_string();
+        records.insert(
+            key,
+            Versioned {
+                version,
+                body: RemoteItem::new("pc-a", &a_text).render(),
+            },
+        );
+    }));
+    let swaps_before = state.swaps.load(Ordering::SeqCst);
 
-    a_inbox.publish().await.unwrap();
-    let record = state.records.lock()[&inbox_key(&id)].clone();
     let b_published = b_inbox.publish().await.unwrap();
     assert_eq!(b_published.published, [id.as_str()]);
-    let after = state.body(&inbox_key(&id)).unwrap();
-    assert_eq!(after.origin, "pc-a");
+    // The lost swap and the retry.
+    assert_eq!(state.swaps.load(Ordering::SeqCst) - swaps_before, 2);
     assert_eq!(state.records.lock().len(), 1);
-    // The second publisher adds only its own note, never a second item.
+    let after = state.body(&inbox_key(&id)).unwrap();
+    // The loser never overwrites the winner's item, and adds only its own note.
+    assert_eq!(after.origin, "pc-a");
     assert_eq!(after.files.len(), 2);
     assert!(after.files.contains_key(&note_file("pc-b")) && after.files.contains_key(ITEM_FILE));
-    assert_ne!(state.records.lock()[&inbox_key(&id)], record);
+    assert!(b_inbox.marker().unwrap().items.contains(&id));
 }
