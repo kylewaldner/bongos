@@ -30,6 +30,9 @@ pub mod github {
             Status,
             /// Refreshes the shared state and lists the workflow runs.
             Sync,
+            /// Writes the workflow files and the timer environment GitHub-hosted lanes need,
+            /// after confirmation.
+            SetUp,
         ]
     );
 }
@@ -56,6 +59,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<github::Requirements>(),
         TypeId::of::<github::Status>(),
         TypeId::of::<github::Sync>(),
+        TypeId::of::<github::SetUp>(),
     ]
 }
 
@@ -134,8 +138,81 @@ fn run(
     .detach();
 }
 
-/// Registers the handlers of the three actions on a workspace.
+fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if !enabled(cx) {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
+    let repos = bongos_work::OpenProjectRepos::listed(cx);
+    let [project] = repos.as_slice() else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let repo = project.repo().clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let for_proposal = repo.clone();
+        let proposal = cx
+            .background_spawn(async move { crate::set_up::proposal_for(&for_proposal) })
+            .await;
+        let proposal = match proposal {
+            Ok(proposal) => proposal,
+            Err(text) => {
+                let text = if text.ends_with('\n') { text } else { format!("{text}\n") };
+                workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        open_text_buffer(
+                            crate::set_up::SET_UP_TITLE.to_string(),
+                            text,
+                            workspace,
+                            window,
+                            cx,
+                        )
+                    })
+                    .ok();
+                return;
+            }
+        };
+        let detail = crate::set_up::confirmation_detail(&proposal);
+        let answer = workspace.update_in(cx, |_, window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Info,
+                crate::set_up::CONFIRM_QUESTION,
+                Some(&detail),
+                &["Set up", "Cancel"],
+                cx,
+            )
+        });
+        let Ok(answer) = answer else { return };
+        if answer.await != Ok(0) {
+            return;
+        }
+        let text = cx
+            .background_spawn(async move {
+                crate::set_up::report_text(&crate::set_up::apply_confirmed(&proposal))
+            })
+            .await;
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                open_text_buffer(
+                    crate::set_up::SET_UP_TITLE.to_string(),
+                    text,
+                    workspace,
+                    window,
+                    cx,
+                )
+            })
+            .ok();
+    })
+    .detach();
+}
+
+/// Registers the handlers of the four actions on a workspace.
 pub fn register(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &github::SetUp, window: &mut Window, cx: &mut Context<Workspace>| {
+            set_up(workspace, window, cx);
+        },
+    );
     register_command::<github::Requirements>(workspace, Command::Requirements);
     register_command::<github::Status>(workspace, Command::Status);
     register_command::<github::Sync>(workspace, Command::Sync);

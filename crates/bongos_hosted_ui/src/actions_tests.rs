@@ -11,7 +11,12 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 use crate::action_types;
 use crate::actions::{HostedToast, LastToast, OFF_MESSAGE};
 
-const NAMES: &[&str] = &["github::Requirements", "github::Status", "github::Sync"];
+const NAMES: &[&str] = &[
+    "github::Requirements",
+    "github::Status",
+    "github::Sync",
+    "github::SetUp",
+];
 
 fn use_default_settings(cx: &mut TestAppContext) {
     cx.update(|cx| {
