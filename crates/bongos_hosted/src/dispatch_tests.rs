@@ -1,0 +1,523 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bongos_forge::{CallOptions, FakeForge, FileContent, ForgeError, RepoRef, RunInfo};
+use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::dispatch::{Hold, WorkItem};
+use bongos_hosted_model::generate::HASH_MARKER;
+use bongos_project_repo_model::authority::RecordKey;
+
+use crate::dispatch::*;
+
+const NOW: u64 = 1_800_000_000;
+const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A shared state in memory whose swap notes how many dispatch calls the forge had seen.
+struct FakeStore {
+    records: RefCell<Records>,
+    listed: Vec<String>,
+    forge: Arc<FakeForge>,
+    swaps: RefCell<Vec<(Vec<PassWrite>, usize)>>,
+    reads: RefCell<u32>,
+    fail_read: bool,
+}
+
+impl FakeStore {
+    fn new(forge: &Arc<FakeForge>) -> Self {
+        Self {
+            records: RefCell::new(Records::new()),
+            listed: Vec::new(),
+            forge: forge.clone(),
+            swaps: RefCell::new(Vec::new()),
+            reads: RefCell::new(0),
+            fail_read: false,
+        }
+    }
+
+    fn put(&self, key: RecordKey, body: &str) {
+        let mut records = self.records.borrow_mut();
+        let version = format!("v{}", records.len() + 1);
+        records.insert(
+            key,
+            Stored {
+                version,
+                body: body.to_string(),
+            },
+        );
+    }
+
+    fn pass_record(&self) -> Option<PassRecord> {
+        self.records
+            .borrow()
+            .get(&RecordKey::Hosted(PASS_RECORD.into()))
+            .and_then(|stored| PassRecord::parse(&stored.body))
+    }
+}
+
+fn dispatch_calls(forge: &FakeForge) -> Vec<Vec<String>> {
+    forge
+        .calls()
+        .into_iter()
+        .filter(|call| call.method == "workflow_dispatch")
+        .map(|call| call.args)
+        .collect()
+}
+
+impl PassStore for FakeStore {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        *self.reads.borrow_mut() += 1;
+        if self.fail_read {
+            return Err("the remote cannot be reached".into());
+        }
+        let records = self.records.borrow();
+        Ok(keys
+            .iter()
+            .filter_map(|key| Some((key.clone(), records.get(key)?.clone())))
+            .collect())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        Ok(self.listed.clone())
+    }
+
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        let mut records = self.records.borrow_mut();
+        for write in &writes {
+            let current = records.get(&write.key).map(|stored| stored.version.clone());
+            if current != write.expected {
+                return Err("contention".into());
+            }
+        }
+        for write in &writes {
+            let version = format!("w{}", self.swaps.borrow().len() + 1);
+            records.insert(
+                write.key.clone(),
+                Stored {
+                    version,
+                    body: write.body.clone(),
+                },
+            );
+        }
+        self.swaps
+            .borrow_mut()
+            .push((writes, dispatch_calls(&self.forge).len()));
+        Ok(())
+    }
+}
+
+fn settings(kinds: &[(&str, u32)], dispatch: bool) -> HostedSettings {
+    let mut settings = HostedSettings::default();
+    settings.switches.dispatch = dispatch;
+    for (kind, cap) in kinds {
+        settings.caps.kinds.insert(kind.to_string(), *cap);
+    }
+    settings
+}
+
+fn options(settings: HostedSettings, kinds: &[&str]) -> PassOptions {
+    PassOptions {
+        engine: DISPATCHER_ENGINE.into(),
+        report_only: false,
+        now: NOW,
+        settings,
+        kinds: kinds.iter().map(|k| k.to_string()).collect(),
+        task_ids: vec!["t1".into(), "t2".into()],
+        repo: RepoRef::parse("owner/project").unwrap(),
+        git_ref: "main".into(),
+        call: CallOptions::default(),
+    }
+}
+
+/// A forge whose listings are empty, whose files carry the verified hash and whose dispatches
+/// succeed.
+fn forge() -> Arc<FakeForge> {
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(Vec::new()));
+    forge.default_workflow_dispatch(Ok(()));
+    forge.default_file_view(Ok(FileContent {
+        text: format!("# generated\n{HASH_MARKER}{HASH}\nname: x\n"),
+        sha: "s".into(),
+    }));
+    forge
+}
+
+/// A store with a passed verify of every file the pass uses.
+fn verified_store(forge: &Arc<FakeForge>, kinds: &[&str]) -> FakeStore {
+    let store = FakeStore::new(forge);
+    let kinds: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
+    let record = VerifyRecord {
+        nonce: "n".into(),
+        passed: true,
+        hashes: verify_paths(&kinds)
+            .into_iter()
+            .map(|path| (path, HASH.to_string()))
+            .collect(),
+    };
+    store.put(
+        RecordKey::Hosted(VERIFY_RECORD.into()),
+        &toml::to_string(&record).unwrap(),
+    );
+    store
+}
+
+fn ready(per_kind: &[(&str, usize)]) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> {
+    let map: BTreeMap<String, Vec<WorkItem>> = per_kind
+        .iter()
+        .map(|(kind, n)| (kind.to_string(), vec![WorkItem::default(); *n]))
+        .collect();
+    move |_| map.clone()
+}
+
+fn run(name: &str, status: &str) -> RunInfo {
+    RunInfo {
+        id: 1,
+        status: status.into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: "w".into(),
+        url: "u".into(),
+        created_at: "2027-01-15T08:00:00Z".into(),
+        name: name.into(),
+    }
+}
+
+fn pass(
+    store: &FakeStore,
+    forge: &FakeForge,
+    explain: &Explain,
+    options: &PassOptions,
+) -> Result<PassReport, PassError> {
+    run_pass(store, forge, &mut EmptySeams, explain, options)
+}
+
+#[test]
+fn dispatch_pass_starts_what_the_plan_says_with_slot_inputs() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build", "docs"]);
+    let opts = options(settings(&[("build", 2), ("docs", 1)], true), &["build", "docs"]);
+    let report = pass(&store, &forge, &ready(&[("build", 5), ("docs", 1)]), &opts).unwrap();
+    let starts: Vec<(String, u32)> = report
+        .started
+        .iter()
+        .map(|s| (s.kind.clone(), s.slot))
+        .collect();
+    assert_eq!(
+        starts,
+        [("build".into(), 1), ("build".into(), 2), ("docs".into(), 1)]
+    );
+    let calls = dispatch_calls(&forge);
+    assert_eq!(
+        calls[..3],
+        [
+            vec!["owner/project", "bongos-lane-build.yml", "main", "slot=1"],
+            vec!["owner/project", "bongos-lane-build.yml", "main", "slot=2"],
+            vec!["owner/project", "bongos-lane-docs.yml", "main", "slot=1"],
+        ]
+        .map(|call| call.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    );
+    assert!(report.text().contains("build slot 2 (bongos-lane-build.yml): started"));
+}
+
+#[test]
+fn dispatch_pass_record_is_written_once_by_swap_before_any_dispatch() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 2)], true), &["build"]);
+    pass(&store, &forge, &ready(&[("build", 2)]), &opts).unwrap();
+    let swaps = store.swaps.borrow();
+    assert_eq!(swaps.len(), 1);
+    let (writes, dispatches_before) = &swaps[0];
+    assert_eq!(*dispatches_before, 0, "the record precedes every dispatch call");
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].key, RecordKey::Hosted(PASS_RECORD.into()));
+    assert_eq!(writes[0].expected, None);
+    let record = store.pass_record().unwrap();
+    assert_eq!(record.at, NOW);
+    assert_eq!(record.started.len(), 2);
+    assert_eq!(record.pending.len(), 2);
+    // Two lane starts and the timer.
+    assert_eq!(dispatch_calls(&forge).len(), 3);
+}
+
+#[test]
+fn dispatch_report_calls_no_dispatch_and_writes_nothing() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut opts = options(settings(&[("build", 1)], true), &["build"]);
+    opts.report_only = true;
+    let report = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap();
+    assert!(dispatch_calls(&forge).is_empty());
+    assert!(store.swaps.borrow().is_empty());
+    assert_eq!(report.plan.held, Some(Hold::ReportOnly));
+    assert_eq!(report.timer, TimerOutcome::WouldStart);
+    assert!(report.text().contains("--report"), "{}", report.text());
+}
+
+#[test]
+fn dispatch_off_calls_no_dispatch_and_says_why() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], false), &["build"]);
+    let report = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap();
+    assert!(dispatch_calls(&forge).is_empty());
+    assert_eq!(report.plan.held, Some(Hold::DispatchOff));
+    assert_eq!(report.timer, TimerOutcome::NotNeeded);
+    assert!(report.text().contains("dispatch is off"));
+    let record = store.pass_record().unwrap();
+    assert!(record.started.is_empty());
+    assert!(record.skipped.iter().any(|s| s.contains("dispatch is off")));
+}
+
+#[test]
+fn dispatch_without_a_matching_verify_starts_nothing() {
+    let forge = forge();
+    forge.push_file_view(Ok(FileContent {
+        text: "name: edited\n".into(),
+        sha: "s".into(),
+    }));
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let report = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap();
+    assert_eq!(report.plan.held, Some(Hold::VerifyNotPassed));
+    assert!(report.text().contains("changed since it was verified"));
+    // Only the timer is started: the chain does not wait for a verify.
+    assert_eq!(dispatch_calls(&forge), [vec![
+        "owner/project".to_string(),
+        TIMER_WORKFLOW.to_string(),
+        "main".to_string()
+    ]]);
+}
+
+#[test]
+fn dispatch_a_failed_dispatch_is_recorded_and_the_rest_continue() {
+    let forge = forge();
+    forge.push_workflow_dispatch(Err(ForgeError::Other("boom".into())));
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 3)], true), &["build"]);
+    let report = pass(&store, &forge, &ready(&[("build", 3)]), &opts).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0.slot, 1);
+    assert!(report.failed[0].1.contains("boom"));
+    let slots: Vec<u32> = report.started.iter().map(|s| s.slot).collect();
+    assert_eq!(slots, [2, 3]);
+    assert_eq!(report.timer, TimerOutcome::Started);
+    assert!(report.text().contains("build slot 1 (bongos-lane-build.yml): failed: boom"));
+    // The failed start stays pending in the record: an over-count until the grace ends.
+    assert_eq!(store.pass_record().unwrap().pending.len(), 3);
+}
+
+#[test]
+fn dispatch_two_passes_in_a_row_do_not_start_the_same_slot_twice() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut opts = options(settings(&[("build", 2)], true), &["build"]);
+    let explain = ready(&[("build", 1)]);
+    let first = pass(&store, &forge, &explain, &opts).unwrap();
+    assert_eq!(first.started.len(), 1);
+    // A minute later the started run is not listed yet: it is pending, the slot is not reused,
+    // and the one ready task is not given a second job.
+    opts.now = NOW + 60;
+    let second = pass(&store, &forge, &explain, &opts).unwrap();
+    assert!(second.started.is_empty(), "{second:?}");
+    let lane_dispatches = dispatch_calls(&forge)
+        .into_iter()
+        .filter(|call| call[1] != TIMER_WORKFLOW)
+        .count();
+    assert_eq!(lane_dispatches, 1);
+    // The second record carries the first pass's start, read at the version written.
+    let swaps = store.swaps.borrow();
+    assert_eq!(swaps.len(), 2);
+    assert_eq!(swaps[1].0[0].expected.as_deref(), Some("w1"));
+    assert_eq!(store.pass_record().unwrap().pending.len(), 1);
+    // Nor is the timer started twice while its run is pending.
+    let timers = dispatch_calls(&forge)
+        .into_iter()
+        .filter(|call| call[1] == TIMER_WORKFLOW)
+        .count();
+    assert_eq!(timers, 1);
+}
+
+#[test]
+fn dispatch_a_pending_start_past_the_grace_frees_its_slot() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut opts = options(settings(&[("build", 1)], true), &["build"]);
+    let explain = ready(&[("build", 1)]);
+    pass(&store, &forge, &explain, &opts).unwrap();
+    opts.now = NOW + 60 * 11;
+    let later = pass(&store, &forge, &explain, &opts).unwrap();
+    assert_eq!(later.started.len(), 1);
+    assert_eq!(later.started[0].slot, 1);
+}
+
+#[test]
+fn dispatch_timer_starts_only_when_a_switch_is_on_and_none_waits() {
+    let explain = ready(&[]);
+    // A switch on, no timer run: started.
+    let forge_a = forge();
+    let store = verified_store(&forge_a, &["build"]);
+    let mut on = settings(&[("build", 1)], false);
+    on.switches.health_actions = true;
+    let report = pass(&store, &forge_a, &explain, &options(on.clone(), &["build"])).unwrap();
+    assert_eq!(report.timer, TimerOutcome::Started);
+    assert_eq!(dispatch_calls(&forge_a).len(), 1);
+    // A timer run waiting: not started.
+    for status in ["queued", "waiting", "in_progress"] {
+        let forge_b = FakeForge::new();
+        forge_b.default_workflow_dispatch(Ok(()));
+        forge_b.push_runs_list(Ok(Vec::new()));
+        forge_b.push_runs_list(Ok(vec![run("bongos timer", status)]));
+        let store = FakeStore::new(&forge_b);
+        let report = pass(&store, &forge_b, &explain, &options(on.clone(), &["build"])).unwrap();
+        assert_eq!(report.timer, TimerOutcome::AlreadyWaiting, "{status}");
+        assert!(dispatch_calls(&forge_b).is_empty(), "{status}");
+    }
+    // Both switches off: not started.
+    let forge_c = forge();
+    let store = FakeStore::new(&forge_c);
+    let off = settings(&[("build", 1)], false);
+    let report = pass(&store, &forge_c, &explain, &options(off, &["build"])).unwrap();
+    assert_eq!(report.timer, TimerOutcome::NotNeeded);
+    assert!(dispatch_calls(&forge_c).is_empty());
+}
+
+#[test]
+fn dispatch_empty_state_starts_nothing_and_writes_its_record() {
+    // No hosted kind at all.
+    let forge_a = forge();
+    let store = FakeStore::new(&forge_a);
+    let opts = options(settings(&[], false), &[]);
+    let report = pass(&store, &forge_a, &ready(&[]), &opts).unwrap();
+    assert!(report.started.is_empty());
+    assert!(dispatch_calls(&forge_a).is_empty());
+    assert_eq!(store.swaps.borrow().len(), 1);
+    assert!(store.pass_record().unwrap().started.is_empty());
+    // A hosted kind with nothing ready.
+    let forge_b = forge();
+    let store = verified_store(&forge_b, &["build"]);
+    let opts = options(settings(&[("build", 2)], true), &["build"]);
+    let report = pass(&store, &forge_b, &ready(&[("build", 0)]), &opts).unwrap();
+    assert!(report.started.is_empty());
+    assert!(report.text().contains("no job to start"));
+    let lane_dispatches = dispatch_calls(&forge_b)
+        .into_iter()
+        .filter(|call| call[1] != TIMER_WORKFLOW)
+        .count();
+    assert_eq!(lane_dispatches, 0);
+    assert_eq!(store.pass_record().unwrap().at, NOW);
+}
+
+#[test]
+fn dispatch_a_failed_runs_list_ends_the_pass_before_any_start() {
+    let forge = forge();
+    forge.push_runs_list(Err(ForgeError::Offline));
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let error = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap_err();
+    assert!(matches!(error, PassError::RunsList { .. }), "{error:?}");
+    assert!(error.to_string().contains("nothing was started"));
+    assert!(dispatch_calls(&forge).is_empty());
+    assert!(store.swaps.borrow().is_empty());
+}
+
+#[test]
+fn dispatch_a_failed_read_ends_the_pass_before_any_call() {
+    let forge = forge();
+    let mut store = verified_store(&forge, &["build"]);
+    store.fail_read = true;
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let error = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap_err();
+    assert!(matches!(error, PassError::State(_)));
+    assert!(forge.calls().is_empty());
+}
+
+#[test]
+fn dispatch_a_rate_limit_ends_the_pass_with_hosting_rate_limit_in_the_record() {
+    let forge = forge();
+    forge.push_runs_list(Err(ForgeError::RateLimited { resets_at: None }));
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let report = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap();
+    assert!(dispatch_calls(&forge).is_empty());
+    assert_eq!(report.failure.as_deref(), Some(HOSTING_RATE_LIMIT));
+    let record = store.pass_record().unwrap();
+    assert_eq!(record.failure.as_deref(), Some(HOSTING_RATE_LIMIT));
+    assert!(record.started.is_empty());
+}
+
+#[test]
+fn dispatch_a_rate_limit_on_a_dispatch_stops_the_calls_after_it() {
+    let forge = forge();
+    forge.push_workflow_dispatch(Err(ForgeError::RateLimited { resets_at: None }));
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 2)], true), &["build"]);
+    let report = pass(&store, &forge, &ready(&[("build", 2)]), &opts).unwrap();
+    assert_eq!(dispatch_calls(&forge).len(), 1);
+    assert_eq!(report.failed.len(), 2);
+    assert_eq!(report.failure.as_deref(), Some(HOSTING_RATE_LIMIT));
+    assert!(matches!(report.timer, TimerOutcome::Failed(_)));
+}
+
+#[test]
+fn dispatch_runs_only_as_the_dispatcher_engine() {
+    let forge = forge();
+    let store = FakeStore::new(&forge);
+    let mut opts = options(settings(&[("build", 1)], true), &["build"]);
+    opts.engine = "hosted-build-1".into();
+    let error = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap_err();
+    assert_eq!(error, PassError::NotDispatcher("hosted-build-1".into()));
+    assert_eq!(*store.reads.borrow(), 0);
+    assert!(forge.calls().is_empty());
+}
+
+#[test]
+fn dispatch_a_lane_holding_its_task_is_not_idle() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    // Slot 1 runs and its lane holds a task; one more task is ready: a second job starts.
+    store.put(lane_key("build", 1).unwrap(), "task = \"t1\"\n");
+    forge.push_runs_list(Ok(vec![run("bongos build-1", "in_progress")]));
+    let opts = options(settings(&[("build", 2)], true), &["build"]);
+    let report = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap();
+    let slots: Vec<u32> = report.started.iter().map(|s| s.slot).collect();
+    assert_eq!(slots, [2]);
+    // With the lane holding nothing, the live job is idle and takes the ready task itself.
+    let forge = self::forge();
+    let store = verified_store(&forge, &["build"]);
+    forge.push_runs_list(Ok(vec![run("bongos build-1", "in_progress")]));
+    let report = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap();
+    assert!(report.started.is_empty());
+}
+
+#[test]
+fn dispatch_reads_listed_hosted_records_and_starts_a_firing_with_its_input() {
+    let forge = forge();
+    let mut store = verified_store(&forge, &["build"]);
+    store.listed = vec!["firing-f1".into(), PASS_RECORD.into()];
+    store.put(RecordKey::Hosted("firing-f1".into()), "trigger = \"nightly\"\n");
+    let mut settings = settings(&[("build", 1)], true);
+    settings.trigger_kind = Some("build".into());
+    let opts = options(settings, &["build"]);
+    let report = pass(&store, &forge, &ready(&[]), &opts).unwrap();
+    assert_eq!(report.started.len(), 1);
+    assert_eq!(report.started[0].firing.as_deref(), Some("f1"));
+    assert!(dispatch_calls(&forge)[0].contains(&"firing=f1".to_string()));
+    // The list is read after a fresh read fetched, then the whole key set is read once more.
+    assert_eq!(*store.reads.borrow(), 2);
+}
+
+#[test]
+fn dispatch_a_pause_holds_until_it_ends() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    store.put(
+        RecordKey::Hosted(PAUSE_RECORD.into()),
+        &format!("until = {}\n", NOW + 30 * 60),
+    );
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let report = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap();
+    assert_eq!(report.plan.held, Some(Hold::Paused { until_minutes: 30 }));
+    assert!(report.started.is_empty());
+    assert_eq!(store.pass_record().unwrap().pause_seen.unwrap().at, NOW);
+}
