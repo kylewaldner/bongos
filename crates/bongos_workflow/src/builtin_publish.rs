@@ -1,0 +1,287 @@
+//! The shipped `publish` program node: pushes the task branch and makes sure the task has an open
+//! pull request for it, then hands the pull request's URL on as its output `pr` (a later node
+//! reads it as `nodes.publish.pr`). A definition that wants the URL on the task declares the field
+//! with `outcome = "pr"`, and the engine writes the task's result (kind `pr`, state `open`) when
+//! the run settles, through the same path every `pr` outcome takes.
+//!
+//! The order is what makes a rerun safe: the branch is pushed first, then the forge is asked for
+//! the branch's pull request ([`Forge::pr_find`]) and only when it has no open one is one opened
+//! ([`Forge::pr_open`]). A try that crashed or failed after the pull request was opened finds it
+//! on the next try and adopts it, so a pull request is never opened twice. A task whose result is
+//! already a pull request of the same repository gets that one back and opens nothing.
+//!
+//! `with` keys, all optional text and all expanded (`{{inputs.x}}`, `{{nodes.n.f}}`) first:
+//! `repo` (`owner/name`, default read from a GitHub `origin`), `base` (default the task's base),
+//! `text` (the delivered pull request text: its first line is the title and the rest the body;
+//! the task's goal is the title when there is none) and `draft` (`true` opens a draft).
+//!
+//! The push is the engine's own under GitHub authority (the repository's token goes to git's
+//! credential helper alone, [`branch_sync::push`]); without a declared token it is a plain
+//! `git push origin` with the user's own credentials. A forge failure fails the node, and the
+//! failure's text starts with the class (`rate-limited`, `denied`, `not-found`, `offline`,
+//! `other`).
+
+use std::sync::Arc;
+
+use bongos_forge::{CallOptions, Forge, ForgeError, PrInfo, PrRequest, PrState, RepoRef, Token};
+use bongos_work::branch_sync::{self, Pushed, SyncTarget};
+use bongos_workflow_model::{Failure, FailureReason, NodeKey};
+use serde_json::json;
+
+use crate::builtin_nodes::{BuiltinNode, BuiltinStart};
+use crate::builtin_run::{EnvLookup, Tries, binding, failure, invalid, node_with};
+use crate::builtin_wait::{github_repo, pr_url};
+use crate::dispatch_program::{expand_with, task_remote_url};
+use crate::runtime::Finish;
+use crate::worktrees::Git;
+
+/// The `use` name of the node.
+pub const PUBLISH_USE: &str = "publish";
+
+/// What a try needs, read at its start.
+struct Publish {
+    branch: String,
+    repo: RepoRef,
+    base: String,
+    /// The pull request URL the task's result already holds.
+    result_pr: Option<String>,
+    goal: String,
+    text: String,
+    draft: bool,
+    target: SyncTarget,
+    options: CallOptions,
+}
+
+/// The `publish` built-in.
+pub struct PublishNode {
+    forge: Arc<dyn Forge>,
+    tries: Tries,
+    git: Git,
+    /// The writer's environment, the process's own unless a test says otherwise.
+    vars: EnvLookup,
+}
+
+impl PublishNode {
+    pub fn new(forge: Arc<dyn Forge>) -> Self {
+        Self {
+            forge,
+            tries: Tries::default(),
+            git: Git::new("git"),
+            vars: Arc::new(|name| std::env::var(name).ok()),
+        }
+    }
+
+    pub fn with_git(mut self, git: Git) -> Self {
+        self.git = git;
+        self
+    }
+
+    pub fn with_vars(mut self, vars: EnvLookup) -> Self {
+        self.vars = vars;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_finished(&self, count: usize) -> Vec<Finish> {
+        self.tries.wait_for(count)
+    }
+
+    fn plan(&self, start: &BuiltinStart<'_>) -> Result<Publish, Failure> {
+        let key = start.key;
+        let binding = binding(start)?;
+        let mut scope = crate::task_link::prompt_scope(&binding.inputs);
+        crate::dispatch_agent::add_results(&mut scope, start.state);
+        let with = expand_with(node_with(start)?, &scope, true)
+            .map_err(|error| invalid(key, format!("`with` cannot be expanded: {error}")))?;
+        let option = |name: &str| -> Result<Option<String>, Failure> {
+            match with.get(name) {
+                None => Ok(None),
+                Some(value) => value
+                    .as_str()
+                    .map(|text| Some(text.trim().to_string()).filter(|text| !text.is_empty()))
+                    .ok_or_else(|| invalid(key, format!("`with.{name}` must be text"))),
+            }
+        };
+        let input = |source: &str| {
+            binding
+                .inputs
+                .iter()
+                .find(|input| input.source == source)
+                .and_then(|input| input.value.as_ref())
+                .map(|value| value.to_text())
+                .filter(|text| !text.trim().is_empty())
+        };
+        let (Some(worktree), Some(branch)) = (
+            binding.checkout.worktree.clone(),
+            binding.checkout.branch.clone(),
+        ) else {
+            return Err(failure(
+                FailureReason::WorktreeUnavailable,
+                key,
+                "the task has no worktree or branch to publish",
+            ));
+        };
+        let remote = task_remote_url(&self.git, binding);
+        let slug = option("repo")?
+            .or_else(|| remote.as_deref().and_then(github_repo))
+            .ok_or_else(|| {
+                invalid(
+                    key,
+                    "cannot tell which repository to open the pull request in; \
+                     set `with.repo` to owner/name",
+                )
+            })?;
+        let repo = RepoRef::parse(&slug)
+            .ok_or_else(|| invalid(key, format!("`{slug}` is not an owner/name repository")))?;
+        let draft = match with.get("draft") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .or_else(|| value.as_str().map(|text| text == "true"))
+                .ok_or_else(|| invalid(key, "`with.draft` must be true or false"))?,
+        };
+        let declared = crate::repo_access::declared();
+        let access =
+            crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
+                remote.clone()
+            });
+        let (target, options) = match &access {
+            // Under GitHub authority: the repository's token reaches git's credential helper and
+            // the forge call, nothing else.
+            Some(access) => {
+                let repository = bongos_work::settings::Repository {
+                    name: access.name.clone(),
+                    path: worktree.to_string_lossy().into_owned(),
+                    setup_command: None,
+                    merge_is_ship: true,
+                    deployments: false,
+                    branch_template: String::new(),
+                    worktree_root: None,
+                    url: Some(access.url.clone()),
+                    default_branch: None,
+                    merge_method: None,
+                    token: Some(access.token.clone()),
+                };
+                let vars = self.vars.clone();
+                let lookup = move |name: &str| vars(name).map(std::ffi::OsString::from);
+                let headless = std::env::current_exe().ok();
+                let target = branch_sync::target_with(&repository, &lookup, headless.as_deref());
+                let options = (self.vars)(&access.token)
+                    .filter(|token| !token.is_empty())
+                    .map_or_else(CallOptions::default, |token| {
+                        CallOptions::with_token(Token::new(token))
+                    });
+                (target, options)
+            }
+            // Otherwise a plain `git push origin` with the user's own credentials.
+            None => (SyncTarget::new(slug, worktree), CallOptions::default()),
+        };
+        Ok(Publish {
+            branch,
+            repo,
+            base: option("base")?
+                .or_else(|| input("task.base"))
+                .unwrap_or_else(|| "main".to_string()),
+            result_pr: input("task.pr"),
+            goal: input("task.goal").unwrap_or_default(),
+            text: option("text")?.unwrap_or_default(),
+            draft,
+            target,
+            options,
+        })
+    }
+}
+
+/// The title and body of the pull request: the first line of `text` and the rest, or the goal as
+/// the title when `text` has none.
+pub(crate) fn title_and_body(text: &str, goal: &str, branch: &str) -> (String, String) {
+    let text = text.trim();
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let title = first.trim().trim_start_matches('#').trim();
+    let title = if title.is_empty() { goal.trim() } else { title };
+    let title = if title.is_empty() { branch } else { title };
+    (title.to_string(), rest.trim().to_string())
+}
+
+/// Whether `url` is a pull request of `repo`.
+fn is_pr_of(url: &str, repo: &RepoRef) -> bool {
+    pr_url(url).is_some_and(|(_, found)| found.eq_ignore_ascii_case(repo.as_str()))
+}
+
+/// A forge failure as the node's failure: its reason, and the class named first in its text.
+fn forge_failure(key: &NodeKey, step: &str, error: &ForgeError) -> Failure {
+    let (class, reason) = match error {
+        ForgeError::RateLimited { .. } => ("rate-limited", FailureReason::HostingRateLimit),
+        ForgeError::Denied => ("denied", FailureReason::PermissionDenied),
+        ForgeError::NotFound => ("not-found", FailureReason::RepositoryUnavailable),
+        ForgeError::Offline => ("offline", FailureReason::ServiceUnavailable),
+        ForgeError::Other(_) => ("other", FailureReason::ServiceUnavailable),
+    };
+    failure(reason, key, format!("forge {class}: {step}: {error}"))
+}
+
+fn run(forge: &dyn Forge, plan: &Publish, key: &NodeKey) -> Result<serde_json::Value, Failure> {
+    // The branch first, so a later try finds it on the remote.
+    match futures::executor::block_on(branch_sync::push(&plan.target, &plan.branch)) {
+        Ok(Pushed::Pushed) => {}
+        Ok(Pushed::NoBranch) => {
+            return Err(failure(
+                FailureReason::WorktreeUnavailable,
+                key,
+                format!("there is no branch {} to push", plan.branch),
+            ));
+        }
+        Err(error) => return Err(failure(error.reason, key, error.message)),
+    }
+    if let Some(url) = plan
+        .result_pr
+        .as_deref()
+        .filter(|url| is_pr_of(url, &plan.repo))
+    {
+        return Ok(json!({ "pr": url }));
+    }
+    // Then the branch's own pull request, before any is opened.
+    let found = forge
+        .pr_find(&plan.options, &plan.repo, &plan.branch)
+        .map_err(|error| forge_failure(key, "looking for the branch's pull request", &error))?;
+    let adopted = found.filter(|info: &PrInfo| info.state == PrState::Open);
+    let info = match adopted {
+        Some(info) => info,
+        None => {
+            let (title, body) = title_and_body(&plan.text, &plan.goal, &plan.branch);
+            forge
+                .pr_open(
+                    &plan.options,
+                    &plan.repo,
+                    &PrRequest {
+                        title,
+                        body,
+                        head: plan.branch.clone(),
+                        base: plan.base.clone(),
+                        draft: plan.draft,
+                    },
+                )
+                .map_err(|error| forge_failure(key, "opening the pull request", &error))?
+        }
+    };
+    Ok(json!({ "pr": info.url }))
+}
+
+impl BuiltinNode for PublishNode {
+    fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
+        let plan = self.plan(&start)?;
+        let forge = self.forge.clone();
+        let key = start.key.clone();
+        let id = (start.run.to_string(), key.clone(), start.try_number);
+        self.tries
+            .spawn(id, move |_, _| run(forge.as_ref(), &plan, &key))
+    }
+
+    fn poll(&self) -> Vec<Finish> {
+        self.tries.poll()
+    }
+
+    fn stop(&self, tries: &[(String, NodeKey)]) {
+        self.tries.stop(tries);
+    }
+}

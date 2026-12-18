@@ -75,7 +75,7 @@ const DEFAULT_GIVE_UP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The longest a sleeping wait goes without looking at whether it was stopped.
 const SLEEP_SLICE: Duration = Duration::from_secs(1);
 
-/// Registers the `merge` and `wait` built-ins in the global registry.
+/// Registers the `merge`, `wait` and `publish` built-ins in the global registry.
 pub fn register(cx: &mut gpui::App) {
     let merge = MergeNode::new(Git::new("git"));
     follow_checkouts(merge.checkouts.clone(), cx);
@@ -83,6 +83,13 @@ pub fn register(cx: &mut gpui::App) {
     BuiltinNodes::register(
         "wait",
         Arc::new(WaitNode::new(Arc::new(SystemClock::new()), "gh")),
+        cx,
+    );
+    BuiltinNodes::register(
+        crate::builtin_publish::PUBLISH_USE,
+        Arc::new(crate::builtin_publish::PublishNode::new(Arc::new(
+            bongos_forge::GhForge::new(),
+        ))),
         cx,
     );
 }
@@ -137,7 +144,7 @@ fn declared_access(cx: &gpui::App) -> Vec<crate::repo_access::RepoAccess> {
 /// The primary checkout of each repository by name.
 type Checkouts = Arc<Mutex<BTreeMap<String, PathBuf>>>;
 
-type TryId = (String, NodeKey, u32);
+pub(crate) type TryId = (String, NodeKey, u32);
 
 #[derive(Default)]
 struct TryState {
@@ -151,7 +158,7 @@ struct TryState {
 
 /// The tries a built-in runs on threads, and the ones that ended.
 #[derive(Clone, Default)]
-struct Tries(Arc<(Mutex<TryState>, Condvar)>);
+pub(crate) struct Tries(Arc<(Mutex<TryState>, Condvar)>);
 
 impl Tries {
     fn lock(&self) -> std::sync::MutexGuard<'_, TryState> {
@@ -180,11 +187,11 @@ impl Tries {
         self.0.1.notify_all();
     }
 
-    fn poll(&self) -> Vec<Finish> {
+    pub(crate) fn poll(&self) -> Vec<Finish> {
         std::mem::take(&mut self.lock().finished)
     }
 
-    fn stop(&self, tries: &[(String, NodeKey)]) {
+    pub(crate) fn stop(&self, tries: &[(String, NodeKey)]) {
         let mut state = self.lock();
         let matches = |run: &str, key: &NodeKey| {
             tries
@@ -204,7 +211,7 @@ impl Tries {
     }
 
     /// Runs `work` on a thread and reports its result as the end of `id`.
-    fn spawn(
+    pub(crate) fn spawn(
         &self,
         id: TryId,
         work: impl FnOnce(&Tries, &TryId) -> Result<Value, Failure> + Send + 'static,
@@ -237,7 +244,7 @@ impl Tries {
     }
 
     #[cfg(test)]
-    fn wait_for(&self, count: usize) -> Vec<Finish> {
+    pub(crate) fn wait_for(&self, count: usize) -> Vec<Finish> {
         let mut state = self.lock();
         while state.finished.len() < count {
             state = self.0.1.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -248,7 +255,7 @@ impl Tries {
     /// Blocks until `count` tries ended in all, polled or not; panics after a minute, so a try
     /// that never started fails its test instead of hanging it.
     #[cfg(test)]
-    fn wait_ended(&self, count: usize) {
+    pub(crate) fn wait_ended(&self, count: usize) {
         let (state, timeout) = self
             .0
             .1
@@ -264,15 +271,15 @@ impl Tries {
     }
 }
 
-fn failure(reason: FailureReason, key: &NodeKey, detail: impl Into<String>) -> Failure {
+pub(crate) fn failure(reason: FailureReason, key: &NodeKey, detail: impl Into<String>) -> Failure {
     Failure::new(reason, Some(key.clone()), detail)
 }
 
-fn invalid(key: &NodeKey, detail: impl Into<String>) -> Failure {
+pub(crate) fn invalid(key: &NodeKey, detail: impl Into<String>) -> Failure {
     failure(FailureReason::ProgramResultInvalid, key, detail)
 }
 
-fn binding<'a>(start: &BuiltinStart<'a>) -> Result<&'a RunBinding, Failure> {
+pub(crate) fn binding<'a>(start: &BuiltinStart<'a>) -> Result<&'a RunBinding, Failure> {
     start.binding.ok_or_else(|| {
         failure(
             FailureReason::WorktreeUnavailable,
@@ -282,7 +289,7 @@ fn binding<'a>(start: &BuiltinStart<'a>) -> Result<&'a RunBinding, Failure> {
     })
 }
 
-fn node_with<'a>(start: &BuiltinStart<'a>) -> Result<&'a toml::Table, Failure> {
+pub(crate) fn node_with<'a>(start: &BuiltinStart<'a>) -> Result<&'a toml::Table, Failure> {
     start
         .definition
         .node(&start.key.node)

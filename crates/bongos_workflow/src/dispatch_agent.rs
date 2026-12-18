@@ -307,7 +307,7 @@ fn render_node_prompt(node: &NodeStart<'_>, binding: &RunBinding) -> Result<Stri
 }
 
 /// `nodes.<node>.<field>` from the last successful result of each node.
-fn add_results(scope: &mut Scope, state: &RunState) {
+pub(crate) fn add_results(scope: &mut Scope, state: &RunState) {
     for finished in &state.finished {
         let Some(result) = finished.result.as_ref().filter(|_| finished.succeeded()) else {
             continue;

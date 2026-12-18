@@ -3606,6 +3606,8 @@ pub(crate) struct AppChecks {
     /// The servers each discovered CLI has, less `workflows.mcp_exclude`.
     mcp: BTreeMap<AgentKind, BTreeSet<String>>,
     mcp_exclude: Vec<String>,
+    /// `work.repositories` and the project's declarations, for `task.merge_method`.
+    repositories: Vec<bongos_work::settings::Repository>,
 }
 
 impl AppChecks {
@@ -3632,6 +3634,7 @@ impl AppChecks {
             env: BTreeMap::new(),
             mcp,
             mcp_exclude,
+            repositories: Vec::new(),
         }
     }
 
@@ -3655,12 +3658,21 @@ impl AppChecks {
                 agents.insert(kind, verdict);
             }
         }
+        let repositories = {
+            use ::settings::Settings as _;
+            if bongos_work::WorkSettings::try_get(cx).is_some() {
+                bongos_work::repositories_engine::RepositorySource::all(cx)
+            } else {
+                Vec::new()
+            }
+        };
         let settings = WorkflowsSettings::get_global(cx);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         Self {
             agents,
             python: settings.programs.python.clone(),
             env,
+            repositories,
             ..Self::from_cache(
                 settings.validation_context(),
                 cache,
@@ -3696,6 +3708,11 @@ impl StartChecks for AppChecks {
 
     fn validation(&self) -> ValidationContext {
         self.validation.clone()
+    }
+
+    fn merge_method(&self, tree: &WorkTree, task_id: &str) -> Option<String> {
+        bongos_work::repositories_engine::resolve_repository(tree, task_id, &self.repositories)
+            .and_then(|repository| repository.merge_method.clone())
     }
 }
 

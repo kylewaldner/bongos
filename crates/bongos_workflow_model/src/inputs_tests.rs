@@ -8,7 +8,9 @@ use bongos_work_model::{
 };
 
 use crate::definition::{Definition, parse};
-use crate::inputs::{Input, InputValue, OVERRIDE_SOURCE, resolve, shared_artifact_paths};
+use crate::inputs::{
+    Input, InputValue, OVERRIDE_SOURCE, resolve, resolve_declared, shared_artifact_paths,
+};
 
 fn definition(inputs: &str) -> Definition {
     let text = format!(
@@ -334,4 +336,32 @@ fn a_project_subject_input_that_reads_the_task_is_an_error() {
     let error = resolve(&todo, None, &tree, None, &BTreeMap::new()).unwrap_err();
     assert_eq!(error.input, "todo");
     assert_eq!(error.from, "todo.name");
+}
+
+#[test]
+fn merge_method_is_the_declared_one_and_squash_when_none_is_declared() {
+    let (tree, leaf) = fixture();
+    let definition = definition(r#"method = { type = "text", from = "task.merge_method" }"#);
+    let method = |declared: Option<&str>| {
+        let inputs = resolve_declared(
+            &definition,
+            Some(&leaf),
+            &tree,
+            None,
+            &BTreeMap::new(),
+            declared,
+        )
+        .unwrap();
+        inputs[0].value.clone()
+    };
+    let text = |text: &str| Some(InputValue::Text(text.to_string()));
+    assert_eq!(method(Some("rebase")), text("rebase"));
+    assert_eq!(method(Some("merge")), text("merge"));
+    assert_eq!(method(Some("squash")), text("squash"));
+    assert_eq!(method(None), text("squash"));
+    // A declaration that is not a method is no declaration.
+    assert_eq!(method(Some("fast")), text("squash"));
+    // Plain `resolve` has no declaration.
+    let inputs = resolve(&definition, Some(&leaf), &tree, None, &BTreeMap::new()).unwrap();
+    assert_eq!(inputs[0].value, text("squash"));
 }
