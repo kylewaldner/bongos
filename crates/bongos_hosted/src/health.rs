@@ -37,8 +37,7 @@ use bongos_inbox_model::format::{Item, SUPPORTED_VERSION, render};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
 use crate::dispatch::{
-    ClaimSeen, DISPATCHER_ENGINE, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport,
-    run_name,
+    ClaimSeen, DISPATCHER_ENGINE, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, run_name,
 };
 use crate::finish::class_word;
 
@@ -102,7 +101,10 @@ struct HostedClaim<'a> {
 enum RunAnswer {
     Live,
     /// Completed at `attempt`, with its conclusion.
-    Completed { attempt: u32, timed_out: bool },
+    Completed {
+        attempt: u32,
+        timed_out: bool,
+    },
     Unknown(String),
 }
 
@@ -142,7 +144,10 @@ fn hosted_claims(records: &Records) -> Vec<HostedClaim<'_>> {
             if !engine.is_hosted() {
                 return None;
             }
-            let run = table.get("run").cloned().and_then(|run| run.try_into().ok());
+            let run = table
+                .get("run")
+                .cloned()
+                .and_then(|run| run.try_into().ok());
             Some(HostedClaim {
                 task,
                 version: &stored.version,
@@ -553,9 +558,9 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
                 .push(format!("health: deleted hosted/{name}: run {run_id} ended")),
             Err(WriteError::Lost(_)) => {}
             Err(WriteError::Remote(error)) => {
-                report.notes.push(format!(
-                    "health: hosted/{name} was not deleted ({error})"
-                ));
+                report
+                    .notes
+                    .push(format!("health: hosted/{name} was not deleted ({error})"));
                 return report;
             }
         }
@@ -602,14 +607,14 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             continue;
         }
         match seams.break_lock(&name, &seen_lock) {
-            Ok(()) => report.notes.push(format!(
-                "health: broke the expired lock {name} of {holder}"
-            )),
+            Ok(()) => report
+                .notes
+                .push(format!("health: broke the expired lock {name} of {holder}")),
             Err(WriteError::Lost(_)) => {}
             Err(WriteError::Remote(error)) => {
-                report.notes.push(format!(
-                    "health: the lock {name} was not broken ({error})"
-                ));
+                report
+                    .notes
+                    .push(format!("health: the lock {name} was not broken ({error})"));
                 return report;
             }
         }
