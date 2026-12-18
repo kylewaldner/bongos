@@ -2964,6 +2964,7 @@ dependencies = [
  "semver",
  "settings",
  "smol",
+ "tempfile",
  "toml 0.8.23",
  "ui",
  "workspace",

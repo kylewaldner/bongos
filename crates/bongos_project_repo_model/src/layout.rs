@@ -41,11 +41,12 @@ pub const HOSTED_WORKFLOW_PREFIX: &str = ".github/workflows/bongos-";
 pub const HOSTED_WORKFLOW_SUFFIX: &str = ".yml";
 
 /// Whether `path` (from the repository root) is a hosted workflow file,
-/// `.github/workflows/bongos-*.yml`, directly in `.github/workflows/`.
+/// `.github/workflows/bongos-<name>.yml` with a non-empty name, directly in
+/// `.github/workflows/`.
 pub fn is_hosted_workflow_file(path: &str) -> bool {
     path.strip_prefix(HOSTED_WORKFLOW_PREFIX)
         .and_then(|rest| rest.strip_suffix(HOSTED_WORKFLOW_SUFFIX))
-        .is_some_and(|name| !name.contains('/'))
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
 /// The project folder's non-bare clone, `main` checked out.

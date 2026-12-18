@@ -157,6 +157,7 @@ fn options() -> JobOptions {
     JobOptions {
         kind: "build".to_string(),
         poll: Duration::from_secs(2),
+        firing: None,
     }
 }
 
@@ -492,4 +493,24 @@ fn job_a_lane_starting_its_task_is_not_idle() {
         "{log:#?}"
     );
     assert_no_task_text(&log);
+}
+
+#[test]
+fn job_names_its_firing_on_the_first_log_line() {
+    let start_fails = || FakeHost {
+        fail: Some("start"),
+        ..FakeHost::default()
+    };
+    let mut options = options();
+    options.firing = Some("nightly".to_string());
+    let mut log = Vec::new();
+    run_job(
+        &mut start_fails(),
+        &FakeClock::new(),
+        &options,
+        &mut |line| log.push(line.to_string()),
+    );
+    assert_eq!(log[0], "github job: kind build, firing nightly");
+    let (_, plain) = run(&mut start_fails(), &FakeClock::new());
+    assert_eq!(plain[0], "github job: kind build");
 }

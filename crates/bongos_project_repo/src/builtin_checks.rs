@@ -28,7 +28,7 @@ use bongos_project_repo_model::{
 use crate::git::{Git, TreeEntry};
 use crate::landing_checks::CheckRegistry;
 use crate::protected::{
-    HostedProtectedInput, HostedTree, ProtectedInput, hosted_protected, is_hosted_text,
+    HostedProtectedInput, HostedTree, NOT_UTF8, ProtectedInput, hosted_protected, is_hosted_text,
     judged_kind, protected_changes,
 };
 use crate::state_ops::StateOp;
@@ -129,18 +129,31 @@ pub(crate) async fn tree_facts(
 }
 
 /// A tree as `hosted-protected` reads it: every file by its blob id, and the texts it parses.
-fn hosted_tree(tree: &TreeFacts) -> HostedTree<'_> {
+pub(crate) fn hosted_tree(tree: &TreeFacts) -> HostedTree<'_> {
     HostedTree {
         files: tree
             .entries
             .iter()
-            .filter(|entry| entry.kind == "blob")
-            .map(|entry| (entry.path.as_str(), entry.object.as_str()))
+            .map(|entry| {
+                (
+                    entry.path.as_str(),
+                    (
+                        entry.mode.as_str(),
+                        entry.kind.as_str(),
+                        entry.object.as_str(),
+                    ),
+                )
+            })
             .collect(),
         texts: tree
             .hosted_texts
             .iter()
-            .filter_map(|(path, bytes)| Some((path.as_str(), std::str::from_utf8(bytes).ok()?)))
+            .map(|(path, bytes)| {
+                (
+                    path.as_str(),
+                    std::str::from_utf8(bytes).unwrap_or(NOT_UTF8),
+                )
+            })
             .collect(),
     }
 }
@@ -526,3 +539,7 @@ pub(crate) fn builtin_stamp(name: &str, input: &BuiltinInput) -> Stamp {
         started.join(",")
     ))
 }
+
+#[cfg(test)]
+#[path = "builtin_checks_hosted_tests.rs"]
+mod hosted_tests;

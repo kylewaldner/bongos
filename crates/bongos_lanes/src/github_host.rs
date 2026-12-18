@@ -781,6 +781,20 @@ pub(crate) async fn project_workflow_hashes(
         .collect()
 }
 
+/// The reasons the hosted plan cannot be built; [`load`] fails with it, so a caller can take the
+/// errors with `downcast_ref`.
+#[derive(Debug)]
+pub struct PlanBuildError(pub Vec<bongos_hosted_model::plan::PlanError>);
+
+impl std::fmt::Display for PlanBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reasons: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        write!(f, "the hosted plan cannot be built: {}", reasons.join("; "))
+    }
+}
+
+impl std::error::Error for PlanBuildError {}
+
 /// The project's definitions at the commit it shows, as the answers read them, with the
 /// project's profiles and the current hash of each workflow of the project and shipped layers.
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
@@ -814,16 +828,7 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
     let lanes = bongos_lanes_model::parse(&lanes_text)
         .map_err(|error| anyhow!("{lanes_path}: line {}: {}", error.line, error.message))?;
     let profiles = profiles_at(repo, &commit).await?;
-    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles).map_err(|errors| {
-        anyhow!(
-            "the hosted plan cannot be built: {}",
-            errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
+    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles).map_err(PlanBuildError)?;
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo
