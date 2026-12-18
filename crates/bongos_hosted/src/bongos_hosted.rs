@@ -4,11 +4,15 @@
 //! - [`checkouts`]: clones (or fetches) the code repositories a project declares, with a git
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
+//! - [`github_words`]: the answers of the `github` command line word.
 
 pub mod checkouts;
+pub mod github_words;
 pub mod requirements;
 
 #[cfg(test)]
 mod checkouts_tests;
+#[cfg(test)]
+mod github_words_tests;
 #[cfg(test)]
 mod requirements_tests;
