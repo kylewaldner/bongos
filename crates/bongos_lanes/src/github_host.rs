@@ -44,6 +44,7 @@ use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, RecordKey, Re
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::ProjectFile;
+use bongos_workflow_model::FailureReason;
 use gpui::{App, AppContext as _, Global, Task};
 use serde_json::{Value, json};
 use settings::Settings as _;
@@ -604,7 +605,7 @@ const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 struct RanChecks {
     sandbox: Result<String, String>,
     agent: Result<String, String>,
-    clones: BTreeMap<String, Result<String, String>>,
+    clones: BTreeMap<String, Result<String, FailureReason>>,
     profile: Result<String, String>,
 }
 
@@ -617,11 +618,11 @@ impl RunnerChecks for RanChecks {
         self.agent.clone()
     }
 
-    fn clone_repository(&mut self, repository: &Repository) -> Result<String, String> {
+    fn clone_repository(&mut self, repository: &Repository) -> Result<String, FailureReason> {
         self.clones
             .get(&repository.name)
             .cloned()
-            .unwrap_or_else(|| Err("the clone did not run".to_string()))
+            .unwrap_or(Err(FailureReason::RepositoryUnavailable))
     }
 
     fn profile(&mut self) -> Result<String, String> {
@@ -629,7 +630,7 @@ impl RunnerChecks for RanChecks {
     }
 }
 
-/// `github verify-job`: the verify job of D19 on this runner. Every check runs, then the record
+/// `github verify-job`: the verify job on this runner. Every check runs, then the record
 /// is written by one swap ([`bongos_hosted::verify_job`]). A record that says failed is an error
 /// with the job's lines, so the workflow step fails.
 fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Value>> {
@@ -687,7 +688,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             )
             .await
             .map(|_| format!("cloned {}", repository.name))
-            .map_err(|error| error.to_string());
+            .map_err(|error| error.failure_reason());
             clones.insert(repository.name.clone(), outcome);
         }
 

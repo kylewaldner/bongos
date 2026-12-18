@@ -1,4 +1,4 @@
-//! `github verify-job --nonce <nonce>`: the verify job (D19), run on a hosted runner by
+//! `github verify-job --nonce <nonce>`: the verify job, run on a hosted runner by
 //! `bongos-verify.yml`, and the window's half that starts it and waits for its record.
 //!
 //! The job runs every check, in order, and records each one's result with its reason: the install
@@ -8,8 +8,8 @@
 //! with its `bongos-job` and `bongos-finish` steps, no file naming the project repository). A check
 //! that could not run fails with the reason it could not: nothing passes on a guess.
 //!
-//! The record (`hosted/verify`: the nonce, `passed`, each check, and the header hash of each file
-//! by its path on the host) is written last, by one swap, after every check ran. A job that dies
+//! The record (`hosted/verify`: the nonce, `passed`, each check, and the header hash and the
+//! SHA-256 of the whole content of each file by its path on the host) is written last, by one swap, after every check ran. A job that dies
 //! before it leaves no record, so a window waiting for its nonce never sees a half verify. The
 //! nonce ties the record to the window that asked: a window ignores a record of another nonce
 //! (another window's verify, or an earlier one). Nothing is locked.
@@ -20,12 +20,13 @@ use std::time::Duration;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef};
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GeneratedFile, ProjectIdentity, RepositoryPart, TIMER_FILE,
-    VERIFY_FILE, header_hash, is_edited, lane_file, private_names, safety_steps,
+    VERIFY_FILE, content_hash, header_hash, is_edited, lane_file, private_names, safety_steps,
 };
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_workflow_model::FailureReason;
 
-use crate::checkouts::Repository;
+use crate::checkouts::{Repository, failure_words};
 use crate::dispatch::{PassStore, PassWrite, VERIFY_RECORD, VerifyCheck, VerifyRecord};
 use crate::job::JobClock;
 
@@ -66,8 +67,10 @@ pub trait RunnerChecks {
     fn sandbox(&mut self) -> Result<String, String>;
     /// The agent CLI check (`ClaudeCli::check`).
     fn agent(&mut self) -> Result<String, String>;
-    /// A clone (or fetch) of `repository` with the token its secret holds.
-    fn clone_repository(&mut self, repository: &Repository) -> Result<String, String>;
+    /// A clone (or fetch) of `repository` with the token its secret holds. A failure is only its
+    /// classified reason: git's output can hold the repository's URL, and the record and the log
+    /// are read by anyone who can read the workflow host.
+    fn clone_repository(&mut self, repository: &Repository) -> Result<String, FailureReason>;
     /// The profile's install actions, then `profile verify --deep`.
     fn profile(&mut self) -> Result<String, String>;
 }
@@ -134,10 +137,12 @@ pub fn run_checks(
     out.push(result(CHECK_SANDBOX, checks.sandbox()));
     out.push(result(CHECK_AGENT, checks.agent()));
     for repository in repositories(&input.plan) {
-        let outcome = checks.clone_repository(&repository).map_err(|error| {
+        let outcome = checks.clone_repository(&repository).map_err(|reason| {
             format!(
-                "{} did not clone with the token of its secret {}: {error}",
-                repository.name, repository.token_variable
+                "{} did not clone with the token of its secret {}: it {}",
+                repository.name,
+                repository.token_variable,
+                failure_words(reason)
             )
         });
         out.push(result(&clone_check(&repository.name), outcome));
@@ -160,6 +165,11 @@ pub fn run_checks(
         .iter()
         .filter_map(|file| Some((file.path.clone(), header_hash(&file.content)?.to_string())))
         .collect();
+    let contents: BTreeMap<String, String> = files
+        .iter()
+        .filter(|file| hashes.contains_key(&file.path))
+        .map(|file| (file.path.clone(), content_hash(&file.content)))
+        .collect();
     out.extend(file_checks(input, &files, &unread));
     let passed = out.iter().all(|check| check.passed);
     VerifyRecord {
@@ -167,6 +177,7 @@ pub fn run_checks(
         passed,
         checks: out,
         hashes,
+        contents,
     }
 }
 
@@ -382,6 +393,40 @@ pub fn files_on_host(
         }
     }
     Ok(true)
+}
+
+/// What the window's wait for the files to land on the host found.
+#[derive(Debug)]
+pub enum FilesWait {
+    /// Every file is on the host as generated.
+    OnHost,
+    /// They were not all there within the limit (a pull request not merged yet, a landing still
+    /// queued, or a set up that failed).
+    TimedOut,
+    /// A read of the host failed.
+    Failed(ForgeError),
+}
+
+/// Asks `on_host` (a [`files_on_host`] call) every `poll` until it says every file is there, or
+/// `limit` passed. A failed read ends the wait.
+pub fn wait_for_files(
+    on_host: &mut dyn FnMut() -> Result<bool, ForgeError>,
+    clock: &dyn JobClock,
+    poll: Duration,
+    limit: Duration,
+) -> FilesWait {
+    let started = clock.now();
+    loop {
+        match on_host() {
+            Ok(true) => return FilesWait::OnHost,
+            Ok(false) => {}
+            Err(error) => return FilesWait::Failed(error),
+        }
+        if clock.now().saturating_sub(started) >= limit {
+            return FilesWait::TimedOut;
+        }
+        clock.sleep(poll);
+    }
 }
 
 /// Dispatches `bongos-verify.yml` on `git_ref` of `host` with `nonce`.

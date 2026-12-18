@@ -45,6 +45,8 @@ pub const DEFINITIONS_PATHS: &str = "definitions/**";
 pub const ENGINE_ID_ENV: &str = "BONGOS_ENGINE_ID";
 pub const RUNNER_LABEL_ENV: &str = "BONGOS_RUNNER_LABEL";
 pub const DATA_DIR_ENV: &str = "BONGOS_DATA_DIR";
+/// The engine id of the dispatcher pass, which the dispatcher workflow sets and the pass requires.
+pub const DISPATCHER_ENGINE: &str = "hosted-dispatcher";
 /// The engine id of the verify job.
 pub const VERIFY_ENGINE: &str = "hosted-verify";
 pub const ROLE_ENV: &str = "BONGOS_HOSTED_ROLE";
@@ -377,6 +379,12 @@ fn file(path: String, target: FileTarget, body: &str, options: &GenerateOptions)
 
 fn sha256_hex(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// The SHA-256 (hex) of a whole file as read, header and body: it changes with any edit, even one
+/// that leaves the header line as it was.
+pub fn content_hash(content: &str) -> String {
+    sha256_hex(content)
 }
 
 /// The hash the header records, when the file has a header line with a 64-hex hash.
@@ -1005,7 +1013,7 @@ fn dispatch_body(plan: &HostedPlan) -> String {
         .map(|secret| secret.name.as_str())
         .collect();
     let mut env = secret_env(names);
-    env.push((ENGINE_ID_ENV.into(), "hosted-dispatch".into()));
+    env.push((ENGINE_ID_ENV.into(), DISPATCHER_ENGINE.into()));
     env.push((DATA_DIR_ENV.into(), DATA_DIR.into()));
     env.push((ROLE_ENV.into(), "dispatcher".into()));
     env.extend(run_env());

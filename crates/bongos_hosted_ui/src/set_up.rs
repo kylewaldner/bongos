@@ -2,20 +2,22 @@
 //! list of files (nothing is written before the yes), then applies on a background thread and
 //! opens the report in a read-only buffer. The choices are in `bongos_hosted::set_up`.
 //!
-//! Once the files are on the host's default branch, the window dispatches `bongos-verify.yml` with
-//! a nonce of its own and waits for the `hosted/verify` record of that nonce, ignoring a record of
+//! The window then waits, for a bounded time, for the files to be on the host's default branch (a
+//! pull request merged, a queued landing done); once they are, it dispatches `bongos-verify.yml`
+//! with a nonce of its own and waits for the `hosted/verify` record of that nonce, ignoring a record of
 //! another one (another window's verify, or an earlier one); see `bongos_hosted::verify_job`.
 
 use std::time::{Duration, Instant};
 
-use bongos_forge::{Forge as _, GhForge};
+use bongos_forge::{CallOptions, Forge, GhForge, RepoRef};
 use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::job::JobClock;
 use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, apply, propose};
 use bongos_hosted::verify_job::{
-    VerifyWait, files_on_host, start_verify, wait_for_verify, wait_lines,
+    FilesWait, VerifyWait, files_on_host, start_verify, wait_for_files, wait_for_verify,
+    wait_lines,
 };
-use bongos_hosted_model::generate::GenerateOptions;
+use bongos_hosted_model::generate::{GenerateOptions, GeneratedFile};
 use bongos_lanes::github_host::{PlanBuildError, actions_call, in_transaction, load};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
@@ -28,6 +30,13 @@ pub const VERIFY_POLL: Duration = Duration::from_secs(10);
 
 /// How long the window waits for the verify record: the job's own limit and time in the queue.
 pub const VERIFY_LIMIT: Duration = Duration::from_secs(25 * 60);
+
+/// How often the window reads whether the files set up wrote are on the host's default branch.
+pub const FILES_POLL: Duration = Duration::from_secs(30);
+
+/// How long the window waits for them: time to review and merge a pull request, or for a queued
+/// landing.
+pub const FILES_LIMIT: Duration = Duration::from_secs(60 * 60);
 
 /// The title of the report buffer.
 pub const SET_UP_TITLE: &str = "GitHub set up";
@@ -133,38 +142,36 @@ impl JobClock for RealClock {
     }
 }
 
-/// After set up: when every host file is on the host's default branch as generated, dispatches
-/// the verify workflow with a new nonce and waits for its record. Blocks for up to
-/// [`VERIFY_LIMIT`]; use it on a blocking thread. `None` when there is nothing to verify yet.
-pub fn verify_after_set_up(proposal: &Proposal, repo: &ProjectRepo) -> Option<String> {
-    let forge = GhForge::new();
-    let call = actions_call();
-    let git_ref = match forge.repo_view(&call, &proposal.host) {
-        Ok(info) => info.default_branch,
-        Err(error) => {
-            return Some(format!(
-                "verify: FAILED, reading the default branch of {}: {error}\n",
-                proposal.host
-            ));
-        }
-    };
-    match files_on_host(&forge, &call, &proposal.host, &git_ref, &proposal.files) {
-        Ok(true) => {}
-        Ok(false) => return None,
-        Err(error) => {
-            return Some(format!(
-                "verify: FAILED, reading the files on {}: {error}\n",
-                proposal.host
-            ));
-        }
-    }
-    let nonce = new_nonce();
-    if let Err(error) = start_verify(&forge, &call, &proposal.host, &git_ref, &nonce) {
-        return Some(format!(
-            "verify: FAILED, dispatching bongos-verify.yml on {}: {error}\n",
-            proposal.host
-        ));
-    }
+/// How long each wait of the window lasts and how often it reads.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifyTimes {
+    pub files_poll: Duration,
+    pub files_limit: Duration,
+    pub verify_poll: Duration,
+    pub verify_limit: Duration,
+}
+
+/// The times of a real window.
+pub const VERIFY_TIMES: VerifyTimes = VerifyTimes {
+    files_poll: FILES_POLL,
+    files_limit: FILES_LIMIT,
+    verify_poll: VERIFY_POLL,
+    verify_limit: VERIFY_LIMIT,
+};
+
+/// The line shown when the files did not land on the host within [`FILES_LIMIT`].
+pub fn files_not_landed_line(host: &RepoRef) -> String {
+    format!(
+        "verify: NOT STARTED, the workflow files are not on the default branch of {host} yet; \
+         run github: set up again once the pull request is merged (or the landing is done)"
+    )
+}
+
+/// After set up: waits for every host file to be on the host's default branch as generated
+/// (a pull request to merge, a landing in the queue), then dispatches the verify workflow with a
+/// new nonce and waits for its record. Blocks for up to [`FILES_LIMIT`] and [`VERIFY_LIMIT`];
+/// use it on a blocking thread.
+pub fn verify_after_set_up(proposal: &Proposal, repo: &ProjectRepo) -> String {
     let key = RecordKey::Hosted(VERIFY_RECORD.to_string());
     let mut read = || {
         let fresh = smol::block_on(repo.read_fresh(std::slice::from_ref(&key)))
@@ -174,16 +181,70 @@ pub fn verify_after_set_up(proposal: &Proposal, repo: &ProjectRepo) -> Option<St
     let clock = RealClock {
         start: Instant::now(),
     };
-    let wait = wait_for_verify(&mut read, &nonce, &clock, VERIFY_POLL, VERIFY_LIMIT);
-    let mut lines = vec![format!(
-        "bongos-verify.yml dispatched on {} ({git_ref}) with nonce {nonce}",
-        proposal.host
-    )];
-    lines.extend(wait_lines(&wait));
-    if let VerifyWait::Done(record) = &wait {
-        lines.push(format!("files verified: {}", record.hashes.len()));
-    }
+    verify_after_set_up_with(
+        &GhForge::new(),
+        &actions_call(),
+        &proposal.host,
+        &proposal.files,
+        &mut read,
+        &clock,
+        &new_nonce(),
+        &VERIFY_TIMES,
+    )
+}
+
+/// [`verify_after_set_up`] over `forge`, with `read_record` reading `hosted/verify` and `clock`
+/// timing both waits. The text of the verify buffer.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_after_set_up_with(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    host: &RepoRef,
+    files: &[GeneratedFile],
+    read_record: &mut dyn FnMut() -> Result<Option<String>, String>,
+    clock: &dyn JobClock,
+    nonce: &str,
+    times: &VerifyTimes,
+) -> String {
+    let lines = (|| {
+        let git_ref = match forge.repo_view(call, host) {
+            Ok(info) => info.default_branch,
+            Err(error) => {
+                return vec![format!(
+                    "verify: FAILED, reading the default branch of {host}: {error}"
+                )];
+            }
+        };
+        let mut on_host = || files_on_host(forge, call, host, &git_ref, files);
+        match wait_for_files(&mut on_host, clock, times.files_poll, times.files_limit) {
+            FilesWait::OnHost => {}
+            FilesWait::TimedOut => return vec![files_not_landed_line(host)],
+            FilesWait::Failed(error) => {
+                return vec![format!("verify: FAILED, reading the files on {host}: {error}")];
+            }
+        }
+        if let Err(error) = start_verify(forge, call, host, &git_ref, nonce) {
+            return vec![format!(
+                "verify: FAILED, dispatching bongos-verify.yml on {host}: {error}"
+            )];
+        }
+        let wait = wait_for_verify(
+            read_record,
+            nonce,
+            clock,
+            times.verify_poll,
+            times.verify_limit,
+        );
+        let mut lines = vec![format!(
+            "bongos-verify.yml dispatched on {host} ({git_ref}) with nonce {nonce}"
+        )];
+        lines.extend(wait_lines(&wait));
+        if let VerifyWait::Done(record) = &wait {
+            lines.push(format!("files verified: {}", record.hashes.len()));
+        }
+        lines
+    })();
     let mut text = lines.join("\n");
     text.push('\n');
-    Some(text)
+    text
 }
