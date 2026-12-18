@@ -62,6 +62,9 @@ LABEL=bongos-smoke
 GOAL="Write the hosted note"
 JOB_OUT="$RUN/job-65.out"
 JOB_ERR="$RUN/job-65.err"
+# The secrets the job runs with; neither value may reach a log or the checkout's git configuration.
+DEMO_TOKEN_VALUE="demo-token-$(cat /proc/sys/kernel/random/uuid)"
+PROJECT_TOKEN_VALUE="project-token-$(cat /proc/sys/kernel/random/uuid)"
 
 # --- Input -----------------------------------------------------------------------------------
 
@@ -338,15 +341,14 @@ say "smoke: the hosted demo project is under github authority on $BARE"
 # ---------------------------------------------------------------------------------------------
 step "job: the runner runs github job; the task is claimed, worked and its branch pushed"
 git clone -q "$BARE" "$CHECKOUT"
-# The command line of the runner reads github_lanes.enabled from its settings file; the engine host
-# under the runner label reads the profile's [runner.settings] instead.
-mkdir -p "$HOME_TWO/$BONGOS_CONFIG_PATH"
-printf '{ "github_lanes": { "enabled": true } }\n' >"$HOME_TWO/$BONGOS_CONFIG_PATH/settings.json"
+# The runner has no settings file: under the runner label both the command line and the engine host
+# read github_lanes.enabled (and every other setting) from the profile's [runner.settings].
+[ ! -e "$HOME_TWO/$BONGOS_CONFIG_PATH/settings.json" ] || fail "the runner's home has a settings file"
 [ -z "$(task_owner "$TASK_ID")" ] || fail "the task had an owner before the job started: $(task_owner "$TASK_ID")"
 env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" \
   BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
   BONGOS_HOSTED_RUN_ID=6500 BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL=https://example.invalid/runs/6500 \
-  DEMO_TOKEN=demo-token-value PROJECT_TOKEN=project-token-value \
+  DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
   timeout 300 "$HEADLESS" github job --project "$CHECKOUT" --kind build >"$JOB_OUT" 2>"$JOB_ERR" </dev/null &
 JOB_PID=$!
 job_running() { kill -0 "$JOB_PID" 2>/dev/null; }
@@ -388,6 +390,18 @@ our_engine_hosts() {
 }
 engines_gone() { [ -z "$(our_engine_hosts)" ]; }
 poll 120 "the runner's engine host to exit" engines_gone || fail "the engine host still runs after the job"
+# The token values stay out of the job's log, the job's detail file, the engine host's log and the
+# checkout's git configuration (the credential helper reads them from the environment).
+HOME_TWO_REAL=$(cd "$HOME_TWO" && pwd -P)
+DETAIL=$(find "$HOME_TWO_REAL" -name hosted-job-build.log -print -quit)
+[ -n "$DETAIL" ] || fail "no hosted-job-build.log detail file under $HOME_TWO_REAL"
+HOST_LOGS=$(find "$HOME_TWO_REAL/${BONGOS_LOG_PATH%/*}" -name 'engine-host-*.log' 2>/dev/null)
+[ -n "$HOST_LOGS" ] || fail "no engine host log under $HOME_TWO_REAL/${BONGOS_LOG_PATH%/*}"
+for file in "$JOB_OUT" "$JOB_ERR" "$DETAIL" $HOST_LOGS "$CHECKOUT/.git/config"; do
+  [ -f "$file" ] || fail "$file is missing"
+  ! grep -qF -e "$DEMO_TOKEN_VALUE" -e "$PROJECT_TOKEN_VALUE" "$file" || fail "a token value is in $file"
+done
+say "smoke: no token value in the job log, its detail file, the engine host log or the checkout's .git/config"
 say "smoke: github job exited 0 with its lane at rest; its log holds no task text: $(tr '\n' '|' <"$JOB_OUT")"
 
 # ---------------------------------------------------------------------------------------------
