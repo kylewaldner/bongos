@@ -64,6 +64,7 @@ pub use blockers::{
 };
 pub use bongos_setup_model::RepositoryHealth;
 pub use bongos_work_engine::code_root;
+pub use bongos_work_engine::repositories_engine::RepositorySource;
 pub use changes::CHANGES_INTERVAL;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};
@@ -99,7 +100,6 @@ pub use registry::{
     NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart, observe_view_opened,
     register_project_repo, register_project_repo_following,
 };
-pub use bongos_work_engine::repositories_engine::RepositorySource;
 pub use repositories::{default_kind, find_repository, merge_is_ship, resolve_repository};
 #[cfg(test)]
 pub(crate) use root_engine::GlobalWorkStore;
