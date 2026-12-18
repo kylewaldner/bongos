@@ -2918,6 +2918,7 @@ dependencies = [
  "bongos_confine",
  "bongos_forge",
  "bongos_hosted_model",
+ "bongos_inbox_model",
  "bongos_project_repo_model",
  "bongos_workflow_model",
  "chrono",
