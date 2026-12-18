@@ -31,7 +31,7 @@ use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, sta
 use crate::remote_claims::{
     ClaimNotes, ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim,
     LanesAuthority, LeafNow, LeavesNow, Skip, TaskClaim, adopted_owner, claim, decide,
-    delete_ended_done, give_back_earlier, held_claims, lane_key, recover, release, task_ended,
+    give_back_earlier, held_claims, lane_key, recover, release, task_ended,
     task_key,
 };
 use crate::store::put_owner;
@@ -3667,7 +3667,7 @@ async fn a_claim_replacing_a_previous_task_done_there_keeps_its_done_record(
     );
 }
 
-// A done record goes once its task ended, and a person can take it over before that.
+// A done record stays, and a person can take it over.
 
 /// A record of `id` released done with `id` its finished leaf.
 fn released_done(remote: &FakeRemote, id: &str) {
@@ -3713,45 +3713,28 @@ fn hosted_start() -> crate::StartLanes {
     }
 }
 
-/// Asserts the last swap on `remote` was the one delete of `id`'s record at the version `read`
-/// had, and that the record is gone.
-fn deleted_at_version_read(remote: &FakeRemote, id: &str, read: &Fresh) {
-    let swaps = remote.swaps.lock().clone();
-    let last = swaps.last().expect("a swap");
-    assert_eq!(last.len(), 1, "{last:?}");
-    assert_eq!(last[0].key, tkey(id));
-    assert_eq!(last[0].body, None);
-    assert_eq!(last[0].expected, read.version(&tkey(id)));
-    assert!(task_claim(remote, id).is_none());
-}
-
 #[gpui::test]
-async fn a_pc_deletes_the_done_record_of_a_task_that_ended(cx: &mut TestAppContext) {
+async fn a_done_record_stays_when_every_todo_of_its_task_is_closed(cx: &mut TestAppContext) {
+    // Closed todos do not show the work merged, so no pass deletes the record, on a PC or a
+    // hosted engine.
     let remote = Arc::new(FakeRemote::default());
     released_done(&remote, "a");
-    let read = remote.snapshot(&[tkey("a")]);
-    // Merged: this engine's definition shows `a` finished.
+    let before = remote.snapshot(&[tkey("a")]);
     let harness = remote_harness_with(&remote, finished_leaf());
-
-    let _started = start(&harness, start_request(), cx).await;
+    let started = start(&harness, start_request(), cx).await;
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
     cx.run_until_parked();
+    assert_eq!(remote.swap_count(), 0);
+    assert_eq!(remote.snapshot(&[tkey("a")]), before);
+    drop(started);
+    drop(harness);
 
-    deleted_at_version_read(&remote, "a", &read);
-    assert_eq!(remote.swap_count(), 1, "one swap");
-}
-
-#[gpui::test]
-async fn a_hosted_engine_deletes_the_done_record_of_a_task_that_ended(cx: &mut TestAppContext) {
-    let remote = Arc::new(FakeRemote::default());
-    released_done(&remote, "a");
-    let read = remote.snapshot(&[tkey("a")]);
     let harness = hosted_remote_harness(&remote, finished_leaf(), cx);
-
-    let _started = start(&harness, hosted_start(), cx).await;
+    let started = start(&harness, hosted_start(), cx).await;
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
     cx.run_until_parked();
-
-    deleted_at_version_read(&remote, "a", &read);
-    assert_eq!(remote.swap_count(), 1, "one swap");
+    assert_eq!(remote.swap_count(), 0);
+    assert_eq!(remote.snapshot(&[tkey("a")]), before);
 }
 
 #[gpui::test]
@@ -3799,85 +3782,6 @@ async fn a_hosted_engine_keeps_the_done_record_of_a_task_that_is_open(cx: &mut T
     assert!(harness.engine.job_tasks().is_empty());
     assert_eq!(remote.swap_count(), 0);
     assert_eq!(remote.snapshot(&[tkey("a")]), before);
-}
-
-#[gpui::test]
-async fn deleting_an_ended_tasks_done_record_leaves_other_records_and_reads_again_when_it_loses(
-    _cx: &mut TestAppContext,
-) {
-    let remote = Arc::new(FakeRemote::default());
-    released_done(&remote, "a");
-    released_done(&remote, "b");
-    released(&remote, "c", Some(&kept(OwnerState::Stopped, None)), None);
-    claim_on(&remote, &request(1, &["d"])).await;
-    let read = remote.snapshot(&[tkey("a"), tkey("b")]);
-    let swaps = remote.swap_count();
-    // Another engine takes `b` over between this read and this swap: the swap is lost, and the
-    // second read leaves `b` alone.
-    *remote.before_swap.lock() = Some(Box::new(|remote: &FakeRemote| {
-        let owned = TaskClaim::owned(&other_engine(), &build(1));
-        remote.put(tkey("b"), toml::to_string(&owned).unwrap());
-    }));
-    let waiter = InstantWaiter::default();
-    let tasks = [task("a"), task("b"), task("c"), task("d"), task("none")];
-
-    let deleted = delete_ended_done(remote.as_ref(), &tasks, policy(), &waiter).await;
-
-    assert_eq!(deleted, Ok(vec![task("a")]));
-    let all = remote.swaps.lock().clone();
-    assert_eq!(all.len(), swaps + 2, "lost once, then read again");
-    assert_eq!(all[swaps].len(), 2);
-    for write in &all[swaps] {
-        assert_eq!(write.expected, read.version(&write.key), "{write:?}");
-        assert_eq!(write.body, None);
-    }
-    assert_eq!(all[swaps + 1].len(), 1);
-    assert_eq!(all[swaps + 1][0].key, tkey("a"));
-    assert!(task_claim(&remote, "a").is_none());
-    assert!(
-        task_claim(&remote, "b")
-            .unwrap()
-            .owned_by(&other_engine(), &build(1))
-    );
-    assert_eq!(
-        task_claim(&remote, "c").unwrap().state,
-        Some(OwnerState::Stopped)
-    );
-    assert!(
-        task_claim(&remote, "d")
-            .unwrap()
-            .owned_by(&engine(), &build(1))
-    );
-}
-
-#[gpui::test]
-async fn an_unreachable_remote_deletes_no_done_record(cx: &mut TestAppContext) {
-    let remote = Arc::new(FakeRemote::default());
-    released_done(&remote, "a");
-    let before = remote.snapshot(&[tkey("a")]);
-    let waiter = InstantWaiter::default();
-
-    *remote.unreachable.lock() = true;
-    let deleted = delete_ended_done(remote.as_ref(), &[task("a")], policy(), &waiter).await;
-    assert!(
-        matches!(deleted, Err(StateError::RemoteUnreachable(_))),
-        "{deleted:?}"
-    );
-    assert_eq!(remote.snapshot(&[tkey("a")]), before);
-    *remote.unreachable.lock() = false;
-
-    // The dispatcher's delete fails the same way, writes nothing, and goes through at a later
-    // pass once the remote can be reached.
-    *remote.unreachable.lock() = true;
-    let harness = remote_harness_with(&remote, finished_leaf());
-    let started = start(&harness, start_request(), cx).await;
-    cx.run_until_parked();
-    assert_eq!(remote.snapshot(&[tkey("a")]), before);
-
-    *remote.unreachable.lock() = false;
-    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
-    cx.run_until_parked();
-    assert!(task_claim(&remote, "a").is_none());
 }
 
 #[gpui::test]

@@ -1252,14 +1252,6 @@ pub(crate) struct Inner {
     /// with the todo names it had when its work finished; a task whose definition changed since
     /// (or that is gone, or released) is forgotten.
     taken_finished: RefCell<BTreeMap<TaskId, crate::remote_claims::FinishedLeaves>>,
-    /// The tasks this engine released done (or kept done while a claim replaced them): its own
-    /// definition may show them ended before they merge, so it never deletes their done records
-    /// ([`Dispatcher::delete_ended_done`]); others do once their definitions show them ended.
-    released_done: RefCell<BTreeSet<TaskId>>,
-    /// The ended tasks whose remote records this run already looked at (or is looking at) for a
-    /// done record to delete; a task that is no longer ended is forgotten, so it is looked at
-    /// again when it ends again.
-    ended_checked: RefCell<BTreeSet<TaskId>>,
 }
 
 /// What one lane's transaction decided.
@@ -1394,8 +1386,6 @@ impl Dispatcher {
             snapshots: RefCell::new(BTreeMap::new()),
             held: RefCell::new(BTreeSet::new()),
             taken_finished: RefCell::new(BTreeMap::new()),
-            released_done: RefCell::new(BTreeSet::new()),
-            ended_checked: RefCell::new(BTreeSet::new()),
         }))
     }
 
@@ -2458,13 +2448,6 @@ impl Dispatcher {
             }
             _ => BTreeMap::new(),
         };
-        // Marked before the swap, which may write their done records.
-        self.0.released_done.borrow_mut().extend(
-            previous_kept
-                .iter()
-                .filter(|(_, kept)| kept.state == OwnerState::Done)
-                .map(|(previous, _)| previous.clone()),
-        );
         // The lane's own task first, when a person gave it to the lane: their take-over.
         let by_person = candidates
             .first()
@@ -2680,7 +2663,6 @@ impl Dispatcher {
             return;
         };
         self.recover_unlisted_lanes(state, &remote, cx);
-        self.delete_ended_done(state, &remote, cx);
         let holds = self.lanes_hold(state);
         let due: Vec<(TaskId, LaneId)> = self
             .0
@@ -2704,76 +2686,6 @@ impl Dispatcher {
             let kept = self.kept_at_release(state, graph.as_ref(), &task);
             self.release_on_remote(lane, task, kept, remote.clone(), cx);
         }
-    }
-
-    /// Deletes on the remote the done records of the top-level tasks this engine's definition
-    /// (the host's graph, without the leaves taken over finished) shows ended, merged or closed,
-    /// each looked at once per run as it ends ([`crate::remote_claims::delete_ended_done`]). A
-    /// task this engine released done, or one it still has an owner record or a claim for, is
-    /// left alone: its own definition may show it ended before it merges. A delete that fails
-    /// (the remote cannot be reached) writes nothing and is tried again at the next pass.
-    fn delete_ended_done(&self, state: &LanesState, remote: &RemoteClaims, cx: &mut App) {
-        let Some(graph) = self.parts().host.graph(cx) else {
-            return;
-        };
-        let ended: BTreeSet<TaskId> = graph
-            .top()
-            .iter()
-            .filter(|task| crate::remote_claims::task_ended(&graph, task))
-            .cloned()
-            .collect();
-        let tasks: Vec<TaskId> = {
-            let mut checked = self.0.ended_checked.borrow_mut();
-            checked.retain(|task| ended.contains(task));
-            let released = self.0.released_done.borrow();
-            let held = self.0.held.borrow();
-            let due: Vec<TaskId> = ended
-                .into_iter()
-                .filter(|task| {
-                    !checked.contains(task)
-                        && !released.contains(task)
-                        && !state.owners.contains_key(task)
-                        && !held.iter().any(|(held, _)| held == task)
-                })
-                .collect();
-            checked.extend(due.iter().cloned());
-            due
-        };
-        if tasks.is_empty() {
-            return;
-        }
-        let waiter = self.parts().host.claim_waiter(cx);
-        let weak = self.downgrade();
-        let remote = remote.clone();
-        cx.spawn(async move |cx| {
-            let deleted = crate::remote_claims::delete_ended_done(
-                remote.state.as_ref(),
-                &tasks,
-                remote.retry,
-                waiter.as_ref(),
-            )
-            .await;
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            cx.update(|_| match deleted {
-                Ok(deleted) if !deleted.is_empty() => {
-                    log::info!("lanes: deleted the done records of {deleted:?}, which ended");
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    // Looked at again at the next pass.
-                    let mut checked = inner.ended_checked.borrow_mut();
-                    for task in &tasks {
-                        checked.remove(task);
-                    }
-                    log::warn!(
-                        "lanes: deleting the done records of {tasks:?}, which ended, tried again at the next pass: {error}"
-                    );
-                }
-            });
-        })
-        .detach();
     }
 
     /// What a release of `task` keeps on the remote, by its owner record in `state` and the
@@ -2839,13 +2751,6 @@ impl Dispatcher {
         let key = (task.clone(), lane.clone());
         if !self.0.releasing.borrow_mut().insert(key.clone()) {
             return;
-        }
-        // Marked before the swap, so no pass deletes the record this release writes.
-        if kept
-            .as_ref()
-            .is_some_and(|kept| kept.state == OwnerState::Done)
-        {
-            self.0.released_done.borrow_mut().insert(task.clone());
         }
         let waiter = self.parts().host.claim_waiter(cx);
         let weak = self.downgrade();
