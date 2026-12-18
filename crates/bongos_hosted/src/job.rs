@@ -7,7 +7,10 @@
 //! then verify), and starts the one lane of its kind (`lanes start --only-kind <kind>`). It then
 //! polls `lanes status --json` and sends `lanes stop` when the lane has been idle with no job for
 //! `idle_exit_seconds`, as soon as it is halted or paused, or once `stop_new_work_minutes` have
-//! passed since the job started. When the lane is at rest it stops the host and exits.
+//! passed since the job started. At `job_minutes - 20` (the deadline) it sets the class
+//! `JobTimeLimit` for the claim's release, cancels the lane's live run through the host and stops
+//! the lane. When the lane is at rest it runs the give-back of [`crate::finish`] (the job's end)
+//! in the host, stops the host and exits.
 //!
 //! Idleness is judged from the lane's status alone: a lane that waits with no job (for a task
 //! held elsewhere, or one that waits on a dependency) counts as idle, so such a task does not keep
@@ -25,7 +28,10 @@
 
 use std::time::Duration;
 
+use bongos_hosted_model::note::EndClass;
 use serde_json::Value;
+
+use crate::finish::{Caller, JobOutcome};
 
 /// The lane came to rest: it stopped (or paused) at a job boundary.
 pub const EXIT_AT_REST: i32 = 0;
@@ -61,7 +67,13 @@ pub struct JobTiming {
     pub idle_exit: Duration,
     /// `stop_new_work_minutes`: when the lane is stopped whatever it does.
     pub stop_new_work: Duration,
+    /// `job_minutes - 20` (at least a minute): when the job's live run is cancelled and its task
+    /// given back with `JobTimeLimit`.
+    pub deadline: Duration,
 }
+
+/// How long before `job_minutes` the deadline is.
+pub const DEADLINE_MARGIN_MINUTES: u64 = 20;
 
 impl JobTiming {
     /// The timing of the `timing` table of a `github status --json` document; the defaults of the
@@ -78,6 +90,11 @@ impl JobTiming {
             stop_new_work: Duration::from_secs(
                 60 * number("stop_new_work_minutes", defaults.stop_new_work_minutes),
             ),
+            deadline: Duration::from_secs(
+                60 * number("job_minutes", defaults.job_minutes)
+                    .saturating_sub(DEADLINE_MARGIN_MINUTES)
+                    .max(1),
+            ),
         }
     }
 }
@@ -89,8 +106,19 @@ pub trait JobHost {
     fn start(&mut self) -> Result<(), String>;
     /// The `github status --json` document.
     fn hosted_status(&mut self) -> Result<Value, String>;
-    /// Gives back a claim this engine's lane of `kind` still holds from an earlier run.
-    fn give_back(&mut self, kind: &str) -> Result<String, String>;
+    /// Runs the give-back of [`crate::finish`] for this engine's lane of `kind`: at the job's
+    /// start (a claim an earlier run left) or at its end, with how the job ended.
+    fn give_back(
+        &mut self,
+        kind: &str,
+        caller: Caller,
+        outcome: JobOutcome,
+    ) -> Result<String, String>;
+    /// Sets the end class of the claim the lane of `kind` holds, so its release writes the note
+    /// of `class` ([`crate::finish::mark_end`]).
+    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String>;
+    /// Cancels the workflow run `run`.
+    fn cancel_run(&mut self, run: &str) -> Result<String, String>;
     /// `github prepare`.
     fn prepare(&mut self) -> Result<String, String>;
     /// The runner preflight: the profile's install actions, then verify.
@@ -247,7 +275,7 @@ fn run_started(
         fn(&mut dyn JobHost, &str) -> Result<String, String>,
     ); 3] = [
         ("give-back", "an earlier run's claim", |host, kind| {
-            host.give_back(kind)
+            host.give_back(kind, Caller::Start, JobOutcome::AtRest)
         }),
         ("prepare", "the clones and credentials", |host, _| {
             host.prepare()
@@ -274,7 +302,19 @@ fn run_started(
     if !start_lanes(host, clock, options, log) {
         return EXIT_NOT_READY;
     }
-    watch(host, clock, options, &timing, started, log)
+    let (code, outcome) = watch(host, clock, options, &timing, started, log);
+    match host.give_back(&options.kind, Caller::End, outcome) {
+        Ok(text) => {
+            host.record("give-back", &text);
+            log("github job: give-back: done (the job's end)");
+            code
+        }
+        Err(text) => {
+            host.record("give-back", &text);
+            log("github job: give-back failed (the job's end); the claim stays for the next job");
+            EXIT_FAILED
+        }
+    }
 }
 
 /// Starts the lane, trying again while the host is not ready for work yet (a restore at its start
@@ -314,7 +354,8 @@ fn start_lanes(
     }
 }
 
-/// Polls the lane until it is at rest, stopping it when the rules say so.
+/// Polls the lane until it is at rest, stopping it when the rules say so. Answers the exit code
+/// and how the job ended, for its give-back.
 fn watch(
     host: &mut dyn JobHost,
     clock: &dyn JobClock,
@@ -322,13 +363,23 @@ fn watch(
     timing: &JobTiming,
     started: Duration,
     log: &mut dyn FnMut(&str),
-) -> i32 {
+) -> (i32, JobOutcome) {
     let lane = lane_of(&options.kind);
     let mut idle_since: Option<Duration> = None;
     let mut stop_sent = false;
     let mut failures = 0;
     let mut halted = false;
+    let mut timed_out = false;
     let mut last: Option<LaneView> = None;
+    let outcome = |halted: bool, timed_out: bool| {
+        if timed_out {
+            JobOutcome::Ended(EndClass::JobTimeLimit)
+        } else if halted {
+            JobOutcome::Halted
+        } else {
+            JobOutcome::AtRest
+        }
+    };
     loop {
         let (view, doc) = match host.lanes_status() {
             Ok(doc) => {
@@ -340,7 +391,7 @@ fn watch(
                 failures += 1;
                 if failures >= STATUS_FAILURES {
                     log("github job: the lanes' status could not be read; giving up");
-                    return EXIT_FAILED;
+                    return (EXIT_FAILED, JobOutcome::Ended(EndClass::RunnerLost));
                 }
                 clock.sleep(options.poll);
                 continue;
@@ -352,6 +403,11 @@ fn watch(
             last = Some(view);
         }
         let now = clock.now();
+        if !timed_out && now.saturating_sub(started) >= timing.deadline {
+            timed_out = true;
+            deadline(host, options, &doc, &lane, stop_sent, log);
+            stop_sent = true;
+        }
         let reason = match view {
             LaneView::Halted => {
                 halted = true;
@@ -363,7 +419,8 @@ fn watch(
                     // At rest without being asked: stop it anyway, so nothing new starts.
                     send_stop(host, "the lane is at rest", log);
                 }
-                return if halted { EXIT_FAILED } else { EXIT_AT_REST };
+                let code = if halted { EXIT_FAILED } else { EXIT_AT_REST };
+                return (code, outcome(halted, timed_out));
             }
             LaneView::Idle => {
                 let since = *idle_since.get_or_insert(now);
@@ -383,14 +440,59 @@ fn watch(
         {
             stop_sent = true;
             if !send_stop(host, reason, log) {
-                return EXIT_FAILED;
+                return (EXIT_FAILED, outcome(halted, timed_out));
             }
         }
         if stop_sent && matches!(view, LaneView::Halted | LaneView::Paused) {
             // A halted or paused lane keeps its state after the stop: it is at rest.
-            return if halted { EXIT_FAILED } else { EXIT_AT_REST };
+            let code = if halted { EXIT_FAILED } else { EXIT_AT_REST };
+            return (code, outcome(halted, timed_out));
         }
         clock.sleep(options.poll);
+    }
+}
+
+/// The job's deadline: the class `JobTimeLimit` is set for the claim's release, the lane's live
+/// run (as `doc` shows it) is cancelled and the lane stopped, so it comes to rest and the job's
+/// give-back follows. A step the host refuses is recorded; the give-back still runs.
+fn deadline(
+    host: &mut dyn JobHost,
+    options: &JobOptions,
+    doc: &Value,
+    lane: &str,
+    stop_sent: bool,
+    log: &mut dyn FnMut(&str),
+) {
+    log("github job: the job's time is up (job_minutes - 20): giving its task back");
+    match host.mark_end(&options.kind, EndClass::JobTimeLimit) {
+        Ok(text) => host.record("time limit", &text),
+        Err(text) => {
+            host.record("time limit", &text);
+            log("github job: the time limit class could not be set");
+        }
+    }
+    if !stop_sent {
+        send_stop(host, "the job's time is up", log);
+    }
+    let run = doc["lanes"].as_array().and_then(|lanes| {
+        lanes
+            .iter()
+            .find(|entry| entry["id"].as_str() == Some(lane))
+            .and_then(|entry| entry["run"].as_str())
+            .filter(|run| !run.is_empty())
+            .map(str::to_string)
+    });
+    if let Some(run) = run {
+        match host.cancel_run(&run) {
+            Ok(text) => {
+                host.record("cancel", &text);
+                log("github job: the lane's live run was cancelled");
+            }
+            Err(text) => {
+                host.record("cancel", &text);
+                log("github job: the lane's live run could not be cancelled");
+            }
+        }
     }
 }
 

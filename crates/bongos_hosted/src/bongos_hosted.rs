@@ -5,11 +5,13 @@
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
 //! - [`dispatch`]: the dispatcher pass of `github dispatch`, which starts hosted lane jobs.
+//! - [`finish`]: the give-back of a hosted job's work and claim, at its start, end and finish.
 //! - [`github_words`]: the answers of the `github` command line word.
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
 
 pub mod checkouts;
 pub mod dispatch;
+pub mod finish;
 pub mod github_words;
 pub mod job;
 pub mod requirements;
@@ -18,6 +20,8 @@ pub mod requirements;
 mod checkouts_tests;
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(test)]
+mod finish_tests;
 #[cfg(test)]
 mod github_words_tests;
 #[cfg(test)]

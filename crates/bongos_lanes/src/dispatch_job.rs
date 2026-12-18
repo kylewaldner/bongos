@@ -1331,7 +1331,7 @@ struct GiveBack {
 }
 
 /// The primary tree of a job's `trees` and the run branch it was reset onto, to snapshot.
-fn run_work(trees: &JobTrees) -> Option<RunWork> {
+pub(crate) fn run_work(trees: &JobTrees) -> Option<RunWork> {
     Some(RunWork {
         worktree: trees.primary().to_path_buf(),
         run_branch: trees.branch(trees.primary_repo())?.to_string(),

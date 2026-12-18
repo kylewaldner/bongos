@@ -901,3 +901,41 @@ fn the_token_goes_to_the_helper_and_never_shows() {
     );
     assert!(unset.token.is_none() && unset.helper.is_none());
 }
+
+#[test]
+fn the_given_back_tree_is_the_snapshots_when_it_descends_from_the_branch_else_the_branchs() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let tree_of = |commit: &str| git(&fixture.seed, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    // Neither the branch nor a snapshot on the remote: no tree.
+    assert_eq!(
+        smol::block_on(given_back_tree(&target, "t1", "t1")),
+        Ok(None)
+    );
+
+    // The branch alone (its commits fetched, as on a runner that never had them).
+    let tip = task_tip_with_files(&fixture);
+    assert_eq!(
+        smol::block_on(given_back_tree(&target, "t1", "t1")),
+        Ok(Some(tree_of(&tip)))
+    );
+
+    // A snapshot with work on top of the tip is the work's tree.
+    std::fs::write(fixture.seed.join("c.txt"), "work\n").unwrap();
+    git(&fixture.seed, &["add", "c.txt"]);
+    git(&fixture.seed, &["commit", "-q", "-m", "work"]);
+    let snapshot = git(&fixture.seed, &["rev-parse", "HEAD"]);
+    fixture.set_remote_snapshot(&snapshot);
+    assert_eq!(
+        smol::block_on(given_back_tree(&target, "t1", "t1")),
+        Ok(Some(tree_of(&snapshot)))
+    );
+
+    // A snapshot that does not descend from the branch's tip is not the work: the tip's tree.
+    let elsewhere = fixture.commit_on(&fixture.first, "elsewhere");
+    fixture.set_remote_snapshot(&elsewhere);
+    assert_eq!(
+        smol::block_on(given_back_tree(&target, "t1", "t1")),
+        Ok(Some(tree_of(&tip)))
+    );
+}

@@ -23,10 +23,18 @@
 #      task is claimed by that engine on the remote, worked by the workflow, and its branch is pushed
 #      to the code remote; the job exits 0 once its lane has been idle for idle_exit_seconds, its log
 #      holds no task text, and the engine host exits.
+#   3. time limit and give-back: a second task whose job never ends ("Slow ..." makes the fake job
+#      commit its note and sleep) is added to the project with job_minutes = 21, so the job's
+#      deadline (job_minutes - 20) comes one minute in. The runner's next `github job` claims it;
+#      at the deadline the driver sets the class job-time-limit, cancels the live run, stops the
+#      lane and gives the task back: the job exits 0, the task's record has no owner and a note
+#      of class job-time-limit with one attempt, and the code remote holds the task's work (its
+#      branch or its work-in-progress ref). `github finish` run after it, with no host running,
+#      changes nothing and exits 0.
 # The stages that follow are not built yet; the scenario prints one `stage-pending <name> (step N)`
 # line for each and returns 0 after the passing stages. Each later step that passes a stage adds it
 # above and removes its line:
-#   give-back (18), cancel (19), dead job continued (22), trigger job (24),
+#   cancel (19), dead job continued (22), trigger job (24),
 #   merged (27), verify (36), publish, flag, keys and gate not asked (39).
 # The scenario leaves the app quit and restores settings.json.
 
@@ -262,6 +270,7 @@ TOML
 import json
 import os
 import subprocess
+import time
 
 with open(os.environ["BONGOS_STATE"]) as state_file:
     goal = json.load(state_file)["inputs"].get("goal", "")
@@ -271,6 +280,9 @@ with open("note.txt", "w") as note:
 for args in (["add", "note.txt"], ["-c", "user.name=bongos", "-c", "user.email=bongos@example.invalid",
                                    "commit", "-qm", goal]):
     subprocess.run(["git"] + args, capture_output=True)
+# A slow task's job never ends on its own: the job's deadline ends it.
+if goal.startswith("Slow"):
+    time.sleep(900)
 with open(os.environ["BONGOS_RESULT"], "w") as out:
     json.dump({"result": "ok"}, out)
 PY
@@ -497,8 +509,112 @@ say "smoke: no token value in the job log, its detail file, the engine host log 
 say "smoke: github job exited 0 with its lane at rest; its log holds no task text: $(tr '\n' '|' <"$JOB_OUT")"
 
 # ---------------------------------------------------------------------------------------------
+step "time limit and give-back: a job past its deadline gives its task back with job-time-limit"
+SLOW_GOAL="Slow hosted note"
+SLOW_ID=$(new_id)
+SLOW_CHECKOUT="$RUN/checkout-65-slow"
+SLOW_OUT="$RUN/job-65-slow.out"
+SLOW_ERR="$RUN/job-65-slow.err"
+FINISH_OUT="$RUN/finish-65.out"
+PROJECT_BRANCH=main
+# The new task and the short job, landed on the project's branch as a person's commit would be.
+EDIT="$RUN/edit-65"
+git clone -q "$BARE" "$EDIT"
+mkdir -p "$EDIT/definitions/tasks/slow-note"
+cat >"$EDIT/definitions/tasks/slow-note/task.toml" <<TOML
+schema = 1
+id = "$SLOW_ID"
+goal = "$SLOW_GOAL"
+kind = "pr-ship"
+created = $(iso_now)
+work_kind = "docs"
+
+[[todos]]
+id = "$(new_id)"
+name = "implement"
+TOML
+python3 -I - "$EDIT/definitions/github/github.toml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace("[timing]\n", "[timing]\njob_minutes = 21\nstop_new_work_minutes = 15\n", 1)
+open(path, "w").write(text)
+PY
+grep -qx 'job_minutes = 21' "$EDIT/definitions/github/github.toml" || fail "the timing edit did not apply: $(cat "$EDIT/definitions/github/github.toml")"
+git -C "$EDIT" add -A
+git -C "$EDIT" "${GIT_ID[@]}" commit -qm "a slow task and a short job"
+git -C "$EDIT" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
+code_refs() { git -C "$CODE_BARE" for-each-ref --format='%(refname) %(objectname)' | sort; }
+CODE_REFS_BEFORE=$(code_refs)
+git clone -q "$BARE" "$SLOW_CHECKOUT"
+[ -z "$(task_owner "$SLOW_ID")" ] || fail "the slow task had an owner before its job: $(task_owner "$SLOW_ID")"
+runner_env() {
+  env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" \
+    BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
+    BONGOS_HOSTED_RUN_ID=6501 BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL=https://example.invalid/runs/6501 \
+    DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" "$@"
+}
+runner_env timeout 420 "$HEADLESS" github job --project "$SLOW_CHECKOUT" --kind build >"$SLOW_OUT" 2>"$SLOW_ERR" </dev/null &
+SLOW_PID=$!
+slow_running() { kill -0 "$SLOW_PID" 2>/dev/null; }
+slow_claimed() {
+  [ "$(task_owner "$SLOW_ID")" = "$ENGINE_ID" ] && return 0
+  slow_running || fail "github job exited before the slow task was claimed: $(cat "$SLOW_OUT") $(cat "$SLOW_ERR")"
+  return 1
+}
+poll 180 "the job's lane to claim the slow task" slow_claimed || fail "the slow task was not claimed by $ENGINE_ID: $(cat "$SLOW_OUT")"
+say "smoke: $ENGINE_ID claimed the slow task"
+slow_done() { ! slow_running; }
+# The deadline is one minute after the job started; the cancel, the push and the release follow.
+poll 300 "the slow job to reach its deadline and exit" slow_done || fail "github job did not exit after its deadline: $(cat "$SLOW_OUT")"
+SLOW_CODE=0
+wait "$SLOW_PID" || SLOW_CODE=$?
+[ "$SLOW_CODE" = 0 ] || fail "the slow job exited $SLOW_CODE: $(cat "$SLOW_OUT") $(cat "$SLOW_ERR")"
+grep -qF "the job's time is up" "$SLOW_OUT" || fail "the job log does not say its time was up: $(cat "$SLOW_OUT")"
+grep -qF "give-back: done (the job's end)" "$SLOW_OUT" || fail "the job log does not show its end give-back: $(cat "$SLOW_OUT")"
+! grep -qF -e "$SLOW_GOAL" -e "$SLOW_ID" "$SLOW_OUT" "$SLOW_ERR" || fail "the slow job's log holds task text: $(cat "$SLOW_OUT")"
+# The record: released (no owner), with the note of a timed-out try.
+slow_note() {
+  git -C "$BARE" show "refs/bongos/state/v1/task/$SLOW_ID:record.toml" 2>/dev/null | python3 -I -c '
+import sys, tomllib
+body = tomllib.loads(sys.stdin.read()).get("body", "")
+record = tomllib.loads(body) if isinstance(body, str) else body
+note = record.get("note") or {}
+print("%s %s %s" % ("owned" if record.get("lane") else "released", note.get("class", "none"), note.get("attempts", 0)))
+'
+}
+NOTE_NOW=$(slow_note) || fail "the slow task has no record on the remote after the give-back"
+[ "$NOTE_NOW" = "released job-time-limit 1" ] || fail "the slow task's record is not released with a job-time-limit note: $NOTE_NOW"
+# The work is on the code remote: the task's branch or its work-in-progress ref moved.
+CODE_REFS_AFTER=$(code_refs)
+[ "$CODE_REFS_AFTER" != "$CODE_REFS_BEFORE" ] || fail "the give-back pushed nothing to the code remote: $CODE_REFS_AFTER"
+SLOW_REAL=$(cd "$SLOW_CHECKOUT" && pwd -P)
+slow_hosts_gone() {
+  local pid
+  for pid in $(pgrep -f -- '--engine-host' || true); do
+    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$SLOW_REAL"; then
+      return 1
+    fi
+  done
+  return 0
+}
+poll 120 "the slow job's engine host to exit" slow_hosts_gone || fail "the slow job's engine host still runs"
+# The workflow's finish step, with no host running: it finds the claim given back and changes nothing.
+RECORD_BEFORE=$(git -C "$BARE" rev-parse "refs/bongos/state/v1/task/$SLOW_ID")
+PAUSE_BEFORE=$(git -C "$BARE" rev-parse -q --verify refs/bongos/state/v1/hosted/pause || true)
+FINISH_CODE=0
+runner_env timeout 240 "$HEADLESS" github finish --project "$SLOW_CHECKOUT" --kind build --class job-time-limit \
+  >"$FINISH_OUT" 2>&1 </dev/null || FINISH_CODE=$?
+[ "$FINISH_CODE" = 0 ] || fail "github finish exited $FINISH_CODE: $(cat "$FINISH_OUT")"
+[ "$(git -C "$BARE" rev-parse "refs/bongos/state/v1/task/$SLOW_ID")" = "$RECORD_BEFORE" ] || fail "github finish rewrote the given-back record: $(slow_note)"
+[ "$(git -C "$BARE" rev-parse -q --verify refs/bongos/state/v1/hosted/pause || true)" = "$PAUSE_BEFORE" ] || fail "github finish wrote a pause"
+[ "$(code_refs)" = "$CODE_REFS_AFTER" ] || fail "github finish changed the code remote"
+poll 120 "the finish step's engine host to exit" slow_hosts_gone || fail "the finish step's engine host still runs"
+say "smoke: the slow job gave its task back at its deadline ($NOTE_NOW); github finish after it changed nothing"
+
+# ---------------------------------------------------------------------------------------------
 # The stages that are not built yet, each with the step that passes it.
-for pending in "give-back (step 18)" "cancel (step 19)" \
+for pending in "cancel (step 19)" \
   "dead job continued (step 22)" "trigger job (step 24)" "merged (step 27)" "verify (step 36)" \
   "publish, flag, keys and gate not asked (step 39)"; do
   say "stage-pending $pending"

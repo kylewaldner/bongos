@@ -53,7 +53,7 @@ use std::hash::{BuildHasher as _, Hasher as _};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use bongos_hosted_model::note::{HostedNote, HostedRun};
+use bongos_hosted_model::note::{HostedNote, HostedRun, RunEnd};
 use bongos_lanes_model::{
     Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, RunSubject, TaskId, WaitReason,
 };
@@ -261,7 +261,59 @@ fn claim_notes() -> MutexGuard<'static, BTreeMap<(EngineId, TaskId), HostedNote>
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Reads the tree a task's work is at once it was pushed ([`ClaimClass::tree`]).
+pub type TreeOf =
+    Arc<dyn Fn() -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// How a hosted run ended for a task it gives back, set before the release that writes the note
+/// ([`ClaimNotes::set_class`]): the note is computed at the release, from the note the task's
+/// record holds then (in the same compare-and-swap) and the tree the work is at once pushed.
+#[derive(Clone)]
+pub struct ClaimClass {
+    pub end: RunEnd,
+    /// The tree of the task's pushed work, read when the release is made (after the push);
+    /// `None` keeps the tree the record's note names.
+    pub tree: TreeOf,
+    /// `timing.max_attempts`: a note that reaches it keeps the task halted.
+    pub max_attempts: u32,
+}
+
+impl std::fmt::Debug for ClaimClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimClass")
+            .field("end", &self.end)
+            .field("max_attempts", &self.max_attempts)
+            .finish_non_exhaustive()
+    }
+}
+
+static CLAIM_CLASSES: Mutex<BTreeMap<(EngineId, TaskId), ClaimClass>> = Mutex::new(BTreeMap::new());
+
+fn claim_classes() -> MutexGuard<'static, BTreeMap<(EngineId, TaskId), ClaimClass>> {
+    CLAIM_CLASSES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl ClaimNotes {
+    /// Sets how the run ended for `task`: the next release of `engine`'s claim on it writes the
+    /// note [`bongos_hosted_model::note::after`] gives from the record's note, `class.end` and the pushed tree.
+    pub fn set_class(engine: &EngineId, task: &TaskId, class: ClaimClass) {
+        claim_classes().insert((engine.clone(), task.clone()), class);
+    }
+
+    /// The class set for `engine`'s release of `task`, if any.
+    pub fn class(engine: &EngineId, task: &TaskId) -> Option<ClaimClass> {
+        claim_classes()
+            .get(&(engine.clone(), task.clone()))
+            .cloned()
+    }
+
+    /// Forgets the class set for `engine`'s release of `task`.
+    pub fn clear_class(engine: &EngineId, task: &TaskId) {
+        claim_classes().remove(&(engine.clone(), task.clone()));
+    }
+
     /// Writes `note` when `engine` next releases its claim on `task`.
     pub fn set(engine: &EngineId, task: &TaskId, note: HostedNote) {
         claim_notes().insert((engine.clone(), task.clone()), note);
@@ -293,6 +345,7 @@ impl ClaimNotes {
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         claim_notes().clear();
+        claim_classes().clear();
         ClaimNotesScope { _turn: turn }
     }
 }
@@ -307,6 +360,7 @@ pub struct ClaimNotesScope {
 impl Drop for ClaimNotesScope {
     fn drop(&mut self) {
         claim_notes().clear();
+        claim_classes().clear();
     }
 }
 
@@ -1037,6 +1091,27 @@ pub async fn give_back_earlier(
     policy: RetryPolicy,
     waiter: &dyn RetryWaiter,
 ) -> Result<Option<TaskId>, StateError> {
+    // Any other run's claim of this engine and lane counts as earlier, and is not checked for
+    // being live: the generated lane workflow puts every job of one slot (one engine id) in the
+    // concurrency group `bongos-lane-<kind>-<slot>` with no cancel in progress, so while this
+    // run's job runs no other run of the engine does, and the earlier one has ended.
+    let Some((task, claim)) = lane_holding(state, engine, lane).await? else {
+        return Ok(None);
+    };
+    if adopts(runner, run, &claim) {
+        return Ok(None);
+    }
+    release(state, engine, lane, &task, None, policy, waiter).await?;
+    Ok(Some(task))
+}
+
+/// The claim `lane` of `engine` holds on the remote, whichever run took it: its lane ref names a
+/// task whose ref names the lane. `None` when it holds nothing (or the two refs disagree).
+pub async fn lane_holding(
+    state: &dyn SharedState,
+    engine: &EngineId,
+    lane: &LaneId,
+) -> Result<Option<(TaskId, TaskClaim)>, StateError> {
     let own = lane_key(engine, lane);
     let read = state
         .read_fresh(std::slice::from_ref(&own))
@@ -1055,20 +1130,11 @@ pub async fn give_back_earlier(
         .read_fresh(std::slice::from_ref(&key))
         .await
         .map_err(state_error)?;
-    let owner = read
+    Ok(read
         .get(&key)
-        .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok());
-    // Any other run's claim of this engine and lane counts as earlier, and is not checked for
-    // being live: the generated lane workflow puts every job of one slot (one engine id) in the
-    // concurrency group `bongos-lane-<kind>-<slot>` with no cancel in progress, so while this
-    // run's job runs no other run of the engine does, and the earlier one has ended.
-    let earlier =
-        owner.is_some_and(|owner| owner.owned_by(engine, lane) && !adopts(runner, run, &owner));
-    if !earlier {
-        return Ok(None);
-    }
-    release(state, engine, lane, &held.task, None, policy, waiter).await?;
-    Ok(Some(held.task))
+        .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok())
+        .filter(|claim| claim.owned_by(engine, lane))
+        .map(|claim| (held.task, claim)))
 }
 
 /// Whether `task` ended by `graph`: the graph has it and every leaf under it finished (as the
@@ -1116,8 +1182,10 @@ pub fn adopted_owner(
 /// its owner cleared and its state and prepared commit written, so another engine takes the work
 /// over; without, it is deleted. The note [`ClaimNotes`] holds for `engine` and `task` is written
 /// on the released record in the same swap (which then stays even with nothing kept) and
-/// forgotten once the release ends, written or not (an error keeps it); with no note set, any
-/// note the record held is cleared. A ref that
+/// forgotten once the release ends, written or not (an error keeps it). With no note but a class
+/// set ([`ClaimNotes::set_class`]), the note written is the one the class makes from the note of
+/// the record read in the swap; one that reaches `max_attempts` keeps the task halted. With
+/// neither, any note the record held is cleared. A ref that
 /// names someone else is left alone. A lost swap reads again ([`swap_with_retry`]). Answers
 /// whether a ref was written; an error (the remote cannot be reached, or contention) leaves both
 /// refs as they were.
@@ -1130,18 +1198,60 @@ pub async fn release(
     policy: RetryPolicy,
     waiter: &dyn RetryWaiter,
 ) -> Result<bool, StateError> {
+    let note = ClaimNotes::note(engine, task);
+    // A class set for this release makes the note from the record's own note, read fresh in the
+    // same swap; a note set outright wins over it. The tree is read once, after the push.
+    let class = match note {
+        Some(_) => None,
+        None => ClaimNotes::class(engine, task),
+    };
+    let tree = match &class {
+        Some(class) => (class.tree)().await,
+        None => None,
+    };
     // The task's ref after the release; `None` deletes it. A record that cannot be written as
     // TOML (never for these fields) is deleted rather than left naming the lane.
-    let note = ClaimNotes::note(engine, task);
-    let released_body = TaskClaim::released_with(kept, note.as_ref()).and_then(|released| {
-        toml::to_string(&released)
-            .inspect_err(|error| {
-                log::error!(
-                    "lanes: writing the released record of {task}, deleted instead: {error}"
-                )
-            })
-            .ok()
-    });
+    let released_body = |record: Option<&TaskClaim>| {
+        let written = match (&note, &class) {
+            (Some(note), _) => Some(note.clone()),
+            (None, Some(class)) => {
+                let prev = record.and_then(|record| record.note.as_ref());
+                let tree = tree
+                    .clone()
+                    .or_else(|| prev.map(|prev| prev.tree.clone()))
+                    .unwrap_or_default();
+                Some(bongos_hosted_model::note::after(prev, class.end, &tree))
+            }
+            (None, None) => None,
+        };
+        // A note that reached `max_attempts` keeps the task halted, for a person.
+        let reached = match (&written, &class) {
+            (Some(written), Some(class)) => {
+                bongos_hosted_model::note::reached(written, class.max_attempts)
+            }
+            _ => false,
+        };
+        let kept = match kept {
+            Some(kept) if reached => Some(KeptState {
+                state: OwnerState::Halted,
+                prepared_commit: kept.prepared_commit.clone(),
+            }),
+            None if reached => Some(KeptState {
+                state: OwnerState::Halted,
+                prepared_commit: None,
+            }),
+            kept => kept.cloned(),
+        };
+        TaskClaim::released_with(kept.as_ref(), written.as_ref()).and_then(|released| {
+            toml::to_string(&released)
+                .inspect_err(|error| {
+                    log::error!(
+                        "lanes: writing the released record of {task}, deleted instead: {error}"
+                    )
+                })
+                .ok()
+        })
+    };
     let Ok(task_ref) = task_key(task) else {
         return Ok(false);
     };
@@ -1161,10 +1271,11 @@ pub async fn release(
             if let Some(record) = fresh.get(&task_ref)
                 && names_lane(&record.body)
             {
+                let claim = toml::from_str::<TaskClaim>(&record.body).ok();
                 writes.push(RecordWrite {
                     key: task_ref.clone(),
                     expected: Some(record.version.clone()),
-                    body: released_body.clone(),
+                    body: released_body(claim.as_ref()),
                 });
             }
             if let Some(record) = fresh.get(&own)
@@ -1191,6 +1302,9 @@ pub async fn release(
     // writes it. Either way it is forgotten; an error keeps it for the release tried again.
     if let Some(note) = &note {
         ClaimNotes::written(engine, task, note);
+    }
+    if class.is_some() {
+        ClaimNotes::clear_class(engine, task);
     }
     Ok(matches!(outcome, SwapOutcome::Written(_)))
 }

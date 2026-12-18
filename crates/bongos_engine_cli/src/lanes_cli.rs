@@ -190,7 +190,8 @@ enum GithubWord {
         #[arg(long)]
         kind: Option<String>,
     },
-    /// End the hosted job this process is in.
+    /// Give back the hosted job's work and claim: push the lane's task branch, then release
+    /// the claim the engine still holds (`--kind`, `--class <end class>`, `--until <unix>`).
     Finish {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
@@ -678,6 +679,12 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return github_dispatch::run(&project, args, env);
     }
+    if let Word::Github {
+        verb: GithubWord::Finish { args },
+    } = &parsed.word
+    {
+        return github_dispatch::finish(&project, args, env);
+    }
     let command = command_of(&parsed.word);
     run_command(&project, command, env)
 }
@@ -866,6 +873,8 @@ enum Command {
     },
     /// A read mode of the app binary, whatever holds the writer.
     Read(Vec<String>),
+    /// Cancels a workflow run in the live writer; with none, nothing is changed.
+    CancelRun(String),
 }
 
 /// What an extension command does with no process holding the writer.
@@ -1013,9 +1022,9 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
-        // `job` and `dispatch` are process modes of their own (`github_job`, `github_dispatch`),
-        // taken before this. `finish` and `verify-job` start or attach to the host themselves;
-        // until they are built
+        // `job`, `dispatch` and `finish` are process modes of their own (`github_job`,
+        // `github_dispatch`), taken before this. `verify-job` starts or attaches to the host
+        // itself; until it is built
         // they answer through the same read mode as the others, which asks the project's
         // authority first. `requirements`, `status` and `prepare` are the host commands of the
         // word: the writer serves them when there is one.
@@ -1386,6 +1395,21 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             )
         }
         Command::Read(args) => read_outcome(env, project, &args),
+        Command::CancelRun(run) => match writer {
+            Some(writer) => send(
+                env,
+                &writer,
+                host_command("workflow", "cancel", json!({ "run": run })),
+                |reply| message_of(&reply),
+            ),
+            None => Outcome::fail(
+                EXIT_REFUSED,
+                format!(
+                    "no process holds the writer of {}, so no run was cancelled",
+                    project.name
+                ),
+            ),
+        },
         Command::LaneVerb {
             verb,
             lane,

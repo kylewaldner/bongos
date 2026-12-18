@@ -2145,10 +2145,11 @@ fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
 #[test]
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
-    // `job` and `dispatch` are process modes of their own: they start the host (see below).
+    // `job`, `dispatch` and `finish` are process modes of their own: they start the host (see
+    // below).
     let verbs: Vec<&str> = GITHUB_VERBS
         .into_iter()
-        .filter(|verb| !matches!(*verb, "job" | "dispatch"))
+        .filter(|verb| !matches!(*verb, "job" | "dispatch" | "finish"))
         .collect();
     for verb in &verbs {
         let outcome = fake.run(&format!("github {verb}"));
@@ -2217,6 +2218,49 @@ fn github_dispatch_refuses_an_unknown_argument_and_starts_nothing() {
     let outcome = fake.run("github dispatch --now");
     assert_eq!(outcome.code, EXIT_USAGE);
     assert!(outcome.stderr.contains("--report"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn github_finish_sends_the_give_back_to_a_live_writer_and_leaves_it_running() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github finish --kind build --class usage-limit --until 1700");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "give-back");
+    assert_eq!(payload["caller"], "finish");
+    assert_eq!(payload["kind"], "build");
+    assert_eq!(payload["outcome"], "usage-limit");
+    assert_eq!(payload["until"], 1700);
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_finish_with_no_writer_starts_a_host_for_the_give_back() {
+    // The job's own host has stopped when the workflow's finish step runs.
+    let fake = Fake::new();
+    fake.run("github finish");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github finish hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_finish_refuses_an_unknown_class_and_starts_nothing() {
+    let fake = Fake::new();
+    for args in ["--class lost", "--until soon", "--kind", "--now"] {
+        let outcome = fake.run(&format!("github finish {args}"));
+        assert_eq!(outcome.code, EXIT_USAGE, "{args}");
+    }
     assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
 
