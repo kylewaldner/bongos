@@ -128,7 +128,7 @@ fn create(
     cx.spawn_in(window, async move |workspace, cx| {
         let Recorded { record, hooks } = match started.await {
             Ok(recorded) => recorded,
-            Err(message) => return toast(&workspace, message, cx),
+            Err(refused) => return toast(&workspace, refused.message, cx),
         };
         let message = started_message(&record.started);
         workspace

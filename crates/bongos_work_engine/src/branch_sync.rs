@@ -357,10 +357,13 @@ pub async fn push(target: &SyncTarget, branch: &str) -> Result<Pushed, SyncError
 pub const SETUP_DONE_FILE: &str = "bongos-setup-done";
 
 /// Runs `command` in `worktree` ([`run_setup_command`]) unless it already ran there: a success
-/// is recorded in [`SETUP_DONE_FILE`] in the worktree's own git directory, outside its working
-/// tree, so a start that finds the worktree again runs nothing. Whether it ran now.
+/// is recorded in [`SETUP_DONE_FILE`] in the worktree's own git directory (a linked worktree's,
+/// or a primary checkout's `.git`), outside its working tree, so a start that finds the worktree
+/// again runs nothing. Whether it ran now.
 pub async fn run_setup_once(command: &str, worktree: &Path) -> Result<bool, String> {
-    let marker = linked_git_dir(worktree).map(|git_dir| git_dir.join(SETUP_DONE_FILE));
+    let marker = git_dir(worktree)
+        .await
+        .map(|git_dir| git_dir.join(SETUP_DONE_FILE));
     if marker.as_deref().is_some_and(Path::exists) {
         return Ok(false);
     }
@@ -373,11 +376,20 @@ pub async fn run_setup_once(command: &str, worktree: &Path) -> Result<bool, Stri
     Ok(true)
 }
 
-/// The git directory a linked worktree's `.git` file names.
-fn linked_git_dir(worktree: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(worktree.join(".git")).ok()?;
-    let named = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?;
-    Some(worktree.join(named.trim()))
+/// The git directory of the work tree `worktree`, as `git rev-parse --absolute-git-dir` says;
+/// `None` when git cannot tell.
+async fn git_dir(worktree: &Path) -> Option<PathBuf> {
+    let output = util::command::new_command("git")
+        .args(["rev-parse", "--absolute-git-dir"])
+        .current_dir(worktree)
+        .stdin(util::command::Stdio::null())
+        .stdout(util::command::Stdio::piped())
+        .stderr(util::command::Stdio::piped())
+        .output()
+        .await
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !text.is_empty()).then(|| PathBuf::from(text))
 }
 
 /// Runs the repository's setup command `command` in `worktree` with the shell, as a program node

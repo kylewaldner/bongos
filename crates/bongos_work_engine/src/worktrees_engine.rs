@@ -21,13 +21,14 @@ use bongos_work_model::worktree_path::{
     Configured, ResolveError, ResolveInput, Source, TemplateLayer, resolve,
 };
 use bongos_work_model::{Kind, ResultKind, Status, TaskFile};
+use bongos_workflow_model::FailureReason;
 use fs::Fs;
 use git::repository::{CreateWorktreeTarget, GitRepository, Worktree};
 use gpui::{AppContext as _, Context, SharedString};
 use settings::Settings as _;
 use util::ResultExt as _;
 
-use crate::branch_sync::{self, Cut, SyncTarget};
+use crate::branch_sync::{self, Cut, SyncError, SyncTarget};
 use crate::repositories_engine::{RepositorySource, resolve_repository};
 use crate::root_resolvers::WorktreeRootResolvers;
 use crate::settings::Repository;
@@ -164,6 +165,14 @@ impl Request {
     #[doc(hidden)]
     pub fn with_source(mut self, source: Source) -> Self {
         self.location.source = source;
+        self
+    }
+
+    /// The request synced with `target` before its branch is cut.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_sync(mut self, target: SyncTarget) -> Self {
+        self.sync = Some(target);
         self
     }
 
@@ -825,6 +834,42 @@ pub struct StartRecord {
     pub skipped: Vec<String>,
 }
 
+/// Why a start did not happen, or was not recorded: its message, and the failure reason a run
+/// records when the branch sync refused it ([`branch_sync::SyncError`]: diverged branches are
+/// [`FailureReason::PushRejected`], a failed fetch an environment reason).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartRefused {
+    pub message: String,
+    pub reason: Option<FailureReason>,
+}
+
+impl StartRefused {
+    /// The refusal `error` says, with the reason of a sync error inside it.
+    pub fn of(error: &anyhow::Error) -> Self {
+        Self {
+            message: format!("{error:#}"),
+            reason: error.downcast_ref::<SyncError>().map(|sync| sync.reason),
+        }
+    }
+}
+
+impl From<String> for StartRefused {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            reason: None,
+        }
+    }
+}
+
+impl std::fmt::Display for StartRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StartRefused {}
+
 /// A start that was recorded: the record (its `after_start` still empty) and the start hooks,
 /// already running, which resolve with what a failed hook says.
 #[doc(hidden)]
@@ -838,27 +883,29 @@ pub struct Recorded {
 /// the background executor (a new branch only; a PR's head is one repository's). Resolves as soon
 /// as the start is recorded, with the hooks as a second awaitable. The setup command is the
 /// caller's. Needs no window: `cx` is the context of any entity. Resolves with the
-/// record, or the message of why the start did not happen or was not recorded.
+/// record, or why the start did not happen or was not recorded, with the failure reason when the
+/// branch sync refused it. A request that already names its sync target keeps it.
 #[doc(hidden)]
 pub fn start_planned<T: 'static>(
     request: Request,
     project: Option<ProjectRepo>,
     ctx: model::Context,
     cx: &mut Context<T>,
-) -> gpui::Task<Result<Recorded, String>> {
+) -> gpui::Task<Result<Recorded, StartRefused>> {
     let Some(store) = WorkStore::global(cx) else {
-        return gpui::Task::ready(Err(crate::WriteError::Off.to_string()));
+        return gpui::Task::ready(Err(crate::WriteError::Off.to_string().into()));
     };
     let fs = store.read(cx).fs();
     let start_hooks = TaskStartHooks::registered(cx);
-    let request = Request {
-        sync: branch_sync::start_target(&request.repository, project.as_ref(), cx),
-        ..request
+    let sync = match request.sync.clone() {
+        Some(sync) => Some(sync),
+        None => branch_sync::start_target(&request.repository, project.as_ref(), cx),
     };
+    let request = Request { sync, ..request };
     // Work starting in an old-format project holds it until the start is recorded, so a
     // conversion cannot run in the middle of it.
     let claim = match request.old_dir.as_deref().map(claim_old_project_start) {
-        Some(Err(error)) => return gpui::Task::ready(Err(error.to_string())),
+        Some(Err(error)) => return gpui::Task::ready(Err(error.to_string().into())),
         Some(Ok(claim)) => Some(claim),
         None => None,
     };
@@ -870,7 +917,7 @@ pub fn start_planned<T: 'static>(
                 async move { make_worktree(fs, &request).await }
             })
             .await
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(|error| StartRefused::of(&error))?;
         let id = request.id.clone();
         let write = store.update(cx, |store, cx| {
             let started = started.clone();
@@ -913,12 +960,14 @@ pub fn start_planned<T: 'static>(
 /// worktree, its record and the start hooks. A babysit task is refused, since it needs a PR's
 /// head chosen. Under a runner label the repository's setup command runs once in the new
 /// worktree, and a failure of it is added to `after_start`; elsewhere the record says the setup
-/// command was not run when the repository has one.
+/// command was not run when the repository has one. A refusal of the branch sync carries its
+/// failure reason ([`StartRefused`]).
 pub fn start_task_headless<T: 'static>(
     id: &str,
     ctx: model::Context,
     cx: &mut Context<T>,
-) -> gpui::Task<Result<StartRecord, String>> {
+) -> gpui::Task<Result<StartRecord, StartRefused>> {
+    let refuse = |message: String| gpui::Task::ready(Err(StartRefused::from(message)));
     let state = WorkStore::global(cx).map(|store| {
         let store = store.read(cx);
         (store.is_enabled(), store.snapshot())
@@ -926,16 +975,12 @@ pub fn start_task_headless<T: 'static>(
     let tree = match state {
         Some((true, Some(tree))) => tree,
         Some((true, None)) => {
-            return gpui::Task::ready(Err(
-                "The Work tree is still loading; try again in a moment".to_string()
-            ));
+            return refuse("The Work tree is still loading; try again in a moment".to_string());
         }
-        _ => return gpui::Task::ready(Err(crate::WriteError::Off.to_string())),
+        _ => return refuse(crate::WriteError::Off.to_string()),
     };
     let Some(central) = crate::central_worktrees_dir(cx) else {
-        return gpui::Task::ready(Err(
-            "the central worktree directory is not known".to_string()
-        ));
+        return refuse("the central worktree directory is not known".to_string());
     };
     let settings = WorkSettings::get_global(cx);
     let repositories = RepositorySource::all(cx);
@@ -953,13 +998,13 @@ pub fn start_task_headless<T: 'static>(
     let request = match planned {
         Ok(Plan::Ready(request)) => request,
         Ok(Plan::ChoosePullRequest { request, .. }) => {
-            return gpui::Task::ready(Err(format!(
+            return refuse(format!(
                 "{} is a babysit task, which starts on a PR's head; pass a branch or a base to \
                  start it without a window",
                 request.id
-            )));
+            ));
         }
-        Err(message) => return gpui::Task::ready(Err(message)),
+        Err(message) => return refuse(message),
     };
     let project = project_of(&tree, id, cx);
     let runner = RepositorySource::runner_label(cx).is_some();
@@ -1369,7 +1414,8 @@ pub fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart, String
 /// else changes there: no worktree, no checkout, no exclude line. A branch of that name that
 /// already exists is refused and left alone, unless the start syncs with the remote
 /// ([`branch_sync::prepare_start`]): then the branch is fetched first, and one already here or on
-/// the remote is continued. Then the start hooks run; one that fails leaves the
+/// the remote is continued, and a refusal of the sync is the error's [`SyncError`] (downcast it,
+/// or read it with [`StartRefused::of`]). Then the start hooks run; one that fails leaves the
 /// branch made and its message in [`model::StartedBranch::after_start`].
 pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::StartedBranch> {
     let request = &start.request;

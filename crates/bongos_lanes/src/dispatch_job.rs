@@ -978,7 +978,13 @@ impl Dispatcher {
                 }
             }
             Ok(None) => {}
-            Err(error) => log::error!("lanes: the change of run {run}: {error:#}"),
+            Err(error) => {
+                log::error!("lanes: the change of run {run}: {error:#}");
+                // The job's work is given back even when its end could not be written.
+                if let Some(synced) = synced {
+                    self.push_then_release(synced, cx);
+                }
+            }
         }
         self.settle_if_ended(run, cx);
         self.schedule(false, cx);

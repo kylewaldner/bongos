@@ -244,6 +244,33 @@ fn a_stale_local_branch_is_fast_forwarded() {
 }
 
 #[test]
+fn a_stale_local_branch_checked_out_in_a_worktree_refuses_the_start_and_is_not_moved() {
+    let fixture = Fixture::new();
+    let older = fixture.commit_on(&fixture.first, "older");
+    let newer = fixture.commit_on(&older, "newer");
+    fixture.set_local("t1", &older);
+    fixture.set_remote("t1", &newer);
+    let tree = fixture.base.join("t1-tree");
+    let tree_text = tree.to_string_lossy().into_owned();
+    git(
+        &fixture.checkout,
+        &["worktree", "add", "-q", &tree_text, "t1"],
+    );
+
+    let error = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap_err();
+
+    assert_eq!(error.reason, FailureReason::WorktreeUnavailable);
+    assert!(error.message.contains(&tree_text), "{error}");
+    assert_eq!(
+        fixture.local_tip("t1"),
+        Some(older.clone()),
+        "nothing moved"
+    );
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), older);
+    assert_eq!(fixture.remote_tip("t1"), Some(newer));
+}
+
+#[test]
 fn a_local_branch_ahead_of_the_remote_is_kept() {
     let fixture = Fixture::new();
     let older = fixture.commit_on(&fixture.first, "older");
@@ -393,6 +420,25 @@ fn the_setup_command_runs_in_the_worktree() {
     );
     let failed = smol::block_on(run_setup_command("exit 3", &fixture.checkout)).unwrap_err();
     assert!(failed.contains("exit 3"), "{failed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_setup_command_runs_once_in_a_primary_checkout_too() {
+    let fixture = Fixture::new();
+    let command = "echo x >> ../setup-ran";
+    let first = smol::block_on(run_setup_once(command, &fixture.checkout));
+    let second = smol::block_on(run_setup_once(command, &fixture.checkout));
+    assert_eq!(first, Ok(true));
+    assert_eq!(second, Ok(false), "the marker keeps it from running again");
+    assert_eq!(lines(&fixture.base.join("setup-ran")), 1);
+    assert!(
+        fixture
+            .checkout
+            .join(".git")
+            .join(SETUP_DONE_FILE)
+            .is_file()
+    );
 }
 
 fn repository(url: Option<&str>, token: Option<&str>) -> Repository {
