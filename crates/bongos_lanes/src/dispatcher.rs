@@ -39,7 +39,7 @@ use bongos_project_repo::{
     CommitId, RepoEvent, RetryWaiter, SharedState, SharedWrites, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
-use bongos_work_engine::branch_sync::SnapshotGate;
+use bongos_work_engine::branch_sync::{self, SnapshotGate, SyncTarget};
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{
     Refusal, RunId, RunStatus, RunTree, StartRequest, WorkflowEngine, WorkflowEvent,
@@ -337,6 +337,25 @@ pub trait LanesHost {
         Task::ready(push_interval(
             bongos_hosted_model::Timing::default().push_interval_minutes,
         ))
+    }
+
+    /// Where the branch of `task` syncs, once the dispatcher knows task branches sync with their
+    /// remote: the target of the task's repository and the task's branch
+    /// ([`branch_sync::task_target`]). `None` for a task with no branch, or in a repository with
+    /// no URL.
+    fn task_sync_target(&self, task: &TaskId, cx: &App) -> Option<(SyncTarget, String)> {
+        branch_sync::task_target(&task.0, true, cx)
+    }
+
+    /// Called once the end of `lane`'s job gave the branch of `task` back: `pushed` is what the
+    /// push came to, its error's text on a failure (already written to the task's history).
+    fn branch_given_back(
+        &self,
+        _lane: &LaneId,
+        _task: &TaskId,
+        _pushed: Result<(), String>,
+        _cx: &mut App,
+    ) {
     }
 
     /// The primary checkout of the project's repository `name`; with `None`, of its only

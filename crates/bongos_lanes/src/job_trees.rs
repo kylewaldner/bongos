@@ -130,7 +130,7 @@ impl JobTrees {
         self.trees.insert(repo, path);
     }
 
-    fn set_branch(&mut self, repo: String, branch: String) {
+    pub(crate) fn set_branch(&mut self, repo: String, branch: String) {
         self.branches.insert(repo, branch);
     }
 }

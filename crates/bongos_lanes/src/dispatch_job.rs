@@ -948,13 +948,19 @@ impl Dispatcher {
         } else {
             None
         };
-        let synced = synced.map(|mut synced| {
-            if let Some((timer, gate)) = snapshots {
-                timer.detach();
-                synced.gate = Some(gate);
+        let mut synced = synced;
+        if let Some((timer, gate)) = snapshots {
+            // Never dropped: a timed snapshot in flight finishes, and the closed gate ends it.
+            timer.detach();
+            match synced.as_mut() {
+                Some(synced) => synced.gate = Some(gate),
+                // Nothing to give back (the setting went off, or the job's task is gone): the
+                // timed snapshots still stop, after any in flight.
+                None => cx
+                    .background_spawn(async move { gate.close().await })
+                    .detach(),
             }
-            synced
-        });
+        }
         let result = with_parts(self.parts(), || {
             self.parts().writer.transact(|tx| {
                 let end = JobChangeInput {
@@ -1027,7 +1033,7 @@ impl Dispatcher {
                 RunSubject::Other(_) => None,
             }
         })?;
-        let (target, branch) = branch_sync::task_target(&task.0, true, cx)?;
+        let (target, branch) = self.parts().host.task_sync_target(&task, cx)?;
         // Read before the job's trees are forgotten at its end.
         let work = CurrentJobTrees::of(&lane, cx).and_then(|trees| run_work(&trees));
         Some(GiveBack {
@@ -1066,9 +1072,10 @@ impl Dispatcher {
         if !self.syncs_branches(cx) {
             return;
         }
-        let (Some((target, _)), Some(work)) =
-            (branch_sync::task_target(&task.0, true, cx), run_work(trees))
-        else {
+        let (Some((target, _)), Some(work)) = (
+            self.parts().host.task_sync_target(task, cx),
+            run_work(trees),
+        ) else {
             return;
         };
         let interval = self.parts().host.snapshot_interval(cx);
@@ -1132,8 +1139,11 @@ impl Dispatcher {
             };
             cx.update(|cx| {
                 let this = Dispatcher(inner);
-                match pushed {
-                    Ok(_) => log::info!("lanes: {lane} gave back {branch} of {task}"),
+                let given = match pushed {
+                    Ok(_) => {
+                        log::info!("lanes: {lane} gave back {branch} of {task}");
+                        Ok(())
+                    }
                     Err(error) => {
                         log::error!(
                             "lanes: {lane} could not give back {branch} of {task}: {error}"
@@ -1147,11 +1157,13 @@ impl Dispatcher {
                         {
                             log::error!("lanes: recording the failed push of {task}: {error:#}");
                         }
+                        Err(error.to_string())
                     }
-                }
+                };
                 if holds {
                     this.0.releasing.borrow_mut().remove(&key);
                 }
+                this.parts().host.branch_given_back(&lane, &task, given, cx);
                 this.schedule(false, cx);
             });
         })

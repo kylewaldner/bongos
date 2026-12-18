@@ -230,6 +230,8 @@ mod blocker_source_tests;
 mod create_tests;
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod dispatch_sync_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(unused))]
 mod dispatcher_tests;

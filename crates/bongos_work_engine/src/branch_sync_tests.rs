@@ -793,6 +793,31 @@ fn a_successful_job_deletes_its_snapshot_and_a_dead_one_keeps_it() {
     smol::block_on(delete_snapshot(&target, "t1")).unwrap();
 }
 
+#[test]
+fn a_successful_job_with_no_branch_to_push_keeps_its_snapshot() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    let ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "gone".to_string(),
+        work: Some(run_work(&tree)),
+        succeeded: true,
+    };
+
+    let pushed = smol::block_on(give_back(&fixture.target(), &ending)).unwrap();
+
+    assert_eq!(pushed, Pushed::NoBranch);
+    let kept = fixture
+        .remote_snapshot()
+        .expect("the snapshot holds the only copy of the work");
+    assert_eq!(
+        git(&fixture.remote, &["show", &format!("{kept}:c.txt")]),
+        "untracked"
+    );
+}
+
 fn repository(url: Option<&str>, token: Option<&str>) -> Repository {
     Repository {
         name: "app".to_string(),

@@ -541,7 +541,7 @@ pub struct GiveBack {
 }
 
 /// Ends a job's sync: the last snapshot of its work (a failure is logged and dropped), then the
-/// plain [`push`] of the task branch. When the job succeeded and the push went through, the
+/// plain [`push`] of the task branch. When the job succeeded and the branch was pushed, the
 /// task's snapshot ref is deleted; otherwise (a failed or dead job, a refused push) it is kept,
 /// with the work in it. What the push came to.
 pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Pushed, SyncError> {
@@ -555,7 +555,9 @@ pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Push
         );
     }
     let pushed = push(target, &give_back.branch).await?;
+    // With no branch pushed, the snapshot may hold the only copy of the work: it is kept.
     if give_back.succeeded
+        && pushed == Pushed::Pushed
         && let Err(error) = delete_snapshot(target, &give_back.task_id).await
     {
         log::warn!(
