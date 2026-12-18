@@ -251,7 +251,7 @@ impl fmt::Display for PlanError {
 impl std::error::Error for PlanError {}
 
 impl HostedPlan {
-    /// Whether the project has no hosted kind: nothing is generated and nothing required.
+    /// Whether the project has no hosted kind: no lane or wake file is generated and nothing is required.
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty()
     }

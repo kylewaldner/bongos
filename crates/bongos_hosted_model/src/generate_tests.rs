@@ -469,7 +469,32 @@ fn generate_a_lane_without_its_finish_step_is_detected() {
         }
     }
     assert_eq!(safety_steps(""), SAFETY_STEPS);
-    assert!(safety_steps("      - id: \"bongos-job\"\n        id: 'bongos-finish'\n").is_empty());
+    let minimal = "jobs:\n  lane:\n    steps:\n      - name: a\n        id: \"bongos-job\"\n      - id: 'bongos-finish'\n        if: always()\n";
+    assert!(safety_steps(minimal).is_empty());
+}
+
+#[test]
+fn generate_safety_steps_read_step_keys_not_script_lines() {
+    // An `id:` line inside a run script is not a step's id.
+    let in_script = "    steps:\n      - name: a\n        run: |\n          id: bongos-job\n          - id: bongos-finish\n";
+    assert_eq!(safety_steps(in_script), SAFETY_STEPS);
+    // Nor is one in a nested mapping.
+    let nested = "    steps:\n      - name: a\n        with:\n          id: bongos-job\n      - name: b\n        id: bongos-finish\n        if: always()\n";
+    assert_eq!(safety_steps(nested), [JOB_STEP]);
+}
+
+#[test]
+fn generate_a_finish_step_that_may_be_skipped_is_reported() {
+    for (_, files) in both() {
+        for file in files.iter().filter(|f| f.path.contains("bongos-lane-")) {
+            let lane = &file.content;
+            assert!(lane.contains("        if: always()\n"));
+            let disabled = lane.replacen("        if: always()\n", "        if: false\n", 1);
+            assert_eq!(safety_steps(&disabled), [FINISH_STEP]);
+            let removed = lane.replacen("        if: always()\n", "", 1);
+            assert_eq!(safety_steps(&removed), [FINISH_STEP]);
+        }
+    }
 }
 
 #[test]
@@ -534,6 +559,11 @@ fn generate_private_names_match_whole_words_only() {
     assert!(contains_word("owner/app.git", "app"));
     assert!(!contains_word("apply application", "app"));
     assert!(!contains_word("my-app", "app"));
+    // Overlapping occurrences: the second one is a whole word.
+    assert!(contains_word("aaa aa", "aa"));
+    assert!(contains_word("xaa aa", "aa"));
+    assert!(!contains_word("aaa", "aa"));
+    assert!(contains_word("é aa", "aa"));
     // The release source's owner is the fixtures' `owner`: a project under it would be named.
     let project = ProjectIdentity::from_url("https://example.com/owner/defs.git").unwrap();
     assert!(!private_names(&files, &plan, &project).is_empty());
@@ -552,4 +582,127 @@ fn generate_identity_from_urls() {
     assert_eq!(ProjectIdentity::from_url("app"), None);
     let id = ProjectIdentity::from_url("https://example.com/o/r/").unwrap();
     assert_eq!((id.owner.as_str(), id.name.as_str()), ("o", "r"));
+}
+
+#[test]
+fn generate_private_names_find_a_url_with_a_trailing_slash() {
+    let (plan, mut files) = solo();
+    let project = ProjectIdentity::from_url("https://example.com/zed-org/zed-defs.git/").unwrap();
+    let lane = files
+        .iter_mut()
+        .find(|f| f.path.contains("bongos-lane-"))
+        .unwrap();
+    lane.content
+        .push_str("# https://example.com/zed-org/zed-defs\n");
+    let found = private_names(&files, &plan, &project);
+    assert!(
+        found.iter().any(|f| f.part == RepositoryPart::Url),
+        "{found:?}"
+    );
+}
+
+/// Every `env:` block of a file has each key once.
+fn assert_env_keys_unique(file: &GeneratedFile) {
+    let lines: Vec<&str> = file.content.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim() != "env:" {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        let mut keys = Vec::new();
+        for next in &lines[index + 1..] {
+            let next_indent = next.len() - next.trim_start().len();
+            if next_indent != indent + 2 {
+                if next_indent > indent + 2 || next.is_empty() {
+                    continue;
+                }
+                break;
+            }
+            keys.push(next.trim().split(':').next().unwrap());
+        }
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), keys.len(), "{}: {keys:?}", file.path);
+    }
+}
+
+#[test]
+fn generate_a_secret_shared_by_project_and_actions_tokens_appears_once() {
+    let mut fixture = host_is_project();
+    fixture.hosted.tokens.project = Some("SHARED_TOKEN".into());
+    fixture.hosted.tokens.actions = Some("SHARED_TOKEN".into());
+    let plan = fixture.build().unwrap();
+    let files = generate_checked(&plan, &options()).unwrap();
+    for file in &files {
+        assert_env_keys_unique(file);
+    }
+    let dispatch = get(&files, DISPATCH_FILE);
+    assert_eq!(
+        dispatch.content.matches("      SHARED_TOKEN: ").count(),
+        1,
+        "{}",
+        dispatch.content
+    );
+}
+
+#[test]
+fn generate_refuses_names_that_are_not_safe_to_write() {
+    let (plan, _) = solo();
+    assert!(generate_checked(&plan, &options()).is_ok());
+    for bad in [
+        "A\"B", "A$(id)", "A B", "A}}", "1A", "", "A-B", "A\nB", "A'B",
+    ] {
+        let mut changed = plan.clone();
+        changed.tokens.project = Some(bad.into());
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::InvalidSecretName(bad.into())),
+            "{bad:?}"
+        );
+        assert_eq!(generate(&changed, &options()), []);
+
+        let mut changed = plan.clone();
+        changed.secrets[0].name = bad.into();
+        assert!(generate_checked(&changed, &options()).is_err(), "{bad:?}");
+    }
+    let mut changed = plan;
+    changed.tokens.wake = Some("WAKE}}".into());
+    assert!(generate_checked(&changed, &options()).is_err());
+
+    // The workflow host's owner and name reach a URL.
+    let (mut plan, _) = private();
+    for url in [
+        "https://example.com/own er/host.git",
+        "https://example.com/owner/ho$(id).git",
+        "https://example.com/owner/ho\"st.git",
+    ] {
+        for repository in &mut plan.repositories {
+            if repository.name == "actions-host" {
+                repository.url = url.into();
+            }
+        }
+        assert!(
+            matches!(
+                generate_checked(&plan, &options()),
+                Err(GenerateError::InvalidName(_))
+            ),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn generate_refuses_a_definitions_commit_that_is_not_40_hex() {
+    let (plan, _) = solo();
+    for bad in ["", "abc", &"g".repeat(40), &format!("{COMMIT}0"), "x\ny"] {
+        let options = GenerateOptions {
+            definitions_commit: bad.into(),
+        };
+        assert_eq!(
+            generate_checked(&plan, &options),
+            Err(GenerateError::InvalidDefinitionsCommit(bad.into()))
+        );
+        assert_eq!(generate(&plan, &options), []);
+    }
 }

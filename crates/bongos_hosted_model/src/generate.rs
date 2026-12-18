@@ -17,6 +17,7 @@
 //! binary as git's credential helper. The binary, the clone and the data directory live under
 //! [`HOSTED_ROOT`], outside the workspace and `$HOME`.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
@@ -105,9 +106,129 @@ pub struct GenerateOptions {
     pub definitions_commit: String,
 }
 
-/// Every workflow file of `plan`. A plan with no hosted kind gives only the dispatcher, timer and
-/// verify files.
+/// A name or value of the plan that cannot be written safely into a workflow file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenerateError {
+    /// A secret or token name that is not `[A-Za-z_][A-Za-z0-9_]*`.
+    InvalidSecretName(String),
+    /// A hosted kind name or the workflow host's owner or name that is not `[A-Za-z0-9._-]+`.
+    InvalidName(String),
+    /// A definitions commit that is not 40 hexadecimal digits.
+    InvalidDefinitionsCommit(String),
+}
+
+impl std::fmt::Display for GenerateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSecretName(name) => write!(
+                f,
+                "secret name {name:?} is not letters, digits and underscores, not starting with a digit"
+            ),
+            Self::InvalidName(name) => write!(
+                f,
+                "name {name:?} is not made of letters, digits, `.`, `_` and `-`"
+            ),
+            Self::InvalidDefinitionsCommit(commit) => {
+                write!(
+                    f,
+                    "definitions commit {commit:?} is not 40 hexadecimal digits"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for GenerateError {}
+
+fn is_secret_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Refuses what would break out of the places the generator writes it unquoted: secret and token
+/// names (YAML keys, `${{ secrets.X }}`, shell variables, `--git-credential`), hosted kind names
+/// (file names), the workflow host's owner and name (a URL) and the definitions commit.
+fn validate(plan: &HostedPlan, options: &GenerateOptions) -> Result<(), GenerateError> {
+    let commit = &options.definitions_commit;
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(GenerateError::InvalidDefinitionsCommit(commit.clone()));
+    }
+    let tokens = &plan.tokens;
+    let names = plan
+        .secrets
+        .iter()
+        .map(|secret| secret.name.as_str())
+        .chain(
+            [
+                &tokens.project,
+                &tokens.project_repository,
+                &tokens.actions,
+                &tokens.wake,
+                &tokens.agent,
+            ]
+            .into_iter()
+            .filter_map(|name| name.as_deref()),
+        );
+    for name in names {
+        if !is_secret_name(name) {
+            return Err(GenerateError::InvalidSecretName(name.into()));
+        }
+    }
+    for kind in &plan.kinds {
+        if !is_plain_name(&kind.name) {
+            return Err(GenerateError::InvalidName(kind.name.clone()));
+        }
+    }
+    if let Some((owner, name)) = wake_host(plan) {
+        for part in [owner, name] {
+            if !is_plain_name(part) {
+                return Err(GenerateError::InvalidName(part.into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The owner and name of the workflow host when another repository hosts the workflows.
+fn wake_host(plan: &HostedPlan) -> Option<(&str, &str)> {
+    match &plan.host {
+        WorkflowHost::Repository(name) => plan
+            .repositories
+            .iter()
+            .find(|repository| &repository.name == name)
+            .and_then(|repository| owner_and_name(&repository.url)),
+        WorkflowHost::ProjectRepository => None,
+    }
+}
+
+/// Every workflow file of `plan`, or the reason the plan cannot be written safely (see
+/// [`GenerateError`]). A plan with no hosted kind ([`HostedPlan::is_empty`]) gives only the
+/// dispatcher, timer and verify files: no lane file and no wake file.
+pub fn generate_checked(
+    plan: &HostedPlan,
+    options: &GenerateOptions,
+) -> Result<Vec<GeneratedFile>, GenerateError> {
+    validate(plan, options)?;
+    Ok(render_files(plan, options))
+}
+
+/// [`generate_checked`], with no files at all when the plan is refused. Nothing unvalidated is ever
+/// written; a caller that wants the reason calls [`generate_checked`].
 pub fn generate(plan: &HostedPlan, options: &GenerateOptions) -> Vec<GeneratedFile> {
+    generate_checked(plan, options).unwrap_or_default()
+}
+
+fn render_files(plan: &HostedPlan, options: &GenerateOptions) -> Vec<GeneratedFile> {
     let host = FileTarget::WorkflowHost;
     let mut out = vec![
         file(DISPATCH_FILE.into(), host, &dispatch_body(plan), options),
@@ -189,23 +310,69 @@ pub fn is_edited(content: &str) -> bool {
     }
 }
 
-/// The [`SAFETY_STEPS`] missing from a lane file: the step ids it does not set. A light scan of
-/// `id:` keys, comments skipped.
+/// The [`SAFETY_STEPS`] missing from a lane file: the steps (list items under `steps:`) with no
+/// direct `id:` key of that name, and a [`FINISH_STEP`] without `if: always()`. Steps are read by
+/// indentation, so an `id:` line inside a `run:` script or a nested mapping does not count; comments
+/// are skipped.
 pub fn safety_steps(content: &str) -> Vec<&'static str> {
-    let ids: Vec<&str> = content
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| !line.starts_with('#'))
-        .filter_map(|line| {
-            let line = line.strip_prefix("- ").unwrap_or(line).trim_start();
-            let value = line.strip_prefix("id:")?;
-            let value = value.split(" #").next().unwrap_or(value).trim();
-            Some(value.trim_matches(|c| c == '\'' || c == '"'))
-        })
-        .collect();
+    fn unquote(value: &str) -> &str {
+        let value = value.split(" #").next().unwrap_or(value).trim();
+        value.trim_matches(|c| c == '\'' || c == '"')
+    }
+    // (id, if) of every step.
+    let mut steps: Vec<(Option<&str>, Option<&str>)> = Vec::new();
+    let mut in_steps = false;
+    let mut item_indent: Option<usize> = None;
+    for raw in content.lines() {
+        let line = raw.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let indent = raw.len() - line.len();
+        if !in_steps {
+            in_steps = line == "steps:";
+            continue;
+        }
+        let item = line.starts_with("- ");
+        match item_indent {
+            None if item => item_indent = Some(indent),
+            None => continue,
+            Some(at) if indent < at || (indent == at && !item) => {
+                // The list ended.
+                in_steps = false;
+                item_indent = None;
+                continue;
+            }
+            Some(_) => {}
+        }
+        let at = item_indent.unwrap_or(indent);
+        let key_line = if indent == at && item {
+            steps.push((None, None));
+            line[2..].trim_start()
+        } else if indent == at + 2 {
+            line
+        } else {
+            continue;
+        };
+        if let Some(step) = steps.last_mut() {
+            if let Some(value) = key_line.strip_prefix("id:") {
+                step.0 = Some(unquote(value));
+            } else if let Some(value) = key_line.strip_prefix("if:") {
+                step.1 = Some(unquote(value));
+            }
+        }
+    }
     SAFETY_STEPS
         .into_iter()
-        .filter(|step| !ids.contains(step))
+        .filter(
+            |wanted| match steps.iter().find(|(id, _)| id == &Some(*wanted)) {
+                None => true,
+                Some((_, condition)) => {
+                    *wanted == FINISH_STEP
+                        && !matches!(condition, Some("always()" | "${{ always() }}"))
+                }
+            },
+        )
         .collect()
 }
 
@@ -269,7 +436,8 @@ pub fn private_names(
     project: &ProjectIdentity,
 ) -> Vec<PrivateName> {
     let url = project.url.to_ascii_lowercase();
-    let url = url.strip_suffix(".git").unwrap_or(&url).to_string();
+    let url = url.trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url).to_string();
     let owner = project.owner.to_ascii_lowercase();
     let name = project.name.to_ascii_lowercase();
     let mut out = Vec::new();
@@ -306,11 +474,19 @@ fn contains_word(haystack: &str, word: &str) -> bool {
         return false;
     }
     let bytes = haystack.as_bytes();
-    haystack.match_indices(word).any(|(start, _)| {
+    let mut from = 0;
+    // Retry after a failed match: occurrences may overlap (`aa` in `aaa`).
+    while let Some(found) = haystack[from..].find(word) {
+        let start = from + found;
         let end = start + word.len();
-        (start == 0 || !is_word_byte(bytes[start - 1]))
+        if (start == 0 || !is_word_byte(bytes[start - 1]))
             && (end == bytes.len() || !is_word_byte(bytes[end]))
-    })
+        {
+            return true;
+        }
+        from = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
 }
 
 /// A `push` trigger for the given branches (none: every branch) and paths, as written under `on:`.
@@ -650,13 +826,19 @@ fn dispatch_body(plan: &HostedPlan) -> String {
     out.push_str(&concurrency(DISPATCH_EVENT));
     out.push_str(DEFAULTS);
 
-    let mut env = secret_env(plan.secrets.iter().filter_map(|secret| {
-        matches!(
-            secret.role,
-            SecretRole::ProjectToken | SecretRole::ProjectRepository | SecretRole::Actions
-        )
-        .then_some(secret.name.as_str())
-    }));
+    // One key per name: the project and Actions tokens may share a secret.
+    let names: BTreeSet<&str> = plan
+        .secrets
+        .iter()
+        .filter(|secret| {
+            matches!(
+                secret.role,
+                SecretRole::ProjectToken | SecretRole::ProjectRepository | SecretRole::Actions
+            )
+        })
+        .map(|secret| secret.name.as_str())
+        .collect();
+    let mut env = secret_env(names);
     env.push((ENGINE_ID_ENV.into(), "hosted-dispatch".into()));
     env.push((DATA_DIR_ENV.into(), DATA_DIR.into()));
     env.push((ROLE_ENV.into(), "dispatcher".into()));
@@ -940,15 +1122,7 @@ fn wake_body(plan: &HostedPlan) -> String {
     out.push_str(&render_push_trigger(&[], &[DEFINITIONS_PATHS]));
     out.push_str("permissions: {}\n");
     out.push_str(DEFAULTS);
-    let host = match &plan.host {
-        WorkflowHost::Repository(name) => plan
-            .repositories
-            .iter()
-            .find(|repository| &repository.name == name)
-            .and_then(|repository| owner_and_name(&repository.url))
-            .map(|(owner, name)| format!("{owner}/{name}")),
-        WorkflowHost::ProjectRepository => None,
-    };
+    let host = wake_host(plan).map(|(owner, name)| format!("{owner}/{name}"));
     let script = match host {
         Some(host) => format!(
             r#"curl --fail --silent --show-error --proto '=https' -X POST \
