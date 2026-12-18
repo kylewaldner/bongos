@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{HostCommands, HostHandler, ReadExit, ReadModes};
@@ -34,7 +35,8 @@ use bongos_hosted::finish::{
 };
 use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded, Refusal, answer};
 use bongos_hosted::progress::{
-    Begin, ProgressWriter, WriteResult, build as build_progress, cancel_name, cancel_requested,
+    Begin, Outcome, ProgressWriter, WriteResult, build as build_progress, cancel_name,
+    cancel_requested,
 };
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
@@ -43,6 +45,7 @@ use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::plan::HostedPlan;
+use bongos_lanes_model::Progress;
 use bongos_project_profile_model::{Profile, parse_profile};
 use bongos_project_repo::{
     DefinitionFolders, GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
@@ -747,14 +750,109 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
     })
 }
 
+/// The decider of when this engine's lane progress is written, shared by the verb's calls.
+pub(crate) type SharedWriter = std::sync::Mutex<Option<ProgressWriter>>;
+
 /// The writer of this engine's lane progress; one engine, one lane, one writer per process.
-static PROGRESS_WRITER: std::sync::Mutex<Option<ProgressWriter>> = std::sync::Mutex::new(None);
+fn process_writer() -> Arc<SharedWriter> {
+    static WRITER: std::sync::OnceLock<Arc<SharedWriter>> = std::sync::OnceLock::new();
+    WRITER.get_or_init(Arc::default).clone()
+}
+
+fn locked(writer: &SharedWriter) -> std::sync::MutexGuard<'_, Option<ProgressWriter>> {
+    writer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// The Unix time now, in seconds.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// A progress write the writer let begin. It ends with [`Self::finish`]; dropped without that (the
+/// write panicked or its task was dropped) it ends as a failed write, so the writer never stays
+/// `in flight` for good.
+pub(crate) struct InFlight {
+    writer: Arc<SharedWriter>,
+    progress: Option<Progress>,
+}
+
+impl InFlight {
+    /// The progress being written.
+    fn progress(&self) -> Progress {
+        self.progress.clone().unwrap_or_default()
+    }
+
+    fn finish(mut self, now: u64, result: &WriteResult) {
+        if let Some(progress) = self.progress.take() {
+            end_write(&self.writer, now, progress, result);
+        }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Some(progress) = self.progress.take() {
+            let result = WriteResult::Failed("the write did not finish".to_string());
+            end_write(&self.writer, unix_now(), progress, &result);
+        }
+    }
+}
+
+fn end_write(writer: &SharedWriter, now: u64, progress: Progress, result: &WriteResult) {
+    if let Some(writer) = locked(writer).as_mut() {
+        writer.finish(now, progress, result);
+    }
+}
+
+/// Asks `writer` at `now` what to do with `current` (the progress of the live run, `None` without
+/// one) under the settings' `interval`: the write to make, or why none is made.
+pub(crate) fn begin_write(
+    writer: &Arc<SharedWriter>,
+    interval: u32,
+    now: u64,
+    current: Option<&Progress>,
+) -> Result<InFlight, Outcome> {
+    let begin = {
+        let mut guard = locked(writer);
+        let decider = guard.get_or_insert_with(|| ProgressWriter::new(u64::from(interval)));
+        decider.set_interval(u64::from(interval));
+        decider.begin(now, current)
+    };
+    match begin {
+        Begin::Skip(outcome) => Err(outcome),
+        Begin::Write(progress) => Ok(InFlight {
+            writer: writer.clone(),
+            progress: Some(progress),
+        }),
+    }
+}
+
+/// What the store did with a progress write, as the writer counts it.
+fn write_result(
+    written: Result<crate::remote_claims::ProgressWrite, impl std::fmt::Display>,
+) -> WriteResult {
+    match written {
+        Ok(crate::remote_claims::ProgressWrite::Written) => WriteResult::Written,
+        Ok(crate::remote_claims::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
+        Ok(crate::remote_claims::ProgressWrite::NoClaim) => WriteResult::NoClaim,
+        Err(error) => {
+            log::warn!("github: the progress write was dropped: {error}");
+            WriteResult::Failed(error.to_string())
+        }
+    }
+}
+
+/// Runs the write `write` of the progress `flight` stands for and ends it with what it did.
+pub(crate) async fn run_write<E: std::fmt::Display>(
+    flight: InFlight,
+    write: impl std::future::Future<Output = Result<crate::remote_claims::ProgressWrite, E>>,
+) {
+    let result = write_result(write.await);
+    flight.finish(unix_now(), &result);
 }
 
 /// `github progress`: publishes the progress of the lane's live run, when it is due and changed
@@ -789,52 +887,45 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
                 .map(|job| job.run_id.clone()),
             _ => None,
         };
-        let current = job_run
-            .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)))
-            .map(|input| build_progress(&input));
+        let observed = job_run
+            .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)));
+        let current = match observed {
+            Some(crate::hosted_progress::Observed { mut input, branch }) => {
+                if let Some(branch) = branch {
+                    input.branch_tip = crate::hosted_progress::branch_tip(
+                        repo.git(),
+                        &repo.location().repository,
+                        &branch,
+                    )
+                    .await;
+                }
+                Some(build_progress(&input))
+            }
+            None => None,
+        };
         let interval = hosted_settings_shown(&repo)
             .await
             .unwrap_or_default()
             .timing
             .progress_seconds;
-        let now = unix_now();
-        let begin = {
-            let mut writer = PROGRESS_WRITER
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let writer = writer.get_or_insert_with(|| ProgressWriter::new(u64::from(interval)));
-            writer.set_interval(u64::from(interval));
-            writer.begin(now, current.as_ref())
-        };
-        let progress = match begin {
-            Begin::Skip(outcome) => return Ok(json!({ "message": outcome.text() })),
-            Begin::Write(progress) => progress,
+        let flight = match begin_write(&process_writer(), interval, unix_now(), current.as_ref()) {
+            Ok(flight) => flight,
+            Err(outcome) => return Ok(json!({ "message": outcome.text() })),
         };
         // The write runs on its own: a lost swap or a spent budget is dropped, and the next
         // tick offers the newer state.
         cx.background_spawn(async move {
-            let result = match crate::remote_claims::write_progress(
-                remote.state.as_ref(),
-                &remote.engine,
-                &lane,
-                &progress,
+            let progress = flight.progress();
+            run_write(
+                flight,
+                crate::remote_claims::write_progress(
+                    remote.state.as_ref(),
+                    &remote.engine,
+                    &lane,
+                    &progress,
+                ),
             )
-            .await
-            {
-                Ok(crate::remote_claims::ProgressWrite::Written) => WriteResult::Written,
-                Ok(crate::remote_claims::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
-                Ok(crate::remote_claims::ProgressWrite::NoClaim) => WriteResult::NoClaim,
-                Err(error) => {
-                    log::warn!("github: the progress write was dropped: {error}");
-                    WriteResult::Failed(error.to_string())
-                }
-            };
-            let mut writer = PROGRESS_WRITER
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(writer) = writer.as_mut() {
-                writer.finish(unix_now(), progress, &result);
-            }
+            .await;
         })
         .detach();
         Ok(json!({ "message": "progress write started" }))
