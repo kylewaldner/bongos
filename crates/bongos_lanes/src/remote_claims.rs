@@ -1456,14 +1456,17 @@ pub async fn release(
             }
             _ => false,
         };
+        // Done work stays marked done: it is left to merge, not to a person.
         let kept = match kept {
-            Some(kept) if reached => Some(KeptState {
+            Some(kept) if reached && kept.state != OwnerState::Done => Some(KeptState {
                 state: OwnerState::Halted,
-                prepared_commit: kept.prepared_commit.clone(),
+                ..kept.clone()
             }),
             None if reached => Some(KeptState {
                 state: OwnerState::Halted,
                 prepared_commit: None,
+                finished: BTreeSet::new(),
+                finished_todos: BTreeMap::new(),
             }),
             kept => kept.cloned(),
         };

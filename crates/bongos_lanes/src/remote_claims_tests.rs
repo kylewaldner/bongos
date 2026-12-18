@@ -31,8 +31,7 @@ use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, sta
 use crate::remote_claims::{
     ClaimClass, ClaimNotes, ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim,
     LanesAuthority, LeafNow, LeavesNow, Skip, TaskClaim, TreeOf, adopted_owner, claim, decide,
-    give_back_earlier, held_claims, lane_holding, lane_key, recover, release, task_ended,
-    task_key,
+    give_back_earlier, held_claims, lane_holding, lane_key, recover, release, task_ended, task_key,
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;

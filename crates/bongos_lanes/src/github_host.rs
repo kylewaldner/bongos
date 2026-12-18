@@ -445,13 +445,17 @@ impl GiveBackSeams for HostGiveBack {
     fn release(&mut self, task: &str, release: Release) -> Result<bool, String> {
         let task_id = bongos_lanes_model::TaskId::new(task.to_string());
         let kept = match release {
-            Release::KeepHalted => Some(crate::remote_claims::KeptState {
-                state: bongos_lanes_model::OwnerState::Halted,
-                prepared_commit: self
-                    .kept
-                    .get(task)
-                    .and_then(|kept| kept.prepared_commit.clone()),
-            }),
+            Release::KeepHalted => {
+                let kept = self.kept.get(task);
+                Some(crate::remote_claims::KeptState {
+                    state: bongos_lanes_model::OwnerState::Halted,
+                    prepared_commit: kept.and_then(|kept| kept.prepared_commit.clone()),
+                    finished: kept.map(|kept| kept.finished.clone()).unwrap_or_default(),
+                    finished_todos: kept
+                        .map(|kept| kept.finished_todos.clone())
+                        .unwrap_or_default(),
+                })
+            }
             Release::Note(_) | Release::Plain => self.kept.get(task).cloned(),
         };
         smol::block_on(crate::remote_claims::release(
@@ -587,9 +591,16 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             let mut kept = BTreeMap::new();
             for task in &tasks {
                 let id = bongos_lanes_model::TaskId::new(task.clone());
-                if let Some(owner_kept) =
-                    crate::remote_claims::KeptState::of_owner(state.owners.get(&id))
-                {
+                // No graph is read here, so no finished leaves are known: done work, which is
+                // marked only when the graph shows every leaf finished, keeps nothing.
+                let owner = state
+                    .owners
+                    .get(&id)
+                    .filter(|owner| owner.state != bongos_lanes_model::OwnerState::Done);
+                if let Some(owner_kept) = crate::remote_claims::KeptState::of_owner(
+                    owner,
+                    crate::remote_claims::finished_leaves(None, &id),
+                ) {
                     kept.insert(task.clone(), owner_kept);
                 }
                 let Some((target, branch)) =
