@@ -81,6 +81,47 @@ pub fn shipped_definition_text(name: &str, hash: &str) -> Option<&'static str> {
     })
 }
 
+/// [`definition_hash`] of a definition holding `files` (paths relative to its directory, with
+/// their contents), read from somewhere other than a directory, such as a commit.
+pub fn definition_hash_of_files(files: Vec<(PathBuf, Vec<u8>)>) -> String {
+    crate::lifecycle::hash_files(files)
+}
+
+/// The hash a run records for the shipped definition named `name`; `None` when bongos ships none
+/// of that name.
+pub fn shipped_definition_hash(name: &str) -> Option<String> {
+    let mut dirs: Vec<&str> = SHIPPED_FILES
+        .iter()
+        .filter_map(|file| file.path.split_once('/').map(|(dir, _)| dir))
+        .collect();
+    dirs.sort_unstable();
+    dirs.dedup();
+    dirs.into_iter().find_map(|dir| {
+        let prefix = format!("{dir}/");
+        let files: Vec<(&str, &'static str)> = SHIPPED_FILES
+            .iter()
+            .filter_map(|file| {
+                file.path
+                    .strip_prefix(&prefix)
+                    .map(|relative| (relative, file.contents))
+            })
+            .collect();
+        let text = files
+            .iter()
+            .find(|(relative, _)| *relative == DEFINITION_FILE)
+            .map(|(_, contents)| *contents)?;
+        parse(text)
+            .ok()
+            .filter(|definition| definition.name == name)?;
+        Some(crate::lifecycle::hash_files(
+            files
+                .iter()
+                .map(|(relative, contents)| (PathBuf::from(relative), contents.as_bytes().to_vec()))
+                .collect(),
+        ))
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DefinitionError {
     #[error("There is no profile directory to create the workflow in")]
