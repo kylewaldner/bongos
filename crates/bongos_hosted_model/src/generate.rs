@@ -1,0 +1,985 @@
+//! The generated workflow files: pure text from a [`HostedPlan`], no I/O.
+//!
+//! [`generate`] gives every file the plan needs: `bongos-dispatch.yml`, `bongos-timer.yml`,
+//! `bongos-verify.yml` and one `bongos-lane-<kind>.yml` per hosted kind in the workflow host, and
+//! `bongos-wake.yml` in the project repository when another repository hosts the workflows.
+//!
+//! Every file starts with a header: the generator version, the definitions commit the plan was
+//! read from, and `bongos-generated: sha256=<hash>`, the SHA-256 of the body (everything after
+//! that line) as generated. [`is_edited`] tells a file whose body no longer matches. The plan does
+//! not carry the definitions commit (it is built from the definitions' contents, not their
+//! history), so the caller passes it in [`GenerateOptions`].
+//!
+//! The files never trigger on `pull_request`, `pull_request_target` or `workflow_run`, never upload
+//! an artifact, set minimal `permissions`, pin every action to a commit
+//! ([`crate::actions`]), never interpolate an input into a script (inputs reach scripts through
+//! `env`), and never put a credential in a URL: the project repository is cloned with the headless
+//! binary as git's credential helper. The binary, the clone and the data directory live under
+//! [`HOSTED_ROOT`], outside the workspace and `$HOME`.
+
+use std::fmt::Write as _;
+
+use sha2::{Digest, Sha256};
+
+use crate::actions::{CACHE_RESTORE, CACHE_SAVE};
+use crate::note::{RUN_ATTEMPT_ENV, RUN_ID_ENV, RUN_URL_ENV};
+use crate::plan::{HostedPlan, PlanCache, PlanKind, SecretRole, WorkflowHost};
+use crate::requirements::TIMER_ENVIRONMENT;
+
+/// The version of this generator, written in every header.
+pub const GENERATOR_VERSION: u32 = 1;
+
+pub const WORKFLOWS_DIR: &str = ".github/workflows";
+pub const DISPATCH_FILE: &str = ".github/workflows/bongos-dispatch.yml";
+pub const TIMER_FILE: &str = ".github/workflows/bongos-timer.yml";
+pub const VERIFY_FILE: &str = ".github/workflows/bongos-verify.yml";
+/// In the project repository, only when the workflow host is another repository.
+pub const WAKE_FILE: &str = crate::requirements::WAKE_WORKFLOW_FILE;
+
+/// The `repository_dispatch` type that starts the dispatcher.
+pub const DISPATCH_EVENT: &str = "bongos-dispatch";
+/// The paths of the project repository whose push wakes the dispatcher.
+pub const DEFINITIONS_PATHS: &str = "definitions/**";
+
+pub const ENGINE_ID_ENV: &str = "BONGOS_ENGINE_ID";
+pub const RUNNER_LABEL_ENV: &str = "BONGOS_RUNNER_LABEL";
+pub const DATA_DIR_ENV: &str = "BONGOS_DATA_DIR";
+pub const ROLE_ENV: &str = "BONGOS_HOSTED_ROLE";
+/// The variables a lane job sets besides the declared secrets, in the order they are written.
+pub const HOSTED_ENV_NAMES: [&str; 7] = [
+    ENGINE_ID_ENV,
+    RUNNER_LABEL_ENV,
+    DATA_DIR_ENV,
+    ROLE_ENV,
+    RUN_ID_ENV,
+    RUN_ATTEMPT_ENV,
+    RUN_URL_ENV,
+];
+
+/// The step that runs the lane's work.
+pub const JOB_STEP: &str = "bongos-job";
+/// The step that always runs after it and gives unfinished work back.
+pub const FINISH_STEP: &str = "bongos-finish";
+/// The steps a lane file must keep.
+pub const SAFETY_STEPS: [&str; 2] = [JOB_STEP, FINISH_STEP];
+
+/// The header line that carries the body's hash.
+pub const HASH_MARKER: &str = "# bongos-generated: sha256=";
+
+/// Everything a job writes lives under this directory, outside the workspace and `$HOME`.
+pub const HOSTED_ROOT: &str = "/tmp/bongos-hosted";
+pub const APP_DIR: &str = "/tmp/bongos-hosted/headless";
+pub const PROJECT_DIR: &str = "/tmp/bongos-hosted/project";
+pub const DATA_DIR: &str = "/tmp/bongos-hosted/data";
+pub const HEADLESS: &str = "/tmp/bongos-hosted/headless/bin/bongos-headless";
+/// The platform of the release archive (`bongos-headless-<version>-<platform>.tar.gz`).
+pub const ARCHIVE_PLATFORM: &str = "linux-x86_64";
+
+/// The runner of the dispatcher, timer and verify jobs when the plan has no hosted kind, and of
+/// the wake job.
+pub const CONTROL_LABEL: &str = "ubuntu-24.04";
+/// The hourly schedule that revives a dispatcher nothing woke.
+pub const REVIVER_CRON: &str = "23 * * * *";
+
+/// The repository a generated file belongs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileTarget {
+    /// The workflow host (the project repository when it hosts the workflows).
+    WorkflowHost,
+    /// The project repository, when another repository hosts the workflows.
+    ProjectRepository,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedFile {
+    /// Relative to the root of the target repository.
+    pub path: String,
+    pub content: String,
+    pub target: FileTarget,
+}
+
+/// What [`generate`] needs besides the plan.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GenerateOptions {
+    /// The commit of the definitions the plan was built from, written in every header.
+    pub definitions_commit: String,
+}
+
+/// Every workflow file of `plan`. A plan with no hosted kind gives only the dispatcher, timer and
+/// verify files.
+pub fn generate(plan: &HostedPlan, options: &GenerateOptions) -> Vec<GeneratedFile> {
+    let host = FileTarget::WorkflowHost;
+    let mut out = vec![
+        file(DISPATCH_FILE.into(), host, &dispatch_body(plan), options),
+        file(TIMER_FILE.into(), host, &timer_body(plan), options),
+        file(VERIFY_FILE.into(), host, &verify_body(plan), options),
+    ];
+    for kind in &plan.kinds {
+        out.push(file(
+            lane_file(&kind.name),
+            host,
+            &lane_body(plan, kind),
+            options,
+        ));
+    }
+    if !plan.is_empty() && plan.host.is_separate() {
+        out.push(file(
+            WAKE_FILE.into(),
+            FileTarget::ProjectRepository,
+            &wake_body(plan),
+            options,
+        ));
+    }
+    out
+}
+
+/// The lane file of a hosted kind.
+pub fn lane_file(kind: &str) -> String {
+    format!("{WORKFLOWS_DIR}/bongos-lane-{kind}.yml")
+}
+
+fn file(path: String, target: FileTarget, body: &str, options: &GenerateOptions) -> GeneratedFile {
+    let content = format!(
+        "# Generated by bongos (workflow generator {GENERATOR_VERSION}) from definitions commit {}.\n\
+         # Do not edit: bongos regenerates this file, and refuses one whose body was edited.\n\
+         {HASH_MARKER}{}\n{body}",
+        options.definitions_commit,
+        sha256_hex(body)
+    );
+    GeneratedFile {
+        path,
+        content,
+        target,
+    }
+}
+
+fn sha256_hex(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// The hash the header records, when the file has a header line with a 64-hex hash.
+pub fn header_hash(content: &str) -> Option<&str> {
+    header_split(content).map(|(hash, _)| hash)
+}
+
+/// The hash of the header and the body after its line.
+fn header_split(content: &str) -> Option<(&str, &str)> {
+    let mut offset = 0;
+    for line in content.split_inclusive('\n') {
+        if !line.starts_with('#') {
+            return None;
+        }
+        offset += line.len();
+        if let Some(rest) = line.strip_prefix(HASH_MARKER) {
+            let hash = rest.trim_end();
+            let valid =
+                hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            return valid.then(|| (hash, &content[offset..]));
+        }
+    }
+    None
+}
+
+/// Whether a file is not as generated: its body no longer matches the header's hash, or it has no
+/// such header.
+pub fn is_edited(content: &str) -> bool {
+    match header_split(content) {
+        Some((hash, body)) => sha256_hex(body) != hash,
+        None => true,
+    }
+}
+
+/// The [`SAFETY_STEPS`] missing from a lane file: the step ids it does not set. A light scan of
+/// `id:` keys, comments skipped.
+pub fn safety_steps(content: &str) -> Vec<&'static str> {
+    let ids: Vec<&str> = content
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let line = line.strip_prefix("- ").unwrap_or(line).trim_start();
+            let value = line.strip_prefix("id:")?;
+            let value = value.split(" #").next().unwrap_or(value).trim();
+            Some(value.trim_matches(|c| c == '\'' || c == '"'))
+        })
+        .collect();
+    SAFETY_STEPS
+        .into_iter()
+        .filter(|step| !ids.contains(step))
+        .collect()
+}
+
+/// The project repository, by the URL its declared secret holds (never in the plan).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectIdentity {
+    pub url: String,
+    pub owner: String,
+    pub name: String,
+}
+
+impl ProjectIdentity {
+    /// The owner and name are the URL's last two path segments, without `.git`; an scp-like
+    /// `git@host:owner/name.git` works too. `None` when there are not two segments.
+    pub fn from_url(url: &str) -> Option<Self> {
+        let (owner, name) = owner_and_name(url)?;
+        Some(Self {
+            url: url.to_string(),
+            owner: owner.to_string(),
+            name: name.to_string(),
+        })
+    }
+}
+
+fn owner_and_name(url: &str) -> Option<(&str, &str)> {
+    let path = url.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (rest, name) = path.rsplit_once('/')?;
+    let owner = rest.rsplit(['/', ':']).next()?;
+    (!owner.is_empty() && !name.is_empty()).then_some((owner, name))
+}
+
+/// Which part of the project repository a generated file names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepositoryPart {
+    Url,
+    Owner,
+    Name,
+}
+
+/// A place a generated file names the project repository; the value itself is not repeated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivateName {
+    pub path: String,
+    /// 1-based.
+    pub line: usize,
+    pub part: RepositoryPart,
+}
+
+/// Every line of a file bound for the workflow host that names the project repository's URL,
+/// owner or name. A file bound for the project repository itself (the wake file) is not checked.
+///
+/// Matching ignores ASCII case. The URL matches anywhere, with or without `.git`. The owner and
+/// the name match only as whole words, bounded by characters other than letters, digits, `_` and
+/// `-`, so a short or common name (`app`) is not found inside a longer word (`apply`); a word
+/// equal to it anywhere is still reported, the URL of a release source under the same owner
+/// included, since that names the owner.
+pub fn private_names(
+    files: &[GeneratedFile],
+    plan: &HostedPlan,
+    project: &ProjectIdentity,
+) -> Vec<PrivateName> {
+    let url = project.url.to_ascii_lowercase();
+    let url = url.strip_suffix(".git").unwrap_or(&url).to_string();
+    let owner = project.owner.to_ascii_lowercase();
+    let name = project.name.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for file in files {
+        if plan.host.is_separate() && file.target == FileTarget::ProjectRepository {
+            continue;
+        }
+        for (index, line) in file.content.lines().enumerate() {
+            let line = line.to_ascii_lowercase();
+            for (part, found) in [
+                (RepositoryPart::Url, !url.is_empty() && line.contains(&url)),
+                (RepositoryPart::Owner, contains_word(&line, &owner)),
+                (RepositoryPart::Name, contains_word(&line, &name)),
+            ] {
+                if found {
+                    out.push(PrivateName {
+                        path: file.path.clone(),
+                        line: index + 1,
+                        part,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    if word.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    haystack.match_indices(word).any(|(start, _)| {
+        let end = start + word.len();
+        (start == 0 || !is_word_byte(bytes[start - 1]))
+            && (end == bytes.len() || !is_word_byte(bytes[end]))
+    })
+}
+
+/// A `push` trigger for the given branches (none: every branch) and paths, as written under `on:`.
+/// The dispatcher uses it for the project repository's definitions; a declared repository's branch
+/// that a push trigger names will use it too.
+pub fn render_push_trigger(branches: &[&str], paths: &[&str]) -> String {
+    let mut out = String::from("  push:\n");
+    for (key, values) in [("branches", branches), ("paths", paths)] {
+        if values.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "    {key}:");
+        for value in values {
+            let _ = writeln!(out, "      - {}", quoted(value));
+        }
+    }
+    out
+}
+
+// ---- rendering helpers ----
+
+/// A YAML scalar: plain when it is safe, else single-quoted.
+fn scalar(value: &str) -> String {
+    let plain = !value.is_empty()
+        && !value.starts_with(['-', '.'])
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'));
+    if plain {
+        value.to_string()
+    } else {
+        quoted(value)
+    }
+}
+
+/// A single-quoted YAML scalar.
+fn quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// A single-quoted shell word.
+fn shell(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+fn secret(name: &str) -> String {
+    format!("${{{{ secrets.{name} }}}}")
+}
+
+#[derive(Default)]
+struct Step {
+    name: String,
+    id: Option<String>,
+    condition: Option<String>,
+    uses: Option<String>,
+    env: Vec<(String, String)>,
+    with: Vec<(String, String)>,
+    run: Option<String>,
+}
+
+impl Step {
+    fn run(name: &str, script: String) -> Self {
+        Self {
+            name: name.into(),
+            run: Some(script),
+            ..Self::default()
+        }
+    }
+
+    fn id(mut self, id: &str) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    fn condition(mut self, condition: &str) -> Self {
+        self.condition = Some(condition.into());
+        self
+    }
+
+    fn env(mut self, name: &str, value: String) -> Self {
+        self.env.push((name.into(), value));
+        self
+    }
+
+    fn render(&self, out: &mut String) {
+        let _ = writeln!(out, "      - name: {}", scalar(&self.name));
+        if let Some(id) = &self.id {
+            let _ = writeln!(out, "        id: {id}");
+        }
+        if let Some(condition) = &self.condition {
+            let _ = writeln!(out, "        if: {condition}");
+        }
+        if let Some(uses) = &self.uses {
+            let _ = writeln!(out, "        uses: {uses}");
+        }
+        for (key, entries) in [("env", &self.env), ("with", &self.with)] {
+            if entries.is_empty() {
+                continue;
+            }
+            let _ = writeln!(out, "        {key}:");
+            for (name, value) in entries {
+                if value.contains('\n') {
+                    let _ = writeln!(out, "          {name}: |");
+                    for line in value.lines() {
+                        let _ = writeln!(out, "            {line}");
+                    }
+                } else {
+                    let _ = writeln!(out, "          {name}: {value}");
+                }
+            }
+        }
+        if let Some(script) = &self.run {
+            let _ = writeln!(out, "        run: |");
+            for line in script.lines() {
+                if line.is_empty() {
+                    out.push('\n');
+                } else {
+                    let _ = writeln!(out, "          {line}");
+                }
+            }
+        }
+    }
+}
+
+struct Job {
+    name: &'static str,
+    condition: Option<String>,
+    runs_on: String,
+    environment: Option<&'static str>,
+    timeout_minutes: Option<u32>,
+    env: Vec<(String, String)>,
+    steps: Vec<Step>,
+}
+
+impl Job {
+    fn render(&self, out: &mut String) {
+        out.push_str("jobs:\n");
+        let _ = writeln!(out, "  {}:", self.name);
+        if let Some(condition) = &self.condition {
+            let _ = writeln!(out, "    if: {condition}");
+        }
+        let _ = writeln!(out, "    runs-on: {}", scalar(&self.runs_on));
+        if let Some(environment) = self.environment {
+            let _ = writeln!(out, "    environment: {environment}");
+        }
+        if let Some(minutes) = self.timeout_minutes {
+            let _ = writeln!(out, "    timeout-minutes: {minutes}");
+        }
+        if !self.env.is_empty() {
+            out.push_str("    env:\n");
+            for (name, value) in &self.env {
+                let _ = writeln!(out, "      {name}: {value}");
+            }
+        }
+        out.push_str("    steps:\n");
+        for step in &self.steps {
+            step.render(out);
+        }
+    }
+}
+
+/// `permissions` holding only what `tokens.actions` needs: `actions: write` when the engine uses
+/// the job's own token for the Actions API, else nothing (every other credential is a secret).
+fn permissions(plan: &HostedPlan) -> &'static str {
+    if plan.tokens.actions_uses_job_token() {
+        "permissions:\n  actions: write\n"
+    } else {
+        "permissions: {}\n"
+    }
+}
+
+const DEFAULTS: &str = "defaults:\n  run:\n    shell: bash\n";
+
+fn concurrency(group: &str) -> String {
+    format!("concurrency:\n  group: {group}\n  cancel-in-progress: false\n")
+}
+
+/// The runner of the dispatcher, timer and verify jobs: the trigger kind's label, else the first
+/// hosted kind's, else [`CONTROL_LABEL`].
+fn control_label(plan: &HostedPlan) -> String {
+    plan.trigger_kind
+        .as_deref()
+        .and_then(|name| plan.kinds.iter().find(|kind| kind.name == name))
+        .or_else(|| plan.kinds.first())
+        .map_or_else(|| CONTROL_LABEL.to_string(), |kind| kind.label.clone())
+}
+
+/// The step-level variable a step that calls the Actions API reads its credential from.
+const ACTIONS_API_ENV: &str = "ACTIONS_API_TOKEN";
+
+/// The credential of the Actions API: the job's own token or the declared secret.
+fn actions_credential(plan: &HostedPlan) -> Option<String> {
+    if plan.tokens.actions_uses_job_token() {
+        Some("${{ github.token }}".into())
+    } else {
+        plan.tokens.actions.as_deref().map(secret)
+    }
+}
+
+fn run_env() -> Vec<(String, String)> {
+    vec![
+        (RUN_ID_ENV.into(), "${{ github.run_id }}".into()),
+        (RUN_ATTEMPT_ENV.into(), "${{ github.run_attempt }}".into()),
+        (
+            RUN_URL_ENV.into(),
+            "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}".into(),
+        ),
+    ]
+}
+
+fn secret_env<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
+    names
+        .into_iter()
+        .map(|name| (name.to_string(), secret(name)))
+        .collect()
+}
+
+/// Masks the project repository's URL, owner and name, read from the declared secret, so no log
+/// line shows them. Nothing when the plan declares no such secret.
+fn mask_step(plan: &HostedPlan) -> Option<Step> {
+    let name = plan.tokens.project_repository.as_deref()?;
+    let script = format!(
+        r#"url="${{{name}:?the secret {name} is empty}}"
+path="${{url%/}}"
+path="${{path%.git}}"
+name="${{path##*/}}"
+rest="${{path%/*}}"
+owner="${{rest##*/}}"
+owner="${{owner##*:}}"
+echo "::add-mask::$url"
+echo "::add-mask::$owner"
+echo "::add-mask::$name"
+"#
+    );
+    Some(Step::run("Mask the project repository", script))
+}
+
+/// Installs the headless binary under [`APP_DIR`]: the contract of `install-headless`, inlined.
+/// It fetches `SHA256SUMS` and `bongos-headless-<version>-linux-x86_64.tar.gz` from the release
+/// source (the release pin, else the newest version `SHA256SUMS` lists), checks the archive
+/// against its one line there and only then unpacks it.
+fn install_step(plan: &HostedPlan) -> Step {
+    let Some(source) = plan.release_source.as_deref() else {
+        return Step::run(
+            "Install bongos-headless",
+            "echo \"::error::release_source is not set in github.toml\"\nexit 1\n".into(),
+        );
+    };
+    let source = source.trim_end_matches('/');
+    let version = plan.release_pin.as_deref().unwrap_or("");
+    let platform = ARCHIVE_PLATFORM;
+    let script = format!(
+        r#"source={source}
+version={version}
+dest={dest}
+download="$(mktemp -d)"
+fetch() {{
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --output "$download/$1" "$source/$1"
+}}
+fetch SHA256SUMS
+if [ -z "$version" ]; then
+  version="$(awk '{{ name = $2; sub(/^\*/, "", name) }} name ~ /^bongos-headless-[0-9]+\.[0-9]+\.[0-9]+-{platform}\.tar\.gz$/ {{ sub(/^bongos-headless-/, "", name); sub(/-{platform}\.tar\.gz$/, "", name); print name }}' "$download/SHA256SUMS" | sort -V | tail -n 1)"
+fi
+if [ -z "$version" ]; then
+  echo "::error::SHA256SUMS lists no bongos-headless release"
+  exit 1
+fi
+archive="bongos-headless-$version-{platform}.tar.gz"
+awk -v archive="$archive" 'length($1) == 64 && ($2 == archive || $2 == "*" archive)' \
+  "$download/SHA256SUMS" > "$download/expected"
+if [ "$(wc -l < "$download/expected")" -ne 1 ]; then
+  echo "::error::SHA256SUMS needs exactly one line for $archive"
+  exit 1
+fi
+fetch "$archive"
+(cd "$download" && sha256sum --check --strict expected)
+rm -rf "$dest"
+mkdir -p "$dest"
+tar -xzf "$download/$archive" -C "$dest" --strip-components=1
+"$dest/bin/bongos-headless" --version
+rm -rf "$download"
+"#,
+        source = shell(source),
+        version = shell(version),
+        dest = shell(APP_DIR),
+    );
+    Step::run("Install bongos-headless", script)
+}
+
+/// Clones the project repository to [`PROJECT_DIR`], with the headless binary as git's credential
+/// helper for the project token, so no token is ever part of a URL.
+fn clone_step(plan: &HostedPlan) -> Step {
+    let source = match (&plan.tokens.project_repository, &plan.host) {
+        (Some(name), _) => format!("\"${name}\""),
+        (None, WorkflowHost::ProjectRepository) => {
+            "\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git\"".into()
+        }
+        (None, WorkflowHost::Repository(_)) => {
+            return Step::run(
+                "Clone the project repository",
+                "echo \"::error::tokens.project_repository is not set in github.toml\"\nexit 1\n"
+                    .into(),
+            );
+        }
+    };
+    let helper = match &plan.tokens.project {
+        Some(token) => format!(
+            " -c credential.helper= -c \"credential.helper=!{} --git-credential {token}\"",
+            shell(HEADLESS)
+        ),
+        None => String::new(),
+    };
+    let script = format!(
+        "rm -rf {dir}\ngit{helper} clone --quiet -- {source} {dir}\n",
+        dir = shell(PROJECT_DIR)
+    );
+    Step::run("Clone the project repository", script)
+}
+
+fn header(name: &str) -> String {
+    format!("name: {}\n", scalar(name))
+}
+
+// ---- the files ----
+
+fn dispatch_body(plan: &HostedPlan) -> String {
+    let mut out = header("bongos dispatch");
+    out.push_str("on:\n  workflow_dispatch:\n  repository_dispatch:\n    types:\n");
+    let _ = writeln!(out, "      - {DISPATCH_EVENT}");
+    let _ = write!(out, "  schedule:\n    - cron: {}\n", quoted(REVIVER_CRON));
+    let pushes = !plan.host.is_separate();
+    if pushes {
+        out.push_str(&render_push_trigger(&[], &[DEFINITIONS_PATHS]));
+    }
+    out.push_str(permissions(plan));
+    out.push_str(&concurrency(DISPATCH_EVENT));
+    out.push_str(DEFAULTS);
+
+    let mut env = secret_env(plan.secrets.iter().filter_map(|secret| {
+        matches!(
+            secret.role,
+            SecretRole::ProjectToken | SecretRole::ProjectRepository | SecretRole::Actions
+        )
+        .then_some(secret.name.as_str())
+    }));
+    env.push((ENGINE_ID_ENV.into(), "hosted-dispatch".into()));
+    env.push((DATA_DIR_ENV.into(), DATA_DIR.into()));
+    env.push((ROLE_ENV.into(), "dispatcher".into()));
+    env.extend(run_env());
+
+    let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
+    steps.push(install_step(plan));
+    steps.push(clone_step(plan));
+    let mut dispatch = Step::run(
+        "Dispatch",
+        format!(
+            "{} github dispatch --project {}\n",
+            shell(HEADLESS),
+            shell(PROJECT_DIR)
+        ),
+    )
+    .id("bongos-dispatch");
+    if plan.tokens.actions_uses_job_token() {
+        dispatch = dispatch.env("GITHUB_TOKEN", "${{ github.token }}".into());
+    }
+    steps.push(dispatch);
+
+    Job {
+        name: "dispatch",
+        // A push wakes the dispatcher only on the default branch.
+        condition: pushes.then(|| {
+            "github.event_name != 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)".into()
+        }),
+        runs_on: control_label(plan),
+        environment: None,
+        timeout_minutes: Some(plan.timing.provider_job_limit_minutes),
+        env,
+        steps,
+    }
+    .render(&mut out);
+    out
+}
+
+fn timer_body(plan: &HostedPlan) -> String {
+    let mut out = header("bongos timer");
+    out.push_str("on:\n  workflow_dispatch:\n");
+    out.push_str(permissions(plan));
+    out.push_str(&concurrency(TIMER_ENVIRONMENT));
+    out.push_str(DEFAULTS);
+    let _ = writeln!(
+        out,
+        "# The wait timer of environment {TIMER_ENVIRONMENT} ({} minutes) spaces the ticks; after it, \
+         this job starts the dispatcher and does nothing else.",
+        plan.timing.timer_minutes
+    );
+    let dispatch_name = DISPATCH_FILE.rsplit('/').next().unwrap_or(DISPATCH_FILE);
+    let script = format!(
+        r#"curl --fail --silent --show-error --proto '=https' -X POST \
+  -H "Authorization: Bearer ${ACTIONS_API_ENV}" \
+  -H "Accept: application/vnd.github+json" \
+  "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/{dispatch_name}/dispatches" \
+  -d "{{\"ref\":\"$DEFAULT_BRANCH\"}}"
+"#
+    );
+    let mut step = Step::run("Start the dispatcher", script);
+    if let Some(credential) = actions_credential(plan) {
+        step = step.env(ACTIONS_API_ENV, credential);
+    }
+    step = step.env(
+        "DEFAULT_BRANCH",
+        "${{ github.event.repository.default_branch }}".into(),
+    );
+    Job {
+        name: "timer",
+        condition: None,
+        runs_on: control_label(plan),
+        environment: Some(TIMER_ENVIRONMENT),
+        timeout_minutes: Some(5),
+        env: Vec::new(),
+        steps: vec![step],
+    }
+    .render(&mut out);
+    out
+}
+
+fn verify_body(plan: &HostedPlan) -> String {
+    let mut out = header("bongos verify");
+    out.push_str("run-name: bongos verify ${{ inputs.nonce }}\n");
+    out.push_str(
+        "on:\n  workflow_dispatch:\n    inputs:\n      nonce:\n        description: The nonce of the verify run\n        required: true\n        type: string\n",
+    );
+    out.push_str(permissions(plan));
+    out.push_str(DEFAULTS);
+    let mut env = secret_env(plan.lane_env_names());
+    env.push((DATA_DIR_ENV.into(), DATA_DIR.into()));
+    env.push((ROLE_ENV.into(), "verify".into()));
+    env.extend(run_env());
+    let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
+    steps.push(install_step(plan));
+    steps.push(
+        Step::run(
+            "Verify",
+            format!("{} github verify-job --nonce \"$NONCE\"\n", shell(HEADLESS)),
+        )
+        .id("bongos-verify")
+        .env("NONCE", "${{ inputs.nonce }}".into()),
+    );
+    Job {
+        name: "verify",
+        condition: None,
+        runs_on: control_label(plan),
+        environment: None,
+        timeout_minutes: Some(15),
+        env,
+        steps,
+    }
+    .render(&mut out);
+    out
+}
+
+fn cache_prefix(cache: &PlanCache) -> String {
+    format!(
+        "bongos-{}-{}-${{{{ runner.os }}}}-",
+        cache.profile, cache.name
+    )
+}
+
+fn cache_paths(cache: &PlanCache) -> String {
+    let mut out = String::new();
+    for path in &cache.paths {
+        let _ = writeln!(out, "{}", path.replace("{home}", "~"));
+    }
+    out
+}
+
+fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
+    let name = &kind.name;
+    let is_trigger = plan.trigger_kind.as_deref() == Some(name.as_str());
+    let mut out = header(&format!("bongos lane {name}"));
+    let _ = writeln!(out, "run-name: bongos {name}-${{{{ inputs.slot }}}}");
+    out.push_str(
+        "on:\n  workflow_dispatch:\n    inputs:\n      slot:\n        description: The lane slot this job fills\n        required: true\n        type: string\n",
+    );
+    if is_trigger {
+        out.push_str(
+            "      firing:\n        description: The trigger firing this job runs, if any\n        required: false\n        type: string\n        default: ''\n",
+        );
+    }
+    out.push_str(permissions(plan));
+    out.push_str(&concurrency(&format!(
+        "bongos-lane-{name}-${{{{ inputs.slot }}}}"
+    )));
+    out.push_str(DEFAULTS);
+
+    let mut env = secret_env(plan.lane_env_names());
+    env.push((
+        ENGINE_ID_ENV.into(),
+        format!("hosted-{name}-${{{{ inputs.slot }}}}"),
+    ));
+    env.push((RUNNER_LABEL_ENV.into(), scalar(&kind.label)));
+    env.push((DATA_DIR_ENV.into(), DATA_DIR.into()));
+    env.push((ROLE_ENV.into(), "lane".into()));
+    env.extend(run_env());
+
+    let caches: Vec<(usize, &PlanCache)> = plan
+        .caches
+        .iter()
+        .filter(|cache| cache.kinds.contains(name))
+        .enumerate()
+        .collect();
+
+    let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
+    for (_, cache) in &caches {
+        let prefix = cache_prefix(cache);
+        steps.push(Step {
+            name: format!("Restore cache {}/{}", cache.profile, cache.name),
+            uses: Some(CACHE_RESTORE.uses()),
+            with: vec![
+                ("path".into(), cache_paths(cache)),
+                ("key".into(), format!("{prefix}${{{{ github.run_id }}}}")),
+                ("restore-keys".into(), format!("{prefix}\n")),
+            ],
+            ..Step::default()
+        });
+    }
+    steps.push(install_step(plan));
+    steps.push(clone_step(plan));
+
+    let mut job_script = format!(
+        "set -- github job --project {} --kind {}\n",
+        shell(PROJECT_DIR),
+        shell(name)
+    );
+    if is_trigger {
+        job_script.push_str(
+            "if [ -n \"${FIRING:-}\" ]; then\n  set -- \"$@\" --firing \"$FIRING\"\nfi\n",
+        );
+    }
+    let _ = writeln!(job_script, "{} \"$@\"", shell(HEADLESS));
+    let mut job = Step::run("Run the lane", job_script).id(JOB_STEP);
+    let mut finish = Step::run("Finish", format!("{} github finish\n", shell(HEADLESS)))
+        .id(FINISH_STEP)
+        .condition("always()");
+    if plan.tokens.actions_uses_job_token() {
+        job = job.env("GITHUB_TOKEN", "${{ github.token }}".into());
+        finish = finish.env("GITHUB_TOKEN", "${{ github.token }}".into());
+    }
+    if is_trigger {
+        job = job.env("FIRING", "${{ inputs.firing }}".into());
+    }
+    steps.push(job);
+    steps.push(finish);
+
+    for (index, cache) in caches
+        .iter()
+        .filter(|(_, cache)| cache.saved_by.contains(name))
+    {
+        let key_id = format!("bongos-cache-key-{}", index + 1);
+        let mut script = format!("cd {}\nkey=\"$(\n  {{\n", shell(PROJECT_DIR));
+        for file in &cache.key_files {
+            let file = shell(file);
+            let _ = writeln!(
+                script,
+                "    if [ -f {file} ]; then sha256sum -- {file}; else echo \"absent \"{file}; fi"
+            );
+        }
+        for variable in &cache.key_env {
+            let _ = writeln!(
+                script,
+                "    printf '%s=%s\\n' {variable} \"${{{variable}:-}}\""
+            );
+        }
+        if cache.key_files.is_empty() && cache.key_env.is_empty() {
+            // Nothing keys the cache, so each run saves a new one.
+            script.push_str("    echo \"$GITHUB_RUN_ID\"\n");
+        }
+        script.push_str(
+            "  } | sha256sum | cut -c1-32\n)\"\necho \"key=$key\" >> \"$GITHUB_OUTPUT\"\n",
+        );
+        let condition = format!("always() && steps.{JOB_STEP}.outcome != 'skipped'");
+        steps.push(
+            Step::run(
+                &format!("Cache key {}/{}", cache.profile, cache.name),
+                script,
+            )
+            .id(&key_id)
+            .condition(&condition),
+        );
+        steps.push(Step {
+            name: format!("Save cache {}/{}", cache.profile, cache.name),
+            condition: Some(condition),
+            uses: Some(CACHE_SAVE.uses()),
+            with: vec![
+                ("path".into(), cache_paths(cache)),
+                (
+                    "key".into(),
+                    format!(
+                        "{}${{{{ steps.{key_id}.outputs.key }}}}",
+                        cache_prefix(cache)
+                    ),
+                ),
+            ],
+            ..Step::default()
+        });
+    }
+
+    Job {
+        name: "lane",
+        condition: None,
+        runs_on: kind.label.clone(),
+        environment: None,
+        timeout_minutes: Some(plan.timing.provider_job_limit_minutes),
+        env,
+        steps,
+    }
+    .render(&mut out);
+    out
+}
+
+/// In the project repository: a push of the definitions to the default branch sends the
+/// dispatcher's `repository_dispatch` to the workflow host with the wake token. It installs
+/// nothing and reads no state.
+fn wake_body(plan: &HostedPlan) -> String {
+    let mut out = header("bongos wake");
+    out.push_str("on:\n");
+    out.push_str(&render_push_trigger(&[], &[DEFINITIONS_PATHS]));
+    out.push_str("permissions: {}\n");
+    out.push_str(DEFAULTS);
+    let host = match &plan.host {
+        WorkflowHost::Repository(name) => plan
+            .repositories
+            .iter()
+            .find(|repository| &repository.name == name)
+            .and_then(|repository| owner_and_name(&repository.url))
+            .map(|(owner, name)| format!("{owner}/{name}")),
+        WorkflowHost::ProjectRepository => None,
+    };
+    let script = match host {
+        Some(host) => format!(
+            r#"curl --fail --silent --show-error --proto '=https' -X POST \
+  -H "Authorization: Bearer $WAKE" \
+  -H "Accept: application/vnd.github+json" \
+  "$GITHUB_API_URL/repos/{host}/dispatches" \
+  -d '{{"event_type":"{DISPATCH_EVENT}"}}'
+"#
+        ),
+        None => "echo \"::error::the workflow host's URL names no owner and repository\"\nexit 1\n"
+            .into(),
+    };
+    let mut step = Step::run("Wake the dispatcher", script);
+    if let Some(wake) = plan.tokens.wake.as_deref() {
+        step = step.env("WAKE", secret(wake));
+    }
+    Job {
+        name: "wake",
+        condition: Some(
+            "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)".into(),
+        ),
+        runs_on: CONTROL_LABEL.into(),
+        environment: None,
+        timeout_minutes: Some(5),
+        env: Vec::new(),
+        steps: vec![step],
+    }
+    .render(&mut out);
+    out
+}
+
+#[cfg(test)]
+#[path = "generate_tests.rs"]
+mod tests;

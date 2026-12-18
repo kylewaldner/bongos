@@ -1,0 +1,555 @@
+use super::*;
+use crate::actions::is_pinned;
+use crate::plan::fixtures::{host_is_project, private_with_host};
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const SOLO_URL: &str = "https://example.com/solo-org/solo-definitions.git";
+const PRIVATE_URL: &str = "https://example.com/private-org/private-definitions.git";
+
+fn options() -> GenerateOptions {
+    GenerateOptions {
+        definitions_commit: COMMIT.into(),
+    }
+}
+
+fn solo() -> (HostedPlan, Vec<GeneratedFile>) {
+    let plan = host_is_project().build().unwrap();
+    let files = generate(&plan, &options());
+    (plan, files)
+}
+
+fn private() -> (HostedPlan, Vec<GeneratedFile>) {
+    let plan = private_with_host().build().unwrap();
+    let files = generate(&plan, &options());
+    (plan, files)
+}
+
+fn both() -> Vec<(HostedPlan, Vec<GeneratedFile>)> {
+    vec![solo(), private()]
+}
+
+fn get<'a>(files: &'a [GeneratedFile], path: &str) -> &'a GeneratedFile {
+    files
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap_or_else(|| panic!("no file {path}"))
+}
+
+const GOLDEN_SOLO: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/host_is_project/bongos-dispatch.yml"),
+    ),
+    (
+        TIMER_FILE,
+        include_str!("golden/host_is_project/bongos-timer.yml"),
+    ),
+    (
+        VERIFY_FILE,
+        include_str!("golden/host_is_project/bongos-verify.yml"),
+    ),
+    (
+        ".github/workflows/bongos-lane-implement.yml",
+        include_str!("golden/host_is_project/bongos-lane-implement.yml"),
+    ),
+];
+
+const GOLDEN_PRIVATE: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/private_with_host/bongos-dispatch.yml"),
+    ),
+    (
+        TIMER_FILE,
+        include_str!("golden/private_with_host/bongos-timer.yml"),
+    ),
+    (
+        VERIFY_FILE,
+        include_str!("golden/private_with_host/bongos-verify.yml"),
+    ),
+    (
+        ".github/workflows/bongos-lane-implement.yml",
+        include_str!("golden/private_with_host/bongos-lane-implement.yml"),
+    ),
+    (
+        ".github/workflows/bongos-lane-finish.yml",
+        include_str!("golden/private_with_host/bongos-lane-finish.yml"),
+    ),
+    (
+        WAKE_FILE,
+        include_str!("golden/private_with_host/bongos-wake.yml"),
+    ),
+];
+
+fn assert_golden(files: &[GeneratedFile], golden: &[(&str, &str)]) {
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let expected: Vec<&str> = golden.iter().map(|(path, _)| *path).collect();
+    assert_eq!(paths, expected);
+    for (file, (path, content)) in files.iter().zip(golden) {
+        assert_eq!(
+            file.content, *content,
+            "{path} differs from its golden file"
+        );
+    }
+}
+
+#[test]
+fn generate_golden_files_of_a_project_that_hosts_its_workflows() {
+    let (_, files) = solo();
+    assert_golden(&files, GOLDEN_SOLO);
+    assert!(
+        files
+            .iter()
+            .all(|file| file.target == FileTarget::WorkflowHost)
+    );
+}
+
+#[test]
+fn generate_golden_files_of_a_private_project_with_a_declared_host() {
+    let (_, files) = private();
+    assert_golden(&files, GOLDEN_PRIVATE);
+    let wake = get(&files, WAKE_FILE);
+    assert_eq!(wake.target, FileTarget::ProjectRepository);
+    assert!(
+        wake.content
+            .contains("/repos/owner/actions-host/dispatches")
+    );
+    assert!(wake.content.contains("${{ secrets.WAKE_TOKEN }}"));
+    assert!(wake.content.contains(DEFINITIONS_PATHS));
+    // It installs nothing and reads no state.
+    assert!(!wake.content.contains("bongos-headless"));
+    assert!(!wake.content.contains(HOSTED_ROOT));
+}
+
+#[test]
+fn generate_a_plan_with_no_hosted_kind_gives_only_dispatch_timer_and_verify() {
+    let files = generate(&HostedPlan::default(), &options());
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, [DISPATCH_FILE, TIMER_FILE, VERIFY_FILE]);
+    // Even with a separate host, no kind means no lane and no wake file.
+    let plan = HostedPlan {
+        host: WorkflowHost::Repository("actions-host".into()),
+        ..HostedPlan::default()
+    };
+    assert_eq!(generate(&plan, &options()).len(), 3);
+}
+
+/// The keys of the lane job's `env`.
+fn job_env(content: &str) -> Vec<String> {
+    let mut lines = content.lines().skip_while(|line| *line != "    env:");
+    lines.next().expect("the job has env");
+    lines
+        .take_while(|line| line.starts_with("      ") && !line.starts_with("       "))
+        .map(|line| line.trim().split(':').next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn generate_lane_env_is_exactly_the_declared_secrets_and_seven_bongos_names() {
+    for (plan, files) in both() {
+        for kind in &plan.kinds {
+            let lane = get(&files, &lane_file(&kind.name));
+            let mut expected: Vec<String> = plan
+                .lane_env_names()
+                .into_iter()
+                .map(String::from)
+                .collect();
+            expected.extend(HOSTED_ENV_NAMES.iter().map(|name| name.to_string()));
+            assert_eq!(job_env(&lane.content), expected, "{}", lane.path);
+            for name in plan.lane_env_names() {
+                assert!(
+                    lane.content
+                        .contains(&format!("      {name}: ${{{{ secrets.{name} }}}}\n"))
+                );
+            }
+            assert!(lane.content.contains(&format!(
+                "      BONGOS_ENGINE_ID: hosted-{}-${{{{ inputs.slot }}}}\n",
+                kind.name
+            )));
+        }
+    }
+    let bongos: Vec<&str> = HOSTED_ENV_NAMES
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("BONGOS_"))
+        .collect();
+    assert_eq!(bongos.len(), 7);
+}
+
+/// Lines with a URL whose authority carries a credential or an expression.
+fn credential_urls(content: &str) -> Vec<&str> {
+    content
+        .lines()
+        .filter(|line| {
+            line.contains("x-access-token")
+                || line.match_indices("://").any(|(index, _)| {
+                    let authority: String = line[index + 3..]
+                        .chars()
+                        .take_while(|c| !matches!(c, '/' | ' ' | '"' | '\''))
+                        .collect();
+                    authority.contains('@') || authority.contains('$')
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn generate_no_url_carries_a_credential() {
+    for (_, files) in both() {
+        for file in &files {
+            assert_eq!(
+                credential_urls(&file.content),
+                Vec::<&str>::new(),
+                "{}",
+                file.path
+            );
+        }
+    }
+    // The check itself finds one.
+    assert_eq!(
+        credential_urls("git clone https://x-access-token:${{ secrets.T }}@github.com/o/r").len(),
+        1
+    );
+    assert_eq!(credential_urls("https://${TOKEN}@example.com/o/r").len(), 1);
+}
+
+fn top_level_permissions(content: &str) -> String {
+    let mut lines = content
+        .lines()
+        .skip_while(|line| !line.starts_with("permissions:"));
+    let first = lines.next().expect("permissions are set");
+    let mut out = vec![first.to_string()];
+    out.extend(
+        lines
+            .take_while(|line| line.starts_with(' '))
+            .map(String::from),
+    );
+    out.join("\n")
+}
+
+#[test]
+fn generate_permissions_hold_only_what_the_actions_token_needs() {
+    // The job's own token: actions write and nothing else.
+    let (_, files) = solo();
+    for file in &files {
+        assert_eq!(
+            top_level_permissions(&file.content),
+            "permissions:\n  actions: write",
+            "{}",
+            file.path
+        );
+    }
+    // An Actions secret: the job's token needs nothing.
+    let (_, files) = private();
+    for file in &files {
+        assert_eq!(
+            top_level_permissions(&file.content),
+            "permissions: {}",
+            "{}",
+            file.path
+        );
+        assert!(!file.content.contains("github.token"));
+    }
+}
+
+#[test]
+fn generate_no_artifact_upload_and_no_pull_request_or_workflow_run_trigger() {
+    for (_, files) in both() {
+        for file in &files {
+            for banned in [
+                "upload-artifact",
+                "pull_request",
+                "pull_request_target",
+                "workflow_run",
+            ] {
+                assert!(!file.content.contains(banned), "{} has {banned}", file.path);
+            }
+        }
+    }
+}
+
+#[test]
+fn generate_every_uses_is_pinned_to_a_commit() {
+    let mut seen = 0;
+    for (_, files) in both() {
+        for file in &files {
+            for line in file.content.lines() {
+                let line = line.trim_start().trim_start_matches("- ");
+                if let Some(uses) = line.strip_prefix("uses:") {
+                    seen += 1;
+                    assert!(is_pinned(uses.trim()), "{}: {line}", file.path);
+                    let (action, _) = uses.trim().split_once('@').unwrap();
+                    assert!(crate::actions::ALL.iter().any(|a| a.action == action));
+                }
+            }
+        }
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn generate_run_name_carries_the_kind_and_the_slot() {
+    for (plan, files) in both() {
+        for kind in &plan.kinds {
+            let lane = get(&files, &lane_file(&kind.name));
+            assert!(lane.content.contains(&format!(
+                "\nrun-name: bongos {}-${{{{ inputs.slot }}}}\n",
+                kind.name
+            )));
+            assert!(lane.content.contains(&format!(
+                "  group: bongos-lane-{}-${{{{ inputs.slot }}}}\n  cancel-in-progress: false\n",
+                kind.name
+            )));
+            assert!(
+                lane.content
+                    .contains(&format!("    runs-on: {}\n", kind.label))
+            );
+            let trigger = plan.trigger_kind.as_deref() == Some(kind.name.as_str());
+            assert_eq!(lane.content.contains("      firing:\n"), trigger);
+        }
+    }
+}
+
+#[test]
+fn generate_lane_steps_come_in_order() {
+    let (_, files) = solo();
+    let lane = &get(&files, &lane_file("implement")).content;
+    let order = [
+        "Mask the project repository",
+        "Restore cache ci/cargo",
+        "Install bongos-headless",
+        "Clone the project repository",
+        "id: bongos-job",
+        "id: bongos-finish",
+        "Save cache ci/cargo",
+    ];
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|needle| lane.find(needle).unwrap_or_else(|| panic!("no {needle}")))
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
+    assert!(lane.contains("        id: bongos-finish\n        if: always()\n"));
+    assert!(lane.contains("--git-credential PROJECT_TOKEN"));
+    assert!(lane.contains("github job --project '/tmp/bongos-hosted/project' --kind 'implement'"));
+    // A cache that is never saved has no save step.
+    let (_, files) = private();
+    let lane = &get(&files, &lane_file("finish")).content;
+    assert!(lane.contains("Restore cache ci/npm"));
+    assert!(!lane.contains("Save cache"));
+}
+
+#[test]
+fn generate_install_checks_the_sum_of_the_pinned_or_newest_release() {
+    let (_, files) = solo();
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(lane.contains("version='0.4.7'\n"));
+    assert!(lane.contains("source='https://example.com/owner/repo/releases'\n"));
+    let check = lane.find("sha256sum --check --strict").unwrap();
+    let unpack = lane.find("tar -xzf").unwrap();
+    assert!(check < unpack);
+    assert!(lane.contains("archive=\"bongos-headless-$version-linux-x86_64.tar.gz\""));
+    let (_, files) = private();
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(lane.contains("version=''\n"));
+    assert!(lane.contains("sort -V | tail -n 1"));
+}
+
+#[test]
+fn generate_dispatch_triggers() {
+    let (_, files) = solo();
+    let dispatch = &get(&files, DISPATCH_FILE).content;
+    for needle in [
+        "  workflow_dispatch:\n",
+        "  repository_dispatch:\n    types:\n      - bongos-dispatch\n",
+        "  schedule:\n    - cron: '23 * * * *'\n",
+        "  push:\n    paths:\n      - 'definitions/**'\n",
+        "github dispatch --project",
+    ] {
+        assert!(dispatch.contains(needle), "{needle}");
+    }
+    // With a separate host, the wake file carries the push instead.
+    let (_, files) = private();
+    let dispatch = &get(&files, DISPATCH_FILE).content;
+    assert!(!dispatch.contains("  push:"));
+    assert!(dispatch.contains("  repository_dispatch:"));
+}
+
+#[test]
+fn generate_timer_waits_in_its_environment_and_only_starts_the_dispatcher() {
+    for (_, files) in both() {
+        let timer = &get(&files, TIMER_FILE).content;
+        assert!(timer.contains("    environment: bongos-timer\n"));
+        assert!(timer.contains("/actions/workflows/bongos-dispatch.yml/dispatches"));
+        assert_eq!(timer.matches("      - name:").count(), 1);
+        assert!(!timer.contains("bongos-headless"));
+    }
+}
+
+#[test]
+fn generate_verify_takes_a_nonce() {
+    let (_, files) = solo();
+    let verify = &get(&files, VERIFY_FILE).content;
+    assert!(verify.contains("      nonce:\n"));
+    assert!(verify.contains("github verify-job --nonce \"$NONCE\""));
+    assert!(verify.contains("NONCE: ${{ inputs.nonce }}"));
+}
+
+#[test]
+fn generate_push_trigger_helper() {
+    assert_eq!(
+        render_push_trigger(&["trunk", "release/1"], &["definitions/**"]),
+        "  push:\n    branches:\n      - 'trunk'\n      - 'release/1'\n    paths:\n      - 'definitions/**'\n"
+    );
+    assert_eq!(render_push_trigger(&[], &[]), "  push:\n");
+    assert_eq!(
+        render_push_trigger(&["it's"], &[]),
+        "  push:\n    branches:\n      - 'it''s'\n"
+    );
+}
+
+#[test]
+fn generate_sha256_matches_known_vectors() {
+    assert_eq!(
+        sha256_hex(""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn generate_header_names_the_version_commit_and_hash() {
+    for (_, files) in both() {
+        for file in &files {
+            let mut lines = file.content.lines();
+            let first = lines.next().unwrap();
+            assert!(first.contains(&format!("workflow generator {GENERATOR_VERSION}")));
+            assert!(first.contains(COMMIT));
+            let hash = header_hash(&file.content).unwrap();
+            assert_eq!(hash.len(), 64);
+            assert!(!is_edited(&file.content), "{}", file.path);
+        }
+    }
+}
+
+#[test]
+fn generate_an_edited_body_is_detected() {
+    let (_, files) = solo();
+    let content = &get(&files, &lane_file("implement")).content;
+    assert!(!is_edited(content));
+    let edited = content.replace("cancel-in-progress: false", "cancel-in-progress: true");
+    assert!(is_edited(&edited));
+    // An appended line is an edit too.
+    assert!(is_edited(&format!("{content}# more\n")));
+    // A file without the header is not a generated one.
+    assert!(is_edited("name: x\n"));
+    assert_eq!(header_hash("name: x\n"), None);
+    // A header with a short hash is no header.
+    assert_eq!(header_hash(&format!("{HASH_MARKER}abc\nname: x\n")), None);
+    // Changing only the commit line keeps the body's hash.
+    let other = content.replacen(COMMIT, "fedcba", 1);
+    assert!(!is_edited(&other));
+}
+
+#[test]
+fn generate_a_lane_without_its_finish_step_is_detected() {
+    for (plan, files) in both() {
+        for kind in &plan.kinds {
+            let lane = &get(&files, &lane_file(&kind.name)).content;
+            assert!(safety_steps(lane).is_empty());
+            let removed = lane.replace("id: bongos-finish", "id: something-else");
+            assert_eq!(safety_steps(&removed), [FINISH_STEP]);
+            let commented = lane.replace("        id: bongos-job", "#        id: bongos-job");
+            assert_eq!(safety_steps(&commented), [JOB_STEP]);
+        }
+    }
+    assert_eq!(safety_steps(""), SAFETY_STEPS);
+    assert!(safety_steps("      - id: \"bongos-job\"\n        id: 'bongos-finish'\n").is_empty());
+}
+
+#[test]
+fn generate_private_names_are_absent_and_found_when_inserted() {
+    for ((plan, mut files), url) in both().into_iter().zip([SOLO_URL, PRIVATE_URL]) {
+        let project = ProjectIdentity::from_url(url).unwrap();
+        assert_eq!(private_names(&files, &plan, &project), []);
+
+        let lane = files
+            .iter_mut()
+            .find(|f| f.path.contains("bongos-lane-"))
+            .unwrap();
+        let path = lane.path.clone();
+        lane.content
+            .push_str(&format!("# {url}\n# {}\n", project.name.to_uppercase()));
+        let lines = lane.content.lines().count();
+        let found = private_names(&files, &plan, &project);
+        assert_eq!(
+            found,
+            [
+                PrivateName {
+                    path: path.clone(),
+                    line: lines - 1,
+                    part: RepositoryPart::Url,
+                },
+                PrivateName {
+                    path: path.clone(),
+                    line: lines - 1,
+                    part: RepositoryPart::Owner,
+                },
+                PrivateName {
+                    path: path.clone(),
+                    line: lines - 1,
+                    part: RepositoryPart::Name,
+                },
+                PrivateName {
+                    path,
+                    line: lines,
+                    part: RepositoryPart::Name,
+                },
+            ]
+        );
+    }
+}
+
+#[test]
+fn generate_private_names_match_whole_words_only() {
+    let (plan, files) = solo();
+    // `app` and `implement` are common words; they appear only inside longer words or not at all.
+    let project = ProjectIdentity::from_url("git@example.com:lane/app.git").unwrap();
+    assert_eq!(project.owner, "lane");
+    assert_eq!(project.name, "app");
+    let found = private_names(&files, &plan, &project);
+    // `lane` is a word of the lane file (the job's name): reported, as documented.
+    assert!(
+        found.iter().all(|f| f.part == RepositoryPart::Owner),
+        "{found:?}"
+    );
+    let project = ProjectIdentity::from_url("https://example.com/someone/app").unwrap();
+    assert_eq!(private_names(&files, &plan, &project), []);
+    assert!(contains_word("x app y", "app"));
+    assert!(contains_word("owner/app.git", "app"));
+    assert!(!contains_word("apply application", "app"));
+    assert!(!contains_word("my-app", "app"));
+    // The release source's owner is the fixtures' `owner`: a project under it would be named.
+    let project = ProjectIdentity::from_url("https://example.com/owner/defs.git").unwrap();
+    assert!(!private_names(&files, &plan, &project).is_empty());
+}
+
+#[test]
+fn generate_private_names_skip_the_wake_file_in_the_project_repository() {
+    let (plan, files) = private();
+    // The host shares the owner of the wake file's target, which lives in the project repository.
+    let project = ProjectIdentity::from_url("https://example.com/x/actions-host.git").unwrap();
+    assert_eq!(private_names(&files, &plan, &project), []);
+}
+
+#[test]
+fn generate_identity_from_urls() {
+    assert_eq!(ProjectIdentity::from_url("app"), None);
+    let id = ProjectIdentity::from_url("https://example.com/o/r/").unwrap();
+    assert_eq!((id.owner.as_str(), id.name.as_str()), ("o", "r"));
+}
