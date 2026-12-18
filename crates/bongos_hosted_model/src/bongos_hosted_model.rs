@@ -16,6 +16,10 @@ use toml_edit::{ImDocument, Item, TableLike};
 
 pub mod note;
 pub mod plan;
+pub mod requirements;
+
+#[cfg(test)]
+mod requirements_tests;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
