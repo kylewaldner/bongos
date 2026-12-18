@@ -1075,7 +1075,7 @@ impl Dispatcher {
         landing: Option<AheadLanding>,
         cx: &mut App,
     ) {
-        let graph = self.parts().host.graph(cx);
+        let graph = self.graph(cx);
         let now = self.parts().host.now();
         let table = self.table();
         let master = self.verified();

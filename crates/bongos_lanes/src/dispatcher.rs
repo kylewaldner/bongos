@@ -1246,6 +1246,10 @@ pub(crate) struct Inner {
     /// a restart, is not found again. Both its refs stay, so others see the task as claimed by
     /// that lane until a person breaks it.
     held: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// The leaves another engine's owner finished under each task a lane of this engine took
+    /// over from a released claim: the graph counts them done (see [`Dispatcher::graph`]), so no
+    /// lane does them again, and this engine's release of the task writes them back.
+    taken_finished: RefCell<BTreeMap<TaskId, BTreeSet<String>>>,
 }
 
 /// What one lane's transaction decided.
@@ -1379,7 +1383,18 @@ impl Dispatcher {
             releasing: RefCell::new(BTreeSet::new()),
             snapshots: RefCell::new(BTreeMap::new()),
             held: RefCell::new(BTreeSet::new()),
+            taken_finished: RefCell::new(BTreeMap::new()),
         }))
+    }
+
+    /// The host's graph, with the leaves taken over finished from a released claim counted
+    /// done; `None` when the project is not loaded.
+    pub(crate) fn graph(&self, cx: &App) -> Option<PickGraph> {
+        let mut graph = self.parts().host.graph(cx)?;
+        for (task, leaves) in self.0.taken_finished.borrow().iter() {
+            graph.mark_finished(task, leaves.iter().map(String::as_str));
+        }
+        Some(graph)
     }
 
     pub(crate) fn downgrade(&self) -> Weak<Inner> {
@@ -1689,7 +1704,7 @@ impl Dispatcher {
         if state.lanes.is_empty() || state.lanes.values().any(busy) {
             return false;
         }
-        let Some(graph) = parts.host.graph(cx) else {
+        let Some(graph) = self.graph(cx) else {
             return false;
         };
         let table = self.0.table.borrow();
@@ -1787,7 +1802,7 @@ impl Dispatcher {
             let master = self.0.verified.borrow().clone();
             let commit = parts.policy.commit_for_job(Some(lane), &master);
             let generation = parts.writer.generation()?;
-            let Some(graph) = parts.host.graph(cx) else {
+            let Some(graph) = self.graph(cx) else {
                 return Ok(());
             };
             let graph = Arc::new(graph);
@@ -2283,7 +2298,7 @@ impl Dispatcher {
             if of_store {
                 // Without the graph the lane cannot tell an ended task: it looks again at the
                 // next pass.
-                let Some(graph) = self.parts().host.graph(cx) else {
+                let Some(graph) = self.graph(cx) else {
                     return;
                 };
                 // A claim its task outlived is never adopted; the next pass releases it.
@@ -2374,10 +2389,27 @@ impl Dispatcher {
             &lane.kind,
             &remote.engine.to_string(),
         );
+        // The leaves of each candidate now, which a released record's finished leaves are read
+        // against.
+        let leaves = self
+            .parts()
+            .host
+            .graph(cx)
+            .map(|graph| {
+                candidates
+                    .iter()
+                    .filter_map(|task| {
+                        let names = crate::remote_claims::leaf_names(&graph, task)?;
+                        Some((task.clone(), names))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let request = ClaimRequest {
             engine: remote.engine.clone(),
             lane,
             candidates,
+            leaves,
             runs_on: Some(runs_on),
             replaces_previous,
             at: unix_now(self.parts().host.as_ref()),
@@ -2463,6 +2495,15 @@ impl Dispatcher {
     /// and prepared commit), so the lane's evaluation goes on from it instead of doing it again.
     /// A task the store already has an owner for keeps it: this engine knows the task better.
     fn take_over(&self, lane: &LaneId, task: &TaskId, kept: &crate::remote_claims::KeptState) {
+        // The leaves the earlier owner finished count as done here, so no lane does them again.
+        if !kept.finished.is_empty() {
+            self.0
+                .taken_finished
+                .borrow_mut()
+                .entry(task.clone())
+                .or_default()
+                .extend(kept.finished.iter().cloned());
+        }
         let now = self.parts().host.now();
         let written = self.parts().writer.transact(|tx| {
             let state = read_state_in(tx)?;
@@ -2563,16 +2604,42 @@ impl Dispatcher {
             })
             .cloned()
             .collect();
+        if due.is_empty() {
+            return;
+        }
+        let graph = self.graph(cx);
         for (task, lane) in due {
-            // Prepared, stopped or halted work stays on the remote for whoever takes it next.
-            let kept = crate::remote_claims::KeptState::of_owner(state.owners.get(&task));
+            // Prepared, stopped or halted work stays on the remote for whoever takes it next,
+            // and done work stays marked until it merges, each with the leaves finished.
+            let kept = self.kept_at_release(state, graph.as_ref(), &task);
             self.release_on_remote(lane, task, kept, remote.clone(), cx);
         }
     }
 
+    /// What a release of `task` keeps on the remote, by its owner record in `state` and the
+    /// leaves `graph` (this engine's, with the leaves it took over finished) shows finished.
+    fn kept_at_release(
+        &self,
+        state: &LanesState,
+        graph: Option<&PickGraph>,
+        task: &TaskId,
+    ) -> Option<crate::remote_claims::KeptState> {
+        let owner = state.owners.get(task);
+        // Done work is marked only when the graph shows every leaf finished; a done owner the
+        // graph does not bear out keeps nothing, as before.
+        if owner.is_some_and(|owner| owner.state == OwnerState::Done)
+            && !graph.is_some_and(|graph| crate::remote_claims::task_ended(graph, task))
+        {
+            return None;
+        }
+        let finished = crate::remote_claims::finished_leaves(graph, task);
+        crate::remote_claims::KeptState::of_owner(owner, finished)
+    }
+
     /// Releases every remote claim this engine holds, as the dispatcher's run ended (a clean stop
     /// gives its claims up): stopped, halted and prepared work stays on the remote, owned by no
-    /// lane, for whoever takes it next; any other task's ref is deleted. Best effort, like
+    /// lane, for whoever takes it next, and done work stays marked until it merges; any other
+    /// task's ref is deleted. Best effort, like
     /// [`Self::release_unheld`]: a release that fails is logged and the claim stays.
     pub(crate) fn release_every_claim(&self, cx: &mut App) {
         let Some(remote) = self.remote_claims() else {
@@ -2586,8 +2653,13 @@ impl Dispatcher {
             }
         };
         let held: Vec<(TaskId, LaneId)> = self.0.held.borrow().iter().cloned().collect();
+        let graph = if held.is_empty() {
+            None
+        } else {
+            self.graph(cx)
+        };
         for (task, lane) in held {
-            let kept = crate::remote_claims::KeptState::of_owner(state.owners.get(&task));
+            let kept = self.kept_at_release(&state, graph.as_ref(), &task);
             self.release_on_remote(lane, task, kept, remote.clone(), cx);
         }
     }

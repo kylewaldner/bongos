@@ -403,8 +403,8 @@ pub fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
 }
 
 /// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
-/// and every released record kept halted is claimed elsewhere, and the pick prefers as a job of
-/// the kind would.
+/// and every released record kept halted or done is claimed elsewhere, and the pick prefers as
+/// a job of the kind would.
 fn hosted_explain(
     lanes: crate::read_modes::Loaded,
     state: bongos_lanes_model::LanesState,
@@ -438,6 +438,13 @@ fn hosted_explain(
                 );
             } else if claim.state == Some(OwnerState::Halted) {
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
+            } else if claim
+                .released_done(crate::remote_claims::leaf_names(&lanes.graph, &task).as_ref())
+            {
+                claimed.insert(
+                    task,
+                    WaitReason::Other(format!("{id} is {}", crate::remote_claims::DONE_TEXT)),
+                );
             }
         }
         // Enough lanes of the kind that every task it would take is counted.

@@ -323,6 +323,30 @@ impl PickGraph {
         }
     }
 
+    /// Counts each of `leaves` under `task` as done: work an earlier owner finished that the
+    /// task's definition here does not show yet. A name that is not a leaf under `task` is
+    /// ignored.
+    pub fn mark_finished<'a>(&mut self, task: &TaskId, leaves: impl IntoIterator<Item = &'a str>) {
+        let under: BTreeSet<TaskId> = self
+            .leaves_under(task)
+            .iter()
+            .map(|leaf| leaf.id.clone())
+            .collect();
+        for name in leaves {
+            let id = TaskId::new(name);
+            if !under.contains(&id) {
+                continue;
+            }
+            if let Some(leaf) = self.tasks.get_mut(&id)
+                && !leaf.is_finished()
+            {
+                leaf.state = TaskState::Done;
+                leaf.open_todo = None;
+                leaf.active_run = None;
+            }
+        }
+    }
+
     /// Whether `id` or a leaf under it has started or finished.
     pub fn has_started_leaf(&self, id: &TaskId) -> bool {
         self.leaves_under(id)
