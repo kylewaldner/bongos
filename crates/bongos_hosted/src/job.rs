@@ -1,7 +1,7 @@
 //! The driver of `github job`: one hosted job, run in the foreground on a runner.
 //!
-//! The driver starts the engine host of the project checkout (its output goes to files under the
-//! state directory, never to the job's log) and waits until it serves, gives back a claim an
+//! The driver starts the engine host of the project checkout (its output goes to its log file in
+//! the logs directory, never to the job's log) and waits until it serves, gives back a claim an
 //! earlier run left on this engine's lane, sends `github prepare` (the clones, the credential
 //! helpers and the engine-only secrets), runs the runner preflight (the profile's install actions,
 //! then verify), and starts the one lane of its kind (`lanes start --only-kind <kind>`). It then
@@ -11,7 +11,9 @@
 //!
 //! Idleness is judged from the lane's status alone: a lane that waits with no job (for a task
 //! held elsewhere, or one that waits on a dependency) counts as idle, so such a task does not keep
-//! the job alive. The dispatcher's own "nothing left" (`lanes.exit_when_idle`) is not used.
+//! the job alive. A lane that holds its task while this runner starts the task's worktree
+//! ([`RUNNER_STARTS_TASK`]) is not idle: its work is about to begin. The dispatcher's own
+//! "nothing left" (`lanes.exit_when_idle`) is not used.
 //!
 //! The job's log holds the driver's phases and the lane's state words only: no task id, goal,
 //! run or answer text of the host reaches it. What the host said when a step failed goes to the
@@ -32,6 +34,9 @@ pub const EXIT_FAILED: i32 = 1;
 /// The job never started working: the host, the give-back, the preparation, the preflight or the
 /// lane start failed.
 pub const EXIT_NOT_READY: i32 = 3;
+
+/// The wait reason of a lane on a runner that holds its task while it starts the task's worktree.
+pub const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runner";
 
 /// How many status reads in a row may fail before the job gives up.
 pub const STATUS_FAILURES: u32 = 5;
@@ -125,6 +130,8 @@ pub struct JobOptions {
 pub enum LaneView {
     /// It works on a job.
     Busy,
+    /// It holds its task and waits for this runner to start the task's worktree.
+    Starting,
     /// It has no job: idle, or waiting with nothing to run.
     Idle,
     Paused,
@@ -153,6 +160,12 @@ impl LaneView {
             _ if ended => LaneView::Gone,
             "running" => LaneView::Busy,
             _ if has_job => LaneView::Busy,
+            "waiting"
+                if entry["task"].as_str().is_some()
+                    && entry["reason"].as_str() == Some(RUNNER_STARTS_TASK) =>
+            {
+                LaneView::Starting
+            }
             _ => LaneView::Idle,
         }
     }
@@ -161,6 +174,7 @@ impl LaneView {
     fn word(self) -> &'static str {
         match self {
             LaneView::Busy => "working",
+            LaneView::Starting => "starting its task",
             LaneView::Idle => "idle",
             LaneView::Paused => "paused",
             LaneView::Halted => "halted",
@@ -186,7 +200,9 @@ pub fn run_job(
     log(&format!("github job: kind {}", options.kind));
     if let Err(text) = host.start() {
         host.record("start", &text);
-        log("github job: the engine host did not start; see its log in the state directory");
+        log(
+            "github job: the engine host did not start; see its log (engine-host-*.log in the logs directory)",
+        );
         return EXIT_NOT_READY;
     }
     log("github job: the engine host serves");
@@ -353,7 +369,7 @@ fn watch(
                 let since = *idle_since.get_or_insert(now);
                 (now.saturating_sub(since) >= timing.idle_exit).then_some("the lane is idle")
             }
-            LaneView::Busy => {
+            LaneView::Busy | LaneView::Starting => {
                 idle_since = None;
                 None
             }

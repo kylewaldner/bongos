@@ -2,7 +2,8 @@
 //! `bongos_hosted::job` over the engine host of the checkout, reached as every other word reaches
 //! it. The job's log (this process's standard output) holds the driver's lines only; what the
 //! host answers goes to `hosted-job-<kind>.log` in the project's state folder, and the host's own
-//! output to its log file.
+//! output to its log file, `engine-host-<12 hex>.log` in the logs directory (not the state
+//! folder).
 
 use std::io::Write as _;
 use std::path::PathBuf;

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::job::{
     EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, JobClock, JobHost, JobOptions, JobTiming, LaneView,
-    LanesStartError, READY_WAIT, STATUS_FAILURES, run_job,
+    LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, run_job,
 };
 
 /// A goal and a task id the fake host puts in every answer; the job's log must never hold them.
@@ -144,6 +144,13 @@ fn status(state: &str, run: Option<&str>) -> Value {
             "run": run,
         }],
     })
+}
+
+/// A status document whose lane `build-1` holds its task and waits for this runner to start it.
+fn starting_its_task() -> Value {
+    let mut doc = status("waiting", None);
+    doc["lanes"][0]["reason"] = json!(RUNNER_STARTS_TASK);
+    doc
 }
 
 fn options() -> JobOptions {
@@ -384,6 +391,14 @@ fn job_lane_view_reads_the_status_document() {
         LaneView::of(&status("idle", None), "other-1"),
         LaneView::Gone
     );
+    assert_eq!(
+        LaneView::of(&starting_its_task(), "build-1"),
+        LaneView::Starting
+    );
+    // The same wait with no task held is idle.
+    let mut no_task = starting_its_task();
+    no_task["lanes"][0]["task"] = Value::Null;
+    assert_eq!(LaneView::of(&no_task, "build-1"), LaneView::Idle);
     let mut ended = status("idle", None);
     ended["header"]["dispatcher"] = json!("ended");
     assert_eq!(LaneView::of(&ended, "build-1"), LaneView::Gone);
@@ -433,4 +448,40 @@ fn job_exits_not_ready_when_the_host_never_becomes_ready() {
     assert!(clock.now() <= READY_WAIT + Duration::from_secs(2));
     assert!(!host.calls.contains(&"lanes status".to_string()));
     assert_eq!(host.calls.last().map(String::as_str), Some("host stop"));
+}
+
+#[test]
+fn job_a_lane_starting_its_task_is_not_idle() {
+    // The lane claimed its task and waits for this runner to start the task's worktree for longer
+    // than idle_exit_seconds; then its job runs, then it is idle. It is stopped only after the
+    // idle time that followed the job.
+    let mut statuses = VecDeque::new();
+    for _ in 0..50 {
+        statuses.push_back(Ok(starting_its_task()));
+    }
+    statuses.push_back(Ok(status("running", Some("run-1"))));
+    statuses.push_back(Ok(status("idle", None)));
+    let mut host = FakeHost {
+        statuses,
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((60, 210)),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    // 50 reads 2 seconds apart starting (100 s, past idle_exit_seconds), one running, then idle
+    // from 102 s on: stopped 60 s later.
+    let idle_from = Duration::from_secs(102);
+    assert!(clock.now() >= idle_from + Duration::from_secs(60), "{:?}", clock.now());
+    assert!(clock.now() <= idle_from + Duration::from_secs(64), "{:?}", clock.now());
+    assert!(
+        log.iter().any(|line| line.contains("is starting its task")),
+        "{log:#?}"
+    );
+    assert!(
+        log.iter().any(|line| line.contains("the lane is idle")),
+        "{log:#?}"
+    );
+    assert_no_task_text(&log);
 }

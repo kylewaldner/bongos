@@ -58,8 +58,9 @@ use crate::staleness::{Staleness, StalenessCheck};
 use crate::store::{put_lane, put_owner, read_state, read_state_in};
 use crate::task_trees::LaneTaskTrees;
 
-/// The wait of a lane on a runner while it starts its task's worktree.
-pub(crate) const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runner";
+/// The wait of a lane on a runner while it starts its task's worktree; the hosted job's driver
+/// reads it in the lanes' status, so such a lane does not count as idle.
+pub(crate) use bongos_hosted::job::RUNNER_STARTS_TASK;
 
 /// How long a lane on a runner waits before it tries again a start of its task that was refused
 /// for now (the Work tree still loading, a failed fetch).
