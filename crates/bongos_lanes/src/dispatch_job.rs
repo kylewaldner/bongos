@@ -38,7 +38,7 @@ use bongos_work_model::HistoryEntry;
 use bongos_workflow::{RunStatus, StartRequest, StartSubject, WorkflowEvent};
 use bongos_workflow_model::InputValue;
 use bongos_workflow_model::record::{EndState, LaneRef, Lifecycle, StartedBy};
-use gpui::{App, Task};
+use gpui::{App, AppContext as _, Task};
 
 use crate::dispatcher::{
     AheadLanding, Dispatcher, JobSetup, PendingJob, RefreshFirst, environment_refusal, held_task,
