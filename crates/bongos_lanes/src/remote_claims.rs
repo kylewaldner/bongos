@@ -36,7 +36,16 @@
 //!   takes over partly finished work leaves the finished leaves alone. The marker is ignored once
 //!   the task's definition changed in a way that matters: a leaf it names is gone, has other
 //!   todos than when its work finished (`TaskClaim::finished_todos`) or was opened again, or,
-//!   for done work, another leaf was added.
+//!   for done work, another leaf was added. A leaf counts as opened again only when an open
+//!   todo of it had started ([`bongos_lanes_model::PickTask::reopened`]). A todo that is
+//!   reopened without having started (a later todo such as review or ship, or a skipped one)
+//!   leaves the todo names and that signal as they were, and a definition that shows some todos
+//!   of a leaf closed and others open is no sign either (a merged leaf whose ship todo is still
+//!   open looks the same), so a marker naming such a leaf still holds: it is released only by
+//!   the task ending or by a person's take-over. A person who gives the task to a lane at a PC
+//!   (`lanes: adopt`) takes it over even when it is released done, keeping its finished leaves.
+//!   Once the task ended (merged or closed), the next pass of an engine whose definition shows
+//!   it ended deletes the done record ([`delete_ended_done`]), unless that engine released it.
 //! - A hosted run that gives its task back leaves a note on the released record (its
 //!   [`ClaimNotes`] entry, written by [`release`] in the same swap); a hosted lane's take-over
 //!   keeps the note in its one swap, a person's (an engine with no runner label) clears it. A
@@ -290,6 +299,8 @@ pub fn marker_holds(
     let Some(current) = current else {
         return true;
     };
+    // A todo reopened without having started does not show as reopened here (see the module
+    // documentation): such a marker holds until the task ends or a person takes the task over.
     let unchanged = |leaf: &String| {
         current
             .get(leaf)
@@ -509,6 +520,10 @@ pub struct ClaimRequest {
     /// a leftover previous task among them that the swap replaces keeps its done record instead
     /// of being deleted.
     pub previous_kept: BTreeMap<TaskId, KeptState>,
+    /// The task a person gave this lane (`lanes: adopt` wrote its owner record here): a person's
+    /// take-over at a PC, which takes the task even when it was released done, keeping its
+    /// finished leaves. Ignored on a hosted engine; an automatic pick sets none.
+    pub by_person: Option<TaskId>,
 }
 
 impl ClaimRequest {
@@ -523,6 +538,11 @@ impl ClaimRequest {
 
     fn hosted(&self) -> bool {
         self.runner.is_some()
+    }
+
+    /// Whether a person at a PC gave `task` to this lane ([`Self::by_person`]).
+    fn person_takes(&self, task: &TaskId) -> bool {
+        !self.hosted() && self.by_person.as_ref() == Some(task)
     }
 
     /// Whether this lane adopts `claim`, which it owns, as its own: always, but on a hosted
@@ -839,11 +859,11 @@ fn decide_passing(
             }
         };
         // A record with no owner was released: the lane takes it over, unless its work was all
-        // finished (it waits to merge, for every engine), or it was halted and the lane is
-        // hosted (halted work is a person's to take over).
+        // finished (it waits to merge, for every lane but one a person gave the task at a PC),
+        // or it was halted and the lane is hosted (halted work is a person's to take over).
         let Some(owner) = claim.owner() else {
             let kept = request.kept_of(task, &claim).map(|kept| kept.state);
-            if kept == Some(OwnerState::Done) {
+            if kept == Some(OwnerState::Done) && !request.person_takes(task) {
                 skipped.push(Skipped::new(task, Skip::Done));
                 continue;
             }
@@ -1398,6 +1418,64 @@ pub async fn release(
         ClaimNotes::written(engine, task, note);
     }
     Ok(matches!(outcome, SwapOutcome::Written(_)))
+}
+
+/// Deletes the done record of each of `tasks`, which ended (merged or closed): one atomic swap,
+/// each delete at the version read, of every task ref that is still a record released done (no
+/// owner, state done); any other ref is left alone. A lost swap reads again and decides again
+/// ([`swap_with_retry`]). Answers the tasks whose record was deleted; an error (the remote
+/// cannot be reached, or contention) deletes nothing.
+pub async fn delete_ended_done(
+    state: &dyn SharedState,
+    tasks: &[TaskId],
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<Vec<TaskId>, StateError> {
+    let keyed: Vec<(TaskId, RecordKey)> = tasks
+        .iter()
+        .filter_map(|task| Some((task.clone(), task_key(task).ok()?)))
+        .collect();
+    if keyed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys: Vec<RecordKey> = keyed.iter().map(|(_, key)| key.clone()).collect();
+    let mut deleted = Vec::new();
+    let outcome = swap_with_retry(
+        state,
+        &keys,
+        |fresh| {
+            deleted.clear();
+            let mut writes = Vec::new();
+            for (task, key) in &keyed {
+                let Some(record) = fresh.get(key) else {
+                    continue;
+                };
+                let done = toml::from_str::<TaskClaim>(&record.body).is_ok_and(|claim| {
+                    claim.owner().is_none() && claim.state == Some(OwnerState::Done)
+                });
+                if done {
+                    deleted.push(task.clone());
+                    writes.push(RecordWrite {
+                        key: key.clone(),
+                        expected: Some(record.version.clone()),
+                        body: None,
+                    });
+                }
+            }
+            if writes.is_empty() {
+                Decision::GiveUp
+            } else {
+                Decision::Writes(writes)
+            }
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    Ok(match outcome {
+        SwapOutcome::Written(_) => deleted,
+        SwapOutcome::GaveUp => Vec::new(),
+    })
 }
 
 /// A read error as a [`StateError`]; any error that is not one is an unreachable remote.

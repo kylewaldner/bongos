@@ -31,7 +31,8 @@ use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, sta
 use crate::remote_claims::{
     ClaimNotes, ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim,
     LanesAuthority, LeafNow, LeavesNow, Skip, TaskClaim, adopted_owner, claim, decide,
-    give_back_earlier, held_claims, lane_key, recover, release, task_ended, task_key,
+    delete_ended_done, give_back_earlier, held_claims, lane_key, recover, release, task_ended,
+    task_key,
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
@@ -300,6 +301,7 @@ fn request(lane: u32, candidates: &[&str]) -> ClaimRequest {
         run: None,
         leaves: BTreeMap::new(),
         previous_kept: BTreeMap::new(),
+        by_person: None,
     }
 }
 
@@ -3663,4 +3665,311 @@ async fn a_claim_replacing_a_previous_task_done_there_keeps_its_done_record(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
         task("t1")
     );
+}
+
+// A done record goes once its task ended, and a person can take it over before that.
+
+/// A record of `id` released done with `id` its finished leaf.
+fn released_done(remote: &FakeRemote, id: &str) {
+    released(
+        remote,
+        id,
+        Some(&kept_finished(OwnerState::Done, &[id])),
+        None,
+    );
+}
+
+/// The dispatcher of a hosted engine (runner label `gh-1`, only the `ci` kind) over `remote`.
+fn hosted_remote_harness(
+    remote: &Arc<FakeRemote>,
+    graph: PickGraph,
+    cx: &mut TestAppContext,
+) -> Harness {
+    let table = "[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n";
+    let harness = harness(table, graph, &[]);
+    let system = RemoteSystem {
+        engine: runner_engine(),
+        record: AuthorityRecord::default(),
+        state: remote.clone(),
+    };
+    *harness.host.authority.borrow_mut() = Some(LanesAuthority {
+        system: Arc::new(system),
+        retry: policy(),
+    });
+    cx.update(|cx| {
+        crate::EngineScope {
+            runner: Some("gh-1".to_string()),
+            only_kind: Some("ci".to_string()),
+        }
+        .set(cx)
+    });
+    harness
+}
+
+fn hosted_start() -> crate::StartLanes {
+    crate::StartLanes {
+        only_kind: Some("ci".to_string()),
+        ..start_request()
+    }
+}
+
+/// Asserts the last swap on `remote` was the one delete of `id`'s record at the version `read`
+/// had, and that the record is gone.
+fn deleted_at_version_read(remote: &FakeRemote, id: &str, read: &Fresh) {
+    let swaps = remote.swaps.lock().clone();
+    let last = swaps.last().expect("a swap");
+    assert_eq!(last.len(), 1, "{last:?}");
+    assert_eq!(last[0].key, tkey(id));
+    assert_eq!(last[0].body, None);
+    assert_eq!(last[0].expected, read.version(&tkey(id)));
+    assert!(task_claim(remote, id).is_none());
+}
+
+#[gpui::test]
+async fn a_pc_deletes_the_done_record_of_a_task_that_ended(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    released_done(&remote, "a");
+    let read = remote.snapshot(&[tkey("a")]);
+    // Merged: this engine's definition shows `a` finished.
+    let harness = remote_harness_with(&remote, finished_leaf());
+
+    let _started = start(&harness, start_request(), cx).await;
+    cx.run_until_parked();
+
+    deleted_at_version_read(&remote, "a", &read);
+    assert_eq!(remote.swap_count(), 1, "one swap");
+}
+
+#[gpui::test]
+async fn a_hosted_engine_deletes_the_done_record_of_a_task_that_ended(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    released_done(&remote, "a");
+    let read = remote.snapshot(&[tkey("a")]);
+    let harness = hosted_remote_harness(&remote, finished_leaf(), cx);
+
+    let _started = start(&harness, hosted_start(), cx).await;
+    cx.run_until_parked();
+
+    deleted_at_version_read(&remote, "a", &read);
+    assert_eq!(remote.swap_count(), 1, "one swap");
+}
+
+#[gpui::test]
+async fn a_done_record_stays_while_its_task_is_open_and_after_its_own_engine_ended_it(
+    cx: &mut TestAppContext,
+) {
+    // Open on a PC: the record stays and the lane skips it.
+    let remote = Arc::new(FakeRemote::default());
+    released_done(&remote, "a");
+    let before = remote.snapshot(&[tkey("a")]);
+    let harness = remote_harness(&remote);
+    let started = start(&harness, start_request(), cx).await;
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(remote.swap_count(), 0);
+    assert_eq!(remote.snapshot(&[tkey("a")]), before);
+    drop(started);
+    drop(harness);
+
+    // The engine that released it done shows it ended before it merges: it keeps the record
+    // through its later passes.
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness(&remote);
+    let started = start(&harness, start_request(), cx).await;
+    harness.update_graph(|tasks| finish(tasks, "a"));
+    harness.set_run("a", RunStatus::Succeeded, cx);
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+    let record = task_claim(&remote, "a").expect("the done record stays");
+    assert_eq!(record.state, Some(OwnerState::Done));
+}
+
+#[gpui::test]
+async fn a_hosted_engine_keeps_the_done_record_of_a_task_that_is_open(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    released_done(&remote, "a");
+    let before = remote.snapshot(&[tkey("a")]);
+    let harness = hosted_remote_harness(&remote, one_leaf(), cx);
+
+    let started = start(&harness, hosted_start(), cx).await;
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+
+    assert!(harness.engine.job_tasks().is_empty());
+    assert_eq!(remote.swap_count(), 0);
+    assert_eq!(remote.snapshot(&[tkey("a")]), before);
+}
+
+#[gpui::test]
+async fn deleting_an_ended_tasks_done_record_leaves_other_records_and_reads_again_when_it_loses(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    released_done(&remote, "a");
+    released_done(&remote, "b");
+    released(&remote, "c", Some(&kept(OwnerState::Stopped, None)), None);
+    claim_on(&remote, &request(1, &["d"])).await;
+    let read = remote.snapshot(&[tkey("a"), tkey("b")]);
+    let swaps = remote.swap_count();
+    // Another engine takes `b` over between this read and this swap: the swap is lost, and the
+    // second read leaves `b` alone.
+    *remote.before_swap.lock() = Some(Box::new(|remote: &FakeRemote| {
+        let owned = TaskClaim::owned(&other_engine(), &build(1));
+        remote.put(tkey("b"), toml::to_string(&owned).unwrap());
+    }));
+    let waiter = InstantWaiter::default();
+    let tasks = [task("a"), task("b"), task("c"), task("d"), task("none")];
+
+    let deleted = delete_ended_done(remote.as_ref(), &tasks, policy(), &waiter).await;
+
+    assert_eq!(deleted, Ok(vec![task("a")]));
+    let all = remote.swaps.lock().clone();
+    assert_eq!(all.len(), swaps + 2, "lost once, then read again");
+    assert_eq!(all[swaps].len(), 2);
+    for write in &all[swaps] {
+        assert_eq!(write.expected, read.version(&write.key), "{write:?}");
+        assert_eq!(write.body, None);
+    }
+    assert_eq!(all[swaps + 1].len(), 1);
+    assert_eq!(all[swaps + 1][0].key, tkey("a"));
+    assert!(task_claim(&remote, "a").is_none());
+    assert!(
+        task_claim(&remote, "b")
+            .unwrap()
+            .owned_by(&other_engine(), &build(1))
+    );
+    assert_eq!(
+        task_claim(&remote, "c").unwrap().state,
+        Some(OwnerState::Stopped)
+    );
+    assert!(
+        task_claim(&remote, "d")
+            .unwrap()
+            .owned_by(&engine(), &build(1))
+    );
+}
+
+#[gpui::test]
+async fn an_unreachable_remote_deletes_no_done_record(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    released_done(&remote, "a");
+    let before = remote.snapshot(&[tkey("a")]);
+    let waiter = InstantWaiter::default();
+
+    *remote.unreachable.lock() = true;
+    let deleted = delete_ended_done(remote.as_ref(), &[task("a")], policy(), &waiter).await;
+    assert!(
+        matches!(deleted, Err(StateError::RemoteUnreachable(_))),
+        "{deleted:?}"
+    );
+    assert_eq!(remote.snapshot(&[tkey("a")]), before);
+    *remote.unreachable.lock() = false;
+
+    // The dispatcher's delete fails the same way, writes nothing, and goes through at a later
+    // pass once the remote can be reached.
+    *remote.unreachable.lock() = true;
+    let harness = remote_harness_with(&remote, finished_leaf());
+    let started = start(&harness, start_request(), cx).await;
+    cx.run_until_parked();
+    assert_eq!(remote.snapshot(&[tkey("a")]), before);
+
+    *remote.unreachable.lock() = false;
+    cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+    cx.run_until_parked();
+    assert!(task_claim(&remote, "a").is_none());
+}
+
+#[gpui::test]
+async fn a_persons_take_over_at_a_pc_takes_a_done_record_and_keeps_its_finished_leaves(
+    _cx: &mut TestAppContext,
+) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    let done = KeptState {
+        finished_todos: BTreeMap::from([("t1".to_string(), todos(&["implement", "review"]))]),
+        ..kept_finished(OwnerState::Done, &["t1"])
+    };
+    released(&remote, "t1", Some(&done), None);
+    // A person reopened `review`, which never started: the names are the same and the leaf does
+    // not show as opened again, so the marker still holds.
+    let leaves = BTreeMap::from([(
+        task("t1"),
+        BTreeMap::from([(
+            "t1".to_string(),
+            LeafNow {
+                todos: todos(&["implement", "review"]),
+                reopened: false,
+            },
+        )]),
+    )]);
+    let ask = |asked: ClaimRequest, person: bool| ClaimRequest {
+        leaves: leaves.clone(),
+        by_person: person.then(|| task("t1")),
+        ..asked
+    };
+
+    // A lane's own pick skips it, at a PC and on a hosted engine, and a hosted engine skips it
+    // even when its store names a person.
+    for asked in [
+        ask(request(1, &["t1"]), false),
+        ask(hosted(1, &["t1"], "r1"), false),
+        ask(hosted(1, &["t1"], "r1"), true),
+    ] {
+        let outcome = claim_on(&remote, &asked).await;
+        assert!(
+            matches!(&outcome, ClaimOutcome::Idle { skipped, .. } if skipped[0].skip == Skip::Done),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(remote.swap_count(), 0);
+
+    // A person's take-over at a PC proceeds and keeps the finished leaves.
+    let outcome = claim_on(&remote, &ask(request(1, &["t1"]), true)).await;
+    assert_eq!(
+        outcome,
+        ClaimOutcome::Claimed {
+            task: task("t1"),
+            adopted: false,
+            taken_over: Some(done.clone()),
+        }
+    );
+    let record = task_claim(&remote, "t1").unwrap();
+    assert!(record.owned_by(&engine(), &build(1)), "{record:?}");
+    assert_eq!(record.finished, names(&["t1"]));
+    assert_eq!(record.finished_todos, done.finished_todos);
+}
+
+#[gpui::test]
+async fn a_lane_a_person_gave_a_task_released_done_takes_it_over_and_others_skip_it(
+    cx: &mut TestAppContext,
+) {
+    for person in [false, true] {
+        let remote = Arc::new(FakeRemote::default());
+        released_done(&remote, "a");
+        let harness = remote_harness(&remote);
+        let mut stopped = owner(&build(1), OwnerState::Stopped);
+        if person {
+            stopped.by = Author::Person("a person".to_string());
+        }
+        harness
+            .writer
+            .transact(|tx| put_owner(tx, &task("a"), &stopped))
+            .unwrap();
+
+        let _started = start(&harness, start_request(), cx).await;
+        cx.run_until_parked();
+
+        let took = remote.swaps.lock().iter().any(|swap| {
+            written_claim(swap, "a").is_some_and(|claim| claim.owned_by(&engine(), &build(1)))
+        });
+        assert_eq!(took, person, "person {person}");
+        assert!(harness.engine.job_tasks().is_empty(), "a is not run again");
+        let record = task_claim(&remote, "a").unwrap();
+        assert_eq!(
+            record.finished,
+            names(&["a"]),
+            "person {person}: {record:?}"
+        );
+    }
 }
