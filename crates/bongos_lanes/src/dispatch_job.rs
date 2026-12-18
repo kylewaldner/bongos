@@ -118,7 +118,9 @@ impl RunnerTaskStarts {
 
 /// Whether a refused start of a task may go through later with nothing changed by a person: the
 /// Work tree was still loading, or the branch sync failed for an environment reason (a fetch).
-pub(crate) fn transient_start_refusal(refused: &bongos_work_engine::worktrees_engine::StartRefused) -> bool {
+pub(crate) fn transient_start_refusal(
+    refused: &bongos_work_engine::worktrees_engine::StartRefused,
+) -> bool {
     refused.message.contains("still loading")
         || refused.reason.is_some_and(|reason| {
             reason.class() == bongos_workflow_model::FailureClass::Environment

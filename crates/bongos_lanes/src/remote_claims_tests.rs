@@ -2775,9 +2775,7 @@ async fn give_back_from(
 }
 
 #[gpui::test]
-async fn a_hosted_run_gives_back_only_an_earlier_runs_claim_of_its_lane(
-    _cx: &mut TestAppContext,
-) {
+async fn a_hosted_run_gives_back_only_an_earlier_runs_claim_of_its_lane(_cx: &mut TestAppContext) {
     let _notes = ClaimNotes::scoped();
     let remote = Arc::new(FakeRemote::default());
     let label = Some("hosted-linux");
@@ -2799,7 +2797,11 @@ async fn a_hosted_run_gives_back_only_an_earlier_runs_claim_of_its_lane(
         give_back_from(&remote, &runner_engine(), 1, label, None).await,
         Ok(None)
     );
-    assert!(task_claim(&remote, "t1").unwrap().owned_by(&runner_engine(), &build(1)));
+    assert!(
+        task_claim(&remote, "t1")
+            .unwrap()
+            .owned_by(&runner_engine(), &build(1))
+    );
     assert!(lane_claim(&remote, &runner_engine(), &build(1)).is_some());
 
     // Another lane of the same engine holds nothing to give back.
@@ -2830,7 +2832,11 @@ async fn a_hosted_run_gives_back_only_an_earlier_runs_claim_of_its_lane(
         give_back_from(&remote, &engine(), 3, None, Some("r9")).await,
         Ok(None)
     );
-    assert!(task_claim(&remote, "t3").unwrap().owned_by(&engine(), &build(3)));
+    assert!(
+        task_claim(&remote, "t3")
+            .unwrap()
+            .owned_by(&engine(), &build(3))
+    );
 }
 
 #[gpui::test]

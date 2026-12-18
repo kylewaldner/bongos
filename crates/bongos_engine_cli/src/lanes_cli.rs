@@ -676,14 +676,17 @@ fn setting_off(word: &Word, env: &dyn Env, runner: Option<&Value>) -> Option<&'s
         Some(settings) => settings[section]["enabled"].as_bool().unwrap_or(default),
         None => machine(),
     };
-    if matches!(word, Word::Github { .. }) && !on("github_lanes", false, &|| env.github_lanes_enabled())
+    if matches!(word, Word::Github { .. })
+        && !on("github_lanes", false, &|| env.github_lanes_enabled())
     {
         return Some(GITHUB_OFF);
     }
     if matches!(word, Word::Profile { .. }) {
         return if !on("work", true, &|| env.work_enabled()) {
             Some(WORK_OFF)
-        } else if !on("project_repository", true, &|| env.project_repository_enabled()) {
+        } else if !on("project_repository", true, &|| {
+            env.project_repository_enabled()
+        }) {
             Some(PROJECT_REPOSITORY_OFF)
         } else {
             None

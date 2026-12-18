@@ -473,8 +473,16 @@ fn job_a_lane_starting_its_task_is_not_idle() {
     // 50 reads 2 seconds apart starting (100 s, past idle_exit_seconds), one running, then idle
     // from 102 s on: stopped 60 s later.
     let idle_from = Duration::from_secs(102);
-    assert!(clock.now() >= idle_from + Duration::from_secs(60), "{:?}", clock.now());
-    assert!(clock.now() <= idle_from + Duration::from_secs(64), "{:?}", clock.now());
+    assert!(
+        clock.now() >= idle_from + Duration::from_secs(60),
+        "{:?}",
+        clock.now()
+    );
+    assert!(
+        clock.now() <= idle_from + Duration::from_secs(64),
+        "{:?}",
+        clock.now()
+    );
     assert!(
         log.iter().any(|line| line.contains("is starting its task")),
         "{log:#?}"

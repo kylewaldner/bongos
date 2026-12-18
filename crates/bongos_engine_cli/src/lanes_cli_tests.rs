@@ -2120,16 +2120,22 @@ fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
         "\n[runner.settings.github_lanes]\nenabled = true\n\n[runner.settings.lanes]\nreevaluate_interval = 2\n",
     );
     let desk = profile("desk", "\"mac\"", "");
-    let broken = ("broken".to_string(), "schema = 1\nname = \"x\"\nspeed = 3\n[runner]\nlabels = [\"gh-linux\"]\n".to_string());
+    let broken = (
+        "broken".to_string(),
+        "schema = 1\nname = \"x\"\nspeed = 3\n[runner]\nlabels = [\"gh-linux\"]\n".to_string(),
+    );
 
     assert_eq!(
-        runner_settings_of("gh-linux", &[desk.clone(), runner.clone(), broken.clone()]),
+        runner_settings_of("gh-linux", &[desk.clone(), runner.clone(), broken]),
         Some(json!({ "github_lanes": { "enabled": true }, "lanes": { "reevaluate_interval": 2 } }))
     );
     // A label with no settings table: empty settings, every section at its default.
-    assert_eq!(runner_settings_of("mac", &[desk.clone(), runner.clone()]), Some(json!({})));
+    assert_eq!(
+        runner_settings_of("mac", &[desk.clone(), runner.clone()]),
+        Some(json!({}))
+    );
     // No profile, or several, list the label: none.
-    assert_eq!(runner_settings_of("other", &[desk.clone(), runner.clone()]), None);
+    assert_eq!(runner_settings_of("other", &[desk, runner.clone()]), None);
     let twin = profile("twin", "\"gh-linux\"", "");
     assert_eq!(runner_settings_of("gh-linux", &[runner, twin]), None);
     assert_eq!(runner_settings_of("gh-linux", &[]), None);

@@ -453,7 +453,10 @@ pub(crate) async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<
 /// The definition hash of each workflow of the project layer of `repo` at `commit`, by its name:
 /// the hash a run of it records, over the files of its folder. A folder whose `workflow.toml`
 /// names no workflow is left out.
-pub(crate) async fn project_workflow_hashes(repo: &ProjectRepo, commit: &str) -> BTreeMap<String, String> {
+pub(crate) async fn project_workflow_hashes(
+    repo: &ProjectRepo,
+    commit: &str,
+) -> BTreeMap<String, String> {
     let root = format!("{DEFINITIONS_DIR}/workflows/");
     let repository = &repo.location().repository;
     let Ok(listed) = repo

@@ -13,12 +13,10 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    RunnerPreflight, preflight, prepare, profiles_at, project_workflow_hashes,
-    set_runner_preflight,
+    RunnerPreflight, preflight, prepare, profiles_at, project_workflow_hashes, set_runner_preflight,
 };
 
-const GITHUB_AUTHORITY: &str =
-    "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n[authority]\nsystem = \"github\"\nhandoff = 1\n";
+const GITHUB_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n[authority]\nsystem = \"github\"\nhandoff = 1\n";
 const LOCAL_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n";
 
 /// A project repository inside `root` whose `definitions/` holds `files`, committed on `main`
@@ -75,9 +73,18 @@ fn the_profiles_at_a_commit_leave_out_one_that_does_not_parse() {
         &root,
         &[
             ("project.toml", GITHUB_AUTHORITY),
-            ("profiles/desk/profile.toml", "schema = 1\nname = \"Desk\"\n"),
-            ("profiles/hosted/profile.toml", "schema = 1\nname = \"Hosted\"\n"),
-            ("profiles/broken/profile.toml", "schema = 1\nname = \"B\"\nspeed = 3\n"),
+            (
+                "profiles/desk/profile.toml",
+                "schema = 1\nname = \"Desk\"\n",
+            ),
+            (
+                "profiles/hosted/profile.toml",
+                "schema = 1\nname = \"Hosted\"\n",
+            ),
+            (
+                "profiles/broken/profile.toml",
+                "schema = 1\nname = \"B\"\nspeed = 3\n",
+            ),
             ("profiles/empty/notes.md", "no profile here\n"),
         ],
     );
@@ -85,7 +92,10 @@ fn the_profiles_at_a_commit_leave_out_one_that_does_not_parse() {
 
     let profiles = block_on(profiles_at(&repo, &commit)).unwrap();
 
-    let mut names: Vec<String> = profiles.iter().map(|profile| profile.name.clone()).collect();
+    let mut names: Vec<String> = profiles
+        .iter()
+        .map(|profile| profile.name.clone())
+        .collect();
     names.sort();
     assert_eq!(names, ["Desk", "Hosted"]);
 }
@@ -164,10 +174,7 @@ async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContex
     let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
 
     // None set: nothing to run.
-    let answer = cx
-        .update(|cx| preflight(repo.clone(), cx))
-        .await
-        .unwrap();
+    let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
     assert_eq!(answer["message"], "no runner preflight");
 
     // One that passes, for this project.
@@ -180,10 +187,7 @@ async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContex
         })
     };
     cx.update(|cx| set_runner_preflight(passes, cx));
-    let answer = cx
-        .update(|cx| preflight(repo.clone(), cx))
-        .await
-        .unwrap();
+    let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
     assert_eq!(answer["message"], "the runner preflight passed");
     assert_eq!(*seen.borrow(), ["project-1"]);
 
