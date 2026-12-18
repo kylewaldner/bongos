@@ -1022,6 +1022,55 @@ pub async fn recover(
         .then_some(held.task))
 }
 
+/// Releases the claim `lane` of `engine` holds from an earlier hosted run: the lane's ref names a
+/// task whose ref names the lane, but the claim is not this run's to adopt ([`recover`] would
+/// not return it). Nothing is kept on the task's record; the note [`ClaimNotes`] holds is
+/// written as [`release`] does. Answers the task it gave back, `None` when there was nothing to
+/// give back: no claim, or one this run adopts (always so on an engine with no runner label or
+/// no run identity).
+pub async fn give_back_earlier(
+    state: &dyn SharedState,
+    engine: &EngineId,
+    lane: &LaneId,
+    runner: Option<&str>,
+    run: Option<&HostedRun>,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<Option<TaskId>, StateError> {
+    let own = lane_key(engine, lane);
+    let read = state
+        .read_fresh(std::slice::from_ref(&own))
+        .await
+        .map_err(state_error)?;
+    let Some(held) = read
+        .get(&own)
+        .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
+    else {
+        return Ok(None);
+    };
+    let Ok(key) = task_key(&held.task) else {
+        return Ok(None);
+    };
+    let read = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(state_error)?;
+    let owner = read
+        .get(&key)
+        .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok());
+    // Any other run's claim of this engine and lane counts as earlier, and is not checked for
+    // being live: the generated lane workflow puts every job of one slot (one engine id) in the
+    // concurrency group `bongos-lane-<kind>-<slot>` with no cancel in progress, so while this
+    // run's job runs no other run of the engine does, and the earlier one has ended.
+    let earlier =
+        owner.is_some_and(|owner| owner.owned_by(engine, lane) && !adopts(runner, run, &owner));
+    if !earlier {
+        return Ok(None);
+    }
+    release(state, engine, lane, &held.task, None, policy, waiter).await?;
+    Ok(Some(held.task))
+}
+
 /// Whether `task` ended by `graph`: the graph has it and every leaf under it finished (as the
 /// picker decides a task is done). A task the graph lacks, or one with no leaves, has not.
 pub fn task_ended(graph: &PickGraph, task: &TaskId) -> bool {

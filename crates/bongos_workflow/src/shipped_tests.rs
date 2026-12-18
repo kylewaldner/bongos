@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::definitions::{
-    DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
+    DefinitionError, SHIPPED_FILES, definition_hash, materialize, new_definition_from,
+    shipped_definition_hash, shipped_definition_text, validate_definitions,
 };
 use crate::shipped::{
     DISPATCHERS, FILES, HEAL, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
@@ -1078,4 +1079,36 @@ fn no_shipped_definition_turns_healing_on() {
         checked += 1;
     }
     assert!(checked >= 10, "{checked}");
+}
+
+/// The hash of a shipped definition by its name is the hash a run copied from its folder records,
+/// and the text by name and hash is its `workflow.toml`; a name bongos does not ship has neither.
+#[test]
+fn the_shipped_hash_of_each_definition_is_the_hash_of_its_folder() {
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let shipped = dirs.shipped.unwrap();
+    let mut folders: Vec<&str> = SHIPPED_FILES
+        .iter()
+        .filter_map(|file| file.path.split_once('/').map(|(dir, _)| dir))
+        .collect();
+    folders.sort_unstable();
+    folders.dedup();
+    let mut checked = 0;
+    for folder in folders {
+        let Some(text) = FILES
+            .iter()
+            .find(|file| file.path == format!("{folder}/{DEFINITION_FILE}"))
+            .map(|file| file.contents)
+        else {
+            continue;
+        };
+        let name = parse(text).unwrap().name;
+        let hash = definition_hash(&shipped.join(folder));
+        assert_eq!(shipped_definition_hash(&name), Some(hash.clone()), "{name}");
+        assert_eq!(shipped_definition_text(&name, &hash), Some(text), "{name}");
+        assert_eq!(shipped_definition_text(&name, "fnv1a64:0"), None, "{name}");
+        checked += 1;
+    }
+    assert!(checked >= 5, "{checked}");
+    assert_eq!(shipped_definition_hash("not-shipped"), None);
 }

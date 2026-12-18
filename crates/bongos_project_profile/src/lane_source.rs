@@ -84,6 +84,7 @@ pub fn init(cx: &mut App) {
     let commits = ProfileCommits::new(repos);
     profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
     let source = ProfileLaneSource::new(profiles, commits, machine_tokens());
+    hosted_hooks(&source, cx);
     cx.set_global(LaneSourceGlobal {
         source,
         registered: false,
@@ -91,6 +92,35 @@ pub fn init(cx: &mut App) {
     if crate::is_registered(cx) {
         register(cx);
     }
+}
+
+/// Gives the hosted lanes' `github prepare` and `github preflight` what this crate owns: the
+/// engine-only secrets follow the hosted settings each time they change, and the runner
+/// preflight is the dispatcher's (the profile's install actions on a runner, then verify).
+fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
+    let engine_only = source.clone();
+    bongos_lanes::github_host::on_hosted_settings(
+        std::rc::Rc::new(move |settings, _cx| {
+            engine_only.set_engine_only(EngineOnlySecrets::from_hosted(settings));
+        }),
+        cx,
+    );
+    let preflight = source.clone();
+    bongos_lanes::github_host::set_runner_preflight(
+        std::rc::Rc::new(move |project, cx| {
+            let check = preflight.preflight(project, PreflightScope::Dispatcher, cx);
+            cx.background_spawn(async move {
+                check.await.map_err(|problems| {
+                    problems
+                        .iter()
+                        .map(|problem| problem.message.clone())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+            })
+        }),
+        cx,
+    );
 }
 
 /// A lane source that reads `repo`, a repository opened for reading only, in place of the

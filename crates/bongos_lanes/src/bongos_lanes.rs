@@ -32,7 +32,7 @@ mod engine_scope;
 mod env;
 mod exporter;
 mod gate_notify;
-mod github_host;
+pub mod github_host;
 mod hooks;
 mod host;
 mod job_trees;
@@ -231,6 +231,8 @@ mod create_tests;
 #[cfg(test)]
 mod definitions_tests;
 #[cfg(test)]
+mod dispatch_job_tests;
+#[cfg(test)]
 mod dispatch_sync_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(unused))]
@@ -243,6 +245,8 @@ mod engine_scope_tests;
 mod env_tests;
 #[cfg(test)]
 mod exporter_tests;
+#[cfg(test)]
+mod github_host_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]

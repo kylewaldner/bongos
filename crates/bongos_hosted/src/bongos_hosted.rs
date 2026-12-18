@@ -5,14 +5,18 @@
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
 //! - [`github_words`]: the answers of the `github` command line word.
+//! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
 
 pub mod checkouts;
 pub mod github_words;
+pub mod job;
 pub mod requirements;
 
 #[cfg(test)]
 mod checkouts_tests;
 #[cfg(test)]
 mod github_words_tests;
+#[cfg(test)]
+mod job_tests;
 #[cfg(test)]
 mod requirements_tests;
