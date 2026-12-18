@@ -19,7 +19,6 @@ use gpui::{
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, UniformListScrollHandle, Window, div, uniform_list,
 };
-use settings::Settings as _;
 use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize};
 use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent};
