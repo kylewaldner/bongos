@@ -746,11 +746,15 @@ async fn a_failed_hosted_cede_push_changes_neither_ref(cx: &mut TestAppContext) 
     cx.executor().allow_parking();
     let fixture = Fixture::new();
     let (lane_version, t1, _) = held(&fixture, "hosted-r1");
-    // The remote refuses any change of a lane ref, after accepting the task ref's.
+    // The remote refuses any change of the task ref and would accept the lane ref's delete on
+    // its own, so only an atomic push leaves the lane ref in place too.
     let hook = fixture.remote.join("hooks").join("update");
     std::fs::write(
         &hook,
-        "#!/bin/sh\ncase \"$1\" in */lane/*) exit 1;; esac\nexit 0\n",
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = '{}' ]; then exit 1; fi\nexit 0\n",
+            task("t1").ref_name()
+        ),
     )
     .unwrap();
     #[cfg(unix)]
@@ -772,6 +776,14 @@ async fn a_failed_hosted_cede_push_changes_neither_ref(cx: &mut TestAppContext) 
         Some(lane_version)
     );
     assert_eq!(fixture.remote_value(&task("t1")), Some(t1));
+    assert_ne!(
+        body(&store, &task("t1")).await.as_deref(),
+        Some("taken over")
+    );
+    assert!(
+        body(&store, &lane("hosted-r1", "l1")).await.is_some(),
+        "the store still sees the lane"
+    );
 }
 
 #[gpui::test]
