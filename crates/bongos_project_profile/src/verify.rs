@@ -47,6 +47,7 @@ use bongos_project_profile_model::requirements::{
 };
 use bongos_project_repo::RepositoryLocations;
 use bongos_work_engine::WorkSettings;
+use bongos_work_engine::repositories_engine::RepositorySource;
 use chrono::{DateTime, Utc};
 use futures::future::{Either, LocalBoxFuture};
 use futures::stream::FuturesUnordered;
@@ -283,9 +284,8 @@ impl ProfileLaneSource {
             .and_then(|locations| locations.location(project))
             .map(|location| location.repository.clone());
         let repos = WorkSettings::try_get(cx)
-            .map(|settings| {
-                settings
-                    .repositories
+            .map(|_| {
+                RepositorySource::checked_out(cx)
                     .iter()
                     .map(|repo| (repo.name.clone(), home_path(&repo.path)))
                     .collect()

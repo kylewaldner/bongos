@@ -14,7 +14,7 @@ use bongos_setup_model::{
     ExistingEntry, KeymapChoice, NewEntry, PickedRepository, PromptStyleChoice, RepositoryHealth,
     SetupAnswers, git_check, health, marker_path, normalize, plan_add,
 };
-use bongos_work::{WorkPanel, WorkSettings};
+use bongos_work::WorkPanel;
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Task, WeakEntity,
@@ -179,8 +179,7 @@ impl FlowState {
     /// A flow preselected to the current settings: the base keymap, `minibuffer.style` and the
     /// entries of `work.repositories`. Those are `emacs`, `modal` and none on a fresh machine.
     pub fn from_app(home: PathBuf, cx: &App) -> Self {
-        let listed = WorkSettings::get_global(cx)
-            .repositories
+        let listed = bongos_work::RepositorySource::all(cx)
             .iter()
             .map(|repository| ListedRepository::new(&repository.name, &repository.path, &home))
             .collect();

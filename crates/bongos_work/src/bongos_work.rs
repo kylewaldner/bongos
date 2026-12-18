@@ -99,6 +99,7 @@ pub use registry::{
     NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart, observe_view_opened,
     register_project_repo, register_project_repo_following,
 };
+pub use bongos_work_engine::repositories_engine::RepositorySource;
 pub use repositories::{default_kind, find_repository, merge_is_ship, resolve_repository};
 #[cfg(test)]
 pub(crate) use root_engine::GlobalWorkStore;
