@@ -4,6 +4,7 @@
 //! task start hooks and the wait arrival lookups. Nothing here depends on a UI crate.
 
 pub mod blockers_engine;
+pub mod branch_sync;
 pub mod changes_engine;
 pub mod code_root;
 pub mod engine;

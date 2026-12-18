@@ -4,7 +4,9 @@
 //! environment are prepared, the job hooks' `before_job` are awaited (when
 //! any hook is registered), then the run is started. A refusal is cleared in a second
 //! transaction: one of the machine leaves the lane waiting, any other halts the lane and its
-//! task. The end of a job comes from its run's status changes.
+//! task. The end of a job comes from its run's status changes. Under a remote authority with
+//! `github_lanes.enabled` on, a job's end pushes its task branch before the lane's claim on the
+//! task may be released (`push_then_release`).
 //!
 //! A job that went through the job hooks is kept in [`Dispatcher`]'s `hooked` list until every
 //! hook owed an `after_job` got it; its lane is not evaluated meanwhile, and the dispatcher's run
@@ -30,12 +32,13 @@ use bongos_lanes_model::{
     LanesState, OwnerRecord, OwnerState, PickGraph, RunSubject, TaskId, Transition, WaitReason,
     lane_after_retry, owner_after_job_end, short_run, stop_at_job_boundary,
 };
-use bongos_project_repo::{CommitId, StateTx};
+use bongos_project_repo::{CommitId, SharedWrites, StateTx};
+use bongos_work_engine::branch_sync::{self, SyncTarget};
 use bongos_work_model::HistoryEntry;
 use bongos_workflow::{RunStatus, StartRequest, StartSubject, WorkflowEvent};
 use bongos_workflow_model::InputValue;
 use bongos_workflow_model::record::{EndState, LaneRef, Lifecycle, StartedBy};
-use gpui::{App, Task};
+use gpui::{App, AppContext as _, Task};
 
 use crate::dispatcher::{
     AheadLanding, Dispatcher, JobSetup, PendingJob, RefreshFirst, environment_refusal, held_task,
@@ -926,6 +929,16 @@ impl Dispatcher {
         let master = self.verified();
         let extensions = PickExtensions::extensions(cx);
         let close = RefCell::new(None);
+        let ended = matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Halted | RunStatus::Cancelled
+        );
+        // Read before the change clears the job, so its end knows the task to give back.
+        let synced = if ended {
+            self.branch_to_push(run, cx)
+        } else {
+            None
+        };
         let result = with_parts(self.parts(), || {
             self.parts().writer.transact(|tx| {
                 let end = JobChangeInput {
@@ -951,10 +964,6 @@ impl Dispatcher {
                 }
             });
         }
-        let ended = matches!(
-            state,
-            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Halted | RunStatus::Cancelled
-        );
         match result {
             Ok(Some(lane)) => {
                 if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
@@ -962,14 +971,114 @@ impl Dispatcher {
                 }
                 if ended {
                     self.parts().host.snapshot_after_job(&lane, run, state, cx);
+                    // Before `schedule` below, so no pass releases the claim ahead of the push.
+                    if let Some(synced) = synced {
+                        self.push_then_release(synced, cx);
+                    }
                 }
             }
             Ok(None) => {}
-            Err(error) => log::error!("lanes: the change of run {run}: {error:#}"),
+            Err(error) => {
+                log::error!("lanes: the change of run {run}: {error:#}");
+                // The job's work is given back even when its end could not be written.
+                if let Some(synced) = synced {
+                    self.push_then_release(synced, cx);
+                }
+            }
         }
         self.settle_if_ended(run, cx);
         self.schedule(false, cx);
     }
+
+    /// The task branch the job of `run` gives back at its end: under a remote authority with
+    /// `github_lanes.enabled` on, the branch of the job's task in a repository with a URL
+    /// ([`branch_sync::task_target`]). `None` otherwise, and nothing is read then.
+    fn branch_to_push(&self, run: &str, cx: &App) -> Option<GiveBack> {
+        let remote =
+            self.parts().host.authority().is_some_and(|authority| {
+                matches!(authority.system.shared(), SharedWrites::Remote(_))
+            });
+        if !remote || !branch_sync::enabled(cx) {
+            return None;
+        }
+        let state = self.parts().writer.read(read_state).ok()?;
+        let (lane, task) = state.lanes.iter().find_map(|(lane, record)| {
+            let job = record.job.as_ref().filter(|job| job.run_id == run)?;
+            match &job.subject {
+                RunSubject::Task(task) => Some((lane.clone(), task.clone())),
+                RunSubject::Other(_) => None,
+            }
+        })?;
+        let (target, branch) = branch_sync::task_target(&task.0, true, cx)?;
+        Some(GiveBack {
+            lane,
+            task,
+            target,
+            branch,
+        })
+    }
+
+    /// Pushes the task branch of a job that ended (a lane stop ends its job the same way), and
+    /// only then lets the lane's claim on the task be released: the claim is held back from the
+    /// passes' releases (marked releasing) until the push answered, so a process that dies in
+    /// between leaves the work pushed and the claim held. The push is never forced; a failure,
+    /// after its one retry, is written to the task's history with its reason, and the branch
+    /// stays as it is.
+    fn push_then_release(&self, give_back: GiveBack, cx: &mut App) {
+        let GiveBack {
+            lane,
+            task,
+            target,
+            branch,
+        } = give_back;
+        let key = (task.clone(), lane.clone());
+        // A release already in flight is not this push's to hold back.
+        let holds = self.0.releasing.borrow_mut().insert(key.clone());
+        let pushing = cx.background_spawn({
+            let branch = branch.clone();
+            async move { branch_sync::push(&target, &branch).await }
+        });
+        let weak = self.downgrade();
+        cx.spawn(async move |cx| {
+            let pushed = pushing.await;
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            cx.update(|cx| {
+                let this = Dispatcher(inner);
+                match pushed {
+                    Ok(_) => log::info!("lanes: {lane} gave back {branch} of {task}"),
+                    Err(error) => {
+                        log::error!(
+                            "lanes: {lane} could not give back {branch} of {task}: {error}"
+                        );
+                        let now = this.parts().host.now();
+                        let event = format!("push of {branch} failed: {error}");
+                        if let Err(error) = this
+                            .parts()
+                            .writer
+                            .transact(|tx| append_history(tx, &task, &event, &now))
+                        {
+                            log::error!("lanes: recording the failed push of {task}: {error:#}");
+                        }
+                    }
+                }
+                if holds {
+                    this.0.releasing.borrow_mut().remove(&key);
+                }
+                this.schedule(false, cx);
+            });
+        })
+        .detach();
+    }
+}
+
+/// A task branch to push at the end of its lane's job.
+struct GiveBack {
+    lane: LaneId,
+    task: TaskId,
+    target: SyncTarget,
+    branch: String,
 }
 
 /// Whether lanes of `kind` prepare ahead of their task's turn.
