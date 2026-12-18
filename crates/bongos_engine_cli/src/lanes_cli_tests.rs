@@ -2243,6 +2243,25 @@ fn github_finish_sends_the_give_back_to_a_live_writer_and_leaves_it_running() {
 }
 
 #[test]
+fn the_give_back_and_prepare_wait_past_the_write_budget_for_their_answer() {
+    // A give-back's release waits for a slot of the remote's write budget (a sliding minute)
+    // after the job's own writes: the plain answer timeout gave up on it and sent it again.
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github finish --kind build").code, EXIT_DONE);
+    assert_eq!(fake.run("github prepare").code, EXIT_DONE);
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
+    let sent = fake.sent();
+    assert_eq!(answer_timeout(&sent[0]), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(answer_timeout(&sent[1]), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(answer_timeout(&sent[2]), ANSWER_TIMEOUT);
+    assert!(SLOW_ANSWER_TIMEOUT > std::time::Duration::from_secs(60));
+    assert_eq!(
+        answer_timeout(&json!({ "lanes": { "verb": "status" } })),
+        ANSWER_TIMEOUT
+    );
+}
+
+#[test]
 fn github_finish_with_no_writer_starts_a_host_for_the_give_back() {
     // The job's own host has stopped when the workflow's finish step runs.
     let fake = Fake::new();
