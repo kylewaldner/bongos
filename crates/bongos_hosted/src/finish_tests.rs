@@ -12,7 +12,7 @@ use crate::finish::{
 const TASK: &str = "t1";
 const TREE: &str = "tree-a";
 
-fn run(id: &str, attempt: u32) -> HostedRun {
+pub(crate) fn run(id: &str, attempt: u32) -> HostedRun {
     HostedRun {
         run_id: id.to_string(),
         attempt,
@@ -22,23 +22,24 @@ fn run(id: &str, attempt: u32) -> HostedRun {
 
 /// The task's record on the remote.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Record {
+pub(crate) struct Record {
     /// The run that holds the claim; `None` once released.
-    owner: Option<HostedRun>,
-    note: Option<HostedNote>,
-    halted: bool,
+    pub(crate) owner: Option<HostedRun>,
+    pub(crate) note: Option<HostedNote>,
+    pub(crate) halted: bool,
 }
 
+/// Also the seams of `job_tests`' host, whose end give-back runs [`give_back`] over it.
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     /// This job's run.
     this_run: Option<HostedRun>,
-    record: Option<Record>,
+    pub(crate) record: Option<Record>,
     /// The tasks the lane's worktrees hold.
     local: Vec<String>,
     /// The task branches the code remote has, with the snapshot pushed before each.
     pushed: Vec<String>,
-    pause: Option<u64>,
+    pub(crate) pause: Option<u64>,
     /// The provider's class of a run's end; `None` when it cannot be read.
     run_class: Option<EndClass>,
     succeeded: bool,
@@ -52,7 +53,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn holding(this: HostedRun, holder: HostedRun) -> Self {
+    pub(crate) fn holding(this: HostedRun, holder: HostedRun) -> Self {
         Self {
             this_run: Some(this),
             record: Some(Record {

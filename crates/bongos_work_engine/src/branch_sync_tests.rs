@@ -761,6 +761,41 @@ fn a_refused_push_at_the_job_end_leaves_the_work_in_the_last_snapshot() {
 }
 
 #[test]
+fn a_strict_give_back_fails_on_a_failed_last_snapshot_and_pushes_nothing() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    let ahead = fixture.commit_on(&tip, "ahead");
+    fixture.set_local("t1", &ahead);
+    // The run branch is gone, so no snapshot of the work can be taken.
+    let ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "t1".to_string(),
+        work: Some(RunWork {
+            worktree: tree,
+            run_branch: "no-such-run-branch".to_string(),
+        }),
+        succeeded: false,
+    };
+
+    let error = smol::block_on(give_back_strict(&fixture.target(), &ending)).unwrap_err();
+
+    assert_eq!(error.reason, FailureReason::WorktreeUnavailable);
+    assert_eq!(fixture.remote_snapshot(), None);
+    assert_eq!(
+        fixture.remote_tip("t1"),
+        Some(tip),
+        "nothing is pushed after it"
+    );
+
+    // The lenient give-back drops the snapshot and pushes the branch.
+    let pushed = smol::block_on(give_back(&fixture.target(), &ending)).unwrap();
+    assert_eq!(pushed, Pushed::Pushed);
+    assert_eq!(fixture.remote_tip("t1"), Some(ahead));
+}
+
+#[test]
 fn a_successful_job_deletes_its_snapshot_and_a_dead_one_keeps_it() {
     let fixture = Fixture::new();
     let tip = task_tip_with_files(&fixture);

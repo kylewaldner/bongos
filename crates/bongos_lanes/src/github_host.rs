@@ -381,7 +381,8 @@ impl GiveBackSeams for HostGiveBack {
             work: push.work.clone(),
             succeeded: false,
         };
-        smol::block_on(bongos_work_engine::branch_sync::give_back(
+        // A last snapshot that fails is a failed push: the claim is not released after it.
+        smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
             &push.target,
             &ending,
         ))

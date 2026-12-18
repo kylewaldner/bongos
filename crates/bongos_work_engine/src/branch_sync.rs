@@ -554,6 +554,24 @@ pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Push
             give_back.task_id
         );
     }
+    push_given_back(target, give_back).await
+}
+
+/// [`give_back`] for an end that releases the task's claim afterwards: a last snapshot that
+/// fails is the give-back's error and nothing is pushed after it, so the claim is kept rather
+/// than released with work that never reached `origin`.
+pub async fn give_back_strict(
+    target: &SyncTarget,
+    give_back: &GiveBack,
+) -> Result<Pushed, SyncError> {
+    if let Some(work) = &give_back.work {
+        snapshot_and_push(target, &give_back.task_id, &work.worktree, &work.run_branch).await?;
+    }
+    push_given_back(target, give_back).await
+}
+
+/// The task branch's push of a give-back, after its last snapshot.
+async fn push_given_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Pushed, SyncError> {
     let pushed = push(target, &give_back.branch).await?;
     // With no branch pushed, the snapshot may hold the only copy of the work: it is kept.
     if give_back.succeeded

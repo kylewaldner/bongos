@@ -124,10 +124,16 @@ impl JobHost for CliJobHost<'_> {
         kind: &str,
         caller: Caller,
         outcome: JobOutcome,
+        pause_until: Option<u64>,
     ) -> Result<String, String> {
         self.github(
             "give-back",
-            json!({ "kind": kind, "caller": caller.word(), "outcome": outcome_word(outcome) }),
+            json!({
+                "kind": kind,
+                "caller": caller.word(),
+                "outcome": outcome_word(outcome),
+                "until": pause_until,
+            }),
         )
     }
 

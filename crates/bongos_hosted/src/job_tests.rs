@@ -5,10 +5,10 @@ use std::time::Duration;
 use bongos_hosted_model::note::EndClass;
 use serde_json::{Value, json};
 
-use crate::finish::{Caller, JobOutcome, class_word};
+use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
     EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, JobClock, JobHost, JobOptions, JobTiming, LaneView,
-    LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, run_job,
+    LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
 };
 
 /// A goal and a task id the fake host puts in every answer; the job's log must never hold them.
@@ -54,6 +54,8 @@ struct FakeHost {
     stop_sent: bool,
     /// How many `lanes start` calls answer that the host is not ready yet.
     not_ready_starts: u32,
+    /// When set, the end give-back runs the real give-back over these seams.
+    seams: Option<crate::finish_tests::Fake>,
 }
 
 impl FakeHost {
@@ -88,21 +90,32 @@ impl JobHost for FakeHost {
         kind: &str,
         caller: Caller,
         outcome: JobOutcome,
+        pause_until: Option<u64>,
     ) -> Result<String, String> {
         assert_eq!(kind, "build");
         match caller {
             Caller::Start => {
                 assert_eq!(outcome, JobOutcome::AtRest);
+                assert_eq!(pause_until, None);
                 self.answer("give-back")
             }
             _ => {
-                let outcome = match outcome {
+                if let Some(seams) = self.seams.as_mut() {
+                    let request = GiveBackRequest {
+                        caller,
+                        outcome,
+                        pause_until,
+                    };
+                    give_back(seams, &request).map_err(|error| error.to_string())?;
+                }
+                let word = match outcome {
                     JobOutcome::AtRest => "at rest",
                     JobOutcome::Halted => "halted",
                     JobOutcome::Deferred => "deferred",
                     JobOutcome::Ended(class) => class_word(class),
                 };
-                self.answer(&format!("give-back {} {outcome}", caller.word()))
+                let until = pause_until.map_or(String::new(), |until| format!(" until {until}"));
+                self.answer(&format!("give-back {} {word}{until}", caller.word()))
             }
         }
     }
@@ -609,4 +622,67 @@ fn job_timing_puts_the_deadline_twenty_minutes_before_job_minutes() {
     // A job shorter than the margin still gets a minute.
     let short = JobTiming::from_status(&json!({ "timing": { "job_minutes": 15 } }));
     assert_eq!(short.deadline, Duration::from_secs(60));
+}
+
+#[test]
+fn job_at_a_usage_limit_gives_back_its_task_and_pauses_lane_starts_until_the_reset() {
+    let mut limited = status("running", Some("run-1"));
+    limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1"))), Ok(limited)]),
+        stopped_after_stop: Some(status("stopped", None)),
+        seams: Some(crate::finish_tests::Fake::holding(
+            crate::finish_tests::run("7", 1),
+            crate::finish_tests::run("7", 1),
+        )),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    // Ended at the read that showed the limit, not at the deadline or stop_new_work_minutes.
+    assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
+    let after_start: Vec<&str> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| *call != "lanes status")
+        .skip_while(|call| *call != "lanes start")
+        .collect();
+    assert_eq!(
+        after_start,
+        [
+            "lanes start",
+            "mark-end usage-limit",
+            "lanes stop",
+            "cancel run-1",
+            "give-back end usage-limit until 1700",
+            "host stop",
+        ]
+    );
+    let seams = host.seams.as_ref().unwrap();
+    assert_eq!(seams.pause, Some(1_700), "the pause is written");
+    let record = seams.record.clone().unwrap();
+    assert_eq!(record.owner, None, "the claim is released");
+    assert!(!record.halted);
+    let note = record.note.unwrap();
+    assert_eq!(note.class, EndClass::UsageLimit);
+    assert_eq!(note.attempts, 0, "a usage limit is not a try");
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_a_paused_lane_with_no_usage_limit_gives_back_at_rest_with_no_pause() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("paused", None))]),
+        seams: Some(crate::finish_tests::Fake::holding(
+            crate::finish_tests::run("7", 1),
+            crate::finish_tests::run("7", 1),
+        )),
+        ..FakeHost::default()
+    };
+    let (code, log) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(host.calls.contains(&"give-back end at rest".to_string()));
+    assert_eq!(host.seams.as_ref().unwrap().pause, None);
 }

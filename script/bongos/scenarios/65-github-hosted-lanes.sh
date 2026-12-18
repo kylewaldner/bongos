@@ -573,17 +573,21 @@ wait "$SLOW_PID" || SLOW_CODE=$?
 grep -qF "the job's time is up" "$SLOW_OUT" || fail "the job log does not say its time was up: $(cat "$SLOW_OUT")"
 grep -qF "give-back: done (the job's end)" "$SLOW_OUT" || fail "the job log does not show its end give-back: $(cat "$SLOW_OUT")"
 ! grep -qF -e "$SLOW_GOAL" -e "$SLOW_ID" "$SLOW_OUT" "$SLOW_ERR" || fail "the slow job's log holds task text: $(cat "$SLOW_OUT")"
-# The record: released (no owner), with the note of a timed-out try.
+# The record: released (no owner), with the note of a timed-out try, and not kept halted.
+# Prints the owner, the note's class, its attempts and the record's kept state.
 slow_note() {
   git -C "$BARE" show "refs/bongos/state/v1/task/$SLOW_ID:record.toml" 2>/dev/null | python3 -I -c '
 import sys, tomllib
 body = tomllib.loads(sys.stdin.read()).get("body", "")
 record = tomllib.loads(body) if isinstance(body, str) else body
 note = record.get("note") or {}
-print("%s %s %s" % ("owned" if record.get("lane") else "released", note.get("class", "none"), note.get("attempts", 0)))
+print("%s %s %s %s" % ("owned" if record.get("lane") else "released", note.get("class", "none"), note.get("attempts", 0), str(record.get("state") or "none").lower()))
 '
 }
 NOTE_NOW=$(slow_note) || fail "the slow task has no record on the remote after the give-back"
+NOTE_STATE=${NOTE_NOW##* }
+[ "$NOTE_STATE" != halted ] || fail "the slow task's released record is kept halted: $NOTE_NOW"
+NOTE_NOW=${NOTE_NOW% *}
 [ "$NOTE_NOW" = "released job-time-limit 1" ] || fail "the slow task's record is not released with a job-time-limit note: $NOTE_NOW"
 # The work is on the code remote: the task's branch or its work-in-progress ref moved.
 CODE_REFS_AFTER=$(code_refs)
