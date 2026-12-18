@@ -974,3 +974,35 @@ fn the_given_back_tree_is_the_snapshots_when_it_descends_from_the_branch_else_th
         Ok(Some(tree_of(&tip)))
     );
 }
+
+#[test]
+fn a_snapshot_on_top_of_the_tip_is_where_a_branch_made_from_origin_starts() {
+    let fixture = Fixture::new();
+    let work = fixture.commit_on(&fixture.first, "work");
+    fixture.set_remote("t1", &work);
+    let target = fixture.target();
+
+    // No snapshot: none.
+    assert_eq!(
+        smol::block_on(snapshot_from(&target, "t1", &work)).unwrap(),
+        None
+    );
+    // A snapshot that descends from the tip: it.
+    let snapshot = fixture.commit_on(&work, "work in progress");
+    fixture.set_remote_snapshot(&snapshot);
+    assert_eq!(
+        smol::block_on(snapshot_from(&target, "t1", &work)).unwrap(),
+        Some(snapshot.clone())
+    );
+    // The tip itself, or a snapshot of other work: none.
+    assert_eq!(
+        smol::block_on(snapshot_from(&target, "t1", &snapshot)).unwrap(),
+        None
+    );
+    let stale = fixture.commit_on(&fixture.first, "an older run's work");
+    fixture.set_remote_snapshot(&stale);
+    assert_eq!(
+        smol::block_on(snapshot_from(&target, "t1", &work)).unwrap(),
+        None
+    );
+}

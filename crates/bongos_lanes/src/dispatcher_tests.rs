@@ -317,9 +317,19 @@ pub(crate) struct FakeEngine {
     pub(crate) resumes: RefCell<Vec<(String, Option<crate::recovery::InterruptionRecord>)>>,
     /// Every call that closes a run: `interrupt <run>`, `end <run> <note>`, in order.
     pub(crate) closes: RefCell<Vec<String>>,
+    /// The fresh run worktree every job's run gets, when set.
+    pub(crate) run_worktree: RefCell<Option<bongos_work_engine::branch_sync::RunWork>>,
 }
 
 impl JobEngine for FakeEngine {
+    fn run_worktree(&self, run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
+        self.status
+            .borrow()
+            .contains_key(run)
+            .then(|| self.run_worktree.borrow().clone())
+            .flatten()
+    }
+
     fn start(&self, request: StartRequest, _cx: &mut App) -> Result<RunId, Refusal> {
         if matches!(request.subject, StartSubject::Project { .. }) && request.run_id.is_none() {
             self.dispatcher_starts.borrow_mut().push(request);
@@ -469,6 +479,7 @@ fn fake_engine(writer: &Arc<StateWriter>, limits: &[(&str, u32)]) -> Rc<FakeEngi
         interrupted: RefCell::new(BTreeSet::new()),
         resumes: RefCell::new(Vec::new()),
         closes: RefCell::new(Vec::new()),
+        run_worktree: RefCell::new(None),
     })
 }
 

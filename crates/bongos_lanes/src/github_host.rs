@@ -636,9 +636,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                 };
                 let work = local
                     .contains(task)
-                    .then(|| crate::job_trees::CurrentJobTrees::of(&lane, cx))
-                    .flatten()
-                    .and_then(|trees| crate::dispatch_job::run_work(&trees));
+                    .then(|| crate::job_trees::job_work(&lane, cx))
+                    .flatten();
                 targets.insert(
                     task.clone(),
                     PushTarget {
