@@ -23,6 +23,7 @@ bongos_project_repo_model.workspace = true
 bongos_work_model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 toml = { workspace = true, optional = true }
 toml_edit.workspace = true
 

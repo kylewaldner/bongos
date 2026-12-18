@@ -14,6 +14,8 @@ use std::ops::Range;
 
 use toml_edit::{ImDocument, Item, TableLike};
 
+pub mod actions;
+pub mod generate;
 pub mod note;
 pub mod plan;
 pub mod requirements;
