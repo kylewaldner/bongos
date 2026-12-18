@@ -246,15 +246,13 @@ mod engine_scope_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
-mod hosted_progress_tests;
-#[cfg(test)]
-mod progress_write_tests;
-#[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]
 mod github_host_tests;
 #[cfg(test)]
 mod host_tests;
+#[cfg(test)]
+mod hosted_progress_tests;
 #[cfg(test)]
 mod job_trees_tests;
 #[cfg(test)]
@@ -267,6 +265,8 @@ mod lane_tree_tests;
 mod locations_tests;
 #[cfg(test)]
 mod prepare_tests;
+#[cfg(test)]
+mod progress_write_tests;
 #[cfg(test)]
 mod remote_claims_tests;
 #[cfg(test)]

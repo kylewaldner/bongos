@@ -138,7 +138,7 @@ fn an_uncounted_wait_carries_the_bound_of_its_setting() {
         max_resumes: Some(12),
     };
     let (mut usage, key) = waiting_state(FailureReason::UsageLimit);
-    usage.resumes.insert(key.clone(), 4);
+    usage.resumes.insert(key, 4);
     let input = input_of(&facts(StartedBy::Lane), &usage, None, bounds);
     let node = &input.nodes[0];
     assert_eq!(node.waiting, ProgressWait::Environment);
