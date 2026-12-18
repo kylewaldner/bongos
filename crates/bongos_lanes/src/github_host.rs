@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{HostCommands, HostHandler, ReadExit, ReadModes};
@@ -33,6 +34,10 @@ use bongos_hosted::finish::{
     Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
 };
 use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded, Refusal, answer};
+use bongos_hosted::progress::{
+    Begin, Outcome, ProgressWriter, WriteResult, build as build_progress, cancel_name,
+    cancel_requested,
+};
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
 use bongos_hosted_model::HostedSettings;
@@ -40,6 +45,7 @@ use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::plan::HostedPlan;
+use bongos_lanes_model::Progress;
 use bongos_project_profile_model::{Profile, parse_profile};
 use bongos_project_repo::{
     DefinitionFolders, GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
@@ -376,6 +382,9 @@ struct HostGiveBack {
     repository: Option<RepoRef>,
     wants_refresh: bool,
     wants_dispatch: bool,
+    /// The id of the hosted run this job belongs to, whose cancel record a cancel give-back
+    /// deletes.
+    run_id: Option<String>,
 }
 
 impl GiveBackSeams for HostGiveBack {
@@ -485,6 +494,34 @@ impl GiveBackSeams for HostGiveBack {
             &self.waiter,
         ))
         .map_err(|error| error.to_string())
+    }
+
+    fn delete_cancel(&mut self) -> Result<bool, String> {
+        let Some(run_id) = self.run_id.clone() else {
+            return Ok(false);
+        };
+        let key = RecordKey::Hosted(cancel_name(&run_id));
+        let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+            self.remote.state.as_ref(),
+            std::slice::from_ref(&key),
+            |fresh| match fresh.get(&key) {
+                None => bongos_project_repo::Decision::GiveUp,
+                Some(record) => {
+                    bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                        key: key.clone(),
+                        expected: Some(record.version.clone()),
+                        body: None,
+                    }])
+                }
+            },
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())?;
+        Ok(matches!(
+            outcome,
+            bongos_project_repo::SwapOutcome::Written(_)
+        ))
     }
 
     fn write_pause(&mut self, until: u64) -> Result<bool, String> {
@@ -665,6 +702,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             repository: repository.clone(),
             wants_refresh: false,
             wants_dispatch: false,
+            run_id: run.as_ref().map(|run| run.run_id.clone()),
         };
         let request = ask.caller.map(|caller| GiveBackRequest {
             caller,
@@ -709,6 +747,218 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             }
         }
         Ok(json!({ "message": message }))
+    })
+}
+
+/// The decider of when this engine's lane progress is written, shared by the verb's calls.
+pub(crate) type SharedWriter = std::sync::Mutex<Option<ProgressWriter>>;
+
+/// The writer of this engine's lane progress; one engine, one lane, one writer per process.
+fn process_writer() -> Arc<SharedWriter> {
+    static WRITER: std::sync::OnceLock<Arc<SharedWriter>> = std::sync::OnceLock::new();
+    WRITER.get_or_init(Arc::default).clone()
+}
+
+fn locked(writer: &SharedWriter) -> std::sync::MutexGuard<'_, Option<ProgressWriter>> {
+    writer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The Unix time now, in seconds.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// A progress write the writer let begin. It ends with [`Self::finish`]; dropped without that (the
+/// write panicked or its task was dropped) it ends as a failed write, so the writer never stays
+/// `in flight` for good.
+pub(crate) struct InFlight {
+    writer: Arc<SharedWriter>,
+    progress: Option<Progress>,
+}
+
+impl InFlight {
+    /// The progress being written.
+    fn progress(&self) -> Progress {
+        self.progress.clone().unwrap_or_default()
+    }
+
+    fn finish(mut self, now: u64, result: &WriteResult) {
+        if let Some(progress) = self.progress.take() {
+            end_write(&self.writer, now, progress, result);
+        }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Some(progress) = self.progress.take() {
+            let result = WriteResult::Failed("the write did not finish".to_string());
+            end_write(&self.writer, unix_now(), progress, &result);
+        }
+    }
+}
+
+fn end_write(writer: &SharedWriter, now: u64, progress: Progress, result: &WriteResult) {
+    if let Some(writer) = locked(writer).as_mut() {
+        writer.finish(now, progress, result);
+    }
+}
+
+/// Asks `writer` at `now` what to do with `current` (the progress of the live run, `None` without
+/// one) under the settings' `interval`: the write to make, or why none is made.
+pub(crate) fn begin_write(
+    writer: &Arc<SharedWriter>,
+    interval: u32,
+    now: u64,
+    current: Option<&Progress>,
+) -> Result<InFlight, Outcome> {
+    let begin = {
+        let mut guard = locked(writer);
+        let decider = guard.get_or_insert_with(|| ProgressWriter::new(u64::from(interval)));
+        decider.set_interval(u64::from(interval));
+        decider.begin(now, current)
+    };
+    match begin {
+        Begin::Skip(outcome) => Err(outcome),
+        Begin::Write(progress) => Ok(InFlight {
+            writer: writer.clone(),
+            progress: Some(progress),
+        }),
+    }
+}
+
+/// What the store did with a progress write, as the writer counts it.
+fn write_result(
+    written: Result<crate::remote_claims::ProgressWrite, impl std::fmt::Display>,
+) -> WriteResult {
+    match written {
+        Ok(crate::remote_claims::ProgressWrite::Written) => WriteResult::Written,
+        Ok(crate::remote_claims::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
+        Ok(crate::remote_claims::ProgressWrite::NoClaim) => WriteResult::NoClaim,
+        Err(error) => {
+            log::warn!("github: the progress write was dropped: {error}");
+            WriteResult::Failed(error.to_string())
+        }
+    }
+}
+
+/// Runs the write `write` of the progress `flight` stands for and ends it with what it did.
+pub(crate) async fn run_write<E: std::fmt::Display>(
+    flight: InFlight,
+    write: impl std::future::Future<Output = Result<crate::remote_claims::ProgressWrite, E>>,
+) {
+    let result = write_result(write.await);
+    flight.finish(unix_now(), &result);
+}
+
+/// `github progress`: publishes the progress of the lane's live run, when it is due and changed
+/// (see [`bongos_hosted::progress`]). The write is one swap of the engine's own lane ref made in
+/// the background, and is skipped (never queued) while the write budget is spent; this answers at
+/// once with what it decided, so the driver's tick never waits for the remote.
+fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let project = repo.location().id.clone();
+    let local_state = repo
+        .state()
+        .map(|state| state.read(crate::read_modes::read_pick_state));
+    let kind = payload["kind"].as_str().map(str::to_string);
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            return Ok(json!({ "message": "no shared state: no progress to publish" }));
+        };
+        let kind = kind
+            .or_else(|| kind_of_engine(remote.engine.as_str()))
+            .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
+        let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
+            .with_context(|| format!("{kind} is not a lane kind"))?;
+        let job_run = match local_state {
+            Some(Ok(read)) => read
+                .state
+                .lanes
+                .get(&lane)
+                .and_then(|record| record.job.as_ref())
+                .map(|job| job.run_id.clone()),
+            _ => None,
+        };
+        let observed = job_run
+            .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)));
+        let current = match observed {
+            Some(crate::hosted_progress::Observed { mut input, branch }) => {
+                if let Some(branch) = branch {
+                    input.branch_tip = crate::hosted_progress::branch_tip(
+                        repo.git(),
+                        &repo.location().repository,
+                        &branch,
+                    )
+                    .await;
+                }
+                Some(build_progress(&input))
+            }
+            None => None,
+        };
+        let interval = hosted_settings_shown(&repo)
+            .await
+            .unwrap_or_default()
+            .timing
+            .progress_seconds;
+        let flight = match begin_write(&process_writer(), interval, unix_now(), current.as_ref()) {
+            Ok(flight) => flight,
+            Err(outcome) => return Ok(json!({ "message": outcome.text() })),
+        };
+        // The write runs on its own: a lost swap or a spent budget is dropped, and the next
+        // tick offers the newer state.
+        cx.background_spawn(async move {
+            let progress = flight.progress();
+            run_write(
+                flight,
+                crate::remote_claims::write_progress(
+                    remote.state.as_ref(),
+                    &remote.engine,
+                    &lane,
+                    &progress,
+                ),
+            )
+            .await;
+        })
+        .detach();
+        Ok(json!({ "message": "progress write started" }))
+    })
+}
+
+/// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
+/// fresh from the remote. The answer's message is `{"cancel": <bool>}`.
+fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let run = HostedRun::from_env();
+    cx.spawn(async move |_| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            return Ok(json!({ "message": json!({ "cancel": false }).to_string() }));
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let found = cancel_requested(run.as_ref(), |name| {
+                let key = RecordKey::Hosted(name.to_string());
+                smol::block_on(remote.state.read_fresh(std::slice::from_ref(&key)))
+                    .map(|fresh| fresh.get(&key).is_some())
+                    .map_err(|error| error.to_string())
+            });
+            tx.send(found).ok();
+        });
+        let found = rx
+            .await
+            .map_err(|_| anyhow!("the cancel read ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        Ok(json!({ "message": json!({ "cancel": found }).to_string() }))
     })
 }
 
@@ -1207,6 +1457,8 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             return verify_job(repo, nonce, cx);
         }
         "give-back" => return give_back(repo, payload, cx),
+        "progress" => return progress(repo, payload, cx),
+        "cancel-check" => return cancel_check(repo, cx),
         _ => {}
     }
     cx.background_spawn(async move {

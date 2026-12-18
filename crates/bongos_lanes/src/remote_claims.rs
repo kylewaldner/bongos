@@ -71,7 +71,8 @@ use std::time::Duration;
 
 use bongos_hosted_model::note::{HostedNote, HostedRun, RunEnd};
 use bongos_lanes_model::{
-    Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, RunSubject, TaskId, WaitReason,
+    Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, Progress, RunSubject, TaskId,
+    WaitReason,
 };
 use bongos_project_repo::{
     AuthoritySystem, Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SharedWrites,
@@ -557,6 +558,10 @@ pub struct LaneClaim {
     /// Where the lane's jobs run (its engine id or a runner label).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_on: Option<String>,
+    /// How far the lane's run has come, written by the lane's own engine about every
+    /// `progress_seconds` while it works; absent in a record written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
 }
 
 /// What one lane asks to claim.
@@ -1069,6 +1074,7 @@ fn take_writes(
     let lane_body = LaneClaim {
         task: task.clone(),
         runs_on: request.runs_on.clone(),
+        progress: None,
     };
     let written =
         |what: &str, error: toml::ser::Error| format!("its {what} cannot be written: {error}");
@@ -1375,6 +1381,56 @@ pub async fn lane_holding(
         .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok())
         .filter(|claim| claim.owned_by(engine, lane))
         .map(|claim| (held.task, claim)))
+}
+
+/// What [`write_progress`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressWrite {
+    /// The lane's record was rewritten with the progress.
+    Written,
+    /// The write budget is spent: nothing was written and nothing is queued.
+    BudgetSpent,
+    /// The engine's lane holds no claim on the remote: nothing to write into.
+    NoClaim,
+}
+
+/// Writes `progress` into the lane ref of `lane` of `engine`: one swap of that ref alone, at the
+/// version read, so a crash leaves the old record or the new one. Only the engine's own lane ref
+/// is ever named (the pass reads it and never writes it). Skipped, never queued, when the write
+/// budget is spent. A swap that loses to another writer or cannot reach the remote answers its
+/// error and is not tried again: the next write carries the newer progress.
+pub async fn write_progress(
+    state: &dyn SharedState,
+    engine: &EngineId,
+    lane: &LaneId,
+    progress: &Progress,
+) -> Result<ProgressWrite, StateError> {
+    if state.write_budget_spent() {
+        return Ok(ProgressWrite::BudgetSpent);
+    }
+    let own = lane_key(engine, lane);
+    let read = state
+        .read_fresh(std::slice::from_ref(&own))
+        .await
+        .map_err(state_error)?;
+    let Some(record) = read.get(&own) else {
+        return Ok(ProgressWrite::NoClaim);
+    };
+    let Ok(mut claim) = toml::from_str::<LaneClaim>(&record.body) else {
+        return Ok(ProgressWrite::NoClaim);
+    };
+    claim.progress = Some(progress.clone());
+    let body = toml::to_string(&claim).map_err(|error| {
+        StateError::Denied(format!("the lane record cannot be written: {error}"))
+    })?;
+    state
+        .swap(vec![RecordWrite {
+            key: own,
+            expected: Some(record.version.clone()),
+            body: Some(body),
+        }])
+        .await?;
+    Ok(ProgressWrite::Written)
 }
 
 /// Whether `task` ended by `graph`: the graph has it and every leaf under it finished (as the

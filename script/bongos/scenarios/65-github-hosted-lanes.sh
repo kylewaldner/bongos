@@ -39,10 +39,16 @@
 #      of class job-time-limit with one attempt, and the code remote holds the task's work (its
 #      branch or its work-in-progress ref). `github finish` run after it, with no host running,
 #      changes nothing and exits 0.
+#   5. cancel: the runner's next `github job` (run 6502, a longer time limit) takes the slow task
+#      again. While its run is live the scenario writes the record hosted/cancel-6502 on the remote,
+#      as the dispatcher's pass would. At its next read of that record the driver cancels the live
+#      run, stops the lane and gives the task back: the job exits 0, its log says a cancel record
+#      named the run, the task's record has no owner and a note of class cancelled, and the cancel
+#      record is gone from the remote (the give-back that honored it deleted it).
 # The stages that follow are not built yet; the scenario prints one `stage-pending <name> (step N)`
 # line for each and returns 0 after the passing stages. Each later step that passes a stage adds it
 # above and removes its line:
-#   cancel (19), dead job continued (22), trigger job (24),
+#   dead job continued (22), trigger job (24),
 #   merged (27), publish, flag, keys and gate not asked (39).
 # The scenario leaves the app quit and restores settings.json.
 
@@ -686,9 +692,108 @@ poll 120 "the finish step's engine host to exit" slow_hosts_gone || fail "the fi
 say "smoke: the slow job gave its task back at its deadline ($NOTE_NOW); github finish after it changed nothing"
 
 # ---------------------------------------------------------------------------------------------
+step "cancel: a cancel record for the run ends the job; the claim is released and the record deleted"
+CANCEL_RUN_ID=6502
+CANCEL_CHECKOUT="$RUN/checkout-65-cancel"
+CANCEL_OUT="$RUN/job-65-cancel.out"
+CANCEL_ERR="$RUN/job-65-cancel.err"
+CANCEL_REF="refs/bongos/state/v1/hosted/cancel-$CANCEL_RUN_ID"
+# A longer time limit than the slow stage's, so the deadline is far behind the cancel, and the
+# smallest progress interval (1 second), so the lane publishes its progress soon after its run starts.
+python3 -I - "$EDIT/definitions/github/github.toml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace("job_minutes = 21\n", "job_minutes = 60\nprogress_seconds = 1\n", 1)
+open(path, "w").write(text)
+PY
+grep -qx 'job_minutes = 60' "$EDIT/definitions/github/github.toml" && grep -qx 'progress_seconds = 1' "$EDIT/definitions/github/github.toml" || fail "the timing edit did not apply: $(cat "$EDIT/definitions/github/github.toml")"
+git -C "$EDIT" add -A
+git -C "$EDIT" "${GIT_ID[@]}" commit -qm "a longer job"
+git -C "$EDIT" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
+git clone -q "$BARE" "$CANCEL_CHECKOUT"
+[ -z "$(task_owner "$SLOW_ID")" ] || fail "the slow task has an owner before the cancel job: $(task_owner "$SLOW_ID")"
+cancel_env() {
+  env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" \
+    BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
+    BONGOS_HOSTED_RUN_ID="$CANCEL_RUN_ID" BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL="https://example.invalid/runs/$CANCEL_RUN_ID" \
+    DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" "$@"
+}
+cancel_env timeout 420 "$HEADLESS" github job --project "$CANCEL_CHECKOUT" --kind build >"$CANCEL_OUT" 2>"$CANCEL_ERR" </dev/null &
+CANCEL_PID=$!
+cancel_running() { kill -0 "$CANCEL_PID" 2>/dev/null; }
+cancel_working() {
+  grep -qF "lane build-1 is working" "$CANCEL_OUT" && return 0
+  cancel_running || fail "github job exited before its lane worked: $(cat "$CANCEL_OUT") $(cat "$CANCEL_ERR")"
+  return 1
+}
+poll 240 "the cancel job's lane to work the slow task" cancel_working || fail "the lane never worked: $(cat "$CANCEL_OUT")"
+[ "$(task_owner "$SLOW_ID")" = "$ENGINE_ID" ] || fail "the slow task is not held by $ENGINE_ID while its run is live: $(task_owner "$SLOW_ID")"
+# While the run is live the engine publishes its progress in its lane ref (a `progress` table of
+# the lane's record); the record is read from the remote, and the cancel is written only after it
+# held one, so the cancel cannot end the run before the first publish.
+LANE_REF="refs/bongos/state/v1/lane/$ENGINE_ID/build-1"
+lane_has_progress() {
+  local text
+  text=$(git -C "$BARE" show "$LANE_REF:record.toml" 2>/dev/null) || text=""
+  if [ -n "$text" ] && python3 -I -c '
+import sys, tomllib
+body = tomllib.loads(sys.stdin.read()).get("body", "")
+claim = tomllib.loads(body) if isinstance(body, str) else body
+sys.exit(0 if isinstance(claim.get("progress"), dict) and claim["progress"].get("lifecycle") else 1)
+' <<<"$text"; then
+    return 0
+  fi
+  cancel_running || fail "github job exited before its lane published progress: $(cat "$CANCEL_OUT") $(cat "$CANCEL_ERR")"
+  return 1
+}
+poll 240 "the lane ref to hold a progress table" lane_has_progress || fail "the lane ref never held a progress table: $(git -C "$BARE" show "$LANE_REF:record.toml" 2>&1)"
+say "smoke: the lane ref of $ENGINE_ID held its progress while the run was live"
+# The record the dispatcher's pass writes for a run it cancels, here written by hand.
+HANDOFF=$(git -C "$BARE" show main:definitions/project.toml | sed -n 's/^handoff = \([0-9]*\)$/\1/p')
+[ -n "$HANDOFF" ] || fail "no handoff number in the remote's project.toml"
+FORMAT_BLOB=$(printf 'bongos-state 1\n' | git -C "$BARE" hash-object -w --stdin)
+CANCEL_RECORD_TEXT=$(python3 -I -c 'import json, sys; print("schema = 1\nhandoff = %s\nbody = %s" % (sys.argv[1], json.dumps(sys.argv[2])))' \
+  "$HANDOFF" "cancel")
+CANCEL_BLOB=$(printf '%s\n' "$CANCEL_RECORD_TEXT" | git -C "$BARE" hash-object -w --stdin)
+CANCEL_TREE=$(printf '100644 blob %s\tFORMAT\n100644 blob %s\trecord.toml\n' "$FORMAT_BLOB" "$CANCEL_BLOB" | git -C "$BARE" mktree)
+CANCEL_COMMIT=$(git -C "$BARE" "${GIT_ID[@]}" commit-tree "$CANCEL_TREE" -m "hosted/cancel-$CANCEL_RUN_ID")
+git -C "$BARE" update-ref "$CANCEL_REF" "$CANCEL_COMMIT"
+say "smoke: wrote the cancel record for run $CANCEL_RUN_ID while the lane works"
+cancel_done() { ! cancel_running; }
+poll 240 "the cancelled job to exit" cancel_done || fail "github job did not exit after the cancel record: $(cat "$CANCEL_OUT")"
+CANCEL_CODE=0
+wait "$CANCEL_PID" || CANCEL_CODE=$?
+[ "$CANCEL_CODE" = 0 ] || fail "the cancelled job exited $CANCEL_CODE: $(cat "$CANCEL_OUT") $(cat "$CANCEL_ERR")"
+grep -qF "a cancel record names this run" "$CANCEL_OUT" || fail "the job log does not say a cancel record named the run: $(cat "$CANCEL_OUT")"
+grep -qF "give-back: done (the job's end)" "$CANCEL_OUT" || fail "the job log does not show its end give-back: $(cat "$CANCEL_OUT")"
+! grep -qF -e "$SLOW_GOAL" -e "$SLOW_ID" "$CANCEL_OUT" "$CANCEL_ERR" || fail "the cancelled job's log holds task text: $(cat "$CANCEL_OUT")"
+# The claim is released with the note of a cancel, not kept halted, and the record is deleted.
+CANCEL_NOTE=$(slow_note) || fail "the slow task has no record on the remote after the cancel"
+[ "${CANCEL_NOTE##* }" != halted ] || fail "the cancelled task's record is kept halted: $CANCEL_NOTE"
+CANCEL_NOTE=${CANCEL_NOTE% *}
+case "$CANCEL_NOTE" in
+  "released cancelled "*) ;;
+  *) fail "the cancelled task's record is not released with a cancelled note: $CANCEL_NOTE" ;;
+esac
+[ -z "$(task_owner "$SLOW_ID")" ] || fail "the cancelled task still has an owner: $(task_owner "$SLOW_ID")"
+! git -C "$BARE" rev-parse -q --verify "$CANCEL_REF" >/dev/null || fail "the cancel record is still on the remote after the give-back that honored it"
+CANCEL_REAL=$(cd "$CANCEL_CHECKOUT" && pwd -P)
+cancel_hosts_gone() {
+  local pid
+  for pid in $(pgrep -f -- '--engine-host' || true); do
+    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$CANCEL_REAL"; then
+      return 1
+    fi
+  done
+  return 0
+}
+poll 120 "the cancelled job's engine host to exit" cancel_hosts_gone || fail "the cancelled job's engine host still runs"
+say "smoke: the cancel record ended the job; the task was given back ($CANCEL_NOTE) and the record deleted"
+
+# ---------------------------------------------------------------------------------------------
 # The stages that are not built yet, each with the step that passes it.
-for pending in "cancel (step 19)" \
-  "dead job continued (step 22)" "trigger job (step 24)" "merged (step 27)" \
+for pending in "dead job continued (step 22)" "trigger job (step 24)" "merged (step 27)" \
   "publish, flag, keys and gate not asked (step 39)"; do
   say "stage-pending $pending"
 done

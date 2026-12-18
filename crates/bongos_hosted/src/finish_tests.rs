@@ -50,6 +50,11 @@ pub(crate) struct Fake {
     unreachable: bool,
     push_fails: bool,
     refresh_fails: bool,
+    /// Whether `hosted/cancel-<this run>` exists on the remote.
+    pub(crate) cancel_record: bool,
+    delete_cancel_fails: bool,
+    /// How many deletes of the cancel record lose to contention before one can win.
+    contention_tries: u32,
 }
 
 impl Fake {
@@ -131,6 +136,28 @@ impl GiveBackSeams for Fake {
             Release::Plain => record.note = None,
         }
         self.writes.push(format!("task {task}"));
+        Ok(true)
+    }
+
+    fn delete_cancel(&mut self) -> Result<bool, String> {
+        if self.delete_cancel_fails || self.unreachable {
+            self.calls.push("delete cancel failed".to_string());
+            return Err("the remote cannot be reached".to_string());
+        }
+        if !self.cancel_record {
+            return Ok(false);
+        }
+        if self.contention_tries > 0 {
+            self.contention_tries -= 1;
+            self.calls.push("delete cancel contended".to_string());
+            return Err(
+                "state contention: another bongos kept changing the shared state, gave up after 1 tries"
+                    .to_string(),
+            );
+        }
+        self.calls.push("delete cancel".to_string());
+        self.cancel_record = false;
+        self.writes.push("cancel".to_string());
         Ok(true)
     }
 
@@ -475,4 +502,131 @@ fn finish_mark_end_sets_the_class_and_releases_nothing() {
         mark_end(&mut Fake::default(), EndClass::JobTimeLimit),
         Ok(None)
     );
+}
+
+#[test]
+fn a_give_back_for_a_cancel_releases_with_the_note_and_deletes_the_record_it_honored() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+    assert!(done.cancel_deleted, "{done:?}");
+    assert!(!fake.cancel_record);
+    // The first cancel since the tree last changed does not count; the claim is released.
+    let record = fake.record.as_ref().unwrap();
+    assert_eq!(record.owner, None);
+    let note = record.note.as_ref().unwrap();
+    assert_eq!(
+        (note.class, note.attempts, note.cancels),
+        (EndClass::Cancelled, 0, 1)
+    );
+    // The record goes after the claim, never before it.
+    assert!(index(&fake, "release t1") < index(&fake, "delete cancel"));
+    assert!(done.text().contains("deleted the cancel record"));
+}
+
+#[test]
+fn a_second_cancel_on_the_same_tree_counts() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.record.as_mut().unwrap().note = Some(after(
+        None,
+        RunEnd {
+            class: EndClass::Cancelled,
+            usage_limit: false,
+            cancel_recorded: true,
+        },
+        TREE,
+    ));
+    fake.cancel_record = true;
+    give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+    let note = fake.record.as_ref().unwrap().note.clone().unwrap();
+    assert_eq!((note.attempts, note.cancels), (1, 2));
+}
+
+#[test]
+fn a_cancel_record_is_left_when_the_release_failed_and_never_deleted_by_another_class() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    fake.unreachable = true;
+    give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap_err();
+    assert!(fake.cancel_record, "the claim stays, so does the record");
+
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    let done = give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::JobTimeLimit)),
+    )
+    .unwrap();
+    assert!(!done.cancel_deleted);
+    assert!(fake.cancel_record);
+    // A start's give-back of an earlier run's claim never deletes the record of this run.
+    let mut fake = Fake::holding(run("8", 1), run("7", 1));
+    fake.cancel_record = true;
+    give_back(&mut fake, &request(Caller::Start, JobOutcome::AtRest)).unwrap();
+    assert!(fake.cancel_record);
+}
+
+#[test]
+fn a_cancel_record_that_cannot_be_deleted_is_reported_and_the_give_back_still_succeeds() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    fake.delete_cancel_fails = true;
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+    assert!(!done.cancel_deleted);
+    assert!(done.released.is_some());
+    assert!(done.notes.iter().any(|note| note.contains("cancel record")));
+}
+
+#[test]
+fn a_cancel_record_delete_that_loses_to_contention_is_tried_again() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    fake.contention_tries = 3;
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+    assert!(done.cancel_deleted, "{done:?}");
+    assert!(!fake.cancel_record);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    assert_eq!(fake.writes.iter().filter(|w| *w == "cancel").count(), 1);
+}
+
+#[test]
+fn a_cancel_record_delete_that_keeps_losing_is_reported_and_the_release_still_counts() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    fake.contention_tries = 100;
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+    assert!(!done.cancel_deleted);
+    assert!(fake.cancel_record, "the record stays");
+    assert!(done.released.is_some());
+    assert_eq!(
+        done.notes
+            .iter()
+            .filter(|note| note.contains("the cancel record was not deleted"))
+            .count(),
+        1,
+        "{:?}",
+        done.notes
+    );
+    assert_eq!(
+        fake.calls
+            .iter()
+            .filter(|call| *call == "delete cancel contended")
+            .count(),
+        crate::finish::DELETE_CANCEL_ATTEMPTS as usize
+    );
+}
+
+#[test]
+fn a_cancel_give_back_run_twice_changes_nothing_the_second_time() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+    let writes = fake.writes.len();
+    let again = give_back(
+        &mut fake,
+        &request(Caller::Finish, ended(EndClass::Cancelled)),
+    )
+    .unwrap();
+    assert_eq!(fake.writes.len(), writes);
+    assert!(!again.cancel_deleted && again.released.is_none());
 }

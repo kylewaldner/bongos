@@ -818,3 +818,107 @@ pub fn adopt(
         dropped_work,
     })
 }
+
+/// How far a run has come, as the run publishes it for the watchers: the same fields the stall,
+/// overrun and stuck tests read of a local run. Times are Unix milliseconds. A hosted lane writes
+/// it into its lane record ([`Progress`] in `LaneClaim`); a record written before it existed has
+/// none.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Progress {
+    pub lifecycle: ProgressLifecycle,
+    pub attention: ProgressAttention,
+    /// When the event that raised the run's attention happened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention_since: Option<i64>,
+    pub test_mode: bool,
+    /// Who started the run (`person`, `healer`, `lane` and so on); empty when unknown.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub started_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// The latest commit, counted check or step of the run; only this moves the overrun deadline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_at: Option<i64>,
+    /// The latest agent event of the run; only silence reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_limit_at: Option<i64>,
+    /// Whether any check or build of the run has passed.
+    pub checked: bool,
+    /// The tip of the task's branch, when the run has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_tip: Option<String>,
+    /// The phase text the Lanes view shows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub phase: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<NodeProgress>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressLifecycle {
+    #[default]
+    Queued,
+    Running,
+    Failed,
+    Halted,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressAttention {
+    #[default]
+    None,
+    Failure,
+    Prerequisite,
+    Waiting,
+}
+
+/// What a node waits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressWait {
+    #[default]
+    None,
+    Pool,
+    Wait,
+    Gate,
+    Environment,
+    Check,
+    Parked,
+    Prerequisite,
+}
+
+/// A node of the run that has started a try.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NodeProgress {
+    pub key: String,
+    /// The try number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    pub waiting: ProgressWait,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub try_started_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_output_at: Option<i64>,
+    /// The wait the node sits in that does not count as progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncounted_wait: Option<UncountedWait>,
+}
+
+/// A wait that does not count as progress, with how many times it was taken and the bound on that
+/// when there is one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UncountedWait {
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound: Option<u32>,
+}
