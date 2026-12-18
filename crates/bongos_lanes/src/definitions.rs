@@ -20,10 +20,42 @@ pub const LANES_FOLDER: &str = "lanes";
 /// The lane table, inside [`LANES_FOLDER`].
 pub const LANES_FILE: &str = "lanes.toml";
 
-/// Registers the `lanes` definition folder and the prompt check of workflow validation.
+/// The folder of `definitions/` that holds the GitHub-hosted lanes' settings.
+pub const GITHUB_FOLDER: &str = bongos_project_repo_model::layout::GITHUB_DIR;
+/// The hosted settings, inside [`GITHUB_FOLDER`].
+pub const GITHUB_FILE: &str = "github.toml";
+
+/// Registers the `lanes` and `github` definition folders and the prompt check of workflow
+/// validation. The `github` folder is registered whatever `github_lanes.enabled` says, so a
+/// project's hosted settings are validated (and protected) on every machine.
 pub fn register(cx: &mut App) {
     DefinitionFolders::register(LANES_FOLDER, validate_folder, cx);
+    DefinitionFolders::register(GITHUB_FOLDER, validate_github_folder, cx);
     ValidationHooks::register(prompt_lane_diagnostics);
+}
+
+/// The problems of one file of the `github` folder: `path` is relative to `definitions/`. Only
+/// `github/github.toml` is read, with the hosted settings' own parser; each problem names its
+/// line.
+pub fn validate_github_folder(path: &Path, text: &str) -> Vec<Problem> {
+    let mut parts = path.components().map(|part| part.as_os_str());
+    let is_settings = parts.next().is_some_and(|part| part == GITHUB_FOLDER)
+        && parts.next().is_some_and(|part| part == GITHUB_FILE)
+        && parts.next().is_none();
+    if !is_settings {
+        return Vec::new();
+    }
+    let shown = path.to_string_lossy().replace('\\', "/");
+    match bongos_hosted_model::HostedSettings::parse(text) {
+        Ok(_) => Vec::new(),
+        Err(diagnostics) => diagnostics
+            .into_iter()
+            .map(|diagnostic| Problem {
+                path: shown.clone(),
+                reason: diagnostic.to_string(),
+            })
+            .collect(),
+    }
 }
 
 /// Whether `path` (relative to `definitions/`) is the lane table.

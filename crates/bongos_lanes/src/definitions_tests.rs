@@ -252,3 +252,17 @@ fn lanes_validate_prints_the_hosted_count_warning_and_still_succeeds() {
         "a warning does not fail validation"
     );
 }
+
+#[test]
+fn github_settings_are_validated_by_line_and_other_files_are_not_judged() {
+    use crate::definitions::validate_github_folder;
+    assert!(validate_github_folder(Path::new("github/github.toml"), "schema = 1\n").is_empty());
+    let problems = validate_github_folder(
+        Path::new("github/github.toml"),
+        "schema = 1\nnot_a_key = true\n",
+    );
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].path, "github/github.toml");
+    assert!(problems[0].reason.starts_with("line 2: "), "{problems:?}");
+    assert!(validate_github_folder(Path::new("github/notes.md"), "not = [toml").is_empty());
+}

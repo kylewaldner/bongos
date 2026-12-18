@@ -236,6 +236,8 @@ mod peer_tests;
 #[cfg(test)]
 mod project_values_tests;
 #[cfg(test)]
+mod protected_hosted_tests;
+#[cfg(test)]
 mod protected_tests;
 #[cfg(test)]
 mod quick_edit_approval_tests;
