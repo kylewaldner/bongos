@@ -44,8 +44,8 @@
 //!   open looks the same), so a marker naming such a leaf still holds: it is released only by
 //!   the task ending or by a person's take-over. A person who gives the task to a lane at a PC
 //!   (`lanes: adopt`) takes it over even when it is released done, keeping its finished leaves.
-//!   Once the task ended (merged or closed), the next pass of an engine whose definition shows
-//!   it ended deletes the done record ([`delete_ended_done`]), unless that engine released it.
+//!   The done record stays until a person takes it over or the task's todos change; it is not
+//!   deleted when the task ends, since an ended task (every todo closed) may not have merged.
 //! - A hosted run that gives its task back leaves a note on the released record (its
 //!   [`ClaimNotes`] entry, written by [`release`] in the same swap); a hosted lane's take-over
 //!   keeps the note in its one swap, a person's (an engine with no runner label) clears it. A
@@ -1418,64 +1418,6 @@ pub async fn release(
         ClaimNotes::written(engine, task, note);
     }
     Ok(matches!(outcome, SwapOutcome::Written(_)))
-}
-
-/// Deletes the done record of each of `tasks`, which ended (merged or closed): one atomic swap,
-/// each delete at the version read, of every task ref that is still a record released done (no
-/// owner, state done); any other ref is left alone. A lost swap reads again and decides again
-/// ([`swap_with_retry`]). Answers the tasks whose record was deleted; an error (the remote
-/// cannot be reached, or contention) deletes nothing.
-pub async fn delete_ended_done(
-    state: &dyn SharedState,
-    tasks: &[TaskId],
-    policy: RetryPolicy,
-    waiter: &dyn RetryWaiter,
-) -> Result<Vec<TaskId>, StateError> {
-    let keyed: Vec<(TaskId, RecordKey)> = tasks
-        .iter()
-        .filter_map(|task| Some((task.clone(), task_key(task).ok()?)))
-        .collect();
-    if keyed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let keys: Vec<RecordKey> = keyed.iter().map(|(_, key)| key.clone()).collect();
-    let mut deleted = Vec::new();
-    let outcome = swap_with_retry(
-        state,
-        &keys,
-        |fresh| {
-            deleted.clear();
-            let mut writes = Vec::new();
-            for (task, key) in &keyed {
-                let Some(record) = fresh.get(key) else {
-                    continue;
-                };
-                let done = toml::from_str::<TaskClaim>(&record.body).is_ok_and(|claim| {
-                    claim.owner().is_none() && claim.state == Some(OwnerState::Done)
-                });
-                if done {
-                    deleted.push(task.clone());
-                    writes.push(RecordWrite {
-                        key: key.clone(),
-                        expected: Some(record.version.clone()),
-                        body: None,
-                    });
-                }
-            }
-            if writes.is_empty() {
-                Decision::GiveUp
-            } else {
-                Decision::Writes(writes)
-            }
-        },
-        policy,
-        waiter,
-    )
-    .await?;
-    Ok(match outcome {
-        SwapOutcome::Written(_) => deleted,
-        SwapOutcome::GaveUp => Vec::new(),
-    })
 }
 
 /// A read error as a [`StateError`]; any error that is not one is an unreachable remote.
