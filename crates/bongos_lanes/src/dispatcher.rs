@@ -2688,6 +2688,16 @@ impl Dispatcher {
         }
     }
 
+    /// The tasks whose remote claim a lane of this engine still holds (released or not yet).
+    pub(crate) fn claimed_tasks(&self) -> BTreeSet<TaskId> {
+        self.0
+            .held
+            .borrow()
+            .iter()
+            .map(|(task, _)| task.clone())
+            .collect()
+    }
+
     /// What a release of `task` keeps on the remote, by its owner record in `state` and the
     /// leaves `graph` (this engine's, with the leaves it took over finished) shows finished.
     fn kept_at_release(
@@ -2696,16 +2706,7 @@ impl Dispatcher {
         graph: Option<&PickGraph>,
         task: &TaskId,
     ) -> Option<crate::remote_claims::KeptState> {
-        let owner = state.owners.get(task);
-        // Done work is marked only when the graph shows every leaf finished; a done owner the
-        // graph does not bear out keeps nothing, as before.
-        if owner.is_some_and(|owner| owner.state == OwnerState::Done)
-            && !graph.is_some_and(|graph| crate::remote_claims::task_ended(graph, task))
-        {
-            return None;
-        }
-        let finished = crate::remote_claims::finished_leaves(graph, task);
-        crate::remote_claims::KeptState::of_owner(owner, finished)
+        crate::remote_claims::KeptState::at_release(state.owners.get(task), graph, task)
     }
 
     /// Releases every remote claim this engine holds, as the dispatcher's run ended (a clean stop

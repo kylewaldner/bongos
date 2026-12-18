@@ -859,11 +859,17 @@ async fn a_failed_release_keeps_the_refs_and_the_run_goes_on(cx: &mut TestAppCon
     assert_eq!(lane.state, LaneState::Idle, "{:?}", lane.reason);
     assert!(lane.job.is_none());
 
-    // The release is tried again at the next pass.
+    // The done owner stays while the claim does, so the release tried again at the next pass
+    // still marks the work done.
+    assert_eq!(harness.state().owners[&task("a")].state, OwnerState::Done);
     *remote.unreachable.lock() = false;
     cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
     cx.run_until_parked();
-    assert!(remote.records.lock().is_empty(), "released on the retry");
+    assert!(
+        lane_claim(&remote, &engine(), &build(1)).is_none(),
+        "released on the retry"
+    );
+    released_done(&remote, "a");
 }
 
 #[gpui::test]
@@ -1362,16 +1368,14 @@ async fn a_lane_that_moves_to_the_next_task_leaves_no_claim_on_the_last(cx: &mut
     let _started = start(&harness, start_request(), cx).await;
     assert_eq!(harness.engine.job_tasks(), ["a"]);
 
-    // Every release fails: only the swap that takes `b` can delete `a`'s ref.
+    // Every release fails: only the swap that takes `b` can release `a`'s ref, which keeps the
+    // done record of `a` (its done owner stays while the claim is held).
     *remote.refuse_releases.lock() = true;
     harness.update_graph(|tasks| finish(tasks, "a"));
     harness.set_run("a", RunStatus::Succeeded, cx);
 
     assert_eq!(harness.engine.job_tasks(), ["a", "b"]);
-    assert!(
-        task_claim(&remote, "a").is_none(),
-        "deleted by the claim of b"
-    );
+    released_done(&remote, "a");
     assert_eq!(task_claim(&remote, "b").unwrap().lane, Some(build(1)));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
@@ -1480,13 +1484,13 @@ async fn a_finished_task_turns_done_even_when_the_next_claim_cannot_be_made(
     );
     assert!(task_claim(&remote, "a").is_some(), "kept while unreachable");
 
-    // Reachable again: the next pass releases `a` and the lane claims `b`.
+    // Reachable again: the next pass releases `a`, still marked done, and the lane claims `b`.
     *remote.unreachable.lock() = false;
     *remote.unreadable.lock() = false;
     cx.update(|cx| dispatcher.pick_now(cx));
     cx.run_until_parked();
     assert_eq!(harness.engine.job_tasks(), ["a", "b"]);
-    assert!(task_claim(&remote, "a").is_none());
+    released_done(&remote, "a");
 }
 
 #[gpui::test]
@@ -3253,6 +3257,37 @@ async fn an_old_claim_body_without_finished_leaves_reads_and_writes_back_the_sam
     let marked = TaskClaim::released(&kept_finished(OwnerState::Done, &["a", "b"]));
     let text = toml::to_string(&marked).unwrap();
     assert_eq!(toml::from_str::<TaskClaim>(&text).unwrap(), marked);
+}
+
+#[gpui::test]
+async fn a_release_marks_done_work_done_only_when_the_graph_shows_it_ended(
+    _cx: &mut TestAppContext,
+) {
+    let ended = finished_leaf();
+    let open = one_leaf();
+    let done = owner(&build(1), OwnerState::Done);
+    let marked = |kept: Option<KeptState>| kept.map(|kept| (kept.state, kept.finished));
+    assert_eq!(
+        marked(KeptState::at_release(Some(&done), Some(&ended), &task("a"))),
+        Some((OwnerState::Done, names(&["a"])))
+    );
+    // A done owner the graph does not bear out, or no owner, keeps nothing.
+    assert_eq!(
+        KeptState::at_release(Some(&done), Some(&open), &task("a")),
+        None
+    );
+    assert_eq!(KeptState::at_release(Some(&done), None, &task("a")), None);
+    assert_eq!(KeptState::at_release(None, Some(&ended), &task("a")), None);
+    // Other kept work keeps its own state.
+    let stopped = owner(&build(1), OwnerState::Stopped);
+    assert_eq!(
+        marked(KeptState::at_release(
+            Some(&stopped),
+            Some(&open),
+            &task("a")
+        )),
+        Some((OwnerState::Stopped, names(&[])))
+    );
 }
 
 #[gpui::test]

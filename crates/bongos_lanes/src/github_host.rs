@@ -586,20 +586,27 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             tasks.push(held.task.clone());
         }
         let settings = hosted_settings_shown(&repo).await.unwrap_or_default();
+        let project = repo.location().id.clone();
         let (targets, kept) = cx.update(|cx| {
             let mut targets = BTreeMap::new();
             let mut kept = BTreeMap::new();
+            // The graph shows which leaves finished, so finished work is released marked done
+            // (left to merge) even when its done owner was already cleared.
+            let graph = bongos_work_engine::WorkStore::global(cx)
+                .and_then(|store| store.read(cx).snapshot())
+                .and_then(|tree| {
+                    bongos_lanes_model::from_work_tree(
+                        &tree,
+                        &project,
+                        &crate::host::live_facts(&tree, cx),
+                    )
+                });
             for task in &tasks {
                 let id = bongos_lanes_model::TaskId::new(task.clone());
-                // No graph is read here, so no finished leaves are known: done work, which is
-                // marked only when the graph shows every leaf finished, keeps nothing.
-                let owner = state
-                    .owners
-                    .get(&id)
-                    .filter(|owner| owner.state != bongos_lanes_model::OwnerState::Done);
-                if let Some(owner_kept) = crate::remote_claims::KeptState::of_owner(
-                    owner,
-                    crate::remote_claims::finished_leaves(None, &id),
+                if let Some(owner_kept) = crate::remote_claims::KeptState::at_release(
+                    state.owners.get(&id),
+                    graph.as_ref(),
+                    &id,
                 ) {
                     kept.insert(task.clone(), owner_kept);
                 }

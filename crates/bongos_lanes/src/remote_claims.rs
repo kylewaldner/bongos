@@ -382,6 +382,22 @@ impl KeptState {
         })
     }
 
+    /// What a release of `task`, whose owner record is `owner`, keeps, by the leaves `graph`
+    /// shows finished. Done work is marked only when the graph shows every leaf finished
+    /// ([`task_ended`]); a done owner the graph does not bear out keeps nothing.
+    pub fn at_release(
+        owner: Option<&OwnerRecord>,
+        graph: Option<&PickGraph>,
+        task: &TaskId,
+    ) -> Option<Self> {
+        if owner.is_some_and(|owner| owner.state == OwnerState::Done)
+            && !graph.is_some_and(|graph| task_ended(graph, task))
+        {
+            return None;
+        }
+        Self::of_owner(owner, finished_leaves(graph, task))
+    }
+
     /// Whether the marker of finished leaves this keeps still holds against `current`
     /// ([`marker_holds`]).
     pub fn marker_holds(&self, current: Option<&LeavesNow>) -> bool {
