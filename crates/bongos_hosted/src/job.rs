@@ -36,6 +36,19 @@ pub const EXIT_NOT_READY: i32 = 3;
 /// How many status reads in a row may fail before the job gives up.
 pub const STATUS_FAILURES: u32 = 5;
 
+/// How long the driver waits for the host to take work (`lanes start` refused because the host is
+/// not ready yet, as while a restore at its start holds work back).
+pub const READY_WAIT: Duration = Duration::from_secs(120);
+
+/// Why `lanes start` did not start the lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanesStartError {
+    /// The host is not ready for work yet; asking again later may start it.
+    NotYet(String),
+    /// Refused for good.
+    Failed(String),
+}
+
 /// The time limits of a job, from the hosted settings' `timing`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JobTiming {
@@ -78,7 +91,7 @@ pub trait JobHost {
     /// The runner preflight: the profile's install actions, then verify.
     fn preflight(&mut self) -> Result<String, String>;
     /// `lanes start --only-kind <kind>`.
-    fn start_lanes(&mut self, kind: &str) -> Result<String, String>;
+    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError>;
     /// `lanes status --json`.
     fn lanes_status(&mut self) -> Result<Value, String>;
     /// `lanes stop`.
@@ -216,7 +229,7 @@ fn run_started(
         &str,
         &str,
         fn(&mut dyn JobHost, &str) -> Result<String, String>,
-    ); 4] = [
+    ); 3] = [
         ("give-back", "an earlier run's claim", |host, kind| {
             host.give_back(kind)
         }),
@@ -225,9 +238,6 @@ fn run_started(
         }),
         ("preflight", "the runner preflight", |host, _| {
             host.preflight()
-        }),
-        ("lanes start", "the lane", |host, kind| {
-            host.start_lanes(kind)
         }),
     ];
     for (step, what, call) in steps {
@@ -241,17 +251,51 @@ fn run_started(
                 log(&format!(
                     "github job: {step} failed ({what}); see the detail file in the state directory"
                 ));
-                if step == "lanes start" {
-                    // The lanes may have started their dispatcher before the refusal.
-                    if let Err(text) = host.stop_lanes() {
-                        host.record("lanes stop", &text);
-                    }
-                }
                 return EXIT_NOT_READY;
             }
         }
     }
+    if !start_lanes(host, clock, options, log) {
+        return EXIT_NOT_READY;
+    }
     watch(host, clock, options, &timing, started, log)
+}
+
+/// Starts the lane, trying again while the host is not ready for work yet (a restore at its start
+/// holds work back) for up to [`READY_WAIT`]; whether it started.
+fn start_lanes(
+    host: &mut dyn JobHost,
+    clock: &dyn JobClock,
+    options: &JobOptions,
+    log: &mut dyn FnMut(&str),
+) -> bool {
+    let first = clock.now();
+    loop {
+        let (text, not_yet) = match host.start_lanes(&options.kind) {
+            Ok(text) => {
+                host.record("lanes start", &text);
+                log("github job: lanes start: done (the lane)");
+                return true;
+            }
+            Err(LanesStartError::NotYet(text)) => (text, true),
+            Err(LanesStartError::Failed(text)) => (text, false),
+        };
+        host.record("lanes start", &text);
+        if not_yet && clock.now().saturating_sub(first) < READY_WAIT {
+            clock.sleep(options.poll);
+            continue;
+        }
+        log(if not_yet {
+            "github job: lanes start failed: the host was not ready for work in time"
+        } else {
+            "github job: lanes start failed (the lane); see the detail file in the state directory"
+        });
+        // The lanes may have started their dispatcher before the refusal.
+        if let Err(text) = host.stop_lanes() {
+            host.record("lanes stop", &text);
+        }
+        return false;
+    }
 }
 
 /// Polls the lane until it is at rest, stopping it when the rules say so.
@@ -270,10 +314,10 @@ fn watch(
     let mut halted = false;
     let mut last: Option<LaneView> = None;
     loop {
-        let view = match host.lanes_status() {
+        let (view, doc) = match host.lanes_status() {
             Ok(doc) => {
                 failures = 0;
-                LaneView::of(&doc, &lane)
+                (LaneView::of(&doc, &lane), doc)
             }
             Err(text) => {
                 host.record("lanes status", &text);
@@ -287,6 +331,7 @@ fn watch(
             }
         };
         if last != Some(view) {
+            host.record("lanes status", &doc.to_string());
             log(&format!("github job: lane {lane} is {}", view.word()));
             last = Some(view);
         }

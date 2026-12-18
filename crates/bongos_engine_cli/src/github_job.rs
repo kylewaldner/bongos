@@ -8,12 +8,15 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use bongos_hosted::job::{JobClock, JobHost, JobOptions, run_job};
+use bongos_hosted::job::{JobClock, JobHost, JobOptions, LanesStartError, run_job};
 use serde_json::{Value, json};
 
 use super::{
     Command, Env, NoWriter, Outcome, ProjectRef, extension, lane_verb, run_command, start_failed,
 };
+
+/// What the host answers a start with while a restore holds work back.
+const HELD_BY_RESTORE: &str = "is being restored";
 
 /// The time between two reads of the lanes' status.
 const POLL: Duration = Duration::from_secs(2);
@@ -125,7 +128,7 @@ impl JobHost for CliJobHost<'_> {
         self.github("preflight", json!({}))
     }
 
-    fn start_lanes(&mut self, kind: &str) -> Result<String, String> {
+    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
         self.run(Command::Start(json!({
             "until": null,
             "max_jobs": null,
@@ -133,6 +136,14 @@ impl JobHost for CliJobHost<'_> {
             "unattended": null,
             "only_kind": kind,
         })))
+        .map_err(|text| {
+            // A restore at the host's start holds work back until it is over.
+            if text.contains(HELD_BY_RESTORE) {
+                LanesStartError::NotYet(text)
+            } else {
+                LanesStartError::Failed(text)
+            }
+        })
     }
 
     fn lanes_status(&mut self) -> Result<Value, String> {

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::job::{
     EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, JobClock, JobHost, JobOptions, JobTiming, LaneView,
-    STATUS_FAILURES, run_job,
+    LanesStartError, READY_WAIT, STATUS_FAILURES, run_job,
 };
 
 /// A goal and a task id the fake host puts in every answer; the job's log must never hold them.
@@ -48,6 +48,8 @@ struct FakeHost {
     /// How many status reads to answer before the lane stops after a stop was sent.
     stopped_after_stop: Option<Value>,
     stop_sent: bool,
+    /// How many `lanes start` calls answer that the host is not ready yet.
+    not_ready_starts: u32,
 }
 
 impl FakeHost {
@@ -85,9 +87,16 @@ impl JobHost for FakeHost {
         self.answer("preflight")
     }
 
-    fn start_lanes(&mut self, kind: &str) -> Result<String, String> {
+    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
         assert_eq!(kind, "build");
-        self.answer("lanes start")
+        if self.not_ready_starts > 0 {
+            self.not_ready_starts -= 1;
+            self.calls.push("lanes start".to_string());
+            return Err(LanesStartError::NotYet(format!(
+                "restoring, holding {TASK_TEXT}"
+            )));
+        }
+        self.answer("lanes start").map_err(LanesStartError::Failed)
     }
 
     fn lanes_status(&mut self) -> Result<Value, String> {
@@ -390,4 +399,38 @@ fn job_timing_reads_the_status_document_with_defaults() {
     let defaults = JobTiming::from_status(&json!({}));
     assert_eq!(defaults.idle_exit, Duration::from_secs(120));
     assert_eq!(defaults.stop_new_work, Duration::from_secs(210 * 60));
+}
+
+#[test]
+fn job_waits_for_the_host_to_be_ready_before_the_lane_starts() {
+    let mut host = FakeHost {
+        not_ready_starts: 3,
+        statuses: VecDeque::from([Ok(status("stopped", None))]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    let starts = host
+        .calls
+        .iter()
+        .filter(|call| *call == "lanes start")
+        .count();
+    assert_eq!(starts, 4);
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_exits_not_ready_when_the_host_never_becomes_ready() {
+    let mut host = FakeHost {
+        not_ready_starts: u32::MAX,
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_NOT_READY, "{log:#?}");
+    assert!(clock.now() >= READY_WAIT);
+    assert!(clock.now() <= READY_WAIT + Duration::from_secs(2));
+    assert!(!host.calls.contains(&"lanes status".to_string()));
+    assert_eq!(host.calls.last().map(String::as_str), Some("host stop"));
 }
