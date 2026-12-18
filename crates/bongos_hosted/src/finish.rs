@@ -270,6 +270,25 @@ pub fn mark_end(seams: &mut dyn GiveBackSeams, class: EndClass) -> Result<Option
     Ok(Some(held.task))
 }
 
+/// How many times the cancel record's delete is tried when the swap loses to another writer (the
+/// lane's own progress write pushes to the same remote).
+pub const DELETE_CANCEL_ATTEMPTS: u32 = 4;
+
+/// Deletes the cancel record, trying again when the swap lost to another writer. Each try is one
+/// swap that reads the record's version afresh (a record already gone is `Ok(false)`), so the
+/// next try runs after the losing writer's push, with no fixed wait.
+fn delete_cancel_retrying(seams: &mut dyn GiveBackSeams) -> Result<bool, String> {
+    let mut tries = 1;
+    loop {
+        match seams.delete_cancel() {
+            Err(error) if error.contains("state contention") && tries < DELETE_CANCEL_ATTEMPTS => {
+                tries += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The give-back (see the module documentation).
 pub fn give_back(
     seams: &mut dyn GiveBackSeams,
@@ -317,7 +336,7 @@ pub fn give_back(
     // that failed returned above and leaves the record for the next give-back.
     if request.caller != Caller::Start && request.outcome == JobOutcome::Ended(EndClass::Cancelled)
     {
-        match seams.delete_cancel() {
+        match delete_cancel_retrying(seams) {
             Ok(deleted) => done.cancel_deleted = deleted,
             Err(error) => done
                 .notes

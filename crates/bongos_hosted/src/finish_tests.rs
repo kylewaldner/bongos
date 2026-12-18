@@ -53,6 +53,8 @@ pub(crate) struct Fake {
     /// Whether `hosted/cancel-<this run>` exists on the remote.
     pub(crate) cancel_record: bool,
     delete_cancel_fails: bool,
+    /// How many deletes of the cancel record lose to contention before one can win.
+    contention_tries: u32,
 }
 
 impl Fake {
@@ -144,6 +146,14 @@ impl GiveBackSeams for Fake {
         }
         if !self.cancel_record {
             return Ok(false);
+        }
+        if self.contention_tries > 0 {
+            self.contention_tries -= 1;
+            self.calls.push("delete cancel contended".to_string());
+            return Err(
+                "state contention: another bongos kept changing the shared state, gave up after 1 tries"
+                    .to_string(),
+            );
         }
         self.calls.push("delete cancel".to_string());
         self.cancel_record = false;
@@ -565,6 +575,45 @@ fn a_cancel_record_that_cannot_be_deleted_is_reported_and_the_give_back_still_su
     assert!(!done.cancel_deleted);
     assert!(done.released.is_some());
     assert!(done.notes.iter().any(|note| note.contains("cancel record")));
+}
+
+#[test]
+fn a_cancel_record_delete_that_loses_to_contention_is_tried_again() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    fake.contention_tries = 3;
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+    assert!(done.cancel_deleted, "{done:?}");
+    assert!(!fake.cancel_record);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    assert_eq!(fake.writes.iter().filter(|w| *w == "cancel").count(), 1);
+}
+
+#[test]
+fn a_cancel_record_delete_that_keeps_losing_is_reported_and_the_release_still_counts() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.cancel_record = true;
+    fake.contention_tries = 100;
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::Cancelled))).unwrap();
+    assert!(!done.cancel_deleted);
+    assert!(fake.cancel_record, "the record stays");
+    assert!(done.released.is_some());
+    assert_eq!(
+        done.notes
+            .iter()
+            .filter(|note| note.contains("the cancel record was not deleted"))
+            .count(),
+        1,
+        "{:?}",
+        done.notes
+    );
+    assert_eq!(
+        fake.calls
+            .iter()
+            .filter(|call| *call == "delete cancel contended")
+            .count(),
+        crate::finish::DELETE_CANCEL_ATTEMPTS as usize
+    );
 }
 
 #[test]
