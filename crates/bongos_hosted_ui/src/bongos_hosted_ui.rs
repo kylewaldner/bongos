@@ -10,6 +10,7 @@
 //! - [`actions`]: the actions, their palette filter and their handlers.
 
 pub mod actions;
+pub mod git_writes;
 pub mod render;
 pub mod repo_source;
 pub mod set_up;
@@ -20,6 +21,8 @@ pub use source::{Command, HostedSource, produce};
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod git_writes_tests;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]

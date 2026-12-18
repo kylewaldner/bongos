@@ -2,10 +2,10 @@
 //! list of files (nothing is written before the yes), then applies on a background thread and
 //! opens the report in a read-only buffer. The choices are in `bongos_hosted::set_up`.
 
-use bongos_forge::{GhForge, RepoRef};
-use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, Writes, apply, propose};
-use bongos_hosted_model::generate::{GenerateOptions, GeneratedFile};
-use bongos_lanes::github_host::{actions_call, in_transaction, load};
+use bongos_forge::GhForge;
+use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, apply, propose};
+use bongos_hosted_model::generate::GenerateOptions;
+use bongos_lanes::github_host::{PlanBuildError, actions_call, in_transaction, load};
 use bongos_project_repo::ProjectRepo;
 
 /// The title of the report buffer.
@@ -14,30 +14,7 @@ pub const SET_UP_TITLE: &str = "GitHub set up";
 /// What the confirmation says besides the list.
 pub const CONFIRM_QUESTION: &str = "Set up GitHub-hosted lanes? These files are written:";
 
-/// The git writes of set up, which no existing helper of the app can make for files outside
-/// `definitions/` (a branch pushed to a code repository, a landing of `.github/workflows` files).
-/// Each says so, so the report names the step and the person can add the files by hand.
-pub struct GitWrites;
-
-const NO_GIT_WRITES: &str =
-    "this app cannot push these files yet; add them to the repository by hand";
-
-impl Writes for GitWrites {
-    fn push_branch(
-        &self,
-        _repo: &RepoRef,
-        _base: &str,
-        _branch: &str,
-        _files: &[GeneratedFile],
-        _message: &str,
-    ) -> Result<(), String> {
-        Err(NO_GIT_WRITES.to_string())
-    }
-
-    fn land(&self, _files: &[GeneratedFile], _message: &str) -> Result<(), String> {
-        Err(NO_GIT_WRITES.to_string())
-    }
-}
+pub use crate::git_writes::GitWrites;
 
 /// What set up reads, from the project repository. Blocks; use it off the main thread.
 pub fn read_input(repo: &ProjectRepo) -> Result<SetUpInput, String> {
@@ -50,7 +27,22 @@ pub fn read_input(repo: &ProjectRepo) -> Result<SetUpInput, String> {
             project_repository: None,
         });
     }
-    let loaded = smol::block_on(load(repo, true)).map_err(|error| format!("{error:#}"))?;
+    let loaded = match smol::block_on(load(repo, true)) {
+        Ok(loaded) => loaded,
+        // An unbuildable plan is the refusal that names its reasons, not a failed read.
+        Err(error) => match error.downcast_ref::<PlanBuildError>() {
+            Some(PlanBuildError(errors)) => {
+                return Ok(SetUpInput {
+                    local_authority: false,
+                    plan: Err(errors.clone()),
+                    options: GenerateOptions::default(),
+                    call: actions_call(),
+                    project_repository: None,
+                });
+            }
+            None => return Err(format!("{error:#}")),
+        },
+    };
     let commit = smol::block_on(repo.shown_commit())
         .map_err(|error| format!("reading the definitions commit: {error:#}"))?
         .0;
@@ -90,5 +82,10 @@ pub fn proposal_for(repo: &ProjectRepo) -> Result<Proposal, String> {
 
 /// Applies a confirmed proposal for real. Blocks.
 pub fn apply_confirmed(proposal: &Proposal) -> Report {
-    apply(proposal, &actions_call(), &GhForge::new(), &GitWrites)
+    apply(
+        proposal,
+        &actions_call(),
+        &GhForge::new(),
+        &GitWrites::for_proposal(proposal),
+    )
 }

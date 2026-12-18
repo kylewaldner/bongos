@@ -1,7 +1,6 @@
-use bongos_forge::RepoRef;
-use bongos_hosted::set_up::{Outcome, Refusal, Report, Step, Writes};
+use bongos_hosted::set_up::{Outcome, Refusal, Report, Step};
 
-use crate::set_up::{GitWrites, refusal_text, report_text};
+use crate::set_up::{refusal_text, report_text};
 
 #[test]
 fn the_report_buffer_has_one_line_per_step_and_the_secret_names() {
@@ -22,11 +21,4 @@ fn the_report_buffer_has_one_line_per_step_and_the_secret_names() {
 #[test]
 fn a_refusal_shows_its_reason() {
     assert!(refusal_text(&Refusal::MissingReleaseSource).contains("release_source"));
-}
-
-#[test]
-fn the_git_writes_that_do_not_exist_yet_say_so() {
-    let repo = RepoRef::parse("o/r").unwrap();
-    assert!(GitWrites.push_branch(&repo, "main", "b", &[], "m").is_err());
-    assert!(GitWrites.land(&[], "m").is_err());
 }

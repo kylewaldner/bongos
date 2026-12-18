@@ -1,0 +1,212 @@
+use std::path::{Path, PathBuf};
+
+use bongos_forge::RepoRef;
+use bongos_hosted::set_up::Writes;
+use bongos_hosted_model::generate::{FileTarget, GeneratedFile};
+use smol::process::Command;
+
+use crate::git_writes::GitWrites;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = smol::block_on(
+        Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output(),
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+struct Remote {
+    _root: tempfile::TempDir,
+    base: PathBuf,
+    bare: PathBuf,
+}
+
+/// A bare repository `o/r.git` whose `main` holds `README`.
+fn remote() -> Remote {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("remotes");
+    let bare = base.join("o").join("r.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(
+        &bare,
+        &["init", "--quiet", "--bare", "--initial-branch=main"],
+    );
+    let seed = root.path().join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(seed.join("README"), "hello\n").unwrap();
+    git(&seed, &["add", "README"]);
+    git(
+        &seed,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--quiet",
+            "-m",
+            "seed",
+        ],
+    );
+    git(&seed, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+    Remote {
+        _root: root,
+        base,
+        bare,
+    }
+}
+
+fn writes(remote: &Remote, project: bool) -> GitWrites {
+    GitWrites {
+        remote_base: remote.base.to_str().unwrap().to_string(),
+        project: project.then(|| repo()),
+        tokens: Vec::new(),
+        headless: PathBuf::from("headless"),
+        envs: vec![
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ],
+    }
+}
+
+fn repo() -> RepoRef {
+    RepoRef::parse("o/r").unwrap()
+}
+
+fn file(path: &str, content: &str) -> GeneratedFile {
+    GeneratedFile {
+        path: path.to_string(),
+        content: content.to_string(),
+        target: FileTarget::WorkflowHost,
+    }
+}
+
+fn shown(remote: &Remote, branch: &str, path: &str) -> String {
+    git(&remote.bare, &["show", &format!("{branch}:{path}")])
+}
+
+fn commits_ahead(remote: &Remote, branch: &str) -> usize {
+    git(
+        &remote.bare,
+        &["rev-list", "--count", &format!("main..{branch}")],
+    )
+    .parse()
+    .unwrap()
+}
+
+#[test]
+fn a_push_creates_the_branch_with_the_files_in_one_commit() {
+    let remote = remote();
+    let files = [file(".github/workflows/a.yml", "a\n"), file("b.txt", "b\n")];
+    writes(&remote, false)
+        .push_branch(&repo(), "main", "set-up", &files, "add files")
+        .unwrap();
+    assert_eq!(shown(&remote, "set-up", ".github/workflows/a.yml"), "a");
+    assert_eq!(shown(&remote, "set-up", "b.txt"), "b");
+    assert_eq!(shown(&remote, "set-up", "README"), "hello");
+    assert_eq!(commits_ahead(&remote, "set-up"), 1);
+    assert_eq!(
+        git(
+            &remote.bare,
+            &["log", "-1", "--format=%an <%ae>|%s", "set-up"]
+        ),
+        "bongos <bongos@users.noreply.github.com>|add files"
+    );
+}
+
+#[test]
+fn a_second_push_of_the_same_files_makes_no_commit() {
+    let remote = remote();
+    let files = [file("b.txt", "b\n")];
+    let writes = writes(&remote, false);
+    writes
+        .push_branch(&repo(), "main", "set-up", &files, "add files")
+        .unwrap();
+    let head = git(&remote.bare, &["rev-parse", "set-up"]);
+    writes
+        .push_branch(&repo(), "main", "set-up", &files, "add files")
+        .unwrap();
+    assert_eq!(git(&remote.bare, &["rev-parse", "set-up"]), head);
+}
+
+#[test]
+fn a_branch_with_older_content_is_updated() {
+    let remote = remote();
+    let writes = writes(&remote, false);
+    writes
+        .push_branch(&repo(), "main", "set-up", &[file("b.txt", "old\n")], "one")
+        .unwrap();
+    writes
+        .push_branch(&repo(), "main", "set-up", &[file("b.txt", "new\n")], "two")
+        .unwrap();
+    assert_eq!(shown(&remote, "set-up", "b.txt"), "new");
+    assert_eq!(commits_ahead(&remote, "set-up"), 2);
+}
+
+#[test]
+fn two_pushes_of_one_branch_from_separate_clones_converge() {
+    let remote = remote();
+    let files = [file("b.txt", "b\n")];
+    let first = writes(&remote, false);
+    let second = writes(&remote, false);
+    first
+        .push_branch(&repo(), "main", "set-up", &files, "add files")
+        .unwrap();
+    second
+        .push_branch(&repo(), "main", "set-up", &files, "add files")
+        .unwrap();
+    assert_eq!(commits_ahead(&remote, "set-up"), 1);
+}
+
+#[test]
+fn land_writes_the_files_onto_the_default_branch() {
+    let remote = remote();
+    let files = [file(".github/workflows/bongos-wake.yml", "wake\n")];
+    let writes = writes(&remote, true);
+    writes.land(&files, "add wake").unwrap();
+    assert_eq!(
+        shown(&remote, "main", ".github/workflows/bongos-wake.yml"),
+        "wake"
+    );
+    let head = git(&remote.bare, &["rev-parse", "main"]);
+    writes.land(&files, "add wake").unwrap();
+    assert_eq!(git(&remote.bare, &["rev-parse", "main"]), head);
+}
+
+#[test]
+fn land_without_a_project_repository_fails() {
+    let remote = remote();
+    let error = writes(&remote, false).land(&[], "m").unwrap_err();
+    assert!(error.contains("project repository"), "{error}");
+}
+
+#[test]
+fn an_unreachable_remote_fails_naming_the_step() {
+    let remote = remote();
+    let mut writes = writes(&remote, false);
+    writes.remote_base = remote.base.join("missing").to_str().unwrap().to_string();
+    let error = writes
+        .push_branch(&repo(), "main", "set-up", &[file("b.txt", "b\n")], "m")
+        .unwrap_err();
+    assert!(error.starts_with("git clone:"), "{error}");
+}
+
+#[test]
+fn a_path_outside_the_clone_is_refused() {
+    let remote = remote();
+    let error = writes(&remote, false)
+        .push_branch(&repo(), "main", "set-up", &[file("../x", "x")], "m")
+        .unwrap_err();
+    assert!(error.contains("plain relative path"), "{error}");
+}
