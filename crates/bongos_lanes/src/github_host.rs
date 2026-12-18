@@ -222,7 +222,7 @@ async fn hosted_settings_shown(repo: &ProjectRepo) -> Option<HostedSettings> {
 /// `github prepare`: the hosted settings to the observers (the engine-only secrets), the clones
 /// of the declared code repositories under `<state dir>/repositories`, and the credential helper
 /// of the project checkout for the project token.
-fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -258,7 +258,7 @@ fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
 }
 
 /// `github preflight`: the runner preflight the profile crate set; nothing when none is set.
-fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -427,7 +427,7 @@ pub(crate) async fn push_interval_minutes(repo: &ProjectRepo, commit: &str) -> u
 
 /// The profiles of `repo` at `commit` (`definitions/profiles/<slug>/profile.toml`); one that does
 /// not parse is left out, as the profile crate leaves it out.
-async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<Profile>> {
+pub(crate) async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<Profile>> {
     let folder = format!("{DEFINITIONS_DIR}/profiles/");
     let listed = repo
         .git()
@@ -453,7 +453,7 @@ async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<Profile>> {
 /// The definition hash of each workflow of the project layer of `repo` at `commit`, by its name:
 /// the hash a run of it records, over the files of its folder. A folder whose `workflow.toml`
 /// names no workflow is left out.
-async fn project_workflow_hashes(repo: &ProjectRepo, commit: &str) -> BTreeMap<String, String> {
+pub(crate) async fn project_workflow_hashes(repo: &ProjectRepo, commit: &str) -> BTreeMap<String, String> {
     let root = format!("{DEFINITIONS_DIR}/workflows/");
     let repository = &repo.location().repository;
     let Ok(listed) = repo

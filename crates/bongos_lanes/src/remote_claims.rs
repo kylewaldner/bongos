@@ -1058,6 +1058,10 @@ pub async fn give_back_earlier(
     let owner = read
         .get(&key)
         .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok());
+    // Any other run's claim of this engine and lane counts as earlier, and is not checked for
+    // being live: the generated lane workflow puts every job of one slot (one engine id) in the
+    // concurrency group `bongos-lane-<kind>-<slot>` with no cancel in progress, so while this
+    // run's job runs no other run of the engine does, and the earlier one has ended.
     let earlier =
         owner.is_some_and(|owner| owner.owned_by(engine, lane) && !adopts(runner, run, &owner));
     if !earlier {

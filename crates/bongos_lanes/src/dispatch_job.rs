@@ -61,11 +61,81 @@ use crate::task_trees::LaneTaskTrees;
 /// The wait of a lane on a runner while it starts its task's worktree.
 pub(crate) const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runner";
 
-/// The tasks a lane on a runner started (or tried to) in this process.
+/// How long a lane on a runner waits before it tries again a start of its task that was refused
+/// for now (the Work tree still loading, a failed fetch).
+const RUNNER_START_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The tasks a lane on a runner is starting, and those it started (or whose start failed for
+/// good), in this process.
 #[derive(Default)]
-struct RunnerTaskStarts(std::collections::BTreeSet<String>);
+pub(crate) struct RunnerTaskStarts {
+    starting: std::collections::BTreeSet<String>,
+    done: std::collections::BTreeSet<String>,
+}
 
 impl gpui::Global for RunnerTaskStarts {}
+
+/// What a lane on a runner does about a task with no worktree here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunnerStart {
+    /// Start it now.
+    Begin,
+    /// A start of it is under way; the lane waits for it.
+    Starting,
+    /// It was started, or its start failed for good, in this process: the lane waits for a person.
+    Done,
+}
+
+impl RunnerTaskStarts {
+    /// Whether `task` is started now; a start that begins is under way until [`Self::finish`].
+    pub(crate) fn begin(&mut self, task: &str) -> RunnerStart {
+        if self.done.contains(task) {
+            RunnerStart::Done
+        } else if self.starting.insert(task.to_string()) {
+            RunnerStart::Begin
+        } else {
+            RunnerStart::Starting
+        }
+    }
+
+    /// Records the end of the start of `task`: a success or a refusal for good is remembered (it
+    /// is not tried again in this process), a refusal for now lets the next [`Self::begin`] try
+    /// again. Whether it is tried again.
+    pub(crate) fn finish(
+        &mut self,
+        task: &str,
+        refused: Option<&bongos_work_engine::worktrees_engine::StartRefused>,
+    ) -> bool {
+        self.starting.remove(task);
+        let again = refused.is_some_and(transient_start_refusal);
+        if !again {
+            self.done.insert(task.to_string());
+        }
+        again
+    }
+}
+
+/// Whether a refused start of a task may go through later with nothing changed by a person: the
+/// Work tree was still loading, or the branch sync failed for an environment reason (a fetch).
+pub(crate) fn transient_start_refusal(refused: &bongos_work_engine::worktrees_engine::StartRefused) -> bool {
+    refused.message.contains("still loading")
+        || refused.reason.is_some_and(|reason| {
+            reason.class() == bongos_workflow_model::FailureClass::Environment
+        })
+}
+
+/// The task a lane starts itself when its job has no task worktree: only on an engine with a
+/// runner label, and only for a job of a task.
+pub(crate) fn runner_task_to_start<'a>(
+    runner: Option<&str>,
+    subject: &'a RunSubject,
+) -> Option<&'a TaskId> {
+    runner?;
+    match subject {
+        RunSubject::Task(task) => Some(task),
+        _ => None,
+    }
+}
 
 /// The entity a lane's start of its task on a runner runs in.
 struct RunnerTaskStarter;
@@ -690,29 +760,23 @@ impl Dispatcher {
 
     /// On an engine with a runner label nobody starts a task by hand, so the lane starts the
     /// task of `pending` itself (its worktree, cut from the fetched remote), as `task: start`
-    /// would, and its lane is evaluated again once that is done. Whether a start began now (once
-    /// per task in this process); `false` on any other engine, whose lane waits for a person.
+    /// would, and its lane is evaluated again once that is done. Whether a start began now or is
+    /// under way; `false` on any other engine, whose lane waits for a person.
     fn start_task_on_runner(&self, pending: &PendingJob, cx: &mut App) -> bool {
-        if crate::engine_scope::EngineScope::current(cx)
-            .runner
-            .is_none()
-        {
-            return false;
-        }
-        let RunSubject::Task(task) = &pending.job.subject else {
+        let runner = crate::engine_scope::EngineScope::current(cx).runner;
+        let Some(task) = runner_task_to_start(runner.as_deref(), &pending.job.subject) else {
             return false;
         };
         if bongos_work_engine::WorkStore::global(cx).is_none() {
             return false;
         }
-        // Once per task in this process: a start that did not give the task a worktree here (it
-        // waits for a person's approval, or failed) is not tried again, and the lane waits.
-        if !cx
-            .default_global::<RunnerTaskStarts>()
-            .0
-            .insert(task.0.clone())
-        {
-            return false;
+        // Once per task in this process: a start that did not give the task a worktree here for
+        // good (it waits for a person's approval, or failed for a reason a retry does not fix) is
+        // not tried again, and the lane waits. A refusal for now is tried again after a wait.
+        match cx.default_global::<RunnerTaskStarts>().begin(&task.0) {
+            RunnerStart::Begin => {}
+            RunnerStart::Starting => return true,
+            RunnerStart::Done => return false,
         }
         let ctx = bongos_work_model::commands::Context::new(
             format!("lane:{}", pending.lane),
@@ -729,10 +793,17 @@ impl Dispatcher {
         cx.spawn(async move |cx| {
             let started = starting.await;
             drop(starter);
-            cx.update(|cx| {
+            let again = cx.update(|cx| {
                 if let Err(refused) = &started {
                     log::warn!("lanes: {lane} could not start its task on this runner: {refused}");
                 }
+                cx.default_global::<RunnerTaskStarts>()
+                    .finish(&id, started.as_ref().err())
+            });
+            if again {
+                cx.background_executor().timer(RUNNER_START_RETRY).await;
+            }
+            cx.update(|cx| {
                 if let Some(inner) = weak.upgrade() {
                     Dispatcher(inner).reevaluate(&lane, cx);
                 }

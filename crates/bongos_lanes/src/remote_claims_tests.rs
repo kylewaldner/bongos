@@ -30,8 +30,8 @@ use crate::dispatcher_tests::counts_tests::{profile, set_count};
 use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
     ClaimNotes, ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim,
-    LanesAuthority, Skip, TaskClaim, adopted_owner, claim, decide, held_claims, lane_key, recover,
-    release, task_ended, task_key,
+    LanesAuthority, Skip, TaskClaim, adopted_owner, claim, decide, give_back_earlier, held_claims,
+    lane_key, recover, release, task_ended, task_key,
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
@@ -2751,6 +2751,86 @@ async fn a_hosted_engine_recovers_only_the_claim_its_own_run_took(_cx: &mut Test
         recover(remote.as_ref(), &engine(), &build(2), None, None).await,
         Ok(Some(task("t2")))
     );
+}
+
+async fn give_back_from(
+    remote: &FakeRemote,
+    engine: &EngineId,
+    lane: u32,
+    runner: Option<&str>,
+    run: Option<&str>,
+) -> Result<Option<TaskId>, StateError> {
+    let waiter = InstantWaiter::default();
+    let run = run.map(hosted_run);
+    give_back_earlier(
+        remote,
+        engine,
+        &build(lane),
+        runner,
+        run.as_ref(),
+        policy(),
+        &waiter,
+    )
+    .await
+}
+
+#[gpui::test]
+async fn a_hosted_run_gives_back_only_an_earlier_runs_claim_of_its_lane(
+    _cx: &mut TestAppContext,
+) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    let label = Some("hosted-linux");
+
+    // No claim: nothing to give back.
+    assert_eq!(
+        give_back_from(&remote, &runner_engine(), 1, label, Some("r2")).await,
+        Ok(None)
+    );
+
+    // The run's own claim is left to it (it adopts it), and so is any claim of a run with no
+    // run identity.
+    claim_on(&remote, &hosted(1, &["t1"], "r1")).await;
+    assert_eq!(
+        give_back_from(&remote, &runner_engine(), 1, label, Some("r1")).await,
+        Ok(None)
+    );
+    assert_eq!(
+        give_back_from(&remote, &runner_engine(), 1, label, None).await,
+        Ok(None)
+    );
+    assert!(task_claim(&remote, "t1").unwrap().owned_by(&runner_engine(), &build(1)));
+    assert!(lane_claim(&remote, &runner_engine(), &build(1)).is_some());
+
+    // Another lane of the same engine holds nothing to give back.
+    assert_eq!(
+        give_back_from(&remote, &runner_engine(), 2, label, Some("r2")).await,
+        Ok(None)
+    );
+
+    // A later run of the same engine and lane gives the earlier run's claim back.
+    assert_eq!(
+        give_back_from(&remote, &runner_engine(), 1, label, Some("r2")).await,
+        Ok(Some(task("t1")))
+    );
+    assert!(lane_claim(&remote, &runner_engine(), &build(1)).is_none());
+    assert!(
+        task_claim(&remote, "t1").is_none_or(|record| record.owner().is_none()),
+        "the task is free"
+    );
+    // Once given back, there is nothing left to give.
+    assert_eq!(
+        give_back_from(&remote, &runner_engine(), 1, label, Some("r2")).await,
+        Ok(None)
+    );
+
+    // A PC (no runner label) adopts its own claim whatever run it names: nothing given back.
+    claim_on(&remote, &request(3, &["t3"])).await;
+    assert_eq!(
+        give_back_from(&remote, &engine(), 3, None, Some("r9")).await,
+        Ok(None)
+    );
+    assert!(task_claim(&remote, "t3").unwrap().owned_by(&engine(), &build(3)));
 }
 
 #[gpui::test]
