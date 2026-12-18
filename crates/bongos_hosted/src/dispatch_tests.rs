@@ -21,6 +21,8 @@ struct FakeStore {
     swaps: RefCell<Vec<(Vec<PassWrite>, usize)>>,
     reads: RefCell<u32>,
     fail_read: bool,
+    /// Bumps the pass record's version just before a swap, as a concurrent caller would.
+    stale_swap: bool,
 }
 
 impl FakeStore {
@@ -32,6 +34,7 @@ impl FakeStore {
             swaps: RefCell::new(Vec::new()),
             reads: RefCell::new(0),
             fail_read: false,
+            stale_swap: false,
         }
     }
 
@@ -83,6 +86,11 @@ impl PassStore for FakeStore {
 
     fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
         let mut records = self.records.borrow_mut();
+        if self.stale_swap
+            && let Some(stored) = records.get_mut(&RecordKey::Hosted(PASS_RECORD.into()))
+        {
+            stored.version = "other".into();
+        }
         for write in &writes {
             let current = records.get(&write.key).map(|stored| stored.version.clone());
             if current != write.expected {
@@ -360,6 +368,61 @@ fn dispatch_two_passes_in_a_row_do_not_start_the_same_slot_twice() {
         .filter(|call| call[1] == TIMER_WORKFLOW)
         .count();
     assert_eq!(timers, 1);
+}
+
+fn lane_dispatches(forge: &FakeForge) -> usize {
+    dispatch_calls(forge)
+        .into_iter()
+        .filter(|call| call[1] != TIMER_WORKFLOW)
+        .count()
+}
+
+#[test]
+fn dispatch_an_older_completed_run_of_the_slot_does_not_clear_its_pending_start() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut opts = options(settings(&[("build", 1)], true), &["build"]);
+    let explain = ready(&[("build", 1)]);
+    // An earlier job of slot 1 finished an hour ago and is still listed.
+    let mut old = run("bongos build-1", "completed");
+    old.created_at = "2027-01-15T07:00:00Z".into();
+    forge.default_runs_list(Ok(vec![old]));
+    assert_eq!(pass(&store, &forge, &explain, &opts).unwrap().started.len(), 1);
+    opts.now = NOW + 60;
+    let second = pass(&store, &forge, &explain, &opts).unwrap();
+    assert!(second.started.is_empty(), "{second:?}");
+    assert_eq!(lane_dispatches(&forge), 1);
+    assert_eq!(store.pass_record().unwrap().pending.len(), 1);
+}
+
+#[test]
+fn dispatch_a_run_created_after_the_start_clears_its_pending_start() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut opts = options(settings(&[("build", 1)], true), &["build"]);
+    let explain = ready(&[("build", 1)]);
+    pass(&store, &forge, &explain, &opts).unwrap();
+    let mut fresh = run("bongos build-1", "in_progress");
+    fresh.created_at = "2027-01-15T08:00:30Z".into();
+    forge.default_runs_list(Ok(vec![fresh]));
+    opts.now = NOW + 60;
+    pass(&store, &forge, &explain, &opts).unwrap();
+    assert!(store.pass_record().unwrap().pending.is_empty());
+}
+
+#[test]
+fn dispatch_a_stale_record_swap_dispatches_nothing_and_ends_the_pass() {
+    let forge = forge();
+    let mut store = verified_store(&forge, &["build"]);
+    store.put(RecordKey::Hosted(PASS_RECORD.into()), "at = 1\n");
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let explain = ready(&[("build", 1)]);
+    // Another caller wrote the pass record between this pass's read and its swap.
+    store.stale_swap = true;
+    let result = pass(&store, &forge, &explain, &opts);
+    assert!(matches!(result, Err(PassError::State(_))), "{result:?}");
+    assert!(dispatch_calls(&forge).is_empty());
+    assert!(store.swaps.borrow().is_empty());
 }
 
 #[test]

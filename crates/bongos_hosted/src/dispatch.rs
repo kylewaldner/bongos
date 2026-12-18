@@ -48,6 +48,9 @@ pub const TIMER_WORKFLOW: &str = "bongos-timer.yml";
 pub const HOSTING_RATE_LIMIT: &str = "HostingRateLimit";
 /// How many runs of one workflow file a pass lists.
 pub const RUNS_LIMIT: u32 = 50;
+/// How far before a start's recorded time a run may be created and still show that start, in
+/// seconds: the provider's clock and ours differ a little.
+pub const START_CLOCK_SKEW_SECONDS: u64 = 60;
 
 /// One record as read: the version a write names, and its body.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,6 +345,13 @@ fn run_state(status: &str) -> RunState {
     }
 }
 
+/// When a run was created, in unix seconds; `None` when its time cannot be read.
+fn run_created(run: &RunInfo) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(&run.created_at)
+        .ok()
+        .and_then(|time| u64::try_from(time.timestamp()).ok())
+}
+
 /// The age of a run in minutes; 0 when its time cannot be read (never a ghost on a guess).
 fn run_age(run: &RunInfo, now: u64) -> u32 {
     chrono::DateTime::parse_from_rfc3339(&run.created_at)
@@ -505,6 +515,8 @@ pub fn run_pass(
 
     // The runs of every generated workflow file the pass starts.
     let mut runs = Vec::new();
+    // Name and creation time (unix seconds) of every listed run whose time can be read.
+    let mut created: Vec<(String, u64)> = Vec::new();
     let mut timer_live = false;
     let mut workflows: Vec<String> = options.kinds.iter().map(|k| workflow_file(k)).collect();
     workflows.push(TIMER_WORKFLOW.to_string());
@@ -518,6 +530,9 @@ pub fn run_pass(
                         .any(|run| run_state(&run.status) != RunState::Completed);
                 } else {
                     runs.extend(list.iter().map(|run| listed_run(run, now)));
+                    created.extend(list.iter().filter_map(|run| {
+                        Some((run.name.clone(), run_created(run)?))
+                    }));
                 }
             }
             Err(ForgeError::RateLimited { .. }) => {
@@ -549,12 +564,19 @@ pub fn run_pass(
     };
 
     // Pending starts of earlier passes: within the grace and not yet listed.
-    let listed_names: BTreeSet<&str> = runs.iter().map(|run| run.name.as_str()).collect();
     let carried: Vec<StartEntry> = previous
         .pending
         .iter()
         .filter(|start| minutes_between(start.at, now) <= timing.start_grace_minutes)
-        .filter(|start| !listed_names.contains(run_name(&start.kind, start.slot).as_str()))
+        .filter(|start| {
+            // Every job of a slot has the same name, so only a run created at or after the
+            // start (within the clock skew) shows it; an older run of the slot does not.
+            let name = run_name(&start.kind, start.slot);
+            let earliest = start.at.saturating_sub(START_CLOCK_SKEW_SECONDS);
+            !created
+                .iter()
+                .any(|(listed, at)| *listed == name && *at >= earliest)
+        })
         .cloned()
         .collect();
     let timer_pending = previous
