@@ -6,7 +6,9 @@ use bongos_project_repo::{
     Decision, Fresh, Git, Identity, LedgerAppend, RecordWrite, RefSwap, RetryWaiter, SharedState,
     StateError, SwapOutcome, swap_with_retry,
 };
-use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy, STATE_SCHEMA};
+use bongos_project_repo_model::authority::{
+    EngineId, RecordKey, RecordKind, RetryPolicy, STATE_SCHEMA,
+};
 use futures::executor::block_on;
 use futures::future::pending;
 use gpui::{Task, TestAppContext};
@@ -129,6 +131,20 @@ impl Fixture {
         )
         .unwrap();
         commit
+    }
+
+    /// Deletes `key` on the remote, whatever it held.
+    fn delete(&self, key: &RecordKey) {
+        let swap = RefSwap {
+            reference: key.ref_name(),
+            new: None,
+            expected: self.remote_value(key),
+        };
+        block_on(
+            self.git
+                .push_cas(&self.seed, &self.url(), &[swap], pending()),
+        )
+        .unwrap();
     }
 
     pub(crate) fn put_meta(&self, handoff: u64) -> String {
@@ -541,4 +557,247 @@ async fn ledger_appends_form_a_first_parent_chain(cx: &mut TestAppContext) {
         .unwrap_err();
     assert!(matches!(error, StateError::Denied(_)), "{error:?}");
     assert_eq!(fixture.remote_value(&RecordKey::Ledger(other)), None);
+}
+
+fn hosted(name: &str) -> RecordKey {
+    RecordKey::Hosted(name.to_string())
+}
+
+fn lane(engine: &str, lane: &str) -> RecordKey {
+    RecordKey::Lane {
+        engine: EngineId::new(engine).unwrap(),
+        lane: lane.to_string(),
+    }
+}
+
+fn delete(key: RecordKey, expected: &str) -> RecordWrite {
+    RecordWrite {
+        key,
+        expected: Some(expected.to_string()),
+        body: None,
+    }
+}
+
+#[gpui::test]
+async fn hosted_records_are_listed_as_the_last_fetch_mirrored(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let store = fixture.store(cx, "engine-a", 1);
+    // First use: nothing was ever fetched, nothing is listed.
+    assert_eq!(store.list(RecordKind::Hosted).await.unwrap(), Vec::new());
+
+    fixture.put_meta(1);
+    fixture.put(&hosted("pass"), RecordFile::new(1, "pass"));
+    fixture.put(&hosted("cancel-77"), RecordFile::new(1, "cancel"));
+    fixture.put(&task("t1"), RecordFile::new(1, "task"));
+    // Not fetched yet.
+    assert_eq!(store.list(RecordKind::Hosted).await.unwrap(), Vec::new());
+
+    store.fetch_all().await.unwrap();
+    assert_eq!(
+        store.list(RecordKind::Hosted).await.unwrap(),
+        [hosted("cancel-77"), hosted("pass")]
+    );
+
+    // A ref written only on this machine is never listed.
+    let local = fixture.root.path().join("engine-a");
+    let meta = fixture.remote_value(&RecordKey::Meta).unwrap();
+    block_on(fixture.git.run(
+        &local,
+        &["update-ref", &hosted("local").ref_name(), &meta],
+    ))
+    .unwrap();
+    assert_eq!(
+        store.list(RecordKind::Hosted).await.unwrap(),
+        [hosted("cancel-77"), hosted("pass")]
+    );
+
+    // A record deleted on the remote is gone after the next fetch.
+    fixture.delete(&hosted("pass"));
+    store.fetch_all().await.unwrap();
+    assert_eq!(
+        store.list(RecordKind::Hosted).await.unwrap(),
+        [hosted("cancel-77")]
+    );
+}
+
+/// A remote at handoff 1 where `engine`'s lane `l1` holds task `t1`, and a task `t2` held by
+/// nobody; answers the versions of the lane, `t1` and `t2`.
+fn held(fixture: &Fixture, engine: &str) -> (String, String, String) {
+    fixture.put_meta(1);
+    let lane = fixture.put(&lane(engine, "l1"), RecordFile::new(1, "task = \"t1\"\n"));
+    let t1 = fixture.put(&task("t1"), RecordFile::new(1, "held by l1"));
+    let t2 = fixture.put(&task("t2"), RecordFile::new(1, "free"));
+    (lane, t1, t2)
+}
+
+#[gpui::test]
+async fn a_hosted_lane_is_ceded_with_its_task_in_one_push(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let (lane_version, t1, _) = held(&fixture, "hosted-r1");
+    let store = fixture.store(cx, "engine-a", 1);
+
+    let swapped = store
+        .cede(vec![
+            delete(lane("hosted-r1", "l1"), &lane_version),
+            replace(task("t1"), &t1, "taken over"),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(swapped.versions.len(), 2);
+    assert_eq!(fixture.remote_value(&lane("hosted-r1", "l1")), None);
+    let written = fixture.remote_value(&task("t1")).unwrap();
+    assert_ne!(written, t1);
+    assert_eq!(swapped.versions[1], (task("t1"), Some(written)));
+    assert_eq!(
+        body(&store, &task("t1")).await.as_deref(),
+        Some("taken over")
+    );
+}
+
+#[gpui::test]
+async fn a_cede_is_refused_unless_it_is_a_hosted_lane_with_its_own_task(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let (hosted_lane, t1, t2) = held(&fixture, "hosted-r1");
+    let pc_lane = fixture.put(&lane("engine-b", "l1"), RecordFile::new(1, "task = \"t1\"\n"));
+    let store = fixture.store(cx, "engine-a", 1);
+    let unchanged = |fixture: &Fixture| {
+        assert_eq!(
+            fixture.remote_value(&lane("hosted-r1", "l1")),
+            Some(hosted_lane.clone())
+        );
+        assert_eq!(
+            fixture.remote_value(&lane("engine-b", "l1")),
+            Some(pc_lane.clone())
+        );
+        assert_eq!(fixture.remote_value(&task("t1")), Some(t1.clone()));
+        assert_eq!(fixture.remote_value(&task("t2")), Some(t2.clone()));
+    };
+
+    let refused = [
+        // A PC engine's lane.
+        vec![
+            delete(lane("engine-b", "l1"), &pc_lane),
+            replace(task("t1"), &t1, "mine"),
+        ],
+        // A lane alone.
+        vec![delete(lane("hosted-r1", "l1"), &hosted_lane)],
+        // The rewrite of a task the lane does not hold.
+        vec![
+            delete(lane("hosted-r1", "l1"), &hosted_lane),
+            replace(task("t2"), &t2, "mine"),
+        ],
+        // A rewrite of the hosted lane instead of a delete.
+        vec![
+            replace(lane("hosted-r1", "l1"), &hosted_lane, "task = \"t1\"\n"),
+            replace(task("t1"), &t1, "mine"),
+        ],
+        // Nothing to cede.
+        vec![replace(task("t1"), &t1, "mine")],
+    ];
+    for writes in refused {
+        let error = store.cede(writes.clone()).await.unwrap_err();
+        assert!(matches!(error, StateError::Denied(_)), "{writes:?}: {error:?}");
+        unchanged(&fixture);
+    }
+
+    // A stale version of the lane, then of the task.
+    let stale = [
+        vec![
+            delete(lane("hosted-r1", "l1"), &t2),
+            replace(task("t1"), &t1, "mine"),
+        ],
+        vec![
+            delete(lane("hosted-r1", "l1"), &hosted_lane),
+            replace(task("t1"), &t2, "mine"),
+        ],
+    ];
+    for writes in stale {
+        let error = store.cede(writes.clone()).await.unwrap_err();
+        assert_eq!(error, StateError::Contention { attempts: 1 }, "{writes:?}");
+        unchanged(&fixture);
+    }
+
+    // A swap never writes another engine's lane, hosted or not.
+    for (key, version) in [
+        (lane("hosted-r1", "l1"), &hosted_lane),
+        (lane("engine-b", "l1"), &pc_lane),
+    ] {
+        let error = store
+            .swap(vec![delete(key, version), replace(task("t1"), &t1, "mine")])
+            .await
+            .unwrap_err();
+        assert!(matches!(error, StateError::Denied(_)), "{error:?}");
+        unchanged(&fixture);
+    }
+}
+
+#[gpui::test]
+async fn a_failed_cede_push_changes_neither_ref(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let (lane_version, t1, _) = held(&fixture, "hosted-r1");
+    // The remote refuses any change of a lane ref, after accepting the task ref's.
+    let hook = fixture.remote.join("hooks").join("update");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ncase \"$1\" in */lane/*) exit 1;; esac\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let store = fixture.store(cx, "engine-a", 1);
+
+    let result = store
+        .cede(vec![
+            delete(lane("hosted-r1", "l1"), &lane_version),
+            replace(task("t1"), &t1, "taken over"),
+        ])
+        .await;
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(
+        fixture.remote_value(&lane("hosted-r1", "l1")),
+        Some(lane_version)
+    );
+    assert_eq!(fixture.remote_value(&task("t1")), Some(t1));
+}
+
+#[gpui::test]
+async fn a_cede_racing_the_owners_release_has_one_winner(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let (lane_version, t1, _) = held(&fixture, "hosted-r1");
+    let owner = fixture.store(cx, "hosted-r1", 1);
+    let ceder = fixture.store(cx, "engine-a", 1);
+
+    let (released, ceded) = futures::join!(
+        owner.swap(vec![
+            delete(lane("hosted-r1", "l1"), &lane_version),
+            replace(task("t1"), &t1, "released"),
+        ]),
+        ceder.cede(vec![
+            delete(lane("hosted-r1", "l1"), &lane_version),
+            replace(task("t1"), &t1, "taken over"),
+        ]),
+    );
+    let winner = match (&released, &ceded) {
+        (Ok(_), Err(error)) => {
+            assert_eq!(*error, StateError::Contention { attempts: 1 });
+            "released"
+        }
+        (Err(error), Ok(_)) => {
+            assert_eq!(*error, StateError::Contention { attempts: 1 });
+            "taken over"
+        }
+        other => panic!("exactly one write must win: {other:?}"),
+    };
+    assert_eq!(fixture.remote_value(&lane("hosted-r1", "l1")), None);
+    assert_eq!(body(&ceder, &task("t1")).await.as_deref(), Some(winner));
 }
