@@ -330,6 +330,51 @@ fn a_test_run_records_its_merge_wait_and_push_refusals_and_merges_calls_and_push
     );
 }
 
+const PUBLISHED: &str = r#"
+schema = 1
+name = "published"
+start = "publish"
+
+[nodes.publish]
+kind = "program"
+use = "publish"
+retries = 0
+output = { pr = { type = "text", outcome = "pr" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn a_test_run_records_its_publish_refusal_and_pushes_and_opens_nothing() {
+    let forge = bongos_forge::FakeForge::new();
+    let mut runtime = Runtime::new(Limits::default(), FakeRunner::new());
+    let builtins = BuiltinNodes::default();
+    builtins.insert(
+        "publish",
+        Arc::new(crate::builtin_publish::PublishNode::new(forge.clone())),
+    );
+    runtime.set_builtins(builtins);
+    let temp = temp();
+    add(&mut runtime, temp.path(), RUN, PUBLISHED);
+    runtime.set_test_mode(RUN, true);
+    settle(&mut runtime);
+    let state = runtime.state(RUN).unwrap();
+    assert_eq!(
+        state.ended.as_ref().map(|end| end.0),
+        Some(EndState::Succeeded),
+        "{:?}",
+        state.ended
+    );
+    assert_eq!(refused(&state), vec!["publish"]);
+    let publish = state.last_finish(&NodeKey::new("publish", 1)).unwrap();
+    let result = publish.result.as_ref().unwrap();
+    assert_eq!(result["bongos_test_mode"], json!(true));
+    assert!(result["pr"].as_str().is_some_and(|pr| !pr.is_empty()));
+    assert!(forge.calls().is_empty(), "{:?}", forge.calls());
+}
+
 #[test]
 fn the_test_mode_rules_refuse_what_leaves_the_machine_and_let_the_rest_run() {
     let rules = TestModeRules::parse(TEST_RULES).unwrap();

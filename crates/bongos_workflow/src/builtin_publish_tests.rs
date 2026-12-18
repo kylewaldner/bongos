@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bongos_forge::{FakeForge, ForgeError, PrInfo, PrState};
-use bongos_work_model::{ResultKind, ResultState};
+use bongos_forge::{FakeForge, ForgeError, PrInfo, PrState, RepoInfo};
+use bongos_work_model::{Kind, ResultKind, ResultState, TaskFile, TaskResult};
 use bongos_workflow_model::definition::parse;
 use bongos_workflow_model::inputs::{Input, InputValue};
 use bongos_workflow_model::state_doc::{Paths, RunIdentity, build};
@@ -17,7 +17,8 @@ use tempfile::TempDir;
 use crate::builtin_nodes::{BuiltinNode, BuiltinStart};
 use crate::builtin_publish::{PublishNode, title_and_body};
 use crate::outcomes;
-use crate::runtime::RunBinding;
+use crate::repo_access::RepoAccess;
+use crate::runtime::{RunBinding, TaskSource};
 use crate::worktrees::{Git, RunWorktree, TaskCheckout};
 
 const RUN: &str = "01890a5d-ac96-774b-bcce-b30200000001";
@@ -101,7 +102,7 @@ fn input(name: &str, source: &str, value: &str) -> Input {
     }
 }
 
-fn binding(dir: &Path, inputs: Vec<Input>) -> RunBinding {
+fn binding(dir: &Path, inputs: Vec<Input>, task: Option<TaskFile>) -> RunBinding {
     RunBinding {
         workflow: "ship".to_string(),
         task_id: "todo-1".to_string(),
@@ -120,7 +121,14 @@ fn binding(dir: &Path, inputs: Vec<Input>) -> RunBinding {
             branch: Some("task".to_string()),
         },
         inputs,
-        setup: Default::default(),
+        setup: crate::runtime::RunSetup {
+            task_source: task.map(|file| TaskSource {
+                task_toml: dir.join("task.toml"),
+                file,
+                parent_goal: None,
+            }),
+            ..Default::default()
+        },
     }
 }
 
@@ -172,11 +180,31 @@ fn case() -> Case {
 impl Case {
     /// One try of the node with `with`, and what it ended in.
     fn try_publish(&self, with: &str, inputs: Vec<Input>) -> Result<Value, Failure> {
-        let binding = binding(&self.world.dir, inputs);
+        self.try_publish_task(with, inputs, None)
+    }
+
+    /// [`Self::try_publish`] for a task whose file is `task`.
+    fn try_publish_task(
+        &self,
+        with: &str,
+        inputs: Vec<Input>,
+        task: Option<TaskFile>,
+    ) -> Result<Value, Failure> {
+        self.try_publish_with(&self.node, with, inputs, task)
+    }
+
+    fn try_publish_with(
+        &self,
+        node: &PublishNode,
+        with: &str,
+        inputs: Vec<Input>,
+        task: Option<TaskFile>,
+    ) -> Result<Value, Failure> {
+        let binding = binding(&self.world.dir, inputs, task);
         let definition = definition(with);
         let state = RunState::default();
         let key = NodeKey::new("publish", 1);
-        self.node.start(BuiltinStart {
+        node.start(BuiltinStart {
             run: RUN,
             definition: &definition,
             state: &state,
@@ -187,7 +215,7 @@ impl Case {
             permit: Default::default(),
             mode: Default::default(),
         })?;
-        self.node.wait_finished(1).remove(0).outcome
+        node.wait_finished(1).remove(0).outcome
     }
 
     fn methods(&self) -> Vec<&'static str> {
@@ -206,6 +234,19 @@ const WITH: &str = r#"{ repo = "acme/widgets" }"#;
 
 fn goal(text: &str) -> Input {
     input("goal", "task.goal", text)
+}
+
+/// A task file whose result is the pull request `url` in `state`.
+fn task_with_result(url: &str, state: ResultState) -> TaskFile {
+    let mut file = TaskFile::new("Task goal", Kind::PrShip);
+    file.result = Some(TaskResult {
+        kind: ResultKind::Pr,
+        url: Some(url.to_string()),
+        state: Some(state),
+        urls: Vec::new(),
+        extra: Default::default(),
+    });
+    file
 }
 
 fn finished(result: Value) -> Event {
@@ -251,7 +292,11 @@ fn a_task_with_no_pull_request_gets_its_branch_pushed_and_one_opened() {
 fn a_result_that_is_already_a_pull_request_of_the_repository_opens_nothing() {
     let case = case();
     let result = case
-        .try_publish(WITH, vec![goal("g"), input("pr", "task.pr", PR_URL)])
+        .try_publish_task(
+            WITH,
+            vec![goal("g")],
+            Some(task_with_result(PR_URL, ResultState::Open)),
+        )
         .unwrap();
     assert_eq!(result, json!({ "pr": PR_URL }));
     assert_eq!(case.opened(), 0);
@@ -267,7 +312,11 @@ fn a_pull_request_of_another_repository_is_not_the_tasks() {
     case.forge.push_pr_open(Ok(info(9, PrState::Open)));
     let other = "https://github.com/other/thing/pull/3";
     let result = case
-        .try_publish(WITH, vec![goal("g"), input("pr", "task.pr", other)])
+        .try_publish_task(
+            WITH,
+            vec![goal("g")],
+            Some(task_with_result(other, ResultState::Open)),
+        )
         .unwrap();
     assert_eq!(result["pr"], "https://github.com/acme/widgets/pull/9");
     assert_eq!(case.opened(), 1);
@@ -479,7 +528,112 @@ fn a_crash_between_opening_and_recording_never_opens_twice() {
     assert_eq!(case.opened(), 1);
     assert_eq!(
         case.methods(),
-        ["pr_find", "pr_open", "pr_find"],
+        ["pr_find", "repo_view", "pr_open", "pr_find"],
         "the lookup comes before every opening"
     );
+}
+
+#[test]
+fn a_closed_or_merged_result_is_not_the_tasks_open_pull_request() {
+    for state in [ResultState::Closed, ResultState::Merged] {
+        let case = case();
+        case.forge.push_pr_find(Ok(None));
+        case.forge.push_pr_open(Ok(info(8, PrState::Open)));
+        let result = case
+            .try_publish_task(WITH, vec![goal("g")], Some(task_with_result(PR_URL, state)))
+            .unwrap();
+        assert_eq!(result["pr"], "https://github.com/acme/widgets/pull/8");
+        assert_eq!(case.methods(), ["pr_find", "repo_view", "pr_open"]);
+    }
+}
+
+#[test]
+fn a_definition_with_no_task_inputs_takes_base_title_and_result_from_the_task() {
+    // No `task.*` input is declared: the facts come from the task itself.
+    let mut file = task_with_result(PR_URL, ResultState::Open);
+    file.goal = "The task goal".to_string();
+    file.base = Some("release".to_string());
+    let case = case();
+    let result = case
+        .try_publish_task(WITH, Vec::new(), Some(file.clone()))
+        .unwrap();
+    assert_eq!(
+        result["pr"], PR_URL,
+        "the open result is the task's pull request"
+    );
+    assert!(case.methods().is_empty(), "{:?}", case.methods());
+
+    file.result = None;
+    let case = self::case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    case.try_publish_task(WITH, Vec::new(), Some(file)).unwrap();
+    let calls = case.forge.calls();
+    let open = calls.iter().find(|call| call.method == "pr_open").unwrap();
+    assert_eq!(open.args, [REPO, "task", "release", "The task goal"]);
+    assert!(!case.methods().contains(&"repo_view"));
+}
+
+#[test]
+fn a_task_with_no_base_opens_against_the_repositorys_default_branch() {
+    let repo = |branch: &str| RepoInfo {
+        default_branch: branch.to_string(),
+        visibility: "public".to_string(),
+        private: false,
+        allow_merge_commit: true,
+        allow_squash_merge: true,
+        allow_rebase_merge: true,
+    };
+    let case = case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_repo_view(Ok(repo("trunk")));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    case.try_publish(WITH, vec![goal("g")]).unwrap();
+    let calls = case.forge.calls();
+    let open = calls.iter().find(|call| call.method == "pr_open").unwrap();
+    assert_eq!(open.args[2], "trunk");
+    // When the forge cannot say, the base is `main`.
+    let case = self::case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_repo_view(Err(ForgeError::Offline));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    case.try_publish(WITH, vec![goal("g")]).unwrap();
+    let calls = case.forge.calls();
+    let open = calls.iter().find(|call| call.method == "pr_open").unwrap();
+    assert_eq!(open.args[2], "main");
+}
+
+#[test]
+fn under_github_authority_the_push_and_the_forge_calls_carry_the_repositorys_token() {
+    let case = case();
+    let access = RepoAccess {
+        name: "widgets".to_string(),
+        url: case.world.remote.to_string_lossy().into_owned(),
+        token: "WIDGETS_TOKEN".to_string(),
+    };
+    let node = PublishNode::new(case.forge.clone())
+        .with_git(test_git(&case.world.home))
+        .with_declared(vec![access])
+        .with_vars(Arc::new(|name| {
+            (name == "WIDGETS_TOKEN").then(|| "secret-value".to_string())
+        }));
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    let result = case
+        .try_publish_with(&node, WITH, vec![goal("g")], None)
+        .unwrap();
+    assert_eq!(result["pr"], PR_URL);
+    assert!(case.world.pushed());
+    let calls = case.forge.calls();
+    assert!(!calls.is_empty());
+    assert!(
+        calls.iter().all(|call| call.had_token),
+        "every forge call carries the token: {calls:?}"
+    );
+    // Without a declared repository the same try carries none.
+    let plain = self::case();
+    plain.forge.push_pr_find(Ok(None));
+    plain.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    plain.try_publish(WITH, vec![goal("g")]).unwrap();
+    assert!(plain.forge.calls().iter().all(|call| !call.had_token));
 }

@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use bongos_forge::{CallOptions, Forge, ForgeError, PrInfo, PrRequest, PrState, RepoRef, Token};
 use bongos_work::branch_sync::{self, Pushed, SyncTarget};
+use bongos_work_model::{ResultState, TaskFile};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use serde_json::json;
 
@@ -32,7 +33,8 @@ use crate::builtin_nodes::{BuiltinNode, BuiltinStart};
 use crate::builtin_run::{EnvLookup, Tries, binding, failure, invalid, node_with};
 use crate::builtin_wait::{github_repo, pr_url};
 use crate::dispatch_program::{expand_with, task_remote_url};
-use crate::runtime::Finish;
+use crate::repo_access::RepoAccess;
+use crate::runtime::{Finish, RunBinding};
 use crate::worktrees::Git;
 
 /// The `use` name of the node.
@@ -42,8 +44,10 @@ pub const PUBLISH_USE: &str = "publish";
 struct Publish {
     branch: String,
     repo: RepoRef,
-    base: String,
-    /// The pull request URL the task's result already holds.
+    /// The base branch; `None` when neither `with`, the task nor an input names one, and then the
+    /// repository's default branch (else `main`) is the base.
+    base: Option<String>,
+    /// The pull request URL the task's result already holds while that result is open.
     result_pr: Option<String>,
     goal: String,
     text: String,
@@ -59,6 +63,8 @@ pub struct PublishNode {
     git: Git,
     /// The writer's environment, the process's own unless a test says otherwise.
     vars: EnvLookup,
+    /// The declared repositories with a token, the process's own unless a test says otherwise.
+    declared: Option<Vec<RepoAccess>>,
 }
 
 impl PublishNode {
@@ -68,6 +74,7 @@ impl PublishNode {
             tries: Tries::default(),
             git: Git::new("git"),
             vars: Arc::new(|name| std::env::var(name).ok()),
+            declared: None,
         }
     }
 
@@ -78,6 +85,12 @@ impl PublishNode {
 
     pub fn with_vars(mut self, vars: EnvLookup) -> Self {
         self.vars = vars;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_declared(mut self, declared: Vec<RepoAccess>) -> Self {
+        self.declared = Some(declared);
         self
     }
 
@@ -102,6 +115,9 @@ impl PublishNode {
                     .ok_or_else(|| invalid(key, format!("`with.{name}` must be text"))),
             }
         };
+        // The task's own facts: a declared input of the source wins, else the task itself, so a
+        // definition that declares no `task.*` input still publishes the right pull request.
+        let task = task_file(binding);
         let input = |source: &str| {
             binding
                 .inputs
@@ -111,6 +127,18 @@ impl PublishNode {
                 .map(|value| value.to_text())
                 .filter(|text| !text.trim().is_empty())
         };
+        let task_text = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        };
+        // Only an open result counts as the task's pull request; a closed or merged one does not.
+        let result_pr = task
+            .as_ref()
+            .and_then(|task| task.result.as_ref())
+            .filter(|result| result.state == Some(ResultState::Open))
+            .and_then(|result| task_text(result.url.as_deref()));
         let (Some(worktree), Some(branch)) = (
             binding.checkout.worktree.clone(),
             binding.checkout.branch.clone(),
@@ -140,7 +168,10 @@ impl PublishNode {
                 .or_else(|| value.as_str().map(|text| text == "true"))
                 .ok_or_else(|| invalid(key, "`with.draft` must be true or false"))?,
         };
-        let declared = crate::repo_access::declared();
+        let declared = self
+            .declared
+            .clone()
+            .unwrap_or_else(crate::repo_access::declared);
         let access =
             crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
                 remote.clone()
@@ -181,9 +212,11 @@ impl PublishNode {
             repo,
             base: option("base")?
                 .or_else(|| input("task.base"))
-                .unwrap_or_else(|| "main".to_string()),
-            result_pr: input("task.pr"),
-            goal: input("task.goal").unwrap_or_default(),
+                .or_else(|| task_text(task.as_ref().and_then(|task| task.base.as_deref()))),
+            result_pr,
+            goal: input("task.goal")
+                .or_else(|| task_text(task.as_ref().map(|task| task.goal.as_str())))
+                .unwrap_or_default(),
             text: option("text")?.unwrap_or_default(),
             draft,
             target,
@@ -201,6 +234,18 @@ pub(crate) fn title_and_body(text: &str, goal: &str, branch: &str) -> (String, S
     let title = if title.is_empty() { goal.trim() } else { title };
     let title = if title.is_empty() { branch } else { title };
     (title.to_string(), rest.trim().to_string())
+}
+
+/// The task's own file: the one the work tree joined for a task of a new-format project, else its
+/// `task.toml`. `None` when it cannot be read.
+fn task_file(binding: &RunBinding) -> Option<TaskFile> {
+    match &binding.setup.task_source {
+        Some(source) => Some(source.file.clone()),
+        None => bongos_work_model::io::read_task(&bongos_work_model::layout::task_file(
+            &binding.task_dir,
+        ))
+        .ok(),
+    }
 }
 
 /// Whether `url` is a pull request of `repo`.
@@ -249,6 +294,15 @@ fn run(forge: &dyn Forge, plan: &Publish, key: &NodeKey) -> Result<serde_json::V
         Some(info) => info,
         None => {
             let (title, body) = title_and_body(&plan.text, &plan.goal, &plan.branch);
+            let base = match &plan.base {
+                Some(base) => base.clone(),
+                None => forge
+                    .repo_view(&plan.options, &plan.repo)
+                    .ok()
+                    .map(|info| info.default_branch.trim().to_string())
+                    .filter(|branch| !branch.is_empty())
+                    .unwrap_or_else(|| "main".to_string()),
+            };
             forge
                 .pr_open(
                     &plan.options,
@@ -257,7 +311,7 @@ fn run(forge: &dyn Forge, plan: &Publish, key: &NodeKey) -> Result<serde_json::V
                         title,
                         body,
                         head: plan.branch.clone(),
-                        base: plan.base.clone(),
+                        base,
                         draft: plan.draft,
                     },
                 )
