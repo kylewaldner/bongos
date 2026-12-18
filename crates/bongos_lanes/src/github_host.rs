@@ -95,7 +95,7 @@ fn is_enabled(cx: &App) -> bool {
 /// A repository with no writer (the read mode) has no opened authority and cannot ask for the
 /// writer's record, so its `[authority]` table is read from the project file at the commit it
 /// shows.
-async fn in_transaction(repo: &ProjectRepo) -> bool {
+pub async fn in_transaction(repo: &ProjectRepo) -> bool {
     if let Some(system) = repo.opened_authority() {
         return matches!(system.shared(), SharedWrites::InTransaction);
     }
@@ -373,7 +373,7 @@ impl PassStore for PassState {
 
 /// The token of the dispatcher's provider calls: the actions token the workflow passes, else the
 /// job's own token; with neither, `gh`'s own sign-in.
-fn actions_call() -> CallOptions {
+pub fn actions_call() -> CallOptions {
     [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
@@ -383,7 +383,7 @@ fn actions_call() -> CallOptions {
 
 /// The repository the workflows run in: the provider's own variable in a workflow run, else the
 /// declared workflow host, else the project's `origin`.
-fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
+pub fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
     if let Some(slug) = std::env::var("GITHUB_REPOSITORY")
         .ok()
         .and_then(|slug| RepoRef::parse(&slug))
@@ -778,7 +778,7 @@ pub(crate) async fn project_workflow_hashes(
 /// project's profiles and the current hash of each workflow of the project and shipped layers.
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
 /// stays `unknown`.
-async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
+pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
     let commit = repo.shown_commit().await?.0;
     let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let hosted = match file_at(repo, &commit, &hosted_path).await? {
