@@ -524,7 +524,7 @@ async fn a_write_over_the_budget_waits_and_is_written_once(cx: &mut TestAppConte
 #[gpui::test]
 async fn the_budget_is_spent_once_the_minutes_writes_are_taken(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let mut fixture = Fixture::new(cx);
+    let fixture = Fixture::new(cx);
     let cache = fixture.cache(cx);
     let control = fixture.control(cx);
     control.refresh(&cache, || Some(1)).await.unwrap();
