@@ -104,6 +104,7 @@ fn status_fixture() -> StatusData {
                 ".github/workflows/bongos-timer.yml".to_string(),
                 "abc".to_string(),
             )]),
+            ..VerifyRecord::default()
         }),
         provenance: Provenance::Cache {
             at: Some(NOW - 600),

@@ -19,7 +19,8 @@
 #      --project <clone> --nonce <nonce>` with a fake `claude` and a fake `bwrap` on PATH: with a lane
 #      file served without its bongos-finish step the job fails and its record on the remote says
 #      failed, naming the step; with the files as generated it exits 0 and hosted/verify holds its
-#      nonce, `passed = true` and the header hash of every file. Its engine host exits.
+#      nonce, `passed = true` and the header hash and whole-content hash of every file. Its engine
+#      host exits.
 #   2. dispatcher: with the same fake `gh`, the scenario runs
 #      `bongos-headless github dispatch --project <clone>` as the engine hosted-dispatcher. The pass
 #      dispatches `bongos-lane-build.yml` with `slot=1` for the ready task, starts the timer, and
@@ -421,7 +422,10 @@ verify_record() {
 import sys, tomllib
 record = tomllib.loads(tomllib.loads(sys.stdin.read())["body"])
 failed = [c["name"] + ": " + c["reason"] for c in record.get("checks", []) if not c.get("passed")]
-print(record.get("nonce", ""), record.get("passed", False), ",".join(sorted(record.get("hashes", {}))), "|".join(failed))
+hashed = sorted(record.get("hashes", {}))
+if sorted(record.get("contents", {})) != hashed:
+    hashed = ["contents-differ-from-hashes"]
+print(record.get("nonce", ""), record.get("passed", False), ",".join(hashed), "|".join(failed))
 ' <<<"$text"
 }
 ! git -C "$BARE" rev-parse -q --verify refs/bongos/state/v1/hosted/verify >/dev/null || fail "a verify record exists before any verify job"
@@ -459,9 +463,13 @@ say "smoke: github verify-job wrote hosted/verify for nonce $NONCE: passed, $(tr
 # ---------------------------------------------------------------------------------------------
 step "dispatcher: github dispatch starts the build job through a fake gh"
 : >"$FAKE_GH_LOG"
+# The engine id the generated dispatcher workflow sets, read from its golden file, not typed here.
+DISPATCHER_ENGINE_ID=$(sed -n 's/^ *BONGOS_ENGINE_ID: *//p' \
+  "$BONGOS_ROOT/crates/bongos_hosted_model/src/golden/host_is_project/bongos-dispatch.yml")
+[ -n "$DISPATCHER_ENGINE_ID" ] || fail "the golden dispatcher workflow sets no BONGOS_ENGINE_ID"
 dispatch_pass() {
   env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" PATH="$FAKE_GH_DIR:$PATH" \
-    BONGOS_ENGINE_ID=hosted-dispatcher BONGOS_RUNNER_LABEL="$LABEL" \
+    BONGOS_ENGINE_ID="$DISPATCHER_ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
     GITHUB_REPOSITORY="$SLUG" DEFAULT_BRANCH=main FAKE_GH_LOG="$FAKE_GH_LOG" \
     timeout 240 "$HEADLESS" github dispatch --project "$DISPATCH_CHECKOUT" "$@" </dev/null
 }

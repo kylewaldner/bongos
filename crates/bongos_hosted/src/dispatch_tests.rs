@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bongos_forge::{CallOptions, FakeForge, FileContent, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::{Hold, WorkItem};
-use bongos_hosted_model::generate::HASH_MARKER;
+use bongos_hosted_model::generate::{HASH_MARKER, content_hash};
 use bongos_project_repo_model::authority::RecordKey;
 
 use crate::dispatch::*;
@@ -144,10 +144,15 @@ fn forge() -> Arc<FakeForge> {
     forge.default_runs_list(Ok(Vec::new()));
     forge.default_workflow_dispatch(Ok(()));
     forge.default_file_view(Ok(FileContent {
-        text: format!("# generated\n{HASH_MARKER}{HASH}\nname: x\n"),
+        text: served(),
         sha: "s".into(),
     }));
     forge
+}
+
+/// The text the forge serves for every verified file.
+fn served() -> String {
+    format!("# generated\n{HASH_MARKER}{HASH}\nname: x\n")
 }
 
 /// A store with a passed verify of every file the pass uses.
@@ -161,6 +166,10 @@ fn verified_store(forge: &Arc<FakeForge>, kinds: &[&str]) -> FakeStore {
         hashes: verify_paths(&kinds)
             .into_iter()
             .map(|path| (path, HASH.to_string()))
+            .collect(),
+        contents: verify_paths(&kinds)
+            .into_iter()
+            .map(|path| (path, content_hash(&served())))
             .collect(),
     };
     store.put(

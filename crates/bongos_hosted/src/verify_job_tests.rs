@@ -7,11 +7,13 @@ use bongos_forge::{CallOptions, FakeForge, FileContent, ForgeError, RepoRef};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::{Hold, VerifyState, WorkItem};
 use bongos_hosted_model::generate::{
-    FINISH_STEP, FileTarget, GenerateOptions, GeneratedFile, generate_checked, lane_file,
+    FINISH_STEP, FileTarget, GenerateOptions, GeneratedFile, content_hash, generate_checked,
+    lane_file,
 };
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_hosted_model::plan::fixtures::{host_is_project, private_with_host};
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_workflow_model::FailureReason;
 
 use crate::checkouts::Repository;
 use crate::dispatch::{
@@ -51,7 +53,7 @@ struct Checks {
     sandbox: Result<String, String>,
     agent: Result<String, String>,
     /// Repositories (by name) that do not clone, with why.
-    unclonable: BTreeMap<String, String>,
+    unclonable: BTreeMap<String, FailureReason>,
     profile: Result<String, String>,
     cloned: Vec<String>,
 }
@@ -75,10 +77,10 @@ impl RunnerChecks for Checks {
     fn agent(&mut self) -> Result<String, String> {
         self.agent.clone()
     }
-    fn clone_repository(&mut self, repository: &Repository) -> Result<String, String> {
+    fn clone_repository(&mut self, repository: &Repository) -> Result<String, FailureReason> {
         self.cloned.push(repository.name.clone());
         match self.unclonable.get(&repository.name) {
-            Some(error) => Err(error.clone()),
+            Some(reason) => Err(*reason),
             None => Ok(format!("cloned {}", repository.name)),
         }
     }
@@ -214,6 +216,15 @@ fn verify_every_check_passes_with_a_reason_and_the_record_has_each_hash() {
     for path in verify_paths(&kinds) {
         assert!(record.hashes.contains_key(&path), "{path}");
     }
+    // Each file's whole content is hashed too, as it was read.
+    let read = host_files(&plan);
+    assert_eq!(
+        record.contents.keys().collect::<Vec<_>>(),
+        expected.iter().collect::<Vec<_>>()
+    );
+    for (path, hash) in &record.contents {
+        assert_eq!(*hash, content_hash(&read[path]), "{path}");
+    }
 }
 
 #[test]
@@ -277,14 +288,48 @@ fn verify_a_repository_that_does_not_clone_fails_naming_its_secret() {
     let mut checks = Checks::default();
     checks
         .unclonable
-        .insert("app".into(), "fatal: Authentication failed".into());
+        .insert("app".into(), FailureReason::RepositoryUnavailable);
     let record = run_checks(&input(plan, "n"), &mut checks, &reader(files));
     assert!(!record.passed);
     let found = check(&record, "clone app");
     assert!(!found.passed);
     assert!(found.reason.contains("APP_TOKEN"), "{found:?}");
-    assert!(found.reason.contains("Authentication failed"), "{found:?}");
+    assert!(found.reason.contains("is unavailable"), "{found:?}");
     assert!(check(&record, "clone actions-host").passed);
+}
+
+#[test]
+fn verify_a_failed_clone_records_and_logs_no_url_only_its_reason_and_secret() {
+    let plan = plan_private();
+    let urls: Vec<String> = plan.repositories.iter().map(|r| r.url.clone()).collect();
+    let files = host_files(&plan);
+    let mut checks = Checks::default();
+    checks
+        .unclonable
+        .insert("app".into(), FailureReason::HostingRateLimit);
+    let store = Store::default();
+    let mut lines = Vec::new();
+    let code = run_verify_job(
+        &input(plan, "n"),
+        &mut checks,
+        &reader(files),
+        &store,
+        &mut |line| lines.push(line.to_string()),
+    );
+    assert_eq!(code, EXIT_FAILED);
+    let found = store.verify().unwrap();
+    let found = check(&found, "clone app").clone();
+    assert!(found.reason.contains("APP_TOKEN"), "{found:?}");
+    assert!(found.reason.contains("rate limit"), "{found:?}");
+    let body = store.records.borrow()[&RecordKey::Hosted(VERIFY_RECORD.into())]
+        .body
+        .clone();
+    for url in &urls {
+        assert!(!body.contains(url.as_str()), "{body}");
+        for line in &lines {
+            assert!(!line.contains(url.as_str()), "{line}");
+        }
+    }
 }
 
 /// A lane file edited by hand to drop its `bongos-finish` step, its header kept.
@@ -650,6 +695,61 @@ fn verify_changed_files_invalidate_a_passed_verify_and_the_plan_starts_nothing()
         "{:?}",
         report.verify_note
     );
+}
+
+#[test]
+fn verify_a_body_edit_that_keeps_the_header_invalidates_a_passed_verify() {
+    let plan = plan_solo();
+    let (store, forge) = verified(&plan);
+    let files = host_files(&plan);
+    let lane = lane_file(&plan.kinds[0].name);
+    let kinds: Vec<String> = plan.kinds.iter().map(|k| k.name.clone()).collect();
+    for path in verify_paths(&kinds) {
+        let mut text = files[&path].clone();
+        if path == lane {
+            // Its bongos-finish step dropped by hand; the header line is untouched.
+            text = without_finish(&text);
+            assert_ne!(text, files[&path]);
+            assert_eq!(
+                text.lines().take(3).collect::<Vec<_>>(),
+                files[&path].lines().take(3).collect::<Vec<_>>()
+            );
+        }
+        forge.push_file_view(Ok(FileContent {
+            text,
+            sha: "s".into(),
+        }));
+    }
+    let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+    let options = pass_options(&kinds);
+    let report = run_pass(&store, &*forge, &mut EmptySeams, &ready(&kinds), &options).unwrap();
+    assert_eq!(report.plan.held, Some(Hold::VerifyNotPassed));
+    assert!(report.plan.starts.is_empty());
+    assert_eq!(lane_dispatches(&forge), 0);
+    assert!(
+        report
+            .verify_note
+            .as_deref()
+            .is_some_and(|note| note.contains(&lane) && note.contains("changed since")),
+        "{:?}",
+        report.verify_note
+    );
+}
+
+#[test]
+fn verify_an_older_record_without_content_hashes_verifies_nothing() {
+    let plan = plan_solo();
+    let (store, forge) = verified(&plan);
+    let key = RecordKey::Hosted(VERIFY_RECORD.into());
+    let mut record = store.verify().unwrap();
+    assert!(!record.contents.is_empty());
+    record.contents.clear();
+    store.records.borrow_mut().get_mut(&key).unwrap().body = toml::to_string(&record).unwrap();
+    serve(&forge, &plan, None);
+    let kinds: Vec<&str> = plan.kinds.iter().map(|k| k.name.as_str()).collect();
+    let records = store.read_fresh(&[key]).unwrap();
+    let refused = may_turn_on_dispatch(&records, &pass_options(&kinds), &*forge).unwrap_err();
+    assert!(refused.contains("was not verified"), "{refused}");
 }
 
 #[test]

@@ -28,12 +28,14 @@ use bongos_hosted_model::dispatch::{
     Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput, RecentStart,
     RunState, VerifyState, WorkItem, plan, workflow_file,
 };
-use bongos_hosted_model::generate::{DISPATCH_FILE, TIMER_FILE, header_hash, lane_file};
+use bongos_hosted_model::generate::{
+    DISPATCH_FILE, TIMER_FILE, content_hash, header_hash, lane_file,
+};
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use serde::{Deserialize, Serialize};
 
-/// The engine id of the dispatcher pass.
-pub const DISPATCHER_ENGINE: &str = "hosted-dispatcher";
+/// The engine id of the dispatcher pass, the one the generated dispatcher workflow sets.
+pub use bongos_hosted_model::generate::DISPATCHER_ENGINE;
 /// The `hosted/` record a pass writes.
 pub const PASS_RECORD: &str = "pass";
 /// The `hosted/` record of the last verify job.
@@ -218,6 +220,11 @@ pub struct VerifyRecord {
     /// The header hash of each verified file, by its path in the workflow host.
     #[serde(default)]
     pub hashes: BTreeMap<String, String>,
+    /// The SHA-256 of each verified file's whole content as the job read it, by its path in the
+    /// workflow host: an edit that keeps the header line still changes it. A record without it
+    /// (written before it was kept) verifies no file.
+    #[serde(default)]
+    pub contents: BTreeMap<String, String>,
 }
 
 impl VerifyRecord {
@@ -406,8 +413,7 @@ fn hold_text(hold: Hold) -> String {
 }
 
 /// Whether `dispatch` may be turned on: only when the verify record passed and every file the pass
-/// uses is on the host with the header hash it verified (D19). `Err` says why not; with no verify
-/// record it may not.
+/// uses is on the host as it was verified. `Err` says why not; with no verify record it may not.
 pub fn may_turn_on_dispatch(
     records: &Records,
     options: &PassOptions,
@@ -422,8 +428,8 @@ pub fn may_turn_on_dispatch(
     }
 }
 
-/// The verify state of the files on the host: passed when the verify record passed and the
-/// header hash of each file the pass uses, read from the host, is the one it verified.
+/// The verify state of the files on the host: passed when the verify record passed and each file
+/// the pass uses, read from the host, has the header hash and the whole-content hash it verified.
 pub fn verify_state(
     records: &Records,
     options: &PassOptions,
@@ -442,7 +448,9 @@ pub fn verify_state(
         ));
     }
     for path in verify_paths(&options.kinds) {
-        let Some(verified) = record.hashes.get(&path) else {
+        let (Some(verified), Some(verified_content)) =
+            (record.hashes.get(&path), record.contents.get(&path))
+        else {
             return Ok((
                 VerifyState::NotPassed,
                 Some(format!("{path} was not verified")),
@@ -458,7 +466,9 @@ pub fn verify_state(
                 ));
             }
         };
-        if header_hash(&file.text) != Some(verified.as_str()) {
+        if header_hash(&file.text) != Some(verified.as_str())
+            || content_hash(&file.text) != *verified_content
+        {
             return Ok((
                 VerifyState::NotPassed,
                 Some(format!("{path} changed since it was verified")),
