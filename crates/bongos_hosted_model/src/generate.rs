@@ -45,6 +45,8 @@ pub const DEFINITIONS_PATHS: &str = "definitions/**";
 pub const ENGINE_ID_ENV: &str = "BONGOS_ENGINE_ID";
 pub const RUNNER_LABEL_ENV: &str = "BONGOS_RUNNER_LABEL";
 pub const DATA_DIR_ENV: &str = "BONGOS_DATA_DIR";
+/// The engine id of the verify job.
+pub const VERIFY_ENGINE: &str = "hosted-verify";
 pub const ROLE_ENV: &str = "BONGOS_HOSTED_ROLE";
 /// The variables a lane job sets besides the declared secrets, in the order they are written.
 pub const HOSTED_ENV_NAMES: [&str; 7] = [
@@ -1092,22 +1094,27 @@ fn verify_body(plan: &HostedPlan) -> String {
     out.push_str(permissions(plan));
     out.push_str(DEFAULTS);
     let mut env = secret_env(plan.lane_env_names());
+    env.push((ENGINE_ID_ENV.into(), VERIFY_ENGINE.into()));
     env.push((DATA_DIR_ENV.into(), DATA_DIR.into()));
     env.push((ROLE_ENV.into(), "verify".into()));
     env.extend(run_env());
     let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
     steps.push(install_step(plan));
-    steps.push(
-        Step::run(
-            "Verify",
-            format!(
-                "{} github verify-job --nonce \"${NONCE_ENV}\"\n",
-                shell(HEADLESS)
-            ),
-        )
-        .id("bongos-verify")
-        .env(NONCE_ENV, "${{ inputs.nonce }}".into()),
-    );
+    steps.push(clone_step(plan));
+    let mut verify = Step::run(
+        "Verify",
+        format!(
+            "{} github verify-job --project {} --nonce \"${NONCE_ENV}\"\n",
+            shell(HEADLESS),
+            shell(PROJECT_DIR)
+        ),
+    )
+    .id("bongos-verify")
+    .env(NONCE_ENV, "${{ inputs.nonce }}".into());
+    if plan.tokens.actions_uses_job_token() {
+        verify = verify.env(GITHUB_TOKEN_ENV, "${{ github.token }}".into());
+    }
+    steps.push(verify);
     Job {
         name: "verify",
         condition: None,

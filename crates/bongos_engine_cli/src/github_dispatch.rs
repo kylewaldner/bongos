@@ -25,17 +25,31 @@ pub(super) fn run(project: &ProjectRef, args: &[String], env: &dyn Env) -> Outco
             }
         }
     }
+    in_host(project, "dispatch", json!({ "report": report }), env)
+}
+
+/// Sends the `github <verb>` host command with `payload` to the engine host of `project`: a live
+/// writer that is not a window serves it; otherwise this process starts a host (handed over from
+/// a window writer) and stops it once the command answered.
+pub(super) fn in_host(
+    project: &ProjectRef,
+    verb: &'static str,
+    payload: serde_json::Value,
+    env: &dyn Env,
+) -> Outcome {
     let started = match env.writer(project) {
         Some(writer) if !writer.window => false,
         writer => {
             let hand_over = writer.is_some();
-            if let Err(failure) = env.start_host(project, "bongos github dispatch", hand_over) {
+            if let Err(failure) =
+                env.start_host(project, &format!("bongos github {verb}"), hand_over)
+            {
                 return start_failed(&failure);
             }
             true
         }
     };
-    let mut command = extension("github", "dispatch", json!({ "report": report }));
+    let mut command = extension("github", verb, payload);
     if let Command::Extension { no_writer, .. } = &mut command {
         *no_writer = NoWriter::Refuse;
     }
@@ -50,7 +64,7 @@ pub(super) fn run(project: &ProjectRef, args: &[String], env: &dyn Env) -> Outco
                 code: if stopped.code == 0 { 1 } else { stopped.code },
                 stdout: outcome.stdout,
                 stderr: format!(
-                    "github dispatch: the engine host could not be stopped: {}",
+                    "github {verb}: the engine host could not be stopped: {}",
                     stopped.stderr
                 ),
             };

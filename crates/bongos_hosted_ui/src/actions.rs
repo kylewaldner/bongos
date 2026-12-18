@@ -190,9 +190,10 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         if answer.await != Ok(0) {
             return;
         }
+        let for_apply = proposal.clone();
         let text = cx
             .background_spawn(async move {
-                crate::set_up::report_text(&crate::set_up::apply_confirmed(&proposal))
+                crate::set_up::report_text(&crate::set_up::apply_confirmed(&for_apply))
             })
             .await;
         workspace
@@ -206,6 +207,22 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
                 )
             })
             .ok();
+        // Once the files are on the host's default branch: the verify job, and its record.
+        let verified =
+            smol::unblock(move || crate::set_up::verify_after_set_up(&proposal, &repo)).await;
+        if let Some(text) = verified {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    open_text_buffer(
+                        crate::set_up::VERIFY_TITLE.to_string(),
+                        text,
+                        workspace,
+                        window,
+                        cx,
+                    )
+                })
+                .ok();
+        }
     })
     .detach();
 }

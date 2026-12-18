@@ -157,6 +157,7 @@ fn verified_store(forge: &Arc<FakeForge>, kinds: &[&str]) -> FakeStore {
     let record = VerifyRecord {
         nonce: "n".into(),
         passed: true,
+        checks: Vec::new(),
         hashes: verify_paths(&kinds)
             .into_iter()
             .map(|path| (path, HASH.to_string()))

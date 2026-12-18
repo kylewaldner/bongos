@@ -1,0 +1,462 @@
+//! `github verify-job --nonce <nonce>`: the verify job (D19), run on a hosted runner by
+//! `bongos-verify.yml`, and the window's half that starts it and waits for its record.
+//!
+//! The job runs every check, in order, and records each one's result with its reason: the install
+//! (this binary runs), the node sandbox starts on this runner, the agent CLI check, a clone of each
+//! declared repository with its token, the profile's install and deep verify, and three checks of
+//! the workflow files on the host (none edited by hand without its safety steps, every lane file
+//! with its `bongos-job` and `bongos-finish` steps, no file naming the project repository). A check
+//! that could not run fails with the reason it could not: nothing passes on a guess.
+//!
+//! The record (`hosted/verify`: the nonce, `passed`, each check, and the header hash of each file
+//! by its path on the host) is written last, by one swap, after every check ran. A job that dies
+//! before it leaves no record, so a window waiting for its nonce never sees a half verify. The
+//! nonce ties the record to the window that asked: a window ignores a record of another nonce
+//! (another window's verify, or an earlier one). Nothing is locked.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef};
+use bongos_hosted_model::generate::{
+    DISPATCH_FILE, FileTarget, GeneratedFile, ProjectIdentity, RepositoryPart, TIMER_FILE,
+    VERIFY_FILE, header_hash, is_edited, lane_file, private_names, safety_steps,
+};
+use bongos_hosted_model::plan::HostedPlan;
+use bongos_project_repo_model::authority::RecordKey;
+
+use crate::checkouts::Repository;
+use crate::dispatch::{PassStore, PassWrite, VERIFY_RECORD, VerifyCheck, VerifyRecord};
+use crate::job::JobClock;
+
+/// The workflow file the window dispatches.
+pub const VERIFY_WORKFLOW: &str = "bongos-verify.yml";
+/// The input of [`VERIFY_WORKFLOW`] that carries the nonce.
+pub const NONCE_INPUT: &str = "nonce";
+
+/// The names of the checks, as the record holds them.
+pub const CHECK_INSTALL: &str = "install";
+pub const CHECK_SANDBOX: &str = "sandbox";
+pub const CHECK_AGENT: &str = "agent";
+pub const CHECK_PROFILE: &str = "profile";
+pub const CHECK_EDITED: &str = "edited files";
+pub const CHECK_SAFETY: &str = "safety steps";
+pub const CHECK_PRIVATE: &str = "private names";
+
+/// The exit code of a job whose record says passed.
+pub const EXIT_PASSED: i32 = 0;
+/// The exit code of a job whose record says failed.
+pub const EXIT_FAILED: i32 = 1;
+/// The exit code of a job that could not write its record.
+pub const EXIT_NO_RECORD: i32 = 3;
+
+/// How many times the swap is tried when another writer changed the record between the read and
+/// the swap.
+const SWAP_TRIES: u32 = 3;
+
+/// The name of the clone check of the repository `name`.
+pub fn clone_check(name: &str) -> String {
+    format!("clone {name}")
+}
+
+/// The checks of the runner itself. Each answers what it found (`Ok`) or why the check failed or
+/// could not run (`Err`). Every method blocks.
+pub trait RunnerChecks {
+    /// The engine's own sandbox check: a node sandbox starts on this runner.
+    fn sandbox(&mut self) -> Result<String, String>;
+    /// The agent CLI check (`ClaudeCli::check`).
+    fn agent(&mut self) -> Result<String, String>;
+    /// A clone (or fetch) of `repository` with the token its secret holds.
+    fn clone_repository(&mut self, repository: &Repository) -> Result<String, String>;
+    /// The profile's install actions, then `profile verify --deep`.
+    fn profile(&mut self) -> Result<String, String>;
+}
+
+/// What the job verifies.
+pub struct VerifyInput {
+    pub nonce: String,
+    pub plan: HostedPlan,
+    /// The project repository's URL (the declared secret's value when another repository hosts
+    /// the workflows, else the checkout's `origin`); `None` when it is not known.
+    pub project_url: Option<String>,
+}
+
+/// The paths on the workflow host of the files the job verifies.
+pub fn host_paths(plan: &HostedPlan) -> Vec<String> {
+    let mut paths = vec![
+        DISPATCH_FILE.to_string(),
+        TIMER_FILE.to_string(),
+        VERIFY_FILE.to_string(),
+    ];
+    paths.extend(plan.kinds.iter().map(|kind| lane_file(&kind.name)));
+    paths
+}
+
+/// The declared repositories as the clone check takes them.
+pub fn repositories(plan: &HostedPlan) -> Vec<Repository> {
+    plan.repositories
+        .iter()
+        .map(|repository| Repository {
+            name: repository.name.clone(),
+            url: repository.url.clone(),
+            token_variable: repository.token.clone(),
+        })
+        .collect()
+}
+
+fn result(name: &str, outcome: Result<String, String>) -> VerifyCheck {
+    let (passed, reason) = match outcome {
+        Ok(reason) => (true, reason),
+        Err(reason) => (false, reason),
+    };
+    VerifyCheck {
+        name: name.to_string(),
+        passed,
+        reason: if reason.trim().is_empty() {
+            if passed { "passed" } else { "failed" }.to_string()
+        } else {
+            reason.trim().to_string()
+        },
+    }
+}
+
+/// Runs every check and builds the record. Writes nothing. `read_file` reads a file of the host's
+/// default branch by its path.
+pub fn run_checks(
+    input: &VerifyInput,
+    checks: &mut dyn RunnerChecks,
+    read_file: &dyn Fn(&str) -> Result<String, String>,
+) -> VerifyRecord {
+    let mut out = vec![result(
+        CHECK_INSTALL,
+        Ok("bongos-headless is installed and runs".into()),
+    )];
+    out.push(result(CHECK_SANDBOX, checks.sandbox()));
+    out.push(result(CHECK_AGENT, checks.agent()));
+    for repository in repositories(&input.plan) {
+        let outcome = checks.clone_repository(&repository).map_err(|error| {
+            format!(
+                "{} did not clone with the token of its secret {}: {error}",
+                repository.name, repository.token_variable
+            )
+        });
+        out.push(result(&clone_check(&repository.name), outcome));
+    }
+    out.push(result(CHECK_PROFILE, checks.profile()));
+
+    let mut files = Vec::new();
+    let mut unread = Vec::new();
+    for path in host_paths(&input.plan) {
+        match read_file(&path) {
+            Ok(content) => files.push(GeneratedFile {
+                path,
+                content,
+                target: FileTarget::WorkflowHost,
+            }),
+            Err(error) => unread.push(format!("{path} could not be read: {error}")),
+        }
+    }
+    let hashes: BTreeMap<String, String> = files
+        .iter()
+        .filter_map(|file| Some((file.path.clone(), header_hash(&file.content)?.to_string())))
+        .collect();
+    out.extend(file_checks(input, &files, &unread));
+    let passed = out.iter().all(|check| check.passed);
+    VerifyRecord {
+        nonce: input.nonce.clone(),
+        passed,
+        checks: out,
+        hashes,
+    }
+}
+
+/// The edited-file, safety-step and private-name checks over the files read from the host.
+fn file_checks(
+    input: &VerifyInput,
+    files: &[GeneratedFile],
+    unread: &[String],
+) -> Vec<VerifyCheck> {
+    let unread_reason = (!unread.is_empty()).then(|| unread.join("; "));
+    let lane_paths: Vec<String> = input
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| lane_file(&kind.name))
+        .collect();
+
+    // Edited: a file without a header hash cannot be verified at all; an edited lane file is kept
+    // only with its safety steps, which the next check reads; an edited other file fails.
+    let edited = (|| {
+        if let Some(reason) = &unread_reason {
+            return Err(reason.clone());
+        }
+        let mut problems = Vec::new();
+        let mut kept = Vec::new();
+        for file in files {
+            if header_hash(&file.content).is_none() {
+                problems.push(format!("{} has no bongos-generated header", file.path));
+            } else if is_edited(&file.content) {
+                if lane_paths.contains(&file.path) {
+                    kept.push(file.path.clone());
+                } else {
+                    problems.push(format!("{} was edited by hand", file.path));
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
+        }
+        Ok(if kept.is_empty() {
+            "every file is as generated".to_string()
+        } else {
+            format!(
+                "edited by hand and kept (their safety steps are checked): {}",
+                kept.join(", ")
+            )
+        })
+    })();
+
+    let safety = (|| {
+        if let Some(reason) = &unread_reason {
+            return Err(reason.clone());
+        }
+        let missing: Vec<String> = files
+            .iter()
+            .filter(|file| lane_paths.contains(&file.path))
+            .filter_map(|file| {
+                let steps = safety_steps(&file.content);
+                (!steps.is_empty()).then(|| format!("{} lacks {}", file.path, steps.join(", ")))
+            })
+            .collect();
+        if missing.is_empty() {
+            Ok(format!(
+                "every lane file has its bongos-job and bongos-finish (if: always()) steps ({})",
+                lane_paths.len()
+            ))
+        } else {
+            Err(missing.join("; "))
+        }
+    })();
+
+    let private = (|| {
+        if let Some(reason) = &unread_reason {
+            return Err(reason.clone());
+        }
+        if !input.plan.host.is_separate() {
+            return Ok("the workflows run in the project repository itself".to_string());
+        }
+        let url = input.project_url.as_deref().ok_or_else(|| {
+            "the project repository's URL is not known (its secret is empty), so the files could \
+             not be checked"
+                .to_string()
+        })?;
+        let identity = ProjectIdentity::from_url(url).ok_or_else(|| {
+            "the project repository's URL has no owner and name, so the files could not be checked"
+                .to_string()
+        })?;
+        let found = private_names(files, &input.plan, &identity);
+        if found.is_empty() {
+            return Ok("no file names the project repository".to_string());
+        }
+        Err(found
+            .iter()
+            .map(|name| {
+                let part = match name.part {
+                    RepositoryPart::Url => "URL",
+                    RepositoryPart::Owner => "owner",
+                    RepositoryPart::Name => "name",
+                };
+                format!(
+                    "{} line {} names the project repository's {part}",
+                    name.path, name.line
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; "))
+    })();
+
+    vec![
+        result(CHECK_EDITED, edited),
+        result(CHECK_SAFETY, safety),
+        result(CHECK_PRIVATE, private),
+    ]
+}
+
+/// Writes `record` as `hosted/verify` by one swap, over whatever record is there.
+pub fn write_record(store: &dyn PassStore, record: &VerifyRecord) -> Result<(), String> {
+    let key = RecordKey::Hosted(VERIFY_RECORD.to_string());
+    let body = toml::to_string(record).map_err(|error| error.to_string())?;
+    let mut last = String::new();
+    for _ in 0..SWAP_TRIES {
+        let fresh = store.read_fresh(std::slice::from_ref(&key))?;
+        let expected = fresh.get(&key).map(|stored| stored.version.clone());
+        match store.swap(vec![PassWrite {
+            key: key.clone(),
+            expected,
+            body: body.clone(),
+        }]) {
+            Ok(()) => return Ok(()),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+/// The job: every check, then the record, written last. Returns the exit code; `log` receives the
+/// lines of the job's log (check names and results only).
+pub fn run_verify_job(
+    input: &VerifyInput,
+    checks: &mut dyn RunnerChecks,
+    read_file: &dyn Fn(&str) -> Result<String, String>,
+    store: &dyn PassStore,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let record = run_checks(input, checks, read_file);
+    for check in &record.checks {
+        let word = if check.passed { "passed" } else { "FAILED" };
+        log(&format!(
+            "github verify-job: {}: {word}, {}",
+            check.name, check.reason
+        ));
+    }
+    match write_record(store, &record) {
+        Ok(()) => {
+            log(&format!(
+                "github verify-job: hosted/{VERIFY_RECORD} written for nonce {}: {}",
+                record.nonce,
+                if record.passed { "passed" } else { "failed" }
+            ));
+            if record.passed {
+                EXIT_PASSED
+            } else {
+                EXIT_FAILED
+            }
+        }
+        Err(error) => {
+            log(&format!(
+                "github verify-job: hosted/{VERIFY_RECORD} could not be written: {error}"
+            ));
+            EXIT_NO_RECORD
+        }
+    }
+}
+
+/// The nonce of `--nonce <nonce>` in the arguments after `verify-job`.
+pub fn parse_nonce(args: &[String]) -> Result<String, String> {
+    let mut nonce = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--nonce" => nonce = rest.next().cloned(),
+            other => {
+                return Err(format!(
+                    "github verify-job: unknown argument {other}; try --nonce <nonce>"
+                ));
+            }
+        }
+    }
+    nonce
+        .filter(|nonce| !nonce.trim().is_empty())
+        .ok_or_else(|| "github verify-job needs --nonce <nonce>".to_string())
+}
+
+// ---- the window's half ----
+
+/// Whether every file of `files` bound for the host is on `git_ref` of `host` as generated. A file
+/// that is missing is not there yet; a failed read is an error.
+pub fn files_on_host(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    host: &RepoRef,
+    git_ref: &str,
+    files: &[GeneratedFile],
+) -> Result<bool, ForgeError> {
+    for file in files
+        .iter()
+        .filter(|file| file.target == FileTarget::WorkflowHost)
+    {
+        match forge.file_view(call, host, &file.path, git_ref) {
+            Ok(found) if found.text == file.content => {}
+            Ok(_) | Err(ForgeError::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
+/// Dispatches `bongos-verify.yml` on `git_ref` of `host` with `nonce`.
+pub fn start_verify(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    host: &RepoRef,
+    git_ref: &str,
+    nonce: &str,
+) -> Result<(), ForgeError> {
+    forge.workflow_dispatch(
+        call,
+        host,
+        VERIFY_WORKFLOW,
+        git_ref,
+        &[(NONCE_INPUT.to_string(), nonce.to_string())],
+    )
+}
+
+/// What the window's wait for its verify found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifyWait {
+    /// The record of this nonce.
+    Done(VerifyRecord),
+    /// No record of this nonce came within the limit.
+    TimedOut,
+}
+
+/// Reads `hosted/verify` through `read` every `poll` until it holds the record of `nonce`, or
+/// `limit` passed. A record of another nonce and a failed read are waited past.
+pub fn wait_for_verify(
+    read: &mut dyn FnMut() -> Result<Option<String>, String>,
+    nonce: &str,
+    clock: &dyn JobClock,
+    poll: Duration,
+    limit: Duration,
+) -> VerifyWait {
+    let started = clock.now();
+    loop {
+        if let Ok(Some(body)) = read()
+            && let Some(record) = VerifyRecord::for_nonce(&body, nonce)
+        {
+            return VerifyWait::Done(record);
+        }
+        if clock.now().saturating_sub(started) >= limit {
+            return VerifyWait::TimedOut;
+        }
+        clock.sleep(poll);
+    }
+}
+
+/// The lines a window shows for its verify.
+pub fn wait_lines(wait: &VerifyWait) -> Vec<String> {
+    match wait {
+        VerifyWait::TimedOut => vec![
+            "verify: PENDING, no record of this verify yet; run github: status later".to_string(),
+        ],
+        VerifyWait::Done(record) => {
+            let mut lines = vec![format!(
+                "verify: {}",
+                if record.passed {
+                    "passed; dispatch may be turned on"
+                } else {
+                    "FAILED; dispatch cannot be turned on"
+                }
+            )];
+            lines.extend(record.checks.iter().map(|check| {
+                format!(
+                    "  {}: {}, {}",
+                    check.name,
+                    if check.passed { "passed" } else { "FAILED" },
+                    check.reason
+                )
+            }));
+            lines
+        }
+    }
+}

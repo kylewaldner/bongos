@@ -31,6 +31,10 @@ pub const JOB_PROCESS: &str =
 pub const DISPATCH_PROCESS: &str =
     "runs as bongos-headless github dispatch --project <checkout> [--report]";
 
+/// What `verify-job` says when it reaches the read mode: it is a process mode of its own.
+pub const VERIFY_JOB_PROCESS: &str =
+    "runs as bongos-headless github verify-job --project <checkout> --nonce <nonce>";
+
 /// What a verb whose work is not built yet says.
 pub const NOT_AVAILABLE_YET: &str = "not available yet";
 
@@ -115,7 +119,10 @@ pub fn answer(
         "dispatch" => Err(Refusal::refused(format!(
             "github dispatch {DISPATCH_PROCESS}"
         ))),
-        "finish" | "verify-job" => Err(Refusal::refused(format!(
+        "verify-job" => Err(Refusal::refused(format!(
+            "github verify-job {VERIFY_JOB_PROCESS}"
+        ))),
+        "finish" => Err(Refusal::refused(format!(
             "github {verb}: {NOT_AVAILABLE_YET}"
         ))),
         other => Err(Refusal::usage(format!(

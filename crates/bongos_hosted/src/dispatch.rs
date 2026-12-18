@@ -212,9 +212,31 @@ pub struct VerifyRecord {
     pub nonce: String,
     #[serde(default)]
     pub passed: bool,
+    /// Each check the job ran, in order, with its result.
+    #[serde(default)]
+    pub checks: Vec<VerifyCheck>,
     /// The header hash of each verified file, by its path in the workflow host.
     #[serde(default)]
     pub hashes: BTreeMap<String, String>,
+}
+
+impl VerifyRecord {
+    /// The record in `body` when it answers `nonce`; a record of another nonce (another window's
+    /// verify, or an earlier one) is no answer.
+    pub fn for_nonce(body: &str, nonce: &str) -> Option<VerifyRecord> {
+        toml::from_str::<VerifyRecord>(body)
+            .ok()
+            .filter(|record| record.nonce == nonce)
+    }
+}
+
+/// One check of a verify job.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyCheck {
+    pub name: String,
+    pub passed: bool,
+    /// Why it passed or failed.
+    pub reason: String,
 }
 
 /// The body of `hosted/pause`.
@@ -383,9 +405,26 @@ fn hold_text(hold: Hold) -> String {
     }
 }
 
+/// Whether `dispatch` may be turned on: only when the verify record passed and every file the pass
+/// uses is on the host with the header hash it verified (D19). `Err` says why not; with no verify
+/// record it may not.
+pub fn may_turn_on_dispatch(
+    records: &Records,
+    options: &PassOptions,
+    forge: &dyn Forge,
+) -> Result<(), String> {
+    match verify_state(records, options, forge) {
+        Ok((VerifyState::Passed, _)) => Ok(()),
+        Ok((VerifyState::NotPassed, note)) => {
+            Err(note.unwrap_or_else(|| "the verify did not pass".into()))
+        }
+        Err(error) => Err(format!("the files on the host could not be read: {error}")),
+    }
+}
+
 /// The verify state of the files on the host: passed when the verify record passed and the
 /// header hash of each file the pass uses, read from the host, is the one it verified.
-fn verify_state(
+pub fn verify_state(
     records: &Records,
     options: &PassOptions,
     forge: &dyn Forge,

@@ -2145,10 +2145,11 @@ fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
 #[test]
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
-    // `job` and `dispatch` are process modes of their own: they start the host (see below).
+    // `job`, `dispatch` and `verify-job` are process modes of their own: they start the host
+    // (see below).
     let verbs: Vec<&str> = GITHUB_VERBS
         .into_iter()
-        .filter(|verb| !matches!(*verb, "job" | "dispatch"))
+        .filter(|verb| !matches!(*verb, "job" | "dispatch" | "verify-job"))
         .collect();
     for verb in &verbs {
         let outcome = fake.run(&format!("github {verb}"));
@@ -2221,6 +2222,38 @@ fn github_dispatch_refuses_an_unknown_argument_and_starts_nothing() {
 }
 
 #[test]
+fn github_verify_job_needs_a_nonce_and_starts_nothing_without_one() {
+    let fake = Fake::new();
+    let outcome = fake.run("github verify-job");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--nonce"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn github_verify_job_sends_its_nonce_to_a_live_writer() {
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github verify-job --nonce n65").code, EXIT_DONE);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "verify-job");
+    assert_eq!(payload["nonce"], "n65");
+}
+
+#[test]
+fn github_verify_job_with_no_writer_starts_a_host_for_the_job() {
+    let fake = Fake::new();
+    fake.run("github verify-job --nonce n65");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github verify-job hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
 fn github_job_needs_a_kind_and_starts_nothing_without_one() {
     let fake = Fake::new();
     let outcome = fake.run("github job");
@@ -2257,6 +2290,15 @@ fn the_generated_workflows_command_shapes_parse() {
         panic!("not a dispatch");
     };
     assert!(args.is_empty(), "--project is not swallowed: {args:?}");
+    let verify = parse("github verify-job --project /p --nonce n1").unwrap();
+    assert_eq!(verify.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb: GithubWord::VerifyJob { args },
+    } = verify.word
+    else {
+        panic!("not a verify job");
+    };
+    assert_eq!(args, ["--nonce", "n1"]);
     let finish = parse("github finish").unwrap();
     assert!(matches!(
         finish.word,
