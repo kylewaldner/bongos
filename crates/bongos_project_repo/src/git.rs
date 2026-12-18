@@ -1256,6 +1256,18 @@ impl Git {
             .chain([OsString::from("+refs/bongos/*:refs/bongos-remote/*")])
             .collect();
         self.run_remote(directory, args, timeout).await?;
+        self.mirrored_bongos_refs(directory)
+            .await
+            .map_err(|error| PushFailure::Other(error.to_string()))
+    }
+
+    /// The copies of the remote's `refs/bongos/*` that the last [`Git::fetch_bongos_refs`] left
+    /// in `refs/bongos-remote/*` of the repository at `directory`, as (reference under
+    /// `refs/bongos/`, object id). Reads only the local repository.
+    pub async fn mirrored_bongos_refs(
+        &self,
+        directory: &Path,
+    ) -> Result<Vec<(String, String)>, GitError> {
         let listed = self
             .run(
                 directory,
@@ -1265,8 +1277,7 @@ impl Git {
                     "refs/bongos-remote/",
                 ],
             )
-            .await
-            .map_err(|error| PushFailure::Other(error.to_string()))?;
+            .await?;
         Ok(parse_ref_lines(&listed, "refs/bongos-remote/"))
     }
 

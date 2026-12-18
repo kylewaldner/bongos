@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use bongos_project_repo_model::DefinitionTree;
-use bongos_project_repo_model::authority::{EngineId, LOCAL, Provenance, RecordKey, RetryPolicy};
+use bongos_project_repo_model::authority::{
+    EngineId, LOCAL, Provenance, RecordKey, RecordKind, RetryPolicy,
+};
 use bongos_work_model::ProjectFile;
 use gpui::{Task, TestAppContext};
 use parking_lot::Mutex;
@@ -675,4 +677,25 @@ fn a_client_window_shows_nothing_once_the_engine_host_is_under_local_authority()
     assert_eq!(client.source_note(now), None);
     // The host itself never reads the published facts.
     assert_eq!(host.source_note(now), None);
+}
+
+#[gpui::test]
+async fn a_shared_state_lists_no_hosted_records_and_cedes_nothing_by_default(
+    _cx: &mut TestAppContext,
+) {
+    let state = FakeState::losing(0);
+    assert_eq!(state.list(RecordKind::Hosted).await.unwrap(), Vec::new());
+    let error = state
+        .cede(vec![RecordWrite {
+            key: RecordKey::Lane {
+                engine: EngineId::new("hosted-1").unwrap(),
+                lane: "l1".to_string(),
+            },
+            expected: Some("v1".to_string()),
+            body: None,
+        }])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StateError::Denied(_)), "{error:?}");
+    assert!(state.swaps.lock().is_empty());
 }

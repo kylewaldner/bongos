@@ -11,7 +11,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_project_repo_model::DefinitionTree;
 use bongos_project_repo_model::authority::{
-    AuthorityRecord, EngineId, LOCAL, LockRecord, Provenance, RecordKey, RetryPolicy, UnixSeconds,
+    AuthorityRecord, EngineId, LOCAL, LockRecord, Provenance, RecordKey, RecordKind, RetryPolicy,
+    UnixSeconds,
 };
 use bongos_project_repo_model::checks::LiveSource;
 use gpui::Task;
@@ -366,6 +367,23 @@ pub trait SharedState: Send + Sync + 'static {
     /// write. Reads only; a state that keeps no ledgers answers none.
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
         Task::ready(Ok(Vec::new()))
+    }
+
+    /// The keys of every record of `kind` the remote held at the last fetch, in ref order. A
+    /// record written only on this machine is not listed. A state that keeps no such records
+    /// answers none.
+    fn list(&self, _kind: RecordKind) -> Task<Result<Vec<RecordKey>>> {
+        Task::ready(Ok(Vec::new()))
+    }
+
+    /// Like [`SharedState::swap`], but may also delete another engine's lane record: only a
+    /// GitHub-hosted engine's (id starting with `hosted-`), and only together with a rewrite of
+    /// the task record that lane record names, all in one atomic change. A state that allows no
+    /// such writes refuses with `StateError::Denied`.
+    fn cede(&self, _writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        Task::ready(Err(StateError::Denied(
+            "this shared state cedes no lanes".to_string(),
+        )))
     }
 }
 

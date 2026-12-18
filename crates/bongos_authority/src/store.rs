@@ -22,7 +22,7 @@ use bongos_project_repo::{
     RefSwap, RetryWaiter, SharedState, StateError, Swapped, Versioned,
 };
 use bongos_project_repo_model::authority::{
-    EngineId, RecordKey, RetryPolicy, STATE_SCHEMA, UnixSeconds, refs,
+    EngineId, RecordKey, RecordKind, RetryPolicy, STATE_SCHEMA, UnixSeconds, refs,
 };
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
@@ -227,7 +227,21 @@ impl SharedState for RemoteStore {
         let inner = self.inner.clone();
         self.inner
             .executor
-            .spawn(async move { inner.swap(writes).await })
+            .spawn(async move { inner.write(writes, false).await })
+    }
+
+    fn list(&self, kind: RecordKind) -> Task<Result<Vec<RecordKey>>> {
+        let inner = self.inner.clone();
+        self.inner
+            .executor
+            .spawn(async move { inner.list(kind).await.map_err(anyhow::Error::from) })
+    }
+
+    fn cede(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        let inner = self.inner.clone();
+        self.inner
+            .executor
+            .spawn(async move { inner.write(writes, true).await })
     }
 
     fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>> {
@@ -258,17 +272,26 @@ impl Inner {
                 PushFailure::Other(text) => StateError::RemoteUnreachable(text),
                 failure => remote_error(failure),
             })?;
-        Ok(listed
-            .into_iter()
-            .map(|(name, oid)| {
-                let name = if name.starts_with(refs::PREFIX) {
-                    name
-                } else {
-                    format!("{}{name}", refs::PREFIX)
-                };
-                (name, oid)
-            })
-            .collect())
+        Ok(remote_refs(listed))
+    }
+
+    /// The keys of `kind` among the copies the last fetch mirrored, in ref order. Reads only
+    /// the local mirror, which a fetch prunes, so a record deleted on the remote is gone after
+    /// the next fetch and a ref written only locally is never listed.
+    async fn list(&self, kind: RecordKind) -> Result<Vec<RecordKey>, StateError> {
+        let listed = self
+            .config
+            .git
+            .mirrored_bongos_refs(self.directory())
+            .await
+            .map_err(|error| StateError::RemoteUnreachable(error.to_string()))?;
+        let mut keys: Vec<RecordKey> = remote_refs(listed)
+            .into_keys()
+            .filter_map(|name| RecordKey::parse_ref(&name))
+            .filter(|key| kind.includes(key))
+            .collect();
+        keys.sort_by_key(|key| key.ref_name());
+        Ok(keys)
     }
 
     /// The records of `commits`, upgraded to this schema; `None` for one without a readable
@@ -417,6 +440,75 @@ impl Inner {
         }
     }
 
+    /// Whether a cede may write `key`, a record of another engine: only a delete, at a version
+    /// read, of a lane record of a GitHub-hosted engine.
+    fn check_cedable(&self, key: &RecordKey, write: &RecordWrite) -> Result<(), StateError> {
+        let denied = |why: &str| {
+            Err(StateError::Denied(format!(
+                "this bongos ({}) cannot cede {}: {why}",
+                self.config.engine,
+                key.ref_name()
+            )))
+        };
+        match key {
+            RecordKey::Lane { engine, .. } if engine.is_hosted() => {}
+            _ => return denied("only a lane of a GitHub-hosted engine can be ceded"),
+        }
+        if write.body.is_some() {
+            return denied("a ceded lane is only deleted");
+        }
+        if write.expected.is_none() {
+            return denied("a ceded lane is deleted at the version read");
+        }
+        Ok(())
+    }
+
+    /// Checks that each ceded lane write of `writes` (at `ceded`) still names the lane's current
+    /// version on `remote`, and that the same change rewrites the task the lane record holds,
+    /// at a version read.
+    async fn check_cede(
+        &self,
+        writes: &[RecordWrite],
+        ceded: &[usize],
+        remote: &RemoteRefs,
+    ) -> Result<(), StateError> {
+        for &index in ceded {
+            let write = &writes[index];
+            let reference = write.key.ref_name();
+            let Some(current) = remote.get(&reference) else {
+                return Err(StateError::Contention { attempts: 1 });
+            };
+            if write.expected.as_ref() != Some(current) {
+                return Err(StateError::Contention { attempts: 1 });
+            }
+            let record = self
+                .load(std::slice::from_ref(current))
+                .await?
+                .into_iter()
+                .next()
+                .flatten()
+                .filter(|record| record.handoff == self.config.handoff);
+            let task = record
+                .and_then(|record| record.body.parse::<toml::Table>().ok())
+                .and_then(|table| table.get("task")?.as_str().map(str::to_string))
+                .ok_or_else(|| {
+                    StateError::Denied(format!(
+                        "{reference} cannot be ceded: its record names no task"
+                    ))
+                })?;
+            let task_key = RecordKey::Task(task.clone());
+            let rewritten = writes.iter().any(|write| {
+                write.key == task_key && write.body.is_some() && write.expected.is_some()
+            });
+            if !rewritten {
+                return Err(StateError::Denied(format!(
+                    "{reference} can only be ceded with a rewrite of task {task}, which it holds, in the same change"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn message(&self, key: &RecordKey, expected: Option<&str>) -> String {
         format!(
             "bongos state {}\n\nengine: {}\nhandoff: {}\nreplaces: {}\n",
@@ -503,16 +595,25 @@ impl Inner {
         }
     }
 
-    async fn swap(&self, writes: Vec<RecordWrite>) -> Result<Swapped, StateError> {
-        if writes.is_empty() {
+    /// Writes `writes` as one atomic push. Only a cede (`cede`) may delete a lane record of
+    /// another engine, and only as [`Inner::check_cedable`] and [`Inner::check_cede`] allow.
+    async fn write(&self, writes: Vec<RecordWrite>, cede: bool) -> Result<Swapped, StateError> {
+        if writes.is_empty() && !cede {
             return Ok(Swapped::default());
         }
         let mut seen = HashSet::new();
-        for write in &writes {
+        let mut ceded = Vec::new();
+        for (index, write) in writes.iter().enumerate() {
             let key = write.key.clone().validated().map_err(|error| {
                 StateError::Denied(format!("not a record of the shared state: {error}"))
             })?;
-            self.check_owner(&key)?;
+            if let Err(error) = self.check_owner(&key) {
+                if !cede {
+                    return Err(error);
+                }
+                self.check_cedable(&key, write)?;
+                ceded.push(index);
+            }
             if !seen.insert(key.ref_name()) {
                 return Err(StateError::Denied(format!(
                     "one change writes {} twice",
@@ -520,8 +621,16 @@ impl Inner {
                 )));
             }
         }
+        if cede && ceded.is_empty() {
+            return Err(StateError::Denied(
+                "the change cedes no lane of a GitHub-hosted engine".to_string(),
+            ));
+        }
         let remote = self.fetch().await?;
         let meta = self.meta(&remote).await?;
+        if cede {
+            self.check_cede(&writes, &ceded, &remote).await?;
+        }
         let present: Vec<(usize, String)> = writes
             .iter()
             .enumerate()
@@ -653,6 +762,21 @@ impl Inner {
             .map(|record| record.body)
             .collect())
     }
+}
+
+/// The fetched copies of `listed` by their full ref name under `refs/bongos/`.
+fn remote_refs(listed: Vec<(String, String)>) -> RemoteRefs {
+    listed
+        .into_iter()
+        .map(|(name, oid)| {
+            let name = if name.starts_with(refs::PREFIX) {
+                name
+            } else {
+                format!("{}{name}", refs::PREFIX)
+            };
+            (name, oid)
+        })
+        .collect()
 }
 
 fn validated(keys: Vec<RecordKey>) -> Result<Vec<RecordKey>, StateError> {

@@ -110,6 +110,10 @@ fn every_ref_round_trips_and_has_the_documented_layout() {
         ),
         (RecordKey::Handoff(3), "refs/bongos/state/v1/handoff/3"),
         (RecordKey::Lock("main".into()), "refs/bongos/locks/main"),
+        (
+            RecordKey::Hosted("pass".into()),
+            "refs/bongos/state/v1/hosted/pass",
+        ),
     ];
     for (key, name) in keys {
         assert_eq!(key.ref_name(), name);
@@ -133,6 +137,10 @@ fn refs_outside_the_layout_do_not_parse() {
         "refs/bongos/state/v1/lane/e1",
         "refs/bongos/state/v1/unknown/x",
         "refs/bongos/locks/a/b",
+        "refs/bongos/state/v1/hosted/",
+        "refs/bongos/state/v1/hosted/a/b",
+        "refs/bongos/state/v1/hosted/..",
+        "refs/bongos/state/v1/hosted/-x",
         "refs/heads/main",
     ] {
         assert_eq!(RecordKey::parse_ref(name), None, "{name}");
@@ -147,6 +155,10 @@ fn bad_segments_are_rejected() {
         assert!(validate_segment(bad).is_err(), "{bad:?}");
         assert!(RecordKey::Task(bad.into()).validated().is_err(), "{bad:?}");
         assert!(RecordKey::Lock(bad.into()).validated().is_err(), "{bad:?}");
+        assert!(
+            RecordKey::Hosted(bad.into()).validated().is_err(),
+            "{bad:?}"
+        );
         assert!(EngineId::new(bad).is_err(), "{bad:?}");
         let lane = RecordKey::Lane {
             engine: engine("e"),
@@ -472,4 +484,23 @@ fn this_machine_only_is_worded_once_and_only_under_a_remote_authority() {
     assert_eq!(THIS_MACHINE_ONLY, "this machine only");
     assert_eq!(machine_only_note(true, false), None);
     assert_eq!(machine_only_note(false, true), None);
+}
+
+#[test]
+fn hosted_keys_round_trip() {
+    for name in [
+        "pass",
+        "verify",
+        "pause",
+        "cancel-50185135354",
+        "firing-a1b2",
+    ] {
+        let key = RecordKey::Hosted(name.into()).validated().unwrap();
+        let reference = key.ref_name();
+        assert_eq!(reference, format!("refs/bongos/state/v1/hosted/{name}"));
+        assert!(reference.starts_with(&RecordKind::Hosted.ref_prefix()));
+        assert!(RecordKind::Hosted.includes(&key));
+        assert_eq!(RecordKey::parse_ref(&reference), Some(key));
+    }
+    assert!(!RecordKind::Hosted.includes(&RecordKey::Task("pass".into())));
 }
