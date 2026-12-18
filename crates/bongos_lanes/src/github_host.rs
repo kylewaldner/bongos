@@ -26,8 +26,9 @@ use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_profile_model::{Profile, parse_profile};
 use bongos_project_repo::{
-    GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
+    DefinitionFolders, GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
 };
+use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::project_repos::OpenProjectRepos;
@@ -54,6 +55,29 @@ pub fn register(cx: &mut App) {
     let handler: HostHandler = Rc::new(|payload, peer, cx| handle(payload, peer, cx));
     HostCommands::register(GITHUB_NAMESPACE, handler, cx);
     ReadModes::register_async(GITHUB_NAMESPACE, github_mode, cx);
+    DefinitionFolders::register(HOSTED_FOLDER, validate_hosted_folder, cx);
+}
+
+/// The folder of `definitions/` that holds the hosted settings.
+const HOSTED_FOLDER: &str = "github";
+
+/// The problems of one file of the `github` folder (`path` relative to `definitions/`): the
+/// hosted settings must parse and validate, each problem with its line. Other files are not read.
+fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<Problem> {
+    let shown = path.to_string_lossy().replace('\\', "/");
+    if shown != HOSTED_FILE {
+        return Vec::new();
+    }
+    match HostedSettings::parse(text) {
+        Ok(_) => Vec::new(),
+        Err(diagnostics) => diagnostics
+            .iter()
+            .map(|diagnostic| Problem {
+                path: shown.clone(),
+                reason: format!("line {}: {}", diagnostic.line, diagnostic.message),
+            })
+            .collect(),
+    }
 }
 
 fn is_enabled(cx: &App) -> bool {
@@ -73,10 +97,15 @@ async fn in_transaction(repo: &ProjectRepo) -> bool {
     let Ok(commit) = repo.shown_commit().await.map(|shown| shown.0) else {
         return true;
     };
-    match file_at(repo, &commit, PROJECT_FILE).await {
+    match file_at(repo, &commit, &project_file_path()).await {
         Ok(Some(text)) => local_in_project_file(&text),
         _ => true,
     }
+}
+
+/// The project file's path in the repository.
+fn project_file_path() -> String {
+    format!("{DEFINITIONS_DIR}/{PROJECT_FILE}")
 }
 
 /// Whether the text of a project file names local authority; text that cannot be read counts as
@@ -87,7 +116,19 @@ fn local_in_project_file(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::local_in_project_file;
+    use super::{local_in_project_file, validate_hosted_folder};
+
+    #[test]
+    fn the_hosted_settings_file_is_validated_with_its_lines() {
+        let path = std::path::Path::new("github/github.toml");
+        assert!(validate_hosted_folder(path, "schema = 1\n").is_empty());
+        let problems = validate_hosted_folder(path, "schema = 1\nfrobnicate = 2\n");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, "github/github.toml");
+        assert!(problems[0].reason.starts_with("line 2: "), "{problems:?}");
+        let other = std::path::Path::new("github/notes.md");
+        assert!(validate_hosted_folder(other, "anything").is_empty());
+    }
 
     #[test]
     fn a_github_authority_table_is_not_local() {
@@ -487,9 +528,10 @@ async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
         })?,
         None => HostedSettings::default(),
     };
-    let project_text = file_at(repo, &commit, PROJECT_FILE)
+    let project_path = project_file_path();
+    let project_text = file_at(repo, &commit, &project_path)
         .await?
-        .with_context(|| format!("{PROJECT_FILE} is not in the project"))?;
+        .with_context(|| format!("{project_path} is not in the project"))?;
     let project: ProjectFile =
         toml::from_str(&project_text).with_context(|| format!("reading {PROJECT_FILE}"))?;
     let lanes_path = format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}");
