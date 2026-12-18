@@ -295,3 +295,34 @@ fn repository_slugs_come_from_clone_urls() {
     );
     assert_eq!(slug("app"), None);
 }
+
+#[test]
+fn an_owner_the_forge_calls_a_person_makes_a_secret_missing() {
+    let plan = private_plan();
+    let forge = healthy("public", &["PROJECT_TOKEN"]);
+    forge.default_owner_is_user(Ok(true));
+    let list = with_presence_options(&plan, forge.as_ref(), &options());
+    assert_eq!(
+        find(&list, Kind::Token, "APP_TOKEN").presence,
+        Presence::Missing
+    );
+    // Asked once per owner, however many secrets it misses.
+    let asked = forge
+        .calls()
+        .iter()
+        .filter(|call| call.method == "owner_is_user")
+        .count();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn an_organization_or_an_unanswered_owner_keeps_a_secret_unknown() {
+    let plan = private_plan();
+    for answer in [Ok(false), Err(bongos_forge::ForgeError::Offline)] {
+        let forge = healthy("public", &["PROJECT_TOKEN"]);
+        forge.default_owner_is_user(answer);
+        let list = with_presence_options(&plan, forge.as_ref(), &options());
+        let app = find(&list, Kind::Token, "APP_TOKEN");
+        assert!(reason(app).contains("organization level"), "{app:?}");
+    }
+}

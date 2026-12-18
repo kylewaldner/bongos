@@ -18,18 +18,23 @@ use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{HostCommands, HostHandler, ReadExit, ReadModes};
-use bongos_forge::{CallOptions, GhForge};
+use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
 use bongos_hosted::checkouts::{self, Repository};
+use bongos_hosted::dispatch::{
+    EmptySeams, PassOptions, PassStore, PassWrite, Records, Stored, run_pass,
+};
 use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded, Refusal, answer};
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::dispatch::WorkItem;
+use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_profile_model::{Profile, parse_profile};
 use bongos_project_repo::{
     DefinitionFolders, GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
 };
 use bongos_project_repo_model::Problem;
-use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL};
+use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, RecordKey, RecordKind};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::ProjectFile;
@@ -315,6 +320,260 @@ fn give_back(repo: ProjectRepo, kind: String, cx: &mut App) -> Task<Result<Value
     })
 }
 
+/// The shared state of the remote authority as the dispatcher pass uses it. Each call blocks the
+/// pass's own thread on the store's task.
+struct PassState {
+    state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+}
+
+impl PassStore for PassState {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        let fresh = smol::block_on(self.state.read_fresh(keys)).map_err(|e| format!("{e:#}"))?;
+        Ok(fresh
+            .records
+            .into_iter()
+            .map(|(key, record)| {
+                (
+                    key,
+                    Stored {
+                        version: record.version,
+                        body: record.body,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        let keys =
+            smol::block_on(self.state.list(RecordKind::Hosted)).map_err(|e| format!("{e:#}"))?;
+        Ok(keys
+            .into_iter()
+            .filter_map(|key| match key {
+                RecordKey::Hosted(name) => Some(name),
+                _ => None,
+            })
+            .collect())
+    }
+
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        let writes = writes
+            .into_iter()
+            .map(|write| bongos_project_repo::RecordWrite {
+                key: write.key,
+                expected: write.expected,
+                body: Some(write.body),
+            })
+            .collect();
+        smol::block_on(self.state.swap(writes))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// The token of the dispatcher's provider calls: the actions token the workflow passes, else the
+/// job's own token; with neither, `gh`'s own sign-in.
+fn actions_call() -> CallOptions {
+    [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .map(|token| CallOptions::with_token(bongos_forge::Token::new(token)))
+        .unwrap_or_default()
+}
+
+/// The repository the workflows run in: the provider's own variable in a workflow run, else the
+/// declared workflow host, else the project's `origin`.
+fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
+    if let Some(slug) = std::env::var("GITHUB_REPOSITORY")
+        .ok()
+        .and_then(|slug| RepoRef::parse(&slug))
+    {
+        return Some(slug);
+    }
+    if let Some(host) = &loaded.hosted.workflow_host {
+        let url = loaded
+            .plan
+            .repositories
+            .iter()
+            .find(|repository| &repository.name == host)
+            .map(|repository| repository.url.clone());
+        return url.as_deref().and_then(repo_ref_of_url);
+    }
+    loaded.options.project_repository.clone()
+}
+
+/// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
+/// and every released record kept halted is claimed elsewhere, and the pick prefers as a job of
+/// the kind would.
+fn hosted_explain(
+    lanes: crate::read_modes::Loaded,
+    state: bongos_lanes_model::LanesState,
+    kinds: Vec<String>,
+    switches: bongos_hosted_model::Switches,
+) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> + Send + 'static {
+    use bongos_lanes_model::{HostedPick, OwnerState, PickOutcome, TaskId, WaitReason, explain};
+    move |records| {
+        let mut claimed = BTreeMap::new();
+        let mut holders = BTreeMap::new();
+        for (key, stored) in records {
+            let RecordKey::Task(id) = key else {
+                continue;
+            };
+            let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(&stored.body) else {
+                continue;
+            };
+            let task = TaskId::new(id.clone());
+            if let Some(lane) = &claim.lane {
+                let engine = claim
+                    .engine
+                    .as_ref()
+                    .map_or("an engine", |engine| engine.as_str())
+                    .to_string();
+                holders.insert(task.clone(), engine.clone());
+                claimed.insert(
+                    task,
+                    WaitReason::Held {
+                        reason: format!("{id} is claimed by {lane} on {engine}"),
+                    },
+                );
+            } else if claim.state == Some(OwnerState::Halted) {
+                claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
+            }
+        }
+        // Enough lanes of the kind that every task it would take is counted.
+        let lanes_of_kind = u32::try_from(lanes.graph.walk().count())
+            .unwrap_or(u32::MAX)
+            .max(1);
+        kinds
+            .iter()
+            .map(|kind| {
+                let counts = lanes
+                    .table
+                    .kinds
+                    .iter()
+                    .map(|declared| {
+                        let count = if &declared.name == kind {
+                            lanes_of_kind
+                        } else {
+                            0
+                        };
+                        (declared.name.clone(), count)
+                    })
+                    .collect();
+                let mut options = crate::dispatcher::pick_options_with(
+                    None,
+                    &state,
+                    &lanes.graph,
+                    &lanes.table,
+                    counts,
+                    None,
+                    lanes.options.stamp.clone(),
+                );
+                options.claimed_elsewhere = claimed.clone();
+                options.hosted = Some(HostedPick {
+                    two_lanes: switches.two_lanes,
+                    stacking: switches.stacking,
+                    holders: holders.clone(),
+                });
+                let dry = explain(&lanes.graph, &state, &lanes.table, &options);
+                let items = dry
+                    .per_lane
+                    .iter()
+                    .filter(|(lane, outcome)| {
+                        &lane.kind == kind && matches!(outcome, PickOutcome::Assign(_))
+                    })
+                    .map(|_| WorkItem::default())
+                    .collect();
+                (kind.clone(), items)
+            })
+            .collect()
+    }
+}
+
+/// `github dispatch [--report]`: one dispatcher pass. It sets the engine-only secrets from the
+/// hosted settings first (as `github prepare` does), since a dispatcher runs no prepare.
+fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let read = repo
+        .state()
+        .ok_or_else(|| anyhow!("the project's state is not open"))
+        .and_then(|state| state.read(crate::read_modes::read_pick_state));
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            bail!(AUTHORITY_REFUSAL);
+        };
+        // A host that just started writes nothing until its first refresh reached the remote.
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+        }
+        let project = repo.location().id.clone();
+        let settings = hosted_settings_shown(&repo).await;
+        cx.update(|cx| {
+            hosted_settings_read(&project, settings, cx);
+            watch_hosted_settings(&repo, cx);
+        });
+        let loaded = load(&repo, true).await?;
+        let lanes = crate::read_modes::load(repo.location(), usize::MAX).await?;
+        let read = read?;
+        let forge = GhForge::new();
+        let call = actions_call();
+        let slug = workflow_repository(&loaded)
+            .context("the repository the workflows run in is not known (GITHUB_REPOSITORY)")?;
+        let kinds: Vec<String> = loaded
+            .plan
+            .kinds
+            .iter()
+            .map(|kind| kind.name.clone())
+            .collect();
+        let task_ids = lanes.graph.walk().map(|task| task.id.0.clone()).collect();
+        let explain = hosted_explain(lanes, read.state, kinds.clone(), loaded.hosted.switches);
+        let options = PassOptions {
+            engine: remote.engine.as_str().to_string(),
+            report_only,
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+            settings: loaded.hosted.clone(),
+            kinds,
+            task_ids,
+            repo: slug,
+            git_ref: String::new(),
+            call,
+        };
+        let state = PassState {
+            state: remote.state.clone(),
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let mut options = options;
+            let git_ref = match std::env::var(DEFAULT_BRANCH_ENV) {
+                Ok(branch) if !branch.is_empty() => Ok(branch),
+                _ => forge
+                    .repo_view(&options.call, &options.repo)
+                    .map(|info| info.default_branch)
+                    .map_err(|error| format!("reading {}: {error}", options.repo)),
+            };
+            let result = git_ref.and_then(|git_ref| {
+                options.git_ref = git_ref;
+                run_pass(&state, &forge, &mut EmptySeams, &explain, &options)
+                    .map_err(|error| error.to_string())
+            });
+            tx.send(result).ok();
+        });
+        let report = rx
+            .await
+            .map_err(|_| anyhow!("the dispatcher pass ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        Ok(json!({ "message": report.text() }))
+    })
+}
+
 fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
     let started = (|| {
         if !is_enabled(cx) {
@@ -344,6 +603,10 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
     match verb.as_str() {
         "prepare" => return prepare(repo, cx),
         "preflight" => return preflight(repo, cx),
+        "dispatch" => {
+            let report_only = payload["report"].as_bool().unwrap_or(false);
+            return dispatch(repo, report_only, cx);
+        }
         "give-back" => {
             let Some(kind) = payload["kind"].as_str().map(str::to_string) else {
                 return Task::ready(Err(anyhow!("github give-back names no lane kind")));

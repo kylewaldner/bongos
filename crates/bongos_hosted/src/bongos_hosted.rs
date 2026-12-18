@@ -4,16 +4,20 @@
 //! - [`checkouts`]: clones (or fetches) the code repositories a project declares, with a git
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
+//! - [`dispatch`]: the dispatcher pass of `github dispatch`, which starts hosted lane jobs.
 //! - [`github_words`]: the answers of the `github` command line word.
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
 
 pub mod checkouts;
+pub mod dispatch;
 pub mod github_words;
 pub mod job;
 pub mod requirements;
 
 #[cfg(test)]
 mod checkouts_tests;
+#[cfg(test)]
+mod dispatch_tests;
 #[cfg(test)]
 mod github_words_tests;
 #[cfg(test)]

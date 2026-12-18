@@ -58,6 +58,7 @@ struct Inner {
     secret_names: Script<Vec<String>>,
     environment_put: Script<()>,
     repo_view: Script<RepoInfo>,
+    owner_is_user: Script<bool>,
     file_view: Script<FileContent>,
 }
 
@@ -129,6 +130,12 @@ scripting!(
         ()
     ),
     (repo_view, push_repo_view, default_repo_view, RepoInfo),
+    (
+        owner_is_user,
+        push_owner_is_user,
+        default_owner_is_user,
+        bool
+    ),
     (file_view, push_file_view, default_file_view, FileContent),
 );
 
@@ -366,6 +373,16 @@ impl Forge for FakeForge {
 
     fn repo_view(&self, opts: &CallOptions, repo: &RepoRef) -> Result<RepoInfo, ForgeError> {
         answer!(self, opts, repo_view, "repo_view", v([repo.to_string()]))
+    }
+
+    fn owner_is_user(&self, opts: &CallOptions, owner: &str) -> Result<bool, ForgeError> {
+        answer!(
+            self,
+            opts,
+            owner_is_user,
+            "owner_is_user",
+            v([owner.to_string()])
+        )
     }
 
     fn file_view(

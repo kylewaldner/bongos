@@ -115,6 +115,9 @@ pub struct RunInfo {
     pub url: String,
     /// The provider's timestamp text, for example `2026-12-17T10:00:00Z`.
     pub created_at: String,
+    /// The run's name as listed (a generated lane workflow names it `bongos <kind>-<slot>`).
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
