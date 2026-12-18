@@ -288,7 +288,10 @@ async fn with_the_setting_off_nothing_is_snapshot_or_pushed(cx: &mut TestAppCont
     assert!(harness.host.given_back.borrow().is_empty());
     assert_eq!(repo.origin_tip("refs/heads/t1"), None);
     assert_eq!(repo.snapshot(), None);
-    assert!(task_claim(&remote, "a").is_none(), "released as before");
+    // Released as before; the finished task's record stays, marked done and owned by nobody.
+    let released = task_claim(&remote, "a").expect("the done record stays");
+    assert_eq!(released.owner(), None, "released as before");
+    assert_eq!(released.state, Some(bongos_lanes_model::OwnerState::Done));
 }
 
 #[gpui::test]

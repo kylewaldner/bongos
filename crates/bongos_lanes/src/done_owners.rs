@@ -131,7 +131,7 @@ impl Dispatcher {
         self.release_unheld(&state, cx);
         let trees = LaneTaskTrees::global(cx);
         let graph = if !seen.is_empty() || trees.is_some() {
-            self.parts().host.graph(cx)
+            self.graph(cx)
         } else {
             None
         };
