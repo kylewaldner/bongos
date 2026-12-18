@@ -863,7 +863,11 @@ fn a_transient_failure_of_the_host_default_branch_read_is_reported() {
     let report = apply_to(&world, &proposal);
     assert_eq!(
         failed_steps(&report),
-        ["read the default branch of the host"]
+        [
+            "read the default branch of the host",
+            "disable bongos-dispatch.yml",
+            "disable bongos-timer.yml"
+        ]
     );
     assert_eq!(world.count("land"), 0);
     let rerun = apply_to(&world, &proposal);
