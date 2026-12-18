@@ -2911,6 +2911,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_confine",
+ "bongos_forge",
+ "bongos_hosted_model",
  "bongos_workflow_model",
  "smol",
  "tempfile",
@@ -2926,6 +2928,7 @@ dependencies = [
  "bongos_project_repo_model",
  "bongos_work_model",
  "serde",
+ "serde_json",
  "toml 0.8.23",
  "toml_edit 0.22.27",
 ]
