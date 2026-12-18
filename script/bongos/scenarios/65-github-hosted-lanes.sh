@@ -39,10 +39,19 @@
 #      of class job-time-limit with one attempt, and the code remote holds the task's work (its
 #      branch or its work-in-progress ref). `github finish` run after it, with no host running,
 #      changes nothing and exits 0.
+#   5. dead job continued: with health_actions on, job_minutes 60 and push_interval_minutes 1, a
+#      `github job` (run 6510) on a fresh runner (a home of its own) takes the slow task over, adds a
+#      line to its note and pushes a work-in-progress snapshot of its fresh run worktree; then it dies
+#      (every process of the job is killed), leaving its claim held. The fake `gh` says run 6510
+#      completed. `github dispatch` gives the claim back: its output names it, the task's record is
+#      released with a runner-lost note and is not halted, the lane ref is gone and hosted/pass names
+#      the give-back. The next `github job` (run 6511, another fresh runner) takes the task, its run
+#      starts at the dead job's snapshot, and the fake job, now let finish, adds its line and merges:
+#      the task branch on the code remote holds the dead job's note with one more line.
 # The stages that follow are not built yet; the scenario prints one `stage-pending <name> (step N)`
 # line for each and returns 0 after the passing stages. Each later step that passes a stage adds it
 # above and removes its line:
-#   cancel (19), dead job continued (22), trigger job (24),
+#   cancel (19), trigger job (24),
 #   merged (27), publish, flag, keys and gate not asked (39).
 # The scenario leaves the app quit and restores settings.json.
 
@@ -77,6 +86,8 @@ CODE="$RUN/code-65/demo"
 CODE_URL="https://example.invalid/bongos/demo.git"
 CHECKOUT="$RUN/checkout-65"
 NOTE="$HOME_ONE/note.txt"
+# Once this file exists, the fake job of a slow task finishes.
+FINISH_SLOW="$RUN/finish-65-slow"
 GIT_ID=(-c user.name=bongos -c user.email=bongos@example.invalid)
 HEADLESS="$(dirname "$BONGOS_BIN")/bongos-headless"
 ENGINE_ID=hosted-build-1
@@ -282,18 +293,22 @@ import time
 
 with open(os.environ["BONGOS_STATE"]) as state_file:
     goal = json.load(state_file)["inputs"].get("goal", "")
-# Some work in the run's tree: a run whose end state equals its start fails as no progress.
-with open("note.txt", "w") as note:
-    note.write(goal + "\n")
+# Some work in the run's tree: a run whose end state equals its start fails as no progress. A run
+# that continues earlier work (the note is in its tree) adds a line to it.
+existed = os.path.exists("note.txt")
+with open("note.txt", "a" if existed else "w") as note:
+    note.write(("continued" if existed else goal) + "\n")
 for args in (["add", "note.txt"], ["-c", "user.name=bongos", "-c", "user.email=bongos@example.invalid",
                                    "commit", "-qm", goal]):
     subprocess.run(["git"] + args, capture_output=True)
-# A slow task's job never ends on its own: the job's deadline ends it.
-if goal.startswith("Slow"):
+# A slow task's job never ends on its own (its deadline or its death ends it) until the scenario
+# lets it finish.
+if goal.startswith("Slow") and not os.path.exists("@FINISH_SLOW@"):
     time.sleep(900)
 with open(os.environ["BONGOS_RESULT"], "w") as out:
     json.dump({"result": "ok"}, out)
 PY
+  sed -i "s|@FINISH_SLOW@|$FINISH_SLOW|" "$SEED/definitions/workflows/fake-job/job.py"
   git -C "$SEED" add -A
   git -C "$SEED" "${GIT_ID[@]}" commit -qm "the hosted demo project"
   mkdir -p "$(dirname "$BARE")"
@@ -385,8 +400,16 @@ import base64, hashlib, json, os, sys, urllib.parse
 args = sys.argv[1:]
 with open(os.environ["FAKE_GH_LOG"], "a") as log:
     log.write(" ".join(args) + "\n")
+runs = os.environ["FAKE_GH_LOG"] + ".runs"
 if args[:2] == ["run", "list"]:
     print("[]")
+elif args[:1] == ["api"] and len(args) > 1 and "/actions/runs/" in args[1]:
+    # A run the scenario wrote down is answered as written; any other is not found.
+    run_file = os.path.join(runs, args[1].rsplit("/", 1)[-1] + ".json")
+    if not os.path.exists(run_file):
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        sys.exit(1)
+    print(open(run_file).read())
 elif args[:2] == ["workflow", "run"]:
     pass
 elif args[:1] == ["api"] and len(args) > 1 and "/contents/" in args[1]:
@@ -686,9 +709,170 @@ poll 120 "the finish step's engine host to exit" slow_hosts_gone || fail "the fi
 say "smoke: the slow job gave its task back at its deadline ($NOTE_NOW); github finish after it changed nothing"
 
 # ---------------------------------------------------------------------------------------------
+step "dead job continued: a dead job is given back and the next job continues from pushed work"
+DEAD_CHECKOUT="$RUN/checkout-65-dead"
+# Each job of this stage runs on a fresh runner: a home of its own, as the runner's first.
+HOME_DEAD=/tmp/h3
+HOME_NEXT=/tmp/h4
+for home in "$HOME_DEAD" "$HOME_NEXT"; do
+  mkdir -p "$RUN/home${home#/tmp/h}-65"
+  ln -sfn "$RUN/home${home#/tmp/h}-65" "$home"
+  cp "$HOME_TWO/.gitconfig" "$home/.gitconfig"
+done
+NEXT_CHECKOUT="$RUN/checkout-65-next"
+DEAD_OUT="$RUN/job-65-dead.out"
+NEXT_OUT="$RUN/job-65-next.out"
+NEXT_ERR="$RUN/job-65-next.err"
+LANE_REF="refs/bongos/state/v1/lane/$ENGINE_ID/build-1"
+WIP_REF="refs/bongos/wip/$SLOW_ID"
+# Health actions on, a job long enough not to reach its deadline, and a snapshot every minute.
+EDIT_DEAD="$RUN/edit-65-dead"
+git clone -q "$BARE" "$EDIT_DEAD"
+python3 -I - "$EDIT_DEAD/definitions/github/github.toml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace("job_minutes = 21\n", "job_minutes = 60\npush_interval_minutes = 1\n", 1)
+text = text.replace("[switches]\n", "[switches]\nhealth_actions = true\n", 1)
+open(path, "w").write(text)
+PY
+grep -qx 'health_actions = true' "$EDIT_DEAD/definitions/github/github.toml" && grep -qx 'push_interval_minutes = 1' "$EDIT_DEAD/definitions/github/github.toml" ||
+  fail "the health edit did not apply: $(cat "$EDIT_DEAD/definitions/github/github.toml")"
+git -C "$EDIT_DEAD" add definitions/github/github.toml
+git -C "$EDIT_DEAD" "${GIT_ID[@]}" commit -qm "health actions on and a snapshot every minute"
+git -C "$EDIT_DEAD" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
+# The pid of every process of a job: the command line's, its engine host's (named by the checkout)
+# and all their descendants.
+job_tree() {
+  local real=$1 root=$2 pid queue child
+  queue="$root"
+  for pid in $(pgrep -f -- '--engine-host' || true); do
+    tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$real" && queue="$queue $pid"
+  done
+  while [ -n "$queue" ]; do
+    set -- $queue
+    pid=$1
+    shift
+    queue="$*"
+    echo "$pid"
+    for child in $(pgrep -P "$pid" || true); do queue="$queue $child"; done
+  done
+}
+hosts_of_gone() {
+  local pid
+  for pid in $(pgrep -f -- '--engine-host' || true); do
+    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$1"; then
+      return 1
+    fi
+  done
+  return 0
+}
+# The run id the slow task's claim names, empty when nobody owns it.
+claim_run() {
+  git -C "$BARE" show "refs/bongos/state/v1/task/$SLOW_ID:record.toml" 2>/dev/null | python3 -I -c '
+import sys, tomllib
+body = tomllib.loads(sys.stdin.read()).get("body", "")
+record = tomllib.loads(body) if isinstance(body, str) else body
+print(((record.get("run") or {}).get("run_id", "")) if record.get("lane") else "")
+'
+}
+wip_now() { git -C "$CODE_BARE" rev-parse -q --verify "$WIP_REF" 2>/dev/null || true; }
+WIP_BEFORE=$(wip_now)
+git clone -q "$BARE" "$DEAD_CHECKOUT"
+DEAD_REAL=$(cd "$DEAD_CHECKOUT" && pwd -P)
+env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_DEAD" \
+  BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
+  BONGOS_HOSTED_RUN_ID=6510 BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL=https://example.invalid/runs/6510 \
+  DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
+  timeout 420 "$HEADLESS" github job --project "$DEAD_CHECKOUT" --kind build >"$DEAD_OUT" 2>&1 </dev/null &
+DEAD_PID=$!
+dead_running() { kill -0 "$DEAD_PID" 2>/dev/null; }
+dead_claimed() {
+  [ "$(task_owner "$SLOW_ID")" = "$ENGINE_ID" ] && [ "$(claim_run)" = 6510 ] && return 0
+  dead_running || fail "the dead job exited before it claimed the slow task: $(cat "$DEAD_OUT")"
+  return 1
+}
+poll 180 "run 6510 to take the slow task over" dead_claimed || fail "run 6510 did not claim the slow task: $(cat "$DEAD_OUT")"
+dead_snapshot() {
+  [ "$(wip_now)" != "$WIP_BEFORE" ] && [ -n "$(wip_now)" ] && return 0
+  dead_running || fail "the dead job exited before its snapshot: $(cat "$DEAD_OUT")"
+  return 1
+}
+poll 240 "run 6510's work-in-progress snapshot on the code remote" dead_snapshot ||
+  fail "run 6510 pushed no snapshot to $WIP_REF: $(cat "$DEAD_OUT")"
+DEAD_NOTE=$(git -C "$CODE_BARE" show "$(wip_now):note.txt" 2>&1) || true
+[ "$(head -n1 <<<"$DEAD_NOTE")" = "$SLOW_GOAL" ] && [ "$(tail -n1 <<<"$DEAD_NOTE")" = continued ] ||
+  fail "run 6510's snapshot does not hold the note it added to: $DEAD_NOTE"
+# The runner dies: every process of the job, at once, with no give-back.
+DEAD_PIDS=$(job_tree "$DEAD_REAL" "$DEAD_PID" | sort -u | tr '\n' ' ')
+kill -KILL $DEAD_PIDS 2>/dev/null || true
+wait "$DEAD_PID" 2>/dev/null || true
+poll 60 "every process of run 6510 to be gone" hosts_of_gone "$DEAD_REAL" || fail "run 6510's engine host survived the kill"
+[ "$(task_owner "$SLOW_ID")" = "$ENGINE_ID" ] || fail "the dead job's claim is gone before any give-back"
+git -C "$BARE" rev-parse -q --verify "$LANE_REF" >/dev/null || fail "the dead job's lane ref is gone before any give-back"
+say "smoke: run 6510 died holding the slow task, its work in $WIP_REF"
+# The provider says run 6510 completed: the dispatcher's health step gives the claim back.
+mkdir -p "$FAKE_GH_LOG.runs"
+cat >"$FAKE_GH_LOG.runs/6510" <<JSON
+{"id": 6510, "status": "completed", "conclusion": "failure", "run_attempt": 1, "path": ".github/workflows/bongos-lane-build.yml",
+ "html_url": "https://example.invalid/runs/6510", "created_at": "$(iso_now)", "display_title": "bongos build-1"}
+JSON
+mv "$FAKE_GH_LOG.runs/6510" "$FAKE_GH_LOG.runs/6510.json"
+: >"$FAKE_GH_LOG"
+DISPATCH_CHECKOUT="$RUN/checkout-65-dispatch-dead"
+git clone -q "$BARE" "$DISPATCH_CHECKOUT"
+DISPATCH_REAL=$(cd "$DISPATCH_CHECKOUT" && pwd -P)
+HEALTH_OUT=$(dispatch_pass 2>&1) || fail "github dispatch failed: $HEALTH_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+grep -qF "gave back: task $SLOW_ID of $ENGINE_ID (run 6510 attempt 1): runner-lost" <<<"$HEALTH_OUT" ||
+  fail "the pass did not give the dead job's claim back: $HEALTH_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+grep -qxF "api repos/$SLUG/actions/runs/6510" "$FAKE_GH_LOG" || fail "the pass did not ask about run 6510: $(cat "$FAKE_GH_LOG")"
+poll 120 "the dispatcher's engine host to exit" dispatch_hosts_gone || fail "the dispatcher's engine host still runs"
+GIVEN=$(slow_note) || fail "the slow task has no record after the give-back"
+case "$GIVEN" in
+  "released runner-lost "*" none") ;;
+  *) fail "the slow task's record is not released with a runner-lost note, unhalted: $GIVEN" ;;
+esac
+! git -C "$BARE" rev-parse -q --verify "$LANE_REF" >/dev/null || fail "the dead job's lane ref survived the give-back"
+PASS_GAVE=$(git -C "$BARE" show refs/bongos/state/v1/hosted/pass:record.toml | python3 -I -c '
+import sys, tomllib
+record = tomllib.loads(tomllib.loads(sys.stdin.read())["body"])
+print("|".join(record.get("gave_back", [])))
+')
+grep -qF "task $SLOW_ID of $ENGINE_ID" <<<"$PASS_GAVE" || fail "hosted/pass does not name the give-back: $PASS_GAVE"
+say "smoke: github dispatch gave the dead job's claim back ($GIVEN): $(tr '\n' '|' <<<"$HEALTH_OUT")"
+# The next job takes the task and continues from the dead job's snapshot.
+git clone -q "$BARE" "$NEXT_CHECKOUT"
+NEXT_REAL=$(cd "$NEXT_CHECKOUT" && pwd -P)
+touch "$FINISH_SLOW"
+env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_NEXT" \
+  BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
+  BONGOS_HOSTED_RUN_ID=6511 BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL=https://example.invalid/runs/6511 \
+  DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
+  timeout 420 "$HEADLESS" github job --project "$NEXT_CHECKOUT" --kind build >"$NEXT_OUT" 2>"$NEXT_ERR" </dev/null &
+NEXT_PID=$!
+next_done() { ! kill -0 "$NEXT_PID" 2>/dev/null; }
+poll 300 "run 6511 to finish the slow task and exit" next_done || fail "run 6511 did not exit: $(cat "$NEXT_OUT")"
+NEXT_CODE=0
+wait "$NEXT_PID" || NEXT_CODE=$?
+[ "$NEXT_CODE" = 0 ] || fail "run 6511 exited $NEXT_CODE: $(cat "$NEXT_OUT") $(cat "$NEXT_ERR")"
+poll 120 "run 6511's engine host to exit" hosts_of_gone "$NEXT_REAL" || fail "run 6511's engine host still runs"
+# The dead job's note, continued: run 6511 started at its snapshot and added one line.
+CONTINUED_NOTE=$(printf '%s\ncontinued' "$DEAD_NOTE")
+continued_branch() {
+  local branch
+  for branch in $(task_branches); do
+    [ "$(git -C "$CODE_BARE" show "$branch:note.txt" 2>/dev/null)" = "$CONTINUED_NOTE" ] && { echo "$branch"; return 0; }
+  done
+  return 1
+}
+CONTINUED=$(continued_branch) || fail "no task branch holds the dead job's work continued by run 6511 (branches: $(task_branches | tr '\n' ' '); $(for branch in $(task_branches); do printf '%s: %s; ' "$branch" "$(git -C "$CODE_BARE" show "$branch:note.txt" 2>/dev/null | tr '\n' '|')"; done)): $(cat "$NEXT_OUT")"
+! grep -qF -e "$SLOW_GOAL" -e "$SLOW_ID" "$NEXT_OUT" "$NEXT_ERR" || fail "run 6511's log holds task text: $(cat "$NEXT_OUT")"
+say "smoke: run 6511 continued the dead job's pushed work; $CONTINUED holds it with one more line"
+
+# ---------------------------------------------------------------------------------------------
 # The stages that are not built yet, each with the step that passes it.
 for pending in "cancel (step 19)" \
-  "dead job continued (step 22)" "trigger job (step 24)" "merged (step 27)" \
+  "trigger job (step 24)" "merged (step 27)" \
   "publish, flag, keys and gate not asked (step 39)"; do
   say "stage-pending $pending"
 done
