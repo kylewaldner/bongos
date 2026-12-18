@@ -56,6 +56,17 @@ struct FakeHost {
     not_ready_starts: u32,
     /// When set, the end give-back runs the real give-back over these seams.
     seams: Option<crate::finish_tests::Fake>,
+    /// How many times the driver asked the host for the live run's progress.
+    progress_calls: u32,
+    /// The progress request fails.
+    progress_fails: bool,
+    /// Whether the cancel record exists (read from the seams' remote when there are seams).
+    cancel_found: bool,
+    /// The cancel record cannot be read.
+    cancel_read_fails: bool,
+    /// How many times the cancel record was read, and when (the fake clock's time).
+    cancel_reads: Vec<Duration>,
+    now: Option<std::rc::Rc<Cell<Duration>>>,
 }
 
 impl FakeHost {
@@ -127,6 +138,28 @@ impl JobHost for FakeHost {
 
     fn cancel_run(&mut self, run: &str) -> Result<String, String> {
         self.answer(&format!("cancel {run}"))
+    }
+
+    fn progress(&mut self, kind: &str) -> Result<String, String> {
+        assert_eq!(kind, "build");
+        self.progress_calls += 1;
+        if self.progress_fails {
+            Err(format!("progress refused for task {TASK_ID}"))
+        } else {
+            Ok("progress written".to_string())
+        }
+    }
+
+    fn cancel_requested(&mut self) -> Result<bool, String> {
+        self.cancel_reads
+            .push(self.now.as_ref().map_or(Duration::ZERO, |now| now.get()));
+        if self.cancel_read_fails {
+            return Err("the remote cannot be reached".to_string());
+        }
+        Ok(self
+            .seams
+            .as_ref()
+            .map_or(self.cancel_found, |seams| seams.cancel_record))
     }
 
     fn prepare(&mut self) -> Result<String, String> {
@@ -706,4 +739,131 @@ fn job_names_its_firing_on_the_first_log_line() {
     assert_eq!(log[0], "github job: kind build, firing nightly");
     let (_, plain) = run(&mut start_fails(), &FakeClock::new());
     assert_eq!(plain[0], "github job: kind build");
+}
+
+#[test]
+fn job_asks_for_the_progress_at_each_tick_and_a_failed_request_changes_nothing() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("running", Some("run-1"))),
+            Ok(status("stopped", None)),
+        ]),
+        progress_fails: true,
+        ..FakeHost::default()
+    };
+    let (code, log) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(host.progress_calls, 3, "once per status read");
+    assert!(
+        host.recorded
+            .iter()
+            .any(|line| line.starts_with("progress:"))
+    );
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_with_a_cancel_record_ends_with_the_claim_released_under_the_note_rule() {
+    let mut seams = crate::finish_tests::Fake::holding(
+        crate::finish_tests::run("7", 1),
+        crate::finish_tests::run("7", 1),
+    );
+    seams.cancel_record = true;
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1")))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        seams: Some(seams),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    // Ended at the first tick: no deadline, no idle wait.
+    assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
+    let after_start: Vec<&str> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| *call != "lanes status")
+        .skip_while(|call| *call != "lanes start")
+        .collect();
+    assert_eq!(
+        after_start,
+        [
+            "lanes start",
+            "mark-end cancelled",
+            "lanes stop",
+            "cancel run-1",
+            "give-back end cancelled",
+            "host stop",
+        ]
+    );
+    let seams = host.seams.as_ref().unwrap();
+    assert!(!seams.cancel_record, "the give-back deleted the record");
+    let record = seams.record.clone().unwrap();
+    assert_eq!(record.owner, None, "the claim is released");
+    assert!(!record.halted);
+    let note = record.note.unwrap();
+    assert_eq!(note.class, EndClass::Cancelled);
+    assert_eq!(note.attempts, 0, "the first cancel on a tree is not a try");
+    assert_eq!(note.cancels, 1);
+    assert!(
+        log.iter()
+            .any(|line| line.contains("a cancel record names this run")),
+        "{log:#?}"
+    );
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_with_no_cancel_record_for_its_run_goes_on() {
+    // A record for another run id is not visible to this job's read, which names its own.
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("stopped", None))]),
+        cancel_found: false,
+        ..FakeHost::default()
+    };
+    let (code, _) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST);
+    assert_eq!(host.cancel_reads.len(), 1);
+    assert!(!host.calls.iter().any(|call| call.contains("cancelled")));
+}
+
+#[test]
+fn job_reads_the_cancel_record_every_ten_seconds_and_a_failed_read_is_not_a_cancel() {
+    let clock = std::rc::Rc::new(Cell::new(Duration::ZERO));
+    struct Shared(std::rc::Rc<Cell<Duration>>);
+    impl JobClock for Shared {
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+
+        fn sleep(&self, duration: Duration) {
+            self.0.set(self.0.get() + duration);
+        }
+    }
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1")))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 1)),
+        cancel_read_fails: true,
+        now: Some(clock.clone()),
+        ..FakeHost::default()
+    };
+    let mut log = Vec::new();
+    let code = run_job(&mut host, &Shared(clock), &options(), &mut |line| {
+        log.push(line.to_string())
+    });
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(host.cancel_reads.len() >= 6, "{:?}", host.cancel_reads);
+    for pair in host.cancel_reads.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_secs(10), "{pair:?}");
+    }
+    assert!(
+        host.recorded
+            .iter()
+            .any(|line| line.starts_with("cancel record:"))
+    );
+    assert!(!host.calls.iter().any(|call| call.contains("cancelled")));
 }

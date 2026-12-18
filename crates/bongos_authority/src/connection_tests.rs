@@ -522,6 +522,26 @@ async fn a_write_over_the_budget_waits_and_is_written_once(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn the_budget_is_spent_once_the_minutes_writes_are_taken(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut fixture = Fixture::new(cx);
+    let cache = fixture.cache(cx);
+    let control = fixture.control(cx);
+    control.refresh(&cache, || Some(1)).await.unwrap();
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    for index in 0..5 {
+        assert_eq!(control.write(recorded(&calls, index)).await, Ok(index));
+        assert!(!control.budget_spent());
+    }
+    assert_eq!(control.write(recorded(&calls, 5)).await, Ok(5));
+    assert!(control.budget_spent());
+    // Asking takes no slot and starts no write.
+    assert!(control.budget_spent());
+    assert_eq!(*calls.lock(), [0, 1, 2, 3, 4, 5]);
+}
+
+#[gpui::test]
 async fn a_write_that_cannot_reach_the_remote_makes_it_unreachable(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new(cx);

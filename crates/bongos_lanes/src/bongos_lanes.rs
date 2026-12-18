@@ -35,6 +35,7 @@ mod gate_notify;
 pub mod github_host;
 mod hooks;
 mod host;
+mod hosted_progress;
 mod job_trees;
 mod lane_control;
 mod lane_git;

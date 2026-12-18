@@ -636,6 +636,10 @@ impl SharedState for ConnectedState {
         self.executor
             .spawn(async move { connection.write(|| store.cede(writes)).await })
     }
+
+    fn write_budget_spent(&self) -> bool {
+        self.connection.budget_spent()
+    }
 }
 
 /// The remote locks, each change of a lock written through the connection.

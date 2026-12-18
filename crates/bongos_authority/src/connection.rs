@@ -483,6 +483,24 @@ impl ConnectionControl {
         result
     }
 
+    /// Whether a write asked now would wait for the budget: the minute's budget is spent, or a
+    /// write is already waiting for a slot. Takes no slot.
+    pub fn budget_spent(&self) -> bool {
+        let inner = &self.inner;
+        if inner.reserving.try_lock().is_none() {
+            return true;
+        }
+        let budget = inner.budget.load(Ordering::SeqCst).max(1) as usize;
+        let now = inner.config.clock.now();
+        let state = inner.state.lock();
+        state
+            .writes
+            .iter()
+            .filter(|start| **start + BUDGET_WINDOW_SECONDS > now)
+            .count()
+            >= budget
+    }
+
     /// Takes a slot of the write budget for a write starting now, waiting for one if need be.
     ///
     /// Fails at once while the connection is not `Reachable`, both before queueing behind

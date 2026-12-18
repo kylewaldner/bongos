@@ -28,6 +28,9 @@ use bongos_hosted::finish::{
     Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
 };
 use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded, Refusal, answer};
+use bongos_hosted::progress::{
+    Begin, ProgressWriter, WriteResult, build as build_progress, cancel_name, cancel_requested,
+};
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::WorkItem;
@@ -359,6 +362,9 @@ struct HostGiveBack {
     repository: Option<RepoRef>,
     wants_refresh: bool,
     wants_dispatch: bool,
+    /// The id of the hosted run this job belongs to, whose cancel record a cancel give-back
+    /// deletes.
+    run_id: Option<String>,
 }
 
 impl GiveBackSeams for HostGiveBack {
@@ -468,6 +474,34 @@ impl GiveBackSeams for HostGiveBack {
             &self.waiter,
         ))
         .map_err(|error| error.to_string())
+    }
+
+    fn delete_cancel(&mut self) -> Result<bool, String> {
+        let Some(run_id) = self.run_id.clone() else {
+            return Ok(false);
+        };
+        let key = RecordKey::Hosted(cancel_name(&run_id));
+        let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+            self.remote.state.as_ref(),
+            std::slice::from_ref(&key),
+            |fresh| match fresh.get(&key) {
+                None => bongos_project_repo::Decision::GiveUp,
+                Some(record) => {
+                    bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                        key: key.clone(),
+                        expected: Some(record.version.clone()),
+                        body: None,
+                    }])
+                }
+            },
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())?;
+        Ok(matches!(
+            outcome,
+            bongos_project_repo::SwapOutcome::Written(_)
+        ))
     }
 
     fn write_pause(&mut self, until: u64) -> Result<bool, String> {
@@ -648,6 +682,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             repository: repository.clone(),
             wants_refresh: false,
             wants_dispatch: false,
+            run_id: run.as_ref().map(|run| run.run_id.clone()),
         };
         let request = ask.caller.map(|caller| GiveBackRequest {
             caller,
@@ -692,6 +727,130 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             }
         }
         Ok(json!({ "message": message }))
+    })
+}
+
+/// The writer of this engine's lane progress; one engine, one lane, one writer per process.
+static PROGRESS_WRITER: std::sync::Mutex<Option<ProgressWriter>> = std::sync::Mutex::new(None);
+
+/// The Unix time now, in seconds.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// `github progress`: publishes the progress of the lane's live run, when it is due and changed
+/// (see [`bongos_hosted::progress`]). The write is one swap of the engine's own lane ref made in
+/// the background, and is skipped (never queued) while the write budget is spent; this answers at
+/// once with what it decided, so the driver's tick never waits for the remote.
+fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let project = repo.location().id.clone();
+    let local_state = repo
+        .state()
+        .map(|state| state.read(crate::read_modes::read_pick_state));
+    let kind = payload["kind"].as_str().map(str::to_string);
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            return Ok(json!({ "message": "no shared state: no progress to publish" }));
+        };
+        let kind = kind
+            .or_else(|| kind_of_engine(remote.engine.as_str()))
+            .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
+        let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
+            .with_context(|| format!("{kind} is not a lane kind"))?;
+        let job_run = match local_state {
+            Some(Ok(read)) => read
+                .state
+                .lanes
+                .get(&lane)
+                .and_then(|record| record.job.as_ref())
+                .map(|job| job.run_id.clone()),
+            _ => None,
+        };
+        let current = job_run
+            .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)))
+            .map(|input| build_progress(&input));
+        let interval = hosted_settings_shown(&repo)
+            .await
+            .unwrap_or_default()
+            .timing
+            .progress_seconds;
+        let now = unix_now();
+        let begin = {
+            let mut writer = PROGRESS_WRITER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let writer = writer.get_or_insert_with(|| ProgressWriter::new(u64::from(interval)));
+            writer.set_interval(u64::from(interval));
+            writer.begin(now, current.as_ref())
+        };
+        let progress = match begin {
+            Begin::Skip(outcome) => return Ok(json!({ "message": outcome.text() })),
+            Begin::Write(progress) => progress,
+        };
+        // The write runs on its own: a lost swap or a spent budget is dropped, and the next
+        // tick offers the newer state.
+        cx.background_spawn(async move {
+            let result = match crate::remote_claims::write_progress(
+                remote.state.as_ref(),
+                &remote.engine,
+                &lane,
+                &progress,
+            )
+            .await
+            {
+                Ok(crate::remote_claims::ProgressWrite::Written) => WriteResult::Written,
+                Ok(crate::remote_claims::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
+                Ok(crate::remote_claims::ProgressWrite::NoClaim) => WriteResult::NoClaim,
+                Err(error) => {
+                    log::warn!("github: the progress write was dropped: {error}");
+                    WriteResult::Failed(error.to_string())
+                }
+            };
+            let mut writer = PROGRESS_WRITER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(writer) = writer.as_mut() {
+                writer.finish(unix_now(), progress, &result);
+            }
+        })
+        .detach();
+        Ok(json!({ "message": "progress write started" }))
+    })
+}
+
+/// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
+/// fresh from the remote. The answer's message is `{"cancel": <bool>}`.
+fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let run = HostedRun::from_env();
+    cx.spawn(async move |_| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            return Ok(json!({ "message": json!({ "cancel": false }).to_string() }));
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let found = cancel_requested(run.as_ref(), |name| {
+                let key = RecordKey::Hosted(name.to_string());
+                smol::block_on(remote.state.read_fresh(std::slice::from_ref(&key)))
+                    .map(|fresh| fresh.get(&key).is_some())
+                    .map_err(|error| error.to_string())
+            });
+            tx.send(found).ok();
+        });
+        let found = rx
+            .await
+            .map_err(|_| anyhow!("the cancel read ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        Ok(json!({ "message": json!({ "cancel": found }).to_string() }))
     })
 }
 
@@ -1022,6 +1181,8 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             return dispatch(repo, report_only, cx);
         }
         "give-back" => return give_back(repo, payload, cx),
+        "progress" => return progress(repo, payload, cx),
+        "cancel-check" => return cancel_check(repo, cx),
         _ => {}
     }
     cx.background_spawn(async move {

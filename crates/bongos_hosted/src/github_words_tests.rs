@@ -99,7 +99,13 @@ fn dispatch_says_where_it_runs_without_a_host() {
 #[test]
 fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
     let forge = FakeForge::new();
-    for verb in ["prepare", "give-back", "preflight"] {
+    for verb in [
+        "prepare",
+        "give-back",
+        "preflight",
+        "progress",
+        "cancel-check",
+    ] {
         let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
         assert_eq!(refusal.code, 1, "{verb}");
         assert_eq!(refusal.message, format!("github {verb} {HOST_ONLY}"));
