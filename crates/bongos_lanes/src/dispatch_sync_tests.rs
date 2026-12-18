@@ -368,7 +368,11 @@ async fn a_job_in_a_fresh_run_worktree_pushes_timed_snapshots_and_gives_its_work
     given_back(&harness, 1).await;
     assert_eq!(*harness.host.given_back.borrow(), [given(1, Ok(()))]);
     let last = repo.snapshot().expect("a failed job keeps its snapshot");
-    assert_eq!(repo.show(&last, "c.txt"), "last", "the end took a last snapshot");
+    assert_eq!(
+        repo.show(&last, "c.txt"),
+        "last",
+        "the end took a last snapshot"
+    );
 }
 
 #[gpui::test]
@@ -381,7 +385,10 @@ async fn a_job_in_no_tree_takes_no_snapshot(cx: &mut TestAppContext) {
     *harness.host.sync_target.borrow_mut() = Some((repo.target(), "t1".to_string()));
     let started = start(&harness, start_request(), cx).await;
     let dispatcher = started.dispatcher.as_ref().unwrap();
-    assert!(dispatcher.0.snapshots.borrow().is_empty(), "no tree, no timer");
+    assert!(
+        dispatcher.0.snapshots.borrow().is_empty(),
+        "no tree, no timer"
+    );
     let lane = LaneId::new("build", 1);
     assert_eq!(cx.update(|cx| crate::job_trees::job_work(&lane, cx)), None);
 }

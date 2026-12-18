@@ -378,9 +378,7 @@ fn a_completed_runs_claim_is_ceded_with_the_note_of_note_after() {
 
 #[test]
 fn a_changed_tree_restarts_the_attempts() {
-    let read = Read::default()
-        .claimed("t1", "6502", Some(&prev_note(2)))
-        .0;
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
     let mut fake = Fake::new(&read);
     fake.trees.insert("t1".into(), "tree-b".into());
     let pass = Pass::new(true);
@@ -502,12 +500,19 @@ fn live_runless_pc_error_and_not_found_claims_are_left_alone_and_unknowns_report
     assert!(first.gave_back.is_empty());
     assert_eq!(unknown_lines(&first), 0, "not before the grace: {first:?}");
     assert!(
-        has(&first, "task no-run held by hosted-build-3 names no hosted run"),
+        has(
+            &first,
+            "task no-run held by hosted-build-3 names no hosted run"
+        ),
         "{first:?}"
     );
     assert!(!has(&first, "task pc "), "{first:?}");
-    assert_eq!(pass.views(), 3, "the PC's and the runless claims ask nothing");
-    let seen = first.claims_seen.clone().unwrap();
+    assert_eq!(
+        pass.views(),
+        3,
+        "the PC's and the runless claims ask nothing"
+    );
+    let seen = first.claims_seen.unwrap();
     assert_eq!(
         seen.iter()
             .map(|entry| (entry.task.as_str(), entry.at))
@@ -576,9 +581,7 @@ fn a_claim_commit_seen_anew_starts_its_grace_again() {
 
 #[test]
 fn the_last_attempt_halts_and_writes_exactly_one_needs_you_item() {
-    let read = Read::default()
-        .claimed("t1", "6502", Some(&prev_note(2)))
-        .0;
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
     let mut fake = Fake::new(&read);
     let pass = Pass::new(true);
     pass.forge
@@ -613,14 +616,16 @@ fn the_last_attempt_halts_and_writes_exactly_one_needs_you_item() {
     let again = Pass::new(true);
     again.run(&mut fake, &next);
     assert_eq!(fake.created.len(), 1, "exactly one item");
-    assert_eq!(again.views(), 0, "a released record asks the provider nothing");
+    assert_eq!(
+        again.views(),
+        0,
+        "a released record asks the provider nothing"
+    );
 }
 
 #[test]
 fn an_item_not_written_after_the_cede_is_written_by_the_next_pass() {
-    let read = Read::default()
-        .claimed("t1", "6502", Some(&prev_note(2)))
-        .0;
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
     let mut fake = Fake::new(&read);
     fake.create_error = Some("the remote cannot be reached".into());
     let pass = Pass::new(true);
@@ -640,9 +645,7 @@ fn an_item_not_written_after_the_cede_is_written_by_the_next_pass() {
 #[test]
 fn a_new_job_of_the_slot_that_re_took_the_task_is_left_alone() {
     // Run 6502 died; run 6503 of the same slot re-took the task: its claim names a live run.
-    let read = Read::default()
-        .claimed("t1", "6503", Some(&prev_note(1)))
-        .0;
+    let read = Read::default().claimed("t1", "6503", Some(&prev_note(1))).0;
     let mut fake = Fake::new(&read);
     let pass = Pass::new(true);
     pass.forge.push_run_view(Ok(run(6503, "in_progress", None)));
@@ -699,10 +702,7 @@ fn a_jobs_own_release_and_a_cede_have_one_winner_by_version() {
     let mut fake = Fake::new(&read);
     pass.run(&mut fake, &read);
     assert_eq!(fake.cedes.len(), 1);
-    assert_ne!(
-        fake.records[&task("t1")].version,
-        read[&task("t1")].version
-    );
+    assert_ne!(fake.records[&task("t1")].version, read[&task("t1")].version);
     assert!(!fake.records.contains_key(&lane_of(ENGINE)));
 }
 

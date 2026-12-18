@@ -440,7 +440,11 @@ async fn expired_lists_only_the_locks_expired_by_this_readers_first_sight(cx: &m
     let taken = a.locks.take(LOCK, "migration").await.unwrap();
     drop(a);
 
-    assert_eq!(b.locks.expired().await.unwrap(), Vec::new(), "first seen now");
+    assert_eq!(
+        b.locks.expired().await.unwrap(),
+        Vec::new(),
+        "first seen now"
+    );
     b.clock.advance(EXPIRY - 1);
     assert_eq!(b.locks.expired().await.unwrap(), Vec::new());
     b.clock.advance(1);
