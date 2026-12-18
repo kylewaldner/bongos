@@ -13,6 +13,7 @@ path = "src/bongos_engine_cli.rs"
 doctest = false
 
 [dependencies]
+bongos_hosted.workspace = true
 bongos_version.workspace = true
 chrono.workspace = true
 clap.workspace = true

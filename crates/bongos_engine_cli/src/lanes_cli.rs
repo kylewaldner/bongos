@@ -28,6 +28,9 @@ use std::path::{Path, PathBuf};
 use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+#[path = "github_job.rs"]
+mod github_job;
+
 /// The first words that make `bongos` run this module instead of opening paths.
 pub const WORDS: [&str; 11] = [
     "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
@@ -177,10 +180,12 @@ enum GithubWord {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run the hosted job this process is in.
+    /// Run one hosted job of a lane kind in the foreground: start the engine host of the
+    /// checkout, prepare it, run its lane until it is at rest, stop the host.
     Job {
-        #[arg(num_args = 0.., allow_hyphen_values = true)]
-        args: Vec<String>,
+        /// The hosted lane kind; the job runs its lane `<kind>-1`.
+        #[arg(long)]
+        kind: Option<String>,
     },
     /// End the hosted job this process is in.
     Finish {
@@ -212,7 +217,12 @@ impl GithubWord {
                 )
             }
             GithubWord::Dispatch { args } => ("dispatch", args.clone()),
-            GithubWord::Job { args } => ("job", args.clone()),
+            GithubWord::Job { kind } => (
+                "job",
+                kind.iter()
+                    .flat_map(|kind| ["--kind".to_string(), kind.clone()])
+                    .collect(),
+            ),
             GithubWord::Finish { args } => ("finish", args.clone()),
             GithubWord::Prepare => ("prepare", Vec::new()),
             GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
@@ -631,6 +641,15 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             };
         }
     };
+    if let Word::Github {
+        verb: GithubWord::Job { kind },
+    } = &parsed.word
+    {
+        return match kind {
+            Some(kind) => github_job::run(&project, kind, env),
+            None => Outcome::fail(EXIT_USAGE, "github job needs --kind <hosted lane kind>"),
+        };
+    }
     let command = command_of(&parsed.word);
     run_command(&project, command, env)
 }
@@ -938,10 +957,11 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
-        // `dispatch`, `job`, `finish` and `verify-job` start or attach to the host themselves;
-        // until they are built they answer through the same read mode as the others, which asks
-        // the project's authority first. `requirements`, `status` and `prepare` are the host
-        // commands of the word: the writer serves them when there is one.
+        // `job` is a process mode of its own (`github_job`), taken before this. `dispatch`,
+        // `finish` and `verify-job` start or attach to the host themselves; until they are built
+        // they answer through the same read mode as the others, which asks the project's
+        // authority first. `requirements`, `status` and `prepare` are the host commands of the
+        // word: the writer serves them when there is one.
         Word::Github { verb } => {
             let args = verb.mode_args();
             match verb {

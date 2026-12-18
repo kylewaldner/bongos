@@ -2075,13 +2075,18 @@ fn the_github_word_is_refused_while_its_setting_is_off() {
 #[test]
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
-    for verb in GITHUB_VERBS {
+    // `job` is a process mode of its own: it starts the host (see below).
+    let verbs: Vec<&str> = GITHUB_VERBS
+        .into_iter()
+        .filter(|verb| *verb != "job")
+        .collect();
+    for verb in &verbs {
         let outcome = fake.run(&format!("github {verb}"));
         assert_eq!(outcome.code, EXIT_DONE, "{verb}");
     }
     assert_eq!(
         fake.log(),
-        GITHUB_VERBS
+        verbs
             .iter()
             .map(|verb| format!("read_mode p1 github {verb}"))
             .collect::<Vec<_>>()
@@ -2104,4 +2109,13 @@ fn github_requirements_and_status_go_to_the_writer_as_the_github_command() {
     assert_eq!(payload["json"], true);
     assert_eq!(extension_of(&sent[1]).1["verb"], "status");
     assert_eq!(extension_of(&sent[2]).1["verb"], "prepare");
+}
+
+#[test]
+fn github_job_needs_a_kind_and_starts_nothing_without_one() {
+    let fake = Fake::new();
+    let outcome = fake.run("github job");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--kind"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
