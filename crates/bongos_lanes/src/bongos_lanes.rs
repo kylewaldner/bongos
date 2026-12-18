@@ -246,6 +246,10 @@ mod engine_scope_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
+mod hosted_progress_tests;
+#[cfg(test)]
+mod progress_write_tests;
+#[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]
 mod github_host_tests;

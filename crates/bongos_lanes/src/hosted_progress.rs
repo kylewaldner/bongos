@@ -20,6 +20,28 @@ use bongos_workflow_model::record::{Attention as RunAttention, StartedBy};
 use bongos_workflow_model::{FailureReason, RunState};
 use gpui::App;
 
+/// The bounds of the two waits that state one: `wait.cleanup_tries` for a disk below its floor and
+/// `wait.max_resumes` for a usage limit, as the unattended-runs settings give them (the settings
+/// type itself is in a crate that depends on this one, so its content is read here).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WaitBounds {
+    pub cleanup_tries: Option<u32>,
+    pub max_resumes: Option<u32>,
+}
+
+impl WaitBounds {
+    fn read(cx: &App) -> Self {
+        let wait = cx
+            .try_global::<settings::SettingsStore>()
+            .and_then(|store| store.merged_settings().unattended_runs.as_ref())
+            .and_then(|unattended| unattended.wait.as_ref());
+        Self {
+            cleanup_tries: wait.and_then(|wait| wait.cleanup_tries),
+            max_resumes: wait.and_then(|wait| wait.max_resumes),
+        }
+    }
+}
+
 /// The output files of a try.
 const OUTPUT_FILES: [&str; 2] = [
     bongos_workflow::runner_claude::STREAM_FILE,
@@ -57,7 +79,7 @@ fn lifecycle_of(
     }
 }
 
-fn nodes_of(state: &RunState, attempt: Option<&Path>) -> Vec<NodeProgress> {
+fn nodes_of(state: &RunState, attempt: Option<&Path>, bounds: WaitBounds) -> Vec<NodeProgress> {
     state
         .running
         .iter()
@@ -88,12 +110,12 @@ fn nodes_of(state: &RunState, attempt: Option<&Path>) -> Vec<NodeProgress> {
                 FailureReason::DiskBelowFloor => Some(UncountedWait {
                     reason: wait.reason.label().to_string(),
                     count: state.env_cleanups.get(&Some(key.clone())).copied(),
-                    bound: None,
+                    bound: bounds.cleanup_tries,
                 }),
                 FailureReason::UsageLimit => Some(UncountedWait {
                     reason: wait.reason.label().to_string(),
                     count: state.resumes.get(key).copied(),
-                    bound: None,
+                    bound: bounds.max_resumes,
                 }),
                 _ => None,
             });
@@ -125,31 +147,50 @@ fn progress_at(state: &RunState, attempt: &Path) -> Option<i64> {
         .max()
 }
 
-/// The input of the progress of the live run of `project`'s lane whose job runs `job_run`, or of
-/// a live heal run of it; `None` when the engine has no such live run.
-pub(crate) fn observe(project: &str, job_run: &str, cx: &App) -> Option<RunInput> {
-    let engine = cx.try_global::<WorkflowEngine>()?;
-    let lifecycle = engine.lifecycle();
-    let active: Vec<String> = lifecycle
-        .active_runs()
-        .into_iter()
-        .filter(|run| engine.run_project_id(run).as_deref() == Some(project))
-        .collect();
-    let heal = active.iter().find(|run| {
-        lifecycle.record(run).is_some_and(|record| {
-            record.started_by == StartedBy::Healer && record.parent.as_deref() == Some(job_run)
-        })
-    });
-    let run = heal.or_else(|| active.iter().find(|run| run.as_str() == job_run))?;
-    let definition = lifecycle.record(run)?.clone();
-    let state = lifecycle.state(run)?;
+/// A live run of the project, as far as picking the run to publish needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    pub id: String,
+    pub started_by: StartedBy,
+    pub parent: Option<String>,
+}
+
+/// The run that shows the job `job_run`: a live heal run of it (started by the healer, its `parent`
+/// the job's run) when there is one, else the job's own run when it is live.
+pub(crate) fn pick_run<'a>(job_run: &str, active: &'a [Candidate]) -> Option<&'a Candidate> {
+    active
+        .iter()
+        .find(|run| run.started_by == StartedBy::Healer && run.parent.as_deref() == Some(job_run))
+        .or_else(|| active.iter().find(|run| run.id == job_run))
+}
+
+/// What the run's record says, as the input needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunFacts {
+    pub started_by: StartedBy,
+    pub created: String,
+    pub test_mode: bool,
+}
+
+/// The word `started_by` publishes for `started_by` (`person`, `healer`, `lane` and so on).
+fn started_by_word(started_by: StartedBy) -> String {
+    serde_json::to_value(started_by)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// The input of a run from its record and state; `attempt` is its current attempt's folder.
+pub(crate) fn input_of(
+    facts: &RunFacts,
+    state: &RunState,
+    attempt: Option<&Path>,
+    bounds: WaitBounds,
+) -> RunInput {
     let (lifecycle_state, attention) =
-        lifecycle_of(RunStatus::of(&state), state.attention().as_ref());
-    let attempt = lifecycle.current_attempt_dir(run);
-    let log_at = attempt
-        .as_ref()
-        .and_then(|dir| modified_ms(&dir.join(EVENTS_FILE)));
-    let nodes = nodes_of(&state, attempt.as_deref());
+        lifecycle_of(RunStatus::of(state), state.attention().as_ref());
+    let log_at = attempt.and_then(|dir| modified_ms(&dir.join(EVENTS_FILE)));
+    let nodes = nodes_of(state, attempt, bounds);
     let last_event_at = nodes
         .iter()
         .filter_map(|node| node.last_output_at)
@@ -159,7 +200,7 @@ pub(crate) fn observe(project: &str, job_run: &str, cx: &App) -> Option<RunInput
         .first()
         .map(|node| format!("running {}", node.key))
         .unwrap_or_default();
-    Some(RunInput {
+    RunInput {
         lifecycle: lifecycle_state,
         attention,
         // The run log keeps no time per event: the last write of the log is when the newest one
@@ -167,20 +208,74 @@ pub(crate) fn observe(project: &str, job_run: &str, cx: &App) -> Option<RunInput
         attention_since: (attention != ProgressAttention::None)
             .then_some(last_event_at)
             .flatten(),
-        test_mode: definition.is_test_mode(),
-        started_by: serde_json::to_value(definition.started_by)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_string))
-            .unwrap_or_default(),
-        started_at: chrono::DateTime::parse_from_rfc3339(&definition.created)
+        test_mode: facts.test_mode,
+        started_by: started_by_word(facts.started_by),
+        started_at: chrono::DateTime::parse_from_rfc3339(&facts.created)
             .ok()
             .map(|time| time.timestamp_millis()),
-        progress_at: attempt.as_deref().and_then(|dir| progress_at(&state, dir)),
+        progress_at: attempt.and_then(|dir| progress_at(state, dir)),
         last_event_at,
         time_limit_at: None,
         checked: state.finished.iter().any(|finished| finished.succeeded()),
         branch_tip: None,
         phase,
         nodes,
-    })
+    }
+}
+
+/// The live run [`observe`] found: its input, and the branch of its current attempt, whose tip
+/// the caller reads (a read of git is async; this is not).
+pub(crate) struct Observed {
+    pub input: RunInput,
+    pub branch: Option<String>,
+}
+
+/// The input of the progress of the live run of `project`'s lane whose job runs `job_run`, or of
+/// a live heal run of it; `None` when the engine has no such live run.
+pub(crate) fn observe(project: &str, job_run: &str, cx: &App) -> Option<Observed> {
+    let engine = cx.try_global::<WorkflowEngine>()?;
+    let lifecycle = engine.lifecycle();
+    let active: Vec<Candidate> = lifecycle
+        .active_runs()
+        .into_iter()
+        .filter(|run| engine.run_project_id(run).as_deref() == Some(project))
+        .filter_map(|run| {
+            let record = lifecycle.record(&run)?;
+            Some(Candidate {
+                started_by: record.started_by,
+                parent: record.parent.clone(),
+                id: run,
+            })
+        })
+        .collect();
+    let run = &pick_run(job_run, &active)?.id;
+    let record = lifecycle.record(run)?;
+    let state = lifecycle.state(run)?;
+    let facts = RunFacts {
+        started_by: record.started_by,
+        created: record.created.clone(),
+        test_mode: record.is_test_mode(),
+    };
+    let branch = record
+        .current_attempt()
+        .map(|attempt| attempt.branch.clone())
+        .filter(|branch| !branch.is_empty());
+    let attempt = lifecycle.current_attempt_dir(run);
+    let input = input_of(&facts, &state, attempt.as_deref(), WaitBounds::read(cx));
+    Some(Observed { input, branch })
+}
+
+/// The commit at the tip of the run branch `branch`, read in the project's repository (the run
+/// worktree is the job's to write, so no git runs in it); `None` when it cannot be read.
+pub(crate) async fn branch_tip(
+    git: &bongos_project_repo::Git,
+    repository: &Path,
+    branch: &str,
+) -> Option<String> {
+    let reference = format!("refs/heads/{branch}");
+    git.rev_parse(repository, &reference)
+        .await
+        .ok()
+        .map(|tip| tip.trim().to_string())
+        .filter(|tip| !tip.is_empty())
 }

@@ -9,7 +9,7 @@
 //!   the run an attention (`waiting`, with the time it began); a heal run says so in
 //!   `started_by`. `overrun_dismissed` is not carried: it has no remote source.
 //! - [`ProgressWriter`] decides when to write: never without a live run, only when the progress
-//!   changed (`progress_at` aside), at most every `progress_seconds` after the last write, and
+//!   changed, at most every `progress_seconds` after the last write, and
 //!   never while a write is in flight. A write the store skips (the write budget is spent) or
 //!   that fails is dropped, not queued and not counted as a write, so the next tick offers the
 //!   newer state.
@@ -146,7 +146,9 @@ pub enum WriteResult {
 pub enum Outcome {
     /// No live run: nothing is written.
     NoRun,
-    /// The progress is what the last write carried (`progress_at` aside).
+    /// The progress is what the last write carried. `progress_at` counts as part of it: it is the
+    /// time the newest step finished, read from the run's files (never the clock), so it moves only
+    /// when a step finishes, and the overrun deadline reads it, so it has to reach the ref.
     Unchanged,
     /// It changed, but the last write was less than the interval ago.
     NotDue,
@@ -210,14 +212,6 @@ pub struct ProgressWriter {
     in_flight: bool,
 }
 
-/// `progress` as compared for a change: the run's `progress_at` is not.
-fn comparable(progress: &Progress) -> Progress {
-    Progress {
-        progress_at: None,
-        ..progress.clone()
-    }
-}
-
 impl ProgressWriter {
     /// A writer that writes at most every `interval_seconds` (at least one).
     pub fn new(interval_seconds: u64) -> Self {
@@ -250,7 +244,7 @@ impl ProgressWriter {
         if self
             .written
             .as_ref()
-            .is_some_and(|written| comparable(written) == comparable(current))
+            .is_some_and(|written| written == current)
         {
             return Begin::Skip(Outcome::Unchanged);
         }

@@ -698,15 +698,16 @@ CANCEL_CHECKOUT="$RUN/checkout-65-cancel"
 CANCEL_OUT="$RUN/job-65-cancel.out"
 CANCEL_ERR="$RUN/job-65-cancel.err"
 CANCEL_REF="refs/bongos/state/v1/hosted/cancel-$CANCEL_RUN_ID"
-# A longer time limit than the slow stage's, so the deadline is far behind the cancel.
+# A longer time limit than the slow stage's, so the deadline is far behind the cancel, and the
+# smallest progress interval (1 second), so the lane publishes its progress soon after its run starts.
 python3 -I - "$EDIT/definitions/github/github.toml" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path).read()
-text = text.replace("job_minutes = 21\n", "job_minutes = 60\n", 1)
+text = text.replace("job_minutes = 21\n", "job_minutes = 60\nprogress_seconds = 1\n", 1)
 open(path, "w").write(text)
 PY
-grep -qx 'job_minutes = 60' "$EDIT/definitions/github/github.toml" || fail "the timing edit did not apply: $(cat "$EDIT/definitions/github/github.toml")"
+grep -qx 'job_minutes = 60' "$EDIT/definitions/github/github.toml" && grep -qx 'progress_seconds = 1' "$EDIT/definitions/github/github.toml" || fail "the timing edit did not apply: $(cat "$EDIT/definitions/github/github.toml")"
 git -C "$EDIT" add -A
 git -C "$EDIT" "${GIT_ID[@]}" commit -qm "a longer job"
 git -C "$EDIT" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
@@ -728,6 +729,26 @@ cancel_working() {
 }
 poll 240 "the cancel job's lane to work the slow task" cancel_working || fail "the lane never worked: $(cat "$CANCEL_OUT")"
 [ "$(task_owner "$SLOW_ID")" = "$ENGINE_ID" ] || fail "the slow task is not held by $ENGINE_ID while its run is live: $(task_owner "$SLOW_ID")"
+# While the run is live the engine publishes its progress in its lane ref (a `progress` table of
+# the lane's record); the record is read from the remote, and the cancel is written only after it
+# held one, so the cancel cannot end the run before the first publish.
+LANE_REF="refs/bongos/state/v1/lane/$ENGINE_ID/build-1"
+lane_has_progress() {
+  local text
+  text=$(git -C "$BARE" show "$LANE_REF:record.toml" 2>/dev/null) || text=""
+  if [ -n "$text" ] && python3 -I -c '
+import sys, tomllib
+body = tomllib.loads(sys.stdin.read()).get("body", "")
+claim = tomllib.loads(body) if isinstance(body, str) else body
+sys.exit(0 if isinstance(claim.get("progress"), dict) and claim["progress"].get("lifecycle") else 1)
+' <<<"$text"; then
+    return 0
+  fi
+  cancel_running || fail "github job exited before its lane published progress: $(cat "$CANCEL_OUT") $(cat "$CANCEL_ERR")"
+  return 1
+}
+poll 240 "the lane ref to hold a progress table" lane_has_progress || fail "the lane ref never held a progress table: $(git -C "$BARE" show "$LANE_REF:record.toml" 2>&1)"
+say "smoke: the lane ref of $ENGINE_ID held its progress while the run was live"
 # The record the dispatcher's pass writes for a run it cancels, here written by hand.
 HANDOFF=$(git -C "$BARE" show main:definitions/project.toml | sed -n 's/^handoff = \([0-9]*\)$/\1/p')
 [ -n "$HANDOFF" ] || fail "no handoff number in the remote's project.toml"

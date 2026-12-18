@@ -77,7 +77,7 @@ fn a_changed_run_writes_once_per_interval() {
 }
 
 #[test]
-fn an_unchanged_run_writes_nothing_and_a_new_progress_at_alone_is_no_change() {
+fn an_unchanged_run_writes_nothing_and_a_new_progress_at_alone_is_a_change() {
     let mut writer = ProgressWriter::new(INTERVAL);
     let mut sink = Sink::default();
     writer.tick(0, Some(&changed("a")), &mut sink);
@@ -89,11 +89,17 @@ fn an_unchanged_run_writes_nothing_and_a_new_progress_at_alone_is_no_change() {
     }
     let mut later = changed("a");
     later.progress_at = Some(99_000);
+    // A step finishing moves `progress_at` alone, and the overrun deadline reads it: it is
+    // written, once the interval has passed, and then the same progress is unchanged again.
     assert_eq!(
         writer.tick(20 * INTERVAL, Some(&later), &mut sink),
+        Outcome::Written
+    );
+    assert_eq!(
+        writer.tick(30 * INTERVAL, Some(&later), &mut sink),
         Outcome::Unchanged
     );
-    assert_eq!(sink.asked.len(), 1);
+    assert_eq!(sink.asked.len(), 2);
 }
 
 #[test]
