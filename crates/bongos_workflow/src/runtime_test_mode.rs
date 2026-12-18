@@ -30,11 +30,14 @@ use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, schema};
 use serde_json::{Value, json};
 
 use super::{Finish, Runner, Runtime};
+use crate::builtin_publish::PUBLISH_USE;
 use crate::builtin_wait::{SATISFIED, WaitCondition};
 use crate::merge_repos::MERGE_USE;
 
 /// `what` of a refused merge.
 pub const MERGE: &str = "merge";
+/// `what` of a refused publish.
+pub const PUBLISH: &str = "publish";
 /// `what` of a refused network connection of a program node.
 pub const NETWORK: &str = "network";
 /// `what` of refused graph edits.
@@ -201,6 +204,16 @@ fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
             what: MERGE.to_string(),
             detail: "the run branch was not merged".to_string(),
             result: json!({ "result": "merged", "bongos_test_mode": true }),
+        });
+    }
+    if used == PUBLISH_USE {
+        return Some(Shortcut::Refused {
+            what: PUBLISH.to_string(),
+            detail: "the branch was not pushed and no pull request was opened".to_string(),
+            result: json!({
+                "pr": "https://example.invalid/test-mode/pull/0",
+                "bongos_test_mode": true
+            }),
         });
     }
     if used != WAIT_USE {
