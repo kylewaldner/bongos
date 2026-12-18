@@ -2647,6 +2647,9 @@ name = "bongos_engine_cli"
 version = "0.1.0"
 dependencies = [
  "bongos_hosted",
+ "bongos_hosted_model",
+ "bongos_project_profile_model",
+ "bongos_project_repo_model",
  "bongos_version",
  "chrono",
  "clap",
