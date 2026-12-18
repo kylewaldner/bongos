@@ -405,8 +405,7 @@ fn a_mode_only_change_of_a_hosted_workflow_is_a_change() {
         texts: BTreeMap::new(),
     };
     let mut new = master.clone();
-    new.files
-        .insert(WORKFLOW, entry("100755", "blob", "abc"));
+    new.files.insert(WORKFLOW, entry("100755", "blob", "abc"));
     let outcome = verdict_of(master.clone(), new);
     assert_ne!(outcome, CheckOutcome::Pass);
     assert!(refusal_text(&outcome).contains(WORKFLOW));
@@ -420,8 +419,7 @@ fn a_submodule_at_a_protected_path_is_a_change() {
         texts: BTreeMap::new(),
     };
     let mut new = master.clone();
-    new.files
-        .insert(WORKFLOW, entry("160000", "commit", "abc"));
+    new.files.insert(WORKFLOW, entry("160000", "commit", "abc"));
     assert_ne!(verdict_of(master, new), CheckOutcome::Pass);
 }
 

@@ -3,9 +3,7 @@
 //! opens the report in a read-only buffer. The choices are in `bongos_hosted::set_up`.
 
 use bongos_forge::{GhForge, RepoRef};
-use bongos_hosted::set_up::{
-    Proposal, Refusal, Report, SetUpInput, Writes, apply, propose,
-};
+use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, Writes, apply, propose};
 use bongos_hosted_model::generate::{GenerateOptions, GeneratedFile};
 use bongos_lanes::github_host::{actions_call, in_transaction, load};
 use bongos_project_repo::ProjectRepo;

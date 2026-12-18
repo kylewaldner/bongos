@@ -117,10 +117,9 @@ impl World {
     }
 
     fn put(&self, repo: &str, git_ref: &str, path: &str, text: &str) {
-        self.state().files.insert(
-            (repo.into(), git_ref.into(), path.into()),
-            text.to_string(),
-        );
+        self.state()
+            .files
+            .insert((repo.into(), git_ref.into(), path.into()), text.to_string());
     }
 
     fn get(&self, repo: &str, git_ref: &str, path: &str) -> Option<String> {
@@ -604,8 +603,15 @@ fn a_denied_environment_call_is_reported_and_set_up_goes_on() {
         .into_iter()
         .find(|line| line.starts_with("timer environment"))
         .unwrap();
-    assert!(line.contains("FAILED") && line.contains("access denied"), "{line}");
-    assert_eq!(disabled(&world).len(), 2, "both workflows are still disabled");
+    assert!(
+        line.contains("FAILED") && line.contains("access denied"),
+        "{line}"
+    );
+    assert_eq!(
+        disabled(&world).len(),
+        2,
+        "both workflows are still disabled"
+    );
     assert_eq!(world.open_prs().len(), 1, "the pull request was opened");
 }
 
@@ -831,7 +837,10 @@ fn a_transient_failure_of_the_host_default_branch_read_is_reported() {
     world.fail("repo_view", ForgeError::Offline);
     let proposal = proposal_of(&in_project());
     let report = apply_to(&world, &proposal);
-    assert_eq!(failed_steps(&report), ["read the default branch of the host"]);
+    assert_eq!(
+        failed_steps(&report),
+        ["read the default branch of the host"]
+    );
     assert_eq!(world.count("land"), 0);
     let rerun = apply_to(&world, &proposal);
     assert!(!rerun.has_failures(), "{:?}", rerun.lines());
@@ -872,7 +881,11 @@ fn a_branch_pushed_with_no_pull_request_is_reused_by_the_rerun() {
     }
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
-    assert_eq!(world.count("push_branch"), 0, "the branch is not pushed again");
+    assert_eq!(
+        world.count("push_branch"),
+        0,
+        "the branch is not pushed again"
+    );
     assert_eq!(world.count("pr_open"), 1);
     assert_eq!(world.open_prs().len(), 1);
 
@@ -937,8 +950,16 @@ fn the_missing_secrets_are_listed_by_name_only() {
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
     assert!(!report.missing_secrets.is_empty());
-    assert!(!report.missing_secrets.contains(&"PROJECT_TOKEN".to_string()));
-    assert!(!report.missing_secrets.contains(&"ACTIONS_TOKEN".to_string()));
+    assert!(
+        !report
+            .missing_secrets
+            .contains(&"PROJECT_TOKEN".to_string())
+    );
+    assert!(
+        !report
+            .missing_secrets
+            .contains(&"ACTIONS_TOKEN".to_string())
+    );
     assert!(report.missing_secrets.contains(&"WAKE_TOKEN".to_string()));
     let mut sorted = report.missing_secrets.clone();
     sorted.sort();

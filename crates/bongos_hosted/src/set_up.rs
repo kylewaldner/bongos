@@ -305,9 +305,7 @@ fn default_branch(
 ) -> Result<String, ForgeError> {
     match declared {
         Some(branch) => Ok(branch.to_string()),
-        None => forge
-            .repo_view(call, repo)
-            .map(|info| info.default_branch),
+        None => forge.repo_view(call, repo).map(|info| info.default_branch),
     }
 }
 
@@ -391,7 +389,10 @@ pub fn apply(
 fn land(todo: &[GeneratedFile], writes: &dyn Writes, what: &str, report: &mut Report) {
     let name = format!("land {what}");
     if todo.is_empty() {
-        report.push(name, Outcome::Unchanged("the files are as generated".into()));
+        report.push(
+            name,
+            Outcome::Unchanged("the files are as generated".into()),
+        );
         return;
     }
     match writes.land(todo, &format!("add the bongos {what}")) {
@@ -463,18 +464,24 @@ fn pull_request(
         Ok(_) => {
             let request = PrRequest {
                 title: PR_TITLE.to_string(),
-                body: format!("The workflow files of the project's GitHub-hosted lanes:\n\n{}", {
-                    let lines: Vec<String> =
-                        todo.iter().map(|f| format!("- {}", f.path)).collect();
-                    lines.join("\n")
-                }),
+                body: format!(
+                    "The workflow files of the project's GitHub-hosted lanes:\n\n{}",
+                    {
+                        let lines: Vec<String> =
+                            todo.iter().map(|f| format!("- {}", f.path)).collect();
+                        lines.join("\n")
+                    }
+                ),
                 head: BRANCH.to_string(),
                 base: base.to_string(),
                 draft: false,
             };
             match forge.pr_open(call, host, &request) {
                 Ok(opened) => {
-                    report.push("pull request", Outcome::Done(format!("opened {}", opened.url)));
+                    report.push(
+                        "pull request",
+                        Outcome::Done(format!("opened {}", opened.url)),
+                    );
                     report.pull_request = Some(opened);
                 }
                 // Another window may have opened it between the find and the open: adopt it.

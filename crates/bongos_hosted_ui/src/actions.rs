@@ -157,7 +157,11 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         let proposal = match proposal {
             Ok(proposal) => proposal,
             Err(text) => {
-                let text = if text.ends_with('\n') { text } else { format!("{text}\n") };
+                let text = if text.ends_with('\n') {
+                    text
+                } else {
+                    format!("{text}\n")
+                };
                 workspace
                     .update_in(cx, |workspace, window, cx| {
                         open_text_buffer(

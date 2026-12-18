@@ -26,7 +26,13 @@ async fn commit(git: &Git, dir: &std::path::Path) -> String {
         .unwrap()
 }
 
-async fn judge(git: &Git, dir: &std::path::Path, master: &str, new: &str, author: AuthorKind) -> CheckOutcome {
+async fn judge(
+    git: &Git,
+    dir: &std::path::Path,
+    master: &str,
+    new: &str,
+    author: AuthorKind,
+) -> CheckOutcome {
     let master = tree_facts(git, dir, master, &[]).await.unwrap();
     let new = tree_facts(git, dir, new, &[]).await.unwrap();
     hosted_protected(&HostedProtectedInput {
@@ -42,7 +48,11 @@ fn a_real_landing_by_an_agent_is_judged_over_the_tree_facts() {
     let git = Git::locate().expect("git is installed").isolated();
     block_on(async {
         git.init_repo(dir.path(), "main").await.unwrap();
-        write(dir.path(), "definitions/project.toml", b"schema = 1\nid = \"p\"\ntitle = \"P\"\n");
+        write(
+            dir.path(),
+            "definitions/project.toml",
+            b"schema = 1\nid = \"p\"\ntitle = \"P\"\n",
+        );
         write(dir.path(), "definitions/lanes/lanes.toml", b"schema = 1\n");
         let base = commit(&git, dir.path()).await;
 
@@ -69,7 +79,11 @@ fn a_real_landing_by_an_agent_is_judged_over_the_tree_facts() {
         assert_ne!(refused, CheckOutcome::Pass);
 
         // A project file that is not UTF-8 is a parse error, not a missing file.
-        write(dir.path(), "definitions/project.toml", b"schema = 1\ntitle = \"\xff\"\n");
+        write(
+            dir.path(),
+            "definitions/project.toml",
+            b"schema = 1\ntitle = \"\xff\"\n",
+        );
         let broken = commit(&git, dir.path()).await;
         let refused = judge(&git, dir.path(), &moded, &broken, AuthorKind::Agent).await;
         assert_ne!(refused, CheckOutcome::Pass);
