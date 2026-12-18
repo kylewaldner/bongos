@@ -1,6 +1,7 @@
 //! The built-in landing checks, pure over parsed trees, and the data a landing check works with.
 //! This file holds check 1, `schema`, over the paths and blobs of one tree: every file is in
-//! `definitions/` (or is `.gitattributes`), in a known file or folder, and the definitions parse;
+//! `definitions/` (or is `.gitattributes` or a hosted workflow `.github/workflows/bongos-*.yml`),
+//! in a known file or folder, and the definitions parse;
 //! [`landing_declaration_problems`] adds the project's `[[landing.checks]]` entries.
 
 mod amendment;
@@ -23,9 +24,9 @@ pub use approval::{
     person_line, rollback_opinion,
 };
 pub use declared::{
-    APPROVAL_CHECK, CANNOT_DISABLE, DECLARATIONS_VALID_CHECK, NO_CYCLE_CHECK, NO_STATE_CHECK,
-    PROTECTED_CHANGES_CHECK, REFERENCES_CHECK, RELEASE_PIN_CHECK, SECRETS_CHECK,
-    SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, landing_declaration_problems,
+    APPROVAL_CHECK, CANNOT_DISABLE, DECLARATIONS_VALID_CHECK, HOSTED_PROTECTED_CHECK,
+    NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK, REFERENCES_CHECK, RELEASE_PIN_CHECK,
+    SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, landing_declaration_problems,
 };
 pub use live::{HoldReason, LiveFacts, LiveSource, MoveHold, state_is_started};
 pub use no_cycle::dep_graph;
@@ -54,7 +55,8 @@ mod started_tests;
 
 use crate::definitions::{DefinitionTree, Problem, RelPath};
 use crate::layout::{
-    DEFINITIONS_DIR, GITATTRIBUTES_FILE, PLAN_FILE, PROJECT_FILE, TASK_FILE, is_known_folder,
+    DEFINITIONS_DIR, GITATTRIBUTES_FILE, HOSTED_WORKFLOW_PREFIX, HOSTED_WORKFLOW_SUFFIX, PLAN_FILE,
+    PROJECT_FILE, TASK_FILE, is_hosted_workflow_file, is_known_folder,
 };
 
 /// The name of the schema check, as results and trailers show it.
@@ -71,14 +73,15 @@ pub fn layout_problems<'a>(
     let prefix = format!("{DEFINITIONS_DIR}/");
     let mut problems = Vec::new();
     for path in paths {
-        if path == GITATTRIBUTES_FILE {
+        if path == GITATTRIBUTES_FILE || is_hosted_workflow_file(path) {
             continue;
         }
         let Some(relative) = path.strip_prefix(&prefix) else {
             problems.push(Problem {
                 path: path.to_string(),
                 reason: format!(
-                    "only {DEFINITIONS_DIR}/ and {GITATTRIBUTES_FILE} may be committed"
+                    "only {DEFINITIONS_DIR}/, {GITATTRIBUTES_FILE} and \
+                     {HOSTED_WORKFLOW_PREFIX}*{HOSTED_WORKFLOW_SUFFIX} may be committed"
                 ),
             });
             continue;
