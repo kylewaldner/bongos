@@ -46,50 +46,9 @@ pub fn definition_hash(dir: &Path) -> String {
     crate::lifecycle::hash_dir(dir)
 }
 
-/// The text of the `workflow.toml` of the shipped definition named `name` whose files hash to
-/// `hash`, as an attempt copied from it records: bongos's embedded copy, which nothing on disk
-/// can change. `None` when no shipped definition of that name has that hash.
-pub fn shipped_definition_text(name: &str, hash: &str) -> Option<&'static str> {
-    let mut dirs: Vec<&str> = SHIPPED_FILES
-        .iter()
-        .filter_map(|file| file.path.split_once('/').map(|(dir, _)| dir))
-        .collect();
-    dirs.sort_unstable();
-    dirs.dedup();
-    dirs.into_iter().find_map(|dir| {
-        let prefix = format!("{dir}/");
-        let files: Vec<(&str, &'static str)> = SHIPPED_FILES
-            .iter()
-            .filter_map(|file| {
-                file.path
-                    .strip_prefix(&prefix)
-                    .map(|relative| (relative, file.contents))
-            })
-            .collect();
-        let text = files
-            .iter()
-            .find(|(relative, _)| *relative == DEFINITION_FILE)
-            .map(|(_, contents)| *contents)?;
-        let hashed = crate::lifecycle::hash_files(
-            files
-                .iter()
-                .map(|(relative, contents)| (PathBuf::from(relative), contents.as_bytes().to_vec()))
-                .collect(),
-        );
-        let named = parse(text).is_ok_and(|definition| definition.name == name);
-        (hashed == hash && named).then_some(text)
-    })
-}
-
-/// [`definition_hash`] of a definition holding `files` (paths relative to its directory, with
-/// their contents), read from somewhere other than a directory, such as a commit.
-pub fn definition_hash_of_files(files: Vec<(PathBuf, Vec<u8>)>) -> String {
-    crate::lifecycle::hash_files(files)
-}
-
-/// The hash a run records for the shipped definition named `name`; `None` when bongos ships none
-/// of that name.
-pub fn shipped_definition_hash(name: &str) -> Option<String> {
+/// The shipped definition named `name`: the text of its `workflow.toml` and the hash a run
+/// records for it. `None` when bongos ships none of that name.
+fn shipped_definition(name: &str) -> Option<(&'static str, String)> {
     let mut dirs: Vec<&str> = SHIPPED_FILES
         .iter()
         .filter_map(|file| file.path.split_once('/').map(|(dir, _)| dir))
@@ -113,13 +72,35 @@ pub fn shipped_definition_hash(name: &str) -> Option<String> {
         parse(text)
             .ok()
             .filter(|definition| definition.name == name)?;
-        Some(crate::lifecycle::hash_files(
+        let hash = crate::lifecycle::hash_files(
             files
                 .iter()
                 .map(|(relative, contents)| (PathBuf::from(relative), contents.as_bytes().to_vec()))
                 .collect(),
-        ))
+        );
+        Some((text, hash))
     })
+}
+
+/// The text of the `workflow.toml` of the shipped definition named `name` whose files hash to
+/// `hash`, as an attempt copied from it records: bongos's embedded copy, which nothing on disk
+/// can change. `None` when no shipped definition of that name has that hash.
+pub fn shipped_definition_text(name: &str, hash: &str) -> Option<&'static str> {
+    shipped_definition(name)
+        .filter(|(_, hashed)| hashed == hash)
+        .map(|(text, _)| text)
+}
+
+/// [`definition_hash`] of a definition holding `files` (paths relative to its directory, with
+/// their contents), read from somewhere other than a directory, such as a commit.
+pub fn definition_hash_of_files(files: Vec<(PathBuf, Vec<u8>)>) -> String {
+    crate::lifecycle::hash_files(files)
+}
+
+/// The hash a run records for the shipped definition named `name`; `None` when bongos ships none
+/// of that name.
+pub fn shipped_definition_hash(name: &str) -> Option<String> {
+    shipped_definition(name).map(|(_, hash)| hash)
 }
 
 #[derive(Debug, thiserror::Error)]
