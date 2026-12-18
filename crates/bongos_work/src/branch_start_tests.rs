@@ -457,7 +457,8 @@ async fn a_window_free_start_whose_git_fails_records_nothing(cx: &mut TestAppCon
         .await
         .unwrap_err();
 
-    assert!(!error.is_empty());
+    assert!(!error.message.is_empty());
+    assert_eq!(error.reason, None, "no sync ran");
     assert_eq!(harness.writes(cx), writes);
     let file = harness.file(cx, &["backfill"]);
     assert_eq!(file.worktree, None);
@@ -482,6 +483,9 @@ async fn a_second_window_free_start_of_the_same_task_is_refused(cx: &mut TestApp
         .await
         .unwrap_err();
 
-    assert!(error.contains("already has its worktree"), "{error}");
+    assert!(
+        error.message.contains("already has its worktree"),
+        "{error}"
+    );
     assert_eq!(harness.writes(cx), writes);
 }
