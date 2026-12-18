@@ -590,8 +590,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         let (targets, kept) = cx.update(|cx| {
             let mut targets = BTreeMap::new();
             let mut kept = BTreeMap::new();
-            // The graph shows which leaves finished, so finished work is released marked done
-            // (left to merge) even when its done owner was already cleared.
+            // The graph only confirms a done owner: finished work whose owner is done is
+            // released marked done (left to merge); with no owner nothing is marked.
             let graph = bongos_work_engine::WorkStore::global(cx)
                 .and_then(|store| store.read(cx).snapshot())
                 .and_then(|tree| {

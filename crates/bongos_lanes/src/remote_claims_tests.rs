@@ -3822,6 +3822,30 @@ async fn a_class_release_that_reaches_max_attempts_keeps_the_task_halted(_cx: &m
 }
 
 #[gpui::test]
+async fn a_class_release_that_reaches_max_attempts_keeps_done_work_done(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    released(&remote, "t1", None, Some(&hosted_note(2, "tree-a")));
+    claim_on(&remote, &hosted(1, &["t1"], "r3")).await;
+    ClaimNotes::set_class(
+        &runner_engine(),
+        &task("t1"),
+        class_at(timed_out(), None, 3),
+    );
+    let done = kept_finished(OwnerState::Done, &["t1"]);
+
+    release_from(&remote, &runner_engine(), 1, "t1", Some(&done))
+        .await
+        .unwrap();
+
+    let record = task_claim(&remote, "t1").unwrap();
+    let note = record.note.clone().unwrap();
+    assert_eq!(note.attempts, 3);
+    assert!(reached(&note, 3));
+    assert_eq!(record.kept().map(|kept| kept.state), Some(OwnerState::Done));
+}
+
+#[gpui::test]
 async fn a_class_release_for_a_usage_limit_does_not_count_and_a_new_tree_restarts(
     _cx: &mut TestAppContext,
 ) {
