@@ -659,15 +659,20 @@ fn a_lane_run_records_its_lane_directories_and_edits_and_a_plain_start_none() {
     let run = world
         .start(&mut lifecycle, with_workflow("single"))
         .unwrap();
-    // Only the facts of its record are known: a person started it, attended.
+    // Only the facts of its record are known: a person started it, attended; its gates are
+    // matched on its workflow.
+    let bound = lifecycle.binding(&run).unwrap().setup;
+    let gate = bound.gate.clone().unwrap();
+    assert_eq!(gate.workflow, "single");
     assert_eq!(
-        lifecycle.binding(&run).unwrap().setup,
+        bound,
         RunSetup {
             facts: crate::runtime::RunFacts {
                 unattended: false,
                 started_by: Some(StartedBy::Person),
                 test_mode: false,
             },
+            gate: Some(gate),
             ..RunSetup::default()
         }
     );

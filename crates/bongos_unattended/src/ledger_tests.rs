@@ -888,3 +888,45 @@ fn a_local_ledger_writes_system_local_and_no_run_url() {
     let none = crate::ledger::RowStamp::new("local", String::new(), |_| None);
     assert_eq!(none.run_url, "");
 }
+
+#[test]
+fn a_lane_jobs_row_names_where_its_lane_runs() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    let mut state = lanes(LaneState::Idle);
+    let id = LaneId::new("build", 1);
+    state.lanes.get_mut(&id).unwrap().runs_on = Some("ubuntu-latest".to_string());
+    ledger
+        .writer()
+        .transact(|tx| bongos_lanes::write_state(tx, &state))
+        .unwrap();
+    let rebuild_with_lane = |lane: &str| {
+        let mut run = run_toml(RUN, "2026-12-01T10:00:00Z");
+        run.lane = Some(bongos_workflow_model::record::LaneRef {
+            id: lane.to_string(),
+            kind: "build".to_string(),
+        });
+        let events = limited_run();
+        let logs = BTreeMap::new();
+        ledger
+            .rebuild_run(
+                &run,
+                &replay(&events),
+                &events,
+                &Rebuild {
+                    now: now(),
+                    patterns: &SecretPatterns::default(),
+                    tier_order: &[],
+                    policy_logs: &logs,
+                    refusal_retention_days: 90,
+                    task: None,
+                    graph_cannot_arrive: None,
+                },
+            )
+            .unwrap();
+        ledger.jobs(None).unwrap().remove(0).runs_on
+    };
+    assert_eq!(rebuild_with_lane(&id.to_string()), "ubuntu-latest");
+    // A lane the state does not hold runs nowhere the ledger knows.
+    assert_eq!(rebuild_with_lane("build-9"), "");
+}
